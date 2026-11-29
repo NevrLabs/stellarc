@@ -24,8 +24,10 @@ and MCP configs sealed AES-256-GCM under KMS-wrapped data keys, credential-shape
 args masked for callers who cannot see them, operator key rotation without
 downtime — while our plane stores `agent.mcp_servers` as plaintext JSON and echoes
 the env values back on every agent list and create (verified at both heads; zero
-crypto in the tree beyond `Redacted` for DATABASE_URL). Paseo #11284 (+952/−123)
-fixes forward-compatibility on the wire: a newer peer's extra field or unknown
+crypto in the production plane beyond `Redacted` for DATABASE_URL — corrected
+at triage: the v4 tree's toolgw spike already carries AES-256-GCM envelopes,
+see Proposal 2's correction). Paseo #11284 (+952/−123) fixes
+forward-compatibility on the wire: a newer peer's extra field or unknown
 list variant used to cost the whole message; now an unknown variant inside a list
 costs one element, with skipped paths logged. A live probe against our pinned
 `effect@4.1.7` proves our items ingest has exactly their defect: extra keys are
@@ -164,10 +166,19 @@ field class Multica just sealed exists on our plane, plaintext end to end.
 and the operator surface **echoes it on every read AND on create** —
 `GET /orgs/:org/v1/agents` → `listAgents` (http.ts:186-190) and the 201 response
 of `POST …/agents` both serialize the row including env values (the
-no-secret-echo-on-write law, Plane #10302's class). The only crypto anywhere in
-the tree is `Redacted` around DATABASE_URL config (apps/stellarc-api/src/config.ts)
-and `redactRemote` for push URLs — grep-verified zero AES/GCM/cipher/secretbox
-in code. One counter-example keeps this honest: node tokens are already stored
+no-secret-echo-on-write law, Plane #10302's class). **Corrected at triage**
+(the report's "grep-verified zero AES/GCM/cipher/secretbox in code" was wrong at
+the v4 head): `apps/toolgw/src/tool-approval.ts` — the spike lane (PR #244,
+merged 2026-11-11 on effect/v4) — already carries a full AES-256-GCM envelope
+implementation: `createCipheriv`/`createDecipheriv`, envelopes bound (AAD) to
+the digest of the verified context + frozen identity, a versioned
+`{"v":1,"alg":"aes-256-gcm",…}` shape, and a redacted `projection` view that
+"must never contain args or secrets". In the production plane (packages/agents,
+apps/stellarc-*) the only crypto is `Redacted` around DATABASE_URL config
+(apps/stellarc-api/src/config.ts) and `redactRemote` for push URLs, and dev
+carries no toolgw — the gap itself stands at both heads, and the correction
+strengthens the brief: the in-tree envelope is the exact pattern to follow.
+One counter-example keeps this honest: node tokens are already stored
 hashed (`agent_node.token_hash`, store.ts:881/:910) — the plane knows how to do
 credentials right; `mcp_servers` is the unseamed seam. And this is not
 theoretical: BYO-agent means MCP-server credentials (GitHub PATs, Linear keys)
@@ -320,7 +331,11 @@ and effect/v4 `7f8b37ae` (git grep, both heads): mcp_servers plaintext JSON
 insert store.ts:948-950 + row mapper :185 + echo on agent list/create (http.ts
 GET/POST agents routes); McpServer env schema protocol.ts:51-64; CreateAgent
 mcpServers :148-163; TaskDescriptor.mcpServers :394; AES/GCM/cipher/secretbox —
-zero code hits (Redacted config + redactRemote only); agent_node token_hash
+zero hits in the production plane (Redacted config + redactRemote only; triage
+correction: the report's original "zero code hits" was wrong at the v4 head —
+the toolgw spike's approval envelopes, apps/toolgw/src/tool-approval.ts, PR #244
+merged 2026-11-11, are the v4 tree's in-tree AES-256-GCM precedent); agent_node
+token_hash
 hashed (store.ts:881/:910). Items ingest: ITEM_KINDS closed literals
 protocol.ts:36-49 (dev 172-182), Items schema :265-268 (dev 179-182), body()
 decode → BadRequest http.ts:88-104, node onItems main.ts:149-151, PlaneError
