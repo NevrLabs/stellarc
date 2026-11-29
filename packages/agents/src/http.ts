@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Predicate, Schema } from "effect";
 import type { Sql } from "postgres";
 import {
 	type AgentsError,
@@ -19,6 +19,8 @@ import {
 	CreateTask,
 	Finish,
 	Hello,
+	ITEM_KINDS,
+	Item,
 	Items,
 	PermissionDecision,
 	PermissionPark,
@@ -66,6 +68,29 @@ const json = (status: number, body: unknown) =>
 
 export const ORG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
+// ── items ingest: unknown-kind tolerance (NEVR-890) ─────────────────────────
+
+/** One element dropped at the items seam: a node running ahead of the
+ * plane's protocol emitted an item kind the plane has not learned yet
+ * (NEVR-890, Paseo #11284 fix class — an unknown variant costs one element,
+ * never the batch). The record is DATA, never silence: an operator sees the
+ * node is ahead before the plane learns the kind. */
+export interface SkippedItem {
+	readonly seq: number;
+	readonly kind: string;
+	/** Path of the dropped literal, in the strict decoder's message format
+	 * (e.g. `["items"][1]["kind"]`). */
+	readonly path: string;
+}
+
+/** The items route's decoded report: the elements that persist plus the
+ * unknown-kind elements dropped at the seam. */
+export interface ItemsReport {
+	readonly attempt: number;
+	readonly items: ReadonlyArray<Item>;
+	readonly skipped: ReadonlyArray<SkippedItem>;
+}
+
 export interface AgentsHttp {
 	readonly matches: (request: Request) => boolean;
 	readonly handler: (request: Request) => Promise<Response>;
@@ -106,6 +131,116 @@ export function agentsHttp(
 	const nodeAuth = (request: Request) =>
 		store.authenticateNode(
 			bearer(request.headers.get("authorization") ?? undefined),
+		);
+
+	// ── items ingest: unknown-kind tolerance (NEVR-890) — the exported
+	// record types live at module scope; the decode below is route-local.
+
+	/** Report envelope for the tolerant pass: the `Items` shape with per-element
+	 * strictness removed — elements classify individually below. Everything
+	 * else (attempt, array-ness, the 500 cap) stays exactly as strict as
+	 * `Items` itself. */
+	const ItemsEnvelope = Schema.Struct({
+		attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+		items: Schema.Array(Schema.Unknown).pipe(
+			Schema.check(Schema.isMaxLength(500)),
+		),
+	});
+
+	/** One element's decode, failure mapped to null: the classifier below
+	 * decides what a failure means. */
+	const tryItem = (element: unknown) =>
+		Schema.decodeUnknownEffect(Item)(element).pipe(
+			Effect.map((item): Item | null => item),
+			Effect.catch(() => Effect.succeed(null)),
+		);
+
+	/** The items route's tolerant decode. A clean report decodes strictly —
+	 * byte-identical to every other route. On strict failure each element
+	 * decodes individually: an element whose ONLY failure is an unknown `kind`
+	 * literal — proven by substituting a known literal and re-validating — is
+	 * dropped and recorded. Anything else (a known kind with a malformed field,
+	 * a bad envelope, an unknown kind that is ALSO malformed) still rejects the
+	 * whole report with the strict decode's message: the transcript must not
+	 * lose known-shaped items invisibly (Paseo's known-bad rule). */
+	const itemsBody = (
+		request: Request,
+	): Effect.Effect<ItemsReport, AgentsError> =>
+		Effect.flatMap(
+			Effect.tryPromise({
+				try: () => request.json(),
+				catch: () => new BadRequest({ message: "Invalid JSON body" }),
+			}),
+			(raw) => {
+				const input = raw ?? {};
+				return Schema.decodeUnknownEffect(Items)(input).pipe(
+					Effect.map(
+						(right): ItemsReport => ({
+							attempt: right.attempt,
+							items: right.items,
+							skipped: [],
+						}),
+					),
+					Effect.catch((strictError) =>
+						// Tolerant pass. The envelope first: a report-level failure
+						// (bad attempt, non-array items, the 500 cap) rejects with
+						// the strict message, exactly as before.
+						Schema.decodeUnknownEffect(ItemsEnvelope)(input).pipe(
+							Effect.mapError(
+								() =>
+									new BadRequest({
+										message: strictError.message.slice(0, 500),
+									}),
+							),
+							Effect.flatMap((envelope) =>
+								Effect.gen(function* () {
+									const items: Array<Item> = [];
+									const skipped: Array<SkippedItem> = [];
+									for (const [index, element] of envelope.items.entries()) {
+										const decoded = yield* tryItem(element);
+										if (decoded !== null) {
+											items.push(decoded);
+											continue;
+										}
+										if (Predicate.isObject(element)) {
+											const kind = (element as { kind?: unknown }).kind;
+											if (
+												typeof kind === "string" &&
+												!(ITEM_KINDS as ReadonlyArray<string>).includes(kind)
+											) {
+												// Prove the kind literal was the element's ONLY
+												// failure: substitute a known literal and decode
+												// again — kind never affects the other fields.
+												const substituted = yield* tryItem({
+													...element,
+													kind: "message",
+												});
+												if (substituted !== null) {
+													skipped.push({
+														seq: substituted.seq,
+														kind,
+														path: `["items"][${index}]["kind"]`,
+													});
+													continue;
+												}
+											}
+										}
+										// A known kind with a bad field — or an unknown kind
+										// that is ALSO malformed — fails the report: the
+										// transcript must not silently shrink.
+										return yield* Effect.fail(
+											new BadRequest({
+												message: strictError.message.slice(0, 500),
+											}),
+										);
+									}
+									return { attempt: envelope.attempt, items, skipped };
+								}),
+							),
+						),
+					),
+				);
+			},
 		);
 
 	const route = (
@@ -150,11 +285,25 @@ export function agentsHttp(
 						return json(200, yield* store.heartbeat(n, id, a.attempt));
 					}
 					if (action === "items") {
-						const i = yield* body(Items, request);
-						return json(
-							200,
-							yield* store.appendItems(n, id, i.attempt, i.items),
+						const report = yield* itemsBody(request);
+						const { inserted } = yield* store.appendItems(
+							n,
+							id,
+							report.attempt,
+							report.items,
 						);
+						if (report.skipped.length > 0) {
+							// Paseo logs "Skipped message elements…" — the same
+							// signal here: the response carries the data, the log
+							// line carries the operator alarm.
+							yield* Effect.logInfo(
+								`stellarc.agents.items: skipped ${report.skipped.length} unknown-kind element(s): ${report.skipped
+									.map((s) => `seq=${s.seq} kind=${s.kind} at ${s.path}`)
+									.join(", ")
+									.slice(0, 500)}`,
+							);
+						}
+						return json(200, { inserted, skipped: report.skipped });
 					}
 					if (action === "finish") {
 						const f = yield* body(Finish, request);
