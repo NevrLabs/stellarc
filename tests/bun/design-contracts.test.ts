@@ -374,7 +374,10 @@ test("NEVR-475 catch behaviour: un-exempted surfaces redden their exact rule", (
 });
 
 /**
- * NEVR-856 — outtrue 0.2.0 as the second design-system gate (TRIAL→ADOPT).
+ * NEVR-856 — outtrue as the second design-system gate (TRIAL→ADOPT);
+ * NEVR-895 refreshed the exact pin 0.2.0 → 0.3.0 at merge (refresh-at-merge,
+ * one vehicle, never a baseline) and re-proved the recorded zero at 0.3
+ * semantics — more cases recognized, same zero.
  *
  * The scout's 45-finding probe (26 no-rebuilt-primitives + 19
  * no-template-classname) shrank to a recorded zero in this PR: the 19
@@ -409,11 +412,11 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 	};
 	expect(
 		pkg.devDependencies?.outtrue,
-		"outtrue devDependency must stay exact-pinned at 0.2.0",
-	).toBe("0.2.0");
+		"outtrue devDependency must stay exact-pinned at 0.3.0",
+	).toBe("0.3.0");
 	expect(
 		pkg.devDependencies?.oxlint,
-		"oxlint stays at the pinned runner (outtrue peers >=1.92; do not move it for this)",
+		"oxlint stays at 1.95.0 — inside outtrue 0.3.0's peer range (>=1.92.0 <2); do not move it for this",
 	).toBe("1.95.0");
 	// The second gate is dev-only tooling, like the first.
 	expect(
@@ -445,7 +448,7 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 	).toBeDefined();
 	expect(
 		cfg.settings?.["design-system"]?.primitives,
-		"primitives must point at the real folder (an unset primitives path is the probe artifact NEVR-855 corrected)",
+		"primitives must stay the package-relative form src/components/ui — 0.3.0 resolves it from the nearest package.json, and a repo-root prefix (apps/web/…) trips the one-time deprecation notice (an unset path is the NEVR-855 probe artifact)",
 	).toBe("src/components/ui");
 });
 
