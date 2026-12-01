@@ -13,7 +13,7 @@
 	},
 	"dependencies": {
 		"better-auth": "1.7.29",
-		"jose": "6.2.18",
+		"jose": "6.2.19",
 		"pg": "8.23.1",
 		"quickjs-emscripten-core": "0.32.0",
 		"@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
