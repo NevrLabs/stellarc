@@ -19,7 +19,6 @@ const call = (
 const ctxOf = (plugin: Plugin): PluginContext => {
   let captured!: PluginContext
   compose([{ ...plugin, setup: (ctx) => (captured = ctx, plugin.setup(ctx)) }], {
-    store: EventStoreMemory,
     granted: new Set(),
   })
   return captured
@@ -34,8 +33,7 @@ describe("boot composition (was D7)", () => {
   test("a bad manifest kills the boot", () => {
     expect(() =>
       compose([{ ...ok, manifest: { ...ok.manifest, id: "BAD_ID" } }], {
-        store: EventStoreMemory,
-        granted: new Set(),
+            granted: new Set(),
       }),
     ).toThrow(/lowercase kebab/)
   })
@@ -45,7 +43,7 @@ describe("boot composition (was D7)", () => {
       compose([{
         ...ok,
         setup: (ctx) => ctx.route({ method: "GET", path: "/x" }, () => HttpResponse.json({})),
-      }], { store: EventStoreMemory, granted: new Set() }),
+      }], { granted: new Set() }),
     ).toThrow(/not declared/)
   })
 })
@@ -79,7 +77,7 @@ describe("capability gate (was D3/D4)", () => {
       manifest: { id: "t2", version: "1", events: [], capabilities: ["model:call"], routes: [] },
       setup: () => {},
     }
-    expect(() => compose([bad], { store: EventStoreMemory, granted: new Set(["model:call"]) }))
+    expect(() => compose([bad], { granted: new Set(["model:call"]) }))
       .toThrow(/never grantable/)
   })
 })
