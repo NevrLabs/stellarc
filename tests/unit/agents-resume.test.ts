@@ -3,7 +3,10 @@ import {
 	RESUME_ITEM_RENDER_CAP as RENDER_CAP,
 	renderResumeDigest,
 } from "../../apps/stellarc-node/src/runner";
-import type { ResumeItem } from "../../packages/agents/src/protocol";
+import type {
+	ResumeItem,
+	TaskResume,
+} from "../../packages/agents/src/protocol";
 import {
 	capReplayItems,
 	RESUMABLE_FAILURE_CODES,
@@ -172,6 +175,53 @@ test("resume digest skips bookkeeping kinds instead of dumping raw bodies", () =
 	expect(digest).toContain("[assistant] kept");
 	expect(digest).not.toContain("contextTokens");
 	expect(digest).not.toContain("secret");
+});
+
+// ── truncation honesty (NEVR-938): a broken chain link is named, never ──────
+// presented as a complete record (Paseo #11711's read half).
+
+const TRUNCATION_SENTENCE =
+	" The chain stops at attempt 1 — items before it are missing.";
+
+test("resume digest names a broken chain link — a short read is never presented as the whole record", () => {
+	const digest = renderResumeDigest({
+		fromAttempt: 3,
+		failureCode: "platform.lease_expired",
+		items: [
+			item(0, "message", {
+				role: "user",
+				content: [{ type: "text", text: "resume me" }],
+			}),
+		],
+		omitted: 0,
+		truncated: 1,
+	});
+	expect(digest).toContain(
+		"The chain stops at attempt 1 — items before it are missing.",
+	);
+	// The sentence rides the HEADER, so the model reads what the replay
+	// does not carry before it reads what it does.
+	expect(digest.indexOf("items before it are missing")).toBeLessThan(
+		digest.indexOf("[user] resume me"),
+	);
+});
+
+test("resume digest header is byte-identical without a truncation — a legitimate fresh root stays unannotated", () => {
+	const resume = {
+		fromAttempt: 3,
+		failureCode: "platform.lease_expired",
+		items: [
+			item(0, "message", {
+				role: "user",
+				content: [{ type: "text", text: "resume me" }],
+			}),
+		],
+		omitted: 0,
+	} satisfies TaskResume;
+	const intact = renderResumeDigest(resume);
+	expect(intact).not.toContain("items before it are missing");
+	const truncated = renderResumeDigest({ ...resume, truncated: 1 });
+	expect(truncated.replace(TRUNCATION_SENTENCE, "")).toBe(intact);
 });
 
 // ── RESUMABLE_FAILURE_CODES (NEVR-462): transcript-safe platform codes ───────
