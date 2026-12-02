@@ -15,19 +15,19 @@ export const App = HttpRouter.addAll([
       const body = yield* req.json
       const decoded = Schema.decodeUnknownResult(AppendEventSchema)(body)
       if (Result.isFailure(decoded)) {
-        return badRequest(
+        return yield* badRequest(
           SchemaIssue.makeFormatterDefault()(decoded.failure.issue),
         )
       }
       const stored = yield* EventStore.use((s) => s.append(decoded.success))
-      return HttpServerResponse.json(
+      return yield* HttpServerResponse.json(
         { seq: stored.seq, id: stored.id, type: stored.type },
         { status: 201 },
       )
     })),
   HttpRouter.route("GET", "/v1/events", () =>
-    Effect.map(
-      EventStore.use((s) => s.read(100)),
-      (events) => HttpServerResponse.json(events),
-    )),
+    Effect.gen(function* () {
+      const events = yield* EventStore.use((s) => s.read(100))
+      return yield* HttpServerResponse.json(events)
+    })),
 ])

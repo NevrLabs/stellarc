@@ -4,6 +4,7 @@
 // there is no embedded or SQLite fallback (the event log is the sole truth).
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Layer } from "effect"
+import { HttpRouter } from "effect/http"
 import { EventStorePg } from "./events.ts"
 import { App } from "./server.ts"
 
@@ -19,4 +20,4 @@ const Server = HttpRouter.serve(App).pipe(
   Layer.provide(EventStorePg(dsn)),
 )
 
-Layer.launch(Server).pipe(BunRuntime.runMain)
+BunRuntime.runMain(Layer.launch(Server))

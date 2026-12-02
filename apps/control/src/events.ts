@@ -10,6 +10,7 @@
 // - Postgres is the only production store. The in-memory store exists for
 //   tests only — never point main.ts at it.
 import { Context, Data, Effect, Layer, Redacted, Schema } from "effect"
+import { SqlError } from "@effect/sql"
 import { PgClient } from "@effect/sql-pg"
 
 /** `pluginId:type` — exactly one colon, namespace lowercase. (was D10) */
@@ -77,14 +78,14 @@ const ensureTable = Effect.gen(function* () {
 })
 
 /** Postgres-backed store — production. Reads/writes only via this layer. */
-export const EventStorePg = (dsn: string): Layer.Layer<EventStore> =>
+export const EventStorePg = (dsn: string): Layer.Layer<EventStore, SqlError> =>
   EventStorePgImpl.pipe(Layer.provide(PgClient.layer({
     url: Redacted.make(dsn),
     connectTimeout: "5 seconds",
     acquireTimeout: "5 seconds",
   })))
 
-const EventStorePgImpl: Layer.Layer<EventStore> = Layer.effect(
+const EventStorePgImpl = Layer.effect(
   EventStore,
   Effect.gen(function* () {
     const sql = yield* PgClient.PgClient
