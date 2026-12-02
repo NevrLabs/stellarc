@@ -12,7 +12,7 @@
 //   quarantines the plugin (fail-closed 503s) and logs a quarantine event.
 // ponytail: actor strings are unauthenticated in this slice — the authn
 // plugin lands before anything leaves loopback.
-import { Effect, Schema } from "effect"
+import { Data, Effect, Layer, Schema } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import { EventStore, type StoredEvent } from "./events.ts"
@@ -52,7 +52,7 @@ export const ManifestSchema = Schema.Struct({
 export type Manifest = typeof ManifestSchema.Type
 
 export type PluginRouteHandler = (
-  req: HttpServerRequest,
+  req: HttpServerRequest.HttpServerRequest,
 ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, EventStore>
 
 /** Declared-and-granted route registration. The only way in (was D6). */
@@ -134,17 +134,18 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
           method: declared.method,
           path: declared.path,
           handler: (req) => {
-            if (state.dead) return Effect.succeed(quarantineResponse())
-            if (!granted) return Effect.succeed(forbidden(declared.capability!))
+            if (state.dead) return quarantineResponse()
+            if (!granted) return forbidden(declared.capability!)
             return handler(req).pipe(
-              Effect.catchAllCause(() => {
+              Effect.catchCause(() => {
                 state.fails++
                 if (state.fails < 3) {
-                  return Effect.succeed(
-                    HttpServerResponse.json({ error: "plugin handler failed" }, { status: 500 }),
+                  return HttpServerResponse.json(
+                    { error: "plugin handler failed" },
+                    { status: 500 },
                   )
                 }
-                if (state.dead) return Effect.succeed(quarantineResponse())
+                if (state.dead) return quarantineResponse()
                 state.dead = true
                 // D13: the quarantine itself is an event, attributed to the kernel.
                 return EventStore.use((s) =>
@@ -156,7 +157,7 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
                   }),
                 ).pipe(
                   Effect.ignore,
-                  Effect.as(quarantineResponse()),
+                  Effect.flatMap(() => quarantineResponse()),
                 )
               }),
             )
@@ -172,7 +173,7 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
     ...routes.map((r) =>
       HttpRouter.route(
         r.method as "GET",
-        r.path,
+        r.path as Parameters<typeof HttpRouter.route>[1],
         r.handler as Parameters<typeof HttpRouter.route>[2],
       ),
     ),

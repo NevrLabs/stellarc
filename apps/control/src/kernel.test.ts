@@ -7,7 +7,7 @@ import { compose, type Plugin, type PluginContext } from "./kernel.ts"
 // One runnable check per kernel decision (D3/D4/D7/D10/D13).
 
 const serve = (plugins: readonly Plugin[], granted: ReadonlySet<string> = new Set()) =>
-  HttpRouter.toWebHandler(compose(plugins, { store: EventStoreMemory, granted }))
+  HttpRouter.toWebHandler(compose(plugins, { store: EventStoreMemory, granted })).handler
 
 const call = (handler: (req: Request) => Promise<Response>, path: string) =>
   handler(new Request(`http://test${path}`))
@@ -40,7 +40,7 @@ describe("boot composition (was D7)", () => {
     expect(() =>
       compose([{
         ...ok,
-        setup: (ctx) => ctx.route({ method: "GET", path: "/x" }, () => Effect.succeed(HttpResponse.json({}))),
+        setup: (ctx) => ctx.route({ method: "GET", path: "/x" }, () => HttpResponse.json({})),
       }], { store: EventStoreMemory, granted: new Set() }),
     ).toThrow(/not declared/)
   })
@@ -57,7 +57,7 @@ describe("capability gate (was D3/D4)", () => {
     },
     setup: (ctx) =>
       ctx.route({ method: "GET", path: "/t1/ping" }, () =>
-        Effect.succeed(HttpResponse.json({ pong: true }))),
+        HttpResponse.json({ pong: true })),
   }
 
   test("declared but not granted → 403; default allowlist is empty (fail closed)", async () => {
@@ -95,7 +95,10 @@ describe("event provenance (was D10)", () => {
   test("ctx.append prefixes the plugin id", async () => {
     const ctx = ctxOf(emitter)
     const stored = await Effect.runPromise(
-      ctx.append("ticked", { schemaVersion: 1, actor: "human:dev", payload: null }),
+      Effect.provide(
+        ctx.append("ticked", { schemaVersion: 1, actor: "human:dev", payload: null }),
+        EventStoreMemory,
+      ),
     )
     expect(stored.type).toBe("t1:ticked")
   })
@@ -103,7 +106,10 @@ describe("event provenance (was D10)", () => {
   test("ctx.append refuses undeclared event names", async () => {
     const ctx = ctxOf(emitter)
     const rejected = await Effect.runPromise(
-      Effect.flip(ctx.append("undeclared", { schemaVersion: 1, actor: "a", payload: null })),
+      Effect.provide(
+        Effect.flip(ctx.append("undeclared", { schemaVersion: 1, actor: "a", payload: null })),
+        EventStoreMemory,
+      ),
     )
     expect(rejected).toMatchObject({ _tag: "UndeclaredEvent", type: "t1:undeclared" })
   })
@@ -126,7 +132,7 @@ describe("quarantine (was D13)", () => {
     const h = HttpRouter.toWebHandler(compose([flaky], {
       store: Layer.succeed(EventStore, store),
       granted: new Set(),
-    }))
+    })).handler
     for (const expected of [500, 500, 503, 503]) {
       const res = await call(h, "/t1/flaky")
       expect(res.status).toBe(expected)
