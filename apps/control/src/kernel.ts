@@ -74,7 +74,7 @@ export interface Plugin {
 }
 
 export interface ComposeDeps {
-  readonly store: Layer.Layer<EventStore>
+  readonly store: Layer.Layer<EventStore, unknown>
   /** Plane-level capability ceiling (was D3). Default empty = fail closed. */
   readonly granted: ReadonlySet<string>
 }
@@ -137,7 +137,9 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
             if (state.dead) return quarantineResponse()
             if (!granted) return forbidden(declared.capability!)
             return handler(req).pipe(
-              Effect.catchCause(() => {
+              Effect.catchCause((cause) => {
+                // Root-cause visibility: the 500 must not swallow the reason.
+                console.error(`[kernel] ${manifest.id} handler failed:`, cause)
                 state.fails++
                 if (state.fails < 3) {
                   return HttpServerResponse.json(

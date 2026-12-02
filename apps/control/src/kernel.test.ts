@@ -9,8 +9,10 @@ import { compose, type Plugin, type PluginContext } from "./kernel.ts"
 const serve = (plugins: readonly Plugin[], granted: ReadonlySet<string> = new Set()) =>
   HttpRouter.toWebHandler(compose(plugins, { store: EventStoreMemory, granted })).handler
 
-const call = (handler: (req: Request) => Promise<Response>, path: string) =>
-  handler(new Request(`http://test${path}`))
+const call = (
+  handler: (req: any, context?: any) => Promise<Response>,
+  path: string,
+) => handler(new Request(`http://test${path}`))
 
 const ctxOf = (plugin: Plugin): PluginContext => {
   let captured!: PluginContext
@@ -124,7 +126,7 @@ describe("quarantine (was D13)", () => {
       capabilities: [],
       routes: [{ method: "GET", path: "/t1/flaky" }],
     },
-    setup: (ctx) => ctx.route({ method: "GET", path: "/t1/flaky" }, () => Effect.fail(new Flaky())),
+    setup: (ctx) => ctx.route({ method: "GET", path: "/t1/flaky" }, () => Effect.fail(new Flaky({}))),
   }
 
   test("3 failures fail-closed the plugin; later calls are 503 without dispatch", async () => {

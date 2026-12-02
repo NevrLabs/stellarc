@@ -55,9 +55,12 @@ jobs:
           exit 1
       - name: append an event over the wire
         run: |
-          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+          out=$(curl -sS -w '\n%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
             -H 'content-type: application/json' \
-            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"e2e":true}}'
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"e2e":true}}')
+          echo "$out"
+          code=$(echo "$out" | tail -1)
+          [ "$code" = "201" ] || { tail -30 /tmp/control.log; exit 1; }
       - name: refuse an anonymous action (was D12)
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
@@ -93,9 +96,11 @@ jobs:
         run: docker compose up --build --wait
       - name: append an event through the container
         run: |
-          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+          out=$(curl -sS -w '\n%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
             -H 'content-type: application/json' \
-            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"docker":true}}'
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"docker":true}}')
+          echo "$out"
+          [ "$(echo "$out" | tail -1)" = "201" ] || exit 1
           curl -fsS http://127.0.0.1:3000/v1/events | grep -q 'human:ci'
       - name: row readback (runtime evidence)
         if: always()
