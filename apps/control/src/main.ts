@@ -21,10 +21,11 @@ const granted = new Set(
   (process.env.STELLARC_CAPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
 )
 
-const App = compose([kernelPlugin], { granted })
+const store = EventStorePg(dsn) // one pool; same layer value both places
+const App = compose([kernelPlugin], { granted, store })
 
 const Server = HttpRouter.serve(App).pipe(
-  Layer.provide(EventStorePg(dsn)),
+  Layer.provide(store),
   Layer.provide(BunHttpServer.layer({ port })),
 )
 

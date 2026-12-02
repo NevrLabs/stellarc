@@ -6,9 +6,13 @@ import { compose, type Plugin, type PluginContext } from "./kernel.ts"
 
 // One runnable check per kernel decision (D3/D4/D7/D10/D13).
 
-const serve = (plugins: readonly Plugin[], granted: ReadonlySet<string> = new Set()) =>
+const serve = (
+  plugins: readonly Plugin[],
+  granted: ReadonlySet<string> = new Set(),
+  store: Layer.Layer<EventStore, unknown> = EventStoreMemory,
+) =>
   HttpRouter.toWebHandler(
-    compose(plugins, { granted }).pipe(Layer.provide(EventStoreMemory)),
+    compose(plugins, { granted, store }).pipe(Layer.provide(EventStoreMemory)),
   ).handler
 
 const call = (
@@ -20,6 +24,7 @@ const ctxOf = (plugin: Plugin): PluginContext => {
   let captured!: PluginContext
   compose([{ ...plugin, setup: (ctx) => (captured = ctx, plugin.setup(ctx)) }], {
     granted: new Set(),
+    store: EventStoreMemory,
   })
   return captured
 }
@@ -34,6 +39,7 @@ describe("boot composition (was D7)", () => {
     expect(() =>
       compose([{ ...ok, manifest: { ...ok.manifest, id: "BAD_ID" } }], {
             granted: new Set(),
+            store: EventStoreMemory,
       }),
     ).toThrow(/lowercase kebab/)
   })
@@ -43,7 +49,7 @@ describe("boot composition (was D7)", () => {
       compose([{
         ...ok,
         setup: (ctx) => ctx.route({ method: "GET", path: "/x" }, () => HttpResponse.json({})),
-      }], { granted: new Set() }),
+      }], { granted: new Set(), store: EventStoreMemory }),
     ).toThrow(/not declared/)
   })
 })
@@ -77,7 +83,7 @@ describe("capability gate (was D3/D4)", () => {
       manifest: { id: "t2", version: "1", events: [], capabilities: ["model:call"], routes: [] },
       setup: () => {},
     }
-    expect(() => compose([bad], { granted: new Set(["model:call"]) }))
+    expect(() => compose([bad], { granted: new Set(["model:call"]), store: EventStoreMemory }))
       .toThrow(/never grantable/)
   })
 })
@@ -131,11 +137,7 @@ describe("quarantine (was D13)", () => {
 
   test("3 failures fail-closed the plugin; later calls are 503 without dispatch", async () => {
     const store = makeMemoryStore()
-    const h = HttpRouter.toWebHandler(
-      compose([flaky], { granted: new Set() }).pipe(
-        Layer.provide(Layer.succeed(EventStore, store)),
-      ),
-    ).handler
+    const h = serve([flaky], new Set(), Layer.succeed(EventStore, store))
     for (const expected of [500, 500, 503, 503]) {
       const res = await call(h, "/t1/flaky")
       expect(res.status).toBe(expected)

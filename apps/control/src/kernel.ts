@@ -76,6 +76,10 @@ export interface Plugin {
 export interface ComposeDeps {
   /** Plane-level capability ceiling (was D3). Default empty = fail closed. */
   readonly granted: ReadonlySet<string>
+  /** Used ONLY for the kernel's own quarantine event, provided explicitly at
+   *  the use site — ambient request context is not guaranteed in every
+   *  serving harness (serve vs toWebHandler differ; CI-verified). */
+  readonly store: Layer.Layer<EventStore, unknown>
 }
 
 const quarantineResponse = () =>
@@ -148,7 +152,9 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
                 }
                 if (state.dead) return quarantineResponse()
                 state.dead = true
-                // D13: the quarantine itself is an event, attributed to the kernel.
+                // D13: the quarantine itself is an event, attributed to the
+                // kernel. Explicit provide — the recovery path must not depend
+                // on the serving harness carrying ambient services.
                 return EventStore.use((s) =>
                   s.append({
                     type: "kernel:plugin.quarantined",
@@ -157,6 +163,7 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
                     payload: { plugin: manifest.id, failures: state.fails },
                   }),
                 ).pipe(
+                  Effect.provide(deps.store),
                   Effect.ignore,
                   Effect.flatMap(() => quarantineResponse()),
                 )
