@@ -1,9 +1,10 @@
 # Agent Map — Stellarc v2
 
-**Read first:** `docs/v2-charter.md` (doctrine D1–D20) and `docs/adrs/`
-(founding ADRs 0001–0006). `CONTEXT.md` is the glossary + decision log.
+**Read first:** nothing in-repo. The doctrine/ADR corpus + CONTEXT.md were
+removed 2026-12-02 (velocity call); full text preserved in git history at
+`9b424e8a` — e.g. `git show 9b424e8a:docs/v2-charter.md`.
 
-## Hard rules (from doctrine — violations are design bugs)
+## Hard rules (violations are design bugs)
 
 - The CP is **inert**: never calls models, never runs agent loops (D4).
 - Append-only event log is the sole truth; views are projections; the log is
