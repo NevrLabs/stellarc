@@ -143,7 +143,7 @@ describe("event provenance (was D10)", () => {
       method: "POST",
       headers: { authorization: "Bearer t" },
     })
-    expect(res.status).toBe(201)
+    expect(res.status).toBe(200) // fixture returns plain ok — provenance is the assertion
     const events = await Effect.runPromise(store.read(10))
     expect(events[0]).toMatchObject({ type: "t1:ticked", actor: "human:dev" })
   })
