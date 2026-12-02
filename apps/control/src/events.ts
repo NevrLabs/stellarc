@@ -78,7 +78,7 @@ const ensureTable = Effect.gen(function* () {
 })
 
 /** Postgres-backed store — production. Reads/writes only via this layer. */
-export const EventStorePg = (dsn: string): Layer.Layer<EventStore, SqlError> =>
+export const EventStorePg = (dsn: string): Layer.Layer<EventStore, SqlError.SqlError> =>
   EventStorePgImpl.pipe(Layer.provide(PgClient.layer({
     url: Redacted.make(dsn),
     connectTimeout: "5 seconds",
