@@ -69,7 +69,7 @@ describe("credential gate (was D12/D3/D4)", () => {
       ctx.route({ method: "POST", path: "/t1/ping" }, (_req, auth) =>
         Effect.gen(function* () {
           const stored = yield* auth.append("ticked", { schemaVersion: 1, payload: null })
-          return HttpResponse.json({ actor: stored.actor }, { status: 201 })
+          return yield* HttpResponse.json({ actor: stored.actor }, { status: 201 })
         })),
   }
   const PRINCIPALS = new Map([["secret-token", "agent:orion"]])
@@ -131,7 +131,9 @@ describe("event provenance (was D10)", () => {
       },
       setup: (ctx) =>
         ctx.route({ method: "POST", path: "/t1/emit" }, (_req, auth) =>
-          auth.append("ticked", { schemaVersion: 1, payload: null })),
+          auth.append("ticked", { schemaVersion: 1, payload: null }).pipe(
+            Effect.flatMap(() => HttpResponse.json({ ok: true })),
+          )),
     }
     const h = serve([emitter], {
       store: Layer.succeed(EventStore, store),
@@ -158,7 +160,9 @@ describe("event provenance (was D10)", () => {
       },
       setup: (ctx) =>
         ctx.route({ method: "POST", path: "/t1/emit" }, (_req, auth) =>
-          auth.append("undeclared", { schemaVersion: 1, payload: null })),
+          auth.append("undeclared", { schemaVersion: 1, payload: null }).pipe(
+            Effect.flatMap(() => HttpResponse.json({ ok: true })),
+          )),
     }
     const h = serve([emitter], {
       store: Layer.succeed(EventStore, store),

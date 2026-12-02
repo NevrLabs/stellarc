@@ -124,7 +124,11 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
     pluginId: string
     method: string
     path: string
-    handler: PluginRouteHandler
+    // One-param: this is the kernel wrapper's shape — HttpRouter.route's
+    // function-handler form takes only the request; auth is supplied inside.
+    handler: (
+      req: HttpServerRequest.HttpServerRequest,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, EventStore>
   }> = []
 
   for (const plugin of plugins) {
