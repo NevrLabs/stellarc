@@ -176,7 +176,10 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
       HttpRouter.route(
         r.method as "GET",
         r.path as Parameters<typeof HttpRouter.route>[1],
-        r.handler as Parameters<typeof HttpRouter.route>[2],
+        // No cast on the handler: its EventStore requirement must survive into
+        // the layer so the store provide below actually satisfies it (a cast
+        // here erased the requirement and gave "Service not found" at runtime).
+        r.handler,
       ),
     ),
   ]).pipe(Layer.provide(deps.store))
