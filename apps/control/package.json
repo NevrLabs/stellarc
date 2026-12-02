@@ -7,6 +7,13 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@effect/platform": "latest",
+    "@effect/platform-bun": "latest",
+    "@effect/sql": "latest",
+    "@effect/sql-pg": "latest",
+    "effect": "latest"
+  },
   "devDependencies": {
     "bun-types": "latest",
     "typescript": "^5.6.0"

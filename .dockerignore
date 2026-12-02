@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+crates
+target
+docs
+apps/web
+templates
+*.md

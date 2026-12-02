@@ -7,13 +7,94 @@ on:
 jobs:
   ts:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install
+      - name: typecheck
+        run: bun run typecheck
+        working-directory: apps/control
       - run: bun test
+
+  # Runtime evidence: the plane boots against real Postgres, an event goes in
+  # over HTTP and comes back from the wire protocol — not a mock.
+  control-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: stellarc
+          POSTGRES_PASSWORD: stellarc
+          POSTGRES_DB: stellarc
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stellarc -d stellarc"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://stellarc:stellarc@127.0.0.1:5432/stellarc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - name: boot control plane
+        run: |
+          bun apps/control/src/main.ts > /tmp/control.log 2>&1 &
+          echo $! > /tmp/control.pid
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3000/healthz && exit 0
+            sleep 1
+          done
+          cat /tmp/control.log
+          exit 1
+      - name: append an event over the wire
+        run: |
+          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+            -H 'content-type: application/json' \
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"e2e":true}}'
+      - name: refuse an anonymous action (was D12)
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
+            -H 'content-type: application/json' \
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"","payload":null}')
+          [ "$code" = "400" ] || { echo "expected 400, got $code"; exit 1; }
+      - name: read back from Postgres (runtime evidence)
+        run: |
+          curl -fsS http://127.0.0.1:3000/v1/events | grep -q 'human:ci'
+          PGPASSWORD=stellarc psql -h 127.0.0.1 -U stellarc -d stellarc -c "SELECT seq, type, actor FROM events"
+      - name: stop the plane
+        if: always()
+        run: kill "$(cat /tmp/control.pid)" 2>/dev/null || true
+
+  # The same, through the container path: image build + compose + readback.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: compose up (build + wait for health)
+        run: docker compose up --build --wait
+      - name: append an event through the container
+        run: |
+          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+            -H 'content-type: application/json' \
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"docker":true}}'
+          curl -fsS http://127.0.0.1:3000/v1/events | grep -q 'human:ci'
+      - name: row readback (runtime evidence)
+        if: always()
+        run: docker compose exec -T pg psql -U stellarc -d stellarc -c "SELECT seq, type, actor FROM events"
+      - name: logs on failure
+        if: failure()
+        run: docker compose logs
+
   rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
