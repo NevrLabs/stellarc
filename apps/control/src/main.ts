@@ -1,7 +1,8 @@
 // Boot composition (was D7): one boot generation = kernel compose + server
 // layer, launched once. Plugin membership is the registry array below —
-// nothing loads after boot. Postgres is required; there is no embedded or
-// SQLite fallback (the event log is the sole truth).
+// nothing loads after boot. The store is provided at the OUTERMOST layer —
+// provide-inside-the-app-layer builds but never reaches request context.
+// Postgres is required; there is no embedded or SQLite fallback.
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Layer } from "effect"
 import { HttpRouter } from "effect/http"
@@ -20,9 +21,10 @@ const granted = new Set(
   (process.env.STELLARC_CAPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
 )
 
-const App = compose([kernelPlugin], { store: EventStorePg(dsn), granted })
+const App = compose([kernelPlugin], { granted })
 
 const Server = HttpRouter.serve(App).pipe(
+  Layer.provide(EventStorePg(dsn)),
   Layer.provide(BunHttpServer.layer({ port })),
 )
 

@@ -11,6 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          # Pin to the Dockerfile's bun — provide-at-outermost wiring verified
+          # on 1.2.0; keep every job on one runtime.
+          bun-version: "1.2.0"
       - run: bun install
       - name: typecheck
         run: bun run typecheck
@@ -42,6 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.0"
       - run: bun install
       - name: boot control plane
         run: |

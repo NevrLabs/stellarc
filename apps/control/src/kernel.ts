@@ -74,7 +74,6 @@ export interface Plugin {
 }
 
 export interface ComposeDeps {
-  readonly store: Layer.Layer<EventStore, unknown>
   /** Plane-level capability ceiling (was D3). Default empty = fail closed. */
   readonly granted: ReadonlySet<string>
 }
@@ -177,10 +176,11 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
         r.method as "GET",
         r.path as Parameters<typeof HttpRouter.route>[1],
         // No cast on the handler: its EventStore requirement must survive into
-        // the layer so the store provide below actually satisfies it (a cast
-        // here erased the requirement and gave "Service not found" at runtime).
+        // the layer so the outermost provide (serve / toWebHandler call site)
+        // actually satisfies it. Providing INSIDE the registration layers
+        // built fine but never reached request context on newer Bun.
         r.handler,
       ),
     ),
-  ]).pipe(Layer.provide(deps.store))
+  ])
 }

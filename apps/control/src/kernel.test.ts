@@ -7,7 +7,9 @@ import { compose, type Plugin, type PluginContext } from "./kernel.ts"
 // One runnable check per kernel decision (D3/D4/D7/D10/D13).
 
 const serve = (plugins: readonly Plugin[], granted: ReadonlySet<string> = new Set()) =>
-  HttpRouter.toWebHandler(compose(plugins, { store: EventStoreMemory, granted })).handler
+  HttpRouter.toWebHandler(
+    compose(plugins, { granted }).pipe(Layer.provide(EventStoreMemory)),
+  ).handler
 
 const call = (
   handler: (req: any, context?: any) => Promise<Response>,
@@ -131,10 +133,11 @@ describe("quarantine (was D13)", () => {
 
   test("3 failures fail-closed the plugin; later calls are 503 without dispatch", async () => {
     const store = makeMemoryStore()
-    const h = HttpRouter.toWebHandler(compose([flaky], {
-      store: Layer.succeed(EventStore, store),
-      granted: new Set(),
-    })).handler
+    const h = HttpRouter.toWebHandler(
+      compose([flaky], { granted: new Set() }).pipe(
+        Layer.provide(Layer.succeed(EventStore, store)),
+      ),
+    ).handler
     for (const expected of [500, 500, 503, 503]) {
       const res = await call(h, "/t1/flaky")
       expect(res.status).toBe(expected)
