@@ -2,37 +2,27 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { AppendEventSchema, EventNameSchema, makeMemoryStore } from "./events.ts"
 
-// One runnable check per decision encoded in events.ts.
+// One runnable check per event-log decision. D12's "no anonymous actions" is
+// enforced by the kernel credential gate (kernel.test.ts) — the wire no
+// longer carries an actor at all, so it cannot lie.
 
 describe("envelope schema", () => {
   const decode = (input: unknown) => Schema.decodeUnknownSync(AppendEventSchema)(input)
 
-  test("accepts a namespaced event with an actor", () => {
-    const e = decode({
-      type: "kernel:booted",
-      schemaVersion: 1,
-      actor: "human:dev",
-      payload: { ok: true },
-    })
+  test("accepts a namespaced event", () => {
+    const e = decode({ type: "kernel:booted", schemaVersion: 1, payload: { ok: true } })
     expect(e.type).toBe("kernel:booted")
-    expect(e.actor).toBe("human:dev")
   })
 
   test("rejects an un-namespaced type (was D10)", () => {
     expect(() =>
-      decode({ type: "booted", schemaVersion: 1, actor: "a", payload: null }),
+      decode({ type: "booted", schemaVersion: 1, payload: null }),
     ).toThrow(/pluginId:type/)
-  })
-
-  test("rejects an anonymous action (was D12)", () => {
-    expect(() =>
-      decode({ type: "kernel:booted", schemaVersion: 1, actor: "", payload: null }),
-    ).toThrow()
   })
 
   test("rejects a fractional schemaVersion (was D19)", () => {
     expect(() =>
-      decode({ type: "kernel:booted", schemaVersion: 1.5, actor: "a", payload: null }),
+      decode({ type: "kernel:booted", schemaVersion: 1.5, payload: null }),
     ).toThrow(/integer/)
   })
 

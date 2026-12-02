@@ -6,12 +6,16 @@
 //   (STELLARC_CAPS) is the ceiling; default empty = fail closed; `model:call`
 //   is never grantable. Declared ∩ granted wins.
 // - D5: first-party features are plugins like anyone else (see plugins/).
-// - D10: ctx.append forces this plugin's namespace and refuses undeclared
+// - D10: auth.append forces this plugin's namespace and refuses undeclared
 //   event types — provenance by construction.
+// - D12: the actor comes from the credential (bearer → principal), never from
+//   the request body — plugins cannot assert an actor. No credential on a
+//   mutation-grade route = 401, before any gate or handler runs.
 // - D13: kernel-wrapped dispatch counts handler failures; 3 in a row
 //   quarantines the plugin (fail-closed 503s) and logs a quarantine event.
-// ponytail: actor strings are unauthenticated in this slice — the authn
-// plugin lands before anything leaves loopback.
+// ponytail: credentials are boot-time bearer tokens (STELLARC_PRINCIPALS,
+// "name=token" pairs) — rotation is a redeploy, which IS D7 composition.
+// Issued/OIDC credentials are a later slice; this already makes actors real.
 import { Data, Effect, Layer, Schema } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { HttpRouter, HttpServerResponse } from "effect/http"
@@ -51,18 +55,25 @@ export const ManifestSchema = Schema.Struct({
 })
 export type Manifest = typeof ManifestSchema.Type
 
+/** Per-request authenticated context. The actor is derived from the
+ *  credential by the kernel — handlers cannot claim one. */
+export interface RequestAuth {
+  readonly actor: string
+  /** Appends `<pluginId>:<name>`; refuses names not in manifest.events (D10). */
+  readonly append: (
+    name: string,
+    event: { readonly schemaVersion: number; readonly payload: unknown },
+  ) => Effect.Effect<StoredEvent, unknown, EventStore>
+}
+
 export type PluginRouteHandler = (
   req: HttpServerRequest.HttpServerRequest,
+  auth: RequestAuth,
 ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, EventStore>
 
 /** Declared-and-granted route registration. The only way in (was D6). */
 export interface PluginContext {
-  /** Appends `<pluginId>:<name>`; refuses names not in manifest.events (D10). */
-  readonly append: (
-    name: string,
-    event: { readonly schemaVersion: number; readonly actor: string; readonly payload: unknown },
-  ) => Effect.Effect<StoredEvent, unknown, EventStore>
-  /** Registers a manifest-declared route behind the capability gate. */
+  /** Registers a manifest-declared route behind authn + capability gate. */
   readonly route: (def: { readonly method: string; readonly path: string }, handler: PluginRouteHandler) => void
 }
 
@@ -76,6 +87,8 @@ export interface Plugin {
 export interface ComposeDeps {
   /** Plane-level capability ceiling (was D3). Default empty = fail closed. */
   readonly granted: ReadonlySet<string>
+  /** Bearer token → principal name. Default empty = every mutation 401s. */
+  readonly principals: ReadonlyMap<string, string>
   /** Used ONLY for the kernel's own quarantine event, provided explicitly at
    *  the use site — ambient request context is not guaranteed in every
    *  serving harness (serve vs toWebHandler differ; CI-verified). */
@@ -86,6 +99,8 @@ const quarantineResponse = () =>
   HttpServerResponse.json({ error: "plugin quarantined" }, { status: 503 })
 const forbidden = (cap: string) =>
   HttpServerResponse.json({ error: `capability not granted: ${cap}` }, { status: 403 })
+const unauthorized = () =>
+  HttpServerResponse.json({ error: "valid credential required" }, { status: 401 })
 
 export class UndeclaredEventError extends Data.TaggedError("UndeclaredEvent")<{
   readonly type: string
@@ -96,6 +111,11 @@ export interface RegisteredRoute {
   readonly method: string
   readonly path: string
   readonly capability?: string
+}
+
+const bearerOf = (req: HttpServerRequest.HttpServerRequest): string | undefined => {
+  const h = req.headers["authorization"]
+  return h !== undefined && h.startsWith("Bearer ") ? h.slice("Bearer ".length) : undefined
 }
 
 /** Boots one generation: validate manifests, wire gated routes, add healthz. */
@@ -112,14 +132,21 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
     const state = { fails: 0, dead: false }
     const ownEvents = new Set(manifest.events.map((e) => `${manifest.id}:${e}`))
 
-    const ctx: PluginContext = {
+    const makeAuth = (actor: string): RequestAuth => ({
+      actor,
       append: (name, event) => {
         const type = `${manifest.id}:${name}`
         if (!ownEvents.has(type)) {
           return Effect.fail(new UndeclaredEventError({ type }))
         }
-        return EventStore.use((s) => s.append({ type, ...event }))
+        return EventStore.use((s) => s.append({ type, actor, ...event })).pipe(
+          // Explicit provide: the append must work in every serving harness.
+          Effect.provide(deps.store),
+        )
       },
+    })
+
+    const ctx: PluginContext = {
       route: (def, handler) => {
         const declared = manifest.routes.find(
           (r) => r.method === def.method && r.path === def.path,
@@ -138,8 +165,20 @@ export const compose = (plugins: readonly Plugin[], deps: ComposeDeps) => {
           path: declared.path,
           handler: (req) => {
             if (state.dead) return quarantineResponse()
+            // D12: identity from credential. A capability-bearing route is a
+            // mutation-grade route — no credential = 401, before the gate.
+            const token = bearerOf(req)
+            let auth: RequestAuth
+            if (token === undefined) {
+              if (declared.capability) return unauthorized()
+              auth = makeAuth("anonymous")
+            } else {
+              const actor = deps.principals.get(token)
+              if (actor === undefined) return unauthorized()
+              auth = makeAuth(actor)
+            }
             if (!granted) return forbidden(declared.capability!)
-            return handler(req).pipe(
+            return handler(req, auth).pipe(
               Effect.catchCause((cause) => {
                 // Root-cause visibility: the 500 must not swallow the reason.
                 console.error(`[kernel] ${manifest.id} handler failed:`, cause)

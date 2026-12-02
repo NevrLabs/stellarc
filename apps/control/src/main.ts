@@ -20,9 +20,19 @@ if (!dsn) {
 const granted = new Set(
   (process.env.STELLARC_CAPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
 )
+// D12: bearer token → principal. Default empty = every mutation 401s.
+const principals = new Map(
+  (process.env.STELLARC_PRINCIPALS ?? "")
+    .split(",").map((s) => s.trim()).filter(Boolean)
+    .map((pair) => {
+      const at = pair.indexOf("=")
+      return at > 0 ? [pair.slice(at + 1), pair.slice(0, at)] as const : undefined
+    })
+    .filter((p): p is readonly [string, string] => p !== undefined),
+)
 
 const store = EventStorePg(dsn) // one pool; same layer value both places
-const App = compose([kernelPlugin], { granted, store })
+const App = compose([kernelPlugin], { granted, principals, store })
 
 const Server = HttpRouter.serve(App).pipe(
   Layer.provide(store),

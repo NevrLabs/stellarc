@@ -28,11 +28,11 @@ const IntSchema = Schema.Finite.check(
   Schema.makeFilter((n) => Number.isInteger(n) || "must be an integer"),
 )
 
-/** Wire shape for an append. `actor` is mandatory (was D12). */
+/** Wire shape for an append. The actor is NOT on the wire — it comes from the
+ *  credential (was D12; see kernel.ts RequestAuth). */
 export const AppendEventSchema = Schema.Struct({
   type: EventNameSchema,
   schemaVersion: IntSchema,
-  actor: Schema.NonEmptyString,
   payload: Schema.Unknown,
 })
 export interface AppendEvent {
