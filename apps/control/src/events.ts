@@ -10,7 +10,7 @@
 // - Postgres is the only production store. The in-memory store exists for
 //   tests only — never point main.ts at it.
 import { Context, Data, Effect, Layer, Redacted, Schema } from "effect"
-import { SqlError } from "@effect/sql"
+import { SqlError } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
 
 /** `pluginId:type` — exactly one colon, namespace lowercase. (was D10) */

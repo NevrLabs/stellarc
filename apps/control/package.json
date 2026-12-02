@@ -10,7 +10,6 @@
   "dependencies": {
     "@effect/platform": "latest",
     "@effect/platform-bun": "latest",
-    "@effect/sql": "latest",
     "@effect/sql-pg": "latest",
     "effect": "latest"
   },
