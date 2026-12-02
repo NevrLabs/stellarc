@@ -11,6 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          # Pin to the Dockerfile's bun — provide-at-outermost wiring verified
+          # on 1.2.0; keep every job on one runtime.
+          bun-version: "1.2.0"
       - run: bun install
       - name: typecheck
         run: bun run typecheck
@@ -38,9 +42,12 @@ jobs:
           --health-retries 30
     env:
       DATABASE_URL: postgres://stellarc:stellarc@127.0.0.1:5432/stellarc
+      STELLARC_CAPS: "events:append"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.0"
       - run: bun install
       - name: boot control plane
         run: |
@@ -54,15 +61,29 @@ jobs:
           exit 1
       - name: append an event over the wire
         run: |
-          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+          out=$(curl -sS -w '\n%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
             -H 'content-type: application/json' \
-            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"e2e":true}}'
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"e2e":true}}')
+          echo "$out"
+          code=$(echo "$out" | tail -1)
+          [ "$code" = "201" ] || { tail -30 /tmp/control.log; exit 1; }
       - name: refuse an anonymous action (was D12)
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
             -H 'content-type: application/json' \
             -d '{"type":"kernel:booted","schemaVersion":1,"actor":"","payload":null}')
           [ "$code" = "400" ] || { echo "expected 400, got $code"; exit 1; }
+      - name: refuse an un-granted capability — second boot, empty allowlist (was D3)
+        run: |
+          DATABASE_URL="$DATABASE_URL" STELLARC_CAPS= PORT=3001 \
+            bun apps/control/src/main.ts > /tmp/control-nogrant.log 2>&1 &
+          echo $! > /tmp/control2.pid
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3001/healthz && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3001/v1/events \
+            -H 'content-type: application/json' \
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{}}')
+          kill "$(cat /tmp/control2.pid)" 2>/dev/null || true
+          [ "$code" = "403" ] || { echo "expected 403, got $code"; cat /tmp/control-nogrant.log; exit 1; }
       - name: read back from Postgres (runtime evidence)
         run: |
           curl -fsS http://127.0.0.1:3000/v1/events | grep -q 'human:ci'
@@ -81,9 +102,11 @@ jobs:
         run: docker compose up --build --wait
       - name: append an event through the container
         run: |
-          curl -fsS -X POST http://127.0.0.1:3000/v1/events \
+          out=$(curl -sS -w '\n%{http_code}' -X POST http://127.0.0.1:3000/v1/events \
             -H 'content-type: application/json' \
-            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"docker":true}}'
+            -d '{"type":"kernel:booted","schemaVersion":1,"actor":"human:ci","payload":{"docker":true}}')
+          echo "$out"
+          [ "$(echo "$out" | tail -1)" = "201" ] || exit 1
           curl -fsS http://127.0.0.1:3000/v1/events | grep -q 'human:ci'
       - name: row readback (runtime evidence)
         if: always()

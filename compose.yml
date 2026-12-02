@@ -16,6 +16,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://stellarc:stellarc@pg:5432/stellarc
+      STELLARC_CAPS: "events:append"
       PORT: "3000"
     ports:
       - "3000:3000"
