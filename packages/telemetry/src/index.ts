@@ -1,7 +1,8 @@
 // Submodule imports only: the package barrel re-exports NodeSdk/WebSdk,
-// which statically import @opentelemetry/sdk-trace-node/-web — optional
-// peers the pinned lockfile does not install — and would make this module
-// unimportable.
+// which statically import @opentelemetry/sdk-trace (a required peer of
+// @effect/opentelemetry 4.2.0, installed by the pinned lockfile). Keeping
+// submodule imports preserves the minimal import surface this module was
+// built on; the composition below stays the deliberate choice.
 import * as OtelLogger from "@effect/opentelemetry/OtelLogger";
 import * as OtelMetrics from "@effect/opentelemetry/OtelMetrics";
 import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
@@ -21,13 +22,13 @@ import {
 	InMemoryMetricExporter,
 	PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
-import type { SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import type { SpanProcessor } from "@opentelemetry/sdk-trace";
 import {
-	BasicTracerProvider,
 	BatchSpanProcessor,
 	InMemorySpanExporter,
 	SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+	TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { Effect, Layer } from "effect";
 
 /** Attribute map type of the otel Resource the SDK layers consume. */
@@ -51,13 +52,14 @@ const resource = (
 /**
  * NodeSdk-equivalent composition, rebuilt from @effect/opentelemetry parts.
  *
- * NodeSdk.layer itself cannot be imported under the pinned lockfile: it
- * statically imports @opentelemetry/sdk-trace-node, which the lockfile does
- * not install (optional peer). Every other building block it composes —
- * Resource, OtelTracer, OtelMetrics, OtelLogger — imports fine, and
- * NodeTracerProvider is a thin subclass of BasicTracerProvider (which
- * sdk-trace-base ships), so the composition below reproduces NodeSdk.layer
- * exactly: same layers, same wiring, same flush/shutdown semantics.
+ * @effect/opentelemetry 4.2.0's NodeSdk statically imports only
+ * @opentelemetry/sdk-trace (the consolidated 3.x package the lockfile
+ * installs), so importing the barrel is no longer blocked as it was on the
+ * 2.x-generation lockfile. The composition is kept anyway — a deps fold
+ * changes pins, not wiring: the 3.x TracerProvider is the renamed
+ * BasicTracerProvider (the same constructor @effect/opentelemetry's own
+ * layerTracerProvider builds), and the composition below still reproduces
+ * NodeSdk.layer: same layers, same wiring, same flush/shutdown semantics.
  */
 const sdkLayer = (config: {
 	resource: Parameters<typeof Resource.configToAttributes>[0];
@@ -83,7 +85,7 @@ const sdkLayer = (config: {
 				return yield* Effect.acquireRelease(
 					Effect.sync(
 						() =>
-							new BasicTracerProvider({
+							new TracerProvider({
 								resource: otelResource,
 								spanProcessors: asArray(
 									config.spanProcessor,
@@ -131,9 +133,9 @@ export const TelemetryLive = (serviceName: string) => {
 	const base = endpoint.replace(/\/$/, "");
 	return sdkLayer({
 		resource: resource(serviceName),
-		spanProcessor: new BatchSpanProcessor(
-			new OTLPTraceExporter({ url: `${base}/v1/traces` }),
-		),
+		spanProcessor: new BatchSpanProcessor({
+			exporter: new OTLPTraceExporter({ url: `${base}/v1/traces` }),
+		}),
 		metricReader: new PeriodicExportingMetricReader({
 			exporter: new OTLPMetricExporter({ url: `${base}/v1/metrics` }),
 		}),
@@ -153,7 +155,7 @@ export const TelemetryTest = () => {
 	const logProcessor = new SimpleLogRecordProcessor({ exporter: logs });
 	const layer = sdkLayer({
 		resource: resource("stellarc-test"),
-		spanProcessor: new SimpleSpanProcessor(spans),
+		spanProcessor: new SimpleSpanProcessor({ exporter: spans }),
 		logRecordProcessor: logProcessor,
 		metricReader: reader,
 	});
