@@ -373,10 +373,8 @@ try {
 			approvals.decide(id, "alpha", human, "accept"),
 			"already_decided",
 		);
-		await rejects(
-			approvals.decide(id, "alpha", human, "cancel"),
-			"already_decided",
-		);
+		await approvals.decide(id, "alpha", human, "cancel");
+		assert.equal((await row(id)).state, "cancelled");
 	});
 	await attempt(
 		"reg-n2-decision-attempt-and-success-events-are-distinct",

@@ -1,5 +1,27 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { Sql, TransactionSql } from "postgres";
+import type { Effect } from "effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+import type { Row, Sql, TransactionSql } from "postgres";
+
+type AdmissionQuery = <Rows extends Row[] = Row[]>(
+	parts: TemplateStringsArray,
+	...params: (string | null)[]
+) => PromiseLike<Rows>;
+
+type RunSql = <A, E>(effect: Effect.Effect<A, E, SqlClient>) => Promise<A>;
+export type AdmissionTransaction = <A>(
+	work: (tx: AdmissionQuery, runSql: RunSql) => Promise<A>,
+) => Promise<A>;
+type ModelShare = { share: string; connection: string; alias: string };
+type ModelPolicy = (
+	runSql: RunSql,
+	actor: Principal,
+) => Promise<boolean | ModelShare>;
+export type CountAdmission = {
+	kind: "call.count";
+	limit: number;
+	windowSeconds: 60;
+};
 
 export class Denied extends Error {
 	constructor(
@@ -46,13 +68,18 @@ type Delegation = {
 	depth: number;
 	fresh: boolean;
 };
-export function gatewayStore(sql: Sql) {
-	const lock = (tx: TransactionSql) =>
-		tx`SELECT pg_advisory_xact_lock(719324821)`;
+const lock = (tx: AdmissionQuery) =>
+	tx`SELECT pg_advisory_xact_lock(719324821)`;
+
+export function gatewayStore(
+	sql: Sql,
+	admission?: AdmissionTransaction,
+	operationScope?: { org: string; scope: string },
+) {
 	// ponytail: one short global authorization lock; shard by org after measured contention.
 	// Every grant/policy/credential mutation and admission uses this lock. Never hold it over I/O.
 	async function audit(
-		tx: TransactionSql,
+		tx: AdmissionQuery,
 		org: string,
 		kind: string,
 		actor: string,
@@ -71,16 +98,11 @@ export function gatewayStore(sql: Sql) {
 			await tx`UPDATE gw_audit_state SET seq=seq+1 WHERE org=${org} RETURNING seq::text`;
 		const [{ id: installation }] = await tx`SELECT id FROM gw_installation`;
 		const id = `${installation}:${org}:${seq}`;
-		await tx`INSERT INTO gw_audit(org,seq,id,kind,actor,subject,request,trace,payload) VALUES (${org},${seq},${id},${kind},${actor},${subject},${request},${trace},${tx.json(extra)})`;
+		await tx`INSERT INTO gw_audit(org,seq,id,kind,actor,subject,request,trace,payload) VALUES (${org},${seq},${id},${kind},${actor},${subject},${request},${trace},${JSON.stringify(extra)}::text::jsonb)`;
 	}
-	async function transaction<A>(
-		fn: (tx: TransactionSql) => Promise<A>,
-	): Promise<A> {
+	async function withAuditGap<A>(run: () => Promise<A>): Promise<A> {
 		try {
-			return (await sql.begin(async (tx) => {
-				await lock(tx);
-				return fn(tx);
-			})) as A;
+			return await run();
 		} catch (error) {
 			if (error instanceof Denied && error.reason === "audit_capacity") {
 				// Separate bounded state update persists the gap after the failed mutation rolled back.
@@ -89,7 +111,27 @@ export function gatewayStore(sql: Sql) {
 			throw error;
 		}
 	}
-	async function principal(tx: TransactionSql, id: string) {
+	function transaction<A>(fn: (tx: TransactionSql) => Promise<A>): Promise<A> {
+		return withAuditGap(
+			async () =>
+				(await sql.begin(async (tx) => {
+					await lock(tx);
+					return fn(tx);
+				})) as A,
+		);
+	}
+	function admissionTransaction<A>(
+		work: (tx: AdmissionQuery, runSql: RunSql) => Promise<A>,
+	) {
+		if (!admission) throw new Denied(503, "unavailable");
+		return withAuditGap(() =>
+			admission(async (tx, runSql) => {
+				await lock(tx);
+				return work(tx, runSql);
+			}),
+		);
+	}
+	async function principal(tx: AdmissionQuery, id: string) {
 		const [p] =
 			await tx`SELECT id,kind,org,permissions FROM gw_principal WHERE id=${id} AND enabled=true`;
 		if (!p) throw new Denied(403, "principal_inactive");
@@ -139,12 +181,23 @@ export function gatewayStore(sql: Sql) {
 	}
 	async function createAgent(operator: string, actions: string[]) {
 		if (
+			!Array.isArray(actions) ||
 			!actions.length ||
-			actions.some((a) => !["llm:stream", "mcp:status"].includes(a))
+			actions.some(
+				(a) =>
+					a !== operationScope?.scope &&
+					!["llm:stream", "mcp:status"].includes(a),
+			)
 		)
 			throw new Denied(400, "invalid_actions");
 		return transaction(async (tx) => {
 			const p = await manage(tx, operator);
+			if (
+				operationScope &&
+				actions.includes(operationScope.scope) &&
+				p.org !== operationScope.org
+			)
+				throw new Denied(403, "scope_denied");
 			const id = crypto.randomUUID();
 			await audit(tx, p.org, "agent.create", operator, id, id, "");
 			await tx`INSERT INTO gw_principal(id,kind,org,permissions) VALUES (${id},'agent',${p.org},${tx.json([...new Set(actions)])})`;
@@ -189,7 +242,7 @@ export function gatewayStore(sql: Sql) {
 			else await tx`UPDATE gw_credential SET revoked=true WHERE id=${id}`;
 		});
 	}
-	async function credential(tx: TransactionSql, raw: string) {
+	async function credential(tx: AdmissionQuery, raw: string) {
 		if (!/^[A-Za-z0-9_-]{43}$/.test(raw))
 			throw new Denied(401, "invalid_credential");
 		const [c] =
@@ -197,7 +250,7 @@ export function gatewayStore(sql: Sql) {
 		if (!c) throw new Denied(401, "invalid_credential");
 		return principal(tx, c.principal);
 	}
-	async function chain(tx: TransactionSql, id: string) {
+	async function chain(tx: AdmissionQuery, id: string) {
 		const result: Delegation[] = [];
 		let next: string | null = id;
 		while (next) {
@@ -285,7 +338,7 @@ export function gatewayStore(sql: Sql) {
 	// Caller must use this store's advisory-locked transaction. No nested begin,
 	// readmission or budget decrement occurs in this shared authority evaluation.
 	async function authorityInTransaction(
-		tx: TransactionSql,
+		tx: AdmissionQuery,
 		raw: string,
 		org: string | undefined,
 		action: string,
@@ -424,8 +477,14 @@ export function gatewayStore(sql: Sql) {
 		trace: string,
 		delegation?: string,
 		admit = true,
+		modelPolicy?: ModelPolicy,
+		countAdmission?: CountAdmission,
 	) {
-		return transaction(async (tx) => {
+		const run = <A>(
+			work: (tx: AdmissionQuery, runSql?: RunSql) => Promise<A>,
+		) =>
+			admission ? admissionTransaction(work) : transaction((tx) => work(tx));
+		return run(async (tx, runSql) => {
 			const authority = await authorityInTransaction(
 				tx,
 				raw,
@@ -446,6 +505,71 @@ export function gatewayStore(sql: Sql) {
 				if (backlog.pending) throw new Denied(503, "terminal_backlog");
 				// ponytail: global 64-run ceiling; per-org quotas after measured contention.
 				if (backlog.running >= 64) throw new Denied(503, "run_capacity");
+			}
+			let modelShare: ModelShare | undefined;
+			if (modelPolicy) {
+				if (!runSql || action !== "llm:stream")
+					throw new Denied(503, "unavailable");
+				const decision = await modelPolicy(runSql, p);
+				if (decision === false) {
+					await audit(
+						tx,
+						targetOrg,
+						"call.deny",
+						p.id,
+						subject,
+						request,
+						trace,
+						{ action, reason: "model_share_denied" },
+						true,
+					);
+					return { error: new Denied(403, "model_share_denied") };
+				}
+				if (decision !== true) modelShare = decision;
+			}
+			if (countAdmission) {
+				if (
+					admit ||
+					!Number.isSafeInteger(countAdmission.limit) ||
+					countAdmission.limit < 1
+				)
+					throw new Denied(500, "invalid_count_admission");
+				const [meter] =
+					await tx`SELECT (count(*) FILTER (WHERE kind=${countAdmission.kind}))::int AS n, coalesce(bool_or(kind='call.deny' AND payload->>'reason'='count_rate_limited'),false) AS denied FROM gw_audit WHERE org=${targetOrg} AND kind IN (${countAdmission.kind},'call.deny') AND actor=${p.id} AND at >= (SELECT clock_timestamp() - (${String(countAdmission.windowSeconds)}::integer * interval '1 second'))`;
+				if (meter.n >= countAdmission.limit) {
+					// One durable denial per actor per window: repeated cheap 429s
+					// must not fill the shared audit backlog and starve admissions.
+					if (meter.denied)
+						return { error: new Denied(429, "count_rate_limited") };
+					await audit(
+						tx,
+						targetOrg,
+						"call.deny",
+						p.id,
+						subject,
+						request,
+						trace,
+						{
+							action,
+							delegation: delegation ?? "",
+							reason: "count_rate_limited",
+						},
+						true,
+					);
+					return { error: new Denied(429, "count_rate_limited") };
+				}
+				await audit(
+					tx,
+					targetOrg,
+					countAdmission.kind,
+					p.id,
+					subject,
+					request,
+					trace,
+					{ action, delegation: delegation ?? "", ...modelShare },
+				);
+			}
+			if (runId) {
 				await audit(
 					tx,
 					targetOrg,
@@ -454,13 +578,13 @@ export function gatewayStore(sql: Sql) {
 					subject,
 					request,
 					trace,
-					{ action, delegation: delegation ?? "", run: runId },
+					{ action, delegation: delegation ?? "", run: runId, ...modelShare },
 				);
 				await tx`INSERT INTO gw_run(id,org,actor,subject,delegation,request,trace,action) VALUES (${runId},${targetOrg},${p.id},${subject},${delegation ?? null},${request},${trace},${action})`;
 				for (const d of ancestors)
 					await tx`UPDATE gw_delegation SET remaining=remaining-1 WHERE id=${d.id}`;
 			}
-			return { principal: p, subject, delegation, runId };
+			return { principal: p, subject, delegation, runId, modelShare };
 		}).then((r) => {
 			if ("error" in r) throw r.error;
 			return r;
@@ -570,6 +694,7 @@ export function gatewayStore(sql: Sql) {
 		recover,
 		securityEvent,
 		transaction,
+		admissionTransaction,
 		audit,
 		sql,
 	};

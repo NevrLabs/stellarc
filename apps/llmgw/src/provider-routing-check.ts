@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import {
 	modelCatalog,
 	ProviderRoutingError,
+	prepareMessagesCountTokensRequest,
 	prepareProviderRequest,
+	providerCountTokensResponse,
 	providerResponse,
 	validateRoutes,
 } from "./provider-routing";
@@ -70,6 +72,20 @@ const anthropic = prepareProviderRequest(
 assert.equal(anthropic.headers.get("x-api-key"), "fixture-only-key");
 assert.equal(anthropic.headers.get("anthropic-version"), "2023-06-01");
 assert.equal(anthropic.headers.has("authorization"), false);
+const countPlan = prepareMessagesCountTokensRequest(
+	routes[1],
+	{ model: "opus", messages: [], system: "fixture" },
+	() => "fixture-only-key",
+);
+assert.equal(
+	countPlan.endpoint,
+	"https://api.anthropic.com/v1/messages/count_tokens",
+);
+assert.equal(countPlan.body.model, "claude-opus-5-5");
+assert.equal(countPlan.body.system, "fixture");
+assert.equal(countPlan.headers.get("accept"), "application/json");
+assert.equal(countPlan.headers.get("x-api-key"), "fixture-only-key");
+assert.equal(countPlan.headers.has("authorization"), false);
 assert.equal(modelCatalog(routes).data[0].context_length, 200000);
 assert.equal("endpoint" in modelCatalog(routes).data[0], false);
 checks++;
@@ -188,14 +204,25 @@ async function response(
 		authorize,
 	});
 }
+const nativeErrorFrame = (
+	protocol: "chat" | "messages" | "responses",
+	reason: string,
+) => {
+	const type = protocol === "chat" ? "server_error" : "api_error";
+	return protocol === "chat"
+		? `data: {"error":{"type":"${type}","message":"${reason}"}}\n\n`
+		: `event: error\ndata: {"type":"error","error":{"type":"${type}","message":"${reason}"}}\n\n`;
+};
 async function fails(
 	protocol: "chat" | "messages" | "responses",
 	wire: string,
+	reason: string,
 ) {
-	await assert.rejects(
-		async () => (await response(protocol, wire)).text(),
-		ProviderRoutingError,
-	);
+	const text = await (await response(protocol, wire)).text();
+	const frame = nativeErrorFrame(protocol, reason);
+	assert.ok(text.endsWith(frame), "exactly one native error frame closes");
+	assert.equal(text.split(frame).length - 1, 1);
+	assert.ok(!text.includes("fixture-secret"));
 	checks++;
 }
 async function within<T>(work: Promise<T>, label: string): Promise<T> {
@@ -407,8 +434,13 @@ async function lifecycleChecks() {
 			release.release();
 			if (mode === "success")
 				assert.equal(await within(reading, mode), "data: [DONE]\n\n");
-			else
+			else if (mode === "abort")
 				await assert.rejects(() => within(reading, mode), ProviderRoutingError);
+			else
+				assert.equal(
+					await within(reading, mode),
+					nativeErrorFrame("chat", "provider_stream_failure"),
+				);
 			assert.equal(finishes, 1);
 			assert.equal(settlements, 1);
 			assert.equal(durable, mode !== "failure");
@@ -526,10 +558,15 @@ async function fetchLifecycleChecks() {
 			else abort.abort();
 			await within(settled.promise, `HTTP ${mode} settlement`);
 			await within(cancelled.promise, `HTTP ${mode} upstream cancellation`);
-			if (mode === "pending" || mode === "finalizer")
+			if (mode === "pending")
 				await assert.rejects(
 					() => within(work, `HTTP ${mode} delivery`),
 					ProviderRoutingError,
+				);
+			else if (mode === "finalizer")
+				assert.equal(
+					await within(work, `HTTP ${mode} delivery`),
+					nativeErrorFrame("chat", "provider_stream_failure"),
 				);
 			else await within(work, `HTTP ${mode} cancellation`);
 			assert.equal(upstream.body?.locked, false);
@@ -574,17 +611,117 @@ try {
 				signal: new AbortController().signal,
 				authorize: async () => {},
 			});
-			await assert.rejects(
-				result.text(),
-				(e: unknown) =>
-					e instanceof ProviderRoutingError &&
-					e.reason === "provider_frame_limit",
+			assert.equal(
+				await result.text(),
+				nativeErrorFrame("chat", "provider_frame_limit"),
 				`70k complete event multiline=${multiline} width=${width}`,
 			);
 			checks++;
 		}
 	}
 	console.log("PASS seam-70k-complete-event-chunk-independent");
+	const deadlineRead = barrier();
+	const deadlineAbort = new AbortController();
+	const deadlineOutcomes: string[] = [];
+	let deadlineCancels = 0;
+	let deadlineSettlements = 0;
+	const deadlineUpstream = new Response(
+		new ReadableStream<Uint8Array>(
+			{
+				pull() {
+					deadlineRead.release();
+				},
+				cancel() {
+					deadlineCancels++;
+				},
+			},
+			{ highWaterMark: 0 },
+		),
+		{ headers: { "content-type": "text/event-stream" } },
+	);
+	const deadlineResult = await providerResponse(
+		deadlineUpstream,
+		"chat",
+		true,
+		{
+			signal: deadlineAbort.signal,
+			authorize: async () => {},
+			finish: async (outcome) => {
+				deadlineOutcomes.push(outcome);
+			},
+			abort: () => deadlineAbort.abort(),
+			settled: () => {
+				deadlineSettlements++;
+			},
+		},
+	);
+	const deadlineWork = deadlineResult.text();
+	void deadlineWork.catch(() => {});
+	await within(deadlineRead.promise, "structured deadline upstream read");
+	deadlineAbort.abort(
+		Object.assign(new Error("request_deadline"), {
+			status: 408,
+			reason: "request_deadline",
+		}),
+	);
+	assert.equal(
+		await within(deadlineWork, "structured deadline frame"),
+		'data: {"error":{"type":"timeout_error","message":"request_deadline"}}\n\n',
+	);
+	assert.equal(deadlineCancels, 1);
+	assert.equal(deadlineSettlements, 1);
+	assert.deepEqual(deadlineOutcomes, ["cancelled"]);
+	checks++;
+	// fetch() registers its abort listener before providerResponse, so a real
+	// upstream body errors with a bare AbortError before the reader is
+	// cancelled; only the structured signal reason can render a timeout frame.
+	const fetchAbort = new AbortController();
+	const fetchRead = barrier();
+	let fetchBody!: ReadableStreamDefaultController<Uint8Array>;
+	const fetchUpstream = new Response(
+		new ReadableStream<Uint8Array>(
+			{
+				start(controller) {
+					fetchBody = controller;
+				},
+				pull() {
+					fetchRead.release();
+				},
+			},
+			{ highWaterMark: 0 },
+		),
+		{ headers: { "content-type": "text/event-stream" } },
+	);
+	fetchAbort.signal.addEventListener(
+		"abort",
+		() => fetchBody.error(new DOMException("aborted", "AbortError")),
+		{ once: true },
+	);
+	const fetchOutcomes: string[] = [];
+	const fetchResult = await providerResponse(fetchUpstream, "messages", true, {
+		signal: fetchAbort.signal,
+		authorize: async () => {},
+		finish: async (outcome) => {
+			fetchOutcomes.push(outcome);
+		},
+		abort: () => fetchAbort.abort(),
+	});
+	const fetchWork = fetchResult.text();
+	void fetchWork.catch(() => {});
+	await within(fetchRead.promise, "fetch-ordered deadline upstream read");
+	fetchAbort.abort(
+		Object.assign(new Error("request_deadline"), {
+			status: 408,
+			reason: "request_deadline",
+		}),
+	);
+	assert.equal(
+		await within(fetchWork, "fetch-ordered deadline frame"),
+		'event: error\ndata: {"type":"error","error":{"type":"timeout_error","message":"request_deadline"}}\n\n',
+	);
+	assert.deepEqual(fetchOutcomes, ["cancelled"]);
+	checks++;
+	console.log("PASS provider-routing-structured-deadline-native-timeout-frame");
 	let finalized = false;
 	const finalResult = await providerResponse(
 		new Response("data: [DONE]\n\n", {
@@ -602,9 +739,9 @@ try {
 			},
 		},
 	);
-	await assert.rejects(
-		finalResult.text(),
-		ProviderRoutingError,
+	assert.equal(
+		await finalResult.text(),
+		nativeErrorFrame("chat", "provider_stream_failure"),
 		"finish then reauthorize before terminal delivery",
 	);
 	assert.equal(finalized, true);
@@ -636,34 +773,48 @@ try {
 		assert.equal(text.includes("[DONE]"), false);
 		checks++;
 	}
-	await fails("chat", 'data: {"choices":[]}\n\n');
+	await fails("chat", 'data: {"choices":[]}\n\n', "provider_incomplete");
 	await fails(
 		"chat",
 		'data: [DONE]\n\ndata: {"error":{"message":"fixture-secret"}}\n\n',
+		"provider_after_terminal",
 	);
 	await fails(
 		"chat",
 		'data: {"error":{"message":"fixture-secret"}}\n\ndata: [DONE]\n\n',
+		"provider_error",
 	);
-	await fails("chat", "data: not-json\n\n");
-	await fails("messages", 'event: error\ndata: {"type":"error"}\n\n');
+	await fails("chat", "data: not-json\n\n", "provider_invalid_json");
+	await fails(
+		"messages",
+		'event: error\ndata: {"type":"error"}\n\n',
+		"provider_error",
+	);
 	await fails(
 		"messages",
 		'data: {"type":"content_block_delta\\ndata: injected"}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+		"provider_event_mismatch",
 	);
 	await fails(
 		"responses",
 		'event: response.failed\ndata: {"type":"response.failed"}\n\n',
+		"provider_error",
 	);
 	await fails(
 		"responses",
 		'event: response.incomplete\ndata: {"type":"response.incomplete"}\n\n',
+		"provider_error",
 	);
 	await fails(
 		"messages",
 		'event: message_stop\ndata: {"type":"content_block_delta"}\n\n',
+		"provider_event_mismatch",
 	);
-	await fails("chat", `data: {"text":"${"x".repeat(65537)}"}\n\n`);
+	await fails(
+		"chat",
+		`data: {"text":"${"x".repeat(65537)}"}\n\n`,
+		"provider_frame_limit",
+	);
 	// Synthetic post-read authorization failure must withhold its bytes.
 	let reads = 0;
 	const revoked = await response(
@@ -674,7 +825,10 @@ try {
 			if (++reads === 2) throw new Error("revoked");
 		},
 	);
-	await assert.rejects(() => revoked.text());
+	assert.equal(
+		await revoked.text(),
+		nativeErrorFrame("chat", "provider_stream_failure"),
+	);
 	checks++;
 	chunks.splice(
 		0,
@@ -689,7 +843,10 @@ try {
 		true,
 		{ signal: new AbortController().signal, authorize: async () => {} },
 	);
-	await assert.rejects(() => oversized.text(), ProviderRoutingError);
+	assert.equal(
+		await oversized.text(),
+		nativeErrorFrame("chat", "upstream_body_limit"),
+	);
 	checks++;
 	status = 429;
 	contentType = "application/json";
@@ -734,11 +891,46 @@ try {
 				),
 				(e: unknown) =>
 					e instanceof ProviderRoutingError &&
-					e.reason === "provider_json_disabled",
+					e.reason ===
+						(protocol === "chat"
+							? "provider_invalid_completion"
+							: protocol === "messages"
+								? "provider_invalid_message"
+								: "provider_json_disabled"),
 			);
 			checks++;
 		}
 	}
+	const messageCompletion = await providerResponse(
+		new Response(
+			JSON.stringify({
+				id: "msg_fixture",
+				type: "message",
+				role: "assistant",
+				model: "upstream-spelling",
+				content: [{ type: "text", text: "fixture" }],
+				usage: { input_tokens: 2, output_tokens: 1 },
+			}),
+			{ headers: { "content-type": "application/json" } },
+		),
+		"messages",
+		false,
+		{
+			signal: new AbortController().signal,
+			authorize: async () => {},
+			rewriteModel: { from: "claude-opus-5-5", to: "opus" },
+		},
+	);
+	assert.equal((await messageCompletion.json()).model, "opus");
+	checks++;
+	const countResult = await providerCountTokensResponse(
+		new Response(JSON.stringify({ input_tokens: 7, extra: "dropped" }), {
+			headers: { "content-type": "application/json" },
+		}),
+		new AbortController().signal,
+	);
+	assert.deepEqual(await countResult.json(), { input_tokens: 7 });
+	checks++;
 	const controller = new AbortController();
 	controller.abort();
 	await assert.rejects(() =>

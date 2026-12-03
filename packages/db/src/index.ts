@@ -60,7 +60,7 @@ const redactStatement = (span: Span): Span => {
 	return span;
 };
 
-const SqlTracing = Layer.unwrap(
+export const SqlTracing = Layer.unwrap(
 	Effect.map(Effect.tracer, (tracer) => {
 		const delegate = tracer.context;
 		return Layer.succeed(

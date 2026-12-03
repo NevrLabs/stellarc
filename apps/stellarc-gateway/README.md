@@ -13,12 +13,102 @@ unchanged.
 |---|---|
 | `POST /orgs/<org>/v1/chat/completions` | the path, checked against the credential |
 | `POST /v1/chat/completions` | the credential |
+| `POST /v1/messages` | the credential |
+| `POST /v1/messages/count_tokens` | the credential |
 | `GET /v1/models` | the credential |
 
-The two `/v1` paths are for clients that only accept a base URL
-(`<origin>/v1`). Both need a credential granted `llm:stream`; a caller-supplied
-org header is ignored. `GET /v1/models` lists only the models the chat path
-accepts (one, today) and admits no run.
+The `/v1` paths are for clients that only accept a base URL
+(`<origin>/v1`). They need a credential granted `llm:stream`; a caller-supplied
+org header is ignored. `POST /v1/messages` accepts the same credential either
+as `Authorization: Bearer <token>` or `x-api-key: <token>`; if both are present
+they must match. With `stream:true` it passes native Anthropic Messages events
+through the same admission, recheck, terminal and abort lifecycle as Chat. With
+`stream` false or omitted it bounds, parses and validates the upstream JSON
+message before completing its run; the client-visible `model` is always the
+configured alias. `POST /v1/messages/count_tokens` uses the same credential
+forms, body limit and fixed upstream header set, but admits no run and debits
+no call. Every admitted count writes one durable `call.count` audit row in the
+same authorization transaction before the upstream send; if that audit cannot
+be written, nothing is sent. Count admissions are limited to 30 per credentialed
+actor per 60 seconds in the org (delegated calls bind the actor, not the
+delegated subject); an excess call is a 429 `count_rate_limited` Anthropic
+`rate_limit_error` with `retry-after` and sends nothing. Only the first excess
+call per actor per window writes `call.deny`; repeats are not audited.
+It requires the same eligible Messages share as a call (current and with calls
+remaining): counting spends nothing but still uses the shared upstream, so an
+exhausted share cannot count without limit. Revoked, expired, exhausted,
+foreign and ungranted shares are denied with no upstream send. It returns
+exactly `{ "input_tokens": n }`. On `/v1/messages`, provider failures
+before headers keep their own status (for example 502 for a wrong upstream
+content type or an oversized upstream body) rather than a generic 503. No caller
+authentication, beta, session or organisation header is forwarded upstream.
+`GET /v1/models` admits no run; when model shares are configured it lists only
+the aliases covered by the caller's current shares.
+
+The Messages route is absent unless configured independently with
+`GATEWAY_MESSAGES_PROVIDER_URL`, `GATEWAY_MESSAGES_PROVIDER_MODEL` and
+`GATEWAY_MESSAGES_PROVIDER_SECRET`; `GATEWAY_MESSAGES_MODEL_ALIAS` is optional
+and defaults to the upstream model. Any one of these variables requires the
+complete set, `GATEWAY_ENABLE_LIVE=approved`, and the existing
+`GATEWAY_MODEL_SHARE_ORG`/`GATEWAY_MODEL_SHARE_CONNECTION` pair. The
+`message_start` model is always replaced with the client alias, whatever the
+upstream spells it. The 30 s request deadline answers 408 `request_deadline`
+(`timeout_error` on Messages) before headers and one native timeout error frame
+after them; the run is recorded as cancelled. A Messages-only configuration leaves Chat in local-fixture
+mode (no inference, no spend).
+
+The model-sharing candidate requires both `GATEWAY_MODEL_SHARE_ORG` and
+`GATEWAY_MODEL_SHARE_CONNECTION` alongside the approved configured provider
+route. In that mode only same-org agents with a current share can see or call
+that model. Set `GATEWAY_MODEL_ALIAS` to retain a client-facing name (for
+example `glm`) while `GATEWAY_PROVIDER_MODEL` names the upstream model (for
+example `glm-5.3`). Without an explicit alias, both names are the same. The
+alias is part of the grant binding; changing it requires a new share. A share
+limits admitted calls, not tokens or spend. Use a new connection ID if the
+upstream project changes, even if the secret handle stays
+the same. Share issue/revoke are internal only; no public management API or
+live provider rollout is enabled by the fixture proof.
+
+## Tool registry
+
+`/mcp` serves the built-in status tool and, when configured, the pinned
+`resend_list_domains` read. Set `GATEWAY_RESEND_ORG`,
+`GATEWAY_RESEND_CONNECTION`, and `GATEWAY_RESEND_SECRET` together. Grant the
+exact operation scope as well as `mcp:status`; the scope binds the org, server
+connection, and checked-in definition. Changing the connection identity or
+revision requires a new grant. The caller cannot select an upstream credential.
+
+### Code mode
+
+`/mcp` also serves `execute`, which takes `{ code }`: one JavaScript program
+over the tools the caller is granted, with Executor-compatible discovery
+(`tools.search`, `tools.search.describe`) and the
+`{ status, execution: { ok, value, error, logs, toolCalls } }` result envelope.
+Tools sit under `tools.stellarc.status` and, when granted,
+`tools.resend.listDomains`. New operations should be added to code mode rather
+than as one more top-level MCP tool.
+
+The program runs in a fresh QuickJS (WASM) runtime with no `fetch`, `process`,
+timers or imports; a host tool call is its only way out. Each call is admitted,
+run-recorded, rechecked and settled exactly as the direct MCP tool, and
+ungranted tools are absent from the program. Before the result is returned, every
+scope read during the program is rechecked, so a revocation during the program
+withholds the whole result. Limits: 20 tool calls, at most 4 in flight (each
+holds an admitted run against the gateway-wide run ceiling), 10 s wall, 100 ms
+per synchronous slice, 32 MiB memory, 64 KiB per value and 16 KiB of logs. The
+pinned QuickJS raises the slice interrupt as an uncatchable error, so a program
+cannot swallow it and spin; `codemode-check.ts` pins that behaviour and must
+pass on any QuickJS upgrade. Tool errors reach the program only as
+`Tool denied or unavailable`. Earlier calls stay in effect after a failure;
+never re-run a failed program blindly.
+A program that calls no tool writes no run or audit row, as with `tools/list`;
+only spans and HTTP logs record it.
+Approval-gated writes are not exposed to code mode yet.
+
+`bun apps/toolgw/src/integration-catalog.ts` from the repository root reads the
+public `integrations.sh` Resend surface and prints a candidate for human review.
+It does not download the linked spec, install tools, or grant access. Installed
+definitions are checked in separately; serving never depends on the catalog.
 
 ## Runnable checks
 
@@ -68,6 +158,10 @@ loopback listener, environment file and
 service unit. Verify runtime cannot access the frozen application database,
 change schema or mutate/delete audit evidence before activation. A migration
 success message alone does not establish these privileges.
+The CLI builds `gw_audit_count_meter` with `CREATE INDEX CONCURRENTLY` (keep
+DDL like it out of `gatewaySchema`). Before the metered runtime serves, confirm
+`SELECT indisvalid FROM pg_index WHERE indexrelid='gw_audit_count_meter'::regclass`
+is true; build it in a quiet window or with a session `lock_timeout`.
 
 The provider defaults to **LOCAL FIXTURE ONLY**. No paid/subscription canary is
 authorized. External MCP proxying, trusted run attribution, public human login,

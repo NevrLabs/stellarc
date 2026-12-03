@@ -9,6 +9,19 @@ provider/catalog requests, credential/config reads, refresh/login, service or DB
 changes were made. Only this report is owned by this lane. Approval/MCP sources
 are untouched. This is not clearance of the R3/R4 cancellation hang or LLM gates.
 
+**2026-12-02 fixture-only implementation update:** native `/v1/messages` now
+accepts non-streaming requests (`stream` false or omitted) through the same
+admission/share/run lifecycle as streaming, validates the bounded upstream JSON
+message before completion, and always rewrites the visible model to the alias.
+`/v1/messages/count_tokens` is also implemented as a zero-spend accounting
+endpoint: it requires an eligible Messages share (current, calls remaining) but
+creates no run and debits no call. Each admitted count is audit-metered durably
+before upstream use and limited to 30 per credentialed actor (not delegated
+subject) per 60 seconds; excess receives 429 `count_rate_limited` with no send.
+Revoked, expired, exhausted, foreign-org/protocol and ungranted actors are
+denied before any upstream send. This closes only those two fixture parity gaps
+and is not provider, deployment or full-client migration evidence.
+
 ### Evidence identity and citation convention
 
 - `H` = `/home/rpw/.hermes/hermes-agent`, Git
@@ -377,8 +390,8 @@ server-side; account/session state is request-local, refresh concurrency belongs
 to that account. Keep ingress credential separate from upstream OAuth. Preserve
 all authority, admission, bounds, abort and durable finish hooks; no loosening of
 generic URL policy or caller header passthrough. Unknown strategy/provider/account
-is unavailable. No count_tokens, compact, GraphQL, hosted search auto-injection,
-usage hub or native Codex ingress inferred from names. Other favorites remain
+is unavailable. No compact, GraphQL, hosted search auto-injection, usage hub
+or native Codex ingress inferred from names. Other favorites remain
 explicit migration blockers until their existing strategy/transport is recovered.
 
 **Acceptance harness — execute ONLY after supervisor recovers builder:**
@@ -411,14 +424,12 @@ explicit migration blockers until their existing strategy/transport is recovered
    discovery, no org leakage and no false capability advertisement. Exercise
    default opus/fallback free selection only after actual strategy metadata is
    available; otherwise record blocked, not pass.
-6. **Nonstream remains disabled now:** assert `stream:false` or omitted is denied
-   before admission and seam returns provider_json_disabled. Then implement its
-   separate authorization/budget/complete-envelope/finalization contract before
-   claiming unchanged Hermes parity: plain Chat .create and auxiliary fallback
-   must return choices[0].message/tool_calls/usage; upstream cc/cx may still stream
-   internally, bounded aggregation waits for native terminal. No successful `{}`,
-   queued/in_progress or partial tool args. The stream-only milestone cannot
-   clear migration, and do not enable nonstream merely for this test.
+6. **Nonstream native Messages is implemented fixture-only:** `stream:false`
+   and omitted are admitted through the existing authorization/budget/run
+   contract; the bounded complete envelope is validated before the run is
+   completed. This does not clear Hermes Chat nonstream or cross-protocol
+   aggregation parity: plain Chat `.create` and auxiliary fallback still require
+   their separate contract, and upstream cc/cx aggregation is not claimed here.
 7. Run full repository lint/typecheck/build plus focused codec/SDK/PG/socket gates,
    with receipts bound to final bytes; supervisor council reviews exact output.
    Real provider permission, private credential provisioning/canary, user-visible
@@ -427,5 +438,5 @@ explicit migration blockers until their existing strategy/transport is recovered
 **Open, specifically:** effective live alias strategy/caps; exact Claude CLI
 wire/path; permitted subscription identity behavior; credential refresh lifecycle;
 opaque reasoning replay on unchanged Chat; all non-cx/cc favorite transports;
-R3/R4 final runtime gates and nonstream lifecycle. None is silently resolved by
+R3/R4 final runtime gates and Chat nonstream lifecycle. None is silently resolved by
 this report. Supervisor retains paused LLM gates; no substitute compute used.

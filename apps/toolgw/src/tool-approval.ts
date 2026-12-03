@@ -129,6 +129,7 @@ export type ClaimRecheck = (
 		binding: string;
 		requestDigest: string;
 	},
+	payload: Readonly<{ identity: FrozenIdentity; args: unknown }>,
 ) => Promise<boolean>;
 
 // F1: result of a transaction that must COMMIT its audit/transition and only
@@ -144,8 +145,9 @@ const positiveInt = (n: unknown) => Number.isInteger(n) && (n as number) > 0;
 export function createToolApprovals(
 	store: GatewayStore,
 	key: Uint8Array,
-	bounds: ToolApprovalBounds,
+	options: ToolApprovalBounds,
 ) {
+	const bounds = Object.freeze({ ...options });
 	if (!(key instanceof Uint8Array) || key.byteLength !== 32)
 		throw new Error("Approval key must be exactly 32 owner-handle bytes");
 	if (
@@ -377,7 +379,10 @@ export function createToolApprovals(
 					// F1: commit the expired transition + audit, then deny.
 					return { refused: new Denied(410, "expired") };
 				}
-				if (row.state !== "pending") throw new Denied(409, "already_decided");
+				// Cancel may withdraw a grant until the same row is claimed for dispatch.
+				const cancellable = action === "cancel" && row.state === "approved";
+				if (row.state !== "pending" && !cancellable)
+					throw new Denied(409, "already_decided");
 				const next =
 					action === "accept"
 						? "approved"
@@ -400,7 +405,7 @@ export function createToolApprovals(
 				// record of the attempt; the miss below persists the F1
 				// expired transition instead.
 				const [accepted] =
-					await tx`UPDATE gw_tool_approval SET state=${next}, decided_by=${human}, decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state='pending' AND expires_at>clock_timestamp() RETURNING id`;
+					await tx`UPDATE gw_tool_approval SET state=${next}, decided_by=${human}, decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state=${row.state} AND expires_at>clock_timestamp() RETURNING id`;
 				if (!accepted) {
 					await markExpired(tx, id, org, row.actor, row.subject, row.run_id);
 					// F1: commit the expired transition + audit, then deny.
@@ -472,14 +477,18 @@ export function createToolApprovals(
 				} catch {
 					throw new Denied(500, "integrity_failure");
 				}
+				const identity = payload?.identity;
 				if (
-					!payload?.identity ||
-					payload.identity.binding !== row.binding ||
-					payload.identity.requestDigest !== row.request_digest ||
-					payload.identity.operation !== row.operation
+					!payload ||
+					!Object.hasOwn(payload, "args") ||
+					!identity ||
+					identity.binding !== row.binding ||
+					identity.requestDigest !== row.request_digest ||
+					identity.operation !== row.operation
 				)
 					throw new Denied(500, "integrity_failure");
-				const allowed = await recheck(tx, record);
+				const released = { identity, args: payload.args };
+				const allowed = await recheck(tx, record, released);
 				if (allowed !== true) {
 					await audited(
 						tx,
@@ -527,8 +536,8 @@ export function createToolApprovals(
 							request: row.run_id,
 							trace: "",
 						},
-						identity: payload.identity,
-						args: payload.args,
+						identity: released.identity,
+						args: released.args,
 					},
 				};
 			},
@@ -651,6 +660,7 @@ export function createToolApprovals(
 	}
 
 	return Object.freeze({
+		claimLeaseSeconds: bounds.claimLeaseSeconds,
 		enqueue,
 		decide,
 		claim,

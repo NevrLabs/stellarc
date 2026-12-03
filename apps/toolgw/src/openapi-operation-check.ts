@@ -199,6 +199,32 @@ try {
 		decision = "allow";
 	});
 	await check(
+		"deferred mutation input is claimed before credentials",
+		async () => {
+			const order: string[] = [];
+			const executor = createOperationExecutor({ resend }, bounds, {
+				resolveCredential: async (handle) => {
+					order.push("credential");
+					assert.equal(handle, "fixture-resend");
+					return `Bearer ${marker}`;
+				},
+				authorize: async (identity) => ({
+					kind: "approved",
+					binding: identity.binding,
+				}),
+			});
+			const result = await executor.executeWithDeferredArgs(
+				"resend",
+				async () => {
+					order.push("input");
+					return { body };
+				},
+			);
+			assert.equal(result.kind, "completed");
+			assert.deepEqual(order, ["input", "credential"]);
+		},
+	);
+	await check(
 		"undeclared effects and POST misclassified none fail closed",
 		async () => {
 			for (const effectClass of [

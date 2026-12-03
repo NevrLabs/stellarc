@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import type { z } from "zod";
+import { z } from "zod";
 
 export type EffectClass =
 	| "none"
@@ -32,7 +32,7 @@ export type OperationDecision = {
 	kind: "allow" | "approved" | "deny" | "requiresApproval";
 	binding: string;
 };
-type Bounds = {
+export type OperationBounds = {
 	requestBytes: number;
 	responseBytes: number;
 	timeoutMillis: number;
@@ -50,7 +50,7 @@ type Hooks = {
 	/** Private server credential lookup/refresh boundary, NOT implemented auth. */
 	resolveCredential: (handle: string, signal: AbortSignal) => Promise<string>;
 };
-type ErrorCode =
+export type OperationErrorCode =
 	| "unknown_operation"
 	| "invalid_arguments"
 	| "request_too_large"
@@ -61,6 +61,7 @@ type ErrorCode =
 	| "upstream_failure"
 	| "invalid_response"
 	| "unavailable";
+type ErrorCode = OperationErrorCode;
 export type OperationOutcome =
 	| { kind: "completed"; status: number; data: unknown }
 	| { kind: "requiresApproval"; identity: OperationIdentity }
@@ -84,6 +85,26 @@ const plain = (v: unknown): v is Record<string, unknown> =>
 const own = (v: object, key: string) => Object.hasOwn(v, key);
 const hasControls = (text: string) =>
 	[...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+
+function canonicalJson(value: unknown): string {
+	if (Array.isArray(value))
+		return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+	if (plain(value))
+		return `{${Object.keys(value)
+			.sort()
+			.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+			.join(",")}}`;
+	if (
+		value === null ||
+		typeof value === "string" ||
+		typeof value === "boolean" ||
+		(typeof value === "number" && Number.isFinite(value))
+	) {
+		const text = JSON.stringify(value);
+		if (text !== undefined) return text;
+	}
+	throw new Error("invalid_config");
+}
 
 // Accept decoded JSON data only; bound before stringify/schema work and refuse
 // getters/toJSON/cycles/prototypes. Network ingress still needs its own byte cap.
@@ -142,11 +163,7 @@ function parameters(input: Record<string, Parameter> | undefined) {
 	return Object.freeze(result);
 }
 
-export function createOperationExecutor(
-	registry: Record<string, OperationPlan>,
-	bounds: Bounds,
-	hooks: Hooks,
-) {
+function validateBounds(bounds: OperationBounds) {
 	const limits = Object.freeze({ ...bounds });
 	if (
 		!Number.isInteger(limits.requestBytes) ||
@@ -160,115 +177,276 @@ export function createOperationExecutor(
 		limits.timeoutMillis > 60000
 	)
 		throw new Error("invalid_config");
+	return limits;
+}
+
+function compileOperation(
+	id: string,
+	p: OperationPlan,
+	limits: Readonly<OperationBounds>,
+) {
+	try {
+		if (
+			!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(id) ||
+			!/^[A-Za-z0-9_.-]{1,128}$/.test(p.revision)
+		)
+			throw new Error();
+		const url = new URL(p.endpoint);
+		if (
+			url.username ||
+			url.password ||
+			url.pathname !== "/" ||
+			url.search ||
+			url.hash ||
+			p.endpoint !== url.origin
+		)
+			throw new Error();
+		if (p.fixtureLoopback === true) {
+			if (
+				url.protocol !== "http:" ||
+				!["127.0.0.1", "[::1]"].includes(url.hostname)
+			)
+				throw new Error();
+		} else {
+			// Production registry pins public DNS names, not arbitrary IPs. DNS
+			// rebinding/private resolution needs deployment egress enforcement.
+			if (
+				url.protocol !== "https:" ||
+				isIP(url.hostname) ||
+				url.hostname.includes(":") ||
+				!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(
+					url.hostname,
+				) ||
+				/(?:^|\.)(?:localhost|local|internal|invalid|test)$/.test(url.hostname)
+			)
+				throw new Error();
+		}
+		if (
+			!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(p.method) ||
+			(p.method === "GET" && p.body)
+		)
+			throw new Error();
+		if (
+			!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=:@/-]|\{[A-Za-z][A-Za-z0-9_]*\})*$/.test(
+				p.pathTemplate,
+			) ||
+			p.pathTemplate.includes("//") ||
+			p.pathTemplate.split("/").some((s) => s === "." || s === "..")
+		)
+			throw new Error();
+		const path = parameters(p.path);
+		const query = parameters(p.query);
+		const names = [...p.pathTemplate.matchAll(/\{([^{}]+)\}/g)].map(
+			(m) => m[1],
+		);
+		if (
+			names.some((n) => !own(path, n)) ||
+			Object.keys(path).some((n) => !names.includes(n))
+		)
+			throw new Error();
+		if (
+			!p.credential ||
+			!["authorization", "x-api-key"].includes(p.credential.header) ||
+			!/^[A-Za-z0-9_.:-]{1,256}$/.test(p.credential.handle)
+		)
+			throw new Error();
+		const effectClass: EffectClass = [
+			"none",
+			"reversible",
+			"compensatable",
+			"irreversible",
+		].includes(p.effectClass ?? "")
+			? (p.effectClass as EffectClass)
+			: "irreversible";
+		const bodySchema = p.body ? canonicalJson(z.toJSONSchema(p.body)) : null;
+		const config = Object.freeze({
+			operation: id,
+			revision: p.revision,
+			endpoint: url.origin,
+			method: p.method,
+			pathTemplate: p.pathTemplate,
+			path,
+			query,
+			bodySchema,
+			credential: Object.freeze({ ...p.credential }),
+			effectClass,
+			fixtureLoopback: p.fixtureLoopback === true,
+			limits,
+		});
+		return Object.freeze({
+			...config,
+			body: p.body,
+			configDigest: digest(JSON.stringify(config)),
+			requiresApproval: p.method !== "GET" || effectClass !== "none",
+		});
+	} catch {
+		throw new Error("invalid_config");
+	}
+}
+
+type CompiledOperation = ReturnType<typeof compileOperation>;
+
+function compileRegistry(
+	registry: Record<string, OperationPlan>,
+	limits: Readonly<OperationBounds>,
+) {
+	const plans = new Map<string, CompiledOperation>();
+	for (const [id, plan] of Object.entries(registry))
+		plans.set(id, compileOperation(id, plan, limits));
+	return plans;
+}
+
+function deepFreeze(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		for (const item of value) deepFreeze(item);
+		Object.freeze(value);
+	} else if (plain(value)) {
+		for (const item of Object.values(value)) deepFreeze(item);
+		Object.freeze(value);
+	}
+	return value;
+}
+
+export type OperationPreparation =
+	| {
+			kind: "prepared";
+			args: unknown;
+			url: URL;
+			body: string | undefined;
+			identity: OperationIdentity;
+	  }
+	| { kind: "error"; code: OperationErrorCode };
+
+type PreparedOperation = Extract<OperationPreparation, { kind: "prepared" }>;
+
+function prepareCompiled(
+	p: CompiledOperation,
+	input: unknown,
+): OperationPreparation {
+	try {
+		const decoded: unknown = JSON.parse(
+			jsonBytes(input, p.limits.requestBytes),
+		);
+		if (
+			!plain(decoded) ||
+			Object.keys(decoded).some((k) => !["path", "query", "body"].includes(k))
+		)
+			fail("invalid_arguments");
+		const args = decoded;
+		function values(key: "path" | "query", rules: typeof p.path) {
+			const v = own(args, key) ? args[key] : {};
+			if (!plain(v) || Object.keys(v).some((k) => !own(rules, k)))
+				fail("invalid_arguments");
+			const entries: [string, string][] = [];
+			const normalized: Record<string, string> = {};
+			for (const [name, rule] of Object.entries(rules)) {
+				if (!own(v, name)) {
+					if (key === "path" || rule.required) fail("invalid_arguments");
+					continue;
+				}
+				const value = v[name];
+				if (!["string", "number", "boolean"].includes(typeof value))
+					fail("invalid_arguments");
+				const text = String(value);
+				if (text.length > rule.maxChars || hasControls(text))
+					fail("invalid_arguments");
+				if (
+					key === "path" &&
+					(!text || text === "." || text === ".." || /[%/\\?#:]/.test(text))
+				)
+					fail("invalid_arguments");
+				entries.push([name, text]);
+				normalized[name] = text;
+			}
+			return { entries, normalized };
+		}
+		const pathValues = values("path", p.path);
+		let path = p.pathTemplate;
+		for (const [name, value] of pathValues.entries)
+			path = path.replaceAll(
+				`{${name}}`,
+				encodeURIComponent(value).replace(
+					/[!'()*]/g,
+					(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+				),
+			);
+		const url = new URL(p.endpoint + path);
+		if (url.origin !== p.endpoint || url.pathname !== path)
+			fail("invalid_arguments");
+		const queryValues = values("query", p.query);
+		for (const [name, value] of queryValues.entries)
+			url.searchParams.set(name, value);
+		const normalizedArgs: Record<string, unknown> = {};
+		if (Object.keys(p.path).length) normalizedArgs.path = pathValues.normalized;
+		if (Object.keys(p.query).length)
+			normalizedArgs.query = queryValues.normalized;
+		let body: string | undefined;
+		if (p.body) {
+			const parsed = p.body.safeParse(args.body);
+			if (!parsed.success) fail("invalid_arguments");
+			normalizedArgs.body = parsed.data;
+			body = jsonBytes(parsed.data, p.limits.requestBytes);
+		} else if (own(args, "body")) fail("invalid_arguments");
+		if (bytes(url.href) + bytes(body ?? "") > p.limits.requestBytes)
+			fail("request_too_large");
+		const requestDigest = digest(JSON.stringify([url.href, body ?? null]));
+		const identity: OperationIdentity = Object.freeze({
+			operation: p.operation,
+			revision: p.revision,
+			method: p.method,
+			effectClass: p.effectClass,
+			requestDigest,
+			binding: digest(JSON.stringify([p.configDigest, requestDigest])),
+		});
+		return {
+			kind: "prepared",
+			args: deepFreeze(normalizedArgs),
+			url,
+			body,
+			identity,
+		};
+	} catch (error) {
+		return {
+			kind: "error",
+			code: error instanceof OperationError ? error.code : "unavailable",
+		};
+	}
+}
+
+// Compile once: callers prepare inside the approval claim's global lock.
+export function operationPreparer(
+	registry: Record<string, OperationPlan>,
+	bounds: OperationBounds,
+) {
+	const plans = compileRegistry(registry, validateBounds(bounds));
+	return (operation: string, input: unknown): OperationPreparation => {
+		const found = plans.get(operation);
+		if (!found) return { kind: "error", code: "unknown_operation" };
+		return prepareCompiled(found, input);
+	};
+}
+
+export function createOperationExecutor(
+	registry: Record<string, OperationPlan>,
+	bounds: OperationBounds,
+	hooks: Hooks,
+) {
+	const limits = validateBounds(bounds);
 	// Capture server callbacks too: later mutation of the supplied object cannot
 	// substitute caller authority or credential providers during an await.
 	const { authorize, resolveCredential } = hooks;
-	const plans = new Map<string, ReturnType<typeof compile>>();
-	function compile(id: string, p: OperationPlan) {
-		try {
-			if (
-				!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(id) ||
-				!/^[A-Za-z0-9_.-]{1,128}$/.test(p.revision)
-			)
-				throw new Error();
-			const url = new URL(p.endpoint);
-			if (
-				url.username ||
-				url.password ||
-				url.pathname !== "/" ||
-				url.search ||
-				url.hash ||
-				p.endpoint !== url.origin
-			)
-				throw new Error();
-			if (p.fixtureLoopback === true) {
-				if (
-					url.protocol !== "http:" ||
-					!["127.0.0.1", "[::1]"].includes(url.hostname)
-				)
-					throw new Error();
-			} else {
-				// Production registry pins public DNS names, not arbitrary IPs. DNS
-				// rebinding/private resolution needs deployment egress enforcement.
-				if (
-					url.protocol !== "https:" ||
-					isIP(url.hostname) ||
-					url.hostname.includes(":") ||
-					!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(
-						url.hostname,
-					) ||
-					/(?:^|\.)(?:localhost|local|internal|invalid|test)$/.test(
-						url.hostname,
-					)
-				)
-					throw new Error();
-			}
-			if (
-				!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(p.method) ||
-				(p.method === "GET" && p.body)
-			)
-				throw new Error();
-			if (
-				!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=:@/-]|\{[A-Za-z][A-Za-z0-9_]*\})*$/.test(
-					p.pathTemplate,
-				) ||
-				p.pathTemplate.includes("//") ||
-				p.pathTemplate.split("/").some((s) => s === "." || s === "..")
-			)
-				throw new Error();
-			const path = parameters(p.path);
-			const query = parameters(p.query);
-			const names = [...p.pathTemplate.matchAll(/\{([^{}]+)\}/g)].map(
-				(m) => m[1],
-			);
-			if (
-				names.some((n) => !own(path, n)) ||
-				Object.keys(path).some((n) => !names.includes(n))
-			)
-				throw new Error();
-			if (
-				!p.credential ||
-				!["authorization", "x-api-key"].includes(p.credential.header) ||
-				!/^[A-Za-z0-9_.:-]{1,256}$/.test(p.credential.handle)
-			)
-				throw new Error();
-			const effectClass: EffectClass = [
-				"none",
-				"reversible",
-				"compensatable",
-				"irreversible",
-			].includes(p.effectClass ?? "")
-				? (p.effectClass as EffectClass)
-				: "irreversible";
-			const config = Object.freeze({
-				operation: id,
-				revision: p.revision,
-				endpoint: url.origin,
-				method: p.method,
-				pathTemplate: p.pathTemplate,
-				path,
-				query,
-				credential: Object.freeze({ ...p.credential }),
-				effectClass,
-				fixtureLoopback: p.fixtureLoopback === true,
-				limits,
-			});
-			return Object.freeze({
-				...config,
-				body: p.body,
-				configDigest: digest(JSON.stringify(config)),
-				requiresApproval: p.method !== "GET" || effectClass !== "none",
-			});
-		} catch {
-			throw new Error("invalid_config");
-		}
-	}
-	for (const [id, plan] of Object.entries(registry))
-		plans.set(id, compile(id, plan));
+	const plans = compileRegistry(registry, limits);
 
-	async function execute(
+	type InputSource =
+		| { kind: "fixed"; input: unknown }
+		| {
+				kind: "deferred";
+				input: (signal: AbortSignal) => Promise<unknown>;
+		  };
+
+	async function run(
 		operation: string,
-		input: unknown,
+		source: InputSource,
 		callerSignal?: AbortSignal,
 	): Promise<OperationOutcome> {
 		const controller = new AbortController();
@@ -309,73 +487,14 @@ export function createOperationExecutor(
 			const found = plans.get(operation);
 			if (!found) fail("unknown_operation");
 			const p = found;
-			const decoded: unknown = JSON.parse(
-				jsonBytes(input, limits.requestBytes),
-			);
-			if (
-				!plain(decoded) ||
-				Object.keys(decoded).some((k) => !["path", "query", "body"].includes(k))
-			)
-				fail("invalid_arguments");
-			const args = decoded;
-			function values(key: "path" | "query", rules: typeof p.path) {
-				const v = own(args, key) ? args[key] : {};
-				if (!plain(v) || Object.keys(v).some((k) => !own(rules, k)))
-					fail("invalid_arguments");
-				const entries: [string, string][] = [];
-				for (const [name, rule] of Object.entries(rules)) {
-					if (!own(v, name)) {
-						if (key === "path" || rule.required) fail("invalid_arguments");
-						continue;
-					}
-					const value = v[name];
-					if (!["string", "number", "boolean"].includes(typeof value))
-						fail("invalid_arguments");
-					const text = String(value);
-					if (text.length > rule.maxChars || hasControls(text))
-						fail("invalid_arguments");
-					if (
-						key === "path" &&
-						(!text || text === "." || text === ".." || /[%/\\?#:]/.test(text))
-					)
-						fail("invalid_arguments");
-					entries.push([name, text]);
-				}
-				return entries;
-			}
-			let path = p.pathTemplate;
-			for (const [name, value] of values("path", p.path))
-				path = path.replaceAll(
-					`{${name}}`,
-					encodeURIComponent(value).replace(
-						/[!'()*]/g,
-						(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-					),
-				);
-			const url = new URL(p.endpoint + path);
-			if (url.origin !== p.endpoint || url.pathname !== path)
-				fail("invalid_arguments");
-			for (const [name, value] of values("query", p.query))
-				url.searchParams.set(name, value);
-			let body: string | undefined;
-			if (p.body) {
-				const parsed = p.body.safeParse(args.body);
-				if (!parsed.success) fail("invalid_arguments");
-				body = jsonBytes(parsed.data, limits.requestBytes);
-			} else if (own(args, "body")) fail("invalid_arguments");
-			if (bytes(url.href) + bytes(body ?? "") > limits.requestBytes)
-				fail("request_too_large");
-			const requestDigest = digest(JSON.stringify([url.href, body ?? null]));
-			const identity: OperationIdentity = Object.freeze({
-				operation,
-				revision: p.revision,
-				method: p.method,
-				effectClass: p.effectClass,
-				requestDigest,
-				binding: digest(JSON.stringify([p.configDigest, requestDigest])),
-			});
+			const prepare = (input: unknown): PreparedOperation => {
+				const prepared = prepareCompiled(p, input);
+				if (prepared.kind === "error") fail(prepared.code);
+				return prepared;
+			};
 			async function gate(
 				phase: "gate" | "dispatch",
+				identity: OperationIdentity,
 			): Promise<OperationOutcome | undefined> {
 				const d = await bounded(() => authorize(identity, phase, signal));
 				checkAbort();
@@ -392,8 +511,15 @@ export function createOperationExecutor(
 				)
 					return { kind: "requiresApproval", identity };
 			}
-			const stopped = await gate("gate");
-			if (stopped) return stopped;
+			let preparation: PreparedOperation | undefined;
+			if (source.kind === "fixed") {
+				preparation = prepare(source.input);
+				const stopped = await gate("gate", preparation.identity);
+				if (stopped) return stopped;
+			} else {
+				if (!p.requiresApproval) fail("denied");
+				preparation = prepare(await bounded(() => source.input(signal)));
+			}
 			const credential = await bounded(() =>
 				resolveCredential(p.credential.handle, signal),
 			);
@@ -409,6 +535,8 @@ export function createOperationExecutor(
 				accept: "application/json",
 				[p.credential.header]: credential,
 			});
+			if (!preparation) fail("unavailable");
+			const { url, body, identity } = preparation;
 			if (body !== undefined) headers.set("content-type", "application/json");
 			if (
 				bytes(url.href) +
@@ -417,7 +545,7 @@ export function createOperationExecutor(
 				limits.requestBytes
 			)
 				fail("request_too_large");
-			const denied = await gate("dispatch");
+			const denied = await gate("dispatch", identity);
 			if (denied) return denied;
 			checkAbort();
 			dispatchedMutation = p.requiresApproval;
@@ -500,5 +628,21 @@ export function createOperationExecutor(
 			callerSignal?.removeEventListener("abort", cancel);
 		}
 	}
-	return Object.freeze({ execute });
+
+	async function execute(
+		operation: string,
+		input: unknown,
+		callerSignal?: AbortSignal,
+	): Promise<OperationOutcome> {
+		return run(operation, { kind: "fixed", input }, callerSignal);
+	}
+
+	async function executeWithDeferredArgs(
+		operation: string,
+		input: (signal: AbortSignal) => Promise<unknown>,
+		callerSignal?: AbortSignal,
+	): Promise<OperationOutcome> {
+		return run(operation, { kind: "deferred", input }, callerSignal);
+	}
+	return Object.freeze({ execute, executeWithDeferredArgs });
 }
