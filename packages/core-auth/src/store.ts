@@ -100,6 +100,33 @@ export function gatewayStore(
 		const id = `${installation}:${org}:${seq}`;
 		await tx`INSERT INTO gw_audit(org,seq,id,kind,actor,subject,request,trace,payload) VALUES (${org},${seq},${id},${kind},${actor},${subject},${request},${trace},${JSON.stringify(extra)}::text::jsonb)`;
 	}
+	// One durable denial per credentialed actor+reason per window: repeated
+	// cheap denials must not fill the shared org audit backlog and starve
+	// admissions. Anonymous (invalid credential) denials are not coalesced.
+	async function deny(
+		tx: AdmissionQuery,
+		org: string,
+		actor: string,
+		subject: string,
+		request: string,
+		trace: string,
+		extra: Record<string, string> & { reason: string },
+	) {
+		const [seen] =
+			await tx`SELECT 1 FROM gw_audit WHERE org=${org} AND kind='call.deny' AND actor=${actor} AND payload->>'reason'=${extra.reason} AND at >= clock_timestamp() - interval '60 seconds' LIMIT 1`;
+		if (!seen)
+			await audit(
+				tx,
+				org,
+				"call.deny",
+				actor,
+				subject,
+				request,
+				trace,
+				extra,
+				true,
+			);
+	}
 	async function withAuditGap<A>(run: () => Promise<A>): Promise<A> {
 		try {
 			return await run();
@@ -398,17 +425,10 @@ export function gatewayStore(
 				}
 			}
 		} catch (error) {
-			await audit(
-				tx,
-				p.org,
-				"call.deny",
-				p.id,
-				subject,
-				request,
-				trace,
-				{},
-				true,
-			);
+			await deny(tx, p.org, p.id, subject, request, trace, {
+				action,
+				reason: error instanceof Denied ? error.reason : "authority_error",
+			});
 			return { error: error as Denied };
 		}
 		return { principal: p, subject, ancestors };
@@ -512,17 +532,10 @@ export function gatewayStore(
 					throw new Denied(503, "unavailable");
 				const decision = await modelPolicy(runSql, p);
 				if (decision === false) {
-					await audit(
-						tx,
-						targetOrg,
-						"call.deny",
-						p.id,
-						subject,
-						request,
-						trace,
-						{ action, reason: "model_share_denied" },
-						true,
-					);
+					await deny(tx, targetOrg, p.id, subject, request, trace, {
+						action,
+						reason: "model_share_denied",
+					});
 					return { error: new Denied(403, "model_share_denied") };
 				}
 				if (decision !== true) modelShare = decision;
@@ -535,27 +548,13 @@ export function gatewayStore(
 				)
 					throw new Denied(500, "invalid_count_admission");
 				const [meter] =
-					await tx`SELECT (count(*) FILTER (WHERE kind=${countAdmission.kind}))::int AS n, coalesce(bool_or(kind='call.deny' AND payload->>'reason'='count_rate_limited'),false) AS denied FROM gw_audit WHERE org=${targetOrg} AND kind IN (${countAdmission.kind},'call.deny') AND actor=${p.id} AND at >= (SELECT clock_timestamp() - (${String(countAdmission.windowSeconds)}::integer * interval '1 second'))`;
+					await tx`SELECT count(*)::int AS n FROM gw_audit WHERE org=${targetOrg} AND kind=${countAdmission.kind} AND actor=${p.id} AND at >= (SELECT clock_timestamp() - (${String(countAdmission.windowSeconds)}::integer * interval '1 second'))`;
 				if (meter.n >= countAdmission.limit) {
-					// One durable denial per actor per window: repeated cheap 429s
-					// must not fill the shared audit backlog and starve admissions.
-					if (meter.denied)
-						return { error: new Denied(429, "count_rate_limited") };
-					await audit(
-						tx,
-						targetOrg,
-						"call.deny",
-						p.id,
-						subject,
-						request,
-						trace,
-						{
-							action,
-							delegation: delegation ?? "",
-							reason: "count_rate_limited",
-						},
-						true,
-					);
+					await deny(tx, targetOrg, p.id, subject, request, trace, {
+						action,
+						delegation: delegation ?? "",
+						reason: "count_rate_limited",
+					});
 					return { error: new Denied(429, "count_rate_limited") };
 				}
 				await audit(

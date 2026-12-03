@@ -731,8 +731,28 @@ try {
 		assert.equal(sendsTo(countTokensEndpoint), sent, label);
 		assert.equal(await denyCount(), denies + 1, label);
 	};
+	const flood = await agent();
+	const floodSends = sendsTo(countTokensEndpoint) + sendsTo(messagesEndpoint);
+	for (let i = 0; i < 5; i++) {
+		const denied = await countTokens(flood);
+		await anthropicError(denied, 403, "permission_error");
+		await anthropicError(await messages(flood), 403, "permission_error");
+	}
+	assert.equal(
+		sendsTo(countTokensEndpoint) + sendsTo(messagesEndpoint),
+		floodSends,
+	);
+	const [floodDenies] =
+		await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='call.deny' AND actor=${flood.principal}`;
+	assert.equal(floodDenies.n, 1);
+	console.log("PASS model-share-denials-coalesced-per-actor-reason-window");
+
 	await expectCountDenied(unshared, "ungranted");
-	await expectCountDenied(chatOnly, "foreign-protocol-share");
+	// Fresh actor: chatOnly's earlier model_share_denied in this window is
+	// already the one durable denial for (actor, reason).
+	const chatOnlyCount = await agent();
+	await chatPolicy.issue("operator", chatOnlyCount.principal, 60, 2);
+	await expectCountDenied(chatOnlyCount, "foreign-protocol-share");
 	const revokedCountAgent = await agent();
 	const revokedCountShare = await messagesPolicy.issue(
 		"operator",
