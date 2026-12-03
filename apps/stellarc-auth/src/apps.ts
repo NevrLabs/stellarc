@@ -1,0 +1,400 @@
+import { randomBytes } from "node:crypto";
+import type { Sql, TransactionSql } from "postgres";
+
+/** A refusal with its HTTP status. Thrown inside a transaction, it rolls the
+ * transaction back, so a refused change leaves nothing behind. */
+export class Refused extends Error {
+	constructor(
+		readonly status: number,
+		readonly reason: string,
+		readonly detail?: Record<string, unknown>,
+	) {
+		super(reason);
+	}
+}
+
+/** App ids the issuer keeps for itself. They can never be provisioned. */
+export const RESERVED_APPS = ["auth", "platform", "system"] as const;
+const APP_ID = /^(?!(?:auth|platform|system)$)[a-z][a-z0-9-]{0,62}$/;
+/** `<app>:<resource>:<action>`. The app prefix must equal the app id. */
+const PERMISSION =
+	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
+const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
+const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_LIST = 256;
+const MAX_REDIRECTS = 16;
+
+export const authSchema = `
+CREATE TABLE IF NOT EXISTS auth_app(app text PRIMARY KEY, audience text UNIQUE NOT NULL, client_id text UNIQUE NOT NULL, manifest jsonb, version integer NOT NULL DEFAULT 0 CHECK (version >= 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+CREATE TABLE IF NOT EXISTS auth_permission(app text NOT NULL REFERENCES auth_app(app) ON DELETE CASCADE, permission text NOT NULL, PRIMARY KEY (app, permission));
+CREATE TABLE IF NOT EXISTS auth_org_ceiling(org_id text NOT NULL, permission text NOT NULL, PRIMARY KEY (org_id, permission));
+CREATE TABLE IF NOT EXISTS auth_role_grant(org_id text NOT NULL, role text NOT NULL, permission text NOT NULL, PRIMARY KEY (org_id, role, permission));
+CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), org_id text UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, kind text NOT NULL, subject text NOT NULL, detail jsonb NOT NULL DEFAULT '{}');
+`;
+
+export type OrgPermissions = { id: string; permissions: string[] };
+type Tx = Sql | TransactionSql;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	!!value && typeof value === "object" && !Array.isArray(value);
+const id = () => randomBytes(16).toString("hex");
+const roles = (value: unknown) =>
+	String(value ?? "")
+		.split(",")
+		.map((role) => role.trim());
+
+function permissions(value: unknown): string[] {
+	if (!Array.isArray(value) || value.length > MAX_LIST)
+		throw new Refused(400, "invalid_permissions");
+	const out: string[] = [];
+	for (const permission of value) {
+		if (typeof permission !== "string" || !PERMISSION.test(permission))
+			throw new Refused(400, "invalid_permissions");
+		out.push(permission);
+	}
+	return [...new Set(out)].sort();
+}
+/** One canonical spelling per audience: a whole-origin audience is the bare
+ * origin (`https://gateway.test`), anything else is the URL as serialized. */
+function audience(value: unknown): string {
+	if (typeof value !== "string" || value.length > 512)
+		throw new Refused(400, "invalid_audience");
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new Refused(400, "invalid_audience");
+	}
+	if (
+		url.protocol !== "https:" ||
+		url.username ||
+		url.password ||
+		url.hash ||
+		url.search
+	)
+		throw new Refused(400, "invalid_audience");
+	return url.pathname === "/" ? url.origin : url.href;
+}
+/** Redirect URIs are matched exactly, so they are stored as given. */
+function redirect(value: unknown): string {
+	if (typeof value !== "string" || value.length > 512)
+		throw new Refused(400, "invalid_redirect");
+	try {
+		const url = new URL(value);
+		if (url.protocol !== "https:" || url.username || url.password || url.hash)
+			throw new Refused(400, "invalid_redirect");
+	} catch (error) {
+		if (error instanceof Refused) throw error;
+		throw new Refused(400, "invalid_redirect");
+	}
+	return value;
+}
+
+export function authApps(
+	sql: Sql,
+	deps: {
+		issuerOrigin: string;
+		hashSecret: (clientSecret: string) => Promise<string>;
+	},
+) {
+	const issuerOrigin = new URL(deps.issuerOrigin).origin;
+
+	async function audit(
+		tx: TransactionSql,
+		actor: string,
+		kind: string,
+		subject: string,
+		detail: Record<string, unknown>,
+	) {
+		await tx`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${tx.json(detail as never)})`;
+	}
+	/** Platform authority is membership of the pinned org with the `owner`
+	 * role, read in the caller's transaction so a revoked owner cannot race a
+	 * change through. */
+	async function requirePlatformOwner(
+		tx: Tx,
+		userId: unknown,
+	): Promise<string> {
+		if (typeof userId !== "string" || !userId)
+			throw new Refused(401, "sign_in_required");
+		const [row] = await tx`
+			SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
+			WHERE m."userId" = ${userId}`;
+		if (!row || !roles(row.role).includes("owner"))
+			throw new Refused(403, "platform_owner_required");
+		return userId;
+	}
+	async function existingOrg(tx: Tx, org: unknown) {
+		if (typeof org !== "string" || !ORG.test(org))
+			throw new Refused(400, "invalid_org");
+		const [row] = await tx`SELECT 1 FROM organization WHERE id = ${org}`;
+		if (!row) throw new Refused(404, "unknown_org");
+		return org;
+	}
+
+	return {
+		isPlatformOwner: (userId: string) =>
+			requirePlatformOwner(sql, userId).then(
+				() => true,
+				() => false,
+			),
+		requirePlatformOwner: (userId: unknown) =>
+			requirePlatformOwner(sql, userId),
+
+		/** Write-once: the same org again is a no-op, another org is refused.
+		 * Owner migration only; the runtime role cannot write the pin. */
+		async pinPlatformOrg(org: string) {
+			await sql.begin(async (tx) => {
+				const orgId = await existingOrg(tx, org);
+				const [pinned] = await tx`
+					INSERT INTO auth_platform(one, org_id) VALUES (true, ${orgId})
+					ON CONFLICT (one) DO NOTHING RETURNING org_id`;
+				if (pinned)
+					await audit(tx, "owner-migration", "platform.pin", orgId, {});
+			});
+			const [row] = await sql`SELECT org_id FROM auth_platform`;
+			if (row?.org_id !== org) throw new Refused(409, "platform_org_pinned");
+		},
+
+		listApps: () => sql`
+			SELECT app, audience, client_id, manifest, version, created_at FROM auth_app ORDER BY app`,
+		audiences: async () =>
+			(await sql`SELECT audience FROM auth_app ORDER BY audience`).map(
+				(row) => row.audience,
+			),
+		appForClient: async (clientId: string) => {
+			const [row] = await sql`
+				SELECT app, audience FROM auth_app WHERE client_id = ${clientId}`;
+			return row
+				? { app: String(row.app), audience: String(row.audience) }
+				: null;
+		},
+
+		/** Platform owner only. One transaction inserts the audience, the
+		 * confidential client, their link, the registry row and the audit row.
+		 * The client secret is returned here and never again. */
+		async provisionApp(
+			actor: unknown,
+			app: unknown,
+			input: { audience?: unknown; redirects?: unknown } = {},
+		) {
+			if (typeof app !== "string" || !APP_ID.test(app))
+				throw new Refused(400, "invalid_app_id");
+			const target = audience(input.audience);
+			if (new URL(target).origin === issuerOrigin)
+				throw new Refused(400, "issuer_audience_refused");
+			const list = input.redirects ?? [];
+			if (!Array.isArray(list) || list.length > MAX_REDIRECTS)
+				throw new Refused(400, "invalid_redirect");
+			const redirectUris = list.map(redirect);
+			const grantTypes = redirectUris.length
+				? ["client_credentials", "authorization_code"]
+				: ["client_credentials"];
+			const clientId = id();
+			const clientSecret = randomBytes(32).toString("base64url");
+			const clientSecretHash = await deps.hashSecret(clientSecret);
+			try {
+				await sql.begin(async (tx) => {
+					const owner = await requirePlatformOwner(tx, actor);
+					await tx`
+						INSERT INTO "oauthResource"(id, identifier, name, "dpopBoundAccessTokensRequired", disabled, "policyVersion", "createdAt", "updatedAt")
+						VALUES (${id()}, ${target}, ${app}, false, false, 1, now(), now())`;
+					// First-party apps: provisioned by the platform owner only,
+					// so a signed-in member is not asked to consent to each one.
+					await tx`
+						INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, disabled, "skipConsent", "requirePKCE", "dpopBoundAccessTokens",
+							"clientCredentialsScopes", scopes, "redirectUris", "grantTypes", "responseTypes",
+							"tokenEndpointAuthMethod", "applicationType", "createdAt", "updatedAt")
+						VALUES (${id()}, ${clientId}, ${clientSecretHash}, ${app}, false, true, true, false,
+							${tx.json(["apps:register"] as never)}, ${tx.json(["openid", "profile", "email"] as never)},
+							${tx.json(redirectUris as never)}, ${tx.json(grantTypes as never)}, ${tx.json((redirectUris.length ? ["code"] : []) as never)},
+							'client_secret_basic', 'web', now(), now())`;
+					// The provider keys the link by the resource's identifier and the
+					// client's clientId, not by row ids.
+					await tx`
+						INSERT INTO "oauthClientResource"(id, "clientId", "resourceId", "createdAt")
+						VALUES (${id()}, ${clientId}, ${target}, now())`;
+					await tx`
+						INSERT INTO auth_app(app, audience, client_id) VALUES (${app}, ${target}, ${clientId})`;
+					await audit(tx, owner, "app.provision", app, {
+						audience: target,
+						client_id: clientId,
+						grant_types: grantTypes,
+						redirect_uris: redirectUris,
+					});
+				});
+			} catch (error) {
+				if ((error as { code?: string }).code !== "23505") throw error;
+				// The transaction is gone; whichever key is now taken names the clash.
+				const [same] = await sql`SELECT 1 FROM auth_app WHERE app = ${app}`;
+				throw new Refused(409, same ? "app_exists" : "audience_taken");
+			}
+			return {
+				app,
+				audience: target,
+				client_id: clientId,
+				client_secret: clientSecret,
+			};
+		},
+
+		/** The app replaces its own permission catalog, identified by its
+		 * client id. `ifMatch` is the current version as an ETag (`"<n>"`) or
+		 * `*`. Removing a permission that an org ceiling or role still grants
+		 * needs it listed in `confirm_removals`; otherwise nothing changes. */
+		async registerManifest(
+			clientId: string,
+			body: unknown,
+			ifMatch?: string,
+		): Promise<{
+			app: string;
+			permissions: string[];
+			version: number;
+			etag: string;
+			removed: string[];
+		}> {
+			const input = isRecord(body) ? body : undefined;
+			if (!input) throw new Refused(400, "invalid_manifest");
+			const next = permissions(input.permissions);
+			const confirmations =
+				input.confirm_removals === undefined ? [] : input.confirm_removals;
+			if (
+				!Array.isArray(confirmations) ||
+				confirmations.some((c) => typeof c !== "string")
+			)
+				throw new Refused(400, "invalid_confirm_removals");
+			return sql.begin(async (tx) => {
+				const [row] = await tx`
+					SELECT app, version, manifest FROM auth_app WHERE client_id = ${clientId} FOR UPDATE`;
+				// Not a registered client.
+				if (!row) throw new Refused(403, "app_client_mismatch");
+				const app = String(row.app);
+				if (next.some((p) => !p.startsWith(`${app}:`)))
+					throw new Refused(400, "invalid_permissions");
+				const version = Number(row.version);
+				const current: unknown = row.manifest?.permissions ?? [];
+				if (
+					!Array.isArray(current) ||
+					current.some((p) => typeof p !== "string")
+				)
+					throw new Error("Stored manifest is not a permission list");
+				if (ifMatch === undefined)
+					throw new Refused(428, "precondition_required");
+				if (ifMatch !== "*" && ifMatch !== `"${version}"`)
+					throw new Refused(412, "precondition_failed");
+				const removed = (current as string[]).filter((p) => !next.includes(p));
+				if (removed.length) {
+					const granted = await tx`
+						SELECT permission FROM (
+							SELECT permission FROM auth_org_ceiling WHERE permission = ANY(${removed}::text[])
+							UNION
+							SELECT permission FROM auth_role_grant WHERE permission = ANY(${removed}::text[])
+						) still_granted`;
+					const unconfirmed = granted
+						.map((g) => String(g.permission))
+						.filter((p) => !(confirmations as string[]).includes(p))
+						.sort();
+					if (unconfirmed.length)
+						throw new Refused(409, "removal_unconfirmed", {
+							permissions: unconfirmed,
+						});
+				}
+				await tx`DELETE FROM auth_permission WHERE app = ${app}`;
+				for (const permission of next)
+					await tx`INSERT INTO auth_permission(app, permission) VALUES (${app}, ${permission})`;
+				await tx`
+					UPDATE auth_app SET manifest = ${tx.json({ permissions: next } as never)}, version = version + 1
+					WHERE app = ${app}`;
+				await audit(tx, `client:${clientId}`, "app.manifest", app, {
+					permissions: next,
+					removed,
+					version: version + 1,
+				});
+				return {
+					app,
+					permissions: next,
+					version: version + 1,
+					etag: `"${version + 1}"`,
+					removed,
+				};
+			});
+		},
+
+		/** Platform owner only. Replaces the org's ceiling: what the org may
+		 * ever be granted. An org with no rows is granted nothing. */
+		async setCeiling(actor: unknown, org: unknown, list: unknown) {
+			const ceiling = permissions(list);
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				const orgId = await existingOrg(tx, org);
+				await tx`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
+				for (const permission of ceiling)
+					await tx`INSERT INTO auth_org_ceiling(org_id, permission) VALUES (${orgId}, ${permission})`;
+				await audit(tx, owner, "org.ceiling", orgId, { permissions: ceiling });
+				return { org: orgId, permissions: ceiling };
+			});
+		},
+
+		/** Platform owner only. Replaces what one role name grants in an org.
+		 * Members hold role names in Better Auth's `member.role`. */
+		async setRoleGrants(
+			actor: unknown,
+			org: unknown,
+			role: unknown,
+			list: unknown,
+		) {
+			if (typeof role !== "string" || !ROLE.test(role))
+				throw new Refused(400, "invalid_role");
+			const grants = permissions(list);
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				const orgId = await existingOrg(tx, org);
+				await tx`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
+				for (const permission of grants)
+					await tx`INSERT INTO auth_role_grant(org_id, role, permission) VALUES (${orgId}, ${role}, ${permission})`;
+				await audit(tx, owner, "org.role_grants", `${orgId}/${role}`, {
+					permissions: grants,
+				});
+				return { org: orgId, role, permissions: grants };
+			});
+		},
+
+		/** Per org where the user is a member: the member's role grants ∩ the
+		 * app's registered catalog ∩ the org ceiling. An org left with nothing
+		 * is omitted, so an org without ceiling rows has no entry at all. */
+		async effectivePermissions(
+			userId: string,
+			target: string,
+		): Promise<OrgPermissions[]> {
+			const rows = await sql`
+				WITH member_orgs AS (
+					SELECT m."organizationId" AS org, m.role FROM member m WHERE m."userId" = ${userId}
+				), granted AS (
+					SELECT g.org_id AS org, g.permission
+					FROM auth_role_grant g
+					JOIN member_orgs m ON m.org = g.org_id
+					WHERE strpos(',' || replace(m.role, ' ', '') || ',', ',' || g.role || ',') > 0
+				)
+				SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
+				FROM granted x
+				JOIN auth_app a ON a.audience = ${target}
+				WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
+					AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
+				GROUP BY x.org ORDER BY x.org`;
+			return rows.map((row) => ({
+				id: String(row.org),
+				permissions: row.permissions as string[],
+			}));
+		},
+
+		/** A refusal that is itself the event: its own transaction, so it is
+		 * committed even though the request is refused. */
+		record: (
+			kind: string,
+			actor: string,
+			subject: string,
+			detail: Record<string, unknown>,
+		) =>
+			sql`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${sql.json(detail as never)})`,
+	};
+}

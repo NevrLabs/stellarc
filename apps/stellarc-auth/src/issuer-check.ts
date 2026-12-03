@@ -1,0 +1,1558 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { connect } from "node:net";
+import { createAuthEndpoint } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
+import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
+import { Pool } from "pg";
+import postgres from "postgres";
+import { z } from "zod";
+import { authApps, Refused } from "./apps";
+import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { stellarcAuthApp } from "./main";
+import { migrateAuth } from "./migrate";
+
+// Disposable PostgreSQL only. Every token is issued and verified by the local
+// issuer; nothing here reaches a live IdP, a deploy or a shared credential.
+const origin = "https://auth.invalid";
+const secret = "issuer-check-secret-0123456789-abcdefghijklmnopqrstuvwxyz";
+const callback = "https://gateway.test/callback";
+const required = (name: string) => {
+	const value = process.env[name];
+	if (typeof value !== "string" || !value) throw new Error(`${name} required`);
+	return value;
+};
+const ownerDsn = required("SPIKE_OWNER_DSN");
+const runtimeDsn = required("SPIKE_RUNTIME_DSN");
+const runtimeUrl = new URL(runtimeDsn);
+const roleName = decodeURIComponent(runtimeUrl.username);
+const rolePassword = decodeURIComponent(runtimeUrl.password);
+if (!/^[a-z_][a-z0-9_]{0,62}$/.test(roleName) || !rolePassword)
+	throw new Error("SPIKE_RUNTIME_DSN must name a role and a password");
+const owner = postgres(ownerDsn, { max: 2, onnotice: () => {} });
+const runtime = postgres(runtimeDsn, { max: 2, onnotice: () => {} });
+const ownerPool = new Pool({ connectionString: ownerDsn, max: 2 });
+
+type Client = {
+	app: string;
+	audience: string;
+	client_id: string;
+	client_secret: string;
+};
+type Issuer = ReturnType<typeof stellarcIssuer>;
+type App = Awaited<ReturnType<typeof stellarcAuthApp>>;
+let started: App | undefined;
+const live = () => {
+	if (!started) throw new Error("issuer not started");
+	return started;
+};
+
+// Test-only session creation through the Better Auth internal adapter, as a
+// server-only endpoint: it is never registered on the HTTP router.
+const fixture = {
+	id: "issuer-check-fixture",
+	endpoints: {
+		checkSession: createAuthEndpoint.serverOnly(
+			{
+				method: "POST",
+				requireHeaders: true,
+				body: z.object({ userId: z.string().min(1) }),
+			},
+			async (ctx) => {
+				const session = await ctx.context.internalAdapter.createSession(
+					ctx.body.userId,
+					false,
+				);
+				const user = await ctx.context.internalAdapter.findUserById(
+					ctx.body.userId,
+				);
+				if (!user) throw new Error("unknown fixture user");
+				await setSessionCookie(ctx, { session, user }, false);
+				return ctx.json({ ok: true });
+			},
+		),
+	},
+};
+const env = {
+	STELLARC_AUTH_ORIGIN: origin,
+	STELLARC_AUTH_SECRET: secret,
+	STELLARC_AUTH_DATABASE_URL: runtimeDsn,
+};
+const build = () => stellarcAuthApp(env, { plugins: [fixture] });
+
+type Call = { body?: unknown; headers?: Record<string, string> };
+async function call(method: string, path: string, init: Call = {}) {
+	const headers = new Headers(init.headers);
+	let body: string | undefined;
+	if (typeof init.body === "string") body = init.body;
+	else if (init.body !== undefined) {
+		headers.set("content-type", "application/json");
+		body = JSON.stringify(init.body);
+	}
+	return live().handler(
+		new Request(`${origin}${path}`, { method, headers, body }),
+	);
+}
+const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
+/** Status first; the body is read only to explain a wrong one. */
+async function expect(r: Response, status: number) {
+	if (r.status !== status)
+		throw new assert.AssertionError({
+			message: `${r.status} (expected ${status}) ${await r.text()}`,
+			expected: status,
+			actual: r.status,
+		});
+	return r;
+}
+
+async function cookie(userId: string) {
+	const api = live().auth.api as unknown as {
+		checkSession(args: {
+			body: { userId: string };
+			headers: Headers;
+			asResponse: true;
+		}): Promise<Response>;
+	};
+	const r = await api.checkSession({
+		body: { userId },
+		headers: new Headers(),
+		asResponse: true,
+	});
+	await expect(r, 200);
+	const value = r.headers
+		.getSetCookie()
+		.map((c) => c.split(";")[0])
+		.join("; ");
+	assert.ok(value.includes("session_token="), "fixture session cookie");
+	return value;
+}
+// Bootstrap identity rows are written through the owner role's adapter.
+async function create(
+	issuer: Issuer,
+	model: "user" | "organization" | "member",
+	data: Record<string, unknown>,
+) {
+	// forceAllowId: the adapter otherwise generates its own id and drops ours.
+	await (await issuer.auth.$context).adapter.create({
+		model,
+		data,
+		forceAllowId: true,
+	});
+}
+const basic = (client: Client) =>
+	`Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`;
+const form = (params: Record<string, string>) =>
+	new URLSearchParams(params).toString();
+async function token(
+	client: Client,
+	params: Record<string, string>,
+	status = 200,
+) {
+	const r = await call("POST", "/api/auth/oauth2/token", {
+		headers: {
+			authorization: basic(client),
+			"content-type": "application/x-www-form-urlencoded",
+		},
+		body: form(params),
+	});
+	const raw = await r.text();
+	assert.equal(r.status, status, raw);
+	return JSON.parse(raw) as Record<string, unknown>;
+}
+async function machine(client: Client) {
+	const t = await token(client, {
+		grant_type: "client_credentials",
+		resource: client.audience,
+		scope: "apps:register",
+	});
+	assert.equal(typeof t.access_token, "string");
+	return t.access_token as string;
+}
+const decision = (caller: string, bearer: string, org: string) =>
+	call("POST", "/v1/decisions/authorization", {
+		headers: { authorization: `Bearer ${caller}` },
+		body: { token: bearer, org },
+	});
+const manifest = (
+	bearer: string,
+	app: string,
+	body: unknown,
+	ifMatch?: string,
+) =>
+	call("PUT", `/v1/apps/${app}/manifest`, {
+		headers: {
+			authorization: `Bearer ${bearer}`,
+			...(ifMatch ? { "if-match": ifMatch } : {}),
+		},
+		body,
+	});
+
+let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
+const claims = (bearer: string, audience?: string) => {
+	if (!jwks) throw new Error("issuer not started");
+	return jwtVerify(bearer, jwks, {
+		issuer: origin,
+		algorithms: ["EdDSA"],
+		clockTolerance: 0,
+		...(audience ? { audience } : {}),
+	}).then((v) => v.payload);
+};
+
+async function authorize(
+	client: Client,
+	session: string,
+	options: {
+		resource?: string;
+		redirect?: string;
+		query?: Record<string, string>;
+	} = {},
+) {
+	const verifier = randomBytes(32).toString("base64url");
+	const nonce = randomBytes(12).toString("hex");
+	const url = new URL("/api/auth/oauth2/authorize", origin);
+	url.search = new URLSearchParams({
+		response_type: "code",
+		client_id: client.client_id,
+		redirect_uri: options.redirect ?? callback,
+		scope: "openid",
+		state: "fixture-state",
+		nonce,
+		code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+		code_challenge_method: "S256",
+		resource: options.resource ?? client.audience,
+		...options.query,
+	}).toString();
+	const r = await call("GET", `${url.pathname}${url.search}`, {
+		headers: { cookie: session },
+	});
+	await expect(r, 302);
+	const location = r.headers.get("location");
+	assert.ok(location, "authorize must redirect");
+	return { verifier, nonce, target: new URL(location, origin) };
+}
+async function code(client: Client, session: string, resource?: string) {
+	const a = await authorize(client, session, { resource });
+	assert.equal(
+		`${a.target.origin}${a.target.pathname}`,
+		callback,
+		a.target.toString(),
+	);
+	assert.equal(a.target.searchParams.get("state"), "fixture-state");
+	assert.equal(a.target.searchParams.get("iss"), origin);
+	const value = a.target.searchParams.get("code");
+	assert.ok(value, "authorization code");
+	return { code: value, verifier: a.verifier, nonce: a.nonce };
+}
+const exchange = (
+	client: Client,
+	c: { code: string; verifier: string },
+	status = 200,
+) =>
+	token(
+		client,
+		{
+			grant_type: "authorization_code",
+			code: c.code,
+			code_verifier: c.verifier,
+			redirect_uri: callback,
+			resource: client.audience,
+		},
+		status,
+	);
+
+try {
+	// 1. Owner migrate: registry tables, Better Auth tables, one signing key,
+	//    and grants for the runtime role.
+	await owner.unsafe(
+		`CREATE ROLE "${roleName}" LOGIN PASSWORD '${rolePassword.replaceAll("'", "''")}'`,
+	);
+	const migrate = () =>
+		migrateAuth({
+			origin,
+			secret,
+			database: ownerPool,
+			sql: owner,
+			runtimeRole: roleName,
+		});
+	await migrate();
+	const [keys] = await owner`SELECT count(*)::int AS n FROM jwks`;
+	assert.ok((keys?.n ?? 0) >= 1, "owner migrate must provision a signing key");
+	// Safe to run again: no second signing key, the grants re-applied.
+	await migrate();
+	const [rekeys] = await owner`SELECT count(*)::int AS n FROM jwks`;
+	assert.equal(rekeys?.n, keys?.n, "a second migrate mints no key");
+	await runtime`SELECT 1 FROM auth_platform`;
+	await runtime`SELECT 1 FROM jwks`;
+	console.log("PASS owner-migrate-runtime-grants-and-signing-key");
+
+	// 2. Startup refusals: http origin, owner connection, unpinned platform org.
+	await assert.rejects(
+		stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_ORIGIN: "http://auth.invalid" },
+			{ plugins: [fixture] },
+		),
+		/https origin/i,
+	);
+	await assert.rejects(
+		stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_ORIGIN: "http://127.0.0.1:1439" },
+			{ plugins: [fixture] },
+		),
+		/https origin/i,
+	);
+	await assert.rejects(build(), /platform org/i);
+	await assert.rejects(
+		stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_DATABASE_URL: ownerDsn },
+			{ plugins: [fixture] },
+		),
+		/privileges/i,
+	);
+	// Loopback development is an explicit flag, and it admits only loopback:
+	// it passes the origin check and nothing else.
+	await assert.rejects(
+		stellarcAuthApp(
+			{
+				...env,
+				STELLARC_AUTH_ORIGIN: "http://auth.invalid",
+				STELLARC_AUTH_LOOPBACK_DEV: "1",
+			},
+			{ plugins: [fixture] },
+		),
+		/https origin/i,
+	);
+	await assert.rejects(
+		stellarcAuthApp(
+			{
+				...env,
+				STELLARC_AUTH_ORIGIN: "http://127.0.0.1:1439",
+				STELLARC_AUTH_LOOPBACK_DEV: "1",
+				STELLARC_AUTH_DATABASE_URL: ownerDsn,
+			},
+			{ plugins: [fixture] },
+		),
+		/privileges/i,
+	);
+	await assert.rejects(
+		stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_SECRET: "short" },
+			{ plugins: [fixture] },
+		),
+		/32 characters/,
+	);
+	await assert.rejects(
+		stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_DATABASE_URL: undefined },
+			{ plugins: [fixture] },
+		),
+		/Missing STELLARC_AUTH_DATABASE_URL/,
+	);
+	console.log(
+		"PASS startup-refuses-http-origin-owner-unpinned-org-and-bad-config",
+	);
+
+	// 3. Bootstrap as the owner role: platform org, owner, members, the pin.
+	const bootstrap: Issuer = stellarcIssuer({
+		origin,
+		secret,
+		database: ownerPool,
+		resources: [],
+		isPlatformOwner: async () => false,
+		effectivePermissions: async () => [],
+		plugins: [fixture],
+	});
+	const now = new Date();
+	await create(bootstrap, "user", {
+		id: "owner-user",
+		name: "Owner",
+		email: "owner@identity.invalid",
+		emailVerified: true,
+		createdAt: now,
+		updatedAt: now,
+	});
+	await create(bootstrap, "user", {
+		id: "bob",
+		name: "Bob",
+		email: "bob@identity.invalid",
+		emailVerified: true,
+		createdAt: now,
+		updatedAt: now,
+	});
+	await create(bootstrap, "user", {
+		id: "alice",
+		name: "Alice",
+		email: "alice@identity.invalid",
+		emailVerified: true,
+		createdAt: now,
+		updatedAt: now,
+	});
+	await create(bootstrap, "organization", {
+		id: "platform-org",
+		name: "Stellarc",
+		slug: "platform",
+		createdAt: now,
+	});
+	await create(bootstrap, "organization", {
+		id: "acme",
+		name: "Acme",
+		slug: "acme",
+		createdAt: now,
+	});
+	await create(bootstrap, "member", {
+		organizationId: "platform-org",
+		userId: "owner-user",
+		role: "owner",
+		createdAt: now,
+	});
+	// Platform-org membership without the owner role is not platform authority.
+	await create(bootstrap, "member", {
+		organizationId: "platform-org",
+		userId: "bob",
+		role: "member",
+		createdAt: now,
+	});
+	await create(bootstrap, "member", {
+		organizationId: "acme",
+		userId: "alice",
+		role: "engineer",
+		createdAt: now,
+	});
+	const ownerApps = authApps(owner, {
+		issuerOrigin: origin,
+		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+	});
+	await ownerApps.pinPlatformOrg("platform-org");
+	// The pin is write-once: a different, existing org is refused.
+	await assert.rejects(
+		ownerApps.pinPlatformOrg("acme"),
+		(e: unknown) => e instanceof Refused && e.status === 409,
+	);
+	// Re-running the migrate with the same pin changes nothing.
+	await migrateAuth({
+		origin,
+		secret,
+		database: ownerPool,
+		sql: owner,
+		runtimeRole: roleName,
+		platformOrg: "platform-org",
+	});
+	const [pins] = await owner`SELECT count(*)::int AS n FROM auth_platform`;
+	const [pinAudits] = await owner`
+		SELECT count(*)::int AS n FROM auth_audit WHERE kind = 'platform.pin'
+	`;
+	assert.equal(pins?.n, 1);
+	assert.equal(pinAudits?.n, 1, "the pin is recorded once");
+	started = await build();
+	jwks = createRemoteJWKSet(new URL("/api/auth/jwks", origin), {
+		[customFetch]: (input, init) => live().handler(new Request(input, init)),
+	});
+	const apps = live().apps;
+	assert.deepEqual(await apps.effectivePermissions("owner-user", origin), []);
+	console.log("PASS bootstrap-pins-platform-org-and-platform-owner");
+
+	// 4. Provision gateway: secret once, client linked only to its resource.
+	const ownerCookie = await cookie("owner-user");
+	const as = (headers: Record<string, string>) => ({ origin, ...headers });
+	const provision = (body: unknown, headers: Record<string, string>) =>
+		call("POST", "/v1/apps", { headers, body });
+	const provisioned = await provision(
+		{ app: "gateway", audience: "https://gateway.test", redirects: [callback] },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(provisioned, 201);
+	const gateway = (await provisioned.json()) as Client;
+	assert.equal(gateway.app, "gateway");
+	assert.equal(gateway.audience, "https://gateway.test");
+	assert.ok(/^[0-9a-f]{32}$/.test(gateway.client_id), "client id shape");
+	assert.ok(gateway.client_secret.length >= 40, "client secret entropy");
+	const listed = await call("GET", "/v1/apps", {
+		headers: { cookie: ownerCookie },
+	});
+	await expect(listed, 200);
+	const list = (await json(listed)).apps as Record<string, unknown>[];
+	assert.equal(list.length, 1);
+	assert.equal(list[0]?.app, "gateway");
+	assert.ok(!JSON.stringify(list).includes(gateway.client_secret));
+	const twice = await provision(
+		{ app: "gateway", audience: "https://gateway.test" },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(twice, 409);
+	assert.ok(!(await twice.text()).includes(gateway.client_secret));
+	const [client] = await owner`
+		SELECT "tokenEndpointAuthMethod","requirePKCE","grantTypes","redirectUris",
+			"clientSecret","clientCredentialsScopes","skipConsent" FROM "oauthClient"
+		WHERE "clientId"=${gateway.client_id}`;
+	assert.equal(client?.tokenEndpointAuthMethod, "client_secret_basic");
+	assert.equal(client?.requirePKCE, true);
+	assert.equal(client?.skipConsent, true);
+	assert.deepEqual([...(client?.grantTypes ?? [])].sort(), [
+		"authorization_code",
+		"client_credentials",
+	]);
+	assert.deepEqual(client?.redirectUris, [callback]);
+	assert.deepEqual(client?.clientCredentialsScopes, ["apps:register"]);
+	assert.notEqual(client?.clientSecret, gateway.client_secret);
+	assert.equal(
+		client?.clientSecret,
+		hashClientSecret(secret, gateway.client_secret),
+	);
+	const links = await owner`
+		SELECT l."resourceId" AS audience, r.id IS NOT NULL AS registered
+		FROM "oauthClientResource" l LEFT JOIN "oauthResource" r ON r.identifier = l."resourceId"
+		WHERE l."clientId"=${gateway.client_id}`;
+	assert.deepEqual(
+		links.map((l) => ({ ...l })),
+		[{ audience: "https://gateway.test", registered: true }],
+	);
+	const [appRow] =
+		await owner`SELECT client_id FROM auth_app WHERE app='gateway'`;
+	assert.equal(appRow?.client_id, gateway.client_id);
+	console.log("PASS provision-gateway-secret-once-linked-only-to-its-resource");
+
+	// 5. Provision refusals.
+	const bobCookie = await cookie("bob");
+	const stranger = await provision(
+		{ app: "x", audience: "https://x.test" },
+		as({ cookie: bobCookie }),
+	);
+	await expect(stranger, 403);
+	assert.equal((await json(stranger)).error, "platform_owner_required");
+	assert.equal(
+		(await provision({ app: "x", audience: "https://x.test" }, as({}))).status,
+		401,
+	);
+	assert.equal(
+		(
+			await provision(
+				{ app: "x", audience: "https://x.test" },
+				{ cookie: ownerCookie },
+			)
+		).status,
+		403,
+		"a cookie-authenticated mutation without an origin header is refused",
+	);
+	assert.equal(
+		(
+			await provision(
+				{ app: "x", audience: "https://x.test" },
+				{ cookie: ownerCookie, origin: "https://foreign.invalid" },
+			)
+		).status,
+		403,
+	);
+	for (const [body, reason] of [
+		[{ app: "auth", audience: "https://x.test" }, "invalid_app_id"],
+		[{ app: "platform", audience: "https://x.test" }, "invalid_app_id"],
+		[{ app: "system", audience: "https://x.test" }, "invalid_app_id"],
+		[{ app: "Gateway", audience: "https://x.test" }, "invalid_app_id"],
+		[{ app: "x", audience: "http://x.test" }, "invalid_audience"],
+		[{ app: "x", audience: `${origin}/api` }, "issuer_audience_refused"],
+		[{ app: "x", audience: "https://user:pw@x.test" }, "invalid_audience"],
+		[{ app: "x", audience: "https://x.test?tenant=a" }, "invalid_audience"],
+		[
+			{ app: "x", audience: "https://x.test", redirects: ["http://x.test/cb"] },
+			"invalid_redirect",
+		],
+	] as const) {
+		const r = await provision(body, as({ cookie: ownerCookie }));
+		await expect(r, 400);
+		assert.equal((await json(r)).error, reason, JSON.stringify(body));
+	}
+	// One spelling per audience: a whole-origin audience is the bare origin,
+	// so the other spelling is the same app, not a second one.
+	const normalized = await provision(
+		{ app: "root", audience: "https://root.test/" },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(normalized, 201);
+	assert.equal((await normalized.json()).audience, "https://root.test");
+	const respelled = await provision(
+		{ app: "root-again", audience: "https://root.test" },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(respelled, 409);
+	assert.equal((await json(respelled)).error, "audience_taken");
+	assert.equal(
+		(
+			await call("GET", "/v1/apps", {
+				headers: { cookie: ownerCookie, "sec-fetch-site": "cross-site" },
+			})
+		).status,
+		403,
+	);
+	console.log("PASS provision-refuses-non-owner-reserved-and-insecure-input");
+
+	// 6. Manifest registration by the app's own client_credentials token.
+	const gatewayToken = await machine(gateway);
+	const machineClaims = await claims(gatewayToken);
+	assert.equal(machineClaims.aud, "https://gateway.test");
+	assert.equal(machineClaims.azp, gateway.client_id);
+	assert.equal(machineClaims.sub, gateway.client_id);
+	assert.equal(machineClaims.sid, undefined);
+	assert.equal(machineClaims.scope, "apps:register");
+	assert.equal(
+		(machineClaims.exp as number) - (machineClaims.iat as number),
+		300,
+	);
+	const missing = await manifest(gatewayToken, "gateway", {
+		permissions: ["gateway:llm:stream"],
+	});
+	await expect(missing, 428);
+	const prefix = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream", "other:llm:stream"] },
+		'"0"',
+	);
+	await expect(prefix, 400);
+	assert.equal((await json(prefix)).error, "invalid_permissions");
+	const stale = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		'"7"',
+	);
+	await expect(stale, 412);
+	const registered = await manifest(
+		gatewayToken,
+		"gateway",
+		{
+			permissions: [
+				"gateway:mcp:status",
+				"gateway:llm:stream",
+				"gateway:llm:stream",
+			],
+		},
+		'"0"',
+	);
+	await expect(registered, 200);
+	const first = await json(registered);
+	assert.deepEqual(first.permissions, [
+		"gateway:llm:stream",
+		"gateway:mcp:status",
+	]);
+	assert.equal(first.version, 1);
+	assert.equal(first.etag, '"1"');
+	const staleAgain = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		'"0"',
+	);
+	await expect(staleAgain, 412);
+	const catalog =
+		await owner`SELECT permission FROM auth_permission WHERE app='gateway' ORDER BY permission`;
+	assert.deepEqual(
+		catalog.map((c) => c.permission),
+		["gateway:llm:stream", "gateway:mcp:status"],
+	);
+	// A second app: its client cannot touch gateway's manifest, and vice versa.
+	const second = await provision(
+		{ app: "console", audience: "https://console.test" },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(second, 201);
+	const consoleApp = (await second.json()) as Client;
+	const [consoleClient] =
+		await owner`SELECT "grantTypes" FROM "oauthClient" WHERE "clientId"=${consoleApp.client_id}`;
+	assert.deepEqual(consoleClient?.grantTypes, ["client_credentials"]);
+	const consoleToken = await machine(consoleApp);
+	const foreign = await manifest(
+		consoleToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		'"1"',
+	);
+	await expect(foreign, 403);
+	assert.equal((await json(foreign)).error, "app_client_mismatch");
+	const crossed = await manifest(
+		gatewayToken,
+		"console",
+		{ permissions: ["console:x:y"] },
+		'"0"',
+	);
+	await expect(crossed, 403);
+	assert.equal((await json(crossed)).error, "app_client_mismatch");
+	const anonymousManifest = await manifest(
+		"",
+		"gateway",
+		{ permissions: [] },
+		'"1"',
+	);
+	await expect(anonymousManifest, 401);
+	const garbage = await call("PUT", "/v1/apps/gateway/manifest", {
+		headers: { authorization: "Bearer not.a.jwt", "if-match": '"1"' },
+		body: { permissions: [] },
+	});
+	await expect(garbage, 401);
+	assert.equal(
+		(await json(garbage)).error,
+		"client_credentials_token_required",
+	);
+	// A machine token cannot carry user-delegated scopes.
+	assert.equal(
+		(
+			await token(
+				gateway,
+				{
+					grant_type: "client_credentials",
+					resource: gateway.audience,
+					scope: "openid",
+				},
+				400,
+			)
+		).error,
+		"invalid_scope",
+	);
+	console.log("PASS manifest-precondition-prefix-and-client-binding");
+
+	// 7. Grants: role grants ∩ catalog ∩ ceiling, fail closed without a ceiling.
+	const grants = [
+		"gateway:llm:stream",
+		"gateway:mcp:status",
+		"gateway:unregistered:thing",
+	];
+	await assert.rejects(
+		apps.setRoleGrants("alice", "acme", "engineer", grants),
+		(e: unknown) => e instanceof Refused && e.status === 403,
+	);
+	await apps.setRoleGrants("owner-user", "acme", "engineer", grants);
+	await assert.rejects(
+		apps.setCeiling("owner-user", "acme", [
+			"gateway:llm:stream",
+			"bad permission",
+		]),
+		(e: unknown) => e instanceof Refused && e.status === 400,
+	);
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+		"no ceiling row means nothing",
+	);
+	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+	);
+	// Role names match whole, never by prefix: a grant on `engineer` must not
+	// reach a member whose role is `engineer2`. A member may hold several.
+	await apps.setRoleGrants("owner-user", "acme", "viewer", [
+		"gateway:llm:stream",
+	]);
+	const aliceRole = (role: string) =>
+		owner`UPDATE member SET role=${role} WHERE "userId"='alice' AND "organizationId"='acme'`;
+	await aliceRole("engineer2");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+	);
+	await aliceRole("engineer ,viewer");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+	);
+	await aliceRole("engineer");
+	assert.deepEqual(
+		await apps.effectivePermissions("bob", "https://gateway.test"),
+		[],
+	);
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://console.test"),
+		[],
+	);
+	// Malformed input is refused at the store, whatever the route.
+	const refused = (run: Promise<unknown>, status: number) =>
+		assert.rejects(
+			run,
+			(e: unknown) => e instanceof Refused && e.status === status,
+		);
+	await refused(
+		apps.registerManifest(
+			gateway.client_id,
+			{ permissions: "gateway:llm:stream" },
+			"*",
+		),
+		400,
+	);
+	await refused(
+		apps.registerManifest(gateway.client_id, { permissions: [42] }, "*"),
+		400,
+	);
+	await refused(
+		apps.registerManifest(
+			gateway.client_id,
+			{
+				permissions: ["gateway:llm:stream"],
+				confirm_removals: "gateway:mcp:status",
+			},
+			"*",
+		),
+		400,
+	);
+	await refused(
+		apps.registerManifest("not-a-client", { permissions: [] }, "*"),
+		403,
+	);
+	await refused(apps.setCeiling("owner-user", "no-such-org", []), 404);
+	await refused(
+		apps.setCeiling("owner-user", "'; DROP TABLE member; --", []),
+		400,
+	);
+	await refused(apps.setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
+	console.log("PASS grants-role-intersected-by-catalog-and-ceiling");
+
+	// 8. Authorization code + PKCE; access token verified against JWKS.
+	const aliceCookie = await cookie("alice");
+	const firstCode = await code(gateway, aliceCookie);
+	const tokens = await exchange(gateway, firstCode);
+	assert.equal(typeof tokens.access_token, "string");
+	assert.equal(typeof tokens.id_token, "string");
+	assert.equal(tokens.refresh_token, undefined, "no refresh tokens");
+	assert.equal(tokens.token_type, "Bearer");
+	const aliceToken = tokens.access_token as string;
+	const access = await claims(aliceToken);
+	// With the openid scope the provider adds its userinfo audience, which
+	// is what a resource server must accept beside its own.
+	assert.deepEqual(access.aud, [
+		"https://gateway.test",
+		`${origin}/api/auth/oauth2/userinfo`,
+	]);
+	assert.equal(access.azp, gateway.client_id);
+	assert.equal(access.client_id, gateway.client_id);
+	assert.equal(access.sub, "alice");
+	assert.equal(typeof access.sid, "string");
+	assert.equal(access.scope, "openid");
+	assert.equal((access.exp as number) - (access.iat as number), 300);
+	assert.deepEqual(access.orgs, [
+		{ id: "acme", permissions: ["gateway:llm:stream"] },
+	]);
+	assert.ok(!JSON.stringify(access).includes("mcp:status"));
+	const id = await claims(tokens.id_token as string, gateway.client_id);
+	assert.equal(id.nonce, firstCode.nonce);
+	assert.equal(id.iss, origin);
+	// ID token and userinfo carry identity only, never permissions.
+	const userinfo = await call("GET", "/api/auth/oauth2/userinfo", {
+		headers: { authorization: `Bearer ${aliceToken}` },
+	});
+	await expect(userinfo, 200);
+	const info = await json(userinfo);
+	assert.equal(info.sub, "alice");
+	assert.ok(!("orgs" in info));
+	console.log(
+		"PASS token-authorization-code-pkce-claims-verified-against-jwks",
+	);
+
+	// 9. No refresh tokens: every user grant ends with its fixed session.
+	// offline_access is not offered, and the refresh grant is not allowed.
+	const offline = await authorize(gateway, aliceCookie, {
+		query: { scope: "openid offline_access" },
+	});
+	assert.equal(offline.target.searchParams.get("error"), "invalid_scope");
+	assert.equal(offline.target.searchParams.get("code"), null);
+	const refresh = await token(
+		gateway,
+		{ grant_type: "refresh_token", refresh_token: "x".repeat(32) },
+		400,
+	);
+	assert.ok(
+		["unsupported_grant_type", "unauthorized_client", "invalid_grant"].includes(
+			String(refresh.error),
+		),
+		String(refresh.error),
+	);
+	console.log("PASS no-refresh-tokens-grants-end-with-session");
+	const sid = String(access.sid);
+	const [before] = await owner`SELECT "expiresAt" FROM session WHERE id=${sid}`;
+
+	// 10. A second app's audience is refused for the gateway client.
+	const foreignAudience = await authorize(gateway, aliceCookie, {
+		resource: "https://console.test",
+	});
+	assert.equal(
+		`${foreignAudience.target.origin}${foreignAudience.target.pathname}`,
+		callback,
+	);
+	assert.equal(
+		foreignAudience.target.searchParams.get("error"),
+		"invalid_target",
+	);
+	assert.equal(foreignAudience.target.searchParams.get("code"), null);
+	assert.equal(
+		(
+			await token(
+				gateway,
+				{ grant_type: "client_credentials", resource: "https://console.test" },
+				400,
+			)
+		).error,
+		"invalid_target",
+	);
+	console.log("PASS refuse-foreign-audience-for-gateway-client");
+
+	// 11. A user without membership: empty orgs, decision refused.
+	const bobCode = await code(gateway, bobCookie);
+	const bobToken = (await exchange(gateway, bobCode)).access_token as string;
+	const bobClaims = await claims(bobToken);
+	assert.deepEqual(bobClaims.orgs, []);
+	const outsider = await decision(gatewayToken, bobToken, "acme");
+	await expect(outsider, 403);
+	assert.equal((await json(outsider)).error, "not_a_member");
+	console.log("PASS refuse-non-member-empty-orgs-and-decision");
+
+	// 12. Live decisions: ceiling removal is immediate; tokens bind to the client.
+	const granted = await decision(gatewayToken, aliceToken, "acme");
+	await expect(granted, 200);
+	const d = await json(granted);
+	assert.deepEqual(
+		{ subject: d.subject, org: d.org, permissions: d.permissions },
+		{ subject: "alice", org: "acme", permissions: ["gateway:llm:stream"] },
+	);
+	assert.ok(
+		(d.expires_at as number) > Math.floor(Date.now() / 1000) &&
+			(d.expires_at as number) <= (access.exp as number),
+	);
+	await apps.setCeiling("owner-user", "acme", []);
+	const emptied = await decision(gatewayToken, aliceToken, "acme");
+	await expect(emptied, 200);
+	assert.deepEqual((await json(emptied)).permissions, []);
+	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	assert.deepEqual(
+		(await json(await decision(gatewayToken, aliceToken, "acme"))).permissions,
+		["gateway:llm:stream"],
+	);
+	// The decision expires with the session, and an expired session ends
+	// authority exactly like a deleted one.
+	const soon = new Date(Date.now() + 60_000);
+	await owner`UPDATE session SET "expiresAt"=${soon} WHERE id=${sid}`;
+	const bounded = await decision(gatewayToken, aliceToken, "acme");
+	await expect(bounded, 200);
+	const boundedAt = (await json(bounded)).expires_at as number;
+	assert.ok(
+		boundedAt > Math.floor(Date.now() / 1000) &&
+			boundedAt <= Math.ceil(soon.getTime() / 1000),
+		"expires_at is bounded by the session",
+	);
+	await owner`UPDATE session SET "expiresAt"=${new Date(Date.now() - 3_600_000)} WHERE id=${sid}`;
+	const expired = await decision(gatewayToken, aliceToken, "acme");
+	await expect(expired, 403);
+	assert.equal((await json(expired)).error, "session_not_live");
+	await owner`UPDATE session SET "expiresAt"=${before?.expiresAt} WHERE id=${sid}`;
+	// Permissions are computed per call, never read from the token: an org the
+	// user joined after issuance is decided from current rows.
+	await create(bootstrap, "organization", {
+		id: "beta",
+		name: "Beta",
+		slug: "beta",
+		createdAt: new Date(),
+	});
+	await create(bootstrap, "member", {
+		organizationId: "beta",
+		userId: "alice",
+		role: "engineer",
+		createdAt: new Date(),
+	});
+	await apps.setRoleGrants("owner-user", "beta", "engineer", [
+		"gateway:llm:stream",
+	]);
+	const unceiled = await decision(gatewayToken, aliceToken, "beta");
+	await expect(unceiled, 200);
+	assert.deepEqual(
+		(await json(unceiled)).permissions,
+		[],
+		"a member of an org without a ceiling is granted nothing",
+	);
+	await apps.setCeiling("owner-user", "beta", ["gateway:llm:stream"]);
+	const joined = await decision(gatewayToken, aliceToken, "beta");
+	await expect(joined, 200);
+	assert.deepEqual((await json(joined)).permissions, ["gateway:llm:stream"]);
+	assert.ok(
+		!JSON.stringify(access.orgs).includes("beta"),
+		"beta is not in the token snapshot",
+	);
+	const badOrg = await decision(gatewayToken, aliceToken, "not an org");
+	await expect(badOrg, 400);
+	assert.equal((await json(badOrg)).error, "invalid_org");
+	// Another app's client presenting this token, a tampered token, a user
+	// token used as the caller: all 401, each for its own reason.
+	const otherClient = await decision(consoleToken, aliceToken, "acme");
+	await expect(otherClient, 401);
+	assert.equal((await json(otherClient)).error, "token_client_mismatch");
+	// Tamper a signature bit that is significant: the last base64url character
+	// of an Ed25519 signature carries padding bits decoders ignore.
+	const [header, payload, signature] = aliceToken.split(".");
+	const tampered = `${header}.${payload}.${signature.at(0) === "A" ? "B" : "A"}${signature.slice(1)}`;
+	const tamperedDecision = await decision(gatewayToken, tampered, "acme");
+	await expect(tamperedDecision, 401);
+	assert.equal((await json(tamperedDecision)).error, "invalid_token");
+	// A valid signature over different claims is not this token: permissions
+	// cannot be forged into the payload.
+	const forged = `${header}.${Buffer.from(
+		JSON.stringify({
+			...JSON.parse(Buffer.from(payload, "base64url").toString()),
+			orgs: [{ id: "acme", permissions: ["gateway:llm:admin"] }],
+		}),
+	).toString("base64url")}.${signature}`;
+	const forgedDecision = await decision(gatewayToken, forged, "acme");
+	await expect(forgedDecision, 401);
+	assert.equal((await json(forgedDecision)).error, "invalid_token");
+	const userAsCaller = await call("POST", "/v1/decisions/authorization", {
+		headers: { authorization: `Bearer ${aliceToken}` },
+		body: { token: aliceToken, org: "acme" },
+	});
+	await expect(userAsCaller, 401);
+	assert.equal(
+		(await json(userAsCaller)).error,
+		"client_credentials_token_required",
+	);
+	const machineAsUser = await decision(gatewayToken, gatewayToken, "acme");
+	await expect(machineAsUser, 403);
+	assert.equal((await json(machineAsUser)).error, "user_token_required");
+	assert.equal((await decision(gatewayToken, bobToken, "acme")).status, 403);
+	// A deleted session or a banned user ends live authority immediately.
+	await (await live().auth.$context).adapter.delete({
+		model: "session",
+		where: [{ field: "id", value: String(bobClaims.sid) }],
+	});
+	const ended = await decision(gatewayToken, bobToken, "acme");
+	await expect(ended, 403);
+	assert.equal((await json(ended)).error, "session_not_live");
+	await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
+	const banned = await decision(gatewayToken, aliceToken, "acme");
+	await expect(banned, 403);
+	assert.equal((await json(banned)).error, "user_banned");
+	await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
+	// A banned platform owner loses management authority at once too.
+	await owner`UPDATE "user" SET banned=true WHERE id='owner-user'`;
+	const bannedOwner = await call("GET", "/v1/apps", {
+		headers: { cookie: ownerCookie },
+	});
+	await expect(bannedOwner, 403);
+	assert.equal((await json(bannedOwner)).error, "user_banned");
+	await owner`UPDATE "user" SET banned=false WHERE id='owner-user'`;
+	console.log("PASS decision-live-ceiling-session-ban-and-token-binding");
+
+	// 13. Code replay, mismatched PKCE, unauthenticated or misdirected authorize.
+	assert.equal(
+		(await exchange(gateway, firstCode, 400)).error,
+		"invalid_grant",
+	);
+	const once = await code(gateway, aliceCookie);
+	assert.equal(
+		(
+			await token(
+				gateway,
+				{
+					grant_type: "authorization_code",
+					code: once.code,
+					code_verifier: randomBytes(32).toString("base64url"),
+					redirect_uri: callback,
+					resource: gateway.audience,
+				},
+				400,
+			)
+		).error,
+		"invalid_grant",
+	);
+	const anonymous = await authorize(gateway, "");
+	assert.ok(anonymous.target.pathname.startsWith("/v1/sign-in"));
+	assert.equal(anonymous.target.searchParams.get("code"), null);
+	const silent = await authorize(gateway, "", { query: { prompt: "none" } });
+	assert.equal(silent.target.searchParams.get("error"), "login_required");
+	const wrongRedirect = await authorize(gateway, aliceCookie, {
+		redirect: "https://gateway.test/other",
+	});
+	assert.equal(wrongRedirect.target.searchParams.get("code"), null);
+	console.log(
+		"PASS refuse-replay-mismatched-pkce-and-unauthenticated-authorize",
+	);
+
+	// 14. Removing a permission that is still granted needs confirmation.
+	await apps.setCeiling("owner-user", "acme", [
+		"gateway:llm:stream",
+		"gateway:mcp:status",
+	]);
+	const unconfirmed = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		'"1"',
+	);
+	await expect(unconfirmed, 409);
+	const conflict = await json(unconfirmed);
+	assert.equal(conflict.error, "removal_unconfirmed");
+	assert.deepEqual(conflict.permissions, ["gateway:mcp:status"]);
+	assert.deepEqual(
+		(
+			await owner`SELECT permission FROM auth_permission WHERE app='gateway' ORDER BY permission`
+		).map((c) => c.permission),
+		["gateway:llm:stream", "gateway:mcp:status"],
+		"a refused removal changes nothing",
+	);
+	const confirmed = await manifest(
+		gatewayToken,
+		"gateway",
+		{
+			permissions: ["gateway:llm:stream"],
+			confirm_removals: ["gateway:mcp:status"],
+		},
+		'"1"',
+	);
+	await expect(confirmed, 200);
+	assert.equal((await json(confirmed)).version, 2);
+	const aliceEverywhere = [
+		{ id: "acme", permissions: ["gateway:llm:stream"] },
+		{ id: "beta", permissions: ["gateway:llm:stream"] },
+	];
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", gateway.audience),
+		aliceEverywhere,
+	);
+	const ceiling = (who: string, permissions: string[]) =>
+		call("PUT", "/v1/orgs/acme/ceiling", {
+			headers: { cookie: who, origin },
+			body: { permissions },
+		});
+	assert.equal(
+		(await ceiling(ownerCookie, ["gateway:llm:stream", "gateway:mcp:status"]))
+			.status,
+		200,
+	);
+	// A signed-in non-owner (bob's earlier session was ended above).
+	const deniedCeiling = await ceiling(await cookie("bob"), []);
+	await expect(deniedCeiling, 403);
+	assert.equal((await json(deniedCeiling)).error, "platform_owner_required");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", gateway.audience),
+		aliceEverywhere,
+		"the catalog, not only the ceiling, bounds permissions",
+	);
+	console.log("PASS manifest-removal-still-granted-requires-confirmation");
+
+	// 15. Route allowlist, discovery, bounded bodies and security headers.
+	const config = await call("GET", "/.well-known/openid-configuration");
+	assert.equal(config.status, 200);
+	const metadata = await json(config);
+	assert.equal(metadata.issuer, origin);
+	assert.equal(metadata.jwks_uri, `${origin}/api/auth/jwks`);
+	assert.equal(metadata.token_endpoint, `${origin}/api/auth/oauth2/token`);
+	assert.deepEqual(
+		String(metadata.scopes_supported)
+			.split(/[,\s]+/)
+			.filter(Boolean)
+			.sort(),
+		["apps:register", "email", "openid", "profile"],
+	);
+	assert.equal(metadata.registration_endpoint, undefined);
+	assert.equal(
+		(await call("GET", "/.well-known/oauth-authorization-server")).status,
+		200,
+	);
+	const jwksResponse = await call("GET", "/api/auth/jwks");
+	assert.equal(jwksResponse.status, 200);
+	assert.deepEqual(jwksResponse.headers.getSetCookie(), []);
+	const health = await call("GET", "/health");
+	assert.equal(health.status, 200);
+	assert.equal(health.headers.get("cache-control"), "no-store");
+	for (const [method, path] of [
+		["GET", "/api/auth/token"],
+		["GET", "/api/auth/oauth2/token"],
+		["POST", "/api/auth/sign-up/email"],
+		["POST", "/api/auth/sign-in/email"],
+		["POST", "/api/auth/oauth2/register"],
+		["POST", "/api/auth/oauth2/create-client"],
+		["POST", "/api/auth/oauth2/consent"],
+		["POST", "/api/auth/oauth2/introspect"],
+		["POST", "/api/auth/organization/create"],
+		["GET", "/api/auth/admin/list-users"],
+		["POST", "/api/auth/admin/ban-user"],
+		["POST", "/api/auth/admin/set-role"],
+		["GET", "/v1/apps/gateway/secret"],
+		["POST", "/v1/unknown"],
+		["GET", "/v1/sign-in"],
+		["GET", "/"],
+	] as const) {
+		const r = await call(method, path, {
+			body: method === "POST" ? "{}" : undefined,
+		});
+		assert.equal(r.status, 404, `${method} ${path}`);
+		assert.equal(r.headers.get("cache-control"), "no-store");
+	}
+	assert.equal(
+		(await live().handler(new Request("http://auth.invalid/health"))).status,
+		400,
+	);
+	// Bodies are bounded at 64 KiB, by the declared length and while reading a
+	// body that declares none. Credentials are checked before any body is read.
+	const oversized = (init: Record<string, unknown>) =>
+		live()
+			.handler(
+				new Request(`${origin}/v1/apps`, {
+					method: "POST",
+					...init,
+				} as RequestInit),
+			)
+			.then((r) => r.status);
+	const tooBig = {
+		origin,
+		cookie: ownerCookie,
+		"content-type": "application/json",
+		"content-length": String(70 * 1024),
+	};
+	assert.equal(
+		await oversized({ headers: tooBig, body: " ".repeat(70 * 1024) }),
+		413,
+	);
+	assert.equal(
+		await oversized({
+			headers: { ...tooBig, cookie: "" },
+			body: " ".repeat(70 * 1024),
+		}),
+		401,
+		"credentials are checked before the body is read",
+	);
+	let pulled = 0;
+	assert.equal(
+		await oversized({
+			headers: {
+				origin,
+				cookie: ownerCookie,
+				"content-type": "application/json",
+			},
+			body: new ReadableStream<Uint8Array>({
+				pull(controller) {
+					pulled++;
+					controller.enqueue(new Uint8Array(4096));
+				},
+			}),
+			duplex: "half",
+		}),
+		413,
+	);
+	assert.ok(pulled <= 20, `an endless body stopped after ${pulled} chunks`);
+	// A body that never finishes is cut off at the deadline: not held open,
+	// and not accepted on whatever prefix arrived. This one is a complete
+	// JSON object whose stream never closes.
+	let sent = false;
+	const stalledAt = Date.now();
+	assert.equal(
+		await oversized({
+			headers: {
+				origin,
+				cookie: ownerCookie,
+				"content-type": "application/json",
+			},
+			body: new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (sent) return new Promise<void>(() => {});
+					sent = true;
+					controller.enqueue(
+						new TextEncoder().encode(
+							'{"app":"stalled","audience":"https://stalled.test"}',
+						),
+					);
+				},
+			}),
+			duplex: "half",
+		}),
+		408,
+	);
+	const stalledFor = Date.now() - stalledAt;
+	assert.ok(stalledFor >= 9_000 && stalledFor < 30_000, `${stalledFor} ms`);
+	assert.equal(
+		Number(
+			(
+				await owner`SELECT count(*)::int AS n FROM auth_app WHERE app='stalled'`
+			)[0].n,
+		),
+		0,
+	);
+	// The token endpoint is bounded too, before Better Auth reads the form.
+	const tokenBody = (init: Record<string, unknown>) =>
+		live()
+			.handler(
+				new Request(`${origin}/api/auth/oauth2/token`, {
+					method: "POST",
+					...init,
+				} as RequestInit),
+			)
+			.then((r) => r.status);
+	const form17 = "grant_type=client_credentials&x=" + "a".repeat(17 * 1024);
+	assert.equal(
+		await tokenBody({
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: form17,
+		}),
+		413,
+	);
+	let tokenPulled = 0;
+	assert.equal(
+		await tokenBody({
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new ReadableStream<Uint8Array>({
+				pull(controller) {
+					tokenPulled++;
+					controller.enqueue(new Uint8Array(4096));
+				},
+			}),
+			duplex: "half",
+		}),
+		413,
+	);
+	assert.ok(
+		tokenPulled <= 20,
+		`an endless token body stopped after ${tokenPulled}`,
+	);
+	console.log("PASS body-bounds-deadline-and-stalled-reader");
+
+	// 16. Admission is bounded: 64 requests in flight, the rest refused at
+	//     once, and the capacity comes back when they settle.
+	const stalledBody = () =>
+		new ReadableStream<Uint8Array>({
+			pull: () => new Promise<void>(() => {}),
+		});
+	const flood = Array.from({ length: 70 }, () =>
+		live()
+			.handler(
+				new Request(`${origin}/v1/apps`, {
+					method: "POST",
+					headers: {
+						origin,
+						cookie: ownerCookie,
+						"content-type": "application/json",
+					},
+					body: stalledBody(),
+					duplex: "half",
+				} as RequestInit),
+			)
+			.then((r) => r.status),
+	);
+	const answered = await Promise.all(flood);
+	assert.equal(answered.filter((status) => status === 429).length, 6);
+	assert.equal(answered.filter((status) => status === 408).length, 64);
+	assert.equal(
+		(await live().handler(new Request(`${origin}/health`))).status,
+		200,
+		"settled requests release their place",
+	);
+	console.log("PASS admission-cap-refuses-the-rest-then-releases");
+	const manifestHeaders = {
+		authorization: `Bearer ${gatewayToken}`,
+		"if-match": '"2"',
+	};
+	await expect(
+		await call("PUT", "/v1/apps/gateway/manifest", {
+			headers: { ...manifestHeaders, "content-type": "text/plain" },
+			body: "{not json",
+		}),
+		415,
+	);
+	const badJson = await call("PUT", "/v1/apps/gateway/manifest", {
+		headers: { ...manifestHeaders, "content-type": "application/json" },
+		body: "{not json",
+	});
+	await expect(badJson, 400);
+	assert.equal((await json(badJson)).error, "invalid_json");
+	assert.equal(badJson.headers.get("referrer-policy"), "no-referrer");
+	const session = (await json(
+		await call("GET", "/api/auth/get-session", {
+			headers: { cookie: aliceCookie },
+		}),
+	)) as unknown as { user: { id: string }; session: { id: string } };
+	assert.equal(session.user?.id, "alice");
+	assert.equal(session.session?.id, sid);
+	console.log("PASS route-allowlist-discovery-bounded-bodies-and-headers");
+
+	// 17. Audit rows exist for every change and deny; the runtime cannot
+	//     rewrite history, the platform pin or signing keys.
+	const kinds = (await owner`SELECT kind FROM auth_audit ORDER BY id`).map(
+		(r) => r.kind,
+	);
+	for (const kind of [
+		"platform.pin",
+		"app.provision",
+		"app.manifest",
+		"org.ceiling",
+		"org.role_grants",
+		"decision.deny",
+		"manage.deny",
+	])
+		assert.ok(kinds.includes(kind), kind);
+	const [deniedRow] = await owner`
+		SELECT actor, subject, detail FROM auth_audit WHERE kind='decision.deny' ORDER BY id LIMIT 1`;
+	assert.equal(deniedRow?.actor, `client:${gateway.client_id}`);
+	assert.equal(deniedRow?.subject, "user:bob");
+	assert.equal(deniedRow?.detail?.reason, "not_a_member");
+	const auditText = JSON.stringify(await owner`SELECT detail FROM auth_audit`);
+	assert.ok(!auditText.includes(gateway.client_secret), "no secret in audit");
+	assert.ok(!auditText.includes(aliceToken), "no bearer token in audit");
+	for (const statement of [
+		() => runtime`UPDATE auth_audit SET actor='x' WHERE false`,
+		() => runtime`DELETE FROM auth_audit WHERE false`,
+		() => runtime`TRUNCATE auth_audit`,
+		() =>
+			runtime`INSERT INTO auth_platform(one, org_id) VALUES (true, 'other-org')`,
+		() =>
+			runtime`INSERT INTO jwks(id, "publicKey", "privateKey", "createdAt") VALUES ('x', '{}', '{}', now())`,
+		() => runtime`DELETE FROM auth_app WHERE false`,
+		() => runtime`ALTER TABLE auth_audit ADD COLUMN x integer`,
+		() => runtime`CREATE TABLE shadow(i integer)`,
+	]) {
+		await assert.rejects(
+			statement(),
+			(e: { code?: string }) => e?.code === "42501",
+		);
+	}
+	console.log("PASS audit-rows-and-append-only-runtime-privileges");
+
+	// 18. A change and its audit row commit together. With the audit insert
+	//     refused, no change lands, and a refusal that cannot be recorded is
+	//     not answered as a refusal.
+	await owner.unsafe(`REVOKE INSERT ON auth_audit FROM "${roleName}"`);
+	const audited = Number(
+		(await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n,
+	);
+	const unrecorded = await provision(
+		{ app: "noaudit", audience: "https://noaudit.test" },
+		as({ cookie: ownerCookie }),
+	);
+	await expect(unrecorded, 503);
+	assert.equal((await json(unrecorded)).error, "unavailable");
+	for (const left of [
+		() => owner`SELECT count(*)::int AS n FROM auth_app WHERE app='noaudit'`,
+		() =>
+			owner`SELECT count(*)::int AS n FROM "oauthClient" WHERE name='noaudit'`,
+		() =>
+			owner`SELECT count(*)::int AS n FROM "oauthResource" WHERE identifier='https://noaudit.test'`,
+		() =>
+			owner`SELECT count(*)::int AS n FROM "oauthClientResource" l LEFT JOIN "oauthClient" c ON c."clientId"=l."clientId" WHERE c.id IS NULL`,
+	])
+		assert.equal(Number((await left())[0].n), 0);
+	const unlogged = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		'"2"',
+	);
+	await expect(unlogged, 503);
+	assert.equal(
+		Number(
+			(await owner`SELECT version FROM auth_app WHERE app='gateway'`)[0]
+				.version,
+		),
+		2,
+		"an unrecorded manifest change does not land",
+	);
+	const silentDeny = await decision(gatewayToken, bobToken, "acme");
+	await expect(silentDeny, 503);
+	assert.equal((await json(silentDeny)).error, "audit_unavailable");
+	await expect(await decision(gatewayToken, aliceToken, "acme"), 200);
+	assert.equal(
+		Number((await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n),
+		audited,
+	);
+	await owner.unsafe(`GRANT SELECT,INSERT ON auth_audit TO "${roleName}"`);
+	const recordedAgain = await decision(gatewayToken, bobToken, "acme");
+	await expect(recordedAgain, 403);
+	const anyMatch = await manifest(
+		gatewayToken,
+		"gateway",
+		{ permissions: ["gateway:llm:stream"] },
+		"*",
+	);
+	await expect(anyMatch, 200);
+	assert.equal((await json(anyMatch)).version, 3);
+	assert.equal(
+		Number((await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n),
+		audited + 2,
+	);
+	console.log(
+		"PASS audit-failure-rolls-back-changes-and-refuses-silent-denials",
+	);
+
+	// 19. Two writers presenting the same precondition: exactly one lands.
+	const [writerA, writerB] = await Promise.all([
+		manifest(
+			gatewayToken,
+			"gateway",
+			{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
+			'"3"',
+		),
+		manifest(
+			gatewayToken,
+			"gateway",
+			{ permissions: ["gateway:llm:stream"] },
+			'"3"',
+		),
+	]);
+	assert.deepEqual([writerA.status, writerB.status].sort(), [200, 412]);
+	assert.equal(
+		Number(
+			(await owner`SELECT version FROM auth_app WHERE app='gateway'`)[0]
+				.version,
+		),
+		4,
+	);
+	console.log("PASS concurrent-manifest-writers-exactly-one-lands");
+
+	// 20. The entry point itself: `bun src/main.ts` listens on loopback only,
+	//     answers the pinned Host, and stops cleanly on SIGTERM.
+	const child = Bun.spawn([process.execPath, `${import.meta.dir}/main.ts`], {
+		env: { ...env, STELLARC_AUTH_PORT: "0" },
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const kill = setTimeout(() => child.kill(), 30_000);
+	try {
+		const decoder = new TextDecoder();
+		const reader = child.stdout.getReader();
+		let said = "";
+		while (!/127\.0\.0\.1:\d+/.test(said)) {
+			const { value, done } = await reader.read();
+			if (done)
+				throw new Error(
+					`entry point exited early: ${said}${await new Response(child.stderr).text()}`,
+				);
+			said += decoder.decode(value);
+		}
+		const port = Number(/127\.0\.0\.1:(\d+)/.exec(said)?.[1]);
+		assert.ok(said.includes(`for ${origin}`), said.trim());
+		const http = (host: string, path: string) =>
+			new Promise<string>((ok, no) => {
+				const socket = connect(port, "127.0.0.1", () =>
+					socket.write(
+						`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`,
+					),
+				);
+				let text = "";
+				socket.on("data", (d) => (text += d.toString()));
+				socket.on("end", () => ok(text));
+				socket.on("error", no);
+			});
+		const health = await http("auth.invalid", "/health");
+		assert.match(health, /^HTTP\/1\.1 200 /);
+		assert.match(health, /"service":"stellarc-auth"/);
+		assert.match(health, /cache-control: no-store/i);
+		const jwks = await http("auth.invalid", "/api/auth/jwks");
+		assert.match(jwks, /^HTTP\/1\.1 200 /);
+		assert.match(jwks, /"crv":"Ed25519"/);
+		assert.doesNotMatch(jwks, /"d":/, "no private key material");
+		assert.match(await http("evil.test", "/health"), /^HTTP\/1\.1 400 /);
+		assert.match(await http("auth.invalid", "/v1/sign-in"), /^HTTP\/1\.1 404 /);
+		child.kill("SIGTERM");
+		assert.equal(
+			await child.exited,
+			0,
+			`exit code; stderr: ${await new Response(child.stderr).text()}`,
+		);
+	} finally {
+		clearTimeout(kill);
+		child.kill();
+	}
+	console.log("PASS entry-point-listens-loopback-pins-host-and-stops-clean");
+} finally {
+	await started?.dispose();
+	await owner.end();
+	await runtime.end();
+	await ownerPool.end();
+}
