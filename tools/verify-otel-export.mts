@@ -95,9 +95,12 @@ try {
 
 	// One memo map shared by runtime and handler builds: OTel providers refuse a
 	// second binding (same pattern as tests/integration/test-server.ts).
+	// ManagedRuntime.make takes an options object — a bare MemoMap here is
+	// silently ignored, which builds the telemetry layer twice and trips the
+	// sdk-metrics "bound to a MeterProvider again" guard.
 	const telemetryLayer = TelemetryLive(SERVICE);
 	const memoMap = await Effect.runPromise(Layer.makeMemoMap);
-	runtime = ManagedRuntime.make(telemetryLayer, memoMap) as never;
+	runtime = ManagedRuntime.make(telemetryLayer, { memoMap }) as never;
 	const engine = new ShapeEngine(db);
 	const { foundationHandler } = await import("../apps/stellarc-api/src/http");
 	http = foundationHandler(
