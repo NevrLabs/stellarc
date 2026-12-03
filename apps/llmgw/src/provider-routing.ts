@@ -31,6 +31,44 @@ const identifier = (v: unknown): v is string =>
 const fail = (status: number, reason: string): never => {
 	throw new ProviderRoutingError(status, reason);
 };
+const safeReason = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-z][a-z0-9_]{0,127}$/.test(value);
+const structuredFailure = (
+	error: unknown,
+): error is { status: number; reason: string } =>
+	object(error) &&
+	typeof error.status === "number" &&
+	Number.isSafeInteger(error.status) &&
+	error.status >= 400 &&
+	error.status <= 599 &&
+	safeReason(error.reason);
+const safeStreamFailure = (error: unknown) => {
+	if (error instanceof ProviderRoutingError)
+		return { status: error.status, reason: error.reason };
+	if (structuredFailure(error))
+		return { status: error.status, reason: error.reason };
+	return { status: 502, reason: "provider_stream_failure" };
+};
+const nativeErrorType = (protocol: ProviderProtocol, status: number) => {
+	if (status === 401) return "authentication_error";
+	if (status === 403) return "permission_error";
+	if (status === 404) return "not_found_error";
+	if (status === 408) return "timeout_error";
+	if (status === 413) return "request_too_large";
+	if (status === 429) return "rate_limit_error";
+	if (status >= 500) return protocol === "chat" ? "server_error" : "api_error";
+	return "invalid_request_error";
+};
+const nativeErrorFrame = (
+	protocol: ProviderProtocol,
+	status: number,
+	reason: string,
+) => {
+	const type = nativeErrorType(protocol, status);
+	if (protocol === "chat")
+		return `data: ${JSON.stringify({ error: { type, message: reason } })}\n\n`;
+	return `event: error\ndata: ${JSON.stringify({ type: "error", error: { type, message: reason } })}\n\n`;
+};
 
 // Config is server-owned, never taken from a request. Credential values live elsewhere.
 export function validateRoutes(value: unknown): readonly ProviderRoute[] {
@@ -164,6 +202,144 @@ export function prepareProviderRequest(
 	};
 }
 
+export function prepareMessagesCountTokensRequest(
+	route: ProviderRoute,
+	payload: unknown,
+	credential: (handle: string) => string | undefined,
+): {
+	endpoint: string;
+	protocol: "messages";
+	headers: Headers;
+	body: Record<string, unknown>;
+	redirect: "error";
+} {
+	if (route.protocol !== "messages") return fail(404, "unsupported_endpoint");
+	if (
+		!object(payload) ||
+		payload.model !== route.alias ||
+		!Array.isArray(payload.messages)
+	)
+		return fail(400, "invalid_request");
+	const secret = credential(route.credential);
+	if (!secret || /[\r\n]/.test(secret))
+		return fail(503, "credential_unavailable");
+	const headers = new Headers({
+		"content-type": "application/json",
+		accept: "application/json",
+		"x-api-key": secret,
+		"anthropic-version": "2023-06-01",
+	});
+	return {
+		endpoint: `${route.endpoint}/count_tokens`,
+		protocol: route.protocol,
+		headers,
+		body: { ...payload, model: route.model },
+		redirect: "error" as const,
+	};
+}
+
+export async function providerCountTokensResponse(
+	upstream: Response,
+	signal: AbortSignal,
+): Promise<Response> {
+	if (!upstream.ok) {
+		void upstream.body?.cancel().catch(() => {});
+		const retry = upstream.headers.get("retry-after") ?? "";
+		throw new ProviderRoutingError(
+			upstream.status === 429 ? 429 : 502,
+			"upstream_failure",
+			/^\d{1,6}$/.test(retry) ? retry : undefined,
+		);
+	}
+	const contentType = upstream.headers
+		.get("content-type")
+		?.split(";")[0]
+		.trim()
+		.toLowerCase();
+	if (!upstream.body || contentType !== "application/json") {
+		void upstream.body?.cancel().catch(() => {});
+		return fail(502, "upstream_content_type");
+	}
+	const reader = upstream.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let bytes = 0;
+	let cleaning: Promise<void> | undefined;
+	let reading: ReturnType<typeof reader.read> | undefined;
+	const cleanup = () =>
+		(cleaning ??= (async () => {
+			const cancellation = reader.cancel().catch(() => {});
+			await reader.closed.catch(() => {});
+			await reading?.catch(() => {});
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					cancellation,
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, 100);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+				reader.releaseLock();
+			}
+		})());
+	let rejectInterrupted!: (error: Error) => void;
+	const interrupted = new Promise<never>((_, reject) => {
+		rejectInterrupted = reject;
+	});
+	const cancel = () => {
+		rejectInterrupted(
+			signal.reason instanceof Error ? signal.reason : new Error("aborted"),
+		);
+		void reader.cancel().catch(() => {});
+	};
+	signal.addEventListener("abort", cancel, { once: true });
+	try {
+		if (signal.aborted) cancel();
+		for (;;) {
+			reading = reader.read();
+			const next = await Promise.race([reading, interrupted]);
+			reading = undefined;
+			signal.throwIfAborted();
+			bytes += next.value?.byteLength ?? 0;
+			if (bytes > 16 * 1024 * 1024) return fail(502, "upstream_body_limit");
+			if (next.done) break;
+			chunks.push(next.value);
+		}
+		let value: unknown;
+		try {
+			value = JSON.parse(
+				new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+			);
+		} catch {
+			return fail(502, "provider_invalid_json");
+		}
+		if (
+			!object(value) ||
+			"error" in value ||
+			!Number.isSafeInteger(value.input_tokens) ||
+			Number(value.input_tokens) < 0
+		)
+			return fail(502, "provider_invalid_count");
+		await cleanup();
+		signal.throwIfAborted();
+		return Response.json(
+			{ input_tokens: value.input_tokens },
+			{
+				headers: {
+					"content-type": "application/json",
+					"cache-control": "no-store",
+				},
+			},
+		);
+	} catch (error) {
+		await cleanup().catch(() => {});
+		throw error;
+	} finally {
+		signal.removeEventListener("abort", cancel);
+	}
+}
+
 export async function providerResponse(
 	upstream: Response,
 	protocol: ProviderProtocol,
@@ -175,10 +351,11 @@ export async function providerResponse(
 		/** Must abort `signal`: cleanup assumes a parked read resumes into an abort check. */
 		abort?: () => void;
 		settled?: () => void;
+		rewriteModel?: { from: string; to: string };
 	},
 ): Promise<Response> {
-	// JSON stays deliberately disabled until native complete envelopes are accepted.
-	if (!stream) {
+	// Only Chat and Messages completion JSON are qualified. Responses JSON stays disabled.
+	if (!stream && protocol === "responses") {
 		void upstream.body?.cancel().catch(() => {});
 		return fail(503, "provider_json_disabled");
 	}
@@ -278,6 +455,90 @@ export async function providerResponse(
 		"cache-control": "no-store",
 	};
 
+	if (!stream) {
+		try {
+			const chunks: Uint8Array[] = [];
+			for (;;) {
+				const part = await read();
+				if (part.done) break;
+				chunks.push(part.value);
+			}
+			let value: unknown;
+			try {
+				value = JSON.parse(
+					new TextDecoder("utf-8", { fatal: true }).decode(
+						Buffer.concat(chunks),
+					),
+				);
+			} catch {
+				return fail(502, "provider_invalid_json");
+			}
+			if (!object(value) || "error" in value)
+				return fail(
+					502,
+					protocol === "messages"
+						? "provider_invalid_message"
+						: "provider_invalid_completion",
+				);
+			if (
+				protocol === "chat" &&
+				(value.object !== "chat.completion" ||
+					typeof value.id !== "string" ||
+					!value.id ||
+					typeof value.model !== "string" ||
+					!value.model ||
+					!Array.isArray(value.choices) ||
+					!value.choices.length ||
+					!value.choices.every(
+						(choice: unknown) =>
+							object(choice) &&
+							Number.isSafeInteger(choice.index) &&
+							Number(choice.index) >= 0 &&
+							object(choice.message) &&
+							choice.message.role === "assistant" &&
+							typeof choice.finish_reason === "string" &&
+							!!choice.finish_reason &&
+							(typeof choice.message.content === "string" ||
+								(choice.message.content === null &&
+									Array.isArray(choice.message.tool_calls) &&
+									choice.message.tool_calls.length > 0)),
+					))
+			) {
+				return fail(502, "provider_invalid_completion");
+			}
+			if (
+				protocol === "messages" &&
+				(value.type !== "message" ||
+					typeof value.id !== "string" ||
+					!value.id ||
+					value.role !== "assistant" ||
+					!Array.isArray(value.content) ||
+					!object(value.usage) ||
+					!Number.isSafeInteger(value.usage.input_tokens) ||
+					Number(value.usage.input_tokens) < 0 ||
+					!Number.isSafeInteger(value.usage.output_tokens) ||
+					Number(value.usage.output_tokens) < 0)
+			) {
+				return fail(502, "provider_invalid_message");
+			}
+			if (protocol === "messages" && control.rewriteModel)
+				value.model = control.rewriteModel.to;
+			await cleanup();
+			await finish("completed");
+			await control.authorize();
+			control.signal.throwIfAborted();
+			return Response.json(value, { headers });
+		} catch (error) {
+			const completion = finish(
+				control.signal.aborted ? "cancelled" : "failed",
+			);
+			await settle(completion);
+			throw error;
+		} finally {
+			notify();
+		}
+	}
+
 	let terminal = false;
 	let rendered = "";
 	const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -316,6 +577,13 @@ export async function providerResponse(
 						event.event !== value.type))
 			)
 				return fail(502, "provider_event_mismatch");
+			if (control.rewriteModel) {
+				if (value.model === control.rewriteModel.from)
+					value.model = control.rewriteModel.to;
+				// Any upstream spelling (dated, proxied) is replaced, not only exact.
+				if (value.type === "message_start" && object(value.message))
+					value.message.model = control.rewriteModel.to;
+			}
 			if (protocol === "messages" && value.type === "message_stop")
 				terminal = true;
 			if (protocol === "responses" && value.type === "response.completed") {
@@ -351,16 +619,38 @@ export async function providerResponse(
 							notify();
 						}
 					} catch (error) {
+						rendered = "";
 						// Stop I/O before waiting for durable settlement.
+						const abortReason = control.signal.aborted
+							? control.signal.reason
+							: undefined;
+						const signalFailure = structuredFailure(abortReason)
+							? abortReason
+							: undefined;
 						const outcome = control.signal.aborted ? "cancelled" : "failed";
 						const completion = finish(outcome);
 						control.abort?.();
 						await settle(completion).catch(() => {});
-						controller.error(
-							error instanceof ProviderRoutingError
-								? error
-								: new ProviderRoutingError(502, "provider_stream_failure"),
+						const clientAbort =
+							!signalFailure &&
+							object(error) &&
+							error.name === "AbortError" &&
+							!structuredFailure(error);
+						if (clientAbort) {
+							controller.error(
+								error instanceof ProviderRoutingError
+									? error
+									: new ProviderRoutingError(502, "provider_stream_failure"),
+							);
+							return;
+						}
+						const failure = signalFailure ?? safeStreamFailure(error);
+						controller.enqueue(
+							encoder.encode(
+								nativeErrorFrame(protocol, failure.status, failure.reason),
+							),
 						);
+						controller.close();
 					}
 				},
 				async cancel() {

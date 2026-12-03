@@ -10,7 +10,7 @@
  *   concurrent fibers and nested transactions each use their own connection.
  */
 
-import type { DrizzleConfig } from "drizzle-orm";
+import { type DrizzleConfig, DrizzleQueryError } from "drizzle-orm";
 import { PgSelectBase } from "drizzle-orm/pg-core";
 import { drizzle, type PgRemoteDatabase } from "drizzle-orm/pg-proxy";
 import { QueryPromise } from "drizzle-orm/query-promise";
@@ -21,8 +21,15 @@ import { SqlError, UnknownError } from "effect/sql/SqlError";
 // biome-ignore lint/suspicious/noExplicitAny: fiber context bridged into the drizzle callback
 let currentContext: Context.Context<any> | undefined;
 
-const toSqlError = (cause: unknown) =>
-	cause instanceof SqlError
+const toSqlError = (error: unknown) => {
+	// Drizzle's wrapper includes the SQL and bind values in exception telemetry.
+	const cause =
+		error instanceof DrizzleQueryError
+			? error.cause instanceof SqlError
+				? error.cause
+				: undefined
+			: error;
+	return cause instanceof SqlError
 		? cause
 		: new SqlError({
 				reason: new UnknownError({
@@ -30,6 +37,7 @@ const toSqlError = (cause: unknown) =>
 					message: "Failed to execute drizzle query",
 				}),
 			});
+};
 
 // biome-ignore lint/suspicious/noExplicitAny: prototype shared by every drizzle builder
 const proto = Effectable.Prototype<Effect.Effect<any, SqlError>>({

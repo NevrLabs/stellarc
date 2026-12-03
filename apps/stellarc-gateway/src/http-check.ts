@@ -277,7 +277,13 @@ try {
 	try {
 		await owner`UPDATE gw_principal SET permissions='[]'::jsonb WHERE id=${fixtureAgent}`;
 		releaseFixture();
-		await assert.rejects(fixtureRead);
+		await fixtureRead;
+		assert.equal(
+			fixtureOutput.endsWith(
+				'data: {"error":{"type":"permission_error","message":"scope_denied"}}\n\n',
+			),
+			true,
+		);
 		assert.equal(fixtureOutput.includes("[DONE]"), false);
 	} finally {
 		releaseFixture();

@@ -1,25 +1,54 @@
-import { Effect, Layer, ManagedRuntime, Metric, Tracer } from "effect";
+import { PgClient } from "@effect/sql-pg";
+import {
+	Effect,
+	Layer,
+	ManagedRuntime,
+	Metric,
+	Redacted,
+	Tracer,
+} from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 
 import { Pool } from "pg";
-import postgres from "postgres";
+import postgres, { type Row } from "postgres";
 import { auditExporter } from "../../../packages/core-auth/src/audit";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
 import {
 	assertRuntimeDatabase,
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
-import { Denied, gatewayStore } from "../../../packages/core-auth/src/store";
+import {
+	type AdmissionTransaction,
+	Denied,
+	gatewayStore,
+} from "../../../packages/core-auth/src/store";
+import { SqlTracing } from "../../../packages/db/src/index";
 import { TelemetryLive } from "../../../packages/telemetry/src/index";
+import { modelShares } from "../../llmgw/src/model-shares";
 import {
 	modelCatalog,
+	type ProviderRoute,
+	ProviderRoutingError,
+	prepareMessagesCountTokensRequest,
 	prepareProviderRequest,
+	providerCountTokensResponse,
 	providerResponse,
 	validateRoutes,
 } from "../../llmgw/src/provider-routing";
+import { configuredIntegration } from "../../toolgw/src/integrations";
 import { mcpGateway } from "../../toolgw/src/mcp";
+
+// ponytail: 30 count_tokens admissions per actor per 60 s is the fixed D1
+// ceiling; upgrade path is measured per-org policy/configuration, not a caller knob.
+const countTokensAdmission = {
+	kind: "call.count",
+	limit: 30,
+	windowSeconds: 60,
+} as const;
 
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
+	{ unsharedStreamFixture = false } = {},
 ) {
 	const required = (key: string) => {
 		const v = env[key];
@@ -28,6 +57,97 @@ export async function gatewayApp(
 	};
 	const origin = required("GATEWAY_ORIGIN");
 	const issuer = required("GATEWAY_OIDC_ISSUER");
+	const shareOrg = env.GATEWAY_MODEL_SHARE_ORG;
+	const shareProject = env.GATEWAY_MODEL_SHARE_CONNECTION;
+	const providerUrl = env.GATEWAY_PROVIDER_URL;
+	const providerModel = env.GATEWAY_PROVIDER_MODEL;
+	const modelAlias =
+		env.GATEWAY_MODEL_ALIAS ?? providerModel ?? "local-fixture";
+	const providerSecret = env.GATEWAY_PROVIDER_SECRET;
+	const messagesProviderUrl = env.GATEWAY_MESSAGES_PROVIDER_URL;
+	const messagesProviderModel = env.GATEWAY_MESSAGES_PROVIDER_MODEL;
+	const messagesModelAlias =
+		env.GATEWAY_MESSAGES_MODEL_ALIAS ?? messagesProviderModel;
+	const messagesProviderSecret = env.GATEWAY_MESSAGES_PROVIDER_SECRET;
+	const providerEnabled = env.GATEWAY_ENABLE_LIVE === "approved";
+	// The legacy stream check intercepts this exact reserved fixture URL.
+	const fixture =
+		unsharedStreamFixture &&
+		providerUrl === "https://provider.invalid/v1/chat/completions";
+	const messagesConfigured = [
+		messagesProviderUrl,
+		messagesProviderModel,
+		env.GATEWAY_MESSAGES_MODEL_ALIAS,
+		messagesProviderSecret,
+	].some((value) => value !== undefined);
+	if (
+		(providerUrl && !fixture) ||
+		env.GATEWAY_MODEL_ALIAS !== undefined ||
+		(!messagesConfigured &&
+			(shareOrg !== undefined || shareProject !== undefined))
+	) {
+		if (
+			!shareOrg ||
+			!/^[a-z0-9-]{1,64}$/.test(shareOrg) ||
+			!shareProject ||
+			!/^[a-z0-9-]{1,64}$/.test(shareProject) ||
+			!providerUrl ||
+			!providerModel ||
+			!providerSecret ||
+			/[\r\n]/.test(providerSecret) ||
+			!providerEnabled
+		) {
+			throw new Error("Invalid model share configuration");
+		}
+	}
+	if (
+		messagesConfigured &&
+		(!shareOrg ||
+			!/^[a-z0-9-]{1,64}$/.test(shareOrg) ||
+			!shareProject ||
+			!/^[a-z0-9-]{1,64}$/.test(shareProject) ||
+			!messagesProviderUrl ||
+			!messagesProviderModel ||
+			!messagesModelAlias ||
+			!messagesProviderSecret ||
+			/[\r\n]/.test(messagesProviderSecret) ||
+			!providerEnabled)
+	) {
+		throw new Error("Invalid model share configuration");
+	}
+	const providerRoutes = () => {
+		if (!providerEnabled) throw new Denied(503, "live_provider_disabled");
+		return validateRoutes([
+			{
+				alias: modelAlias,
+				provider: "glm",
+				model: providerModel ?? "glm-5.3",
+				protocol: "chat",
+				endpoint: providerUrl,
+				credential: "glm-key",
+			},
+		]);
+	};
+	const shareRoute =
+		shareOrg && shareProject && providerUrl ? providerRoutes()[0] : undefined;
+	const messagesRoute =
+		messagesConfigured && shareOrg && shareProject
+			? validateRoutes([
+					{
+						alias: messagesModelAlias ?? "anthropic-fixture",
+						provider: "anthropic",
+						model: messagesProviderModel ?? "claude-fixture",
+						protocol: "messages",
+						endpoint: messagesProviderUrl,
+						credential: "anthropic-key",
+					},
+				])[0]
+			: undefined;
+	const configuredProviderPaths = [
+		...(providerUrl ? ["/v1/chat/completions"] : []),
+		...(messagesRoute ? ["/v1/messages", "/v1/messages/count_tokens"] : []),
+	];
+	const integration = configuredIntegration(env);
 	const pool = new Pool({
 		connectionString: required("GATEWAY_DATABASE_URL"),
 		max: 4,
@@ -49,10 +169,43 @@ export async function gatewayApp(
 		await pool.end();
 		throw error;
 	}
-	const store = gatewayStore(sql);
 	const telemetry = TelemetryLive("stellarc-gateway");
 	const memoMap = Effect.runSync(Layer.makeMemoMap);
 	const runtime = ManagedRuntime.make(telemetry, { memoMap });
+	const admissionRuntime = ManagedRuntime.make(
+		PgClient.layer({
+			url: Redacted.make(required("GATEWAY_DATABASE_URL")),
+			maxConnections: 4,
+			connectTimeout: 3000,
+			acquireTimeout: 3000,
+			idleTimeout: 10000,
+			applicationName: "stellarc-gateway-admission",
+			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
+		{ memoMap },
+	);
+	const admission: AdmissionTransaction = (work) =>
+		admissionRuntime.runPromise(
+			Effect.flatMap(SqlClient, (sql) =>
+				sql.withTransaction(
+					Effect.contextWith((context) => {
+						const run = Effect.runPromiseWith(context);
+						return Effect.tryPromise({
+							try: () =>
+								work(
+									<Rows extends Row[]>(
+										parts: TemplateStringsArray,
+										...params: (string | null)[]
+									) => run(sql(parts, ...params)) as Promise<Rows>,
+									run,
+								),
+							catch: (error) => error,
+						});
+					}),
+				),
+			),
+		);
+	const store = gatewayStore(sql, admission, integration);
 	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
 	const auth = gatewayAuth({
 		origin,
@@ -68,12 +221,19 @@ export async function gatewayApp(
 		audit: store.securityEvent,
 	});
 	let active = 0;
+	// ponytail: process-wide byte budget for large request bodies, held from the
+	// first byte until the response ends (a stream holds it for its lifetime). 8 x 32 MiB measured ~1.1 GiB RSS without it and 465-538 MiB with it
+	// (5-6x the admitted bytes: chunks, text, parsed, re-encoded, upload copy).
+	// Bodies capped at 64 KiB are not charged (8 slots x 64 KiB = 0.5 MiB), so a
+	// held upstream cannot starve chat, MCP or auth. Stream-through removes it.
+	const bodyBudget = 64 * 1024 * 1024;
+	let buffered = 0;
 	let stopping = false;
 	const controllers = new Set<AbortController>();
 	const finalizers = new Set<Promise<void>>();
 	const requests = new Set<Promise<Response>>();
 	const authorities = new Set<Promise<void>>();
-	const mcp = mcpGateway(origin, telemetry, memoMap);
+	const mcp = mcpGateway(origin, telemetry, memoMap, integration);
 	const exportLoop = runtime.runFork(
 		Effect.forever(
 			Effect.tryPromise(() => audit.exportOnce()).pipe(
@@ -97,13 +257,48 @@ export async function gatewayApp(
 			throw new Denied(400, "invalid_trace_context");
 		return Tracer.externalSpan({ traceId, spanId, sampled: flags === "01" });
 	}
-	async function body(request: Request, signal: AbortSignal) {
+	async function body(
+		request: Request,
+		signal: AbortSignal,
+		lease: { bytes: number },
+		limit = 64 * 1024,
+	) {
 		if (signal.aborted) throw new Denied(408, "request_deadline");
 
-		if (Number(request.headers.get("content-length") ?? 0) > 65536)
+		const length = Number(request.headers.get("content-length") ?? 0);
+		if (!Number.isSafeInteger(length) || length < 0 || length > limit)
 			throw new Denied(413, "body_limit");
 		const reader = request.body?.getReader();
 		if (!reader) return {};
+		let reserved = 0;
+		// Only observed bytes are charged: a declared length costs nothing, so a
+		// slow sender cannot pin the budget without uploading. The charge stays
+		// on the request's lease, released with the slot: when handle() returns or,
+		// for a stream, when it settles (Bun's fetch keeps the upload until the
+		// response ends, oven-sh/bun#47790). A refused body frees its share now.
+		const reserve = (bytes: number) => {
+			if (limit <= 64 * 1024 || bytes <= reserved) return;
+			if (buffered + bytes - reserved > bodyBudget)
+				throw new RetryDenied(429, "body_capacity", "1");
+			buffered += bytes - reserved;
+			lease.bytes += bytes - reserved;
+			reserved = bytes;
+		};
+		try {
+			return await readBody(signal, limit, reader, reserve);
+		} catch (error) {
+			buffered -= reserved;
+			lease.bytes -= reserved;
+			void reader.cancel().catch(() => {});
+			throw error;
+		}
+	}
+	async function readBody(
+		signal: AbortSignal,
+		limit: number,
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+		reserve: (bytes: number) => void,
+	) {
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		let rejectAbort!: (error: Error) => void;
@@ -122,7 +317,8 @@ export async function gatewayApp(
 				if (signal.aborted) throw new Denied(408, "request_deadline");
 				if (r.done) break;
 				size += r.value.byteLength;
-				if (size > 65536) throw new Denied(413, "body_limit");
+				if (size > limit) throw new Denied(413, "body_limit");
+				reserve(size);
 				chunks.push(r.value);
 			}
 		} catch (error) {
@@ -150,38 +346,115 @@ export async function gatewayApp(
 		/^Bearer ([A-Za-z0-9_-]{43})$/.exec(
 			request.headers.get("authorization") ?? "",
 		)?.[1] ?? "";
-	const providerRoutes = () => {
-		if (env.GATEWAY_ENABLE_LIVE !== "approved")
-			throw new Denied(503, "live_provider_disabled");
-		// First slice: one server-owned native Chat API-key route only.
-		return validateRoutes([
-			{
-				alias: env.GATEWAY_PROVIDER_MODEL ?? "local-fixture",
-				provider: "glm",
-				model: env.GATEWAY_PROVIDER_MODEL ?? "glm-5.3",
-				protocol: "chat",
-				endpoint: env.GATEWAY_PROVIDER_URL,
-				credential: "glm-key",
-			},
-		]);
+	const parseMessagesCredential = (request: Request) => {
+		const authorization = request.headers.get("authorization");
+		const apiKeyHeader = request.headers.get("x-api-key");
+		const bearer = authorization === null ? "" : parseBearer(request);
+		const apiKey = /^[A-Za-z0-9_-]{43}$/.exec(apiKeyHeader ?? "")?.[0] ?? "";
+		if (
+			authorization !== null &&
+			apiKeyHeader !== null &&
+			(!bearer || !apiKey || bearer !== apiKey)
+		)
+			return ""; // authorize() denies 401 and records call.deny
+		return bearer || apiKey;
 	};
-	// Lists only what the chat path accepts.
-	const catalog = () =>
-		env.GATEWAY_PROVIDER_URL
-			? modelCatalog(providerRoutes())
-			: {
-					object: "list",
-					data: [
+	const chatShares =
+		shareRoute && shareOrg && shareProject
+			? modelShares(store, shareOrg, shareProject, shareRoute)
+			: undefined;
+	const messagesShares =
+		messagesRoute && shareOrg && shareProject
+			? modelShares(store, shareOrg, shareProject, messagesRoute)
+			: undefined;
+	const catalog = (visible: { chat: boolean; messages: boolean }) => {
+		const configured: ProviderRoute[] = [];
+		if (providerUrl && visible.chat)
+			configured.push(...(shareRoute ? [shareRoute] : providerRoutes()));
+		if (visible.messages && messagesRoute) configured.push(messagesRoute);
+		const fixture =
+			!providerUrl && visible.chat
+				? [
 						{
-							id: env.GATEWAY_PROVIDER_MODEL ?? "local-fixture",
+							id: modelAlias,
 							object: "model",
 							owned_by: "local-fixture",
 						},
-					],
-				};
+					]
+				: [];
+		const seen = new Set<string>();
+		return {
+			object: "list",
+			data: [...fixture, ...modelCatalog(configured).data].filter(
+				(model) => !seen.has(model.id) && !!seen.add(model.id),
+			),
+		};
+	};
+	class RetryDenied extends Denied {
+		constructor(
+			status: number,
+			reason: string,
+			readonly retryAfter?: string,
+		) {
+			super(status, reason);
+		}
+	}
+	const anthropicErrorType = (status: number) => {
+		if (status === 401) return "authentication_error";
+		if (status === 403) return "permission_error";
+		if (status === 404) return "not_found_error";
+		if (status === 408) return "timeout_error";
+		if (status === 413) return "request_too_large";
+		if (status === 429) return "rate_limit_error";
+		if (status >= 500) return "api_error";
+		return "invalid_request_error";
+	};
+	const nativeMessagesPath = (path: string) =>
+		path === "/v1/messages" || path === "/v1/messages/count_tokens";
+	const errorResponse = (
+		path: string,
+		error: Denied,
+		responseHeaders: Record<string, string>,
+	) => {
+		const retry: Record<string, string> =
+			error instanceof RetryDenied && error.retryAfter
+				? { "retry-after": error.retryAfter }
+				: {};
+		if (!nativeMessagesPath(path))
+			return Response.json(
+				{ error: error.reason },
+				{ status: error.status, headers: { ...responseHeaders, ...retry } },
+			);
+		return Response.json(
+			{
+				type: "error",
+				error: {
+					type: anthropicErrorType(error.status),
+					message: error.reason,
+				},
+			},
+			{
+				status: error.status,
+				headers: { ...responseHeaders, ...retry },
+			},
+		);
+	};
+	const securityHeaders = () => ({
+		"cache-control": "no-store",
+		"referrer-policy": "no-referrer",
+		"x-content-type-options": "nosniff",
+		"content-security-policy":
+			"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+	});
 	function handler(request: Request): Promise<Response> {
-		if (stopping)
+		if (stopping) {
+			const path = new URL(request.url).pathname;
+			if (messagesRoute !== undefined && nativeMessagesPath(path))
+				return Promise.resolve(
+					errorResponse(path, new Denied(503, "stopping"), securityHeaders()),
+				);
 			return Promise.resolve(new Response("stopping", { status: 503 }));
+		}
 		const promise = Promise.resolve().then(() => handle(request));
 		requests.add(promise);
 		void promise.then(
@@ -192,13 +465,7 @@ export async function gatewayApp(
 	}
 	async function handle(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		const headers = {
-			"cache-control": "no-store",
-			"referrer-policy": "no-referrer",
-			"x-content-type-options": "nosniff",
-			"content-security-policy":
-				"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-		};
+		const headers = securityHeaders();
 		if (url.origin !== origin)
 			return new Response("wrong origin", { status: 400, headers });
 		if (request.method === "GET" && url.pathname === "/health")
@@ -206,9 +473,11 @@ export async function gatewayApp(
 				{
 					service: "stellarc-gateway",
 					status: "ready",
-					provider: env.GATEWAY_PROVIDER_URL
-						? "configured-not-canary-verified"
-						: "LOCAL FIXTURE ONLY",
+					provider:
+						env.GATEWAY_PROVIDER_URL || messagesRoute
+							? "configured-not-canary-verified"
+							: "LOCAL FIXTURE ONLY",
+					providerRoutes: configuredProviderPaths,
 				},
 				{ headers },
 			);
@@ -227,8 +496,15 @@ export async function gatewayApp(
 				await Bun.file(new URL("./console.css", import.meta.url)).text(),
 				{ headers: { ...headers, "content-type": "text/css" } },
 			);
-		if (stopping || active >= 8)
+		if (stopping || active >= 8) {
+			if (messagesRoute !== undefined && nativeMessagesPath(url.pathname))
+				return errorResponse(
+					url.pathname,
+					new Denied(429, "capacity"),
+					headers,
+				);
 			return new Response("capacity", { status: 429, headers });
+		}
 		active++;
 		let transferred = false;
 		const abort = new AbortController();
@@ -236,12 +512,18 @@ export async function gatewayApp(
 		const disconnect = () => abort.abort();
 		request.signal.addEventListener("abort", disconnect, { once: true });
 		if (request.signal.aborted) abort.abort();
-		const timer = setTimeout(disconnect, 30000);
+		const timer = setTimeout(
+			() => abort.abort(new Denied(408, "request_deadline")),
+			30000,
+		);
+		const lease = { bytes: 0 };
 		let released = false;
 		const release = () => {
 			if (released) return;
 			released = true;
 			active--;
+			buffered -= lease.bytes;
+			lease.bytes = 0;
 			clearTimeout(timer);
 			controllers.delete(abort);
 			request.signal.removeEventListener("abort", disconnect);
@@ -250,11 +532,14 @@ export async function gatewayApp(
 			const parent = trace(request.headers);
 			const requestId = crypto.randomUUID();
 			let runId: string | undefined;
-			let terminal: Promise<void> | undefined;
-			const finish = (outcome: "completed" | "cancelled" | "failed") => {
-				if (!runId) return Promise.resolve();
+			// One admitted run per tool call; a code-mode request can hold several.
+			const terminals = new Map<string, Promise<void>>();
+			const settle = (
+				id: string,
+				outcome: "completed" | "cancelled" | "failed",
+			) => {
+				let terminal = terminals.get(id);
 				if (!terminal) {
-					const id = runId;
 					const settled = Promise.resolve().then(async () => {
 						for (let attempt = 0; ; attempt++) {
 							try {
@@ -267,6 +552,7 @@ export async function gatewayApp(
 						}
 					});
 					terminal = settled;
+					terminals.set(id, settled);
 					finalizers.add(settled);
 					void settled.then(
 						() => finalizers.delete(settled),
@@ -275,6 +561,8 @@ export async function gatewayApp(
 				}
 				return terminal;
 			};
+			const finish = (outcome: "completed" | "cancelled" | "failed") =>
+				runId ? settle(runId, outcome) : Promise.resolve();
 			return await runtime.runPromise(
 				Effect.gen(function* () {
 					const span = yield* Effect.currentSpan;
@@ -286,7 +574,9 @@ export async function gatewayApp(
 							: url.pathname === "/mcp"
 								? "/mcp"
 								: url.pathname === "/v1/models" ||
-										url.pathname === "/v1/chat/completions"
+										url.pathname === "/v1/chat/completions" ||
+										url.pathname === "/v1/messages" ||
+										url.pathname === "/v1/messages/count_tokens"
 									? url.pathname
 									: "/orgs/:org/v1/chat/completions",
 					});
@@ -297,7 +587,7 @@ export async function gatewayApp(
 								url.pathname === "/auth/login"
 							) {
 								const data = request.body
-									? await body(request, abort.signal)
+									? await body(request, abort.signal, lease)
 									: undefined;
 								if (abort.signal.aborted)
 									throw new Denied(408, "request_deadline");
@@ -358,10 +648,14 @@ export async function gatewayApp(
 										credentials,
 										delegations,
 										audit: state[0] ?? null,
-										provider: env.GATEWAY_PROVIDER_URL
-											? "Configured — live canary not verified"
-											: "Local fixture — no inference",
-										mcp: "Metadata tool only",
+										provider:
+											env.GATEWAY_PROVIDER_URL || messagesRoute
+												? "Configured — live canary not verified"
+												: "Local fixture — no inference",
+										providerRoutes: configuredProviderPaths,
+										mcp: integration
+											? "Metadata and scoped Resend read"
+											: "Metadata tool only",
 										origin,
 									},
 									{ headers },
@@ -372,7 +666,7 @@ export async function gatewayApp(
 								request.method === "POST"
 							) {
 								const p = await browser(request);
-								const data = await body(request, abort.signal);
+								const data = await body(request, abort.signal, lease);
 								let result: unknown;
 								if (url.pathname === "/manage/agents")
 									result = { id: await store.createAgent(p.id, data.actions) };
@@ -386,7 +680,6 @@ export async function gatewayApp(
 								else throw new Denied(404, "not_found");
 								return Response.json(result, { headers });
 							}
-							const raw = parseBearer(request);
 							const delegation =
 								request.headers.get("x-stellarc-delegation") ?? undefined;
 							const match =
@@ -397,10 +690,19 @@ export async function gatewayApp(
 							// Clients that only take a base URL use <origin>/v1. Their org
 							// comes from the credential, as on /mcp, never from the caller.
 							const chat = !!match || url.pathname === "/v1/chat/completions";
+							const messagesCreate =
+								messagesRoute !== undefined && url.pathname === "/v1/messages";
+							const countTokens =
+								messagesRoute !== undefined &&
+								url.pathname === "/v1/messages/count_tokens";
+							const messages = messagesCreate || countTokens;
 							const models =
 								request.method === "GET" && url.pathname === "/v1/models";
-							if (url.pathname !== "/mcp" && !chat && !models)
+							if (url.pathname !== "/mcp" && !chat && !messages && !models)
 								return new Response("not_found", { status: 404, headers });
+							const raw = messages
+								? parseMessagesCredential(request)
+								: parseBearer(request);
 							if (url.pathname === "/mcp") {
 								// Org is resolved from authenticated credential, never caller org headers.
 								const decision = await store.authorize(
@@ -415,9 +717,15 @@ export async function gatewayApp(
 								org = decision.principal.org;
 								if (typeof org !== "string")
 									throw new Denied(403, "org_required");
-								const payload = await body(request, abort.signal);
+								const payload = await body(request, abort.signal, lease);
 								if (request.method !== "POST")
 									throw new Denied(405, "post_required");
+								const canReadIntegration =
+									integration !== undefined &&
+									org === integration.org &&
+									!delegation &&
+									decision.principal.permissions.includes(integration.scope);
+								const mcpRuns = new Set<string>();
 								const forwarded = new Request(`${origin}/mcp`, {
 									method: "POST",
 									headers: request.headers,
@@ -430,30 +738,69 @@ export async function gatewayApp(
 									subject: decision.subject,
 									org,
 									signal: abort.signal,
-									finish: async (_id, outcome) => finish(outcome),
-									authorize: async () => {
+									finish: settle,
+									canReadIntegration,
+									recheck: async (scope) => {
+										if (!canReadIntegration || scope !== integration?.scope)
+											throw new Denied(403, "scope_denied");
+										const check = store
+											.authorize(
+												raw,
+												org,
+												scope,
+												requestId,
+												span.traceId,
+												undefined,
+												false,
+											)
+											.then(() => {});
+										authorities.add(check);
+										try {
+											await check;
+										} finally {
+											authorities.delete(check);
+										}
+									},
+									authorize: async (scope = "mcp:status") => {
+										if (
+											scope !== "mcp:status" &&
+											(!canReadIntegration || scope !== integration?.scope)
+										)
+											throw new Denied(403, "scope_denied");
 										const admitted = await store.authorize(
 											raw,
 											org as string,
-											"mcp:status",
+											scope,
 											requestId,
 											span.traceId,
 											delegation,
 											true,
 										);
-										runId = admitted.runId;
+										const id = admitted.runId;
+										mcpRuns.add(id as string);
 										if (abort.signal.aborted) {
-											await finish("cancelled");
+											await settle(id as string, "cancelled");
 											throw new Denied(499, "cancelled");
 										}
 										return admitted;
 									},
 								});
-								if (runId && abort.signal.aborted) await finish("cancelled");
+								// A tool that did not settle its own run (disconnect) is cancelled.
+								if (abort.signal.aborted)
+									await Promise.allSettled(
+										[...mcpRuns].map((id) => settle(id, "cancelled")),
+									);
 								return response;
 							}
 							if (!models && request.method !== "POST")
 								throw new Denied(404, "not_found");
+							const isRecord = (
+								value: unknown,
+							): value is Record<string, unknown> =>
+								!!value && typeof value === "object" && !Array.isArray(value);
+							let data: Record<string, unknown> = {};
+							let chatVisible = !chatShares;
+							let messagesVisible = false;
 							const llmOrg = (
 								await store.authorize(
 									raw,
@@ -463,26 +810,157 @@ export async function gatewayApp(
 									span.traceId,
 									delegation,
 									false,
+									models && (chatShares || messagesShares)
+										? async (run, actor) => {
+												if (chatShares)
+													chatVisible = await chatShares.check(run, actor);
+												if (messagesShares)
+													messagesVisible = await messagesShares.check(
+														run,
+														actor,
+													);
+												return true;
+											}
+										: undefined,
 								)
 							).principal.org;
-							if (models) return Response.json(catalog(), { headers });
-							const data = await body(request, abort.signal);
-							if (
-								data.stream !== true ||
-								data.model !== (env.GATEWAY_PROVIDER_MODEL ?? "local-fixture")
+							if (models)
+								return Response.json(
+									catalog({ chat: chatVisible, messages: messagesVisible }),
+									{ headers },
+								);
+							// Authenticated (admit=false, no run or spend) before buffering;
+							// still validated before admission so a bad request spends nothing.
+							// Messages bodies may be 32 MiB; see bodyBudget for the memory bound.
+							const candidate: unknown = await body(
+								request,
+								abort.signal,
+								lease,
+								messages ? 32 * 1024 * 1024 : 64 * 1024,
+							);
+							if (messagesCreate) {
+								if (
+									!isRecord(candidate) ||
+									candidate.model !== messagesModelAlias ||
+									!Array.isArray(candidate.messages) ||
+									!Number.isSafeInteger(candidate.max_tokens) ||
+									Number(candidate.max_tokens) < 1 ||
+									(candidate.stream !== undefined &&
+										typeof candidate.stream !== "boolean")
+								)
+									throw new Denied(400, "invalid_request");
+							} else if (countTokens) {
+								if (
+									!isRecord(candidate) ||
+									candidate.model !== messagesModelAlias ||
+									!Array.isArray(candidate.messages)
+								)
+									throw new Denied(400, "invalid_request");
+							} else if (
+								!isRecord(candidate) ||
+								(!providerUrl && candidate.stream !== true) ||
+								candidate.model !== modelAlias
 							)
 								throw new Denied(400, "stream_model_required");
-							runId = (
-								await store.authorize(
-									raw,
-									llmOrg,
-									"llm:stream",
-									requestId,
-									span.traceId,
-									delegation,
-									true,
-								)
-							).runId;
+							data = candidate;
+							let plan: ReturnType<typeof prepareProviderRequest> | undefined;
+							if (messagesCreate) {
+								if (!messagesRoute) throw new Denied(404, "not_found");
+								plan = prepareProviderRequest(
+									[messagesRoute],
+									"/v1/messages",
+									data,
+									(handle) =>
+										handle === "anthropic-key"
+											? messagesProviderSecret
+											: undefined,
+								);
+							} else if (countTokens) {
+								if (!messagesRoute) throw new Denied(404, "not_found");
+								plan = prepareMessagesCountTokensRequest(
+									messagesRoute,
+									data,
+									(handle) =>
+										handle === "anthropic-key"
+											? messagesProviderSecret
+											: undefined,
+								);
+							} else if (providerUrl) {
+								plan = prepareProviderRequest(
+									shareRoute ? [shareRoute] : providerRoutes(),
+									"/v1/chat/completions",
+									data,
+									(handle) =>
+										handle === "glm-key" ? providerSecret : undefined,
+								);
+							}
+							if (countTokens) {
+								if (!plan || !messagesShares)
+									throw new Denied(503, "unavailable");
+								try {
+									await store.authorize(
+										raw,
+										llmOrg,
+										"llm:stream",
+										requestId,
+										span.traceId,
+										delegation,
+										false,
+										messagesShares.inspect,
+										countTokensAdmission,
+									);
+								} catch (error) {
+									if (
+										error instanceof Denied &&
+										error.reason === "count_rate_limited"
+									)
+										throw new RetryDenied(
+											error.status,
+											error.reason,
+											String(countTokensAdmission.windowSeconds),
+										);
+									throw error;
+								}
+								await runtime.runPromise(
+									Metric.update(
+										Metric.counter("stellarc_gateway_requests_total"),
+										1,
+									),
+								);
+								const upstream = await fetch(plan.endpoint, {
+									method: "POST",
+									redirect: plan.redirect,
+									signal: abort.signal,
+									headers: plan.headers,
+									body: JSON.stringify(plan.body),
+								});
+								const result = await providerCountTokensResponse(
+									upstream,
+									abort.signal,
+								);
+								abort.signal.throwIfAborted();
+								for (const [key, value] of Object.entries({
+									...headers,
+									"x-request-id": requestId,
+									"x-trace-id": span.traceId,
+									"x-stellarc-provider": "configured",
+								}))
+									result.headers.set(key, value);
+								return result;
+							}
+							const routeShares = messagesCreate ? messagesShares : chatShares;
+							const admitted = await store.authorize(
+								raw,
+								llmOrg,
+								"llm:stream",
+								requestId,
+								span.traceId,
+								delegation,
+								true,
+								routeShares?.reserve,
+							);
+							runId = admitted.runId;
+							const share = admitted.modelShare?.share;
 							const cancelled = () => {
 								void finish("cancelled")
 									.catch(() => {})
@@ -510,6 +988,10 @@ export async function gatewayApp(
 										span.traceId,
 										delegation,
 										false,
+										routeShares
+											? async (run, actor) =>
+													!!share && routeShares.check(run, actor, share)
+											: undefined,
 									)
 									.then(() => {});
 								authorities.add(work);
@@ -521,13 +1003,7 @@ export async function gatewayApp(
 								abort.signal.throwIfAborted();
 							};
 							let response: Response;
-							if (env.GATEWAY_PROVIDER_URL) {
-								const plan = prepareProviderRequest(
-									providerRoutes(),
-									"/v1/chat/completions",
-									data,
-									() => required("GATEWAY_PROVIDER_SECRET"),
-								);
+							if (plan) {
 								await authorize();
 								response = await fetch(plan.endpoint, {
 									method: "POST",
@@ -565,28 +1041,64 @@ export async function gatewayApp(
 								void response.body?.cancel().catch(() => {});
 								throw new Denied(499, "cancelled");
 							}
-							const result = await providerResponse(response, "chat", true, {
-								signal: abort.signal,
-								authorize,
-								finish,
-								abort: () => abort.abort(),
-								settled: release,
-							});
-							transferred = true;
+							const result = await providerResponse(
+								response,
+								messagesCreate ? "messages" : "chat",
+								data.stream === true,
+								{
+									signal: abort.signal,
+									authorize,
+									finish,
+									abort: () => abort.abort(),
+									settled: release,
+									...(messagesCreate &&
+									messagesProviderModel &&
+									messagesModelAlias
+										? {
+												rewriteModel: {
+													from: messagesProviderModel,
+													to: messagesModelAlias,
+												},
+											}
+										: {}),
+								},
+							);
+							transferred = data.stream === true;
 							for (const [key, value] of Object.entries({
 								...headers,
 								"x-request-id": requestId,
 								"x-stellarc-run-id": runId as string,
 								"x-trace-id": span.traceId,
-								"x-stellarc-provider": env.GATEWAY_PROVIDER_URL
-									? "configured"
-									: "local-fixture",
+								"x-stellarc-provider": plan ? "configured" : "local-fixture",
 							}))
 								result.headers.set(key, value);
 							return result;
 						},
-						catch: (error) =>
-							error instanceof Denied ? error : new Denied(503, "unavailable"),
+						catch: (error) => {
+							if (error instanceof Denied) return error;
+							if (
+								nativeMessagesPath(url.pathname) &&
+								error instanceof ProviderRoutingError
+							) {
+								if (error.reason === "upstream_failure")
+									return new RetryDenied(
+										error.status,
+										error.reason,
+										error.retryAfter,
+									);
+								return new Denied(error.status, error.reason);
+							}
+							if (
+								error instanceof ProviderRoutingError &&
+								[
+									"invalid_request",
+									"provider_invalid_completion",
+									"provider_invalid_json",
+								].includes(error.reason)
+							)
+								return new Denied(error.status, error.reason);
+							return new Denied(503, "unavailable");
+						},
 					}).pipe(
 						Effect.catch((error) =>
 							Effect.tryPromise({
@@ -599,18 +1111,16 @@ export async function gatewayApp(
 											requestId,
 											span.traceId,
 										);
-									return Response.json(
-										{ error: error.reason },
-										{ status: error.status, headers },
-									);
+									return errorResponse(url.pathname, error, headers);
 								},
 								catch: () => new Denied(503, "audit_unavailable"),
 							}).pipe(
 								Effect.catch(() =>
 									Effect.succeed(
-										Response.json(
-											{ error: "audit_unavailable" },
-											{ status: 503, headers },
+										errorResponse(
+											url.pathname,
+											new Denied(503, "audit_unavailable"),
+											headers,
 										),
 									),
 								),
@@ -631,9 +1141,10 @@ export async function gatewayApp(
 				),
 			);
 		} catch (error) {
-			return Response.json(
-				{ error: error instanceof Denied ? error.reason : "unavailable" },
-				{ status: error instanceof Denied ? error.status : 503, headers },
+			return errorResponse(
+				url.pathname,
+				error instanceof Denied ? error : new Denied(503, "unavailable"),
+				headers,
 			);
 		} finally {
 			if (!transferred) release();
@@ -642,6 +1153,8 @@ export async function gatewayApp(
 	return {
 		handler,
 		store,
+		modelShares: chatShares,
+		messagesModelShares: messagesShares,
 		async dispose() {
 			stopping = true;
 			for (const c of controllers) c.abort();
@@ -654,6 +1167,7 @@ export async function gatewayApp(
 				await runtime.runPromise(
 					Effect.logError("shutdown terminal audit unavailable"),
 				);
+			await admissionRuntime.dispose();
 			await runtime.dispose();
 			await sql.end();
 			await pool.end();

@@ -18,6 +18,17 @@ const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerUrl, max: 2 });
 try {
 	await sql.unsafe(gatewaySchema);
+	// CONCURRENTLY: never block audit inserts (and so admission) on a populated
+	// gw_audit. A failed build leaves an invalid index that IF NOT EXISTS skips.
+	await sql.unsafe(
+		"CREATE INDEX CONCURRENTLY IF NOT EXISTS gw_audit_count_meter ON gw_audit(org,kind,actor,at)",
+	);
+	const [meterIndex] =
+		await sql`SELECT indisvalid FROM pg_index WHERE indexrelid='gw_audit_count_meter'::regclass`;
+	if (!meterIndex?.indisvalid)
+		throw new Error(
+			"gw_audit_count_meter invalid; DROP INDEX CONCURRENTLY and rerun",
+		);
 	await bindIdentity(
 		sql,
 		env("GATEWAY_OIDC_ISSUER"),
@@ -61,6 +72,21 @@ try {
 	await sql.unsafe(
 		`GRANT SELECT,INSERT,UPDATE,DELETE ON "user",account,session,verification TO "${role}"`,
 	);
+	await sql.begin(async (tx) => {
+		await tx`CREATE TABLE IF NOT EXISTS gw_model_share (
+			id uuid PRIMARY KEY, org text NOT NULL,
+			principal text NOT NULL REFERENCES gw_principal(id),
+			connection text NOT NULL, expires_at timestamptz NOT NULL,
+			remaining integer NOT NULL CHECK (remaining >= 0),
+			revoked boolean NOT NULL DEFAULT false,
+			issued_by text NOT NULL REFERENCES gw_principal(id)
+		)`;
+		await tx`CREATE UNIQUE INDEX IF NOT EXISTS gw_model_share_current
+			ON gw_model_share(org,principal,connection) WHERE NOT revoked`;
+		await tx.unsafe(
+			`GRANT SELECT,INSERT,UPDATE (remaining,revoked) ON gw_model_share TO "${role}"`,
+		);
+	});
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 } finally {
 	await sql.end();

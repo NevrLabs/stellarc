@@ -68,22 +68,25 @@ const sink = Bun.serve({
 		return Response.json({});
 	},
 });
-const app = await gatewayApp({
-	GATEWAY_ORIGIN: origin,
-	GATEWAY_OIDC_ISSUER: issuer,
-	GATEWAY_OIDC_CLIENT: "fixture",
-	GATEWAY_OIDC_SECRET: "fixture",
-	GATEWAY_AUTH_SECRET: config.secret,
-	GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
-	GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
-	GATEWAY_OIDC_JWKS: config.jwksUri,
-	GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
-	OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
-	GATEWAY_PROVIDER_URL: "https://provider.invalid/v1/chat/completions",
-	GATEWAY_PROVIDER_SECRET: "PRIVATE_LOCAL_UPSTREAM_FIXTURE",
-	GATEWAY_PROVIDER_MODEL: "glm-5.3",
-	GATEWAY_ENABLE_LIVE: "approved",
-});
+const app = await gatewayApp(
+	{
+		GATEWAY_ORIGIN: origin,
+		GATEWAY_OIDC_ISSUER: issuer,
+		GATEWAY_OIDC_CLIENT: "fixture",
+		GATEWAY_OIDC_SECRET: "fixture",
+		GATEWAY_AUTH_SECRET: config.secret,
+		GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
+		GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
+		GATEWAY_OIDC_JWKS: config.jwksUri,
+		GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
+		OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
+		GATEWAY_PROVIDER_URL: "https://provider.invalid/v1/chat/completions",
+		GATEWAY_PROVIDER_SECRET: "PRIVATE_LOCAL_UPSTREAM_FIXTURE",
+		GATEWAY_PROVIDER_MODEL: "glm-5.3",
+		GATEWAY_ENABLE_LIVE: "approved",
+	},
+	{ unsharedStreamFixture: true },
+);
 const originalFetch = globalThis.fetch;
 let upstream!: ReadableStreamDefaultController<Uint8Array>;
 let entered!: () => void;
@@ -153,25 +156,108 @@ try {
 		data: [{ id: "glm-5.3", object: "model", owned_by: "glm" }],
 	});
 	console.log("PASS models-catalog-lists-only-the-configured-route");
-	const response = await app.handler(
+	const oneCall = await app.store.delegate("operator", agent, {
+		actions: ["llm:stream"],
+		resource: "gateway",
+		ttl: 60,
+		calls: 1,
+	});
+	const malformed = await app.handler(
 		new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
 			method: "POST",
 			headers: {
 				authorization: `Bearer ${key.raw}`,
+				"x-stellarc-delegation": oneCall,
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ stream: true, model: "glm-5.3" }),
+		}),
+	);
+	const rejection = await malformed.json();
+	const [rejected] = await owner`SELECT remaining,
+		(SELECT count(*)::int FROM gw_run WHERE delegation=${oneCall}) AS runs,
+		(SELECT count(*)::int FROM gw_audit WHERE kind='call.admit' AND payload->>'delegation'=${oneCall}) AS admitted
+		FROM gw_delegation WHERE id=${oneCall}`;
+	assert.deepEqual(rejected, { remaining: 1, runs: 0, admitted: 0 });
+	assert.equal(calls, 0);
+	assert.equal(malformed.status, 400);
+	assert.deepEqual(rejection, { error: "invalid_request" });
+	console.log("PASS invalid-provider-request-does-not-spend-or-admit");
+	const delegatedRequest = () =>
+		new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
+			method: "POST",
+			headers: {
+				authorization: `Bearer ${key.raw}`,
+				"x-stellarc-delegation": oneCall,
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({ stream: true, model: "glm-5.3", messages: [] }),
-		}),
-	);
+		});
+	const [before] =
+		await owner`SELECT seq::text FROM gw_audit_state WHERE org='alpha'`;
+	await owner`REVOKE UPDATE ON gw_delegation FROM gateway_runtime`;
+	try {
+		const denied = await app.handler(delegatedRequest());
+		assert.equal(denied.status, 503);
+		assert.deepEqual(await denied.json(), { error: "unavailable" });
+		const [after] = await owner`SELECT s.seq::text, d.remaining,
+			(SELECT count(*)::int FROM gw_run WHERE delegation=d.id) AS runs,
+			(SELECT count(*)::int FROM gw_audit WHERE kind='call.admit' AND payload->>'delegation'=d.id::text) AS admitted
+			FROM gw_audit_state s JOIN gw_delegation d ON d.org=s.org WHERE d.id=${oneCall}`;
+		assert.deepEqual(after, {
+			seq: before.seq,
+			remaining: 1,
+			runs: 0,
+			admitted: 0,
+		});
+		assert.equal(calls, 0);
+	} finally {
+		await owner`GRANT UPDATE ON gw_delegation TO gateway_runtime`;
+	}
+	console.log("PASS gateway-delegation-write-failure-rolls-back-run-and-audit");
+	// Record which actual connection writes the durable admission, without
+	// depending on a mock store or a separate transaction in the fixture.
+	await owner.unsafe(`CREATE FUNCTION fixture_admission_driver() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.kind = 'call.admit' THEN
+				INSERT INTO fixture_driver_receipt VALUES (NEW.id, current_setting('application_name'));
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TABLE fixture_driver_receipt (id text PRIMARY KEY, driver text NOT NULL);
+		GRANT INSERT ON fixture_driver_receipt TO gateway_runtime;
+		CREATE TRIGGER fixture_admission_driver AFTER INSERT ON gw_audit
+		FOR EACH ROW EXECUTE FUNCTION fixture_admission_driver()`);
+	const response = await app.handler(delegatedRequest());
 	assert.equal(response.status, 200);
+	const admissionId = headerValue(response.headers, "x-stellarc-run-id");
+	const [admitted] =
+		await owner`SELECT f.driver, d.remaining, a.actor, a.subject, a.payload,
+		a.xmin::text = r.xmin::text AND r.xmin::text = d.xmin::text AS atomic
+		FROM gw_run r JOIN gw_audit a ON a.kind='call.admit' AND a.payload->>'run'=r.id::text
+		JOIN gw_delegation d ON d.id=r.delegation
+		JOIN fixture_driver_receipt f ON f.id=a.id WHERE r.id=${admissionId}`;
+	assert.deepEqual(admitted, {
+		driver: "stellarc-gateway-admission",
+		remaining: 0,
+		actor: agent,
+		subject: "operator",
+		payload: { action: "llm:stream", delegation: oneCall, run: admissionId },
+		atomic: true,
+	});
+	await owner.unsafe(`DROP TRIGGER fixture_admission_driver ON gw_audit;
+		DROP FUNCTION fixture_admission_driver(); DROP TABLE fixture_driver_receipt;`);
+	console.log("PASS gateway-admission-uses-one-effect-sql-transaction");
 	if (!response.body) throw new Error("response body missing");
 	const result = response.body.getReader().read();
 	await reading; // The production pre-read authorization has already completed.
 	await app.store.revoke("operator", key.id);
 	upstream.enqueue(new TextEncoder().encode("PRIVATE_POST_REVOCATION_OUTPUT"));
-	await assert.rejects(
-		result,
-		/provider_|scope_denied|invalid_credential|abort/i,
+	const revocationFrame = await result;
+	assert.equal(revocationFrame.done, false);
+	assert.equal(
+		new TextDecoder().decode(revocationFrame.value),
+		'data: {"error":{"type":"authentication_error","message":"invalid_credential"}}\n\n',
 	);
 	assert.equal(calls, 1);
 	assert.equal(cancelled, true);
@@ -204,19 +290,22 @@ try {
 				},
 			});
 			const response = await app.handler(streamRequest());
-			await assert.rejects(
-				response.text(),
-				/provider_|scope_denied|invalid_credential|abort/i,
+			assert.equal(
+				await response.text(),
+				'data: {"error":{"type":"server_error","message":"provider_frame_limit"}}\n\n',
 				`main 70k complete event multiline=${multiline} width=${width}`,
 			);
 		}
 	}
 	console.log("PASS main-70k-complete-event-chunk-independent");
-	for (const data of [
-		'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
-		'event: error\ndata: {"message":"provider failed"}\n\n',
-		'data: {"error":{"message":"provider failed"}}\n\n',
-	]) {
+	for (const [data, reason] of [
+		[
+			'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+			"provider_incomplete",
+		],
+		['event: error\ndata: {"message":"provider failed"}\n\n', "provider_error"],
+		['data: {"error":{"message":"provider failed"}}\n\n', "provider_error"],
+	] as const) {
 		nextUpstream = new ReadableStream({
 			start(c) {
 				c.enqueue(new TextEncoder().encode(data));
@@ -224,21 +313,15 @@ try {
 			},
 		});
 		const incomplete = await app.handler(streamRequest());
-		if (!incomplete.body) throw new Error("incomplete body missing");
-		const reader = incomplete.body.getReader();
-		let output = "";
-		await assert.rejects(
-			async () => {
-				for (;;) {
-					const next = await reader.read();
-					if (next.done) break;
-					output += new TextDecoder().decode(next.value);
-				}
-			},
-			/provider_|scope_denied|invalid_credential|abort/i,
-			"provider EOF/error must not become successful completion",
+		const output = await incomplete.text();
+		const frame = `data: {"error":{"type":"server_error","message":"${reason}"}}\n\n`;
+		assert.ok(
+			output.endsWith(frame),
+			"provider EOF/error must become one safe native error frame",
 		);
+		assert.equal(output.split(frame).length - 1, 1);
 		assert.ok(!output.includes("[DONE]"));
+		assert.ok(!output.includes("provider failed"));
 		const id = headerValue(incomplete.headers, "x-stellarc-run-id");
 		const outcome = await owner`SELECT outcome FROM gw_run WHERE id=${id}`;
 		assert.equal(outcome[0].outcome, "failed");
@@ -304,6 +387,7 @@ try {
 	});
 	let socketRun = "";
 	let socketBytes = "";
+	let revocationCommitted = false;
 	const socket = createConnection({
 		host: "127.0.0.1",
 		port: socketServer.port ?? 0,
@@ -312,7 +396,10 @@ try {
 		socket.on("data", (bytes) => {
 			socketBytes += bytes.toString();
 		});
-		socket.on("error", reject);
+		socket.on("error", (error: NodeJS.ErrnoException) => {
+			// Bun can reset the socket when an already-started body fails.
+			if (!revocationCommitted || error.code !== "ECONNRESET") reject(error);
+		});
 		socket.on("close", () => resolve());
 		socket.on("connect", () => {
 			const payload = JSON.stringify({
@@ -338,12 +425,19 @@ try {
 	assert.equal(socketBytes.includes("[DONE]"), false);
 	try {
 		await owner`UPDATE gw_principal SET permissions='[]'::jsonb WHERE id=${agent}`;
+		revocationCommitted = true;
 		releaseFinish();
 		await heldRead;
 		assert.equal(
 			socketBytes.includes("[DONE]"),
 			false,
 			"revoked during finish releases no terminal over socket",
+		);
+		assert.ok(
+			socketBytes.includes(
+				'data: {"error":{"type":"permission_error","message":"scope_denied"}}',
+			),
+			"revoked during finish releases one native error frame",
 		);
 	} finally {
 		releaseFinish();
@@ -433,9 +527,9 @@ try {
 		const outage = await app.handler(streamRequest());
 		outageId = headerValue(outage.headers, "x-stellarc-run-id");
 		assert.equal(outage.status, 200);
-		await assert.rejects(
-			outage.text(),
-			/provider_|scope_denied|invalid_credential|abort/i,
+		assert.equal(
+			await outage.text(),
+			'data: {"error":{"type":"server_error","message":"provider_stream_failure"}}\n\n',
 		);
 		assert.equal(
 			outageAttempts,
