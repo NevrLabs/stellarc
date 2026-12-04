@@ -294,9 +294,23 @@ export function gatewayStore(
 			].sort();
 			const id = `sa_${hash(`${raw.org}\0${raw.subject}`).slice(0, 24)}`;
 			const subject = `stellarc-auth:${raw.org}:${raw.subject}`;
+			// The row must be this human: same id, subject and org. A row that
+			// only shares the id is a conflict; it is left alone and refused.
 			const [existing] =
-				await tx`SELECT permissions FROM gw_principal WHERE id=${id}`;
+				await tx`SELECT permissions FROM gw_principal WHERE id=${id} AND subject=${subject} AND org=${raw.org} AND kind='human'`;
 			if (!existing) {
+				const [conflict] = await tx`SELECT 1 FROM gw_principal WHERE id=${id}`;
+				if (conflict) throw new Denied(403, "issuer_principal_conflict");
+				await audit(
+					tx,
+					raw.org,
+					"principal.create",
+					id,
+					id,
+					crypto.randomUUID(),
+					"",
+					{ permissions: permissions.join(" ") },
+				);
 				await tx`INSERT INTO gw_principal(id,kind,org,subject,permissions) VALUES (${id},'human',${raw.org},${subject},${JSON.stringify(permissions)}::text::jsonb)`;
 			} else {
 				const current = [...(existing.permissions as string[])].sort();
@@ -437,7 +451,11 @@ export function gatewayStore(
 				"anonymous",
 				request,
 				trace,
-				{},
+				// An issuer refusal names its reason; a static credential is
+				// recorded exactly as before.
+				typeof raw !== "string" && error instanceof Denied
+					? { reason: error.reason }
+					: {},
 				true,
 			);
 			return { error: error as Denied };

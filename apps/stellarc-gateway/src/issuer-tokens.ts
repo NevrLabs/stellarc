@@ -24,6 +24,9 @@ type Decision = {
 	permissions: string[];
 	expiresAtMs: number;
 };
+/** One cached answer per (jti, org): a grant, or a refusal remembered briefly. */
+type Refusal = { refused: true };
+type Cached = (Decision | Refusal) & { cacheUntil: number };
 
 class IssuerFetchError extends Error {}
 
@@ -34,7 +37,8 @@ const unavailable = () => new Denied(503, "issuer_unavailable");
 /** Verify an issuer bearer and take its live authorization decision before
  * admission. This module never throws to its caller: every refusal is carried
  * on the returned identity and is denied inside the store's usual anonymous
- * credential path, so no network I/O happens under the admission lock. */
+ * credential path, so no network I/O happens under the admission lock. The
+ * caller's abort signal ends any issuer call that is still waiting. */
 export function issuerTokens(
 	config: IssuerTokenConfig,
 	fetchImpl: Fetch = fetch,
@@ -44,7 +48,10 @@ export function issuerTokens(
 	const basic = Buffer.from(
 		`${config.clientId}:${config.clientSecret}`,
 	).toString("base64");
-	const timedFetch: Fetch = (input, init) => {
+	// One bound per issuer call, from the request to the last byte of the
+	// body: a response that sent headers and then stalled is consumed here,
+	// inside the abort window, or nowhere. Redirects are never followed.
+	const timedFetch: Fetch = async (input, init) => {
 		const controller = new AbortController();
 		const caller = init?.signal;
 		const propagate = () => controller.abort(caller?.reason);
@@ -56,12 +63,27 @@ export function issuerTokens(
 			() => controller.abort(new Error("issuer_timeout")),
 			3000,
 		);
-		return fetchImpl(input, { ...init, signal: controller.signal }).finally(
-			() => {
-				clearTimeout(timer);
-				caller?.removeEventListener("abort", propagate);
-			},
-		);
+		try {
+			const response = await fetchImpl(input, {
+				...init,
+				redirect: "error",
+				signal: controller.signal,
+			});
+			const body = await response.arrayBuffer();
+			const headers = new Headers(response.headers);
+			// The body is complete and already decoded; its transport
+			// description no longer applies.
+			for (const header of ["content-encoding", "content-length"])
+				headers.delete(header);
+			return new Response(body, {
+				status: response.status,
+				statusText: response.statusText,
+				headers,
+			});
+		} finally {
+			clearTimeout(timer);
+			caller?.removeEventListener("abort", propagate);
+		}
 	};
 	// A JWKS fetch failure is issuer unavailability, not a bad token. Mark it
 	// here because jose otherwise surfaces key lookup and verification failures
@@ -80,11 +102,26 @@ export function issuerTokens(
 		[customFetch]: jwksFetch,
 	});
 	let machineCache: { token: string; expiresAt: number } | undefined;
-	// ponytail: 1024 live decision entries, oldest evicted; enough for concurrent
-	// users without an unbounded map, with TTLs still the primary bound.
-	const decisions = new Map<string, Decision & { cacheUntil: number }>();
+	// ponytail: 1024 answers per (jti, org), oldest evicted, grants and
+	// refusals alike; the TTLs are the primary bound. A refused decision
+	// (401/403) is remembered 10 s, so a valid token that may not act costs
+	// one issuer round trip per window, not one per request. Upgrade path: a
+	// per-subject window if a real issuer's traffic ever asks for it.
+	const decisions = new Map<string, Cached>();
+	const remember = (
+		key: string,
+		entry: Decision | Refusal,
+		cacheUntil: number,
+	) => {
+		decisions.delete(key);
+		if (decisions.size >= 1024) {
+			const oldest = decisions.keys().next().value;
+			if (oldest !== undefined) decisions.delete(oldest);
+		}
+		decisions.set(key, { ...entry, cacheUntil });
+	};
 
-	async function machineToken() {
+	async function machineToken(signal?: AbortSignal) {
 		if (machineCache && machineCache.expiresAt > Date.now())
 			return machineCache.token;
 		let response: Response;
@@ -100,17 +137,17 @@ export function issuerTokens(
 					resource: config.audience,
 					scope: "apps:register",
 				}).toString(),
+				signal,
 			});
 		} catch {
 			throw unavailable();
 		}
-		if (!response.ok) {
-			if (response.status >= 500) throw unavailable();
-			throw decisionDenied();
-		}
-		const body = (await response.json().catch(() => undefined)) as
-			| { access_token?: unknown; expires_in?: unknown }
-			| undefined;
+		// A failure of the gateway's own client is never the caller's denial.
+		const body = response.ok
+			? ((await response.json().catch(() => undefined)) as
+					| { access_token?: unknown; expires_in?: unknown }
+					| undefined)
+			: undefined;
 		if (typeof body?.access_token !== "string") throw unavailable();
 		const token = body.access_token;
 		const exp = decodeJwt(token).exp;
@@ -121,45 +158,70 @@ export function issuerTokens(
 		return token;
 	}
 
-	async function liveDecision(token: string, org: string, subject: string) {
-		const machine = await machineToken();
-		let response: Response;
-		try {
-			response = await timedFetch(`${origin}/v1/decisions/authorization`, {
-				method: "POST",
-				headers: {
-					authorization: `Bearer ${machine}`,
-					"content-type": "application/json",
-				},
-				body: JSON.stringify({ token, org }),
-			});
-		} catch {
-			throw unavailable();
-		}
-		if (!response.ok) {
-			if (response.status >= 500) throw unavailable();
-			throw decisionDenied();
-		}
-		const body = (await response.json().catch(() => undefined)) as
-			| { subject?: unknown; permissions?: unknown; expires_at?: unknown }
-			| undefined;
-		if (
-			body?.subject !== subject ||
-			!Array.isArray(body.permissions) ||
-			typeof body.expires_at !== "number"
-		)
-			throw unavailable();
-		const permissions = body.permissions
-			.filter(
-				(permission): permission is string =>
-					typeof permission === "string" && permission.startsWith("gateway:"),
+	async function liveDecision(
+		key: string,
+		token: string,
+		org: string,
+		subject: string,
+		signal?: AbortSignal,
+	): Promise<Decision> {
+		for (let attempt = 0; ; attempt++) {
+			const machine = await machineToken(signal);
+			let response: Response;
+			try {
+				response = await timedFetch(`${origin}/v1/decisions/authorization`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${machine}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ token, org }),
+					signal,
+				});
+			} catch {
+				throw unavailable();
+			}
+			// A 401 can mean the cached machine token was revoked or re-keyed:
+			// drop it and ask exactly once more with a fresh one.
+			if (response.status === 401 && attempt === 0) {
+				if (machineCache?.token === machine) machineCache = undefined;
+				continue;
+			}
+			if (!response.ok) {
+				if (response.status >= 500) throw unavailable();
+				if (response.status === 401 || response.status === 403)
+					remember(key, { refused: true }, Date.now() + 10_000);
+				throw decisionDenied();
+			}
+			const body = (await response.json().catch(() => undefined)) as
+				| {
+						subject?: unknown;
+						org?: unknown;
+						permissions?: unknown;
+						expires_at?: unknown;
+				  }
+				| undefined;
+			// The answer must be about this token in this org, or it is no
+			// answer: an issuer that cannot say so is unavailable.
+			if (
+				body?.subject !== subject ||
+				body.org !== org ||
+				!Array.isArray(body.permissions) ||
+				typeof body.expires_at !== "number"
 			)
-			.map((permission) => permission.slice("gateway:".length))
-			.filter((permission) => permission !== "manage");
-		const expiresAtMs = body.expires_at * 1000;
-		if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
-			throw decisionDenied();
-		return { subject, permissions, expiresAtMs };
+				throw unavailable();
+			const permissions = body.permissions
+				.filter(
+					(permission): permission is string =>
+						typeof permission === "string" && permission.startsWith("gateway:"),
+				)
+				.map((permission) => permission.slice("gateway:".length))
+				.filter((permission) => permission !== "manage");
+			const expiresAtMs = body.expires_at * 1000;
+			if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
+				throw decisionDenied();
+			return { subject, permissions, expiresAtMs };
+		}
 	}
 
 	const failure = (error: Denied): VerifiedIdentity => ({
@@ -174,6 +236,7 @@ export function issuerTokens(
 	async function admitUnchecked(
 		token: string,
 		orgHeader: string | undefined,
+		signal?: AbortSignal,
 	): Promise<VerifiedIdentity> {
 		let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 		try {
@@ -230,7 +293,10 @@ export function issuerTokens(
 		const key = `${payload.jti}\x00${org}`;
 		const now = Date.now();
 		const cached = decisions.get(key);
-		if (cached && cached.cacheUntil > now && cached.expiresAtMs > now)
+		// A grant's cacheUntil is never later than its expires_at, so this one
+		// comparison is the whole bound.
+		if (cached && cached.cacheUntil > now) {
+			if ("refused" in cached) throw decisionDenied();
 			return {
 				issuer: "stellarc-auth",
 				org,
@@ -238,18 +304,12 @@ export function issuerTokens(
 				sid: payload.sid,
 				permissions: cached.permissions,
 			};
+		}
 		if (cached) decisions.delete(key);
-		const decision = await liveDecision(token, org, payload.sub);
+		const decision = await liveDecision(key, token, org, payload.sub, signal);
 		const ttl = options.decisionTtlMs ?? 60_000;
 		const cacheUntil = Math.min(decision.expiresAtMs, Date.now() + ttl);
-		if (cacheUntil > Date.now()) {
-			decisions.delete(key);
-			if (decisions.size >= 1024) {
-				const oldest = decisions.keys().next().value;
-				if (oldest !== undefined) decisions.delete(oldest);
-			}
-			decisions.set(key, { ...decision, cacheUntil });
-		}
+		if (cacheUntil > Date.now()) remember(key, decision, cacheUntil);
 		return {
 			issuer: "stellarc-auth",
 			org,
@@ -260,9 +320,13 @@ export function issuerTokens(
 	}
 
 	return {
-		async admit(token: string, orgHeader?: string): Promise<VerifiedIdentity> {
+		async admit(
+			token: string,
+			orgHeader?: string,
+			signal?: AbortSignal,
+		): Promise<VerifiedIdentity> {
 			try {
-				return await admitUnchecked(token, orgHeader);
+				return await admitUnchecked(token, orgHeader, signal);
 			} catch (error) {
 				return failure(error instanceof Denied ? error : unavailable());
 			}
@@ -271,5 +335,7 @@ export function issuerTokens(
 			machineCache = undefined;
 			decisions.clear();
 		},
+		/** Diagnostic accessor (the fixture reads the bound): entries held. */
+		cacheSize: () => decisions.size,
 	};
 }

@@ -758,7 +758,9 @@ export async function gatewayApp(
 								);
 							let org: string | undefined = match?.[1];
 							// Clients that only take a base URL use <origin>/v1. Their org
-							// comes from the credential, as on /mcp, never from the caller.
+							// comes from the credential, as on /mcp: for an issuer token
+							// it is the org x-stellarc-org selected and the live decision
+							// authorized, never the path.
 							const chat = !!match || url.pathname === "/v1/chat/completions";
 							const messagesCreate =
 								messagesRoute !== undefined && url.pathname === "/v1/messages";
@@ -775,15 +777,24 @@ export async function gatewayApp(
 								: parseBearer(request);
 							// Verify and decide an issuer bearer once per request, before the
 							// admission lock; every authorize/recheck below reuses this identity.
-							const credential: string | VerifiedIdentity =
-								stellarcAuth && jwtShape.test(raw)
-									? await stellarcAuth.admit(
-											raw,
-											request.headers.get("x-stellarc-org") ?? undefined,
-										)
-									: raw;
+							let credential: string | VerifiedIdentity = raw;
+							if (stellarcAuth && jwtShape.test(raw)) {
+								credential = await stellarcAuth.admit(
+									raw,
+									request.headers.get("x-stellarc-org") ?? undefined,
+									abort.signal,
+								);
+								// A request that ended while the issuer was still being
+								// asked has its own outcome; nothing is recorded against
+								// a caller that is gone.
+								if (abort.signal.aborted)
+									throw new Denied(408, "request_deadline");
+							}
 							if (url.pathname === "/mcp") {
-								// Org is resolved from authenticated credential, never caller org headers.
+								// Org comes from the authenticated credential. An issuer
+								// token's org is the one x-stellarc-org selected and the
+								// live decision authorized; a static credential carries
+								// its own org and ignores that header.
 								const decision = await store.authorize(
 									credential,
 									undefined,

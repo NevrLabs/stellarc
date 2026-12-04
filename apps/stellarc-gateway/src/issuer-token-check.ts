@@ -12,6 +12,7 @@ import { bindIdentity } from "../../../packages/core-auth/src/database";
 import {
 	gatewaySchema,
 	gatewayStore,
+	type Principal,
 } from "../../../packages/core-auth/src/store";
 import { authApps } from "../../stellarc-auth/src/apps";
 import {
@@ -440,14 +441,87 @@ globalThis.fetch = ((input, init) => {
 	return Promise.resolve(sse(messagesWire));
 }) as typeof fetch;
 
-// The issuer is injected in-process; a mutable flag simulates its outage and
-// a mutable clock drives the expired-token case.
-let issuerDown: "throw" | "500" | false = false;
-const issuerFetch = (input: RequestInfo | URL, init?: RequestInit) => {
-	if (issuerDown === "throw") return Promise.reject(new Error("issuer down"));
-	if (issuerDown === "500")
-		return Promise.resolve(new Response("down", { status: 500 }));
-	return live().handler(new Request(input, init));
+// The issuer is injected in-process. One mutable fault at a time stands in
+// for outages and stalls, a rewriter edits the decision reply, and every call
+// is counted and must refuse redirects. A mutable clock drives the
+// expired-token case.
+type Fault =
+	| "down" // transport failure on every call
+	| "500" // 500 on every call
+	| "stall-jwks" // headers at once, then a body that never arrives
+	| "stall-token"
+	| "stall-decision"
+	| "token-500"
+	| "token-401"
+	| "token-429"
+	| "token-malformed"
+	| "token-no-access-token"
+	| "decision-401" // every decision refuses the gateway's machine token
+	| "stale-machine"; // the first machine bearer seen is refused after that call
+let issuerFault: Fault | false = false;
+let rewriteDecision:
+	| ((body: Record<string, unknown>) => Record<string, unknown>)
+	| undefined;
+let refusedMachine: string | undefined;
+const issuerCalls = { jwks: 0, token: 0, decision: 0, unredirected: 0 };
+const refuseMachine = () =>
+	Response.json({ error: "invalid_client" }, { status: 401 });
+// Like a real fetch, the body errors as soon as the request's signal aborts.
+const stalled = (init?: RequestInit) => {
+	const signal = init?.signal;
+	return new Response(
+		new ReadableStream<Uint8Array>({
+			start(controller) {
+				signal?.addEventListener(
+					"abort",
+					() => controller.error(signal.reason),
+					{ once: true },
+				);
+			},
+		}),
+		{ status: 200, headers: { "content-type": "application/json" } },
+	);
+};
+const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+	if (init?.redirect !== "error") issuerCalls.unredirected++;
+	if (issuerFault === "down") throw new Error("issuer down");
+	if (issuerFault === "500") return new Response("down", { status: 500 });
+	const path = new URL(String(input)).pathname;
+	if (path === "/api/auth/jwks") {
+		issuerCalls.jwks++;
+		if (issuerFault === "stall-jwks") return stalled(init);
+	}
+	if (path === "/api/auth/oauth2/token") {
+		issuerCalls.token++;
+		if (issuerFault === "stall-token") return stalled(init);
+		if (issuerFault === "token-500")
+			return new Response("down", { status: 500 });
+		if (issuerFault === "token-401") return refuseMachine();
+		if (issuerFault === "token-429") return new Response(null, { status: 429 });
+		if (issuerFault === "token-malformed")
+			return new Response("not json", { status: 200 });
+		if (issuerFault === "token-no-access-token")
+			return Response.json({}, { status: 200 });
+	}
+	let decision = false;
+	if (path === "/v1/decisions/authorization") {
+		issuerCalls.decision++;
+		decision = true;
+		const bearer = new Headers(init?.headers).get("authorization") ?? "";
+		if (issuerFault === "decision-401") return refuseMachine();
+		if (issuerFault === "stale-machine") {
+			const known = refusedMachine !== undefined;
+			refusedMachine ??= bearer;
+			if (known && bearer === refusedMachine) return refuseMachine();
+		}
+		if (issuerFault === "stall-decision") return stalled(init);
+	}
+	const response = await live().handler(new Request(input, init));
+	if (decision && rewriteDecision && response.ok)
+		return Response.json(rewriteDecision(await response.json()), {
+			status: response.status,
+		});
+	return response;
 };
 let verifyClock: Date | undefined;
 
@@ -532,16 +606,19 @@ try {
 	const messagesRequest = (
 		credential: { bearer?: string; apiKey?: string },
 		headers: Headers2 = {},
+		via: typeof gw = gw,
+		options: { signal?: AbortSignal } = {},
 	) => {
 		const h = new Headers(headers);
 		if (credential.bearer)
 			h.set("authorization", `Bearer ${credential.bearer}`);
 		if (credential.apiKey) h.set("x-api-key", credential.apiKey);
 		h.set("content-type", "application/json");
-		return gw.handler(
+		return via.handler(
 			new Request(`${gatewayOrigin}/v1/messages`, {
 				method: "POST",
 				headers: h,
+				signal: options.signal,
 				body: JSON.stringify({
 					model: messagesAlias,
 					messages: [
@@ -726,6 +803,140 @@ try {
 	}
 	console.log("PASS issuer-deleted-session-403-despite-live-jwt");
 
+	// ---- r2: the independent review's battery ----
+	// One issuer fault and one rewriter at a time, and every refusal asserts
+	// its reason, not only its status. A case is bounded so a stalled issuer
+	// fails that case instead of the run.
+	const acmeOrg = { "x-stellarc-org": "acme" };
+	const platformOrg = { "x-stellarc-org": "platform-org" };
+	const r2: string[] = [];
+	const check = async (
+		name: string,
+		run: () => Promise<void>,
+		boundMs = 8000,
+	) => {
+		let expire: () => void = () => undefined;
+		const bound = new Promise<never>((_, reject) => {
+			const timer = setTimeout(
+				() => reject(new Error(`case exceeded ${boundMs} ms`)),
+				boundMs,
+			);
+			expire = () => clearTimeout(timer);
+		});
+		try {
+			await Promise.race([run(), bound]);
+			console.log(`PASS issuer-r2-${name}`);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			r2.push(`${name}: ${message}`);
+			console.log(`FAIL issuer-r2-${name}: ${message}`);
+		} finally {
+			expire();
+			issuerFault = false;
+			rewriteDecision = undefined;
+		}
+	};
+	// One body read serves both assertions; the reason tells refusals apart.
+	const refusal = async (
+		response: Response,
+		status: number,
+		reason: string,
+		name: string,
+	) => {
+		const text = await response.text();
+		assert.equal(response.status, status, `${name}: ${text}`);
+		const body = JSON.parse(text) as { error?: { message?: string } | string };
+		assert.equal(
+			typeof body.error === "object" ? body.error?.message : body.error,
+			reason,
+			name,
+		);
+	};
+	const admitted = async (response: Response, name: string) => {
+		const text = await response.text();
+		assert.equal(response.status, 200, `${name}: ${text}`);
+	};
+	// Tokens signed with the issuer's own key through its own signer: one
+	// changed claim is the only difference from a token the issuer issued.
+	const liveClaims = payloadOf(await userToken(gateway, "alice")) as Record<
+		string,
+		unknown
+	>;
+	const mint = async (edit?: (claims: Record<string, unknown>) => void) => {
+		const nowSeconds = Math.floor(Date.now() / 1000);
+		const claims: Record<string, unknown> = {
+			...liveClaims,
+			iat: nowSeconds,
+			exp: nowSeconds + 300,
+			jti: randomBytes(16).toString("hex"),
+		};
+		edit?.(claims);
+		const signer = live().auth.api as unknown as {
+			signJWT(args: {
+				body: { payload: Record<string, unknown> };
+				headers: Headers;
+			}): Promise<{ token: string }>;
+		};
+		return (
+			await signer.signJWT({
+				body: { payload: claims },
+				headers: new Headers(),
+			})
+		).token;
+	};
+
+	await check("claim-isolation-401-with-zero-upstream-sends", async () => {
+		// Control: the minting path alone is admitted, so each refusal below
+		// is owed to its one changed claim.
+		await admitted(
+			await messagesRequest({ bearer: await mint() }, acmeOrg),
+			"unchanged minted token",
+		);
+		const refusals: [string, (claims: Record<string, unknown>) => void][] = [
+			[
+				"foreign-iss",
+				(claims) => {
+					claims.iss = "https://evil.invalid";
+				},
+			],
+			[
+				"missing-jti",
+				(claims) => {
+					delete claims.jti;
+				},
+			],
+			[
+				"wrong-azp-with-correct-aud-and-client-id",
+				(claims) => {
+					claims.azp = "another-client";
+				},
+			],
+			[
+				"wrong-client-id-with-correct-azp",
+				(claims) => {
+					claims.client_id = "another-client";
+				},
+			],
+			// The org header keeps org selection out of the picture: without
+			// sid the refusal must still be 401, not the collateral 403.
+			[
+				"missing-sid",
+				(claims) => {
+					delete claims.sid;
+				},
+			],
+		];
+		for (const [name, edit] of refusals) {
+			const sent = countSends();
+			const response = await messagesRequest(
+				{ bearer: await mint(edit) },
+				acmeOrg,
+			);
+			await refusal(response, 401, "issuer_token_invalid", name);
+			assert.equal(countSends(), sent, name);
+		}
+	});
+
 	// (f) Refusal battery: each is a 401 with zero upstream sends.
 	const refusals: [string, () => Promise<string> | string][] = [
 		["machine-token-no-sid", () => machine(gateway)],
@@ -841,21 +1052,21 @@ try {
 		// aliceToken's session was deleted in the sign-out case; mint a live one.
 		const liveToken = await userToken(gateway, "alice");
 		gw.stellarcAuth?.resetCaches();
-		issuerDown = "throw";
+		issuerFault = "down";
 		const outage = await messagesRequest(
 			{ bearer: liveToken },
 			{ "x-stellarc-org": "acme" },
 		);
 		assert.equal(outage.status, 503);
 		assert.match(await outage.text(), /issuer_unavailable/);
-		issuerDown = "500";
+		issuerFault = "500";
 		const fiveHundred = await messagesRequest(
 			{ bearer: liveToken },
 			{ "x-stellarc-org": "acme" },
 		);
 		assert.equal(fiveHundred.status, 503);
 		await fiveHundred.text();
-		issuerDown = false;
+		issuerFault = false;
 
 		// Prime the decision cache with a good call, wait past the 1 s fixture
 		// TTL, then take the issuer down: the expired cache entry must not serve.
@@ -866,7 +1077,7 @@ try {
 		assert.equal(primed.status, 200);
 		await primed.text();
 		await new Promise((resolve) => setTimeout(resolve, 1100));
-		issuerDown = "throw";
+		issuerFault = "down";
 		const stale = await messagesRequest(
 			{ bearer: liveToken },
 			{ "x-stellarc-org": "acme" },
@@ -877,7 +1088,7 @@ try {
 		const staticCall = await messagesRequest({ bearer: agentKey.raw });
 		assert.equal(staticCall.status, 200, "static credential works in outage");
 		await staticCall.text();
-		issuerDown = false;
+		issuerFault = false;
 	}
 	console.log("PASS issuer-outage-503-no-stale-cache-static-credential-works");
 
@@ -973,6 +1184,599 @@ try {
 		}
 	}
 	console.log("PASS issuer-unconfigured-jwt-is-plain-invalid-credential");
+
+	// ---- r2, continued: these cases use the sessions, orgs and audit rows
+	// the cases above set up ----
+	await check(
+		"decision-rewrite-subject-or-org-mismatch-fails-closed",
+		async () => {
+			for (const [name, edit] of [
+				["subject", { subject: "someone-else" }],
+				["org", { org: "beta" }],
+			] as const) {
+				rewriteDecision = (body) => ({ ...body, ...edit });
+				const decided = issuerCalls.decision;
+				const sent = countSends();
+				// Twice: an incoherent answer is never cached either.
+				for (let i = 0; i < 2; i++) {
+					const response = await messagesRequest(
+						{ bearer: await mint() },
+						acmeOrg,
+					);
+					await refusal(
+						response,
+						503,
+						"issuer_unavailable",
+						`${name} mismatch`,
+					);
+				}
+				assert.equal(countSends(), sent, name);
+				assert.equal(issuerCalls.decision, decided + 2, name);
+				rewriteDecision = undefined;
+			}
+		},
+	);
+
+	await check("decision-rewrite-expires-at-below-ttl-binds-cache", async () => {
+		// A 5 s fixture TTL makes the rewritten expires_at (2 s) the term that
+		// ends the entry; under the usual 1 s TTL the TTL would always end it.
+		const slow = await gatewayApp(gatewayEnv, {
+			issuerFetch,
+			issuerDecisionTtlMs: 5000,
+		});
+		try {
+			const bearer = await mint();
+			rewriteDecision = (body) => ({
+				...body,
+				expires_at: Math.floor(Date.now() / 1000) + 2,
+			});
+			const decided = issuerCalls.decision;
+			const call = async (name: string) =>
+				admitted(await messagesRequest({ bearer }, acmeOrg, slow), name);
+			await call("first");
+			await call("second");
+			assert.equal(
+				issuerCalls.decision,
+				decided + 1,
+				"the second call was served from the cache",
+			);
+			await new Promise((resolve) => setTimeout(resolve, 2300));
+			await call("third");
+			assert.equal(
+				issuerCalls.decision,
+				decided + 2,
+				"expires_at, not the TTL, ended the entry",
+			);
+		} finally {
+			await slow.dispose();
+		}
+	});
+
+	await check(
+		"disabled-principal-stays-disabled-after-a-valid-admission",
+		async () => {
+			// Permissions differ from the live decision, so the sync's UPDATE runs.
+			await owner`UPDATE gw_principal SET enabled=false,permissions='["llm:stream"]' WHERE subject='stellarc-auth:acme:alice'`;
+			try {
+				gw.stellarcAuth?.resetCaches();
+				const sent = countSends();
+				const response = await messagesRequest(
+					{ bearer: await mint() },
+					acmeOrg,
+				);
+				await refusal(
+					response,
+					403,
+					"principal_inactive",
+					"disabled issuer principal",
+				);
+				assert.equal(countSends(), sent);
+				const [row] =
+					await owner`SELECT enabled,permissions FROM gw_principal WHERE subject='stellarc-auth:acme:alice'`;
+				assert.equal(row.enabled, false, "a sync never re-enables");
+				assert.deepEqual(
+					[...(row.permissions as string[])].sort(),
+					["llm:stream", "mcp:status"],
+					"permissions were still rewritten",
+				);
+			} finally {
+				await owner`UPDATE gw_principal SET enabled=true WHERE subject='stellarc-auth:acme:alice'`;
+				gw.stellarcAuth?.resetCaches();
+			}
+		},
+	);
+
+	await check(
+		"cache-bound-1025-keys-evict-the-oldest",
+		async () => {
+			const auth = gw.stellarcAuth;
+			assert.ok(auth, "issuer integration configured");
+			auth.resetCaches();
+			assert.equal(auth.cacheSize(), 0);
+			const bearers: string[] = [];
+			for (let i = 0; i < 1025; i++) bearers.push(await mint());
+			for (const bearer of bearers) {
+				const identity = await auth.admit(bearer, "acme");
+				assert.equal(identity.failure, undefined, "admitted");
+			}
+			assert.equal(auth.cacheSize(), 1024, "held to the bound");
+			const decided = issuerCalls.decision;
+			await auth.admit(bearers[1024], "acme"); // newest: still held
+			await auth.admit(bearers[0], "acme"); // oldest: evicted, asked again
+			assert.equal(
+				issuerCalls.decision,
+				decided + 1,
+				"exactly the oldest entry was evicted",
+			);
+		},
+		30_000,
+	);
+
+	// Its own instance: no later case may clear or flood this cache before the
+	// window has been checked.
+	let refusalGw: Awaited<ReturnType<typeof gatewayApp>> | undefined;
+	let refusedAt = 0;
+	let refusedBearer = "";
+	await check("refused-decision-costs-one-issuer-call-per-window", async () => {
+		const holder = await gatewayApp(gatewayEnv, { issuerFetch });
+		refusalGw = holder;
+		// Valid and live, but alice is not a member of the platform org.
+		refusedBearer = await mint();
+		refusedAt = Date.now();
+		const decided = issuerCalls.decision;
+		for (let i = 1; i <= 3; i++) {
+			const sent = countSends();
+			const response = await messagesRequest(
+				{ bearer: refusedBearer },
+				platformOrg,
+				holder,
+			);
+			await refusal(
+				response,
+				403,
+				"issuer_decision_denied",
+				`refused request ${i}`,
+			);
+			assert.equal(countSends(), sent);
+		}
+		assert.equal(
+			issuerCalls.decision,
+			decided + 1,
+			"one issuer round trip for the window",
+		);
+		assert.equal(
+			holder.stellarcAuth?.cacheSize(),
+			1,
+			"the refusal occupies the bounded map",
+		);
+	});
+
+	await check(
+		"machine-token-endpoint-failure-is-503-never-the-callers-403",
+		async () => {
+			for (const fault of [
+				"token-500",
+				"token-401",
+				"token-429",
+				"token-malformed",
+				"token-no-access-token",
+			] as const) {
+				gw.stellarcAuth?.resetCaches();
+				issuerFault = fault;
+				const sent = countSends();
+				const response = await messagesRequest(
+					{ bearer: await mint() },
+					acmeOrg,
+				);
+				await refusal(response, 503, "issuer_unavailable", fault);
+				assert.equal(countSends(), sent, fault);
+			}
+		},
+	);
+
+	await check(
+		"decision-401-drops-the-machine-token-and-retries-once",
+		async () => {
+			const counts = () => [issuerCalls.token, issuerCalls.decision];
+			let [token, decision] = counts();
+			const spent = (name: string, tokens: number, decisions: number) => {
+				assert.deepEqual(
+					counts(),
+					[token + tokens, decision + decisions],
+					name,
+				);
+				[token, decision] = counts();
+			};
+			gw.stellarcAuth?.resetCaches();
+			// Warm: one machine token, which the issuer accepts.
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				"warm",
+			);
+			spent("warm", 1, 1);
+			// From now on the issuer refuses that token; the call that shows
+			// it to the fixture still succeeds.
+			issuerFault = "stale-machine";
+			refusedMachine = undefined;
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				"last call on the stale token",
+			);
+			spent("last call on the stale token", 0, 1);
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				"after the stale token",
+			);
+			spent("one fresh machine token, two decisions", 1, 2);
+			// A machine token the issuer keeps refusing: exactly one retry,
+			// then the caller's 403, which is remembered like any refusal.
+			issuerFault = "decision-401";
+			const bearer = await mint();
+			const response = await messagesRequest({ bearer }, acmeOrg);
+			await refusal(
+				response,
+				403,
+				"issuer_decision_denied",
+				"machine token refused for good",
+			);
+			spent("one retry only", 1, 2);
+			const again = await messagesRequest({ bearer }, acmeOrg);
+			await refusal(again, 403, "issuer_decision_denied", "remembered refusal");
+			spent("the remembered refusal costs nothing", 0, 0);
+		},
+	);
+
+	await check(
+		"anonymous-refusal-audits-its-reason-and-first-insert-creates-the-principal",
+		async () => {
+			const lastAnonymousDeny = async () =>
+				(
+					await owner`SELECT payload FROM gw_audit WHERE org='system' AND kind='call.deny' ORDER BY seq DESC LIMIT 1`
+				)[0].payload as Record<string, unknown>;
+			const audited = async (
+				response: Response,
+				status: number,
+				reason: string,
+			) => {
+				await refusal(response, status, reason, reason);
+				assert.equal(
+					(await lastAnonymousDeny()).reason,
+					reason,
+					"audited reason",
+				);
+			};
+			gw.stellarcAuth?.resetCaches();
+			issuerFault = "down";
+			const outage = await messagesRequest({ bearer: await mint() }, acmeOrg);
+			await audited(outage, 503, "issuer_unavailable");
+			issuerFault = false;
+			const badAzp = await mint((claims) => {
+				claims.azp = "another-client";
+			});
+			await audited(
+				await messagesRequest({ bearer: badAzp }, acmeOrg),
+				401,
+				"issuer_token_invalid",
+			);
+			await audited(
+				await messagesRequest({ bearer: await mint() }, platformOrg),
+				403,
+				"issuer_decision_denied",
+			);
+			const noOrgs = await mint((claims) => {
+				claims.orgs = [];
+			});
+			await audited(
+				await messagesRequest({ bearer: noOrgs }),
+				403,
+				"org_required",
+			);
+			// The first insert of an issuer principal is evidenced exactly once.
+			const [alice] =
+				await owner`SELECT id FROM gw_principal WHERE subject='stellarc-auth:acme:alice'`;
+			const created =
+				await owner`SELECT payload FROM gw_audit WHERE kind='principal.create' AND actor=${alice.id}`;
+			assert.equal(created.length, 1, "one principal.create row");
+			assert.deepEqual(created[0].payload, {
+				permissions: "llm:stream mcp:status",
+			});
+		},
+	);
+
+	await check(
+		"issuer-principal-lookup-binds-id-subject-org-and-human-kind",
+		async () => {
+			const issuerId = (org: string, subject: string) =>
+				`sa_${createHash("sha256").update(`${org}\0${subject}`).digest("hex").slice(0, 24)}`;
+			// One row per mismatch, each already owning the id an issuer user
+			// maps to: another kind, another org, another subject.
+			for (const [user, row] of [
+				["bob", "'agent', 'acme', 'stellarc-auth:acme:bob'"],
+				["carol", "'human', 'beta', 'stellarc-auth:acme:carol'"],
+				["dave", "'human', 'acme', 'someone-else'"],
+			] as const) {
+				await create(bootstrap, "user", {
+					id: user,
+					name: user,
+					email: `${user}@identity.invalid`,
+					emailVerified: true,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await create(bootstrap, "member", {
+					organizationId: "acme",
+					userId: user,
+					role: "engineer",
+					createdAt: new Date(),
+				});
+				const id = issuerId("acme", user);
+				await owner.unsafe(
+					`INSERT INTO gw_principal(id,kind,org,subject,permissions) VALUES ('${id}', ${row}, '["llm:stream"]')`,
+				);
+				const bearer = await userToken(gateway, user);
+				const response = await gw.handler(
+					new Request(`${gatewayOrigin}/mcp`, {
+						method: "POST",
+						headers: {
+							accept: "application/json, text/event-stream",
+							"content-type": "application/json",
+							authorization: `Bearer ${bearer}`,
+						},
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: 1,
+							method: "initialize",
+							params: {
+								protocolVersion: "2025-11-25",
+								capabilities: {},
+								clientInfo: { name: "issuer-fixture", version: "1" },
+							},
+						}),
+					}),
+				);
+				await refusal(
+					response,
+					403,
+					"issuer_principal_conflict",
+					`${user}: ${row}`,
+				);
+				const [untouched] =
+					await owner`SELECT kind,org,subject,permissions FROM gw_principal WHERE id=${id}`;
+				assert.deepEqual(
+					untouched.permissions,
+					["llm:stream"],
+					"the conflicting row was not rewritten",
+				);
+				const audited =
+					await owner`SELECT 1 FROM gw_audit WHERE actor=${id} AND kind IN ('principal.sync','principal.create')`;
+				assert.equal(
+					audited.length,
+					0,
+					"nothing was audited for the conflicting row",
+				);
+			}
+		},
+	);
+
+	await check(
+		"share-use-is-org-scoped-only-for-issuer-principals",
+		async () => {
+			const policy = gw.messagesModelShares;
+			assert.ok(policy, "messages share policy configured");
+			// Policy level: no credential path lets any other human reach it.
+			const use = (id: string) =>
+				gw.store.admissionTransaction(async (tx, run) => {
+					const [row] =
+						await tx`SELECT id,kind,org,permissions FROM gw_principal WHERE id=${id}`;
+					const actor = {
+						id: row.id,
+						kind: row.kind,
+						org: row.org,
+						permissions: row.permissions as string[],
+					} as Principal;
+					return {
+						seen: await policy.check(run, actor),
+						taken: (await policy.reserve(run, actor)) !== false,
+					};
+				});
+			// The bootstrap operator: a human of the share org who is not an
+			// issuer principal, so keeps principal-scoped share use.
+			assert.deepEqual(
+				await use("operator"),
+				{ seen: false, taken: false },
+				"a non-issuer human cannot use an agent share",
+			);
+			const [issuerUser] =
+				await owner`SELECT id FROM gw_principal WHERE subject='stellarc-auth:acme:alice'`;
+			assert.deepEqual(
+				await use(issuerUser.id),
+				{ seen: true, taken: true },
+				"an issuer principal uses the org's current share",
+			);
+		},
+	);
+
+	await check("every-issuer-fetch-refuses-redirects", async () => {
+		assert.ok(
+			issuerCalls.jwks > 0 && issuerCalls.token > 0 && issuerCalls.decision > 0,
+			"the JWKS, token and decision endpoints were all fetched",
+		);
+		assert.equal(
+			issuerCalls.unredirected,
+			0,
+			"every issuer fetch carried redirect: error",
+		);
+	});
+
+	await check(
+		"cold-jwks-failure-is-503-and-recovers-without-restart",
+		async () => {
+			const fresh = await gatewayApp(gatewayEnv, { issuerFetch });
+			try {
+				const bearer = await mint();
+				for (const fault of ["down", "500"] as const) {
+					issuerFault = fault;
+					const sent = countSends();
+					const response = await messagesRequest({ bearer }, acmeOrg, fresh);
+					await refusal(
+						response,
+						503,
+						"issuer_unavailable",
+						`cold JWKS ${fault}`,
+					);
+					assert.equal(countSends(), sent, fault);
+				}
+				// The issuer is back and nothing was restarted.
+				issuerFault = false;
+				await admitted(
+					await messagesRequest({ bearer }, acmeOrg, fresh),
+					"recovered",
+				);
+			} finally {
+				await fresh.dispose();
+			}
+		},
+	);
+
+	// Stalls. A fresh verifier per case; the body arrives never, so only the
+	// gateway's own bound, or the request's abort, can end the wait.
+	await check("stalled-issuer-body-is-503-within-3s", async () => {
+		const slow = await gatewayApp(gatewayEnv, { issuerFetch });
+		try {
+			for (const [fault, name] of [
+				["stall-jwks", "JWKS"],
+				["stall-token", "machine token"],
+			] as const) {
+				const bearer = await mint();
+				issuerFault = fault;
+				const sent = countSends();
+				const started = Date.now();
+				const response = await messagesRequest({ bearer }, acmeOrg, slow);
+				const elapsed = Date.now() - started;
+				await refusal(
+					response,
+					503,
+					"issuer_unavailable",
+					`${name} body stalled`,
+				);
+				assert.ok(elapsed < 3500, `${name} stall lasted ${elapsed} ms`);
+				assert.equal(countSends(), sent, name);
+			}
+		} finally {
+			await slow.dispose();
+		}
+	});
+
+	await check("eight-stalled-decisions-free-every-slot", async () => {
+		const slow = await gatewayApp(gatewayEnv, { issuerFetch });
+		try {
+			// Warm: JWKS and machine token held, so the eight below all stall
+			// in the decision, one per request slot.
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg, slow),
+				"warm",
+			);
+			const bearers: string[] = [];
+			for (let i = 0; i < 8; i++) bearers.push(await mint());
+			issuerFault = "stall-decision";
+			const started = Date.now();
+			const stalledResponses = await Promise.all(
+				bearers.map((bearer) => messagesRequest({ bearer }, acmeOrg, slow)),
+			);
+			const elapsed = Date.now() - started;
+			for (const response of stalledResponses)
+				await refusal(response, 503, "issuer_unavailable", "stalled decision");
+			assert.ok(elapsed < 3500, `eight stalled decisions took ${elapsed} ms`);
+			issuerFault = false;
+			// Every slot is back: a ninth request is admitted, not 429.
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg, slow),
+				"ninth request after eight stalls",
+			);
+		} finally {
+			await slow.dispose();
+		}
+	});
+
+	// Each stall waits on a different per-request fetch: the machine token
+	// (none is held yet on a fresh verifier), then the decision (one is held).
+	await check("request-abort-reaches-every-issuer-fetch", async () => {
+		const slow = await gatewayApp(gatewayEnv, { issuerFetch });
+		try {
+			for (const fault of ["stall-token", "stall-decision"] as const) {
+				if (fault === "stall-decision")
+					await admitted(
+						await messagesRequest({ bearer: await mint() }, acmeOrg, slow),
+						"warm",
+					);
+				const caller = new AbortController();
+				const bearer = await mint();
+				issuerFault = fault;
+				const started = Date.now();
+				const pending = messagesRequest({ bearer }, acmeOrg, slow, {
+					signal: caller.signal,
+				});
+				await new Promise<void>((resolve) =>
+					setTimeout(() => {
+						caller.abort();
+						resolve();
+					}, 300),
+				);
+				const response = await pending;
+				const elapsed = Date.now() - started;
+				await refusal(
+					response,
+					408,
+					"request_deadline",
+					`caller left during a stalled ${fault}`,
+				);
+				assert.ok(
+					elapsed < 2000,
+					`${fault}: settled after ${elapsed} ms; the request's abort did not reach the issuer fetch`,
+				);
+				issuerFault = false;
+			}
+		} finally {
+			await slow.dispose();
+		}
+	});
+
+	await check("refused-decision-is-forgotten-after-10s", async () => {
+		try {
+			const decided = issuerCalls.decision;
+			await new Promise((resolve) =>
+				setTimeout(resolve, Math.max(0, refusedAt + 10_400 - Date.now())),
+			);
+			// Still refused, from a map that still holds exactly that entry:
+			// only its age can have ended it.
+			assert.ok(refusalGw, "the window case ran");
+			assert.equal(
+				refusalGw.stellarcAuth?.cacheSize(),
+				1,
+				"nothing else cleared or flooded this cache",
+			);
+			const response = await messagesRequest(
+				{ bearer: refusedBearer },
+				platformOrg,
+				refusalGw,
+			);
+			await refusal(
+				response,
+				403,
+				"issuer_decision_denied",
+				"refused again after the window",
+			);
+			assert.equal(
+				issuerCalls.decision,
+				decided + 1,
+				"the issuer is asked again once the window has passed",
+			);
+		} finally {
+			await refusalGw?.dispose();
+		}
+	});
+
+	assert.equal(r2.length, 0, r2.join("\n"));
 } finally {
 	globalThis.fetch = originalFetch;
 	await app?.dispose();

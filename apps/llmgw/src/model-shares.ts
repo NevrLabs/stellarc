@@ -49,10 +49,11 @@ export function modelShares(
 			eq(shares.connection, connection),
 			eq(shares.revoked, false),
 		);
-	// Issuer-token users are human principals. Their share use is org-scoped
-	// (a share remains issued to an agent); agent use stays principal-scoped.
+	// Issuer-token users (every principal id the issuer path mints starts with
+	// `sa_`) may use any current share in the org; a share stays issued to an
+	// agent. Every other actor is principal-scoped, as before the issuer.
 	const useScope = (actor: Principal) =>
-		actor.kind === "human"
+		actor.id.startsWith("sa_")
 			? and(
 					eq(shares.org, org),
 					eq(shares.connection, connection),
