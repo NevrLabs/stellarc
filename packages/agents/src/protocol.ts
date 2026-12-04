@@ -24,6 +24,12 @@ export const FAILURE_CODES = [
 	"agent_error.max_turn_requests",
 	"agent_error.prompt_failed",
 	"agent_error.permission_denied",
+	/** Terminal provider policy block (NEVR-951, Multica #11982's shape):
+	 * an explicit `reason`/`code`/`finish_reason`-style marker equal to
+	 * `content_filter` on an exception from the prompt path. Never retried;
+	 * the failure message names what was blocked, never a network
+	 * suggestion. */
+	"agent_error.provider_content_filter",
 ] as const;
 export const FailureCode = Schema.Literals([...FAILURE_CODES]);
 export type FailureCode = typeof FailureCode.Type;
@@ -334,13 +340,15 @@ export const Push = Schema.Struct({
 });
 export type Push = typeof Push.Type;
 
-export const Finish = Schema.Struct({
+/** Fields `Finish` and its wire twin `FinishWire` share verbatim; failureCode
+ * is the one axis they differ on (closed union vs free bounded string), so
+ * the twin cannot drift from the canonical schema. */
+const FINISH_FIELDS = {
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
 	outcome: Schema.Literals(["completed", "cancelled", "failed"]),
 	stopReason: Schema.optional(
 		Schema.String.pipe(Schema.check(Schema.isMaxLength(64))),
 	),
-	failureCode: Schema.optional(FailureCode),
 	failureMessage: Schema.optional(
 		Schema.String.pipe(Schema.check(Schema.isMaxLength(4000))),
 	),
@@ -352,8 +360,57 @@ export const Finish = Schema.Struct({
 	pushes: Schema.optional(
 		Schema.Array(Push).pipe(Schema.check(Schema.isMaxLength(200))),
 	),
+};
+
+export const Finish = Schema.Struct({
+	...FINISH_FIELDS,
+	failureCode: Schema.optional(FailureCode),
 });
 export type Finish = typeof Finish.Type;
+
+/** Runtime guard for the closed failure-code union. */
+export const isFailureCode = (code: string): code is FailureCode =>
+	(FAILURE_CODES as readonly string[]).includes(code);
+
+/** Finish as it arrives on the WIRE (NEVR-951): identical to `Finish`
+ * except `failureCode` is a free bounded string, so a node newer than the
+ * plane can POST a code this build has never heard of without failing the
+ * decode. Paseo #11895's law: a closed enum at a protocol boundary breaks
+ * version skew — the rejected outcome never lands, and the task eventually
+ * reaps as `platform.lease_expired`, misattributed. Only the finish ingest
+ * decodes against this twin; every other consumer keeps the closed
+ * `Finish`, and the shared field schemas cannot drift because both are
+ * spread from FINISH_FIELDS. */
+export const FinishWire = Schema.Struct({
+	...FINISH_FIELDS,
+	failureCode: Schema.optional(
+		Schema.String.pipe(Schema.check(Schema.isMaxLength(64))),
+	),
+});
+export type FinishWire = typeof FinishWire.Type;
+
+/** Degrade an ingested finish report (NEVR-951): known codes pass through
+ * unchanged; an unknown code becomes the named terminal fallback
+ * `agent_error.prompt_failed` with the raw code preserved in
+ * failureMessage, so plane/node version skew never breaks the finish POST
+ * and never misattributes to `lease_expired`. Terminal by construction: the
+ * plane does not know an unknown code's retry semantics, and
+ * `RESUMABLE_FAILURE_CODES` stays exactly the four admitted codes — an
+ * unknown code can never silently requeue. */
+export const degradeFinish = (wire: FinishWire): Finish => {
+	const { failureCode, ...fields } = wire;
+	if (failureCode === undefined) return fields;
+	if (isFailureCode(failureCode)) return { ...fields, failureCode };
+	const base = `unknown failure code \`${failureCode}\` from node`;
+	return {
+		...fields,
+		failureCode: "agent_error.prompt_failed",
+		failureMessage: (fields.failureMessage
+			? `${base}: ${fields.failureMessage}`
+			: base
+		).slice(0, 4000),
+	};
+};
 
 /** Node → plane: a non-allowlisted permission request parked the task. The
  * plane flips the task to needs_permission (no attempt burn, no failure_code,

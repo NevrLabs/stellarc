@@ -20,7 +20,10 @@ import {
 	agentsHttp,
 	staticOperatorAuth,
 } from "../../packages/agents/src/index";
-import type { TaskDescriptor } from "../../packages/agents/src/protocol";
+import {
+	isRetryable,
+	type TaskDescriptor,
+} from "../../packages/agents/src/protocol";
 import { migrate } from "../../packages/db/src/migrate";
 import { disposablePostgres } from "../helpers/postgres";
 
@@ -2573,4 +2576,151 @@ test("NEVR-565 E4 the allocation law is pinned in store.ts, naming the second al
 		"must heal on collision, or one drift becomes a permanent write outage",
 	);
 	expect(src).toContain("packages/domain/src/index.ts:128");
+});
+
+// ── failure classification (NEVR-951) ────────────────────────────────────────
+
+test("NEVR-951 a provider content filter surfacing as a prompt exception is a named terminal agent failure, never retried", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	// maxAttempts headroom is the point: a policy block must burn ZERO
+	// retries, where the pre-fix behavior retried it as a platform fault.
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "filter",
+		maxAttempts: 3,
+	});
+	const client = new PlaneClient(p.url, token);
+	const claimed = await claim(client);
+	const finish = await executeClaimed(
+		client,
+		{
+			server: p.url,
+			token,
+			workRoot: await workRoot(),
+			concurrency: 1,
+			harnesses: { fake: FAKE },
+		},
+		claimed.task,
+	);
+	expect(finish.outcome).toBe("failed");
+	const code = finish.failureCode;
+	if (!code) throw new Error("expected a failure code");
+	expect(code).toBe("agent_error.provider_content_filter");
+	expect(isRetryable(code)).toBe(false);
+	// Multica #11982 law: the message names what was blocked — the
+	// provider's own text — and never suggests a network problem.
+	expect(finish.failureMessage).toContain("content filter");
+	expect(finish.failureMessage).toContain(
+		"prompt rejected by the provider's content filter",
+	);
+	expect(finish.failureMessage).not.toContain("network");
+	const r = await p.op("GET", `tasks/${t.body.id}`);
+	expect(r.body.task.status).toBe("failed");
+	expect(r.body.task.attempt).toBe(1);
+	expect(r.body.task.failureCode).toBe("agent_error.provider_content_filter");
+	// Terminal: nothing requeues, so the next claim finds no work.
+	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
+});
+
+test("NEVR-951 marker law: a bare content_filter token in the message (a filename) never classifies", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "filtermsg",
+		maxAttempts: 2,
+	});
+	const client = new PlaneClient(p.url, token);
+	const claimed = await claim(client);
+	const finish = await executeClaimed(
+		client,
+		{
+			server: p.url,
+			token,
+			workRoot: await workRoot(),
+			concurrency: 1,
+			harnesses: { fake: FAKE },
+		},
+		claimed.task,
+	);
+	// No explicit marker field → the transport-fault classification stands
+	// (retryable platform.protocol_error), exactly as before: only explicit
+	// fields classify, never a bare substring of the message.
+	const code = finish.failureCode;
+	if (!code) throw new Error("expected a failure code");
+	expect(code).toBe("platform.protocol_error");
+	expect(isRetryable(code)).toBe(true);
+	const r = await p.op("GET", `tasks/${t.body.id}`);
+	expect(r.body.task.status).toBe("queued"); // requeued for attempt 2
+});
+
+test("NEVR-951 a finish with an unknown failure code degrades to the terminal fallback — never a decode 400, never misattributed to lease_expired", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "echo hi",
+		maxAttempts: 3,
+	});
+	const client = new PlaneClient(p.url, token);
+	const c = await claim(client);
+	await client.call(`tasks/${c.task.id}/start`, {
+		attempt: c.task.attempt,
+		nativeSessionId: "sess-skew",
+	});
+	// A node newer than the plane reports a failure code this build has
+	// never heard of (Paseo #11895: closed enums break version skew). The
+	// platform-flavoured spelling pins the conservative law: the plane does
+	// not know an unknown code's retry semantics — RESUMABLE_FAILURE_CODES
+	// stays exactly the four admitted codes — so it lands terminal.
+	const res = await client.call<{
+		status: string;
+		failureCode: string | null;
+		failureMessage: string | null;
+	}>(`tasks/${c.task.id}/finish`, {
+		attempt: c.task.attempt,
+		outcome: "failed",
+		failureCode: "platform.disk_full",
+		failureMessage: "node 0.2.0 ran out of disk",
+	});
+	if (!res) throw new Error("expected a finish response");
+	// The POST landed (today: a decode 400 → the task would eventually reap
+	// as platform.lease_expired, misattributed) and degraded honestly: named
+	// terminal fallback, raw code preserved in the message.
+	expect(res.status).toBe("failed");
+	expect(res.failureCode).toBe("agent_error.prompt_failed");
+	expect(res.failureMessage).toContain(
+		"unknown failure code `platform.disk_full` from node",
+	);
+	expect(res.failureMessage).toContain("node 0.2.0 ran out of disk");
+	const r = await p.op("GET", `tasks/${t.body.id}`);
+	expect(r.body.task.status).toBe("failed");
+	expect(r.body.task.failureCode).toBe("agent_error.prompt_failed");
+	expect(r.body.task.failureCode).not.toBe("platform.lease_expired");
+	// Terminal: the fallback never requeues.
+	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
+	// Known codes ingest unchanged (acceptance: no behavior change for known
+	// codes) — a retryable platform code still requeues, byte-identical,
+	// message included.
+	await p.op("POST", "tasks", { agentId, prompt: "echo again" });
+	const c2 = await claim(client);
+	await client.call(`tasks/${c2.task.id}/start`, {
+		attempt: c2.task.attempt,
+		nativeSessionId: "sess-known",
+	});
+	const known = await client.call<{
+		status: string;
+		failureCode: string | null;
+		failureMessage: string | null;
+	}>(`tasks/${c2.task.id}/finish`, {
+		attempt: c2.task.attempt,
+		outcome: "failed",
+		failureCode: "platform.lease_expired",
+		failureMessage: "node went dark",
+	});
+	if (!known) throw new Error("expected a finish response");
+	expect(known.status).toBe("queued");
+	expect(known.failureCode).toBe("platform.lease_expired");
+	expect(known.failureMessage).toBe("node went dark");
 });
