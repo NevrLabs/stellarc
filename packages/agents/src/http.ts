@@ -17,7 +17,8 @@ import {
 	CreateBudget,
 	CreateNode,
 	CreateTask,
-	Finish,
+	degradeFinish,
+	FinishWire,
 	Hello,
 	Items,
 	PermissionDecision,
@@ -157,8 +158,12 @@ export function agentsHttp(
 						);
 					}
 					if (action === "finish") {
-						const f = yield* body(Finish, request);
-						return json(200, yield* store.finish(n, id, f));
+						// NEVR-951: decode the wire twin (free failureCode
+						// string) and degrade unknown codes to the terminal
+						// fallback before the closed union sees them — a
+						// newer node's unknown code must land, never 400.
+						const w = yield* body(FinishWire, request);
+						return json(200, yield* store.finish(n, id, degradeFinish(w)));
 					}
 					if (action === "permission") {
 						const pr = yield* body(PermissionPark, request);
