@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS gw_installation(id uuid PRIMARY KEY);
 INSERT INTO gw_installation SELECT gen_random_uuid() WHERE NOT EXISTS(SELECT 1 FROM gw_installation);
 CREATE TABLE IF NOT EXISTS gw_principal(id text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('human','agent')),org text NOT NULL,subject text UNIQUE,enabled boolean NOT NULL DEFAULT true,permissions jsonb NOT NULL,origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth')));
 ALTER TABLE gw_principal ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth'));
+ALTER TABLE gw_principal DROP CONSTRAINT IF EXISTS gw_principal_issuer_human;
+ALTER TABLE gw_principal ADD CONSTRAINT gw_principal_issuer_human CHECK (origin <> 'stellarc-auth' OR kind = 'human');
 CREATE TABLE IF NOT EXISTS gw_credential(id uuid PRIMARY KEY,principal text NOT NULL REFERENCES gw_principal(id),digest text UNIQUE NOT NULL,expires_at timestamptz NOT NULL,revoked boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS gw_delegation(id uuid PRIMARY KEY,parent uuid REFERENCES gw_delegation(id),org text NOT NULL,actor text NOT NULL REFERENCES gw_principal(id),subject text NOT NULL REFERENCES gw_principal(id),audience text NOT NULL,resource text NOT NULL,actions jsonb NOT NULL,expires_at timestamptz NOT NULL,remaining integer NOT NULL CHECK(remaining>=0),revoked boolean NOT NULL DEFAULT false,depth integer NOT NULL CHECK(depth BETWEEN 1 AND 4));
 CREATE TABLE IF NOT EXISTS gw_run(id uuid PRIMARY KEY,org text NOT NULL,actor text NOT NULL REFERENCES gw_principal(id),subject text NOT NULL,delegation uuid REFERENCES gw_delegation(id),request text NOT NULL,trace text NOT NULL,action text NOT NULL,outcome text NOT NULL DEFAULT 'running' CHECK(outcome IN ('running','completed','cancelled','failed','interrupted')),terminal_choice text CHECK(terminal_choice IN ('completed','cancelled','failed','interrupted')),recover_after timestamptz NOT NULL DEFAULT (clock_timestamp()+interval '2 minutes'),started_at timestamptz NOT NULL DEFAULT clock_timestamp(),ended_at timestamptz);
@@ -62,7 +64,8 @@ CREATE TABLE IF NOT EXISTS gw_audit(org text NOT NULL,seq bigint NOT NULL,id tex
 `;
 /** `origin` is a durable marker: only the issuer upsert below ever writes
  * `stellarc-auth`, so an id or subject alone is never taken for an issuer
- * principal. */
+ * principal. The database holds it to humans as well
+ * (`gw_principal_issuer_human`). */
 export type Principal = {
 	id: string;
 	kind: "human" | "agent";

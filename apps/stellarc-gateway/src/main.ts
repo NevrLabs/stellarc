@@ -47,9 +47,10 @@ const countTokensAdmission = {
 	limit: 30,
 	windowSeconds: 60,
 } as const;
-// Requests that ended while the issuer was still being asked. They write no
-// audit row (the caller is gone and nothing ran), so they are counted here:
-// probing the gateway by disconnecting must stay visible to SIEM.
+// Requests whose client left while the issuer was still being asked. They
+// write no audit row (the caller is gone and nothing ran), so they are
+// counted here: probing the gateway by disconnecting must stay visible to
+// SIEM. Unlabelled, so its cardinality cannot grow.
 const issuerRequestAborts = Metric.counter(
 	"stellarc_gateway_issuer_request_aborts_total",
 );
@@ -790,13 +791,16 @@ export async function gatewayApp(
 							let current = async () => credential;
 							if (issuer && jwtShape.test(raw)) {
 								credential = await issuer.admit(raw, orgHeader, abort.signal);
-								// A request that ended while the issuer was still being
-								// asked has its own outcome; nothing is recorded against
-								// a caller that is gone, only counted.
+								// A request whose client left while the issuer was still being
+								// asked has its own outcome: nothing is recorded against
+								// a caller that is gone, only counted. The request's
+								// own deadline and server shutdown end it the same way
+								// and are not counted.
 								if (abort.signal.aborted) {
-									await runtime.runPromise(
-										Metric.update(issuerRequestAborts, 1),
-									);
+									if (request.signal.aborted)
+										await runtime.runPromise(
+											Metric.update(issuerRequestAborts, 1),
+										);
 									throw new Denied(408, "request_deadline");
 								}
 								// What every later authorization sees, as it stands now. A
@@ -1272,7 +1276,9 @@ export async function gatewayApp(
 		stellarcAuth,
 		/** Diagnostic accessor (the fixture reads the counter). */
 		issuerRequestAborts: () =>
-			runtime.runPromise(Metric.value(issuerRequestAborts)),
+			// The registry is shared, so this reads the same counter after
+			// shutdown ended the runtime.
+			Effect.runSync(Metric.value(issuerRequestAborts)),
 		async dispose() {
 			stopping = true;
 			for (const c of controllers) c.abort();

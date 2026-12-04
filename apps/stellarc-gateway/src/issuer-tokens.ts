@@ -58,9 +58,6 @@ const USER_REASONS = new Set([
 	"user_banned",
 	"not_a_member",
 ]);
-/** An answer that says the issuer cannot serve right now. */
-const cannotServe = (status: number) =>
-	status >= 500 || status === 408 || status === 429;
 
 /** Verify an issuer bearer and take its live authorization decision before
  * admission. This module never throws to its caller: every refusal is carried
@@ -82,14 +79,21 @@ export function issuerTokens(
 	let failures = 0;
 	let openUntil = 0;
 	let probing = false;
-	const answered = (served: boolean) => {
-		if (!served) {
-			if (++failures >= 3) openUntil = Date.now() + 5000;
+	/** One verdict per issuer wait, never per leg: an admission that got a
+	 * decision (a grant or the user's own refusal) starts the count again;
+	 * one that ended without a decision for an issuer-side reason is one
+	 * failure. Keys alone are no decision, so a JWKS reply never resets. */
+	const settled = (decided: boolean) => {
+		if (decided) {
+			failures = 0;
+			openUntil = 0;
 			return;
 		}
-		failures = 0;
-		openUntil = 0;
+		if (++failures >= 3) openUntil = Date.now() + 5000;
 	};
+	/** Set by the call a budget or bound cut, so that a verdict can tell the
+	 * issuer failing from the gateway's own caller leaving. */
+	type Spent = { timedOut: boolean };
 	// At most BODY_LIMIT bytes, counted as they arrive: a declared length
 	// proves nothing. More than that is the issuer failing, not an answer.
 	const readBounded = async (response: Response) => {
@@ -122,12 +126,16 @@ export function issuerTokens(
 	// One bound per issuer call from the request to the last byte of the
 	// body, never past the admission's deadline: a response that sent headers
 	// and then stalled is consumed here, inside the abort window, or nowhere.
-	// Redirects are never followed. Every outcome also feeds the breaker.
+	// Redirects are never followed.
 	const timedFetch = async (
 		input: RequestInfo | URL,
 		init: RequestInit | undefined,
 		deadline: number,
+		spent: Spent = { timedOut: false },
 	): Promise<Response> => {
+		// Nothing is sent once the admission's budget is spent. A call cut
+		// at once would still carry the user's token, or the client's.
+		if (deadline - Date.now() <= 0) throw unavailable();
 		const controller = new AbortController();
 		const caller = init?.signal;
 		const propagate = () => controller.abort(caller?.reason);
@@ -135,10 +143,9 @@ export function issuerTokens(
 			if (caller.aborted) propagate();
 			else caller.addEventListener("abort", propagate, { once: true });
 		}
-		let timedOut = false;
 		const timer = setTimeout(
 			() => {
-				timedOut = true;
+				spent.timedOut = true;
 				controller.abort(new Error("issuer_timeout"));
 			},
 			Math.min(CALL_MS, deadline - Date.now()),
@@ -150,7 +157,6 @@ export function issuerTokens(
 				signal: controller.signal,
 			});
 			const body = await readBounded(response);
-			answered(!cannotServe(response.status));
 			const headers = new Headers(response.headers);
 			// The body is complete and already decoded; its transport
 			// description no longer applies.
@@ -161,10 +167,6 @@ export function issuerTokens(
 				statusText: response.statusText,
 				headers,
 			});
-		} catch (error) {
-			// A caller that ended its own request is not the issuer failing.
-			if (timedOut || !caller?.aborted) answered(false);
-			throw error;
 		} finally {
 			clearTimeout(timer);
 			caller?.removeEventListener("abort", propagate);
@@ -172,14 +174,30 @@ export function issuerTokens(
 	};
 	// A JWKS fetch failure is issuer unavailability, not a bad token. Mark it
 	// here because jose otherwise surfaces key lookup and verification failures
-	// through the same rejection path.
+	// through the same rejection path. Left to jose, a 200 it cannot read is
+	// one of those: the caller's 401 for the issuer's fault.
 	const jwksFetch: Fetch = async (input, init) => {
 		try {
 			const response = await timedFetch(input, init, Date.now() + CALL_MS);
-			// (timedFetch has already counted a 408, 429 or 5xx.)
 			if (!response.ok) throw new IssuerFetchError("jwks unavailable");
+			// What jose accepts as a key set. jose reads the original.
+			const document = (await response
+				.clone()
+				.json()
+				.catch(() => undefined)) as { keys?: unknown } | undefined;
+			if (
+				!Array.isArray(document?.keys) ||
+				!document.keys.every(
+					(key) => !!key && typeof key === "object" && !Array.isArray(key),
+				)
+			)
+				throw new IssuerFetchError("jwks unreadable");
 			return response;
 		} catch (error) {
+			// jose shares this one fetch among every caller waiting on it, so
+			// its outcome is one verdict whoever is waiting. A reply that
+			// was read resets nothing: keys alone are no decision.
+			settled(false);
 			if (error instanceof IssuerFetchError) throw error;
 			throw new IssuerFetchError("jwks unavailable", { cause: error });
 		}
@@ -187,14 +205,7 @@ export function issuerTokens(
 	const keys = createRemoteJWKSet(new URL(`${origin}/api/auth/jwks`), {
 		[customFetch]: jwksFetch,
 	});
-	// ponytail: at most 4 admissions wait on the issuer at once, half the 8
-	// request slots, so a stalled issuer always leaves room for static
-	// credentials. Derive it from the slot cap if that cap is ever configured.
-	let waiting = 0;
-	const enter = () => {
-		if (waiting >= 4) throw unavailable();
-		waiting++;
-	};
+	// The machine token, held until 30 s before its exp.
 	let machineCache: { token: string; expiresAt: number } | undefined;
 	// ponytail: 1024 answers per (jti, org), oldest evicted, grants and
 	// refusals alike; the TTLs are the primary bound. A refused decision
@@ -218,6 +229,7 @@ export function issuerTokens(
 	async function machineToken(
 		signal: AbortSignal | undefined,
 		deadline: number,
+		spent: Spent,
 	) {
 		if (machineCache && machineCache.expiresAt > Date.now())
 			return machineCache.token;
@@ -239,6 +251,7 @@ export function issuerTokens(
 					signal,
 				},
 				deadline,
+				spent,
 			);
 		} catch {
 			throw unavailable();
@@ -259,6 +272,8 @@ export function issuerTokens(
 		return token;
 	}
 
+	/** The live decision. Resolves with the issuer's answer, the user's own
+	 * refusal included; rejects only when the issuer failed this caller. */
 	async function liveDecision(
 		key: string,
 		token: string,
@@ -266,9 +281,10 @@ export function issuerTokens(
 		subject: string,
 		signal: AbortSignal | undefined,
 		deadline: number,
-	): Promise<Decision> {
+		spent: Spent,
+	): Promise<Outcome> {
 		for (let attempt = 0; ; attempt++) {
-			const machine = await machineToken(signal, deadline);
+			const machine = await machineToken(signal, deadline, spent);
 			let response: Response;
 			try {
 				response = await timedFetch(
@@ -283,6 +299,7 @@ export function issuerTokens(
 						signal,
 					},
 					deadline,
+					spent,
 				);
 			} catch {
 				throw unavailable();
@@ -315,8 +332,8 @@ export function issuerTokens(
 					.filter((permission) => permission !== "manage");
 				const expiresAtMs = body.expires_at * 1000;
 				if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
-					throw decisionDenied();
-				return { subject, permissions, expiresAtMs };
+					return { refused: true };
+				return { decision: { subject, permissions, expiresAtMs } };
 			}
 			// The reason says whose refusal it is. Only the user's own
 			// reasons are the user's denial, and only those are remembered.
@@ -329,7 +346,7 @@ export function issuerTokens(
 				USER_REASONS.has(body.error)
 			) {
 				remember(key, { refused: true }, Date.now() + 10_000);
-				throw decisionDenied();
+				return { refused: true };
 			}
 			// A 401 for any other reason is about the gateway's own machine
 			// token (revoked or re-keyed): drop it and ask exactly once more
@@ -343,6 +360,114 @@ export function issuerTokens(
 			throw unavailable();
 		}
 	}
+
+	// ponytail: at most 4 admissions wait on the issuer at once, half the 8
+	// request slots, so a stalled issuer always leaves room for static
+	// credentials. Derive it from the slot cap if that cap is ever configured.
+	let waiting = 0;
+	/** Taken only where a request would wait on the issuer, so a request
+	 * answered from a fresh cache entry is served with the breaker open.
+	 * While the breaker is open nothing reaches the issuer; once its window
+	 * has passed, exactly one request is let through to probe. What comes
+	 * back gives the place up. */
+	const enter = (): (() => void) => {
+		if (probing || Date.now() < openUntil) throw unavailable();
+		if (waiting >= 4) throw unavailable();
+		waiting++;
+		const probe = openUntil !== 0;
+		if (probe) probing = true;
+		return () => {
+			if (probe) probing = false;
+			waiting--;
+		};
+	};
+	/** The answer one decision call settles with. */
+	type Outcome = { decision: Decision } | { refused: true };
+	const inFlight = new Map<
+		string,
+		{ outcome: Promise<Outcome>; join: () => () => void }
+	>();
+	// ponytail: no per-subject limit yet. Decisions are shared per (jti,
+	// org), but one subject can still hold all four places with distinct
+	// tokens or orgs; add one before real traffic.
+	const decide = (
+		key: string,
+		token: string,
+		org: string,
+		subject: string,
+		deadline: number,
+	) => {
+		let current = inFlight.get(key);
+		if (current) return current;
+		const controller = new AbortController();
+		const release = enter();
+		const spent: Spent = { timedOut: false };
+		let waiters = 0;
+		current = {
+			// The call belongs to whoever is waiting on it, not to the request
+			// that started it: no request's own end cuts it, its own bounds do.
+			outcome: liveDecision(
+				key,
+				token,
+				org,
+				subject,
+				controller.signal,
+				deadline,
+				spent,
+			)
+				.then((outcome: Outcome) => {
+					settled(true);
+					if ("decision" in outcome) {
+						const ttl = options.decisionTtlMs ?? 60_000;
+						const cacheUntil = Math.min(
+							outcome.decision.expiresAtMs,
+							Date.now() + ttl,
+						);
+						if (cacheUntil > Date.now())
+							remember(key, outcome.decision, cacheUntil);
+					}
+					return outcome;
+				})
+				.catch((error: unknown) => {
+					// Ended by its last waiter leaving: not the issuer failing.
+					if (spent.timedOut || !controller.signal.aborted) settled(false);
+					throw error;
+				})
+				.finally(() => {
+					release();
+					inFlight.delete(key);
+				}),
+			join: () => {
+				waiters++;
+				return () => {
+					if (--waiters === 0) controller.abort();
+				};
+			},
+		};
+		inFlight.set(key, current);
+		return current;
+	};
+	/** Waits for the shared call. A caller that ends its request stops
+	 * waiting at once; the call goes on for anyone still waiting on it. */
+	const waitFor = async (
+		shared: { outcome: Promise<Outcome>; join: () => () => void },
+		signal?: AbortSignal,
+	): Promise<Outcome> => {
+		const leave = shared.join();
+		try {
+			return await (signal
+				? Promise.race([shared.outcome, departure(signal)])
+				: shared.outcome);
+		} finally {
+			leave();
+		}
+	};
+	const departure = (signal: AbortSignal) =>
+		new Promise<never>((_, reject) => {
+			signal.addEventListener("abort", () => reject(unavailable()), {
+				once: true,
+			});
+		});
 
 	const failure = (error: Denied): VerifiedIdentity => ({
 		issuer: "stellarc-auth",
@@ -360,13 +485,8 @@ export function issuerTokens(
 	): Promise<VerifiedIdentity> {
 		if (orgHeader !== undefined && !ORG.test(orgHeader))
 			throw new Denied(400, "invalid_org");
-		// While the breaker is open nothing reaches the issuer; once its
-		// window has passed, exactly one request is let through to probe.
-		if (probing || Date.now() < openUntil) throw unavailable();
-		const probe = openUntil !== 0;
 		const deadline = Date.now() + BUDGET_MS;
-		let held = false;
-		if (probe) probing = true;
+		let releaseKeys: (() => void) | undefined;
 		try {
 			// jose fetches the keys when its copy is stale or lacks this
 			// token's kid. That wait, and the live decision below, are what
@@ -383,8 +503,7 @@ export function issuerTokens(
 				typeof kid !== "string" ||
 				!keys.jwks()?.keys.some((key) => key.kid === kid)
 			) {
-				enter();
-				held = true;
+				releaseKeys = enter();
 			}
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 			try {
@@ -454,31 +573,25 @@ export function issuerTokens(
 				};
 			}
 			if (cached) decisions.delete(key);
-			if (!held) {
-				enter();
-				held = true;
-			}
-			const decision = await liveDecision(
-				key,
-				token,
-				org,
-				payload.sub,
+			// The keys are in, so that wait is over. The decision takes the
+			// breaker and the cap for itself, alone or shared.
+			releaseKeys?.();
+			releaseKeys = undefined;
+			if (signal?.aborted) throw unavailable();
+			const outcome = await waitFor(
+				decide(key, token, org, payload.sub, deadline),
 				signal,
-				deadline,
 			);
-			const ttl = options.decisionTtlMs ?? 60_000;
-			const cacheUntil = Math.min(decision.expiresAtMs, Date.now() + ttl);
-			if (cacheUntil > Date.now()) remember(key, decision, cacheUntil);
+			if ("refused" in outcome) throw decisionDenied();
 			return {
 				issuer: "stellarc-auth",
 				org,
 				subject: payload.sub,
 				sid: payload.sid,
-				permissions: decision.permissions,
+				permissions: outcome.decision.permissions,
 			};
 		} finally {
-			if (probe) probing = false;
-			if (held) waiting--;
+			releaseKeys?.();
 		}
 	}
 
