@@ -22,6 +22,18 @@ export type CountAdmission = {
 	limit: number;
 	windowSeconds: 60;
 };
+/** An issuer-token identity, verified and decided outside the admission lock.
+ * `failure` carries a pre-admission refusal (verification, org selection or
+ * the live decision); it is denied through the same anonymous path as a bad
+ * static credential, keeping the refusal's own status and reason. */
+export type VerifiedIdentity = {
+	issuer: "stellarc-auth";
+	org: string;
+	subject: string;
+	sid: string;
+	permissions: string[];
+	failure?: Denied;
+};
 
 export class Denied extends Error {
 	constructor(
@@ -269,7 +281,43 @@ export function gatewayStore(
 			else await tx`UPDATE gw_credential SET revoked=true WHERE id=${id}`;
 		});
 	}
-	async function credential(tx: AdmissionQuery, raw: string) {
+	async function credential(
+		tx: AdmissionQuery,
+		raw: string | VerifiedIdentity,
+	) {
+		if (typeof raw !== "string") {
+			if (raw.failure) throw raw.failure;
+			// The decision's permissions arrive prefix-stripped. `manage` is
+			// dropped here as well, so an issuer token can never carry it.
+			const permissions = [
+				...new Set(raw.permissions.filter((p) => p !== "manage")),
+			].sort();
+			const id = `sa_${hash(`${raw.org}\0${raw.subject}`).slice(0, 24)}`;
+			const subject = `stellarc-auth:${raw.org}:${raw.subject}`;
+			const [existing] =
+				await tx`SELECT permissions FROM gw_principal WHERE id=${id}`;
+			if (!existing) {
+				await tx`INSERT INTO gw_principal(id,kind,org,subject,permissions) VALUES (${id},'human',${raw.org},${subject},${JSON.stringify(permissions)}::text::jsonb)`;
+			} else {
+				const current = [...(existing.permissions as string[])].sort();
+				const changed = JSON.stringify(current) !== JSON.stringify(permissions);
+				await tx`UPDATE gw_principal SET permissions=${JSON.stringify(permissions)}::text::jsonb WHERE id=${id}`;
+				if (changed)
+					await audit(
+						tx,
+						raw.org,
+						"principal.sync",
+						id,
+						id,
+						crypto.randomUUID(),
+						"",
+						{
+							permissions: permissions.join(" "),
+						},
+					);
+			}
+			return principal(tx, id);
+		}
 		if (!/^[A-Za-z0-9_-]{43}$/.test(raw))
 			throw new Denied(401, "invalid_credential");
 		const [c] =
@@ -366,7 +414,7 @@ export function gatewayStore(
 	// readmission or budget decrement occurs in this shared authority evaluation.
 	async function authorityInTransaction(
 		tx: AdmissionQuery,
-		raw: string,
+		raw: string | VerifiedIdentity,
 		org: string | undefined,
 		action: string,
 		request: string,
@@ -433,9 +481,13 @@ export function gatewayStore(
 		}
 		return { principal: p, subject, ancestors };
 	}
+	// ponytail: for an issuer token this recheck reuses the identity admitted at
+	// the start of the request — the live decision is not re-asked here. The
+	// decision cache is at most 60 s and the access token at most 5 min, so a
+	// revocation lands within that window; S3 re-asks the decision on recheck.
 	async function recheckRun(
 		tx: TransactionSql,
-		raw: string,
+		raw: string | VerifiedIdentity,
 		expected: {
 			runId: string;
 			org: string;
@@ -490,7 +542,7 @@ export function gatewayStore(
 		};
 	}
 	async function authorize(
-		raw: string,
+		raw: string | VerifiedIdentity,
 		org: string | undefined,
 		action: string,
 		request: string,

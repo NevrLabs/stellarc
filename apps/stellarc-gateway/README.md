@@ -45,6 +45,54 @@ authentication, beta, session or organisation header is forwarded upstream.
 `GET /v1/models` admits no run; when model shares are configured it lists only
 the aliases covered by the caller's current shares.
 
+## Stellarc-auth issuer tokens
+
+The gateway can accept user access tokens issued by `stellarc-auth` alongside
+its existing static credentials. Configuration is all-or-nothing:
+
+- `GATEWAY_STELLARC_AUTH_ORIGIN` — the issuer origin. HTTPS only, except
+  loopback with `GATEWAY_STELLARC_AUTH_LOOPBACK_DEV=1`.
+- `GATEWAY_STELLARC_AUTH_AUDIENCE` — the gateway audience provisioned in the
+  issuer's app registry.
+- `GATEWAY_STELLARC_AUTH_CLIENT_ID` and `GATEWAY_STELLARC_AUTH_CLIENT_SECRET` —
+  the confidential client returned at provisioning. The secret must not contain
+  CR or LF.
+
+With none of these variables set, behaviour is unchanged: a JWT-shaped bearer
+is only an invalid credential. With some but not all set, startup is refused.
+The existing 43-character static credentials keep working in either mode.
+
+When configured, a bearer of the base64url shape `xxx.yyy.zzz` is treated as an
+issuer token on every credentialed route. `/v1/messages` and
+`/v1/messages/count_tokens` accept the same token in `x-api-key`; if Bearer and
+`x-api-key` are both present they must still match. The gateway verifies the
+token against `<origin>/api/auth/jwks` with EdDSA, exact issuer, zero clock
+tolerance, an audience containing the gateway audience, `azp` and `client_id`
+equal to the configured client, and string `sub`, `sid` and `jti` claims. A
+token without `sid` (including a machine token), an opaque/resource-less token,
+or a token for another audience or client is refused as `issuer_token_invalid`.
+
+Org selection is independent of authorization. `x-stellarc-org` selects the
+org; without it, the token's `orgs` snapshot must contain exactly one entry or
+the call is refused with 403 `org_required`. The claim is never authority. The
+gateway asks `POST <origin>/v1/decisions/authorization` with its own
+client-credentials token on every admission, caches the machine token until 30
+seconds before expiry, and caches a decision per `(jti, org)` for at most the
+earlier of `expires_at` and 60 seconds. Every decision error, refusal, timeout
+or issuer 5xx fails closed: 401/403 decisions deny the call and transport
+failure is 503 `issuer_unavailable`. Token claims are never a fallback.
+
+An admitted issuer user is upserted as a human `gw_principal` named
+`sa_<hash(org, sub)>` inside the admission lock, after all network I/O. Only
+`gateway:` permissions from the live decision are copied, with the prefix
+stripped; `gateway:manage` is dropped even if granted. Permissions are rewritten
+on every admission, so a revocation lands on the next call and writes a
+`principal.sync` audit row. One known ceiling remains: `recheckRun` for an
+in-flight run reuses the identity admitted at the start of the request rather
+than re-asking the decision. Because decisions cache for at most 60 seconds and
+access tokens live at most 5 minutes, revocation of new admissions lands within
+that window; S3 will re-ask the decision on recheck.
+
 The Messages route is absent unless configured independently with
 `GATEWAY_MESSAGES_PROVIDER_URL`, `GATEWAY_MESSAGES_PROVIDER_MODEL` and
 `GATEWAY_MESSAGES_PROVIDER_SECRET`; `GATEWAY_MESSAGES_MODEL_ALIAS` is optional
