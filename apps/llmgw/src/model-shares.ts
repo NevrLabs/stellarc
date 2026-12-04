@@ -49,14 +49,24 @@ export function modelShares(
 			eq(shares.connection, connection),
 			eq(shares.revoked, false),
 		);
+	// Issuer-token users (every principal id the issuer path mints starts with
+	// `sa_`) may use any current share in the org; a share stays issued to an
+	// agent. Every other actor is principal-scoped, as before the issuer.
+	const useScope = (actor: Principal) =>
+		actor.id.startsWith("sa_")
+			? and(
+					eq(shares.org, org),
+					eq(shares.connection, connection),
+					eq(shares.revoked, false),
+				)
+			: scope(actor.id);
 	const eligible = (actor: Principal, share?: string) =>
 		and(
-			scope(actor.id),
+			useScope(actor),
 			gt(shares.expires, sql`clock_timestamp()`),
 			share === undefined ? gt(shares.remaining, 0) : eq(shares.id, share),
 		);
-	const inScope = (actor: Principal) =>
-		actor.kind === "agent" && actor.org === org;
+	const inScope = (actor: Principal) => actor.org === org;
 	const current = async (run: RunSql, actor: Principal, share?: string) => {
 		if (!inScope(actor)) return false as const;
 		const [row] = await run(
@@ -84,10 +94,18 @@ export function modelShares(
 			const [row] = await run(
 				Effect.gen(function* () {
 					const db = yield* make();
+					// The admission lock serializes this select+update; reserving one row
+					// matters once an org-scope human can see shares issued to agents.
+					const [candidate] = yield* db
+						.select({ id: shares.id })
+						.from(shares)
+						.where(eligible(actor))
+						.limit(1);
+					if (!candidate) return [];
 					return yield* db
 						.update(shares)
 						.set({ remaining: sql`${shares.remaining} - 1` })
-						.where(eligible(actor))
+						.where(and(eq(shares.id, candidate.id), gt(shares.remaining, 0)))
 						.returning({ id: shares.id });
 				}),
 			);

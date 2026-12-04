@@ -19,7 +19,8 @@ unchanged.
 
 The `/v1` paths are for clients that only accept a base URL
 (`<origin>/v1`). They need a credential granted `llm:stream`; a caller-supplied
-org header is ignored. `POST /v1/messages` accepts the same credential either
+org header is ignored, except that an issuer token's `x-stellarc-org` selects
+its org (see below). `POST /v1/messages` accepts the same credential either
 as `Authorization: Bearer <token>` or `x-api-key: <token>`; if both are present
 they must match. With `stream:true` it passes native Anthropic Messages events
 through the same admission, recheck, terminal and abort lifecycle as Chat. With
@@ -43,7 +44,81 @@ before headers keep their own status (for example 502 for a wrong upstream
 content type or an oversized upstream body) rather than a generic 503. No caller
 authentication, beta, session or organisation header is forwarded upstream.
 `GET /v1/models` admits no run; when model shares are configured it lists only
-the aliases covered by the caller's current shares.
+the aliases the caller may use: those covered by a share issued to the caller,
+or, for an issuer-token user, by any current share in the org.
+
+## Stellarc-auth issuer tokens
+
+The gateway can accept user access tokens issued by `stellarc-auth` alongside
+its existing static credentials. Four variables switch it on, all-or-nothing:
+
+- `GATEWAY_STELLARC_AUTH_ORIGIN` — the issuer origin. HTTPS only, unless
+  `GATEWAY_STELLARC_AUTH_LOOPBACK_DEV` allows loopback (below).
+- `GATEWAY_STELLARC_AUTH_AUDIENCE` — the gateway audience provisioned in the
+  issuer's app registry.
+- `GATEWAY_STELLARC_AUTH_CLIENT_ID` and `GATEWAY_STELLARC_AUTH_CLIENT_SECRET` —
+  the confidential client returned at provisioning. The secret must not contain
+  CR or LF.
+
+One optional variable sits beside them and is not one of the four:
+`GATEWAY_STELLARC_AUTH_LOOPBACK_DEV=1` lets the origin be `http:` on
+`127.0.0.1`, `localhost` or `[::1]`, for local development only. It is off
+unless set, switches nothing on by itself, and must not be set in a deployment.
+
+With none of the four set, behaviour is unchanged: a JWT-shaped bearer
+is only an invalid credential. With some but not all set, startup is refused.
+The existing 43-character static credentials keep working in either mode.
+
+When configured, a bearer of the base64url shape `xxx.yyy.zzz` is treated as an
+issuer token on every credentialed route. `/v1/messages` and
+`/v1/messages/count_tokens` accept the same token in `x-api-key`; if Bearer and
+`x-api-key` are both present they must still match. The gateway verifies the
+token against `<origin>/api/auth/jwks` with EdDSA, exact issuer, zero clock
+tolerance, an audience containing the gateway audience, `azp` and `client_id`
+equal to the configured client, and string `sub`, `sid` and `jti` claims. A
+token without `sid` (including a machine token), an opaque/resource-less token,
+or a token for another audience or client is refused as `issuer_token_invalid`.
+
+Org selection is independent of authorization. `x-stellarc-org` selects the
+org; without it, the token's `orgs` snapshot must contain exactly one entry or
+the call is refused with 403 `org_required`. The claim is never authority. The
+gateway asks `POST <origin>/v1/decisions/authorization` with its own
+client-credentials token on every admission a cached answer does not cover,
+caches the machine token until 30 seconds before expiry, and caches a decision
+per `(jti, org)` for at most the earlier of `expires_at` and 60 seconds. A
+decision that refuses (401 or 403) is remembered for the same key for 10
+seconds, so a valid token that may not act costs one issuer call per window,
+not one per request. Grants and refusals share one bound of 1024 entries; the
+oldest entry is evicted. Every issuer call must finish, body included, within 3
+seconds and follows no redirect; the token and decision calls also end when
+the request itself ends. (The JWKS fetch is shared by every caller waiting on
+it, so one request ending does not abort it; the 3 s bound covers it.) The
+decision's `subject` and `org` must equal the token's `sub` and the requested
+org. Every decision error, refusal, timeout or issuer 5xx fails closed: 401/403
+decisions deny the call with 403 `issuer_decision_denied` and transport failure
+is 503 `issuer_unavailable`. A failure of the gateway's own client (a token
+endpoint error or malformed reply) is 503 `issuer_unavailable`, never the
+caller's 403, and a decision that refuses the gateway's machine token is asked
+once more with a fresh one. Token claims are never a fallback.
+
+An admitted issuer user is upserted as a human `gw_principal` named
+`sa_<hash(org, sub)>` inside the admission lock, after all network I/O. Only
+`gateway:` permissions from the live decision are copied, with the prefix
+stripped; `gateway:manage` is dropped even if granted. The first admission
+writes a `principal.create` audit row. Permissions are rewritten on every
+admission, so a revocation lands on the next call and writes a `principal.sync`
+audit row; a principal an operator disabled stays disabled (403
+`principal_inactive`). A row that already holds that id without being this
+human (another subject, org or kind) is never touched, and the call is refused
+with 403 `issuer_principal_conflict`. Every issuer refusal is recorded as an
+anonymous `call.deny` whose payload carries its `reason`. An issuer-token user
+may use any current model share in the org, not only one issued to them; each
+such call is charged to that share and its id is in `call.admit`. One known
+ceiling remains: `recheckRun` for an
+in-flight run reuses the identity admitted at the start of the request rather
+than re-asking the decision. Because decisions cache for at most 60 seconds and
+access tokens live at most 5 minutes, revocation of new admissions lands within
+that window; S3 will re-ask the decision on recheck.
 
 The Messages route is absent unless configured independently with
 `GATEWAY_MESSAGES_PROVIDER_URL`, `GATEWAY_MESSAGES_PROVIDER_MODEL` and
@@ -60,7 +135,8 @@ mode (no inference, no spend).
 The model-sharing candidate requires both `GATEWAY_MODEL_SHARE_ORG` and
 `GATEWAY_MODEL_SHARE_CONNECTION` alongside the approved configured provider
 route. In that mode only same-org agents with a current share can see or call
-that model. Set `GATEWAY_MODEL_ALIAS` to retain a client-facing name (for
+that model, plus issuer-token users, who may use any current share in the org.
+Set `GATEWAY_MODEL_ALIAS` to retain a client-facing name (for
 example `glm`) while `GATEWAY_PROVIDER_MODEL` names the upstream model (for
 example `glm-5.3`). Without an explicit alias, both names are the same. The
 alias is part of the grant binding; changing it requires a new share. A share

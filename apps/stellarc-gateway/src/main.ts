@@ -21,6 +21,7 @@ import {
 	type AdmissionTransaction,
 	Denied,
 	gatewayStore,
+	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
 import { SqlTracing } from "../../../packages/db/src/index";
 import { TelemetryLive } from "../../../packages/telemetry/src/index";
@@ -37,6 +38,7 @@ import {
 } from "../../llmgw/src/provider-routing";
 import { configuredIntegration } from "../../toolgw/src/integrations";
 import { mcpGateway } from "../../toolgw/src/mcp";
+import { issuerTokens } from "./issuer-tokens";
 
 // ponytail: 30 count_tokens admissions per actor per 60 s is the fixed D1
 // ceiling; upgrade path is measured per-org policy/configuration, not a caller knob.
@@ -48,7 +50,21 @@ const countTokensAdmission = {
 
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
-	{ unsharedStreamFixture = false } = {},
+	{
+		unsharedStreamFixture = false,
+		issuerFetch,
+		issuerDecisionTtlMs,
+		issuerVerifyDate,
+	}: {
+		unsharedStreamFixture?: boolean;
+		/** Fixture-only issuer transport; production uses global fetch. */
+		issuerFetch?: (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		) => Promise<Response>;
+		issuerDecisionTtlMs?: number;
+		issuerVerifyDate?: () => Date | undefined;
+	} = {},
 ) {
 	const required = (key: string) => {
 		const v = env[key];
@@ -57,6 +73,51 @@ export async function gatewayApp(
 	};
 	const origin = required("GATEWAY_ORIGIN");
 	const issuer = required("GATEWAY_OIDC_ISSUER");
+	const stellarcAuthEnv = {
+		origin: env.GATEWAY_STELLARC_AUTH_ORIGIN,
+		audience: env.GATEWAY_STELLARC_AUTH_AUDIENCE,
+		clientId: env.GATEWAY_STELLARC_AUTH_CLIENT_ID,
+		clientSecret: env.GATEWAY_STELLARC_AUTH_CLIENT_SECRET,
+	};
+	const configuredCount = Object.values(stellarcAuthEnv).filter(
+		(value) => value !== undefined,
+	).length;
+	if (configuredCount !== 0 && configuredCount !== 4)
+		throw new Error("Invalid stellarc-auth issuer configuration");
+	if (configuredCount === 4) {
+		const issuerUrl = new URL(stellarcAuthEnv.origin as string);
+		const loopback =
+			issuerUrl.protocol === "http:" &&
+			env.GATEWAY_STELLARC_AUTH_LOOPBACK_DEV === "1" &&
+			["127.0.0.1", "localhost", "[::1]"].includes(issuerUrl.hostname);
+		if (
+			(issuerUrl.protocol !== "https:" && !loopback) ||
+			issuerUrl.origin !== stellarcAuthEnv.origin ||
+			issuerUrl.username ||
+			issuerUrl.password ||
+			!stellarcAuthEnv.audience ||
+			!stellarcAuthEnv.clientId ||
+			!stellarcAuthEnv.clientSecret ||
+			/[\r\n]/.test(stellarcAuthEnv.clientSecret)
+		)
+			throw new Error("Invalid stellarc-auth issuer configuration");
+	}
+	const stellarcAuth =
+		configuredCount === 4
+			? issuerTokens(
+					{
+						origin: stellarcAuthEnv.origin as string,
+						audience: stellarcAuthEnv.audience as string,
+						clientId: stellarcAuthEnv.clientId as string,
+						clientSecret: stellarcAuthEnv.clientSecret as string,
+					},
+					issuerFetch,
+					{
+						decisionTtlMs: issuerDecisionTtlMs,
+						verifyDate: issuerVerifyDate,
+					},
+				)
+			: undefined;
 	const shareOrg = env.GATEWAY_MODEL_SHARE_ORG;
 	const shareProject = env.GATEWAY_MODEL_SHARE_CONNECTION;
 	const providerUrl = env.GATEWAY_PROVIDER_URL;
@@ -342,15 +403,24 @@ export async function gatewayApp(
 		if (!session) throw new Denied(401, "sign_in_required");
 		return store.fromHuman(session.user.id);
 	}
-	const parseBearer = (request: Request) =>
-		/^Bearer ([A-Za-z0-9_-]{43})$/.exec(
+	const jwtShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+	const credentialShape = (value: string) =>
+		/^[A-Za-z0-9_-]{43}$/.test(value) ||
+		(stellarcAuth !== undefined && jwtShape.test(value));
+	const parseBearer = (request: Request) => {
+		const value = /^Bearer ([^\s]+)$/.exec(
 			request.headers.get("authorization") ?? "",
-		)?.[1] ?? "";
+		)?.[1];
+		return value && credentialShape(value) ? value : "";
+	};
 	const parseMessagesCredential = (request: Request) => {
 		const authorization = request.headers.get("authorization");
 		const apiKeyHeader = request.headers.get("x-api-key");
 		const bearer = authorization === null ? "" : parseBearer(request);
-		const apiKey = /^[A-Za-z0-9_-]{43}$/.exec(apiKeyHeader ?? "")?.[0] ?? "";
+		const apiKey =
+			apiKeyHeader !== null && credentialShape(apiKeyHeader)
+				? apiKeyHeader
+				: "";
 		if (
 			authorization !== null &&
 			apiKeyHeader !== null &&
@@ -688,7 +758,9 @@ export async function gatewayApp(
 								);
 							let org: string | undefined = match?.[1];
 							// Clients that only take a base URL use <origin>/v1. Their org
-							// comes from the credential, as on /mcp, never from the caller.
+							// comes from the credential, as on /mcp: for an issuer token
+							// it is the org x-stellarc-org selected and the live decision
+							// authorized, never the path.
 							const chat = !!match || url.pathname === "/v1/chat/completions";
 							const messagesCreate =
 								messagesRoute !== undefined && url.pathname === "/v1/messages";
@@ -703,10 +775,28 @@ export async function gatewayApp(
 							const raw = messages
 								? parseMessagesCredential(request)
 								: parseBearer(request);
-							if (url.pathname === "/mcp") {
-								// Org is resolved from authenticated credential, never caller org headers.
-								const decision = await store.authorize(
+							// Verify and decide an issuer bearer once per request, before the
+							// admission lock; every authorize/recheck below reuses this identity.
+							let credential: string | VerifiedIdentity = raw;
+							if (stellarcAuth && jwtShape.test(raw)) {
+								credential = await stellarcAuth.admit(
 									raw,
+									request.headers.get("x-stellarc-org") ?? undefined,
+									abort.signal,
+								);
+								// A request that ended while the issuer was still being
+								// asked has its own outcome; nothing is recorded against
+								// a caller that is gone.
+								if (abort.signal.aborted)
+									throw new Denied(408, "request_deadline");
+							}
+							if (url.pathname === "/mcp") {
+								// Org comes from the authenticated credential. An issuer
+								// token's org is the one x-stellarc-org selected and the
+								// live decision authorized; a static credential carries
+								// its own org and ignores that header.
+								const decision = await store.authorize(
+									credential,
 									undefined,
 									"mcp:status",
 									requestId,
@@ -745,7 +835,7 @@ export async function gatewayApp(
 											throw new Denied(403, "scope_denied");
 										const check = store
 											.authorize(
-												raw,
+												credential,
 												org,
 												scope,
 												requestId,
@@ -768,7 +858,7 @@ export async function gatewayApp(
 										)
 											throw new Denied(403, "scope_denied");
 										const admitted = await store.authorize(
-											raw,
+											credential,
 											org as string,
 											scope,
 											requestId,
@@ -803,7 +893,7 @@ export async function gatewayApp(
 							let messagesVisible = false;
 							const llmOrg = (
 								await store.authorize(
-									raw,
+									credential,
 									org,
 									"llm:stream",
 									requestId,
@@ -899,7 +989,7 @@ export async function gatewayApp(
 									throw new Denied(503, "unavailable");
 								try {
 									await store.authorize(
-										raw,
+										credential,
 										llmOrg,
 										"llm:stream",
 										requestId,
@@ -950,7 +1040,7 @@ export async function gatewayApp(
 							}
 							const routeShares = messagesCreate ? messagesShares : chatShares;
 							const admitted = await store.authorize(
-								raw,
+								credential,
 								llmOrg,
 								"llm:stream",
 								requestId,
@@ -981,7 +1071,7 @@ export async function gatewayApp(
 								// abandon raced authorization work against a closing pool.
 								const work = store
 									.authorize(
-										raw,
+										credential,
 										llmOrg,
 										"llm:stream",
 										requestId,
@@ -1155,6 +1245,7 @@ export async function gatewayApp(
 		store,
 		modelShares: chatShares,
 		messagesModelShares: messagesShares,
+		stellarcAuth,
 		async dispose() {
 			stopping = true;
 			for (const c of controllers) c.abort();
