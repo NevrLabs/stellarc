@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -362,4 +363,77 @@ test("NEVR-475 catch behaviour: un-exempted surfaces redden their exact rule", (
 	} finally {
 		rmSync(probe, { force: true });
 	}
+});
+
+/**
+ * NEVR-948 — tailwind-merge 3.7.3 merge-map contracts.
+ *
+ * 3.7.1 shipped the transient truncate semantics that 3.7.2 reverted and
+ * 3.7.3 built on. These pins hold the restored semantics in place; all
+ * three are red at 3.7.1 (the fold's negative control ran them there:
+ * "overflow-visible truncate", "text-clip", "leading-none text-sm").
+ */
+test("NEVR-948 twMerge contracts: truncate grouping and the text/leading conflict", () => {
+	const requireWeb = createRequire(join(APP, "package.json"));
+	const { twMerge } = requireWeb("tailwind-merge") as {
+		twMerge: (...classes: string[]) => string;
+	};
+	// 3.7.3 regroups truncate out of text-overflow: a stray overflow-* must
+	// not survive next to it.
+	expect(twMerge("overflow-visible truncate")).toBe("truncate");
+	// text-clip is a different axis than truncate: both classes stay.
+	expect(twMerge("truncate text-clip")).toBe("truncate text-clip");
+	// The 3.7.0 font-size/leading conflict, restored in 3.7.3: a later
+	// text-* swallows an earlier leading-*.
+	expect(twMerge("text-xs leading-none text-sm")).toBe("text-sm");
+});
+
+/**
+ * NEVR-948 — icon a11y contract (2026-12-03 design scout, Proposal 2(c)).
+ *
+ * lucide-react 1.86.0 (#5347) aligned upstream's default with our wrapper:
+ * an icon is decorative — aria-hidden — unless an accessibility prop
+ * (aria-*, role, title) is set, in which case aria-hidden is stripped so
+ * the label is announced. The first assertion pins OUR side of the
+ * contract in icon.tsx; the renders pin the upstream conditional through
+ * a real render. A wrapper edit or an upstream regression redden this.
+ */
+test("NEVR-948 icon a11y: decorative icons stay aria-hidden, labeled icons are not", () => {
+	const iconSource = readFileSync(
+		join(APP, "src", "components", "ui", "icon.tsx"),
+		"utf8",
+	);
+	expect(
+		iconSource,
+		"icon.tsx must keep its explicit decorative marking",
+	).toContain('aria-hidden="true"');
+
+	const requireWeb = createRequire(join(APP, "package.json"));
+	const React = requireWeb("react") as {
+		createElement: (type: unknown, props?: Record<string, unknown>) => unknown;
+	};
+	const { renderToStaticMarkup } = requireWeb("react-dom/server") as {
+		renderToStaticMarkup: (element: unknown) => string;
+	};
+	const { ChevronDown } = requireWeb("lucide-react") as {
+		ChevronDown: (props?: Record<string, unknown>) => unknown;
+	};
+
+	const decorative = renderToStaticMarkup(
+		React.createElement(ChevronDown, { size: 16 }),
+	);
+	expect(decorative, "no a11y prop: icon stays decorative").toContain(
+		'aria-hidden="true"',
+	);
+
+	const labeled = renderToStaticMarkup(
+		React.createElement(ChevronDown, {
+			size: 16,
+			"aria-label": "Chevron down",
+		}),
+	);
+	expect(labeled, "a11y prop set: aria-hidden must be stripped").not.toContain(
+		"aria-hidden",
+	);
+	expect(labeled).toContain('aria-label="Chevron down"');
 });
