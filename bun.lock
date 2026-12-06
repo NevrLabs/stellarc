@@ -243,7 +243,7 @@
         "@playwright/test": "1.65.2",
         "@shadcn/lint": "0.2.5",
         "@tailwindcss/vite": "4.3.5",
-        "@tanstack/react-hotkeys": "0.31.0",
+        "@tanstack/react-hotkeys": "0.33.0",
         "@types/react": "19.3.3",
         "@types/react-dom": "19.3.0",
         "@vitejs/plugin-react": "6.3.1",
@@ -1140,7 +1140,7 @@
 
     "@tanstack/history": ["@tanstack/history@1.162.4", "", {}, "sha512-utTS5L2OkeYUzXGohL1Z8sefu1GLNOJcxe8Hd6iIdc/Xo1K1nDB2JEp4iSFhvYh33xKC9V91TxrS8qfrpoKobQ=="],
 
-    "@tanstack/hotkeys": ["@tanstack/hotkeys@0.43.0", "", {}, "sha512-L/2zGFEf4gcnKjWnf3jRQkwv8Pe1NSA0UgupXg9X9GHObZssaSJ6OSeIjV3OpMv0zFVYefSD0XgaMzXhLopsyQ=="],
+    "@tanstack/hotkeys": ["@tanstack/hotkeys@0.45.0", "", {}, "sha512-3drO7u93d6CNa77g+PWunGC+bWJ/XqzZtB8fZv/3iy6SAfY5qih4jTDh8mX/gYbysATxsQfY2Kzmf/m4AthmLA=="],
 
     "@tanstack/match-sorter-utils": ["@tanstack/match-sorter-utils@9.2.6", "", { "dependencies": { "remove-accents": "0.5.0" } }, "sha512-DIpUSOhPfQ7u/qfUi/Wgm0wBO56MyBYXGvnlI0NcauDRPqdBUlAZZjW2Dxm92m+k1UWVhKw8YJ4f47+75Aujyw=="],
 
@@ -1152,7 +1152,7 @@
 
     "@tanstack/react-db": ["@tanstack/react-db@1.0.0-rc.1.7", "", { "dependencies": { "@tanstack/db": "1.0.0-rc.1.7" }, "peerDependencies": { "react": ">=18.0.0" } }, "sha512-KHoipZyXyBHpVZdIfmsQllCLOf81avs3F/2wzqeGFC8VARrY/tmq1ZRoaiVzStEtM84QrT80OxhIs3tY15JXng=="],
 
-    "@tanstack/react-hotkeys": ["@tanstack/react-hotkeys@0.31.0", "", { "dependencies": { "@tanstack/hotkeys": "0.43.0" }, "peerDependencies": { "react": ">=18.0.0", "react-dom": ">=18.0.0" } }, "sha512-R1dbdxyW2YJTzt3xK5xJohKU32agQgYeOvOZicKHaesAG+6AzpopSzPrfHxjPbivZpHekiS9DSA+mJN28tGGFA=="],
+    "@tanstack/react-hotkeys": ["@tanstack/react-hotkeys@0.33.0", "", { "dependencies": { "@tanstack/hotkeys": "0.45.0" }, "peerDependencies": { "react": ">=18.0.0", "react-dom": ">=18.0.0" } }, "sha512-hJGf0G+RnC7FWiG2bpg6Mb4noe9rH/dfPUiyf+pPJlUT2D5rLG0q429ntGE9MP3eSPzmnPh6enAk1AqG4xaDvg=="],
 
     "@tanstack/react-query": ["@tanstack/react-query@5.104.1", "", { "dependencies": { "@tanstack/query-core": "5.104.1" }, "peerDependencies": { "react": "^18 || ^19" } }, "sha512-Zz70EgjahNI7aCz8BZxM3vUGU44ycxEAzMuCUjLeA7SVhhOkg3ZgPjPJPvHjs6Rmky/dtmnu1WzjGHNHmhCoZQ=="],
 
