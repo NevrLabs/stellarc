@@ -17,7 +17,14 @@ if (!ownerUrl || !process.env.GATEWAY_BOOTSTRAP_SUBJECT)
 const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerUrl, max: 2 });
 try {
-	await sql.unsafe(gatewaySchema);
+	// One transaction, and no queueing behind a long-held lock: the origin
+	// ALTER re-locks gw_principal, which every admission reads. On a lock it
+	// cannot take in 2 s the whole schema rolls back and this exits nonzero;
+	// rerun it in a quiet window.
+	await sql.begin(async (tx) => {
+		await tx`SET LOCAL lock_timeout = '2s'`;
+		await tx.unsafe(gatewaySchema);
+	});
 	// CONCURRENTLY: never block audit inserts (and so admission) on a populated
 	// gw_audit. A failed build leaves an invalid index that IF NOT EXISTS skips.
 	await sql.unsafe(

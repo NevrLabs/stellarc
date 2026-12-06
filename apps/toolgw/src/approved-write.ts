@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { Denied } from "../../../packages/core-auth/src/store";
+import {
+	Denied,
+	type VerifiedIdentity,
+} from "../../../packages/core-auth/src/store";
 import {
 	createOperationExecutor,
 	type OperationIdentity,
@@ -24,9 +27,16 @@ export function approvedWrite(
 		name: string;
 		plan: OperationPlan;
 		resolveCredential: (handle: string, signal: AbortSignal) => Promise<string>;
+		/** Asks an issuer identity its live decision again. Called before the
+		 * claim takes its lock; the locked recheck sees only what it returns. */
+		recheck: (
+			identity: VerifiedIdentity,
+			signal: AbortSignal,
+		) => Promise<VerifiedIdentity>;
 	},
 ) {
-	const { org, scope, connection, name, plan, resolveCredential } = config;
+	const { org, scope, connection, name, plan, resolveCredential, recheck } =
+		config;
 	if (plan.fixtureLoopback !== true || plan.method !== "POST")
 		throw new Error("Expected a fixed loopback write fixture");
 	const registry = {
@@ -61,7 +71,7 @@ export function approvedWrite(
 	};
 	return {
 		async request(
-			raw: string,
+			raw: string | VerifiedIdentity,
 			request: string,
 			trace: string,
 			input: unknown = {},
@@ -114,7 +124,11 @@ export function approvedWrite(
 				throw error;
 			}
 		},
-		async resume(raw: string, id: string, ...supplied: unknown[]) {
+		async resume(
+			raw: string | VerifiedIdentity,
+			id: string,
+			...supplied: unknown[]
+		) {
 			if (supplied.length) throw new Denied(400, "resume_args_rejected");
 			const { principal, subject } = await store.authorize(
 				raw,
@@ -157,6 +171,12 @@ export function approvedWrite(
 			const result = await executor.executeWithDeferredArgs(
 				name,
 				async (signal) => {
+					// Outside the claim's lock: an issuer identity is asked its
+					// live decision again, so the locked recheck never waits on
+					// the issuer and never reuses an answer from the request
+					// that queued this write.
+					const current =
+						typeof raw === "string" ? raw : await recheck(raw, signal);
 					claim = approvals.claim(
 						id,
 						org,
@@ -189,7 +209,7 @@ export function approvedWrite(
 								await tx`SELECT request FROM gw_run WHERE id=${row.runId}`;
 							if (!run) return false;
 							try {
-								await store.recheckRun(tx, raw, {
+								await store.recheckRun(tx, current, {
 									runId: row.runId,
 									org,
 									actor: row.actor,

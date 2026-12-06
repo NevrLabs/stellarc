@@ -3,8 +3,10 @@ import { createCipheriv, randomBytes } from "node:crypto";
 import postgres from "postgres";
 import { z } from "zod";
 import {
+	Denied,
 	gatewaySchema,
 	gatewayStore,
+	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
 import { approvedWrite } from "./approved-write";
 import { createToolApprovals, toolApprovalSchema } from "./tool-approval";
@@ -152,6 +154,9 @@ try {
 				throw new Error("fixture credential resolution failed");
 			return "Bearer loopback-fixture-key";
 		},
+		// No issuer identity reaches these cases: a re-ask returns what was
+		// admitted. The issuer case at the end supplies its own.
+		recheck: (identity: VerifiedIdentity) => Promise.resolve(identity),
 	};
 	const tightApprovals = createToolApprovals(store, key, {
 		...bounds,
@@ -550,6 +555,100 @@ try {
 	assert.equal(sends, sendsBeforeSchemaDrift);
 	assert.equal(await state(schemaDrift.id), "approved");
 	console.log("PASS approved-write-g2-body-schema-drift-claim-denied");
+
+	// An issuer identity is asked its live decision again before the claim's
+	// lock. Whatever that answer is, the locked recheck sees it.
+	let decision: "stands" | "refused" | "revoked" | "unavailable" = "stands";
+	let reasks = 0;
+	const issuerIdentity: VerifiedIdentity = {
+		issuer: "stellarc-auth",
+		org,
+		subject: "alice",
+		sid: "issuer-fixture-session",
+		permissions: [scope],
+	};
+	const issuerWrite = approvedWrite(store, claimSeam, {
+		...connection,
+		recheck: async (identity) => {
+			reasks++;
+			assert.equal(
+				identity,
+				issuerIdentity,
+				"the re-ask starts from the identity admitted for this write",
+			);
+			if (decision === "stands") return identity;
+			if (decision === "revoked") return { ...identity, permissions: [] };
+			return {
+				...identity,
+				failure:
+					decision === "refused"
+						? new Denied(403, "issuer_decision_denied")
+						: new Denied(503, "issuer_unavailable"),
+			};
+		},
+	});
+	const issuerStart = (note: string) =>
+		issuerWrite.request(issuerIdentity, crypto.randomUUID(), "", argsFor(note));
+	const counters = () => ({ reasks, sends, resolvers: resolverCalls });
+	const standing = await issuerStart("issuer-stands");
+	await accept(standing.id);
+	const beforeStanding = counters();
+	assert.equal(
+		await issuerWrite.resume(issuerIdentity, standing.id),
+		"succeeded",
+	);
+	assert.equal(reasks, beforeStanding.reasks + 1, "one re-ask before the lock");
+	assert.equal(sends, beforeStanding.sends + 1, "a decision that stands sends");
+	for (const [which, note] of [
+		["refused", "issuer-refused"],
+		["revoked", "issuer-revoked"],
+		["unavailable", "issuer-unavailable"],
+	] as const) {
+		decision = which;
+		const held = await issuerStart(note);
+		await accept(held.id);
+		// Read through a function: the counters are narrowed by earlier strict
+		// assertions, and a loop would carry that back into their own reads.
+		const before = counters();
+		// The claim's lock is the gateway's authority lock: the re-ask must
+		// already have happened when the claim starts. Observed inside the
+		// hook, asserted after: a rejection there is swallowed by resume().
+		const reasksBefore = reasks;
+		let askedBeforeClaim: boolean | undefined;
+		beforeClaim = async () => {
+			askedBeforeClaim = reasks === reasksBefore + 1;
+		};
+		try {
+			await assert.rejects(issuerWrite.resume(issuerIdentity, held.id));
+		} finally {
+			beforeClaim = undefined;
+		}
+		assert.equal(
+			askedBeforeClaim,
+			true,
+			`${which}: the decision was asked before the claim's lock`,
+		);
+		assert.equal(
+			reasks,
+			before.reasks + 1,
+			`${which}: the decision was asked once`,
+		);
+		assert.equal(
+			resolverCalls,
+			before.resolvers,
+			`${which}: no credential was resolved`,
+		);
+		assert.equal(sends, before.sends, `${which}: nothing was sent`);
+		assert.notEqual(
+			await state(held.id),
+			"succeeded",
+			`${which}: not succeeded`,
+		);
+	}
+	decision = "stands";
+	console.log(
+		"PASS approved-write-issuer-recheck-asks-the-live-decision-before-the-lock",
+	);
 } finally {
 	sink.stop(true);
 	await sql.end();

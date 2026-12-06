@@ -47,7 +47,10 @@ const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 export const gatewaySchema = `
 CREATE TABLE IF NOT EXISTS gw_installation(id uuid PRIMARY KEY);
 INSERT INTO gw_installation SELECT gen_random_uuid() WHERE NOT EXISTS(SELECT 1 FROM gw_installation);
-CREATE TABLE IF NOT EXISTS gw_principal(id text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('human','agent')),org text NOT NULL,subject text UNIQUE,enabled boolean NOT NULL DEFAULT true,permissions jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS gw_principal(id text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('human','agent')),org text NOT NULL,subject text UNIQUE,enabled boolean NOT NULL DEFAULT true,permissions jsonb NOT NULL,origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth')));
+ALTER TABLE gw_principal ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth'));
+ALTER TABLE gw_principal DROP CONSTRAINT IF EXISTS gw_principal_issuer_human;
+ALTER TABLE gw_principal ADD CONSTRAINT gw_principal_issuer_human CHECK (origin <> 'stellarc-auth' OR kind = 'human');
 CREATE TABLE IF NOT EXISTS gw_credential(id uuid PRIMARY KEY,principal text NOT NULL REFERENCES gw_principal(id),digest text UNIQUE NOT NULL,expires_at timestamptz NOT NULL,revoked boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS gw_delegation(id uuid PRIMARY KEY,parent uuid REFERENCES gw_delegation(id),org text NOT NULL,actor text NOT NULL REFERENCES gw_principal(id),subject text NOT NULL REFERENCES gw_principal(id),audience text NOT NULL,resource text NOT NULL,actions jsonb NOT NULL,expires_at timestamptz NOT NULL,remaining integer NOT NULL CHECK(remaining>=0),revoked boolean NOT NULL DEFAULT false,depth integer NOT NULL CHECK(depth BETWEEN 1 AND 4));
 CREATE TABLE IF NOT EXISTS gw_run(id uuid PRIMARY KEY,org text NOT NULL,actor text NOT NULL REFERENCES gw_principal(id),subject text NOT NULL,delegation uuid REFERENCES gw_delegation(id),request text NOT NULL,trace text NOT NULL,action text NOT NULL,outcome text NOT NULL DEFAULT 'running' CHECK(outcome IN ('running','completed','cancelled','failed','interrupted')),terminal_choice text CHECK(terminal_choice IN ('completed','cancelled','failed','interrupted')),recover_after timestamptz NOT NULL DEFAULT (clock_timestamp()+interval '2 minutes'),started_at timestamptz NOT NULL DEFAULT clock_timestamp(),ended_at timestamptz);
@@ -59,11 +62,16 @@ CREATE INDEX IF NOT EXISTS gw_run_recovery ON gw_run(recover_after) WHERE outcom
 CREATE TABLE IF NOT EXISTS gw_audit_state(org text PRIMARY KEY,seq bigint NOT NULL DEFAULT 0,delivered bigint NOT NULL DEFAULT 0,gap boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS gw_audit(org text NOT NULL,seq bigint NOT NULL,id text UNIQUE NOT NULL,at timestamptz NOT NULL DEFAULT clock_timestamp(),kind text NOT NULL,actor text NOT NULL,subject text NOT NULL,request text NOT NULL,trace text NOT NULL,payload jsonb NOT NULL,PRIMARY KEY(org,seq));
 `;
+/** `origin` is a durable marker: only the issuer upsert below ever writes
+ * `stellarc-auth`, so an id or subject alone is never taken for an issuer
+ * principal. The database holds it to humans as well
+ * (`gw_principal_issuer_human`). */
 export type Principal = {
 	id: string;
 	kind: "human" | "agent";
 	org: string;
 	permissions: string[];
+	origin: "local" | "stellarc-auth";
 };
 type Delegation = {
 	id: string;
@@ -172,7 +180,7 @@ export function gatewayStore(
 	}
 	async function principal(tx: AdmissionQuery, id: string) {
 		const [p] =
-			await tx`SELECT id,kind,org,permissions FROM gw_principal WHERE id=${id} AND enabled=true`;
+			await tx`SELECT id,kind,org,permissions,origin FROM gw_principal WHERE id=${id} AND enabled=true`;
 		if (!p) throw new Denied(403, "principal_inactive");
 		return p as Principal;
 	}
@@ -294,10 +302,12 @@ export function gatewayStore(
 			].sort();
 			const id = `sa_${hash(`${raw.org}\0${raw.subject}`).slice(0, 24)}`;
 			const subject = `stellarc-auth:${raw.org}:${raw.subject}`;
-			// The row must be this human: same id, subject and org. A row that
-			// only shares the id is a conflict; it is left alone and refused.
+			// The row must be this human: same id, subject and org, and
+			// created by this path. A row that only shares the id (or one an
+			// earlier version wrote without the marker) is a conflict; it is
+			// left alone and refused.
 			const [existing] =
-				await tx`SELECT permissions FROM gw_principal WHERE id=${id} AND subject=${subject} AND org=${raw.org} AND kind='human'`;
+				await tx`SELECT permissions FROM gw_principal WHERE id=${id} AND subject=${subject} AND org=${raw.org} AND kind='human' AND origin='stellarc-auth'`;
 			if (!existing) {
 				const [conflict] = await tx`SELECT 1 FROM gw_principal WHERE id=${id}`;
 				if (conflict) throw new Denied(403, "issuer_principal_conflict");
@@ -311,7 +321,7 @@ export function gatewayStore(
 					"",
 					{ permissions: permissions.join(" ") },
 				);
-				await tx`INSERT INTO gw_principal(id,kind,org,subject,permissions) VALUES (${id},'human',${raw.org},${subject},${JSON.stringify(permissions)}::text::jsonb)`;
+				await tx`INSERT INTO gw_principal(id,kind,org,subject,permissions,origin) VALUES (${id},'human',${raw.org},${subject},${JSON.stringify(permissions)}::text::jsonb,'stellarc-auth')`;
 			} else {
 				const current = [...(existing.permissions as string[])].sort();
 				const changed = JSON.stringify(current) !== JSON.stringify(permissions);
@@ -499,10 +509,13 @@ export function gatewayStore(
 		}
 		return { principal: p, subject, ancestors };
 	}
-	// ponytail: for an issuer token this recheck reuses the identity admitted at
-	// the start of the request — the live decision is not re-asked here. The
-	// decision cache is at most 60 s and the access token at most 5 min, so a
-	// revocation lands within that window; S3 re-asks the decision on recheck.
+	// Caller must use this store's advisory-locked transaction. No nested begin,
+	// readmission or budget decrement occurs in this shared authority evaluation.
+	// `raw` is the credential as it stands now, never as it stood at an
+	// earlier admission: a static credential is read again here, and for an
+	// issuer identity the caller re-asks the live decision BEFORE taking this
+	// lock (no network I/O under it) and passes that answer in. A refused or
+	// unavailable answer fails here exactly as a revoked credential does.
 	async function recheckRun(
 		tx: TransactionSql,
 		raw: string | VerifiedIdentity,

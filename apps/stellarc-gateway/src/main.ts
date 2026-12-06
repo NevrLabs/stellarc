@@ -47,6 +47,13 @@ const countTokensAdmission = {
 	limit: 30,
 	windowSeconds: 60,
 } as const;
+// Requests whose client left while the issuer was still being asked. They
+// write no audit row (the caller is gone and nothing ran), so they are
+// counted here: probing the gateway by disconnecting must stay visible to
+// SIEM. Unlabelled, so its cardinality cannot grow.
+const issuerRequestAborts = Metric.counter(
+	"stellarc_gateway_issuer_request_aborts_total",
+);
 
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
@@ -775,20 +782,41 @@ export async function gatewayApp(
 							const raw = messages
 								? parseMessagesCredential(request)
 								: parseBearer(request);
-							// Verify and decide an issuer bearer once per request, before the
-							// admission lock; every authorize/recheck below reuses this identity.
+							// Decide an issuer bearer before the admission lock. The route's
+							// first authorization uses that answer; every later one asks again.
+							const issuer = stellarcAuth;
 							let credential: string | VerifiedIdentity = raw;
-							if (stellarcAuth && jwtShape.test(raw)) {
-								credential = await stellarcAuth.admit(
-									raw,
-									request.headers.get("x-stellarc-org") ?? undefined,
-									abort.signal,
-								);
-								// A request that ended while the issuer was still being
-								// asked has its own outcome; nothing is recorded against
-								// a caller that is gone.
-								if (abort.signal.aborted)
+							const orgHeader =
+								request.headers.get("x-stellarc-org") ?? undefined;
+							let current = async () => credential;
+							if (issuer && jwtShape.test(raw)) {
+								credential = await issuer.admit(raw, orgHeader, abort.signal);
+								// A request whose client left while the issuer was still being
+								// asked has its own outcome: nothing is recorded against
+								// a caller that is gone, only counted. The request's
+								// own deadline and server shutdown end it the same way
+								// and are not counted.
+								if (abort.signal.aborted) {
+									if (request.signal.aborted)
+										await runtime.runPromise(
+											Metric.update(issuerRequestAborts, 1),
+										);
 									throw new Denied(408, "request_deadline");
+								}
+								// What every later authorization sees, as it stands now. A
+								// static credential is read again from the store each time;
+								// an issuer identity is asked its live decision again
+								// first, outside the admission lock, so a decision refused
+								// or unavailable by then ends the request exactly as a
+								// revoked static credential does.
+								current = async () => {
+									const live =
+										typeof credential === "string" || credential.failure
+											? credential
+											: await issuer.admit(raw, orgHeader, abort.signal);
+									abort.signal.throwIfAborted();
+									return live;
+								};
 							}
 							if (url.pathname === "/mcp") {
 								// Org comes from the authenticated credential. An issuer
@@ -835,7 +863,7 @@ export async function gatewayApp(
 											throw new Denied(403, "scope_denied");
 										const check = store
 											.authorize(
-												credential,
+												await current(),
 												org,
 												scope,
 												requestId,
@@ -858,7 +886,7 @@ export async function gatewayApp(
 										)
 											throw new Denied(403, "scope_denied");
 										const admitted = await store.authorize(
-											credential,
+											await current(),
 											org as string,
 											scope,
 											requestId,
@@ -989,7 +1017,7 @@ export async function gatewayApp(
 									throw new Denied(503, "unavailable");
 								try {
 									await store.authorize(
-										credential,
+										await current(),
 										llmOrg,
 										"llm:stream",
 										requestId,
@@ -1040,7 +1068,7 @@ export async function gatewayApp(
 							}
 							const routeShares = messagesCreate ? messagesShares : chatShares;
 							const admitted = await store.authorize(
-								credential,
+								await current(),
 								llmOrg,
 								"llm:stream",
 								requestId,
@@ -1071,7 +1099,7 @@ export async function gatewayApp(
 								// abandon raced authorization work against a closing pool.
 								const work = store
 									.authorize(
-										credential,
+										await current(),
 										llmOrg,
 										"llm:stream",
 										requestId,
@@ -1246,6 +1274,11 @@ export async function gatewayApp(
 		modelShares: chatShares,
 		messagesModelShares: messagesShares,
 		stellarcAuth,
+		/** Diagnostic accessor (the fixture reads the counter). */
+		issuerRequestAborts: () =>
+			// The registry is shared, so this reads the same counter after
+			// shutdown ended the runtime.
+			Effect.runSync(Metric.value(issuerRequestAborts)),
 		async dispose() {
 			stopping = true;
 			for (const c of controllers) c.abort();

@@ -80,45 +80,101 @@ token without `sid` (including a machine token), an opaque/resource-less token,
 or a token for another audience or client is refused as `issuer_token_invalid`.
 
 Org selection is independent of authorization. `x-stellarc-org` selects the
-org; without it, the token's `orgs` snapshot must contain exactly one entry or
-the call is refused with 403 `org_required`. The claim is never authority. The
-gateway asks `POST <origin>/v1/decisions/authorization` with its own
-client-credentials token on every admission a cached answer does not cover,
-caches the machine token until 30 seconds before expiry, and caches a decision
-per `(jti, org)` for at most the earlier of `expires_at` and 60 seconds. A
-decision that refuses (401 or 403) is remembered for the same key for 10
-seconds, so a valid token that may not act costs one issuer call per window,
-not one per request. Grants and refusals share one bound of 1024 entries; the
-oldest entry is evicted. Every issuer call must finish, body included, within 3
-seconds and follows no redirect; the token and decision calls also end when
-the request itself ends. (The JWKS fetch is shared by every caller waiting on
-it, so one request ending does not abort it; the 3 s bound covers it.) The
-decision's `subject` and `org` must equal the token's `sub` and the requested
-org. Every decision error, refusal, timeout or issuer 5xx fails closed: 401/403
-decisions deny the call with 403 `issuer_decision_denied` and transport failure
-is 503 `issuer_unavailable`. A failure of the gateway's own client (a token
-endpoint error or malformed reply) is 503 `issuer_unavailable`, never the
-caller's 403, and a decision that refuses the gateway's machine token is asked
-once more with a fresh one. Token claims are never a fallback.
+org and must match `^[A-Za-z0-9_-]{1,64}$`, the issuer's own rule; anything
+else is 400 `invalid_org` before any issuer call. Without the header, the
+token's `orgs` snapshot must contain exactly one entry or the call is refused
+with 403 `org_required`. The claim is never authority. The gateway asks
+`POST <origin>/v1/decisions/authorization` with its own client-credentials
+token on every admission a cached answer does not cover, caches the machine
+token until 30 seconds before expiry, and caches a decision per `(jti, org)`
+for at most the earlier of `expires_at` and 60 seconds. Grants and refusals
+share one bound of 1024 entries; the oldest entry is evicted.
+
+Every issuer call must finish, body included, within 3 seconds, follows no
+redirect and may be at most 64 KiB; a larger reply is 503, and so is a JWKS
+document that is not a key set. One admission has 4 seconds in total across
+all of its calls, the retry below included, and nothing is sent once that
+budget is spent. The token and decision calls also end when the request
+itself ends. (The JWKS fetch is shared by every caller waiting on it, so one
+request ending does not abort it; the bounds above cover it.) At most 4
+admissions wait on the issuer at once, half of the 8 request slots; a fifth
+is refused at once with 503 `issuer_unavailable`, so a stalled issuer always
+leaves slots for static credentials. The cap and the breaker are taken only
+where a request would wait on the issuer. Requests that ask the same
+`(jti, org)` while its decision is still being fetched share that one call
+and its one place at the cap, and a request that ends stops waiting at once.
+(There is no per-subject limit yet: one subject can hold all four places
+with distinct tokens or orgs.)
+
+The breaker counts one verdict per issuer wait, never per leg. A failure is
+a wait that ended without a decision for an issuer-side reason: a timeout, a
+transport error, a 408, 429 or 5xx reply, an unreadable or incoherent reply,
+a token endpoint error, or a machine token the decision endpoint keeps
+refusing. A decision, grant or the user's own refusal, starts the count
+again; a JWKS reply alone does not, and a request whose caller left counts
+nothing. After 3 consecutive failures the breaker opens: for 5 seconds every
+request that would ask the issuer is refused with 503 `issuer_unavailable`
+without any issuer call, then one request is let through; its result closes
+the breaker or opens it again. A decision that lands while it is open, from
+a call that began earlier, closes it at once. A request answered from a fresh
+decision cache entry, grant or refusal, is served while the breaker is open,
+and so is every recheck of a held stream whose decision is still cached. A
+request whose client disconnects while the issuer is being asked is 408
+`request_deadline` and writes no audit row (nothing ran); it is counted in
+the unlabelled `stellarc_gateway_issuer_request_aborts_total` metric. The
+30-second request deadline and server shutdown end such a request the same
+way and are not counted.
+
+The decision's `subject` and `org` must equal the token's `sub` and the
+requested org. Everything else fails closed, and only the user's own refusal
+is ever remembered. A decision whose `error` is one of the user's reasons
+(`invalid_token`, `token_client_mismatch`, `user_token_required`,
+`session_not_live`, `user_banned`, `not_a_member`) denies the call with 403
+`issuer_decision_denied` and is remembered for the same key for 10 seconds, so
+a valid token that may not act costs one issuer call per window, not one per
+request. A decision 401 for any other reason (`client_credentials_token_required`,
+or one this gateway does not know) is about the gateway's own machine token:
+it is asked once more with a fresh one, and if that is refused too the call is
+503 `issuer_unavailable`. A decision 408, 429 or 5xx, any other decision
+refusal, a transport failure and a failure of the gateway's own client (a
+token endpoint error or malformed reply) are 503 `issuer_unavailable`, never
+the caller's 403, and none of them is remembered. Token claims are never a
+fallback.
 
 An admitted issuer user is upserted as a human `gw_principal` named
-`sa_<hash(org, sub)>` inside the admission lock, after all network I/O. Only
-`gateway:` permissions from the live decision are copied, with the prefix
-stripped; `gateway:manage` is dropped even if granted. The first admission
-writes a `principal.create` audit row. Permissions are rewritten on every
-admission, so a revocation lands on the next call and writes a `principal.sync`
-audit row; a principal an operator disabled stays disabled (403
-`principal_inactive`). A row that already holds that id without being this
-human (another subject, org or kind) is never touched, and the call is refused
-with 403 `issuer_principal_conflict`. Every issuer refusal is recorded as an
-anonymous `call.deny` whose payload carries its `reason`. An issuer-token user
-may use any current model share in the org, not only one issued to them; each
-such call is charged to that share and its id is in `call.admit`. One known
-ceiling remains: `recheckRun` for an
-in-flight run reuses the identity admitted at the start of the request rather
-than re-asking the decision. Because decisions cache for at most 60 seconds and
-access tokens live at most 5 minutes, revocation of new admissions lands within
-that window; S3 will re-ask the decision on recheck.
+`sa_<hash(org, sub)>` with `origin='stellarc-auth'`, inside the admission lock,
+after all network I/O. Only this upsert writes that origin; it is the durable
+marker that an `sa_` id alone was not. The first admission writes a
+`principal.create` audit row. Only `gateway:` permissions from the live
+decision are copied, with the prefix stripped; `gateway:manage` is dropped even
+if granted. Permissions are rewritten on every admission, so a revocation lands
+on the next call and writes a `principal.sync` audit row; a principal an
+operator disabled stays disabled (403 `principal_inactive`). Only a row that is
+this human (same id, subject, org and kind) and carries the origin is reused.
+Any other row holding that id (another subject, org or kind, or one without
+the marker) is never touched, and the call is refused with 403
+`issuer_principal_conflict`. Every issuer refusal is recorded as an anonymous
+`call.deny` whose payload carries its `reason`. An issuer-token user may use
+any current model share in the org, not only one issued to them; each such call
+is charged to that share and its id is in `call.admit`. That org-wide share
+use needs both `kind='human'` and the origin: every other actor stays
+principal-scoped and must be an agent to use a share at all.
+
+Every authorization after the admission sees the credential as it stands, not
+as it stood when the request began. A static credential is read again from the
+store each time. An issuer identity is asked its live decision again first,
+outside the admission lock and within the bounds above (the decision cache of
+at most 60 seconds, the cap and the breaker); the answer is what the locked
+check sees. This covers the run admission and the count_tokens authorization,
+which ask again after the request body has been read, each tool call's
+authorization and every recheck of a held stream or tool call, and the
+recheck a held approved write makes before taking its lock. A decision
+refused or unavailable by then withholds what was held, exactly as a revoked
+static credential does. A revocation therefore lands on the first recheck
+after the decision cache expires, with no wait for the 5-minute token. The
+re-ask verifies the token again with zero clock tolerance: a held stream or
+tool call that outlives the access token's `exp` is withheld with
+`issuer_token_invalid`, whatever the decision cache holds.
 
 The Messages route is absent unless configured independently with
 `GATEWAY_MESSAGES_PROVIDER_URL`, `GATEWAY_MESSAGES_PROVIDER_MODEL` and
@@ -238,6 +294,19 @@ The CLI builds `gw_audit_count_meter` with `CREATE INDEX CONCURRENTLY` (keep
 DDL like it out of `gatewaySchema`). Before the metered runtime serves, confirm
 `SELECT indisvalid FROM pg_index WHERE indexrelid='gw_audit_count_meter'::regclass`
 is true; build it in a quiet window or with a session `lock_timeout`.
+The migration also adds `gw_principal.origin` in place (`ALTER TABLE ...
+ADD COLUMN IF NOT EXISTS`); rows that predate the column become `local`, so
+an issuer principal written by an earlier build is refused with
+`issuer_principal_conflict` until an operator marks it `stellarc-auth` or
+removes it. **Run the migration before any new pod serves.** A pod of the
+earlier build that admits an issuer user in between writes that principal
+without the marker, and every later build refuses it as above. The schema
+runs in one transaction with a 2-second `lock_timeout`: the origin ALTER
+re-locks `gw_principal`, which every admission reads, so rather than queue
+behind a long-held lock the migration fails at once, changes nothing, and is
+rerun in a quiet window. The database also refuses an issuer principal that
+is not human (`gw_principal_issuer_human`: `origin = 'stellarc-auth'` requires
+`kind = 'human'`).
 
 The provider defaults to **LOCAL FIXTURE ONLY**. No paid/subscription canary is
 authorized. External MCP proxying, trusted run attribution, public human login,
