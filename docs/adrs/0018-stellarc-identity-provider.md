@@ -128,12 +128,14 @@ connection. It refuses a role that:
 
 - is superuser, bypasses row security, replicates, or can create roles or
   databases;
-- is a member of any other role;
+- is a member of any other role, which includes the owner of any relation in
+  `public`;
 - can create schemas in the database, or objects in any schema outside the
   system ones;
-- has a search path other than exactly `public`;
-- can insert, update, delete, truncate or trigger `auth_audit`, or update any
-  column of it;
+- has an effective schema list other than exactly `public`
+  (`current_schemas(false)`);
+- can update, delete, truncate or trigger `auth_audit`, or update any column
+  of it; inserting into it is what the runtime role is for;
 - has a table-level write on `auth_platform` or `jwks`.
 
 It also refuses a pinned platform org that no longer exists, a database with no
@@ -221,13 +223,14 @@ Every 401 and 403 on the `/v1` management and decision routes is written to
 `auth_audit`; if that write fails, the answer is 503.
 
 **When a change takes effect.** A change at the issuer (a deleted session row,
-a ban, a removed membership, a lowered ceiling) is seen by the next live
-decision that reads after it. The Gateway may reuse a successful answer until
+a ban, a removed membership, a lowered ceiling) is seen by every live decision
+the issuer reads after it. The Gateway may reuse a successful answer until
 the earlier of `expires_at` and 60 seconds after that answer arrived. So there
 is no exact time from a change to its effect:
 
-- A check that needs a fresh answer after the change gets the new one, or is
-  refused if the issuer cannot be asked.
+- A check that needs an answer after the change gets a new decision, joins one
+  already in flight (which may have read the old state), or is refused if the
+  issuer cannot be asked.
 - A check covered by an answer that arrived before the change keeps it for the
   rest of its 60 seconds. An answer requested before the change but received
   after it may have read the old state; its 60 seconds start when it arrives.
@@ -294,9 +297,9 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    and 60 s after the answer arrived, and only the user's own refusal (six
    named reasons) for 10 s. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
-   token is about the Gateway's own machine token: it is dropped if the
-   Gateway still holds that one, and the call is made once more with a fresh
-   one. Token claims are never a fallback.
+   token is about the Gateway's own machine token: at most one more attempt is
+   made, within the same budget, with a token another call has already cached
+   or, failing that, a freshly fetched one. Token claims are never a fallback.
 4. **Map to a principal**, inside the admission lock and after all network
    I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
    marker `stellarc-auth`, written with a `principal.create` audit row.
@@ -311,9 +314,10 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    disabled.
 
 When the store's credential check fails on an issuer refusal, the denial is
-recorded as an anonymous `call.deny` carrying the issuer's reason. A request
-that ended while the issuer was still being asked is 408 and writes no audit
-row.
+recorded as an anonymous `call.deny` carrying the Gateway's own reason for it
+(`issuer_token_invalid`, `issuer_decision_denied` or `issuer_unavailable`),
+not the issuer's raw reason. A request that ended while the issuer was still
+being asked is 408 and writes no audit row.
 
 **Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
 permits per Gateway instance. More requests may wait by joining a decision
@@ -321,15 +325,17 @@ already in flight for the same `(jti, org)`; each still holds one of the eight
 request slots. A flight already started continues and can be joined. Each
 issuer call: 3 s, at most 64 KiB, no redirects, bounded through the body. One
 admission has 4 s in total, and a cancelled call's permit stays taken until
-its reply body is released. Static credentials never need a permit. That
+its transport has ended and any reply body has been cancelled, a reply whose
+headers arrive late included. Static credentials never need a permit. That
 separates them from a stalled issuer; it is not reserved HTTP capacity.
 
 **The breaker** counts one verdict per issuer wait. Three failures open it for
 5 s; then one request probes. A resolved decision resets the count: a grant,
 or the user's own refusal, and also a grant that arrives already expired and
-is treated as a refusal that is not cached. A JWKS reply does not. A call is
-served while the breaker is open only if its verification needs no key fetch
-and its answer is already cached.
+is treated as a refusal that is not cached. A JWKS reply does not. The breaker
+refuses new issuer waits only: a call is served while it is open if its
+verification needs no key fetch and its answer is already cached or a decision
+for its key is already in flight, and such a call starts no wait.
 
 **Rechecks.** Every authorization after the admission asks the live decision
 again, outside the admission lock and within the bounds above:
@@ -344,9 +350,11 @@ again, outside the admission lock and within the bounds above:
   under.
 
 Each re-ask verifies the token again, so a held stream that outlives the
-token's `exp` is withheld. A held result is withheld when the answer is refused
-or unavailable. The approved-write tool rechecks before it claims a write, but
-it is a fixture seam: no production route mounts it.
+token's `exp` is withheld. On a path that has an output check, a held result
+is withheld when that check's answer is refused or unavailable. The direct
+MCP status tool and `count_tokens` have no output check, so nothing of theirs
+is withheld after their last one. The approved-write tool rechecks before it
+claims a write, but it is a fixture seam: no production route mounts it.
 
 **Model shares** ([model-shares.ts][model-shares]). `llm:stream` is the
 caller's permission, not a property of a share. An issuer user may use any
@@ -478,9 +486,17 @@ Each item ends with what it blocks or gates.
     from the issuer's own backup keeps the id; a replacement of the identity
     data gets a new one.
   - The Gateway pins issuer origin, audience, client and instance id in an
-    owner-initialized, runtime-read-only row, refuses startup on a mismatch,
-    and compares the id on every token and decision before accepting an answer
-    or reusing a cached one.
+    owner-initialized, runtime-read-only row and refuses startup on a
+    mismatch.
+  - A token or decision whose instance id is not the pinned one is refused at
+    once. A cached answer proves nothing about the issuer serving now, so
+    cached authority is bounded by a freshness proof: while the Gateway serves
+    cached answers it re-reads the issuer's instance id at least every N
+    seconds, and a changed id drops every cached answer at once. Until that
+    re-read, answers for the old instance can still be served, and tokens the
+    replacement issues are refused. If the issuer cannot be asked, it is
+    serving no one; cached answers keep their own bound. N is set when the
+    pin is built.
   - Principal ids and their stored subject include the binding. Existing `sa_`
     rows are quarantined: they keep their history and authorize nothing until
     an audited, positively verified rebind. A rebind is blocked until it says
@@ -488,13 +504,17 @@ Each item ends with what it blocks or gates.
   - At a cutover cached authority is dropped and old readers and writers are
     fenced. A rollback never revives an old binding.
 
+  The gate's tests: a running Gateway with warm caches refuses a same-origin
+  replacement within N seconds, accepts a restore that keeps the id, and
+  never revives an old binding on rollback.
+
   **Gate: before any persistent or shared Gateway store accepts an issuer
   token. Step 4 runs on a disposable store.**
 - **Kernel activation is not consulted.** Neither the issuer nor the Gateway
   reads it. The kernel's Gateway manifest asks for no capabilities, and its
   activation table has no enforced org mapping to the other stores. ADR 0015's
   step 2 is in-process dispatch and does not settle this. Ending the Gateway
-  exception has two outcomes:
+  exception has three outcomes, and only the third ends it:
   - **Activation enforced.** Canonical org and App ids across the three
     stores; a least-privilege kernel decision interface bound to org, App and
     operation, reached over the kernel's API and never by reading its tables;
@@ -503,23 +523,32 @@ Each item ends with what it blocks or gates.
     an all-org token ([packages/apps][packages-apps]), and an active row alone
     grants no operation; that token is never used for Gateway checks. Tests,
     each with the issuer's permission otherwise valid and for both issuer
-    tokens and static credentials: active; inactive; active but capability
-    missing; kernel unavailable; wrong org.
-  - **Exception ended.** Only when the direct `/mcp` route also passes through
-    the kernel's transit, or is explicitly kept as an exception.
+    tokens and static credentials: active; a call allowed before a
+    deactivation is denied within the stated bound; inactive from the start;
+    active but capability missing; kernel unavailable; wrong org.
+  - **Transit exception retained.** Activation is enforced and the direct
+    `/mcp` route is recorded as still bypassing the kernel's transit. This is
+    not the end of the Gateway exception.
 
-  **Blocks the end of the Gateway exception.**
-- **Org ids differ between stores.** The kernel's ingress accepts
-  `[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}` ([http.ts][agents-http]) and its registry
-  is keyed by `organization.id`; the issuer accepts `[A-Za-z0-9_-]{1,64}`; the
-  Gateway's share configuration and org-scoped Chat path accept
-  `[a-z0-9-]{1,64}`. Nothing maps or checks them. **Blocks the activation
-  check and step 8.**
+  **Exception ended** is a third outcome, reached only when the direct `/mcp`
+  route passes through the kernel's transit. **Blocks the end of the Gateway
+  exception.**
+- **Org ids differ between stores.** The kernel's operator routes (Agents and
+  the App registry) accept `[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}`
+  ([http.ts][agents-http]); its foundation `/shape` contract accepts any
+  nonempty string of at most 128 characters ([api.ts][contracts-api]); its
+  registry is keyed by `organization.id`. The issuer accepts
+  `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
+  path accept `[a-z0-9-]{1,64}`. Nothing maps or checks them. **Blocks the
+  activation check and step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
   so run it in a quiet window. The issuer's startup check should also refuse
   column-level writes on `auth_platform` and `jwks`, as the Gateway's does for
-  its immutable tables. **Gate: before persistent use.**
+  its immutable tables. Before persistent use there must also be a proof that
+  the issuer's runtime role can sign with the provisioned key and that the
+  Gateway verifies the result. A `jwks` row, or a successful read of the
+  public JWKS, is not that proof. **Gate: before persistent use.**
 - **Persistence differs from ADR 0016.** The registry tables are raw SQL DDL
   and postgres.js queries, not Drizzle, and run outside Effect;
   [ADR 0016][adr0016-adoption] asks for Drizzle for new Stellarc-owned
@@ -585,21 +614,28 @@ Each item ends with what it blocks or gates.
    audited under the `sa_` principal. Refusals, each asserting its reason and
    that no run exists:
    - a signed-in member of the org with no grant, the org named in
-     `x-stellarc-org` so the refusal is the decision's and not `org_required`;
-   - a token minted for another App. It has both another audience and another
-     client; the registry allows one client per audience, so the two cannot be
-     separated with provisioned clients;
-   - after sign-out, the first check that needs a fresh answer, with the
-     Gateway's cache expired or reset.
+     `x-stellarc-org`: the issuer answers 200 with an empty permission list
+     and the Gateway refuses with `scope_denied`;
+   - a token minted for another App, which has both another audience and
+     another client. Provisioning allows one client per audience, so this case
+     stops at the audience check; the audience check and the client check are
+     therefore each proven against the Gateway's verifier with the other
+     binding left valid;
+   - after sign-out, with the JWT otherwise still valid: the issuer answers
+     `session_not_live` and the Gateway `issuer_decision_denied`, at the first
+     check that needs a fresh answer, with the Gateway's cache expired or
+     reset.
 
    A read such as `/v1/models` audits no success and proves less.
 5. **An agent on a human's behalf**, on disposable stores or after the
    persistent gate: one read-only Gateway operation inside its delegation,
    audited as actor, subject, grant and run. Refusals in the same step, each
-   with an attributed denial and no run: no delegation; a call inside the
-   human's rights but outside the delegation; a delegation wider than the
-   human's current rights; a revoked delegation, including through an
-   ancestor. Needs step 4.
+   varying one thing only, with an attributed denial and no run or effect: no
+   delegation, with the agent's own rights sufficient on their own; a call
+   inside the human's rights and the agent's rights but outside the
+   delegation, with every other permission valid; a delegation wider than the
+   human's current rights, with the delegation and every other permission
+   valid; a revoked delegation, including through an ancestor. Needs step 4.
 6. **The Gateway console signs in at the issuer**, after the
    persistent-readiness items and the management contract. It proves: a new
    console session; one operator action allowed for an operator and refused
@@ -618,19 +654,24 @@ Each item ends with what it blocks or gates.
 8. **The kernel under the same authority**, a tracer and not a retirement of
    the shared operator token. A kernel verifier, then route-specific
    authorization on both ingress paths: one domain read on the foundation API,
-   which refuses everything today ([authz.ts][domain-authz]), and one Agents
+   whose domain authorization refuses everything today
+   ([authz.ts][domain-authz]; `/health` does not consult it), and one Agents
    operation, which takes the all-org operator token today. Each is refused
-   for the wrong org or audience with otherwise valid credentials, and the
-   Agents activation checks stay. Node credentials and the legacy Kaneo mount
-   stay out. Needs the org id mapping.
+   for the wrong org or audience with otherwise valid credentials. Where an
+   operation needs an activation check, that check is a prerequisite of this
+   step: nothing checks activation at dispatch today
+   ([packages/apps][packages-apps]). Node credentials and the legacy Kaneo
+   mount stay out. Needs the org id mapping.
 
 ## Consequences
 
 - A login is not app access, and app activation is not login. They are two
   decisions in two stores, and neither implies the other.
-- A revocation has no exact time to effect. A change is seen by the next answer
-  fetched after it; an answer fetched before it may be used for up to 60
-  seconds after it arrived. Output already authorized is not recalled.
+- A revocation has no exact time to effect. Every decision the issuer reads
+  after a change sees it; a check made after the change may still land on an
+  answer requested before it, usable until the earlier of `expires_at` and
+  60 seconds after that answer arrived. Output already authorized is not
+  recalled.
 - The Gateway exception in ADR 0015 §6 is narrower: an issuer token's calls are
   decided against the issuer's grants. It ends under its own gate (*Open*),
   not with the Zitadel retirement.
@@ -703,6 +744,7 @@ anything deployed.
 |---|---|---|---|---|
 | R1 | GPT (`custom:9router:gpt`), read-only | `88ac2bd2` | Approve with fixes: 8 must, 8 should | [Verbatim report][r1] |
 | R2 | GPT, read-only, delta | `f5e04a0a` | Approve with fixes, do not merge as written: 5 must, 2 should; of R1, 1 closed and 15 partial | [Verbatim report][r2] |
+| R3 | GPT, read-only, closure | `58feb3e1` | Approve with fixes, do not merge as written: 1 must, 2 should; of the 23 earlier items, 7 closed and 16 not | [Verbatim report][r3] |
 
 Where each finding is addressed in this revision. Addressed is the author's
 claim; whether it is closed is the reviewer's to judge.
@@ -711,9 +753,9 @@ claim; whether it is closed is the reviewer's to judge.
 |---|---|
 | R1 M1 and R2-M4, revocation timing | §10 *When a change takes effect*; Consequences |
 | R1 M2 and R2-M1, the issuer pin | *Open*: the pin |
-| R1 M3, ADR 0015 tokens and controls | Header; last paragraph of §10 |
-| R1 M4 and R2-M3, activation and org ids | *Open*: two items |
-| R1 M5, ADR 0016 and startup checks | Header; §8; *Open* |
+| R1 M3, ADR 0015 tokens and controls | Header; the token-analogues paragraph of §10 |
+| R1 M4, R2-M3 and R3 S2, activation, org ids and step 8 | *Open*: two items; step 8 |
+| R1 M5, R3 M1 and R3 S1, ADR 0016, startup checks and key proof | Header; §8; *Open*: persistent deployment |
 | R1 M6 and R2-M5, bootstrap and step 4 | *Open*: bootstrap; step 4 |
 | R1 M7, console management and retirement | *Open*: console management; step 6 |
 | R1 M8 and R2-M2, delegation | *Open*: delegation; step 5 |
@@ -742,6 +784,7 @@ claim; whether it is closed is the reviewer's to judge.
 [t1a]: https://github.com/NevrLabs/stellarc/issues/31
 [r1]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7461323137
 [r2]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7463518166
+[r3]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7465806025
 [apps]: ../../apps/stellarc-auth/src/apps.ts
 [issuer]: ../../apps/stellarc-auth/src/issuer.ts
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
@@ -755,6 +798,7 @@ claim; whether it is closed is the reviewer's to judge.
 [core-auth-database]: ../../packages/core-auth/src/database.ts
 [packages-apps]: ../../packages/apps/src/index.ts
 [agents-http]: ../../packages/agents/src/http.ts
+[contracts-api]: ../../packages/contracts/src/api.ts
 [domain-authz]: ../../packages/domain/src/authz.ts
 [model-shares]: ../../apps/llmgw/src/model-shares.ts
 [adr0015]: 0015-apps-clients-and-arclet.md
