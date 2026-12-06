@@ -3534,6 +3534,90 @@ try {
 		);
 	}
 
+	for (const cut of ["reading-body", "before-headers"] as const) {
+		await check(
+			`issuer-permits-cover-response-cleanup-${cut}`,
+			async () => {
+				const cleanup = Promise.withResolvers<void>();
+				let hold:
+					| ((signal?: AbortSignal | null) => Promise<Response>)
+					| undefined;
+				let sent = 0;
+				const app = await gatewayApp(gatewayEnv, {
+					issuerFetch: async (input, init) => {
+						if (String(input).endsWith("/v1/decisions/authorization")) {
+							sent++;
+							if (hold) return hold(init?.signal);
+						}
+						return issuerFetch(input, init);
+					},
+				});
+				try {
+					const issuer = app.stellarcAuth;
+					assert.ok(issuer);
+					assert.equal(
+						(await issuer.admit(await mint(), "acme")).failure,
+						undefined,
+					);
+					for (let i = 0; i < 4; i++) {
+						const entered = Promise.withResolvers<void>();
+						const cancelled = Promise.withResolvers<void>();
+						const caller = new AbortController();
+						hold = async (signal) => {
+							if (cut === "before-headers") {
+								assert.ok(signal);
+								entered.resolve();
+								await new Promise<void>((resolve) =>
+									signal.addEventListener("abort", () => resolve(), {
+										once: true,
+									}),
+								);
+							}
+							return new Response(
+								new ReadableStream(
+									{
+										pull() {
+											entered.resolve();
+										},
+										cancel() {
+											cancelled.resolve();
+											return cleanup.promise;
+										},
+									},
+									{ highWaterMark: 0 },
+								),
+							);
+						};
+						const pending = issuer.admit(await mint(), "acme", caller.signal);
+						await entered.promise;
+						caller.abort();
+						assert.equal((await pending).failure?.reason, "issuer_unavailable");
+						await cancelled.promise;
+					}
+					hold = undefined;
+					await sleep(0);
+					const sentBefore = sent;
+					const bearer = await mint();
+					assert.equal(
+						(await issuer.admit(bearer, "acme")).failure?.reason,
+						"issuer_unavailable",
+						"no permit while response cleanup is pending",
+					);
+					assert.equal(sent, sentBefore);
+					cleanup.resolve();
+					await sleep(0);
+					assert.equal((await issuer.admit(bearer, "acme")).failure, undefined);
+					assert.equal(sent, sentBefore + 1);
+				} finally {
+					cleanup.resolve();
+					await app.dispose();
+				}
+			},
+			7000,
+			"s3",
+		);
+	}
+
 	// ---- every place that re-asks, each on its own seam ---------------------
 
 	await check(

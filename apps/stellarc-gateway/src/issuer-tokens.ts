@@ -38,7 +38,7 @@ class IssuerFetchError extends Error {
 	constructor(
 		message: string,
 		options?: ErrorOptions,
-		readonly pending?: Promise<Response>,
+		readonly pending?: Promise<void>,
 	) {
 		super(message, options);
 	}
@@ -101,7 +101,7 @@ export function issuerTokens(
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
-	type Spent = { timedOut: boolean; pending?: Promise<Response> };
+	type Spent = { timedOut: boolean; pending?: Promise<void> };
 	const withinBudget = (deadline: number, signal?: AbortSignal) => {
 		signal?.throwIfAborted();
 		if (Date.now() >= deadline) throw unavailable();
@@ -119,10 +119,14 @@ export function issuerTokens(
 	};
 	// At most BODY_LIMIT bytes, counted as they arrive: a declared length
 	// proves nothing. More than that is the issuer failing, not an answer.
-	const readBounded = async (response: Response, signal: AbortSignal) => {
+	const readBounded = async (
+		response: Response,
+		signal: AbortSignal,
+		discardBody: (cancel: () => Promise<void>) => void,
+	) => {
 		const reader = response.body?.getReader();
 		if (!reader) return new Uint8Array();
-		const discard = () => void reader.cancel().catch(() => {});
+		const discard = () => discardBody(() => reader.cancel());
 		signal.addEventListener("abort", discard, { once: true });
 		const chunks: Uint8Array[] = [];
 		let size = 0;
@@ -171,6 +175,10 @@ export function issuerTokens(
 			spent.timedOut = true;
 			controller.abort(new Error("issuer_timeout"));
 		}, cutAt - Date.now());
+		let cleanup: Promise<void> | undefined;
+		const discardBody = (cancel: () => Promise<void>) => {
+			cleanup ??= cancel().catch(() => {});
+		};
 		const work = (async () => {
 			const response = await fetchImpl(input, {
 				...init,
@@ -178,10 +186,11 @@ export function issuerTokens(
 				signal: controller.signal,
 			});
 			if (controller.signal.aborted || Date.now() >= cutAt) {
-				void response.body?.cancel().catch(() => {});
+				const body = response.body;
+				if (body) discardBody(() => body.cancel());
 				withinBudget(cutAt, controller.signal);
 			}
-			const body = await readBounded(response, controller.signal);
+			const body = await readBounded(response, controller.signal, discardBody);
 			const headers = new Headers(response.headers);
 			// The body is complete and already decoded; its transport
 			// description no longer applies.
@@ -193,7 +202,10 @@ export function issuerTokens(
 				headers,
 			});
 		})();
-		spent.pending = work;
+		// Waiters can leave before the transport does. Read settlement alone
+		// does not mean the body source has finished cancelling.
+		const drained = () => cleanup;
+		spent.pending = work.then(drained, drained);
 		try {
 			const response = await untilAborted(work, controller.signal);
 			withinBudget(cutAt, controller.signal);
