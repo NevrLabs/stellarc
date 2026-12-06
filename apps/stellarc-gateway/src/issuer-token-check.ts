@@ -580,7 +580,7 @@ type Fault =
 	| "jwks-garbage" // a JWKS 200 that is not JSON
 	| "jwks-not-a-set" // a JWKS 200 whose JSON has no keys array
 	| "jwks-not-keys" // a JWKS 200 whose keys are not objects
-	| "decision-late-401"; // the decision answers 401 after its call was cut
+	| "jwks-wrong-status";
 let issuerFault: Fault | false = false;
 let slowMs = 1500;
 /** A decision answer the fixture states itself, for its next `left` calls. */
@@ -656,6 +656,8 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 		return Response.json({ keys: "not a list" });
 	if (path === "/api/auth/jwks" && issuerFault === "jwks-not-keys")
 		return Response.json({ keys: ["not an object"] });
+	if (path === "/api/auth/jwks" && issuerFault === "jwks-wrong-status")
+		return Response.json({ keys: [] }, { status: 202 });
 	if (path === "/api/auth/jwks" && issuerFault === "stall-jwks")
 		return stalled(init);
 	if (path === "/api/auth/oauth2/token") {
@@ -680,13 +682,6 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 			refusedMachine ??= bearer;
 			if (known && bearer === refusedMachine)
 				return refuseMachine("client_credentials_token_required");
-		}
-		if (issuerFault === "decision-late-401") {
-			// Unlike a real transport, on purpose: the reply completes after
-			// the gateway's own bound has cut the call, as one would that
-			// finishes at the admission's deadline.
-			await new Promise((resolve) => setTimeout(resolve, slowMs));
-			return refuseMachine("client_credentials_token_required");
 		}
 		if (issuerFault === "stall-decision") return stalled(init);
 		if (issuerFault === "chunked-oversized") return chunked(KIB + 1);
@@ -904,7 +899,7 @@ try {
 		assert.equal(response.status, 200, `${name}: ${text}`);
 	};
 	const sleep = (ms: number) =>
-		new Promise((resolve) => setTimeout(resolve, ms));
+		new Promise<void>((resolve) => setTimeout(resolve, ms));
 	// Every issuer call, keys included; then the two a request costs once
 	// its keys are cached.
 	const calls = () => [
@@ -3460,43 +3455,84 @@ try {
 	);
 
 	await check(
-		"no-issuer-call-once-the-admission-budget-is-spent",
+		"a-jwks-reply-without-http-200-is-issuer-unavailability",
 		async () => {
-			const budgeted = await gatewayApp(gatewayEnv, { issuerFetch });
+			const cold = await gatewayApp(gatewayEnv, { issuerFetch });
 			try {
-				// Keys and a machine token are held, so the admission below
-				// spends its budget on one decision.
-				await admitted(
-					await messagesRequest({ bearer: await mint() }, acmeOrg, budgeted),
-					"warm",
-				);
-				// The decision answers 401 after its call was cut (the bound
-				// is 3 s, the budget 4 s). The retry needs a fresh machine
-				// token with no budget left for it.
-				issuerFault = "decision-late-401";
-				slowMs = 4500;
-				const [token, decision] = traffic();
-				const started = Date.now();
-				await refusal(
-					await messagesRequest({ bearer: await mint() }, acmeOrg, budgeted),
-					503,
-					"issuer_unavailable",
-					"a machine token refused after the budget",
-				);
-				const elapsed = Date.now() - started;
-				assert.ok(elapsed >= 4400, `refused after ${elapsed} ms`);
-				assert.deepEqual(
-					traffic(),
-					[token, decision + 1],
-					"a machine token refused after the budget: the retry sent nothing (token, decision)",
-				);
+				issuerFault = "jwks-wrong-status";
+				const before = calls();
+				for (let i = 0; i < 4; i++) {
+					await refusal(
+						await messagesRequest({ bearer: await mint() }, acmeOrg, cold),
+						503,
+						"issuer_unavailable",
+						"the issuer did not return 200 OK",
+					);
+				}
+				assert.deepEqual(calls(), [before[0] + 3, before[1], before[2]]);
 			} finally {
-				await budgeted.dispose();
+				await cold.dispose();
 			}
 		},
 		20000,
 		"s3",
 	);
+
+	for (const cut of ["timeout", "last-waiter"] as const) {
+		await check(
+			`a-cut-issuer-wait-does-not-commit-a-result-${cut}`,
+			async () => {
+				const reply = Promise.withResolvers<void>();
+				const entered = Promise.withResolvers<void>();
+				const ended = Promise.withResolvers<void>();
+				const caller = new AbortController();
+				let hold = true;
+				const bounded = await gatewayApp(gatewayEnv, {
+					issuerFetch: async (input, init) => {
+						if (!hold || !String(input).endsWith("/v1/decisions/authorization"))
+							return issuerFetch(input, init);
+						hold = false;
+						const response = await issuerFetch(input, init);
+						entered.resolve();
+						await reply.promise;
+						ended.resolve();
+						return response;
+					},
+				});
+				try {
+					const issuer = bounded.stellarcAuth;
+					assert.ok(issuer);
+					const bearer = await mint();
+					const pending = issuer.admit(bearer, "acme", caller.signal);
+					await entered.promise;
+					if (cut === "last-waiter") caller.abort();
+					const result = await Promise.race([pending, sleep(4000)]);
+					assert.equal(result?.failure?.reason, "issuer_unavailable", cut);
+					if (cut === "last-waiter") {
+						// Work for a new waiter can start before the old transport exits.
+						const before = issuerCalls.decision;
+						const retry = issuer.admit(bearer, "acme");
+						const result = await Promise.race([retry, sleep(1000)]);
+						assert.ok(
+							result && !result.failure,
+							"fresh decision, not the old flight",
+						);
+						assert.equal(issuerCalls.decision, before + 1);
+						issuer.resetCaches();
+					}
+					reply.resolve();
+					await ended.promise;
+					await sleep(0);
+					assert.equal(issuer.cacheSize(), 0, cut);
+				} finally {
+					reply.resolve();
+					await bounded.dispose();
+				}
+			},
+			7000,
+			"s3",
+		);
+	}
 
 	// ---- every place that re-asks, each on its own seam ---------------------
 

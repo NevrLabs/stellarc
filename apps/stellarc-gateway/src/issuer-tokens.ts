@@ -34,7 +34,15 @@ type Decision = {
 type Refusal = { refused: true };
 type Cached = (Decision | Refusal) & { cacheUntil: number };
 
-class IssuerFetchError extends Error {}
+class IssuerFetchError extends Error {
+	constructor(
+		message: string,
+		options?: ErrorOptions,
+		readonly pending?: Promise<Response>,
+	) {
+		super(message, options);
+	}
+}
 
 const invalid = () => new Denied(401, "issuer_token_invalid");
 const decisionDenied = () => new Denied(403, "issuer_decision_denied");
@@ -93,12 +101,29 @@ export function issuerTokens(
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
-	type Spent = { timedOut: boolean };
+	type Spent = { timedOut: boolean; pending?: Promise<Response> };
+	const withinBudget = (deadline: number, signal?: AbortSignal) => {
+		signal?.throwIfAborted();
+		if (Date.now() >= deadline) throw unavailable();
+	};
+	const untilAborted = async <T>(work: Promise<T>, signal: AbortSignal) => {
+		const cut = Promise.withResolvers<never>();
+		const abort = () => cut.reject(signal.reason);
+		if (signal.aborted) abort();
+		else signal.addEventListener("abort", abort, { once: true });
+		try {
+			return await Promise.race([work, cut.promise]);
+		} finally {
+			signal.removeEventListener("abort", abort);
+		}
+	};
 	// At most BODY_LIMIT bytes, counted as they arrive: a declared length
 	// proves nothing. More than that is the issuer failing, not an answer.
-	const readBounded = async (response: Response) => {
+	const readBounded = async (response: Response, signal: AbortSignal) => {
 		const reader = response.body?.getReader();
 		if (!reader) return new Uint8Array();
+		const discard = () => void reader.cancel().catch(() => {});
+		signal.addEventListener("abort", discard, { once: true });
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		try {
@@ -107,7 +132,7 @@ export function issuerTokens(
 				if (done) break;
 				size += value.byteLength;
 				if (size > BODY_LIMIT) {
-					void reader.cancel().catch(() => {});
+					discard();
 					throw new Error("issuer_body_limit");
 				}
 				chunks.push(value);
@@ -120,6 +145,7 @@ export function issuerTokens(
 			}
 			return body;
 		} finally {
+			signal.removeEventListener("abort", discard);
 			reader.releaseLock();
 		}
 	};
@@ -131,32 +157,31 @@ export function issuerTokens(
 		input: RequestInfo | URL,
 		init: RequestInit | undefined,
 		deadline: number,
-		spent: Spent = { timedOut: false },
+		spent: Spent,
 	): Promise<Response> => {
 		// Nothing is sent once the admission's budget is spent. A call cut
 		// at once would still carry the user's token, or the client's.
-		if (deadline - Date.now() <= 0) throw unavailable();
-		const controller = new AbortController();
 		const caller = init?.signal;
+		const cutAt = Math.min(Date.now() + CALL_MS, deadline);
+		withinBudget(cutAt, caller ?? undefined);
+		const controller = new AbortController();
 		const propagate = () => controller.abort(caller?.reason);
-		if (caller) {
-			if (caller.aborted) propagate();
-			else caller.addEventListener("abort", propagate, { once: true });
-		}
-		const timer = setTimeout(
-			() => {
-				spent.timedOut = true;
-				controller.abort(new Error("issuer_timeout"));
-			},
-			Math.min(CALL_MS, deadline - Date.now()),
-		);
-		try {
+		caller?.addEventListener("abort", propagate, { once: true });
+		const timer = setTimeout(() => {
+			spent.timedOut = true;
+			controller.abort(new Error("issuer_timeout"));
+		}, cutAt - Date.now());
+		const work = (async () => {
 			const response = await fetchImpl(input, {
 				...init,
 				redirect: "error",
 				signal: controller.signal,
 			});
-			const body = await readBounded(response);
+			if (controller.signal.aborted || Date.now() >= cutAt) {
+				void response.body?.cancel().catch(() => {});
+				withinBudget(cutAt, controller.signal);
+			}
+			const body = await readBounded(response, controller.signal);
 			const headers = new Headers(response.headers);
 			// The body is complete and already decoded; its transport
 			// description no longer applies.
@@ -167,6 +192,12 @@ export function issuerTokens(
 				statusText: response.statusText,
 				headers,
 			});
+		})();
+		spent.pending = work;
+		try {
+			const response = await untilAborted(work, controller.signal);
+			withinBudget(cutAt, controller.signal);
+			return response;
 		} finally {
 			clearTimeout(timer);
 			caller?.removeEventListener("abort", propagate);
@@ -177,9 +208,16 @@ export function issuerTokens(
 	// through the same rejection path. Left to jose, a 200 it cannot read is
 	// one of those: the caller's 401 for the issuer's fault.
 	const jwksFetch: Fetch = async (input, init) => {
+		const spent: Spent = { timedOut: false };
 		try {
-			const response = await timedFetch(input, init, Date.now() + CALL_MS);
-			if (!response.ok) throw new IssuerFetchError("jwks unavailable");
+			const response = await timedFetch(
+				input,
+				init,
+				Date.now() + CALL_MS,
+				spent,
+			);
+			if (response.status !== 200)
+				throw new IssuerFetchError("jwks unavailable");
 			// What jose accepts as a key set. jose reads the original.
 			const document = (await response
 				.clone()
@@ -199,7 +237,11 @@ export function issuerTokens(
 			// was read resets nothing: keys alone are no decision.
 			settled(false);
 			if (error instanceof IssuerFetchError) throw error;
-			throw new IssuerFetchError("jwks unavailable", { cause: error });
+			throw new IssuerFetchError(
+				"jwks unavailable",
+				{ cause: error },
+				spent.pending,
+			);
 		}
 	};
 	const keys = createRemoteJWKSet(new URL(`${origin}/api/auth/jwks`), {
@@ -265,6 +307,7 @@ export function issuerTokens(
 		if (typeof body?.access_token !== "string") throw unavailable();
 		const token = body.access_token;
 		const exp = decodeJwt(token).exp;
+		withinBudget(deadline, signal);
 		if (typeof exp === "number") {
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
@@ -275,7 +318,6 @@ export function issuerTokens(
 	/** The live decision. Resolves with the issuer's answer, the user's own
 	 * refusal included; rejects only when the issuer failed this caller. */
 	async function liveDecision(
-		key: string,
 		token: string,
 		org: string,
 		subject: string,
@@ -345,9 +387,9 @@ export function issuerTokens(
 				typeof body?.error === "string" &&
 				USER_REASONS.has(body.error)
 			) {
-				remember(key, { refused: true }, Date.now() + 10_000);
-				return { refused: true };
+				return { refused: true, remember: true };
 			}
+			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
 			// token (revoked or re-keyed): drop it and ask exactly once more
 			// with a fresh one.
@@ -382,11 +424,9 @@ export function issuerTokens(
 		};
 	};
 	/** The answer one decision call settles with. */
-	type Outcome = { decision: Decision } | { refused: true };
-	const inFlight = new Map<
-		string,
-		{ outcome: Promise<Outcome>; join: () => () => void }
-	>();
+	type Outcome = { decision: Decision } | (Refusal & { remember?: true });
+	type Flight = { outcome: Promise<Outcome>; join: () => () => void };
+	const inFlight = new Map<string, Flight>();
 	// ponytail: no per-subject limit yet. Decisions are shared per (jti,
 	// org), but one subject can still hold all four places with distinct
 	// tokens or orgs; add one before real traffic.
@@ -397,17 +437,19 @@ export function issuerTokens(
 		subject: string,
 		deadline: number,
 	) => {
-		let current = inFlight.get(key);
+		const current = inFlight.get(key);
 		if (current) return current;
 		const controller = new AbortController();
 		const release = enter();
 		const spent: Spent = { timedOut: false };
 		let waiters = 0;
-		current = {
+		const forget = () => {
+			if (inFlight.get(key) === flight) inFlight.delete(key);
+		};
+		const flight: Flight = {
 			// The call belongs to whoever is waiting on it, not to the request
 			// that started it: no request's own end cuts it, its own bounds do.
 			outcome: liveDecision(
-				key,
 				token,
 				org,
 				subject,
@@ -415,7 +457,8 @@ export function issuerTokens(
 				deadline,
 				spent,
 			)
-				.then((outcome: Outcome) => {
+				.then((outcome) => {
+					withinBudget(deadline, controller.signal);
 					settled(true);
 					if ("decision" in outcome) {
 						const ttl = options.decisionTtlMs ?? 60_000;
@@ -425,6 +468,8 @@ export function issuerTokens(
 						);
 						if (cacheUntil > Date.now())
 							remember(key, outcome.decision, cacheUntil);
+					} else if (outcome.remember) {
+						remember(key, { refused: true }, Date.now() + 10_000);
 					}
 					return outcome;
 				})
@@ -434,40 +479,37 @@ export function issuerTokens(
 					throw error;
 				})
 				.finally(() => {
-					release();
-					inFlight.delete(key);
+					forget();
+					// Stop serving the result immediately, but keep the permit
+					// until the last transport operation actually ends.
+					if (spent.pending) void spent.pending.then(release, release);
+					else release();
 				}),
 			join: () => {
 				waiters++;
 				return () => {
-					if (--waiters === 0) controller.abort();
+					if (--waiters === 0) {
+						forget();
+						controller.abort();
+					}
 				};
 			},
 		};
-		inFlight.set(key, current);
-		return current;
+		inFlight.set(key, flight);
+		return flight;
 	};
 	/** Waits for the shared call. A caller that ends its request stops
 	 * waiting at once; the call goes on for anyone still waiting on it. */
-	const waitFor = async (
-		shared: { outcome: Promise<Outcome>; join: () => () => void },
-		signal?: AbortSignal,
-	): Promise<Outcome> => {
+	const waitFor = async (shared: Flight, signal?: AbortSignal) => {
 		const leave = shared.join();
 		try {
 			return await (signal
-				? Promise.race([shared.outcome, departure(signal)])
+				? untilAborted(shared.outcome, signal)
 				: shared.outcome);
 		} finally {
 			leave();
 		}
 	};
-	const departure = (signal: AbortSignal) =>
-		new Promise<never>((_, reject) => {
-			signal.addEventListener("abort", () => reject(unavailable()), {
-				once: true,
-			});
-		});
 
 	const failure = (error: Denied): VerifiedIdentity => ({
 		issuer: "stellarc-auth",
@@ -528,7 +570,13 @@ export function issuerTokens(
 					})
 				).payload;
 			} catch (error) {
-				if (error instanceof IssuerFetchError) throw unavailable();
+				if (error instanceof IssuerFetchError) {
+					if (releaseKeys && error.pending) {
+						void error.pending.then(releaseKeys, releaseKeys);
+						releaseKeys = undefined;
+					}
+					throw unavailable();
+				}
 				throw invalid();
 			}
 			const audiences = payload.aud;
