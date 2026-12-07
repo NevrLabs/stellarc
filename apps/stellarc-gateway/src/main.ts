@@ -734,14 +734,14 @@ export async function gatewayApp(
 												: "Configured — live canary not verified",
 										providerRoutes: configuredProviderPaths,
 										// The mounted integration is listed only to the org that owns it.
-								mcp: mcp.tools
-									.filter(
-										(t) =>
-											!integration ||
-											t !== integration.name ||
-											integration.org === p.org,
-									)
-									.join(", "),
+										mcp: mcp.tools
+											.filter(
+												(t) =>
+													!integration ||
+													t !== integration.name ||
+													integration.org === p.org,
+											)
+											.join(", "),
 										origin,
 									},
 									{ headers },
