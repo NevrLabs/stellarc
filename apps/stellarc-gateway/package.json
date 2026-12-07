@@ -13,11 +13,11 @@
 	},
 	"dependencies": {
 		"better-auth": "1.7.29",
-		"jose": "6.2.19",
+		"jose": "6.3.0",
 		"pg": "8.23.1",
 		"quickjs-emscripten-core": "0.32.0",
 		"@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
 		"postgres": "4.2.0",
-		"effect": "4.2.0"
+		"effect": "4.2.1"
 	}
 }
