@@ -752,7 +752,7 @@ anything deployed.
 | R2 | GPT, read-only, delta | `f5e04a0a` | Approve with fixes, do not merge as written: 5 must, 2 should; of R1, 1 closed and 15 partial | [Verbatim report][r2] |
 | R3 | GPT, read-only, closure | `58feb3e1` | Approve with fixes, do not merge as written: 1 must, 2 should; of the 23 earlier items, 7 closed and 16 not | [Verbatim report][r3] |
 | R4 | GPT, read-only, closure | `a938b99a` | Approve with fixes, do not merge as written: 2 must, 1 should; of 19 tracked items, 16 closed and 3 not; no new findings | [Verbatim report][r4] |
-| R5 | GPT, read-only, closure | pending | | |
+| R5 | GPT, read-only, closure | `a55751d6` | Approve, merge as proposed: of the 3 items left by R4, 3 closed and 0 not; no new findings | [Verbatim report][r5] |
 
 Where each finding is addressed in this revision. Addressed is the author's
 claim; whether it is closed is the reviewer's to judge.
@@ -794,6 +794,7 @@ claim; whether it is closed is the reviewer's to judge.
 [r2]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7463518166
 [r3]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7465806025
 [r4]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7470413007
+[r5]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7483829747
 [apps]: ../../apps/stellarc-auth/src/apps.ts
 [issuer]: ../../apps/stellarc-auth/src/issuer.ts
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
