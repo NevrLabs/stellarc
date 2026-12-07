@@ -215,7 +215,7 @@ export async function runCode(
 		setup.value.dispose();
 		const started = run(() =>
 			ctx.evalCode(
-				`(async () => { const value = await (async () => {\n${code}\n})(); return typeof value === "function" ? "\\u0000f" : value === undefined ? "" : JSON.stringify(value); })()`,
+				`(async () => { const value = await (async () => {\n${code}\n})(); return typeof value === "function" ? "!function" : value === undefined ? "" : JSON.stringify(value); })()`,
 				"execute.js",
 			),
 		);
@@ -230,25 +230,34 @@ export async function runCode(
 				if (state.type === "fulfilled") {
 					const text = ctx.getString(state.value);
 					state.value.dispose();
-					if (text === "\u0000f") return fail("program_is_a_function");
+					// "!function" and "" are never JSON text, so they cannot collide
+					// with a real result (and carry no NUL, which the string bridge
+					// would truncate at).
+					if (text === "!function") return fail("program_is_a_function");
 					// A bare function expression as a statement leaves no value, no
 					// call and no log. Ask an empty context (no tools) what the
 					// program evaluates to, instead of returning a silent null.
 					if (text === "" && !toolCalls.length && !logs.length) {
-						const probeCtx = runtime.newContext();
 						try {
-							const probe = run(() => probeCtx.evalCode(code, "probe.js"));
-							// A probe error (return or await at top level, a missing
-							// global) means the program is not a bare function.
-							if ("value" in probe) {
-								const bareFunction =
-									probeCtx.typeof(probe.value) === "function";
-								probe.value.dispose();
-								if (bareFunction) return fail("program_is_a_function");
-							} else probe.error.dispose();
-						} finally {
-							probeCtx.dispose();
+							const probeCtx = runtime.newContext();
+							try {
+								const probe = run(() => probeCtx.evalCode(code, "probe.js"));
+								// A probe error (return or await at top level, a missing
+								// global) means the program is not a bare function.
+								if ("value" in probe) {
+									const bareFunction =
+										probeCtx.typeof(probe.value) === "function";
+									probe.value.dispose();
+									if (bareFunction) return fail("program_is_a_function");
+								} else probe.error.dispose();
+							} finally {
+								probeCtx.dispose();
+							}
+						} catch {
+							// The program already filled the runtime's memory: keep the
+							// plain result rather than failing the whole run.
 						}
+					}
 					}
 					if (bytes(text) > codeLimits.valueBytes)
 						return fail("result_too_large");

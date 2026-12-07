@@ -201,7 +201,9 @@ for (const bare of [
 	"async () => { return 1; }",
 	"() => 1",
 	"(async () => { return 1; })",
+	"(function () { return 1; })",
 	"return () => 1;",
+	"const f = () => 1; f;",
 ]) {
 	const refused = await execute(bare);
 	assert.equal(refused.ok, false);
@@ -212,8 +214,15 @@ for (const [fine, value] of [
 	["function f() { return 1; }", null],
 	["function f() { return 1; } return f();", 1],
 	["return null;", null],
-	["(async () => { return 1; })()", 1],
+	// An unreturned IIFE is a legitimate no-op; a returned one resolves.
+	["(async () => { return 1; })()", null],
+	["return (async () => { return 1; })();", 1],
 	["return 1;", 1],
+	// The sentinel-looking strings round-trip as values.
+	['return "!function";', "!function"],
+	['return "";', ""],
+	// A log line alone is a legitimate program.
+	['console.log("x")', null],
 ] as const) {
 	const result = await execute(fine);
 	assert.equal(result.ok, true);
