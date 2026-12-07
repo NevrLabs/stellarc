@@ -195,13 +195,30 @@ assert.equal(
 );
 const big = await execute(`return "x".repeat(${codeLimits.valueBytes + 1});`);
 assert.equal(big.error, "result_too_large");
-// A bare function expression (Executor v1's `async () => {...}` convention)
-// is a program that does nothing; refuse it instead of returning null.
-assert.equal(
-	(await execute("async () => { return 1; }")).error,
-	"Error: program_is_a_function",
-);
-assert.equal((await execute("return 1;")).value, 1);
+// A bare function expression (Executor v1's `async () => {...}` convention) is
+// a statement whose value is discarded; refuse it instead of returning null.
+for (const bare of [
+	"async () => { return 1; }",
+	"() => 1",
+	"(async () => { return 1; })",
+	"return () => 1;",
+]) {
+	const refused = await execute(bare);
+	assert.equal(refused.ok, false);
+	assert.equal(refused.error, "program_is_a_function");
+}
+for (const [fine, value] of [
+	["", null],
+	["function f() { return 1; }", null],
+	["function f() { return 1; } return f();", 1],
+	["return null;", null],
+	["(async () => { return 1; })()", 1],
+	["return 1;", 1],
+] as const) {
+	const result = await execute(fine);
+	assert.equal(result.ok, true);
+	assert.equal(result.value, value);
+}
 sends.length = 0;
 const bigInput = await execute(
 	`return await tools.fixture.echo({ value: "x".repeat(${codeLimits.valueBytes + 1}) });`,
