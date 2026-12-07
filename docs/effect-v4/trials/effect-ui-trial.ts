@@ -1,9 +1,10 @@
 /**
  * NEVR-943 effect/ui evaluation trial — archived evidence (scratch-trial pattern,
  * cf. mcp-transport-trial.ts). Evaluation only: no package below was added to the
- * repo. Probe ran 2026-12-03 against the published 2026-12-02 tag-day builds:
+ * repo. Probe ran 2026-12-03 against the published 2026-12-02 tag-day builds;
+ * evaluation lines re-based to the 4.2.1 family on 2026-12-07 (NEVR-1017):
  *
- *   effect@4.2.0, @effect/atom-react@4.2.0, @effect/ui-native@4.2.0,
+ *   effect@4.2.1, @effect/atom-react@4.2.1, @effect/ui-native@4.2.1,
  *   react-virtual@2.10.4 (dormant since 2022-01), virtua@0.56.0 (active),
  *   @tanstack/react-store@0.11.4 + @tanstack/store@0.11.3 (current web state layer)
  *
@@ -67,9 +68,9 @@
  *     (desktop e2e) and Playwright keeps apps/web e2e; record Scene/Play as the
  *     gate for the BYO-agent UI when that surface exists.
  *
- * (c) @effect/atom-react@4.2.0 vs @tanstack/react-store@0.11.4 (the current
+ * (c) @effect/atom-react@4.2.1 vs @tanstack/react-store@0.11.4 (the current
  *     apps/web state layer): peers react >=19 <20 (apps/web pins 19.3.1) and
- *     effect ^4.2.0; hooks useAtom/useAtomValue/useAtomSet/useAtomSuspense/
+ *     effect ^4.2.1; hooks useAtom/useAtomValue/useAtomSet/useAtomSuspense/
  *     useAtomMount/useAtomRefresh/useAtomSubscribe/useAtomRef(+Prop/Value);
  *     RegistryContext + ReactHydration for SSR; the atom model itself lives in
  *     effect core (value/promise/promiseExit modes, AsyncResult suspense).
@@ -80,9 +81,10 @@
  *     surface is the schema-driven Query/Command/Subscription pipeline, not
  *     the React state binding.
  *
- * (d) @effect/ui-native@4.2.0 (cross-platform shortlist entry, #11317
+ * (d) @effect/ui-native@4.2.1 (cross-platform shortlist entry, #11317
  *     host-registered native views): peers react-native >=0.83,
- *     react-native-macos >=0.83, vite ^8, effect ^4.2.0; surface is
+ *     react-native-macos >=0.83, vite ^8, sucrase ^3.35.1,
+ *     flow-remove-types ^2.343.0, effect ^4.2.1; surface is
  *     NativeApp/NativeHost/NativeRouter/NativeHttpClient — the same component
  *     model rendered by an RN host. EXPERIMENTAL, unstable, zero stellarc
  *     surface today; recorded as the Effect-native row for the cross-platform
@@ -124,7 +126,7 @@ import * as Testing from "effect/ui/testing"
 
 const row = (a: string, b: string) => `| ${a.padEnd(28)} | ${b} |`
 
-console.log("== effect/ui evaluation trial — effect@4.2.0 ==")
+console.log("== effect/ui evaluation trial — effect@4.2.1 ==")
 
 // ---------------------------------------------------------------- (e) Markdown
 // A malformed transcript-shaped source: broken table, unterminated emphasis,
@@ -192,14 +194,14 @@ console.log(row("ack rule", "unhandled interaction must be expectIgnored(); Comm
 // ---------------------------------------------------------------- (c) atoms
 // Scratch-only dependency: dynamic so the archived file still runs in-repo
 // (degrades to "unavailable" when @effect/atom-react is not installed).
-console.log("\n(c) @effect/atom-react@4.2.0 surface")
+console.log("\n(c) @effect/atom-react@4.2.1 surface")
 const atomReact: Record<string, unknown> = await import("@effect/atom-react").catch(() => ({}))
 if (Object.keys(atomReact).length === 0) {
 	console.log(row("atom-react", "unavailable (not installed here — see run record)"))
 } else {
 	console.log(row("hooks", "useAtom, useAtomValue, useAtomSet, useAtomSuspense, useAtomMount, useAtomRefresh, useAtomSubscribe, useAtomRef(+Prop/Value)"))
 	console.log(row("registry", "useAtomInitialValues + RegistryContext (SSR hydration via ReactHydration)"))
-	console.log(row("peers", "react >=19 <20, scheduler >=0.25 <0.29, effect ^4.2.0"))
+	console.log(row("peers", "react >=19 <20, scheduler >=0.25 <0.29, effect ^4.2.1"))
 	console.log(row("model", "Atom from effect core: value/promise/promiseExit modes; AsyncResult suspense hook"))
 }
 
