@@ -1,0 +1,819 @@
+# ADR 0018: Stellarc identity provider — one issuer, apps as relying parties
+
+Status: **proposed** (2026-12-06, revised 2026-12-07). Applies to the `effect/v4`
+lineage.
+
+Operator direction, 2026-11-18: "build our own on Better Auth, agent-native, as
+a core function of Stellarc — not a separate product or repo" ([#309][map]).
+2026-12-03: Stellarc splits into a kernel, an auth service and Apps; auth
+follows the noovoleum-auth pattern with an App registration system, reusing its
+concepts and never its code; and on migration ceremony, verbatim: "wha
+migratiton? just go for it bruh. stellarc is still in development phase."
+
+How this relates to earlier decisions:
+
+- **Amends [ADR 0015][adr0015].** Identity (sign-in, token issuance and the
+  authorization decision an App asks for) moves from the stellarc server to a
+  separate service, `apps/stellarc-auth`. Read the glossary's "stellarc
+  server" row as the kernel without identity.
+  - §6, app tokens: both kinds will be minted by the auth service, not the
+    server. Both stay unbuilt, and their frame, org, audit and kernel-transit
+    controls stay as written until ADR 0015's own step 5 (*Open*). The tokens
+    in §10 are their analogues, not an implementation of them. The audit
+    differs too: a frame call is logged as the App acting for the user, and a
+    call with an issuer token as the Gateway human.
+  - §7, controls: one row changes and none is replaced (*Sequence*, step 2).
+    "Harness → Gateway" gains the issuer user token. "Client → Gateway console"
+    is unchanged. "Client → server" is unchanged: its sign-in is still the
+    optional legacy Kaneo mount. "App service → server" and "Gateway → server"
+    are still not built, and nothing here stands in for them.
+  - §6, Gateway exception: narrowed, not ended.
+- **Confirms one principle of [ADR 0016][adr0016]:** a new store gets an
+  owner-run migration and a least-privilege runtime role. It follows neither
+  that ADR's Drizzle rule for new Stellarc-owned persistence nor its Effect
+  path for queries (*Open*).
+- **Crosses two charter boundaries**, by decisions 1 and 3 below.
+  [D6][charter] puts authn/z in the kernel; sign-in and app-token issuance move
+  to a separate service. [D3][charter] defers RBAC behind a flat org allowlist;
+  the issuer adds role grants inside the ceiling.
+- **Takes over the planning map** ([#309][map]). Each of its open tickets has a
+  disposition under *Consequences*, marked partial where it is.
+
+The section "Decisions" records operator decisions as given. The numbered
+sections after the glossary are proposals made to carry them out, including
+what S1 to S3 already shipped, and are what review should challenge.
+
+## Glossary
+
+| Term | Meaning | In the repo today |
+|---|---|---|
+| **kernel** | The stellarc server without identity: event log, API, and which Apps an org switched on. | `apps/stellarc-api`, `packages/apps` |
+| **auth service**, **the issuer** | Stellarc's identity provider: sign-in sessions, the App registry, signing keys, tokens and live decisions. Its own process and database. | `apps/stellarc-auth` |
+| **installation** | One Stellarc deployment: one kernel, one issuer, any number of Apps. | none |
+| **App** | ADR 0015's product word. At the issuer, an App is a relying party with one audience, one confidential OAuth client and a permission catalog. | `auth_app` |
+| **audience** | An App's resource identifier, an HTTPS URL outside the issuer's own origin. A token is issued for one App. | `auth_app.audience` |
+| **permission** | `<app>:<resource>:<action>`, for example `gateway:llm:stream`. The prefix is the App. | `auth_permission` |
+| **catalog** | The permissions an App registered for itself. | `PUT /v1/apps/:app/manifest` |
+| **ceiling** | What an org may ever be granted. No rows means nothing. | `auth_org_ceiling` |
+| **role grant** | What a role name grants in an org. Members hold role names. | `auth_role_grant`, `member.role` |
+| **effective permissions** | Per org: role grants ∩ catalog ∩ ceiling. | `effectivePermissions`, [apps.ts][apps] |
+| **platform owner** | A member of the pinned platform org with the role `owner`. Provisions Apps and sets ceilings. | `auth_platform` |
+| **user token** | An access token from authorization code + PKCE. Names the user, its session and the App. | [issuer.ts][issuer] |
+| **machine token** | An access token from client credentials. Names the App alone. | [issuer.ts][issuer] |
+| **live decision** | The issuer's answer to "may the holder of this user token act in this org now?": subject, org, permissions in force (possibly none), `expires_at`. | `POST /v1/decisions/authorization`, [main.ts][auth-main] |
+| **issuer token** | The Gateway's word for a user token presented to it. | [issuer-tokens.ts][issuer-tokens] |
+| **static credential** | A credential the Gateway issued itself, 43 characters. Not from the issuer. | `gw_credential` |
+| **origin marker** | `gw_principal.origin`: `local`, or `stellarc-auth` for a principal the issuer vouches for. | [store.ts][store] |
+| **kernel activation** | An org switching an App on in the kernel registry. Separate from auth. | `app_activation`, [packages/apps][packages-apps] |
+
+## Decisions (operator)
+
+1. **Stellarc is its own identity provider**, built on Better Auth as a core
+   function of Stellarc. Upstream identity providers (Zitadel, Google, Entra,
+   GitHub) become optional federated sign-in connections: they authenticate an
+   identity and never confer authority. Do not re-propose adopting an external
+   identity provider or a standalone auth repository.
+2. **Three tiers.** The kernel is `apps/stellarc-api`. Auth is a separate
+   service, `apps/stellarc-auth`. Everything else is an App, including the
+   Gateway. Apps are relying parties.
+3. **The noovoleum-auth pattern, concepts only.** A data-driven App registry,
+   per-org permissions as an intersection, and a live decisions endpoint. Its
+   code is company code and is never copied.
+4. **Every principal kind gets a Stellarc token**: human, agent, workflow,
+   node. An agent is an independent principal or acts on a human's behalf, and
+   never inherits its creator's rights. Delegation is bounded by org,
+   resource, action, audience and time, and may only narrow. None of the agent
+   part is built (*Open*).
+5. **Build order.** S1: the issuer and the App registry. S2: the Gateway
+   accepts issuer tokens beside its existing credentials. Then the
+   Zitadel-client login is retired, once the new path is proven.
+6. **Development phase.** "wha migratiton? just go for it bruh. stellarc is
+   still in development phase." A reviewed slice with green CI merges.
+   Deploying it is a separate gate.
+7. **Live gateways are not restarted.** Nothing this ADR records as built has
+   been deployed.
+
+## Proposals
+
+### 8. One issuer, three stores
+
+| Tier | Owns | Store | Written by |
+|---|---|---|---|
+| Kernel | Event log, API, which Apps an org switched on | The foundation schema | The server |
+| Auth service | Sign-in sessions, the App registry, signing keys, tokens, live decisions | Its own database: Better Auth's tables and `auth_*` | The issuer's runtime role |
+| App: the Gateway | Model and tool policy, static credentials, shares, runs, audit | `gw_*` tables in the Gateway's database | The Gateway's runtime role |
+
+No tier reads another's tables. Three things join them: the issuer's subject
+(`sub`), the App's audience, and the permission name. `core-auth` stays with
+the Gateway: it is the Gateway's authority store and its login client, not an
+issuer.
+
+**One issuer per installation.** Orgs are rows in the issuer's database (Better
+Auth organizations). A token carries per-org permissions; there is no issuer
+per org.
+
+**Two kinds of table.** Better Auth owns its tables (`user`, `session`,
+`member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
+the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
+`auth_role_grant`, `auth_platform`, `auth_audit`), written as plain SQL DDL and
+postgres.js queries ([apps.ts][apps]).
+
+**Owner and runtime are different database roles.**
+[`src/migrate.ts`][auth-migrate] is owner-only: it creates the registry tables,
+runs Better Auth's schema, provisions the first signing key, pins the platform
+org and grants the runtime role.
+
+**What startup checks today** ([main.ts][auth-main]), on the runtime
+connection. It refuses a role that:
+
+- is superuser, bypasses row security, replicates, or can create roles or
+  databases;
+- is a member of any other role;
+- owns, or is a member of a role that owns, a relation in `public`;
+- can create schemas in the database, or objects in any schema outside the
+  system ones;
+- has an effective schema list other than exactly `public`
+  (`current_schemas(false)`);
+- can update, delete, truncate or trigger `auth_audit`, or update any column
+  of it; inserting into it is what the runtime role is for;
+- has a table-level write on `auth_platform` or `jwks`.
+
+It also refuses a pinned platform org that no longer exists, a database with no
+`jwks` row, and an origin that is not exact and `https:` (loopback development
+excepted).
+
+It does **not** refuse column-level writes on `auth_platform` or `jwks`; the
+Gateway's check does that for its own immutable tables
+([database.ts][core-auth-database]). Neither service proves its signing key
+usable at startup (*Open*).
+
+### 9. An App is provisioned, then registers what it may ask for
+
+| Step | Who | What is written |
+|---|---|---|
+| Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
+| Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
+| Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
+| Set role grants | A platform owner: a store call only | What a role name grants in an org. No HTTP route yet. |
+
+Rules ([apps.ts][apps], [README][auth-readme]):
+
+- An App id starts with a lowercase letter and continues with lowercase
+  letters, digits and hyphens. `auth`, `platform` and `system` are kept by the
+  issuer. A permission's prefix must be the App's id.
+- An audience is an HTTPS URL outside the issuer's own origin, stored in one
+  canonical spelling (a whole-origin audience is the bare origin). Redirects
+  are exact HTTPS URIs, stored as given, at most 16. A client with a redirect
+  gets `authorization_code` and `client_credentials`; one without gets
+  `client_credentials` only.
+- **The catalog.** `If-Match` carries the quoted version or `*`: 428 if
+  absent, 412 if stale. At most 256 permissions. Removing a permission that a
+  ceiling or a role grant still names needs `confirm_removals`; without it the
+  answer is 409 and nothing changes. **A confirmed removal deletes catalog rows
+  only.** The ceiling and role grants keep the permission, so adding it back
+  restores access without another org grant.
+- Effective permissions for a user, an App and an org are
+  **role grants ∩ the App's catalog ∩ the org ceiling**. An org without
+  ceiling rows has none.
+- Provisioned Apps are first-party: a signed-in member is not asked to consent.
+- An App can request only its own audience (`enforcePerClientResources`,
+  [issuer.ts][issuer]). Another App's is `invalid_target`.
+- Only the platform owner creates a client. Dynamic client registration is
+  off.
+- **Issuing a token never activates an App.** Kernel activation
+  ([packages/apps][packages-apps]) is a separate decision in a separate store,
+  and the Gateway does not consult it (*Open*).
+
+### 10. Tokens, sessions and the live decision
+
+| Token | Subject | Lifetime |
+|---|---|---|
+| Browser session | the user | 8 h, fixed; reads never extend it |
+| User access token (authorization code + PKCE) | the user, with `sid` | 5 min |
+| Machine access token (client credentials) | the App's client; no `sid` | 5 min |
+| ID token | the user | 5 min |
+
+Access and ID tokens are JWTs signed with EdDSA (Ed25519); the public keys are
+at `GET /api/auth/jwks`. **There are no refresh tokens.** Provisioned clients
+get only the two grant types above, and `offline_access` is not offered, so
+every user grant ends with its session.
+
+A user access token carries `aud` (the App's audience; with the `openid` scope,
+the userinfo URL as well), `azp` and `client_id` (the App's client), `sid` (the
+session), `jti`, and `orgs`: one entry per org whose effective permissions are
+not empty. ID token and userinfo carry identity only, never permissions. An ID
+token is for the App's client, as OIDC defines it; it is not a credential for
+an App's API. A token issued without a resource is opaque, and the Gateway
+refuses it.
+
+**A token is identity, not authority.** A token that still verifies proves
+what the issuer signed: which user, for which App, under which session. It does
+not prove that the session is live, that the user is still a member, or what is
+allowed now.
+
+The authority is the **live decision**: `POST /v1/decisions/authorization` with
+the App's machine token, the user's token and an org ([main.ts][auth-main]).
+The issuer checks the signature; that the token was issued to the calling
+App's own client and audience; that the session row exists, belongs to that
+user and has not expired; that the user is not banned; and that the user is a
+member of the org. It returns the permissions in force, with `expires_at` the
+earlier of the token's `exp` and the session's end, in epoch seconds. A member
+who holds no grant gets 200 with an empty list. Anything else is refused.
+Every 401 and 403 on the `/v1` management and decision routes is written to
+`auth_audit`; if that write fails, the answer is 503.
+
+**When a change takes effect.** A change at the issuer (a deleted session row,
+a ban, a removed membership, a lowered ceiling) is seen by every live decision
+the issuer reads after it. The Gateway may reuse a successful answer until
+the earlier of `expires_at` and 60 seconds after that answer arrived. So there
+is no exact time from a change to its effect:
+
+- A check that needs an answer after the change gets a new decision, joins one
+  already in flight (which may have read the old state), or is refused if the
+  issuer cannot be asked.
+- A check covered by an answer that arrived before the change keeps it until
+  the earlier of `expires_at` and 60 seconds after that answer arrived. An
+  answer requested before the change but received after it may have read the
+  old state; it is usable for the same span, counted from its arrival.
+- A check that has already passed is not recalled. Output already authorized
+  is not withdrawn.
+
+A token still verifies until `exp` after its session ends. A fresh answer
+stays usable while the issuer is down, within the same bound; the proposed
+issuer pin (*Open*) adds a second cap on that reuse. The Gateway's
+admission lock makes its own write atomic; it does not make a decision atomic
+with later changes at the issuer. There is no sign-out route; the fixture ends
+a session by deleting its row.
+
+These are analogues of ADR 0015's frame and backend tokens (§6), not an
+implementation. A frame token names one org and is logged as the App acting for
+the user; a user token here can select among orgs and is logged as the Gateway
+human. A backend token carries an org's grants to the App into the kernel; a
+machine token here carries no org and authenticates the App to the issuer only.
+Nothing here hands a token to a third-party frame.
+
+**The issuer's HTTP surface is an allowlist** ([issuer.ts][issuer]): `/health`,
+the `/v1` routes, and a fixed list of Better Auth routes: OIDC and OAuth
+authorization-server metadata, JWKS, `authorize`, `token`, `userinfo` and
+`get-session`. Everything else under Better Auth, sign-up and sign-in included,
+is 404. On every route the request URL's origin must equal the configured
+origin. `/v1` bodies are JSON of at most 64 KiB, read in 10 s. At most 64
+requests may be in flight across the service. The token form is capped at
+16 KiB and read in 10 s.
+
+The browser guards are route-specific. The `/v1` session routes refuse a
+cross-site request and a banned user, and their mutations require an exact
+`Origin` header. `authorize` and `get-session` are forwarded to Better Auth,
+with Better Auth's own checks. No sign-in page exists, so today no human
+reaches these routes by signing in.
+
+### 11. The Gateway as the first relying party
+
+Opt-in: four variables (`GATEWAY_STELLARC_AUTH_ORIGIN`, `..._AUDIENCE`,
+`..._CLIENT_ID`, `..._CLIENT_SECRET`), all or none. A partial set refuses
+startup ([main.ts][gateway-main]). With none set, nothing changes. The legacy
+OIDC configuration and its binding stay required in both modes.
+
+A JWT-shaped bearer is treated as an issuer token on the routes that take a
+bearer: Chat on both paths, `GET /v1/models`, the two Messages endpoints
+(`/v1/messages` and `/v1/messages/count_tokens`; each also takes the token in
+`x-api-key`, and if both headers are present they must match) and `/mcp`. The
+console's `/manage/*` routes take only the Gateway's own cookie session, never
+a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
+
+1. **Verify.** `jose`: EdDSA, the configured issuer exactly, zero clock
+   tolerance, `exp` in the future, an audience containing the Gateway's, `azp`
+   and `client_id` both equal to its client (the issuer requires `client_id`
+   to be present but compares only `azp` and the audience), and string `sub`,
+   `sid` and `jti`. A token without `sid` is refused as `issuer_token_invalid`.
+   That is a refusal criterion, not proof that the token was a machine token.
+2. **Select the org.** `x-stellarc-org` must match the issuer's own rule,
+   `^[A-Za-z0-9_-]{1,64}$`, and is checked before any network call. Without
+   the header the `orgs` snapshot must hold exactly one entry. On an org-scoped
+   Chat path the path's org must equal the selected one.
+3. **Decide.** Ask the live decision and require the action's permission. The
+   reply's `subject` and `org` must equal the token's `sub` and the selected
+   org. The Gateway's machine token is held until 30 s before its `exp`.
+   Answers live in one in-memory cache of up to 1,024 entries, one per
+   `(jti, org)`: a grant, even an empty one, until the earlier of `expires_at`
+   and 60 s after the answer arrived, and only the user's own refusal (six
+   named reasons) for 10 s. An issuer fault is 503 `issuer_unavailable`, never
+   the caller's 403, and is never cached. A 401 that is not about the user's
+   token is about the Gateway's own machine token: at most one more attempt is
+   made, within the same budget, with a token another call has already cached
+   or, failing that, a freshly fetched one. Token claims are never a fallback.
+4. **Map to a principal**, inside the admission lock and after all network
+   I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
+   marker `stellarc-auth`, written with a `principal.create` audit row.
+   **This happens before the action and model-share checks**, so a user with
+   no usable grant gets a row and no run. Only the shipping upsert writes that
+   marker, and a CHECK constraint ties it to `kind = 'human'`. A later call
+   reuses a row only if its id, stored subject, org and kind match and it
+   carries the marker. Changed permissions are rewritten with a
+   `principal.sync` row. `gateway:manage` is dropped even if granted. A row
+   that holds the id without matching is left alone and the call is refused
+   (`issuer_principal_conflict`). A principal an operator disabled stays
+   disabled.
+
+When the store's credential check fails on an issuer refusal, the denial is
+recorded as an anonymous `call.deny` carrying the Gateway's own reason for it
+(`issuer_token_invalid`, `issuer_decision_denied` or `issuer_unavailable`),
+not the issuer's raw reason. A request that ended while the issuer was still
+being asked is 408 and writes no audit row.
+
+**Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
+permits per Gateway instance. More requests may wait by joining a decision
+already in flight for the same `(jti, org)`; each still holds one of the eight
+request slots. A flight already started continues and can be joined. Each
+issuer call: 3 s, at most 64 KiB, no redirects, bounded through the body. One
+admission has 4 s in total, and a cancelled call's permit stays taken until
+its transport has ended and any reply body has been cancelled, a reply whose
+headers arrive late included. Static credentials never need a permit. That
+separates them from a stalled issuer; it is not reserved HTTP capacity.
+
+**The breaker** counts one verdict per issuer wait. Three failures open it for
+5 s; then one request probes. A resolved decision resets the count: a grant,
+or the user's own refusal, and also a grant that arrives already expired and
+is treated as a refusal that is not cached. A JWKS reply does not. The breaker
+refuses new issuer waits only: a call is served while it is open if its
+verification needs no key fetch and its answer is already cached or a decision
+for its key is already in flight, and such a call starts no wait.
+
+**Rechecks.** Every authorization after the admission asks the live decision
+again, outside the admission lock and within the bounds above:
+
+- a model call: before it is sent, before and after each streamed read, and
+  before each output;
+- run admission, and `count_tokens` before its send; it has no check after the
+  reply;
+- an MCP tool call: at its run admission; an integration read also before it
+  is dispatched and before its output is released; a code-mode program before
+  its output is released, for every scope its successful tool calls were read
+  under.
+
+Each re-ask verifies the token again, so a held stream that outlives the
+token's `exp` is withheld. On a path that has an output check, a held result
+is withheld when that check's answer is refused or unavailable. The direct
+MCP status tool and `count_tokens` have no output check, so nothing of theirs
+is withheld after their last one. The approved-write tool rechecks before it
+claims a write, but it is a fixture seam: no production route mounts it.
+
+**Model shares** ([model-shares.ts][model-shares]). `llm:stream` is the
+caller's permission, not a property of a share. An issuer user may use any
+share in the configured org and connection that is not revoked or expired and
+has calls left; that includes a share issued to an agent. A running call
+rechecks the exact share it reserved, for scope, expiry and revocation; it
+needs no call left and is never moved to another share. Listing models and
+`count_tokens` also need calls left where a share applies, without debiting
+one, and admit no run. Every other principal must be an agent with a share
+issued to it.
+
+**The existing login is unchanged.** The Gateway console still signs in
+through `gatewayAuth`, a Better Auth OIDC client of Zitadel
+([auth.ts][core-auth-auth]), with issuer and client pinned in
+`gw_identity_binding` ([database.ts][core-auth-database]). Its mutations need
+a local human with `manage`, which an issuer token can never carry
+(*Sequence*, step 6).
+
+### 12. Boundaries
+
+```mermaid
+flowchart LR
+  subgraph clients[Clients]
+    browser[Browser]
+    harness[Harness or SDK]
+  end
+  subgraph kernel[kernel: stellarc server]
+    activation[App activation]
+    events[Event log]
+  end
+  subgraph auth[auth service: the issuer]
+    registry[App registry: audience, client, catalog, ceiling, roles]
+    issue[Token issuance]
+    decision[Live decision]
+    signin[Sign-in page, not built]
+  end
+  subgraph gw[App: Stellarc Gateway]
+    admission[Admission and rechecks]
+    console[Console: local session]
+    policy[Policy, credentials, shares, runs, audit]
+  end
+  registry -->|orgs snapshot| issue
+  registry -->|permissions now| decision
+  browser -->|session cookie, authorize| issue
+  browser -.->|signs in| signin
+  browser -->|legacy Zitadel login| console
+  harness -->|user token or static credential| admission
+  admission -->|JWKS, machine token, decision| auth
+  admission -.->|activation check, not built| activation
+  policy -.->|audit, not built| events
+```
+
+Solid lines are server-side paths in source; they do not show a browser signing
+in at the issuer or a daemon receiving a token. Dotted lines are targets.
+
+**Controls at each boundary**
+
+| Boundary | What crosses it | Checked by | In source today |
+|---|---|---|---|
+| Browser → issuer | Session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. On the `/v1` session routes also a cross-site refusal, a banned-user refusal and an exact `Origin` for mutations. `authorize` and `get-session`: Better Auth's own checks. | Built. No sign-in page exists, so no human reaches these routes by signing in. |
+| App → issuer, machine | Client-credentials token | Issuer: signature, `sub` is the calling client, no `sid`, the App's own audience | Built |
+| App → issuer, decision | The user's token and an org | Issuer: same client and audience, live session row, not banned, member, permissions now | Built |
+| Harness or SDK → Gateway | User token on model and MCP routes, or a static credential | Gateway: signature, issuer, audience, both client claims, `sid`, `jti`, expiry; then the live decision | Built, opt-in |
+| Gateway → issuer | JWKS, token and decision calls | Gateway: 3 s and 64 KiB per call, 4 s per admission, four waiting permits, breaker | Built |
+| Issuer → kernel | Nothing | none | By design: issuing a token does not activate an App |
+| Browser → Gateway console | Gateway session, from the Gateway's own sign-in | Gateway (`core-auth`): a local human with `manage` for mutations | Built. This is the login step 6 replaces. |
+| Gateway → kernel | Audit into the event log | Kernel | Not built (ADR 0015 §7) |
+
+## Rejected
+
+| Option | Why not |
+|---|---|
+| An external identity provider as the authority (Zitadel, WorkOS, Authentik, Clerk) | Operator: Stellarc is its own identity provider. An upstream provider authenticates only. |
+| A standalone auth product or repository | Operator: a core function of Stellarc, not a separate product or repo. |
+| Authority read from token claims | A token outlives its session by up to 5 minutes and its `orgs` is a snapshot. The live decision is the authority. |
+| Refresh tokens for v1 | Every user grant ends with its 8-hour session. Revisit when a client must run longer without a sign-in. |
+| Consent for provisioned Apps | First-party Apps are provisioned by the platform owner. Consent returns with third-party Apps (ADR 0015 step 5). |
+| Dynamic client registration | Only the platform owner may create a client. |
+| Overwriting the Zitadel issuer and client pin | Durable authority is bound to issuer and subject. The pin is never rewritten to match configuration. |
+| Copying noovoleum-auth code | Company code. Concepts only. |
+
+## Open
+
+Each item ends with what it blocks or gates.
+
+- **Sign-in and consent pages.** `authorize` redirects an unauthenticated
+  browser to `/v1/sign-in`, which is 404. A page is a visible UI change: it
+  needs a mockup and the operator's OK before any code, and the sign-in method
+  is part of that approval. Email and password are off today. Proposed default
+  for a closed pilot: email and password on the issuer's own page; passkeys
+  later. **Blocks step 4.**
+- **Bootstrap.** Nothing creates a user, an org, a membership or a role grant
+  over HTTP or by command. Pinning needs an org that already exists,
+  provisioning needs a platform-owner membership, and the fixture supplies the
+  App and its grants. Proposed: one owner-run, auditable command, in this
+  order: schema; the org, users with password credentials through Better
+  Auth's hashing path, and the first owner; the platform pin; one confidential
+  client with an exact callback; then catalog, ceiling and role grants. The
+  client secret goes to the server-side client directly, never to a terminal
+  or a browser. Today's runtime role has no access to the `account` table,
+  which password sign-in needs; the command must grant exactly that
+  ([migrate.ts][auth-migrate]). No public registration. **Blocks step 4.**
+- **Agents and delegation at the token layer** ([#314][delegate]). Not built
+  ([gap table][gap]). The authority contract comes before a wire protocol:
+  - An agent acts only if it is independently authenticated and holds an
+    explicit delegation, bound to that agent, the delegating user, the org,
+    the audience, the resource, the action and the expiry.
+  - A call is allowed only if it is inside the delegation and the human's
+    current rights, the agent's own rights and the org's policy for the App
+    each allow it. When current authority cannot be established, the call is
+    refused.
+  - A delegation narrows only and dies with any revoked ancestor. Every call
+    audits actor, subject, grant and run.
+
+  The local `gw_delegation` rows have the first shape, but they are reread from
+  the Gateway's store, not asked of the human's live grant. Whether the wire is
+  RFC 8693 token exchange, and whether to adopt the Agent Auth Protocol, is
+  decided by a reviewed spike. Subdelegation is not a prerequisite.
+  **Blocks step 5.**
+- **The issuer is not pinned, and its identity is not proven.** The Zitadel
+  login persists its issuer and client and refuses startup on a mismatch
+  ([database.ts][core-auth-database]). The issuer is trusted from four
+  environment variables; an issuer principal's id derives from org and `sub`
+  without the issuer; the marker separates code paths, not identity namespaces.
+  A check at startup alone cannot tell a replaced issuer database from a
+  continuing one while the Gateway runs. Proposed:
+  - The issuer has a stable instance id, created with its identity data,
+    published in its metadata and signed into every access token. A restore
+    from the issuer's own backup keeps the id; a replacement of the identity
+    data gets a new one.
+  - The Gateway pins issuer origin, audience, client and instance id in an
+    owner-initialized, runtime-read-only row and refuses startup on a
+    mismatch.
+  - A token or decision whose instance id is not the pinned one is refused at
+    once. A cached answer proves nothing about the issuer serving now, so
+    cached authority is capped at the earlier of its own deadline and the
+    last successful authenticated instance proof plus N seconds. The Gateway
+    renews that proof by re-reading the issuer's instance id at least every N
+    seconds while it serves cached answers. A failed read renews nothing. A
+    changed id drops every cached answer at once. So after a same-origin
+    replacement an old token with a still-usable cached grant is served for
+    at most N seconds past the last proof, and is refused once the proof
+    cannot be renewed; an outage ends cached reuse the same way. N is set
+    when the pin is built.
+  - Principal ids and their stored subject include the binding. Existing `sa_`
+    rows are quarantined: they keep their history and authorize nothing until
+    an audited, positively verified rebind. A rebind is blocked until it says
+    what moves with it: runs, delegations and the unique `subject`.
+  - At a cutover cached authority is dropped and old readers and writers are
+    fenced. A rollback never revives an old binding.
+
+  The gate's tests: a running Gateway with warm caches, holding an otherwise
+  reusable cached grant, refuses an otherwise valid old-instance token after a
+  same-origin replacement, and again once the proof cannot be renewed past
+  its deadline; it accepts a restore that keeps the id, and never revives an
+  old binding on rollback.
+
+  **Gate: before any persistent or shared Gateway store accepts an issuer
+  token. Step 4 runs on a disposable store.**
+- **Kernel activation is not consulted.** Neither the issuer nor the Gateway
+  reads it. The kernel's Gateway manifest asks for no capabilities, and its
+  activation table has no enforced org mapping to the other stores. ADR 0015's
+  step 2 is in-process dispatch and does not settle this. Ending the Gateway
+  exception has three outcomes, and only the third ends it:
+  - **Activation enforced.** Canonical org and App ids across the three
+    stores; a least-privilege kernel decision interface bound to org, App and
+    operation, reached over the kernel's API and never by reading its tables;
+    refusal when the kernel is unavailable; a stated freshness for switching
+    an App off. The kernel's registry API today is an operator surface behind
+    an all-org token ([packages/apps][packages-apps]), and an active row alone
+    grants no operation; that token is never used for Gateway checks. Tests,
+    each with the issuer's permission otherwise valid and for both issuer
+    tokens and static credentials: active; a call allowed before a
+    deactivation is denied within the stated bound; inactive from the start;
+    active but capability missing; kernel unavailable; wrong org.
+  - **Transit exception retained.** Activation is enforced and the direct
+    `/mcp` route is recorded as still bypassing the kernel's transit. This is
+    not the end of the Gateway exception.
+
+  **Exception ended** is a third outcome, reached only when the direct `/mcp`
+  route passes through the kernel's transit. **Blocks the end of the Gateway
+  exception.**
+- **Org ids differ between stores.** The kernel's operator routes (Agents and
+  the App registry) accept `[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}`
+  ([http.ts][agents-http]); its foundation `/shape` contract accepts any
+  nonempty string of at most 128 characters ([api.ts][contracts-api]); its
+  registry is keyed by `organization.id`. The issuer accepts
+  `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
+  path accept `[a-z0-9-]{1,64}`. Nothing maps or checks them. **Blocks the
+  activation check and step 8.**
+- **What a persistent deployment needs first.** The Gateway's owner migration
+  adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
+  so run it in a quiet window. The issuer's startup check should also refuse
+  column-level writes on `auth_platform` and `jwks`, as the Gateway's does for
+  its immutable tables. Before persistent use there must also be a proof that
+  the issuer's runtime role can sign with the provisioned key and that the
+  Gateway verifies the result. A `jwks` row, or a successful read of the
+  public JWKS, is not that proof. **Gate: before persistent use.**
+- **Persistence differs from ADR 0016.** The registry tables are raw SQL DDL
+  and postgres.js queries, not Drizzle, and run outside Effect;
+  [ADR 0016][adr0016-adoption] asks for Drizzle for new Stellarc-owned
+  persistence and Effect for its queries. **Gate: a disposition is needed
+  before the registry is first deployed.**
+- **Gateway console management through the issuer.** An issuer token cannot
+  carry `manage`, so a console that signs in at the issuer needs a reviewed
+  contract first. It must name who grants and revokes org-bound management
+  authority, how the Gateway binds an issuer login to a local operator, and
+  when an existing console session loses access. **Blocks step 6.**
+- **Static credentials and the Zitadel-client login** stay, and are retired
+  under separate gates (*Sequence*, step 6). **Blocks nothing by itself.**
+- **Migration of existing users and sessions** ([#15][t1]) and of the
+  Gateway's Zitadel binding, including what happens to existing `local`
+  principals. **Blocks step 6.**
+- **Federated sign-in.** Upstream identity providers as connections at the
+  issuer; `accountLinking` is off today. Needs a reviewed linking contract: a
+  verified upstream issuer and subject bind to one existing Stellarc user;
+  unlinked or conflicting identities are refused; an upstream role claim
+  grants nothing. **Blocks step 7 only. It does not wait for the Zitadel
+  retirement.**
+- **Signing keys and client secrets.** One Ed25519 key, its private half
+  stored encrypted at rest by Better Auth; client secrets stored HMAC-keyed
+  with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either.
+  **Gate: public rollout.**
+- **Abuse controls.** Per-client limits on the public auth routes are not
+  designed. The client address behind the ingress is not detected, and Better
+  Auth's rate limits key on the peer address unless an ingress header is
+  named ([README][auth-readme]). **Gate: public rollout.**
+- **Account recovery.** **Gate: public rollout.** MFA and passkeys are
+  deferred until a named rollout requires them.
+- **One schema for every org** in the issuer's database and in the Gateway's.
+  Charter D9's schema-per-org default is written for SaaS tenant data, and
+  [ADR 0016][adr0016-d9] leaves an App's internal layout open. Whether D9
+  reaches these stores is undecided. **Blocks nothing until a multi-tenant
+  deployment is planned.**
+- **Revocation and introspection endpoints.** Sign-out ends authority at the
+  decision, but a token still verifies until `exp`. **Blocks nothing; revisit
+  when a named rollout requires them.**
+- **Per-subject limit** on the Gateway's issuer waits. One subject can hold all
+  four permits with distinct tokens or orgs. **Gate: real traffic. The step 4
+  tracer does not need it.**
+- **Issuer per hosting mode, and federation between installations.**
+  **Deferred; blocks nothing.**
+- **Research.** [#311][t311]: a fixture-scoped note read from the pinned
+  `@better-auth/oauth-provider` 1.7.28 package source exists as retained
+  review evidence, outside the repo; token exchange, DPoP, device flow and
+  agent-auth are open and belong to the delegation spike. [#312][t312]: the
+  capability matrix is not delivered. **Blocks nothing.**
+
+## Sequence
+
+1. **Issuer and App registry, fixture-only.** Built: [#414][s1],
+   `apps/stellarc-auth`.
+2. **The Gateway accepts issuer tokens** beside its static credentials. Built:
+   [#419][s2].
+3. **Hardening and live rechecks.** Built: [#421][s3].
+4. **One human, end to end, on disposable stores.** After the sign-in page is
+   approved and the bootstrap command exists. In a real browser, same-origin:
+   sign in at the issuer (authorization code + PKCE), then sign out, and the
+   session ends. With the token, one Gateway operation that audits every
+   call: the MCP tool `stellarc_status` (`stellarc.status` in code mode),
+   audited under the `sa_` principal. Refusals, each asserting its reason and
+   that no run exists:
+   - a signed-in member of the org with no grant, the org named in
+     `x-stellarc-org`: the issuer answers 200 with an empty permission list
+     and the Gateway refuses with `scope_denied`;
+   - a token minted for another App, which has both another audience and
+     another client. Provisioning allows one client per audience, so this case
+     stops at the audience check; the audience check and the client check are
+     therefore each proven against the Gateway's verifier with the other
+     binding left valid;
+   - after sign-out, with the JWT otherwise still valid: the issuer answers
+     `session_not_live` and the Gateway `issuer_decision_denied`, at the first
+     check that needs a fresh answer, with the Gateway's cache expired or
+     reset.
+
+   A read such as `/v1/models` audits no success and proves less.
+5. **An agent on a human's behalf**, on disposable stores or after the
+   persistent gate: one read-only Gateway operation inside its delegation,
+   audited as actor, subject, grant and run. Refusals in the same step, each
+   varying one thing only, with an attributed denial and no run or effect: no
+   delegation, with the agent's own rights sufficient on their own; a call
+   inside the human's rights and the agent's rights but outside the
+   delegation, with every other permission valid; a delegation wider than the
+   human's current rights, with the delegation and every other permission
+   valid; a revoked delegation, including through an ancestor. Needs step 4.
+6. **The Gateway console signs in at the issuer**, after the
+   persistent-readiness items and the management contract. It proves: a new
+   console session; one operator action allowed for an operator and refused
+   for an ordinary user; an existing console session losing access on the
+   contract's schedule; every retained management path read back through the
+   replacement; boot with the legacy Zitadel configuration removed; and a
+   rehearsed rollback with the old binding intact. The Zitadel-client login
+   stops only after a soak and the operator's go; one positive mutation is a
+   tracer, not proof of parity. Static credentials are retired separately:
+   each only after the machine path that used it passes under its real caller
+   and the operator approves.
+7. **Federated sign-in**, under the linking contract: one upstream identity
+   provider as a sign-in connection; one login bound to an existing Stellarc
+   user; unlinked and conflicting identities refused; no right gained from an
+   upstream claim. It does not wait for step 6.
+8. **The kernel under the same authority**, a tracer and not a retirement of
+   the shared operator token. A kernel verifier, then route-specific
+   authorization on both ingress paths: one domain read on the foundation API,
+   whose domain authorization refuses everything today
+   ([authz.ts][domain-authz]; `/health` does not consult it), and one Agents
+   operation, which takes the all-org operator token today. Each is refused
+   for the wrong org or audience with otherwise valid credentials. Where an
+   operation needs an activation check, that check is a prerequisite of this
+   step: nothing checks activation at dispatch today
+   ([packages/apps][packages-apps]). Node credentials and the legacy Kaneo
+   mount stay out. Needs the org id mapping.
+
+## Consequences
+
+- A login is not app access, and app activation is not login. They are two
+  decisions in two stores, and neither implies the other.
+- A revocation has no exact time to effect. Every decision the issuer reads
+  after a change sees it; a check made after the change may still land on an
+  answer requested before it, usable until the earlier of `expires_at` and
+  60 seconds after that answer arrived. Output already authorized is not
+  recalled.
+- The Gateway exception in ADR 0015 §6 is narrower: an issuer token's calls are
+  decided against the issuer's grants. It ends under its own gate (*Open*),
+  not with the Zitadel retirement.
+- ADR 0015's rule that switching an App off "takes effect on its next call"
+  does not hold for issuer tokens (*Open*).
+- Nothing deploys from this ADR. The live Gateway keeps its Zitadel login and
+  its static credentials.
+- The map's tickets, each read by title and body on 2026-12-06 and not
+  reconciled with its author:
+  - [#313][t313], issuer and tenancy: partly decided. One issuer per
+    installation with org rows (§8); upstream providers only as sign-in
+    connections (decision 1, not built). Open: tenancy under D9, hosting
+    modes. The pin question is an *Open* item here.
+  - [#315][t315], token contents against live checks: partly decided. What a
+    token carries, what is checked live, when a change takes effect, and no
+    refresh tokens (§10, §11). Not addressed: the mapping from charter
+    capabilities to permission names, where tool-approval flows plug in, and
+    sign-out beyond deleting the session row.
+  - [#316][t316], relying-party integration: answered for first-party Apps
+    only (§9 to §11): admin-created clients, OIDC and OAuth authorization-server
+    metadata, JWKS. Not decided: third-party Apps, MCP servers as protected
+    resources, dynamic registration, client metadata, protected-resource
+    metadata, an SDK.
+  - [#314][delegate]: direction (decision 4) and a proposed authority
+    contract; agent credentials, the wire protocol and budgets await the
+    spike.
+  - [#311][t311]: partly answered by a fixture-scoped research note kept
+    outside the repo; the rest is open.
+  - [#312][t312]: not delivered.
+  - [#317][t317]: this ADR and its reviews. The ticket also asks for
+    tracer-bullet tickets, with one first slice that combines a human sign-in
+    and an agent's delegated call; steps 4 and 5 split that slice in two. It
+    closes when the ADR is merged and those tickets are filed and reviewed,
+    and when [#68][a6], [#15][t1] and [#31][t1a] are re-pointed here.
+
+## Evidence
+
+The contract above is the source on `effect/v4` at `92718f9d`, read for this
+ADR. The runtime evidence is fixture-only and was not re-run for this ADR;
+the counts are each slice's own report in its PR.
+
+- S1 ([#414][s1]): 18 check groups; 21 issuer cases. One case starts the real
+  entry point on a loopback socket and stops it on SIGTERM.
+- S2 ([#419][s2]): 19 check groups; 30 cases in the Gateway issuer group.
+- S3 ([#421][s3]): 19 check groups; 314 passing check lines, 60 of them
+  Gateway issuer cases.
+
+In the Gateway's issuer fixture, issuer and Gateway share one Bun process and
+separate databases in one PostgreSQL 16 cluster (16.15 in the reported runs).
+The Gateway reaches the issuer through an injected `fetch`, not a socket. A
+user gets a session from a fixture-only endpoint on the issuer instance; the
+flow runs authorization code + PKCE for the provisioned Gateway client; the
+Gateway verifies the token, asks the live decision and serves a streamed
+Messages call, audited under the `sa_` principal. The session-end case deletes
+the session row, resets the Gateway's caches, and is refused at the next
+decision.
+
+As each PR reports it, the slice had an independent review from another model
+family than its builder. S3 took four review rounds: the first raised three
+Majors, the second and third one each (a late reply accepted after a cut, then
+permit custody through response cleanup), and the fourth cleared it.
+
+Not verified: the issuer and the Gateway talking over a real socket or TLS,
+behavior under load, a production-sized migration, a human signing in, and
+anything deployed.
+
+## Review
+
+| Round | Reviewer | Head | Verdict | Report |
+|---|---|---|---|---|
+| R1 | GPT (`custom:9router:gpt`), read-only | `88ac2bd2` | Approve with fixes: 8 must, 8 should | [Verbatim report][r1] |
+| R2 | GPT, read-only, delta | `f5e04a0a` | Approve with fixes, do not merge as written: 5 must, 2 should; of R1, 1 closed and 15 partial | [Verbatim report][r2] |
+| R3 | GPT, read-only, closure | `58feb3e1` | Approve with fixes, do not merge as written: 1 must, 2 should; of the 23 earlier items, 7 closed and 16 not | [Verbatim report][r3] |
+| R4 | GPT, read-only, closure | `a938b99a` | Approve with fixes, do not merge as written: 2 must, 1 should; of 19 tracked items, 16 closed and 3 not; no new findings | [Verbatim report][r4] |
+| R5 | GPT, read-only, closure | `a55751d6` | Approve, merge as proposed: of the 3 items left by R4, 3 closed and 0 not; no new findings | [Verbatim report][r5] |
+
+Where each finding is addressed in this revision. Addressed is the author's
+claim; whether it is closed is the reviewer's to judge.
+
+| Finding | Where it is addressed |
+|---|---|
+| R1 M1 and R2-M4, revocation timing | §10 *When a change takes effect*; Consequences |
+| R1 M2 and R2-M1, the issuer pin | *Open*: the pin |
+| R1 M3, ADR 0015 tokens and controls | Header; the token-analogues paragraph of §10 |
+| R1 M4, R2-M3 and R3 S2, activation, org ids and step 8 | *Open*: two items; step 8 |
+| R1 M5, R3 M1 and R3 S1, ADR 0016, startup checks and key proof | Header; §8; *Open*: persistent deployment |
+| R1 M6 and R2-M5, bootstrap and step 4 | *Open*: bootstrap; step 4 |
+| R1 M7, console management and retirement | *Open*: console management; step 6 |
+| R1 M8 and R2-M2, delegation | *Open*: delegation; step 5 |
+| R1 S1, wire shapes | Glossary; §9; §10; §11 step 1 |
+| R1 S2, registry contract | §9 |
+| R1 S3, allowlist, diagram and control rows | End of §10; §12 |
+| R1 S4, verification and caches | §11 steps 1 to 3 |
+| R1 S5, permits and breaker | §11 |
+| R1 S6, first write, denials and rechecks | §11 step 4; *Rechecks* |
+| R1 S7, model shares | §11 |
+| R1 S8, R2-S1 and R2-S2, steps, dispositions and bookkeeping | *Open* gates; *Sequence*; Consequences; Evidence |
+
+[map]: https://github.com/NevrLabs/stellarc/issues/309
+[delegate]: https://github.com/NevrLabs/stellarc/issues/314
+[t311]: https://github.com/NevrLabs/stellarc/issues/311
+[t312]: https://github.com/NevrLabs/stellarc/issues/312
+[t313]: https://github.com/NevrLabs/stellarc/issues/313
+[t315]: https://github.com/NevrLabs/stellarc/issues/315
+[t316]: https://github.com/NevrLabs/stellarc/issues/316
+[t317]: https://github.com/NevrLabs/stellarc/issues/317
+[s1]: https://github.com/NevrLabs/stellarc/pull/414
+[s2]: https://github.com/NevrLabs/stellarc/pull/419
+[s3]: https://github.com/NevrLabs/stellarc/pull/421
+[a6]: https://github.com/NevrLabs/stellarc/issues/68
+[t1]: https://github.com/NevrLabs/stellarc/issues/15
+[t1a]: https://github.com/NevrLabs/stellarc/issues/31
+[r1]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7461323137
+[r2]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7463518166
+[r3]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7465806025
+[r4]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7470413007
+[r5]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7483829747
+[apps]: ../../apps/stellarc-auth/src/apps.ts
+[issuer]: ../../apps/stellarc-auth/src/issuer.ts
+[auth-main]: ../../apps/stellarc-auth/src/main.ts
+[auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
+[auth-readme]: ../../apps/stellarc-auth/README.md
+[issuer-tokens]: ../../apps/stellarc-gateway/src/issuer-tokens.ts
+[gateway-main]: ../../apps/stellarc-gateway/src/main.ts
+[gateway-readme]: ../../apps/stellarc-gateway/README.md
+[store]: ../../packages/core-auth/src/store.ts
+[core-auth-auth]: ../../packages/core-auth/src/auth.ts
+[core-auth-database]: ../../packages/core-auth/src/database.ts
+[packages-apps]: ../../packages/apps/src/index.ts
+[agents-http]: ../../packages/agents/src/http.ts
+[contracts-api]: ../../packages/contracts/src/api.ts
+[domain-authz]: ../../packages/domain/src/authz.ts
+[model-shares]: ../../apps/llmgw/src/model-shares.ts
+[adr0015]: 0015-apps-clients-and-arclet.md
+[adr0016]: 0016-drizzle-and-managed-app-schema.md
+[adr0016-adoption]: 0016-drizzle-and-managed-app-schema.md#proposed-adoption
+[adr0016-d9]: 0016-drizzle-and-managed-app-schema.md#proposed-live-ddl-scope
+[charter]: ../v2-charter.md
+[gap]: ../spikes/auth-llmgw-agent-auth.md
