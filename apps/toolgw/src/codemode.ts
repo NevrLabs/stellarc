@@ -215,7 +215,7 @@ export async function runCode(
 		setup.value.dispose();
 		const started = run(() =>
 			ctx.evalCode(
-				`(async () => { const value = await (async () => {\n${code}\n})(); return typeof value === "function" ? "!function" : value === undefined ? "" : JSON.stringify(value); })()`,
+				`(async () => { const stringify = JSON.stringify; const value = await (async () => {\n${code}\n})(); return typeof value === "function" ? "!function" : value === undefined ? "" : stringify(value); })()`,
 				"execute.js",
 			),
 		);
@@ -245,9 +245,12 @@ export async function runCode(
 								// A probe error (return or await at top level, a missing
 								// global) means the program is not a bare function.
 								if ("value" in probe) {
-									const bareFunction =
-										probeCtx.typeof(probe.value) === "function";
-									probe.value.dispose();
+									let bareFunction = false;
+									try {
+										bareFunction = probeCtx.typeof(probe.value) === "function";
+									} finally {
+										probe.value.dispose();
+									}
 									if (bareFunction) return fail("program_is_a_function");
 								} else probe.error.dispose();
 							} finally {
