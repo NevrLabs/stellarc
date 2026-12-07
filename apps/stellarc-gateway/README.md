@@ -203,12 +203,15 @@ live provider rollout is enabled by the fixture proof.
 
 ## Tool registry
 
-`/mcp` serves the built-in status tool and, when configured, the pinned
-`resend_list_domains` read. Set `GATEWAY_RESEND_ORG`,
-`GATEWAY_RESEND_CONNECTION`, and `GATEWAY_RESEND_SECRET` together. Grant the
-exact operation scope as well as `mcp:status`; the scope binds the org, server
-connection, and checked-in definition. Changing the connection identity or
-revision requires a new grant. The caller cannot select an upstream credential.
+`/mcp` serves `execute`, the built-in `stellarc_status` tool, and, when
+configured, the pinned `resend_list_domains` read. `DELETE /mcp` ends a bound
+MCP session under the same credential, session binding and denial audit rules
+as `POST /mcp`; other HTTP methods on `/mcp` are refused with 405. Set
+`GATEWAY_RESEND_ORG`, `GATEWAY_RESEND_CONNECTION`, and `GATEWAY_RESEND_SECRET`
+together. Grant the exact operation scope as well as `mcp:status`; the scope
+binds the org, server connection, and checked-in definition. Changing the
+connection identity or revision requires a new grant. The caller cannot select
+an upstream credential.
 
 ### Code mode
 

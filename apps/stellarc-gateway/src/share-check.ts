@@ -399,7 +399,7 @@ try {
 		{ ...rpc, "mcp-session-id": session },
 	);
 	assert.equal(called.status, 200);
-	assert.match(await called.text(), /LOCAL FIXTURE ONLY/);
+	assert.match(await called.text(), /configured-not-canary-verified/);
 	console.log("PASS pending-read-revocation-regrant-and-tool-isolation");
 
 	const authorize = gateway.store.authorize;
