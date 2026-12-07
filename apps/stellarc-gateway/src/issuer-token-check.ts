@@ -1069,7 +1069,7 @@ try {
 				}),
 			);
 			assert.equal(called.status, 200);
-			assert.match(await called.text(), /LOCAL FIXTURE ONLY/);
+			assert.match(await called.text(), /configured-not-canary-verified/);
 		},
 		8000,
 		"",
@@ -3682,7 +3682,11 @@ try {
 			// Control: nothing changes and the tool runs.
 			{
 				const { raw, runs } = await toolCall(await mint());
-				assert.match(raw, /LOCAL FIXTURE ONLY/, "control: the tool ran");
+				assert.match(
+					raw,
+					/configured-not-canary-verified/,
+					"control: the tool ran",
+				);
 				assert.equal(await countRuns(), runs + 1, "control: one run");
 			}
 			const revoke = async () => {
@@ -3693,7 +3697,7 @@ try {
 				const { raw, decided, runs } = await toolCall(await mint(), revoke);
 				assert.match(raw, /Tool denied or unavailable/, "the tool was denied");
 				assert.ok(
-					!/LOCAL FIXTURE ONLY/.test(raw),
+					!/configured-not-canary-verified/.test(raw),
 					"the tool ran on the admitted identity",
 				);
 				assert.equal(

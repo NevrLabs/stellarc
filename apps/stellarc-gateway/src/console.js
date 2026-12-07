@@ -48,6 +48,7 @@ async function refresh() {
 		$("workspace").hidden = false;
 		$("identity").textContent = state.principal.id;
 		$("provider").textContent = state.provider;
+		$("mcp").textContent = state.mcp;
 		notice(`Signed in · ${state.principal.org}`);
 		rows(
 			"principal-rows",

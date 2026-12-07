@@ -26,6 +26,7 @@ export function mcpGateway(
 	telemetry: Layer.Layer<never>,
 	memoMap: Layer.MemoMap,
 	integration?: ReturnType<typeof configuredIntegration>,
+	provider = "LOCAL FIXTURE ONLY",
 ) {
 	const current = new AsyncLocalStorage<Invocation>();
 	const visibility = McpServer.visibility(({ target }) =>
@@ -78,7 +79,7 @@ export function mcpGateway(
 		signal.throwIfAborted();
 		return {
 			service: "stellarc-gateway",
-			provider: "LOCAL FIXTURE ONLY",
+			provider,
 			actor: request.actor,
 			subject: request.subject,
 			org: request.org,
@@ -263,6 +264,11 @@ export function mcpGateway(
 				});
 		}),
 	).pipe(Layer.provide(visibility.layer));
+	const tools = [
+		"execute",
+		"stellarc_status",
+		...(integration && executor ? [integration.name] : []),
+	];
 	const sessions = new Map<string, { binding: string; expires: number }>();
 	const layer = McpServer.layerHttp({
 		name: "stellarc-gateway",
@@ -276,6 +282,7 @@ export function mcpGateway(
 	}).pipe(Layer.provideMerge(HttpRouter.layer), Layer.provideMerge(telemetry));
 	const handler = HttpRouter.toWebHandler(layer, { memoMap });
 	return {
+		tools,
 		async handler(request: Request, invocation: Invocation) {
 			const binding = JSON.stringify([
 				invocation.actor,
@@ -296,7 +303,8 @@ export function mcpGateway(
 			const created = response.headers.get("mcp-session-id");
 			if (created)
 				sessions.set(created, { binding, expires: Date.now() + 3600000 });
-			if (session && request.method === "DELETE") sessions.delete(session);
+			if (session && request.method === "DELETE" && response.ok)
+				sessions.delete(session);
 			return response;
 		},
 		dispose: handler.dispose,

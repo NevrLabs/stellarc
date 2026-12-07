@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createConnection } from "node:net";
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
@@ -443,6 +444,81 @@ try {
 	});
 	assert.equal(wrongOrigin.status, 403);
 	pass("mcp-exact-origin-not-host-only");
+	assert.equal(
+		(
+			await fetch(`${base}/mcp`, {
+				method: "GET",
+				headers: {
+					authorization: `Bearer ${raw.raw}`,
+					"mcp-protocol-version": "2025-11-25",
+					"mcp-session-id": mcpSession,
+				},
+			})
+		).status,
+		405,
+	);
+	const deniesBeforeDelete = (
+		await owner`SELECT count(*)::int AS n FROM gw_audit WHERE org='system' AND kind='call.deny' AND actor='anonymous'`
+	)[0].n;
+	const unauthenticatedDelete = await fetch(`${base}/mcp`, {
+		method: "DELETE",
+		headers: {
+			"mcp-protocol-version": "2025-11-25",
+			"mcp-session-id": mcpSession,
+		},
+	});
+	assert.equal(unauthenticatedDelete.status, 401);
+	await unauthenticatedDelete.text();
+	assert.equal(
+		(
+			await owner`SELECT count(*)::int AS n FROM gw_audit WHERE org='system' AND kind='call.deny' AND actor='anonymous'`
+		)[0].n,
+		deniesBeforeDelete + 1,
+		"unauthenticated DELETE /mcp must be durably audited",
+	);
+	const foreignDelete = await fetch(`${base}/mcp`, {
+		method: "DELETE",
+		headers: {
+			authorization: `Bearer ${other.raw}`,
+			"mcp-protocol-version": "2025-11-25",
+			"mcp-session-id": mcpSession,
+		},
+	});
+	assert.equal(foreignDelete.status, 404);
+	await foreignDelete.text();
+	const unknownDelete = await fetch(`${base}/mcp`, {
+		method: "DELETE",
+		headers: {
+			authorization: `Bearer ${raw.raw}`,
+			"mcp-protocol-version": "2025-11-25",
+			"mcp-session-id": "unknown-session-id",
+		},
+	});
+	assert.equal(unknownDelete.status, 404);
+	await unknownDelete.text();
+	assert.equal(
+		(await rpc({ jsonrpc: "2.0", id: 11, method: "tools/list" })).status,
+		200,
+	);
+	const terminated = await fetch(`${base}/mcp`, {
+		method: "DELETE",
+		headers: {
+			authorization: `Bearer ${raw.raw}`,
+			"mcp-protocol-version": "2025-11-25",
+			"mcp-session-id": mcpSession,
+		},
+	});
+	assert.ok(
+		terminated.status === 200 || terminated.status === 204,
+		`expected 200 or 204 on bound DELETE /mcp, got ${terminated.status}`,
+	);
+	await terminated.text();
+	assert.equal(
+		(await rpc({ jsonrpc: "2.0", id: 12, method: "tools/list" })).status,
+		404,
+	);
+	mcpSession = "";
+	pass("mcp-delete-session-termination-binding-and-audit");
 	const modern = await fetch(`${base}/mcp`, {
 		method: "POST",
 		headers: {
@@ -558,6 +634,174 @@ try {
 		401,
 	);
 	pass("mcp-current-credential-revocation");
+	const consoleHtml = await (await fetch(`${base}/`)).text();
+	assert.match(consoleHtml, /id="mcp"/);
+	assert.doesNotMatch(consoleHtml, /Metadata only/);
+	const consoleJs = await (await fetch(`${base}/console.js`)).text();
+	assert.match(consoleJs, /\$\("mcp"\)\.textContent\s*=\s*state\.mcp/);
+	const fixtureHealth = await (await fetch(`${base}/health`)).json();
+	assert.equal(fixtureHealth.provider, "LOCAL FIXTURE ONLY");
+	await owner`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('operator','Stellarc operator','operator@identity.invalid',true,now(),now()) ON CONFLICT (id) DO NOTHING`;
+	await owner`INSERT INTO account(id,"userId","accountId","providerId","createdAt","updatedAt") VALUES ('linked-operator','operator','approved-sub','zitadel',now(),now()) ON CONFLICT (id) DO NOTHING`;
+	const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+	});
+	const jwk = {
+		...publicKey.export({ format: "jwk" }),
+		kid: "fixture",
+		alg: "RS256",
+		use: "sig",
+	};
+	let loginNonce = "";
+	const originalFetch = globalThis.fetch;
+	let operatorCookie = "";
+	globalThis.fetch = (async (
+		input: RequestInfo | URL,
+		options?: RequestInit,
+	) => {
+		const url = String(input);
+		if (url === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+		if (url !== `${issuer}/token`) return originalFetch(input, options);
+		const body = new URLSearchParams(String(options?.body ?? ""));
+		const verifier = body.get("code_verifier");
+		assert.ok(verifier);
+		assert.equal(
+			createHash("sha256").update(verifier).digest("base64url"),
+			loginNonce,
+		);
+		const seconds = Math.floor(Date.now() / 1000);
+		const encode = (v: unknown) =>
+			Buffer.from(JSON.stringify(v)).toString("base64url");
+		const unsigned = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({
+			iss: issuer,
+			sub: "approved-sub",
+			aud: "fixture",
+			nonce: loginNonce,
+			iat: seconds,
+			exp: seconds + 60,
+		})}`;
+		const sig = sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString(
+			"base64url",
+		);
+		return Response.json({
+			access_token: "PRIVATE_UPSTREAM_TOKEN",
+			id_token: `${unsigned}.${sig}`,
+			token_type: "Bearer",
+			expires_in: 60,
+		});
+	}) as typeof fetch;
+	try {
+		const loginStart = await app.handler(
+			new Request(`${origin}/auth/login`, {
+				method: "POST",
+				headers: { origin, "content-type": "application/json" },
+				body: "{}",
+			}),
+		);
+		assert.equal(loginStart.status, 200);
+		const loginUrl = new URL((await loginStart.json()).url);
+		loginNonce = loginUrl.searchParams.get("nonce") ?? "";
+		assert.ok(loginNonce);
+		const stateCookie = loginStart.headers
+			.getSetCookie()
+			.map((c) => c.split(";")[0])
+			.join("; ");
+		const loginCallback = await app.handler(
+			new Request(
+				`${origin}/api/auth/callback/zitadel?code=fixture&state=${loginUrl.searchParams.get("state")}&iss=${issuer}`,
+				{ headers: { cookie: stateCookie } },
+			),
+		);
+		assert.equal(loginCallback.status, 302);
+		operatorCookie =
+			loginCallback.headers
+				.getSetCookie()
+				.find((c) => c.includes("session_token="))
+				?.split(";")[0] ?? "";
+		assert.ok(operatorCookie, "operator session cookie missing");
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	const fixtureManage = await app.handler(
+		new Request(`${origin}/manage/status`, {
+			headers: { cookie: operatorCookie },
+		}),
+	);
+	assert.equal(fixtureManage.status, 200);
+	const fixtureManageJson = await fixtureManage.json();
+	assert.equal(fixtureManageJson.mcp, "execute, stellarc_status");
+	assert.doesNotMatch(fixtureManageJson.mcp, /resend_list_domains|Metadata/);
+	const liveApp = await gatewayApp({
+		GATEWAY_ORIGIN: origin,
+		GATEWAY_OIDC_ISSUER: issuer,
+		GATEWAY_OIDC_CLIENT: "fixture",
+		GATEWAY_OIDC_SECRET: "fixture-secret",
+		GATEWAY_AUTH_SECRET: config.secret,
+		GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
+		GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
+		GATEWAY_OIDC_JWKS: config.jwksUri,
+		GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
+		OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
+		GATEWAY_ENABLE_LIVE: "approved",
+		GATEWAY_PROVIDER_URL: "https://provider.invalid/v1/chat/completions",
+		GATEWAY_PROVIDER_MODEL: "glm-5.3",
+		GATEWAY_PROVIDER_SECRET: "fixture-provider-secret",
+		GATEWAY_MODEL_SHARE_ORG: "alpha",
+		GATEWAY_MODEL_SHARE_CONNECTION: "alpha-pool",
+		GATEWAY_RESEND_ORG: "alpha",
+		GATEWAY_RESEND_CONNECTION: "fixture-project",
+		GATEWAY_RESEND_SECRET: "fixture-resend-secret",
+	});
+	try {
+		const liveHealth = await (
+			await liveApp.handler(new Request(`${origin}/health`))
+		).json();
+		assert.equal(liveHealth.provider, "configured-not-canary-verified");
+		const liveStatus = await liveApp.handler(
+			new Request(`${origin}/mcp`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${other.raw}`,
+					"content-type": "application/json",
+					accept: "application/json, text/event-stream",
+					"mcp-protocol-version": "2026-07-28",
+					"mcp-method": "tools/call",
+					"mcp-name": "stellarc_status",
+				},
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id: 13,
+					method: "tools/call",
+					params: {
+						name: "stellarc_status",
+						arguments: {},
+						_meta: {
+							"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+							"io.modelcontextprotocol/clientCapabilities": {},
+						},
+					},
+				}),
+			}),
+		);
+		assert.equal(liveStatus.status, 200);
+		const liveStatusText = await liveStatus.text();
+		assert.match(liveStatusText, /configured-not-canary-verified/);
+		assert.doesNotMatch(liveStatusText, /LOCAL FIXTURE ONLY/);
+		const liveManage = await liveApp.handler(
+			new Request(`${origin}/manage/status`, {
+				headers: { cookie: operatorCookie },
+			}),
+		);
+		assert.equal(liveManage.status, 200);
+		const liveManageJson = await liveManage.json();
+		assert.equal(
+			liveManageJson.mcp,
+			"execute, stellarc_status, resend_list_domains",
+		);
+	} finally {
+		await liveApp.dispose();
+	}
+	pass("status-and-console-truthful-across-provider-and-mounted-tools");
 	console.log(
 		JSON.stringify({ checks, realOidc: false, provider: "LOCAL FIXTURE ONLY" }),
 	);

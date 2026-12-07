@@ -101,8 +101,8 @@ data: {"type":"message_stop"}
 const chatWire = 'data: {"choices":[]}\n\ndata: [DONE]\n\n';
 const sse = (wire: string) =>
 	new Response(wire, { headers: { "content-type": "text/event-stream" } });
-let messagesUpstream: () => Response | Promise<Response> = () =>
-	sse(messagesWire());
+let messagesUpstream: (signal?: AbortSignal) => Response | Promise<Response> =
+	() => sse(messagesWire());
 let countTokensUpstream: () => Response | Promise<Response> = () =>
 	Response.json({ input_tokens: 11, upstream_extra: "must-not-cross" });
 let chatUpstream: () => Response | Promise<Response> = () => sse(chatWire);
@@ -132,7 +132,8 @@ globalThis.fetch = ((input, init) => {
 		body: JSON.parse(bodyText),
 		bodyText,
 	});
-	if (endpoint === messagesEndpoint) return Promise.resolve(messagesUpstream());
+	if (endpoint === messagesEndpoint)
+		return Promise.resolve(messagesUpstream(init?.signal ?? undefined));
 	if (endpoint === countTokensEndpoint)
 		return Promise.resolve(countTokensUpstream());
 	return Promise.resolve(chatUpstream());
@@ -1765,6 +1766,147 @@ try {
 	console.log("PASS messages-only-config-and-default-alias");
 	console.log("PASS messages-one-mib-body-accepted-forwarded-byte-equal-json");
 	console.log("PASS messages-exact-32mib-body-accepted");
+
+	const deadlineGateway = await gatewayApp(
+		{
+			GATEWAY_ORIGIN: origin,
+			GATEWAY_OIDC_ISSUER: issuer,
+			GATEWAY_OIDC_CLIENT: "fixture",
+			GATEWAY_OIDC_SECRET: "fixture",
+			GATEWAY_AUTH_SECRET: config.secret,
+			GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
+			GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
+			GATEWAY_OIDC_JWKS: config.jwksUri,
+			GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
+			OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
+			GATEWAY_MESSAGES_PROVIDER_URL: messagesEndpoint,
+			GATEWAY_MESSAGES_PROVIDER_MODEL: upstreamMessagesModel,
+			GATEWAY_MESSAGES_MODEL_ALIAS: messagesAlias,
+			GATEWAY_MESSAGES_PROVIDER_SECRET: messagesSecret,
+			GATEWAY_ENABLE_LIVE: "approved",
+			GATEWAY_MODEL_SHARE_CONNECTION: "alpha-pool",
+			GATEWAY_MODEL_SHARE_ORG: "alpha",
+		},
+		{ requestDeadlineMs: 500 },
+	);
+	try {
+		const deadlinePolicy = deadlineGateway.messagesModelShares;
+		assert.ok(deadlinePolicy, "deadline messages share policy configured");
+		const deadlineAgent = await agent();
+		await deadlinePolicy.issue("operator", deadlineAgent.principal, 60, 2);
+		let beforeHeadersReached = false;
+		messagesUpstream = (signal) => {
+			beforeHeadersReached = true;
+			return new Promise<Response>((_, reject) => {
+				if (!signal) throw new Error("init signal missing");
+				const abort = () =>
+					reject(new DOMException("The operation was aborted.", "AbortError"));
+				if (signal.aborted) {
+					abort();
+					return;
+				}
+				signal.addEventListener("abort", abort, { once: true });
+			});
+		};
+		const beforeDeadlineRuns = await countRuns();
+		const beforeDeadlineSends = sendsTo(messagesEndpoint);
+		const beforeStarted = Date.now();
+		const beforeDeadline = await deadlineGateway.handler(
+			new Request(`${origin}/v1/messages`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${deadlineAgent.raw}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify(messagesPayload()),
+			}),
+		);
+		const beforeElapsed = Date.now() - beforeStarted;
+		const beforeDeadlineBody = await anthropicError(
+			beforeDeadline,
+			408,
+			"timeout_error",
+		);
+		assert.equal(beforeDeadlineBody.error.message, "request_deadline");
+		assert.equal(beforeHeadersReached, true);
+		assert.ok(
+			beforeElapsed < 5000,
+			`pre-headers deadline took ${beforeElapsed}ms`,
+		);
+		assert.equal(sendsTo(messagesEndpoint), beforeDeadlineSends + 1);
+		assert.equal(await countRuns(), beforeDeadlineRuns + 1);
+		const [beforeDeadlineRun] =
+			await owner`SELECT id, outcome FROM gw_run WHERE actor=${deadlineAgent.principal} ORDER BY started_at DESC LIMIT 1`;
+		assert.equal(beforeDeadlineRun.outcome, "cancelled");
+		const beforeDeadlineAudit =
+			await owner`SELECT kind FROM gw_audit WHERE payload->>'run'=${beforeDeadlineRun.id} AND kind IN ('call.completed','call.failed','call.cancelled')`;
+		assert.deepEqual(
+			beforeDeadlineAudit.map((row) => row.kind),
+			["call.cancelled"],
+		);
+
+		let afterDeadlineCancelled = false;
+		messagesUpstream = () =>
+			new Response(
+				new ReadableStream<Uint8Array>(
+					{
+						start(controller) {
+							controller.enqueue(encoder.encode(`${head}\n\n`));
+						},
+						cancel() {
+							afterDeadlineCancelled = true;
+						},
+					},
+					{ highWaterMark: 0 },
+				),
+				{ headers: { "content-type": "text/event-stream" } },
+			);
+		const afterDeadlineRuns = await countRuns();
+		const afterDeadlineSends = sendsTo(messagesEndpoint);
+		const afterStarted = Date.now();
+		const afterDeadline = await deadlineGateway.handler(
+			new Request(`${origin}/v1/messages`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${deadlineAgent.raw}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify(messagesPayload()),
+			}),
+		);
+		assert.equal(afterDeadline.status, 200);
+		const afterOutput = await afterDeadline.text();
+		const afterElapsed = Date.now() - afterStarted;
+		assert.match(afterOutput, /event: message_start/);
+		assert.ok(
+			afterOutput.endsWith(
+				'event: error\ndata: {"type":"error","error":{"type":"timeout_error","message":"request_deadline"}}\n\n',
+			),
+			`unexpected post-headers deadline stream: ${afterOutput}`,
+		);
+		assert.ok(!afterOutput.includes("message_stop"));
+		assert.ok(
+			afterElapsed < 5000,
+			`post-headers deadline took ${afterElapsed}ms`,
+		);
+		assert.equal(afterDeadlineCancelled, true);
+		assert.equal(sendsTo(messagesEndpoint), afterDeadlineSends + 1);
+		assert.equal(await countRuns(), afterDeadlineRuns + 1);
+		const afterRunId = afterDeadline.headers.get("x-stellarc-run-id");
+		assert.equal(await outcomeOf(afterRunId), "cancelled");
+		const afterDeadlineAudit =
+			await owner`SELECT kind FROM gw_audit WHERE payload->>'run'=${afterRunId} AND kind IN ('call.completed','call.failed','call.cancelled')`;
+		assert.deepEqual(
+			afterDeadlineAudit.map((row) => row.kind),
+			["call.cancelled"],
+		);
+	} finally {
+		messagesUpstream = () => sse(messagesWire());
+		await deadlineGateway.dispose();
+	}
+	console.log(
+		"PASS messages-deadline-408-before-headers-and-native-frame-after-headers",
+	);
 } finally {
 	globalThis.fetch = originalFetch;
 	await app?.dispose();

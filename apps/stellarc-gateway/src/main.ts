@@ -62,6 +62,7 @@ export async function gatewayApp(
 		issuerFetch,
 		issuerDecisionTtlMs,
 		issuerVerifyDate,
+		requestDeadlineMs = 30000,
 	}: {
 		unsharedStreamFixture?: boolean;
 		/** Fixture-only issuer transport; production uses global fetch. */
@@ -71,6 +72,7 @@ export async function gatewayApp(
 		) => Promise<Response>;
 		issuerDecisionTtlMs?: number;
 		issuerVerifyDate?: () => Date | undefined;
+		requestDeadlineMs?: number;
 	} = {},
 ) {
 	const required = (key: string) => {
@@ -215,6 +217,10 @@ export async function gatewayApp(
 		...(providerUrl ? ["/v1/chat/completions"] : []),
 		...(messagesRoute ? ["/v1/messages", "/v1/messages/count_tokens"] : []),
 	];
+	const providerMode =
+		providerEnabled && (providerUrl || messagesRoute)
+			? "configured-not-canary-verified"
+			: "LOCAL FIXTURE ONLY";
 	const integration = configuredIntegration(env);
 	const pool = new Pool({
 		connectionString: required("GATEWAY_DATABASE_URL"),
@@ -301,7 +307,7 @@ export async function gatewayApp(
 	const finalizers = new Set<Promise<void>>();
 	const requests = new Set<Promise<Response>>();
 	const authorities = new Set<Promise<void>>();
-	const mcp = mcpGateway(origin, telemetry, memoMap, integration);
+	const mcp = mcpGateway(origin, telemetry, memoMap, integration, providerMode);
 	const exportLoop = runtime.runFork(
 		Effect.forever(
 			Effect.tryPromise(() => audit.exportOnce()).pipe(
@@ -550,10 +556,7 @@ export async function gatewayApp(
 				{
 					service: "stellarc-gateway",
 					status: "ready",
-					provider:
-						env.GATEWAY_PROVIDER_URL || messagesRoute
-							? "configured-not-canary-verified"
-							: "LOCAL FIXTURE ONLY",
+					provider: providerMode,
 					providerRoutes: configuredProviderPaths,
 				},
 				{ headers },
@@ -591,7 +594,7 @@ export async function gatewayApp(
 		if (request.signal.aborted) abort.abort();
 		const timer = setTimeout(
 			() => abort.abort(new Denied(408, "request_deadline")),
-			30000,
+			requestDeadlineMs,
 		);
 		const lease = { bytes: 0 };
 		let released = false;
@@ -726,13 +729,11 @@ export async function gatewayApp(
 										delegations,
 										audit: state[0] ?? null,
 										provider:
-											env.GATEWAY_PROVIDER_URL || messagesRoute
-												? "Configured — live canary not verified"
-												: "Local fixture — no inference",
+											providerMode === "LOCAL FIXTURE ONLY"
+												? "Local fixture — no inference"
+												: "Configured — live canary not verified",
 										providerRoutes: configuredProviderPaths,
-										mcp: integration
-											? "Metadata and scoped Resend read"
-											: "Metadata tool only",
+										mcp: mcp.tools.join(", "),
 										origin,
 									},
 									{ headers },
@@ -835,19 +836,27 @@ export async function gatewayApp(
 								org = decision.principal.org;
 								if (typeof org !== "string")
 									throw new Denied(403, "org_required");
-								const payload = await body(request, abort.signal, lease);
-								if (request.method !== "POST")
-									throw new Denied(405, "post_required");
+								if (request.method !== "POST" && request.method !== "DELETE")
+									throw new Denied(405, "method_not_allowed");
+								const payload =
+									request.method === "POST"
+										? await body(request, abort.signal, lease)
+										: undefined;
 								const canReadIntegration =
 									integration !== undefined &&
 									org === integration.org &&
 									!delegation &&
 									decision.principal.permissions.includes(integration.scope);
 								const mcpRuns = new Set<string>();
+								const forwardedHeaders = new Headers(request.headers);
+								if (payload === undefined)
+									forwardedHeaders.delete("content-length");
 								const forwarded = new Request(`${origin}/mcp`, {
-									method: "POST",
-									headers: request.headers,
-									body: JSON.stringify(payload),
+									method: request.method,
+									headers: forwardedHeaders,
+									...(payload === undefined
+										? {}
+										: { body: JSON.stringify(payload) }),
 									signal: abort.signal,
 								});
 								const response = await mcp.handler(forwarded, {
@@ -1086,7 +1095,10 @@ export async function gatewayApp(
 							};
 							abort.signal.addEventListener("abort", cancelled, { once: true });
 							if (abort.signal.aborted) cancelled();
-							if (abort.signal.aborted) throw new Denied(499, "cancelled");
+							if (abort.signal.aborted)
+								throw abort.signal.reason instanceof Denied
+									? abort.signal.reason
+									: new Denied(499, "cancelled");
 							await runtime.runPromise(
 								Metric.update(
 									Metric.counter("stellarc_gateway_requests_total"),
@@ -1157,7 +1169,9 @@ export async function gatewayApp(
 							}
 							if (abort.signal.aborted) {
 								void response.body?.cancel().catch(() => {});
-								throw new Denied(499, "cancelled");
+								throw abort.signal.reason instanceof Denied
+									? abort.signal.reason
+									: new Denied(499, "cancelled");
 							}
 							const result = await providerResponse(
 								response,
@@ -1194,6 +1208,8 @@ export async function gatewayApp(
 						},
 						catch: (error) => {
 							if (error instanceof Denied) return error;
+							if (abort.signal.aborted && abort.signal.reason instanceof Denied)
+								return abort.signal.reason;
 							if (
 								nativeMessagesPath(url.pathname) &&
 								error instanceof ProviderRoutingError
