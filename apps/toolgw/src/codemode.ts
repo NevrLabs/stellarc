@@ -258,7 +258,6 @@ export async function runCode(
 							// plain result rather than failing the whole run.
 						}
 					}
-					}
 					if (bytes(text) > codeLimits.valueBytes)
 						return fail("result_too_large");
 					return {
