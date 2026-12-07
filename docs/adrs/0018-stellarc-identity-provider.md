@@ -128,8 +128,8 @@ connection. It refuses a role that:
 
 - is superuser, bypasses row security, replicates, or can create roles or
   databases;
-- is a member of any other role, which includes the owner of any relation in
-  `public`;
+- is a member of any other role;
+- owns, or is a member of a role that owns, a relation in `public`;
 - can create schemas in the database, or objects in any schema outside the
   system ones;
 - has an effective schema list other than exactly `public`
@@ -231,14 +231,16 @@ is no exact time from a change to its effect:
 - A check that needs an answer after the change gets a new decision, joins one
   already in flight (which may have read the old state), or is refused if the
   issuer cannot be asked.
-- A check covered by an answer that arrived before the change keeps it for the
-  rest of its 60 seconds. An answer requested before the change but received
-  after it may have read the old state; its 60 seconds start when it arrives.
+- A check covered by an answer that arrived before the change keeps it until
+  the earlier of `expires_at` and 60 seconds after that answer arrived. An
+  answer requested before the change but received after it may have read the
+  old state; it is usable for the same span, counted from its arrival.
 - A check that has already passed is not recalled. Output already authorized
   is not withdrawn.
 
 A token still verifies until `exp` after its session ends. A fresh answer
-stays usable while the issuer is down, within the same bound. The Gateway's
+stays usable while the issuer is down, within the same bound; the proposed
+issuer pin (*Open*) adds a second cap on that reuse. The Gateway's
 admission lock makes its own write atomic; it does not make a decision atomic
 with later changes at the issuer. There is no sign-out route; the fixture ends
 a session by deleting its row.
@@ -490,13 +492,15 @@ Each item ends with what it blocks or gates.
     mismatch.
   - A token or decision whose instance id is not the pinned one is refused at
     once. A cached answer proves nothing about the issuer serving now, so
-    cached authority is bounded by a freshness proof: while the Gateway serves
-    cached answers it re-reads the issuer's instance id at least every N
-    seconds, and a changed id drops every cached answer at once. Until that
-    re-read, answers for the old instance can still be served, and tokens the
-    replacement issues are refused. If the issuer cannot be asked, it is
-    serving no one; cached answers keep their own bound. N is set when the
-    pin is built.
+    cached authority is capped at the earlier of its own deadline and the
+    last successful authenticated instance proof plus N seconds. The Gateway
+    renews that proof by re-reading the issuer's instance id at least every N
+    seconds while it serves cached answers. A failed read renews nothing. A
+    changed id drops every cached answer at once. So after a same-origin
+    replacement an old token with a still-usable cached grant is served for
+    at most N seconds past the last proof, and is refused once the proof
+    cannot be renewed; an outage ends cached reuse the same way. N is set
+    when the pin is built.
   - Principal ids and their stored subject include the binding. Existing `sa_`
     rows are quarantined: they keep their history and authorize nothing until
     an audited, positively verified rebind. A rebind is blocked until it says
@@ -504,9 +508,11 @@ Each item ends with what it blocks or gates.
   - At a cutover cached authority is dropped and old readers and writers are
     fenced. A rollback never revives an old binding.
 
-  The gate's tests: a running Gateway with warm caches refuses a same-origin
-  replacement within N seconds, accepts a restore that keeps the id, and
-  never revives an old binding on rollback.
+  The gate's tests: a running Gateway with warm caches, holding an otherwise
+  reusable cached grant, refuses an otherwise valid old-instance token after a
+  same-origin replacement, and again once the proof cannot be renewed past
+  its deadline; it accepts a restore that keeps the id, and never revives an
+  old binding on rollback.
 
   **Gate: before any persistent or shared Gateway store accepts an issuer
   token. Step 4 runs on a disposable store.**
@@ -745,6 +751,8 @@ anything deployed.
 | R1 | GPT (`custom:9router:gpt`), read-only | `88ac2bd2` | Approve with fixes: 8 must, 8 should | [Verbatim report][r1] |
 | R2 | GPT, read-only, delta | `f5e04a0a` | Approve with fixes, do not merge as written: 5 must, 2 should; of R1, 1 closed and 15 partial | [Verbatim report][r2] |
 | R3 | GPT, read-only, closure | `58feb3e1` | Approve with fixes, do not merge as written: 1 must, 2 should; of the 23 earlier items, 7 closed and 16 not | [Verbatim report][r3] |
+| R4 | GPT, read-only, closure | `a938b99a` | Approve with fixes, do not merge as written: 2 must, 1 should; of 19 tracked items, 16 closed and 3 not; no new findings | [Verbatim report][r4] |
+| R5 | GPT, read-only, closure | pending | | |
 
 Where each finding is addressed in this revision. Addressed is the author's
 claim; whether it is closed is the reviewer's to judge.
@@ -785,6 +793,7 @@ claim; whether it is closed is the reviewer's to judge.
 [r1]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7461323137
 [r2]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7463518166
 [r3]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7465806025
+[r4]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7470413007
 [apps]: ../../apps/stellarc-auth/src/apps.ts
 [issuer]: ../../apps/stellarc-auth/src/issuer.ts
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
