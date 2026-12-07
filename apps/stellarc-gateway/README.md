@@ -223,6 +223,11 @@ Tools sit under `tools.stellarc.status` and, when granted,
 `tools.resend.listDomains`. New operations should be added to code mode rather
 than as one more top-level MCP tool.
 
+A program is a function body: statements, `return` and top-level `await`. A
+bare function expression such as `async () => { ... }` (the Executor v1
+convention) is refused with `program_is_a_function` instead of silently
+returning `null`.
+
 The program runs in a fresh QuickJS (WASM) runtime with no `fetch`, `process`,
 timers or imports; a host tool call is its only way out. Each call is admitted,
 run-recorded, rechecked and settled exactly as the direct MCP tool, and

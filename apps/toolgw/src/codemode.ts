@@ -215,7 +215,7 @@ export async function runCode(
 		setup.value.dispose();
 		const started = run(() =>
 			ctx.evalCode(
-				`(async () => { const value = await (async () => {\n${code}\n})(); return JSON.stringify(value === undefined ? null : value); })()`,
+				`(async () => { const value = await (async () => {\n${code}\n})(); if (typeof value === "function") throw new Error("program_is_a_function"); return JSON.stringify(value === undefined ? null : value); })()`,
 				"execute.js",
 			),
 		);

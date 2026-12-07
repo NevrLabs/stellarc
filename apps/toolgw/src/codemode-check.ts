@@ -195,6 +195,13 @@ assert.equal(
 );
 const big = await execute(`return "x".repeat(${codeLimits.valueBytes + 1});`);
 assert.equal(big.error, "result_too_large");
+// A bare function expression (Executor v1's `async () => {...}` convention)
+// is a program that does nothing; refuse it instead of returning null.
+assert.equal(
+	(await execute("async () => { return 1; }")).error,
+	"Error: program_is_a_function",
+);
+assert.equal((await execute("return 1;")).value, 1);
 sends.length = 0;
 const bigInput = await execute(
 	`return await tools.fixture.echo({ value: "x".repeat(${codeLimits.valueBytes + 1}) });`,
