@@ -238,10 +238,14 @@ export async function runCode(
 						const probeCtx = runtime.newContext();
 						try {
 							const probe = run(() => probeCtx.evalCode(code, "probe.js"));
-							const bareFunction =
-								!probe.error && probeCtx.typeof(probe.value) === "function";
-							(probe.value ?? probe.error)?.dispose();
-							if (bareFunction) return fail("program_is_a_function");
+							// A probe error (return or await at top level, a missing
+							// global) means the program is not a bare function.
+							if ("value" in probe) {
+								const bareFunction =
+									probeCtx.typeof(probe.value) === "function";
+								probe.value.dispose();
+								if (bareFunction) return fail("program_is_a_function");
+							} else probe.error.dispose();
 						} finally {
 							probeCtx.dispose();
 						}
