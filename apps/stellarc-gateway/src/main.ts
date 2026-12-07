@@ -733,7 +733,15 @@ export async function gatewayApp(
 												? "Local fixture — no inference"
 												: "Configured — live canary not verified",
 										providerRoutes: configuredProviderPaths,
-										mcp: mcp.tools.join(", "),
+										// The mounted integration is listed only to the org that owns it.
+								mcp: mcp.tools
+									.filter(
+										(t) =>
+											!integration ||
+											t !== integration.name ||
+											integration.org === p.org,
+									)
+									.join(", "),
 										origin,
 									},
 									{ headers },

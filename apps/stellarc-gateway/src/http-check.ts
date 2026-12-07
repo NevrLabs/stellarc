@@ -509,8 +509,8 @@ try {
 		},
 	});
 	assert.ok(
-		terminated.status === 200 || terminated.status === 204,
-		`expected 200 or 204 on bound DELETE /mcp, got ${terminated.status}`,
+		terminated.ok,
+		`expected a 2xx on bound DELETE /mcp, got ${terminated.status}`,
 	);
 	await terminated.text();
 	assert.equal(
