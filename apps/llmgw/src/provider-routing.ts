@@ -427,9 +427,28 @@ export async function providerResponse(
 					const errorReader = upstream.body.getReader();
 					const errorChunks: Uint8Array[] = [];
 					let errorBytes = 0;
+					let errorReading: ReturnType<typeof errorReader.read> | undefined;
+					let rejectInterrupted!: (error: Error) => void;
+					const interrupted = new Promise<never>((_, reject) => {
+						rejectInterrupted = reject;
+					});
+					void interrupted.catch(() => {});
+					const cancel = () => {
+						rejectInterrupted(
+							control.signal.reason instanceof Error
+								? control.signal.reason
+								: new Error("aborted"),
+						);
+						void errorReader.cancel().catch(() => {});
+					};
+					control.signal.addEventListener("abort", cancel, { once: true });
 					try {
+						if (control.signal.aborted) cancel();
 						for (;;) {
-							const part = await errorReader.read();
+							errorReading = errorReader.read();
+							const part = await Promise.race([errorReading, interrupted]);
+							errorReading = undefined;
+							control.signal.throwIfAborted();
 							if (part.done) break;
 							errorBytes += part.value.byteLength;
 							if (errorBytes > 64 * 1024) break;
@@ -444,30 +463,49 @@ export async function providerResponse(
 							if (object(parsed)) body = parsed;
 						}
 					} finally {
+						control.signal.removeEventListener("abort", cancel);
 						void errorReader.cancel().catch(() => {});
+						await errorReading?.catch(() => {});
 						errorReader.releaseLock();
 					}
 				}
 			} catch {
+				if (control.signal.aborted) control.signal.throwIfAborted();
 				body = {};
 			}
-			quota = control.classifyQuota(upstream.status, upstream.headers, body);
+			const safeHeaders = new Headers();
+			upstream.headers.forEach((value, name) => {
+				if (
+					name === "date" ||
+					name === "retry-after" ||
+					name.startsWith("ratelimit-") ||
+					name.startsWith("x-ratelimit-") ||
+					name.startsWith("x-rate-limit-")
+				)
+					safeHeaders.set(name, value);
+			});
+			quota = control.classifyQuota(upstream.status, safeHeaders, body);
 		}
 		stop();
-		const retry = upstream.headers.get("retry-after") ?? "";
+		const retry =
+			upstream.headers.get("retry-after") ??
+			upstream.headers.get("ratelimit-reset") ??
+			"";
 		const headerRetry = /^\d{1,6}$/.test(retry) ? retry : undefined;
 		if (quota) {
 			const now = control.now?.() ?? Date.now();
-			let retryAfter = headerRetry;
 			let resetAt = quota.resetAt;
 			if (resetAt === undefined && headerRetry)
 				resetAt = now + Number(headerRetry) * 1000;
-			if (resetAt !== undefined)
-				retryAfter = String(Math.max(1, Math.ceil((resetAt - now) / 1000)));
-			throw new ProviderRoutingError(429, "quota_exhausted", retryAfter, {
-				...(resetAt === undefined ? {} : { resetAt }),
-				scope: quota.scope,
-			});
+			if (resetAt !== undefined && resetAt > now) {
+				const retryAfter = String(
+					Math.max(1, Math.ceil((resetAt - now) / 1000)),
+				);
+				throw new ProviderRoutingError(429, "quota_exhausted", retryAfter, {
+					resetAt,
+					scope: quota.scope,
+				});
+			}
 		}
 		throw new ProviderRoutingError(
 			upstream.status === 429 ? 429 : 502,
@@ -704,10 +742,10 @@ export async function providerResponse(
 				)
 					value.message.model = control.rewriteModel.to;
 				if (
-					rewriteUnconditional &&
-					value.type === "response.completed" &&
 					object(value.response) &&
-					typeof value.response.model === "string"
+					typeof value.response.model === "string" &&
+					(rewriteUnconditional ||
+						value.response.model === control.rewriteModel.from)
 				)
 					value.response.model = control.rewriteModel.to;
 			}

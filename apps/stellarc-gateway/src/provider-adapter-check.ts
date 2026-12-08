@@ -151,6 +151,14 @@ await assert.rejects(
 	}),
 	{ message: "Invalid adapter model configuration" },
 );
+await assert.rejects(
+	gatewayApp({
+		...env,
+		GATEWAY_MESSAGES_PROVIDER_URL:
+			"https://messages-provider.invalid/v1/messages",
+	}),
+	{ message: "Invalid adapter model configuration" },
+);
 assert.equal(sends.length, 0);
 console.log("PASS adapter-and-legacy-config-modes-are-exclusive-zero-dispatch");
 
@@ -220,7 +228,13 @@ try {
 	const [revokedRow] =
 		await owner`SELECT revoked FROM gw_model_share WHERE id=${cliRevoked}`;
 	assert.equal(revokedRow.revoked, true);
-	console.log("PASS owner-only-model-share-cli-issue-revoke");
+	const [issueAudit] =
+		await owner`SELECT count(*)::int AS n FROM gw_audit WHERE org='alpha' AND kind='model_share.issue' AND actor='operator' AND subject=${a.principal} AND request=${cliShare} AND payload->>'share'=${cliShare}`;
+	assert.equal(issueAudit.n, 1);
+	const [revokeAudit] =
+		await owner`SELECT count(*)::int AS n FROM gw_audit WHERE org='alpha' AND kind='model_share.revoke' AND actor='operator' AND subject=${unshared.principal} AND request=${cliRevoked} AND payload->>'share'=${cliRevoked}`;
+	assert.equal(revokeAudit.n, 1);
+	console.log("PASS owner-only-model-share-cli-issue-revoke-audited");
 
 	const catalogResponse = await request(a, "/v1/models");
 	assert.equal(catalogResponse.status, 200);
@@ -249,6 +263,21 @@ try {
 		await chat(foreign),
 		await chat(unshared),
 		await request(a, "/v1/chat/completions", { stream: true, model: alias }),
+		await chat(a, { unsupported: true }),
+		await chat(a, { tools: [{ type: "web_search_preview" }] }),
+		await chat(a, {
+			messages: [
+				{
+					role: "user",
+					content: [
+						{
+							type: "image_url",
+							image_url: { url: "https://provider.invalid/image.png" },
+						},
+					],
+				},
+			],
+		}),
 	]) {
 		const body = await response.json();
 		assert.equal(typeof response.headers.get("x-request-id"), "string");
@@ -281,10 +310,8 @@ try {
 		new Response(
 			new ReadableStream<Uint8Array>({
 				pull(controller) {
-					if (splitAt === 19) {
-						controller.enqueue(encoder.encode(splitText.slice(0, splitAt)));
-						controller.enqueue(encoder.encode(splitText.slice(splitAt)));
-					}
+					controller.enqueue(encoder.encode(splitText.slice(0, splitAt)));
+					controller.enqueue(encoder.encode(splitText.slice(splitAt)));
 					controller.close();
 				},
 			}),
@@ -395,6 +422,54 @@ try {
 		},
 	});
 	console.log("PASS adapter-quota-structured-fixed-clock-reset");
+
+	upstream = () =>
+		Response.json(
+			{ error: { message: "provider raw detail", scope: "model" } },
+			{
+				status: 429,
+				headers: {
+					"ratelimit-reset": "30",
+					"content-type": "application/json",
+				},
+			},
+		);
+	const deltaQuota = await chat(a);
+	assert.equal(deltaQuota.status, 429);
+	assert.equal(deltaQuota.headers.get("retry-after"), "30");
+	assert.deepEqual(await deltaQuota.json(), {
+		error: {
+			message: "quota_exhausted",
+			type: "rate_limit_error",
+			code: "quota_exhausted",
+			scope: "model",
+			reset_at: new Date(1_700_000_000_000 + 30_000).toISOString(),
+		},
+	});
+	console.log("PASS adapter-quota-ietf-delta-reset-not-epoch");
+
+	upstream = () =>
+		Response.json(
+			{ error: { message: "provider raw detail", scope: "model" } },
+			{
+				status: 429,
+				headers: {
+					"x-ratelimit-reset": "30",
+					"content-type": "application/json",
+				},
+			},
+		);
+	const unknownReset = await chat(a);
+	assert.equal(unknownReset.status, 429);
+	assert.equal(unknownReset.headers.get("retry-after"), null);
+	assert.deepEqual(await unknownReset.json(), {
+		error: {
+			message: "upstream_failure",
+			type: "rate_limit_error",
+			code: "upstream_failure",
+		},
+	});
+	console.log("PASS adapter-quota-unknown-reset-stays-plain-429");
 	upstream = () => sse(emptyTerminal);
 
 	const heldShare = (

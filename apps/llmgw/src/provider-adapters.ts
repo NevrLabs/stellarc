@@ -229,9 +229,17 @@ function validateHttpAdapter(adapter: Adapter) {
 				!transport.fixedQuery.startsWith("?")))
 	)
 		configInvalid();
-	if (
-		transport.auth.kind === "api-key" &&
-		!["authorization", "x-api-key"].includes(transport.auth.header)
+	if (transport.auth.kind === "api-key") {
+		if (
+			!["authorization", "x-api-key"].includes(transport.auth.header) ||
+			!["bearer", "raw"].includes(transport.auth.scheme) ||
+			(transport.auth.header === "x-api-key" && transport.auth.scheme !== "raw")
+		)
+			configInvalid();
+	} else if (
+		transport.auth.kind !== "oauth" ||
+		transport.auth.header !== "authorization" ||
+		transport.auth.scheme !== "bearer"
 	)
 		configInvalid();
 }
@@ -537,11 +545,60 @@ export function sanitizeAdapterHeaders(
 	return headers;
 }
 
+const chatTopLevelFields = new Set([
+	"frequency_penalty",
+	"logit_bias",
+	"max_completion_tokens",
+	"max_tokens",
+	"messages",
+	"metadata",
+	"model",
+	"parallel_tool_calls",
+	"presence_penalty",
+	"response_format",
+	"seed",
+	"stop",
+	"stream",
+	"stream_options",
+	"temperature",
+	"tool_choice",
+	"tools",
+	"top_p",
+]);
+const inlineImageUrl =
+	/^data:image\/[A-Za-z0-9.+-]{1,64};base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function validateChatPayload(payload: Record<string, unknown>) {
+	if (Object.keys(payload).some((key) => !chatTopLevelFields.has(key)))
+		fail(400, "invalid_request");
+	if (
+		payload.tools !== undefined &&
+		(!Array.isArray(payload.tools) ||
+			payload.tools.some((tool) => !object(tool) || tool.type !== "function"))
+	)
+		fail(400, "invalid_request");
+	if (!Array.isArray(payload.messages)) return;
+	for (const message of payload.messages) {
+		if (!object(message) || !Array.isArray(message.content)) continue;
+		for (const part of message.content) {
+			if (!object(part) || part.type !== "image_url") continue;
+			const image = part.image_url;
+			const url =
+				typeof image === "string"
+					? image
+					: object(image)
+						? image.url
+						: undefined;
+			if (typeof url !== "string" || !inlineImageUrl.test(url))
+				fail(400, "invalid_request");
+		}
+	}
+}
+
 export function prepareAdapterRequest(
 	config: AdapterModelConfig,
 	path: string,
 	payload: unknown,
-	credential: (secretRef: string) => string | undefined,
 	org: string,
 ) {
 	const paths: Record<Wire, string> = {
@@ -573,6 +630,7 @@ export function prepareAdapterRequest(
 	const wire = adapter.wires[protocol];
 	if (!wire) fail(503, "unsupported_adapter_transport");
 	const input = payload as Record<string, unknown>;
+	if (protocol === "chat") validateChatPayload(input);
 	const call: Call = {
 		alias: selected.alias,
 		model: selected.upstreamModel,
@@ -593,31 +651,39 @@ export function prepareAdapterRequest(
 		!object(plan.body)
 	)
 		fail(502, "adapter_invalid_plan");
-	if (
-		binding.credential.kind !== "api-key" ||
-		transport.auth.kind !== "api-key"
-	)
-		fail(503, "credential_unavailable");
-	const secret = credential(
-		(binding.credential as { secretRef: string }).secretRef,
-	);
-	if (!secret || /[\r\n]/.test(secret)) fail(503, "credential_unavailable");
-	const headers = sanitizeAdapterHeaders(plan.headers);
-	const value =
-		transport.auth.scheme === "bearer"
-			? `Bearer ${secret as string}`
-			: (secret as string);
-	headers.set(transport.auth.header, value);
 	return {
 		endpoint: `${transport.origin}${plan.path}${transport.fixedQuery ?? ""}`,
 		protocol,
 		upstreamWire: plan.upstreamWire,
 		upstreamStream: plan.upstreamStream,
-		headers,
+		headers: plan.headers,
 		body: plan.body,
 		redirect: "error" as const,
 		adapter,
 		binding,
 		route: selected,
 	};
+}
+
+export function bindAdapterRequestCredentials(
+	prepared: ReturnType<typeof prepareAdapterRequest>,
+	credential: (secretRef: string) => string | undefined,
+) {
+	const transport = asHttpTransport(prepared.adapter);
+	if (
+		prepared.binding.credential.kind !== "api-key" ||
+		transport.auth.kind !== "api-key"
+	)
+		fail(503, "credential_unavailable");
+	const secret = credential(
+		(prepared.binding.credential as { secretRef: string }).secretRef,
+	);
+	if (!secret || /[\r\n]/.test(secret)) fail(503, "credential_unavailable");
+	const headers = sanitizeAdapterHeaders(prepared.headers);
+	const value =
+		transport.auth.scheme === "bearer"
+			? `Bearer ${secret as string}`
+			: (secret as string);
+	headers.set(transport.auth.header, value);
+	return { ...prepared, headers };
 }

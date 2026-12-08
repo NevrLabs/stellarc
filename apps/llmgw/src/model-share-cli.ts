@@ -31,7 +31,11 @@ async function main() {
 	if (!route) throw new Denied(404, "model_not_found");
 	const binding = adapterConnection(config, route.connection);
 	const providerRoute = adapterProviderRoute(config, route, route.wires[0]);
-	const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
+	const sql = postgres(ownerUrl, {
+		max: 2,
+		connect_timeout: 3,
+		onnotice: () => {},
+	});
 	const admissionRuntime = ManagedRuntime.make(
 		PgClient.layer({
 			url: Redacted.make(ownerUrl),
@@ -106,7 +110,13 @@ if (import.meta.main) {
 	} catch (error) {
 		let reason = "model_share_cli_failed";
 		if (error instanceof Denied) reason = error.reason;
-		else if (error instanceof Error) reason = error.message;
+		else if (
+			error instanceof Error &&
+			(error.message.startsWith("usage:") ||
+				error.message.startsWith("GATEWAY_") ||
+				error.message.startsWith("Invalid adapter model configuration"))
+		)
+			reason = error.message;
 		console.error(reason);
 		process.exit(1);
 	}

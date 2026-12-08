@@ -86,14 +86,14 @@ function classifyQuota(
 	const resetCandidates = [
 		safeHeaders.get("x-ratelimit-reset"),
 		safeHeaders.get("x-rate-limit-reset"),
-		safeHeaders.get("ratelimit-reset"),
 	];
 	let resetAt: number | undefined;
 	for (const candidate of resetCandidates) {
 		if (!candidate || !/^\d{1,16}$/.test(candidate)) continue;
 		const value = Number(candidate);
-		resetAt = value < 10_000_000_000 ? value * 1000 : value;
-		break;
+		if (value >= 1_000_000_000_000) resetAt = value;
+		else if (value >= 1_000_000_000) resetAt = value * 1000;
+		if (resetAt !== undefined) break;
 	}
 	const error = object(body.error) ? body.error : {};
 	const scopeText = typeof error.scope === "string" ? error.scope : "";

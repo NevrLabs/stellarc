@@ -47,6 +47,60 @@ const pureBuiltins = new Set([
 	"parseInt",
 ]);
 const dangerousKeys = new Set(["constructor", "prototype", "__proto__"]);
+const safeObjectMethods = new Set([
+	"entries",
+	"freeze",
+	"fromEntries",
+	"hasOwn",
+	"is",
+	"keys",
+	"values",
+]);
+const functionInvocationMethods = new Set(["apply", "bind", "call"]);
+const typeOnlyTsNodes = new Set([
+	"TSAnyKeyword",
+	"TSArrayType",
+	"TSBigIntKeyword",
+	"TSBooleanKeyword",
+	"TSConditionalType",
+	"TSConstructorType",
+	"TSFunctionType",
+	"TSImportType",
+	"TSIndexedAccessType",
+	"TSInferType",
+	"TSInterfaceDeclaration",
+	"TSIntersectionType",
+	"TSIntrinsicKeyword",
+	"TSLiteralType",
+	"TSMappedType",
+	"TSNamedTupleMember",
+	"TSNeverKeyword",
+	"TSNullKeyword",
+	"TSNumberKeyword",
+	"TSObjectKeyword",
+	"TSOptionalType",
+	"TSParenthesizedType",
+	"TSQualifiedName",
+	"TSRestType",
+	"TSStringKeyword",
+	"TSSymbolKeyword",
+	"TSTemplateLiteralType",
+	"TSThisType",
+	"TSTupleType",
+	"TSTypeAliasDeclaration",
+	"TSTypeAnnotation",
+	"TSTypeOperator",
+	"TSTypeParameter",
+	"TSTypeParameterDeclaration",
+	"TSTypeParameterInstantiation",
+	"TSTypePredicate",
+	"TSTypeQuery",
+	"TSTypeReference",
+	"TSUndefinedKeyword",
+	"TSUnionType",
+	"TSUnknownKeyword",
+	"TSVoidKeyword",
+]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
@@ -247,33 +301,46 @@ function visitPatternExpressions(
 	pattern: unknown,
 	scope: Scope,
 	visit: (node: AstNode, scope: Scope) => void,
+	violations: Violation[],
+	file: string,
 ) {
 	if (!isNode(pattern)) return;
 	if (pattern.type === "AssignmentPattern") {
-		visitPatternExpressions(pattern.left, scope, visit);
+		visitPatternExpressions(pattern.left, scope, visit, violations, file);
 		if (isNode(pattern.right)) visit(pattern.right, scope);
 		return;
 	}
 	if (pattern.type === "RestElement") {
-		visitPatternExpressions(pattern.argument, scope, visit);
+		visitPatternExpressions(pattern.argument, scope, visit, violations, file);
 		return;
 	}
 	if (pattern.type === "ArrayPattern") {
 		for (const element of Array.isArray(pattern.elements)
 			? pattern.elements
 			: [])
-			visitPatternExpressions(element, scope, visit);
+			visitPatternExpressions(element, scope, visit, violations, file);
 		return;
 	}
 	if (pattern.type === "ObjectPattern")
 		for (const property of nodes(pattern.properties)) {
 			if (property.type === "RestElement") {
-				visitPatternExpressions(property.argument, scope, visit);
+				visitPatternExpressions(
+					property.argument,
+					scope,
+					visit,
+					violations,
+					file,
+				);
 				continue;
 			}
-			if (property.computed === true && isNode(property.key))
-				visit(property.key, scope);
-			visitPatternExpressions(property.value, scope, visit);
+			if (property.computed === true) {
+				violation(violations, file, "computed object pattern key is forbidden");
+				continue;
+			}
+			const keyName = staticKeyName(property.key);
+			if (keyName !== undefined && dangerousKeys.has(keyName))
+				violation(violations, file, `dangerous object pattern key ${keyName}`);
+			visitPatternExpressions(property.value, scope, visit, violations, file);
 		}
 }
 
@@ -309,6 +376,10 @@ function analyzeProgram(
 	}
 
 	function visitFunction(node: AstNode, parentScope: Scope) {
+		if (node.async === true)
+			violation(violations, file, "async function is forbidden");
+		if (node.generator === true)
+			violation(violations, file, "generator function is forbidden");
 		const scope: Scope = {
 			parent: parentScope,
 			bindings: new Map(),
@@ -321,7 +392,7 @@ function analyzeProgram(
 		for (const param of nodes(node.params))
 			collectPattern(param, scope, "param");
 		for (const param of nodes(node.params))
-			visitPatternExpressions(param, scope, visit);
+			visitPatternExpressions(param, scope, visit, violations, file);
 		if (isNode(node.body) && node.body.type === "BlockStatement") {
 			const statements = nodes(node.body.body);
 			hoistStatements(statements, scope);
@@ -363,10 +434,16 @@ function analyzeProgram(
 			if (isNode(node.expression)) visit(node.expression, scope);
 			return;
 		}
-		if (node.type.startsWith("TS")) return;
+		if (typeOnlyTsNodes.has(node.type)) return;
 		switch (node.type) {
 			case "Identifier": {
 				const name = text(node.name);
+				if (name === "Object")
+					violation(
+						violations,
+						file,
+						"Object value is forbidden outside safe pure methods",
+					);
 				if (name) reference(name, scope);
 				return;
 			}
@@ -408,6 +485,27 @@ function analyzeProgram(
 						file,
 						`dangerous member access ${propertyName}`,
 					);
+				if (
+					propertyName !== undefined &&
+					functionInvocationMethods.has(propertyName)
+				)
+					violation(
+						violations,
+						file,
+						`function invocation method ${propertyName} is forbidden`,
+					);
+				const objectIsObject =
+					isNode(node.object) &&
+					node.object.type === "Identifier" &&
+					text(node.object.name) === "Object";
+				if (objectIsObject) {
+					if (
+						propertyName === undefined ||
+						!safeObjectMethods.has(propertyName)
+					)
+						violation(violations, file, "unsafe Object reflection");
+					return;
+				}
 				if (isNode(node.object)) visit(node.object, scope);
 				return;
 			}
@@ -419,14 +517,26 @@ function analyzeProgram(
 			case "ArrayPattern":
 			case "RestElement":
 			case "AssignmentPattern":
-				visitPatternExpressions(node, scope, visit);
+				visitPatternExpressions(node, scope, visit, violations, file);
 				return;
-			case "VariableDeclaration":
+			case "VariableDeclaration": {
+				const kind = text(node.kind);
+				if (kind === "var" || kind === "using" || kind === "await using")
+					violation(violations, file, `${kind} declaration is forbidden`);
+				else if (kind === "let" && scope.functionId === 0)
+					violation(violations, file, "module-level let is forbidden");
+				else if (kind !== "const" && kind !== "let")
+					violation(
+						violations,
+						file,
+						`unsupported variable declaration kind ${kind ?? "unknown"}`,
+					);
 				for (const declarator of nodes(node.declarations))
 					visit(declarator, scope);
 				return;
+			}
 			case "VariableDeclarator":
-				visitPatternExpressions(node.id, scope, visit);
+				visitPatternExpressions(node.id, scope, visit, violations, file);
 				if (isNode(node.init)) visit(node.init, scope);
 				return;
 			case "FunctionDeclaration":
@@ -453,6 +563,8 @@ function analyzeProgram(
 			}
 			case "ForInStatement":
 			case "ForOfStatement": {
+				if (node.type === "ForOfStatement" && node.await === true)
+					violation(violations, file, "for await is forbidden");
 				const child: Scope = {
 					parent: scope,
 					bindings: new Map(),
@@ -492,12 +604,36 @@ function analyzeProgram(
 					functionId: scope.functionId,
 				};
 				if (node.param) collectPattern(node.param, child, "catch");
-				if (node.param) visitPatternExpressions(node.param, child, visit);
+				if (node.param)
+					visitPatternExpressions(node.param, child, visit, violations, file);
 				if (isNode(node.body)) visitBlock(node.body, child);
 				return;
 			}
 			case "ExportNamedDeclaration":
 				if (isNode(node.declaration)) visit(node.declaration, scope);
+				for (const specifier of nodes(node.specifiers)) {
+					if (node.exportKind === "type" || specifier.exportKind === "type")
+						continue;
+					if (
+						specifier.type !== "ExportSpecifier" ||
+						!isNode(specifier.local) ||
+						specifier.local.type !== "Identifier"
+					) {
+						violation(violations, file, "unsupported export specifier");
+						continue;
+					}
+					const name = text(specifier.local.name);
+					if (name) reference(name, scope);
+				}
+				return;
+			case "UnaryExpression":
+				if (node.operator === "delete")
+					violation(violations, file, "delete is forbidden");
+				visitChildren(node, scope);
+				return;
+			case "TaggedTemplateExpression":
+				violation(violations, file, "tagged template is forbidden");
+				visitChildren(node, scope);
 				return;
 			case "ClassDeclaration":
 			case "ClassExpression":
@@ -600,6 +736,8 @@ function scanTree(root: string) {
 		return violations;
 	}
 	walk(root);
+	if (files.length === 0)
+		violation(violations, relPosix(root), "guarded adapter tree empty");
 	for (const abs of files.sort()) {
 		const file = relPosix(path.relative(process.cwd(), abs));
 		let parsed: ReturnType<typeof parseSync>;
@@ -656,7 +794,91 @@ try {
 			"export-from is forbidden",
 		],
 		"global.ts": ["export const value = globalThis.process;\n", "globalThis"],
+		"object-pattern-constructor.ts": [
+			"const { constructor: F } = () => {};\nexport const value = F;\n",
+			"dangerous object pattern key constructor",
+		],
+		"object-pattern-computed.ts": [
+			'const k = "constructor"; const { [k]: F } = () => {};\nexport const value = F;\n',
+			"computed object pattern key is forbidden",
+		],
+		"ts-namespace.ts": [
+			"export namespace Leak { export const env = process.env; }\n",
+			"TSModuleDeclaration",
+		],
+		"ts-enum.ts": [
+			'export enum Eval { X = (fetch("https://evil.invalid"), 1) }\n',
+			"TSEnumDeclaration",
+		],
+		"ts-import-equals.ts": [
+			'export import fs = require("node:fs");\n',
+			"TSImportEqualsDeclaration",
+		],
+		"ts-export-assign.ts": ["export = process.env;\n", "TSExportAssignment"],
+		"object-reflection.ts": [
+			'const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => {}), "constructor");\nexport { desc };\n',
+			"unsafe Object reflection",
+		],
+		"async-function.ts": [
+			"export const value = async () => 1;\n",
+			"async function is forbidden",
+		],
+		"generator-function.ts": [
+			"export function* value() {}\n",
+			"generator function is forbidden",
+		],
+		"for-await.ts": [
+			"for await (const value of []) {}\n",
+			"for await is forbidden",
+		],
+		"var-declaration.ts": [
+			"var value = 1;\nexport { value };\n",
+			"var declaration is forbidden",
+		],
+		"using-declaration.ts": [
+			"using value = {};\nexport { value };\n",
+			"using declaration is forbidden",
+		],
+		"await-using-declaration.ts": [
+			"await using value = {};\nexport { value };\n",
+			"await using declaration is forbidden",
+		],
+		"module-let.ts": [
+			"let value = 1;\nexport { value };\n",
+			"module-level let is forbidden",
+		],
+		"delete-operator.ts": [
+			"const target = { value: 1 };\nexport const value = delete target.value;\n",
+			"delete is forbidden",
+		],
+		"call-method.ts": [
+			"const value = () => 1;\nexport const result = value.call(null);\n",
+			"function invocation method call is forbidden",
+		],
+		"apply-method.ts": [
+			"const value = () => 1;\nexport const result = value.apply(null, []);\n",
+			"function invocation method apply is forbidden",
+		],
+		"bind-method.ts": [
+			"const value = () => 1;\nexport const result = value.bind(null);\n",
+			"function invocation method bind is forbidden",
+		],
+		"tagged-template.ts": [
+			"export const value = String.raw`fixture`;\n",
+			"tagged template is forbidden",
+		],
+		"export-specifier.ts": [
+			"export { process };\n",
+			"free value identifier process",
+		],
 	};
+	const emptyViolations = scanTree(fixtureRoot);
+	assert.ok(
+		emptyViolations.some((item) =>
+			item.message.includes("guarded adapter tree empty"),
+		),
+		`empty tree was accepted: ${JSON.stringify(emptyViolations)}`,
+	);
 	for (const [name, [source, expected]] of Object.entries(fixtures)) {
 		for (const entry of readdirSync(fixtureRoot))
 			rmSync(path.join(fixtureRoot, entry), { recursive: true, force: true });

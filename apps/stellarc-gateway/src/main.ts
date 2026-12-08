@@ -32,6 +32,7 @@ import {
 	adapterConnection,
 	adapterProviderRoute,
 	adapterProviderRoutes,
+	bindAdapterRequestCredentials,
 	loadModelConfigFile,
 	prepareAdapterRequest,
 	validateAdapterModelConfig,
@@ -167,9 +168,17 @@ export async function gatewayApp(
 		messagesProviderSecret,
 	].some((value) => value !== undefined);
 	const modelConfigPath = env.GATEWAY_MODEL_CONFIG_PATH;
+	const legacyChatConfigured = [
+		providerUrl,
+		providerModel,
+		env.GATEWAY_MODEL_ALIAS,
+		providerSecret,
+		shareOrg,
+		shareProject,
+	].some((value) => value !== undefined);
 	if (
 		(modelConfigPath !== undefined || injectedModelConfig !== undefined) &&
-		(providerUrl !== undefined || messagesConfigured)
+		(legacyChatConfigured || messagesConfigured)
 	)
 		throw new Error("Invalid adapter model configuration");
 	if (modelConfigPath !== undefined && injectedModelConfig !== undefined)
@@ -747,6 +756,10 @@ export async function gatewayApp(
 			controllers.delete(abort);
 			request.signal.removeEventListener("abort", disconnect);
 		};
+		let finishModelCall:
+			| ((outcome: "completed" | "cancelled" | "failed") => Promise<void>)
+			| undefined;
+		let cleanupModelCall: (() => void) | undefined;
 		try {
 			const parent = trace(request.headers);
 			let runId: string | undefined;
@@ -1160,6 +1173,9 @@ export async function gatewayApp(
 							data = candidate;
 							let plan:
 								| ReturnType<typeof prepareProviderRequest>
+								| ReturnType<typeof bindAdapterRequestCredentials>
+								| undefined;
+							let preparedAdapterRequest:
 								| ReturnType<typeof prepareAdapterRequest>
 								| undefined;
 							let adapterState: (typeof adapterStates)[number] | undefined;
@@ -1185,19 +1201,17 @@ export async function gatewayApp(
 											: undefined,
 								);
 							} else if (adapterConfig && chat) {
-								const adapterPlan = prepareAdapterRequest(
+								preparedAdapterRequest = prepareAdapterRequest(
 									adapterConfig,
 									"/v1/chat/completions",
 									data,
-									(secretRef) => env[secretRef],
 									llmOrg,
 								);
-								plan = adapterPlan;
 								adapterState = adapterStates.find(
 									(state) =>
-										state.item.alias === adapterPlan.route.alias &&
+										state.item.alias === preparedAdapterRequest?.route.alias &&
 										state.binding.connection ===
-											adapterPlan.binding.connection &&
+											preparedAdapterRequest.binding.connection &&
 										state.wire === "chat",
 								);
 								if (!adapterState) throw new Denied(503, "unavailable");
@@ -1284,6 +1298,7 @@ export async function gatewayApp(
 							const finishCall = (
 								outcome: "completed" | "cancelled" | "failed",
 							) => settle(callRunId, outcome);
+							finishModelCall = finishCall;
 							const share = admitted.modelShare?.share;
 							const callAbort = new AbortController();
 							const propagateAbort = () => callAbort.abort(abort.signal.reason);
@@ -1291,20 +1306,22 @@ export async function gatewayApp(
 								once: true,
 							});
 							if (abort.signal.aborted) propagateAbort();
-							const releaseCall = () => {
-								abort.signal.removeEventListener("abort", propagateAbort);
-								release();
-							};
 							const cancelled = () => {
-								void finishCall("cancelled")
-									.catch(() => {})
-									.finally(release);
+								void finishCall("cancelled").catch(() => {});
 							};
 							abort.signal.addEventListener("abort", cancelled, { once: true });
 							if (abort.signal.aborted) cancelled();
+							const cleanupCall = () => {
+								abort.signal.removeEventListener("abort", propagateAbort);
+								abort.signal.removeEventListener("abort", cancelled);
+								if (finishModelCall === finishCall) finishModelCall = undefined;
+								if (cleanupModelCall === cleanupCall)
+									cleanupModelCall = undefined;
+							};
+							cleanupModelCall = cleanupCall;
 							if (abort.signal.aborted)
-								throw abort.signal.reason instanceof Denied
-									? abort.signal.reason
+								throw callAbort.signal.reason instanceof Denied
+									? callAbort.signal.reason
 									: new Denied(499, "cancelled");
 							await runtime.runPromise(
 								Metric.update(
@@ -1340,12 +1357,18 @@ export async function gatewayApp(
 								callAbort.signal.throwIfAborted();
 							};
 							let response: Response;
-							if (plan) {
+							if (preparedAdapterRequest) {
 								await authorize();
+								plan = bindAdapterRequestCredentials(
+									preparedAdapterRequest,
+									(secretRef) => env[secretRef],
+								);
+							} else if (plan) await authorize();
+							if (plan) {
 								response = await fetch(plan.endpoint, {
 									method: "POST",
 									redirect: plan.redirect,
-									signal: abort.signal,
+									signal: callAbort.signal,
 									headers: plan.headers,
 									body: JSON.stringify(plan.body),
 								});
@@ -1376,8 +1399,8 @@ export async function gatewayApp(
 							}
 							if (callAbort.signal.aborted) {
 								void response.body?.cancel().catch(() => {});
-								throw abort.signal.reason instanceof Denied
-									? abort.signal.reason
+								throw callAbort.signal.reason instanceof Denied
+									? callAbort.signal.reason
 									: new Denied(499, "cancelled");
 							}
 							const result = await providerResponse(
@@ -1389,7 +1412,10 @@ export async function gatewayApp(
 									authorize,
 									finish: finishCall,
 									abort: () => callAbort.abort(),
-									settled: releaseCall,
+									settled: () => {
+										cleanupCall();
+										release();
+									},
 									structuredErrors: adapterState !== undefined,
 									...(adapterState
 										? {
@@ -1474,7 +1500,9 @@ export async function gatewayApp(
 						Effect.catch((error) =>
 							Effect.tryPromise({
 								try: async () => {
-									await finish(abort.signal.aborted ? "cancelled" : "failed");
+									await (finishModelCall ?? finish)(
+										abort.signal.aborted ? "cancelled" : "failed",
+									);
 									if (url.pathname.startsWith("/manage/"))
 										await store.securityEvent(
 											"management.deny",
@@ -1520,7 +1548,10 @@ export async function gatewayApp(
 				requestId,
 			);
 		} finally {
-			if (!transferred) release();
+			if (!transferred) {
+				cleanupModelCall?.();
+				release();
+			}
 		}
 	}
 	return {
