@@ -42,20 +42,38 @@ type ImportFact = {
 	zodValueNames: string[];
 };
 
+// What a file (and the whole tree) reads, aggregated so `main` can hold
+// every usage-derived allowlist to the definitions' actual surface.
+type UsageSets = {
+	zodMembersUsed: ReadonlySet<string>;
+	syntaxUsed: ReadonlySet<string>;
+	operatorsUsed: ReadonlySet<string>;
+	membersUsed: ReadonlySet<string>;
+};
+// The same keys while the walk is still recording into them.
+type MutableUsageSets = { [Key in keyof UsageSets]: Set<string> };
+
 type ScannedFile = {
 	absPath: string;
 	repoPath: string;
 	sha256: string;
 	valueImports: readonly string[];
-	zodMembersUsed: ReadonlySet<string>;
-};
+} & UsageSets;
 
 type ScanResult = {
 	files: Map<string, ScannedFile>;
 	rootModules: string[];
 	violations: Violation[];
-	zodMembersUsed: ReadonlySet<string>;
-};
+} & UsageSets;
+
+function emptyUsage(): MutableUsageSets {
+	return {
+		zodMembersUsed: new Set(),
+		syntaxUsed: new Set(),
+		operatorsUsed: new Set(),
+		membersUsed: new Set(),
+	};
+}
 
 type ManifestFileEntry = readonly [string, string];
 type ManifestDigestEntry = {
@@ -87,8 +105,9 @@ const pureBuiltins = new Set([
 // `_zod` is Zod's private internals object; `.run`/`.parse` on it execute the
 // schema's refinements and transforms, so it is banned on every member read and,
 // like the prototype keys, as a literal object key (`check({ _zod: … })`).
-// R4-M2: `__lookupGetter__`/`__lookupSetter__` hand back an accessor that
-// `__defineGetter__` can re-install on a module-level const's prototype.
+// R4-M2: `__lookupGetter__`/`__lookupSetter__` hand back an accessor function
+// that a thisArg callback (`Array.prototype.forEach(setter, cache)`) invokes
+// with a module-level const as the receiver, re-wiring its prototype.
 const dangerousKeys = new Set([
 	"constructor",
 	"prototype",
@@ -151,7 +170,70 @@ const zodBuilderMembers = new Set(["array", "string", "strictObject"]);
 // `register`) or hand out the unfrozen schema internals (`_def`). Banned on
 // every member read and as a destructuring key, like the async set: the
 // object is a prebuilt schema, so the zod-root rule cannot see it.
-const zodRegistryMembers = new Set(["meta", "describe", "register", "_def"]);
+// R5-N1: `def` is the public own property returning that same object.
+const zodRegistryMembers = new Set([
+	"meta",
+	"describe",
+	"register",
+	"_def",
+	"def",
+]);
+// R5: JavaScript itself is held to the same usage-derived rule. Each list is
+// exactly what the checked-in `integrations/**` definitions use, enforced on
+// every node in every file at every scope beside the explicit rules (which
+// keep their messages), and recomputed by the unused-entry check in `main`:
+// - `syntaxNodeTypes`: every AST node type the walk inspects. A regex or
+//   bigint `Literal` counts as `RegExpLiteral` / `BigIntLiteral`. Type
+//   positions are erased by the compiler and never inspected.
+// - `syntaxOperators`: every unary, binary, logical and assignment operator
+//   on `operatorNodeTypes`.
+// - `memberNamesRead`: every non-computed property name read as a member
+//   (`a.b`, `a?.b`) or as a destructuring key. Object-literal keys and type
+//   members are not reads.
+// Reproduce them with `--derive-usage`, which prints the three sets from the
+// real tree. Never widen a list to pass a fixture; rewrite the fixture.
+const syntaxNodeTypes = new Set([
+	"ArrayExpression",
+	"ArrowFunctionExpression",
+	"BinaryExpression",
+	"BlockStatement",
+	"CallExpression",
+	"ChainExpression",
+	"ConditionalExpression",
+	"ExportNamedDeclaration",
+	"Identifier",
+	"IfStatement",
+	"ImportDeclaration",
+	"ImportSpecifier",
+	"Literal",
+	"LogicalExpression",
+	"MemberExpression",
+	"ObjectExpression",
+	"Program",
+	"Property",
+	"ReturnStatement",
+	"TSAsExpression",
+	"UnaryExpression",
+	"VariableDeclaration",
+	"VariableDeclarator",
+]);
+const operatorNodeTypes = new Set([
+	"UnaryExpression",
+	"BinaryExpression",
+	"LogicalExpression",
+	"AssignmentExpression",
+]);
+const syntaxOperators = new Set(["!", "!==", "&&", "===", "typeof"]);
+const memberNamesRead = new Set([
+	"array",
+	"data",
+	"id",
+	"isArray",
+	"map",
+	"name",
+	"strictObject",
+	"string",
+]);
 // Keys whose values are TypeScript type positions. The compiler erases them,
 // so the walk marks their subtrees covered without visiting the children.
 // This is the only place a subtree is covered instead of walked.
@@ -563,7 +645,10 @@ type BindingKind =
 	| "function"
 	| "class"
 	| "import"
-	| "catch";
+	| "catch"
+	// R5: bound by a declarator initialised with a zod-rooted call, so the
+	// binding holds a prebuilt schema instance.
+	| "schema";
 
 type Scope = {
 	parent: Scope | undefined;
@@ -576,8 +661,7 @@ type AnalyzerState = {
 	violations: Violation[];
 	zodValueNames: Set<string>;
 	nextFunctionId: number;
-	zodMembersUsed: Set<string>;
-};
+} & MutableUsageSets;
 
 function bind(scope: Scope, name: string, kind: BindingKind) {
 	scope.bindings.set(name, kind);
@@ -719,6 +803,8 @@ function collectPattern(
 				state.file.repoPath,
 				`zod registry object-pattern key ${keyName}`,
 			);
+		// R5: a destructuring key is a property read under another syntax.
+		if (property.computed !== true && keyName) checkMemberRead(keyName, state);
 		collectPattern(property.value, scope, kind, state);
 	}
 }
@@ -740,8 +826,32 @@ function hoistStatements(
 		if (declaration.declare === true) continue;
 		if (declaration.type === "VariableDeclaration") {
 			const kind = declaration.kind === "let" ? "let" : "const";
-			for (const declarator of nodes(declaration.declarations))
-				collectPattern(declarator.id, scope, kind, state);
+			for (const declarator of nodes(declaration.declarations)) {
+				// R5: a declarator initialised by a zod-rooted call binds a
+				// prebuilt schema; destructuring one, directly or through a
+				// chain on it, hands out its internals (`~standard`, `def`)
+				// without a member read.
+				const schemaInit =
+					isNode(declarator.init) && zodCallInit(declarator.init, scope, state);
+				collectPattern(
+					declarator.id,
+					scope,
+					schemaInit ? "schema" : kind,
+					state,
+				);
+				if (
+					isNode(declarator.id) &&
+					(declarator.id.type === "ObjectPattern" ||
+						declarator.id.type === "ArrayPattern") &&
+					isNode(declarator.init) &&
+					schemaRooted(declarator.init, scope, state)
+				)
+					violation(
+						state.violations,
+						state.file.repoPath,
+						"zod schema binding may not be destructured",
+					);
+			}
 		} else if (declaration.type === "FunctionDeclaration") {
 			if (isNode(declaration.id)) {
 				const name = text(declaration.id.name);
@@ -912,6 +1022,57 @@ function zodRoot(callee: AstNode, scope: Scope, state: AnalyzerState): boolean {
 	return false;
 }
 
+// R5: `const schema = z.string()` — an initialiser that is a call whose callee
+// is zod-rooted, so the binding holds a prebuilt schema instance.
+function zodCallInit(
+	init: AstNode,
+	scope: Scope,
+	state: AnalyzerState,
+): boolean {
+	const unwrapped = unwrapExpression(init);
+	return (
+		unwrapped.type === "CallExpression" &&
+		isNode(unwrapped.callee) &&
+		zodRoot(unwrapped.callee, scope, state)
+	);
+}
+
+// R5: an expression that evaluates to a prebuilt schema: a zod-rooted call
+// (`z.string()`) or a plain chain rooted at a schema-typed binding
+// (`schema`, `schema.refine(...)`).
+function schemaRooted(
+	init: AstNode,
+	scope: Scope,
+	state: AnalyzerState,
+): boolean {
+	const unwrapped = unwrapExpression(init);
+	if (unwrapped.type === "Identifier") {
+		const name = text(unwrapped.name);
+		return name !== undefined && resolveBinding(scope, name)?.kind === "schema";
+	}
+	if (zodCallInit(unwrapped, scope, state)) return true;
+	if (
+		unwrapped.type === "MemberExpression" &&
+		unwrapped.computed !== true &&
+		isNode(unwrapped.object)
+	)
+		return schemaRooted(unwrapped.object, scope, state);
+	if (unwrapped.type === "CallExpression" && isNode(unwrapped.callee))
+		return schemaRooted(unwrapped.callee, scope, state);
+	return false;
+}
+
+// R5: the usage-derived member allowlist, on every non-computed read.
+function checkMemberRead(name: string, state: AnalyzerState) {
+	state.membersUsed.add(name);
+	if (!memberNamesRead.has(name))
+		violation(
+			state.violations,
+			state.file.repoPath,
+			`member name ${name} not used by any definition`,
+		);
+}
+
 function promiseConstructor(callee: AstNode): boolean {
 	const unwrapped = unwrapExpression(callee);
 	return unwrapped.type === "Identifier" && unwrapped.name === "Promise";
@@ -937,13 +1098,13 @@ function analyzeProgram(
 	file: ScannedFile,
 	imports: readonly ImportFact[],
 	violations: Violation[],
-): ReadonlySet<string> {
+): UsageSets {
 	const state: AnalyzerState = {
 		file,
 		violations,
 		zodValueNames: new Set(imports.flatMap((fact) => fact.zodValueNames)),
 		nextFunctionId: 1,
-		zodMembersUsed: new Set(),
+		...emptyUsage(),
 	};
 	const moduleScope: Scope = {
 		parent: undefined,
@@ -966,37 +1127,75 @@ function analyzeProgram(
 	const reach = (node: AstNode) => {
 		reached.add(node);
 	};
+	// R5-N2: plain non-node objects are descended as well as nodes here, in
+	// `checkCoverage`, in the flag check and in `visitChildValue`, so a future
+	// parser nesting a node inside one (`Literal.regex` is such an object
+	// today) is still covered and inspected.
 	const coverSubtree = (value: unknown) => {
-		const seen = new Set<AstNode>();
+		const seen = new Set<object>();
 		const walk = (item: unknown) => {
 			if (Array.isArray(item)) {
 				for (const child of item) walk(child);
 				return;
 			}
-			if (!isNode(item) || seen.has(item)) return;
+			if (!isRecord(item) || seen.has(item)) return;
 			seen.add(item);
-			reach(item);
+			if (isNode(item)) reach(item);
 			for (const child of Object.values(item)) walk(child);
 		};
 		walk(value);
 	};
+	// R5: the usage-derived syntax allowlists, at the walk entry beside the
+	// semantic flag check so no inspected node skips them. A regex or bigint
+	// literal is a `Literal` to the parser and refused under its ESTree name.
+	const syntaxType = (node: AstNode) => {
+		if (node.type !== "Literal") return node.type;
+		if (isRecord(node.regex)) return "RegExpLiteral";
+		if (typeof node.bigint === "string") return "BigIntLiteral";
+		return "Literal";
+	};
+	const inspectFields = (
+		owner: string,
+		value: Readonly<Record<string, unknown>>,
+		classified: ReadonlySet<string>,
+	) => {
+		for (const [key, item] of Object.entries(value)) {
+			if (["start", "end", "type", "name", "value", "raw"].includes(key))
+				continue;
+			if (typeof item === "boolean" || typeof item === "string") {
+				if (!classified.has(key))
+					violation(
+						violations,
+						file.repoPath,
+						`unclassified semantic field ${owner}.${key}`,
+					);
+			} else if (isRecord(item) && !isNode(item)) {
+				inspectFields(`${owner}.${key}`, item, classified);
+			}
+		}
+	};
 	const reachInspected = (node: AstNode) => {
 		reach(node);
+		const type = syntaxType(node);
+		state.syntaxUsed.add(type);
+		if (!syntaxNodeTypes.has(type))
+			violation(violations, file.repoPath, `unsupported syntax ${type}`);
+		if (operatorNodeTypes.has(node.type)) {
+			const operator = text(node.operator);
+			if (operator !== undefined) {
+				state.operatorsUsed.add(operator);
+				if (!syntaxOperators.has(operator))
+					violation(
+						violations,
+						file.repoPath,
+						`unsupported operator ${operator}`,
+					);
+			}
+		}
 		for (const key of typeOnlyKeys) if (key in node) coverSubtree(node[key]);
 		const rules = semanticFlags[node.type];
 		const classified = new Set(rules?.map((rule) => rule.field));
-		for (const [key, value] of Object.entries(node)) {
-			if (
-				!["start", "end", "type", "name", "value", "raw"].includes(key) &&
-				(typeof value === "boolean" || typeof value === "string") &&
-				!classified.has(key)
-			)
-				violation(
-					violations,
-					file.repoPath,
-					`unclassified semantic field ${node.type}.${key}`,
-				);
-		}
+		inspectFields(node.type, node, classified);
 		for (const rule of rules ?? []) {
 			const value = node[rule.field] ?? null;
 			if (!rule.safe.includes(value as boolean | string | null))
@@ -1008,15 +1207,15 @@ function analyzeProgram(
 		}
 	};
 	const checkCoverage = () => {
-		const traversed = new Set<AstNode>();
+		const traversed = new Set<object>();
 		const walk = (value: unknown) => {
 			if (Array.isArray(value)) {
 				for (const child of value) walk(child);
 				return;
 			}
-			if (!isNode(value) || traversed.has(value)) return;
+			if (!isRecord(value) || traversed.has(value)) return;
 			traversed.add(value);
-			if (!reached.has(value)) {
+			if (isNode(value) && !reached.has(value)) {
 				const position =
 					typeof value.start === "number" ? ` at ${value.start}` : "";
 				violation(
@@ -1029,6 +1228,8 @@ function analyzeProgram(
 		};
 		walk(program);
 	};
+	// R5: every callee position. A zod-rooted member read is legal only here.
+	const callCallees = new Set<AstNode>();
 
 	function reference(name: string, scope: Scope) {
 		if (!resolveBinding(scope, name) && !pureBuiltins.has(name))
@@ -1064,8 +1265,11 @@ function analyzeProgram(
 			violation(violations, file.repoPath, "async function is forbidden");
 		if (node.generator === true)
 			violation(violations, file.repoPath, "generator function is forbidden");
-		if (nodes(node.decorators).length !== 0)
-			violation(violations, file.repoPath, "decorators are forbidden");
+		// R5-N4: oxc-parser puts decorators on the parameter, not on the
+		// function; a Decorator node there is also caught by coverage.
+		for (const param of nodes(node.params))
+			if (nodes(param.decorators).length !== 0)
+				violation(violations, file.repoPath, "decorators are forbidden");
 		const scope: Scope = {
 			parent: parentScope,
 			bindings: new Map(),
@@ -1133,6 +1337,7 @@ function analyzeProgram(
 	function checkCall(node: AstNode, scope: Scope) {
 		if (!isNode(node.callee)) return;
 		const callee = unwrapExpression(node.callee);
+		callCallees.add(callee);
 		// M3: execution and async Zod methods. Async/spa are banned everywhere;
 		// parse/decode/encode execute arbitrary refinements and transforms, so
 		// they are banned at module load time alongside any other top-level call.
@@ -1315,6 +1520,8 @@ function analyzeProgram(
 				// and thisArg callbacks cannot reach a module-level const
 				// container.
 				if (node.computed !== true && propertyName !== undefined) {
+					// R5: the usage-derived member allowlist, on every read.
+					checkMemberRead(propertyName, state);
 					if (mutatingMemberCalls.has(propertyName))
 						violation(
 							violations,
@@ -1351,7 +1558,8 @@ function analyzeProgram(
 				// helper cannot run just because the chain is zod-rooted. The
 				// read is recorded as usage so `main` can hold the allowlist to
 				// the definitions' actual surface.
-				if (scope.functionId === 0 && zodRoot(node, scope, state)) {
+				const zodRooted = zodRoot(node, scope, state);
+				if (scope.functionId === 0 && zodRooted) {
 					state.zodMembersUsed.add(propertyName as string);
 					if (
 						propertyName === undefined ||
@@ -1363,6 +1571,15 @@ function analyzeProgram(
 							`non-declarative zod member ${propertyName} at top level`,
 						);
 				}
+				// R5: a zod-rooted expression is legal only as the callee of a
+				// call, so `const s = z.string` (a detached builder called later
+				// with a params object) is refused while `z.string()` stays legal.
+				if (zodRooted && !callCallees.has(node))
+					violation(
+						violations,
+						file.repoPath,
+						"zod-rooted expression used outside a call callee",
+					);
 				if (!zodNamespace && isNode(node.object)) visit(node.object, scope);
 				return;
 			}
@@ -1706,13 +1923,21 @@ function analyzeProgram(
 			for (const item of value) visitChildValue(item, scope);
 			return;
 		}
+		// R5-N2: descend into plain non-node objects (see coverSubtree).
+		if (!isRecord(value)) return;
 		if (isNode(value)) visit(value, scope);
+		else for (const item of Object.values(value)) visitChildValue(item, scope);
 	}
 
 	reachInspected(program);
 	for (const statement of body) visit(statement, moduleScope);
 	checkCoverage();
-	return state.zodMembersUsed;
+	return {
+		zodMembersUsed: state.zodMembersUsed,
+		syntaxUsed: state.syntaxUsed,
+		operatorsUsed: state.operatorsUsed,
+		membersUsed: state.membersUsed,
+	};
 }
 
 function parseAndGuardFile(
@@ -1728,7 +1953,7 @@ function parseAndGuardFile(
 		repoPath,
 		sha256: createHash("sha256").update(sourceBytes).digest("hex"),
 		valueImports: [],
-		zodMembersUsed: new Set(),
+		...emptyUsage(),
 	};
 	let parsed: ReturnType<typeof parseResult>;
 	try {
@@ -1757,15 +1982,10 @@ function parseAndGuardFile(
 		repoRoot,
 		violations,
 	);
-	const zodMembersUsed = analyzeProgram(
-		parsed.program,
-		file,
-		imports,
-		violations,
-	);
+	const usage = analyzeProgram(parsed.program, file, imports, violations);
 	return {
 		...file,
-		zodMembersUsed,
+		...usage,
 		valueImports: imports
 			.filter((fact) => !fact.typeOnly && fact.resolved !== undefined)
 			.map((fact) => fact.resolved as string),
@@ -1817,7 +2037,7 @@ function scanIntegrationTree(repoRoot: string, parser: ParserApi): ScanResult {
 			files: new Map(),
 			rootModules: [],
 			violations,
-			zodMembersUsed: new Set(),
+			...emptyUsage(),
 		};
 	}
 	const scanned = new Map<string, ScannedFile>();
@@ -1834,13 +2054,16 @@ function scanIntegrationTree(repoRoot: string, parser: ParserApi): ScanResult {
 		.sort();
 	if (rootModules.length === 0)
 		violation(violations, integrationsRel, "no integration modules found");
+	const union = (key: keyof UsageSets) =>
+		new Set([...scanned.values()].flatMap((file) => [...file[key]]));
 	return {
 		files: scanned,
 		rootModules,
 		violations,
-		zodMembersUsed: new Set(
-			[...scanned.values()].flatMap((file) => [...file.zodMembersUsed]),
-		),
+		zodMembersUsed: union("zodMembersUsed"),
+		syntaxUsed: union("syntaxUsed"),
+		operatorsUsed: union("operatorsUsed"),
+		membersUsed: union("membersUsed"),
 	};
 }
 
@@ -1981,21 +2204,30 @@ function checkDigestCoverage(
 	return violations;
 }
 
-// The allowlist is usage-derived: an entry no checked-in definition reads on a
-// top-level zod-rooted chain is unused surface, so it fails closed instead of
-// widening the list ahead of use.
-function unusedZodMembers(scan: ScanResult): Violation[] {
-	const unused = [...zodBuilderMembers].filter(
-		(name) => !scan.zodMembersUsed.has(name),
-	);
-	return unused.length
-		? [
-				{
-					file: integrationsRel,
-					message: `zod member allowlist entries unused by the integration definitions: ${unused.join(", ")}`,
-				},
-			]
-		: [];
+// Every allowlist is usage-derived: an entry no checked-in definition uses is
+// unused surface, so it fails closed instead of widening the list ahead of use.
+function unusedAllowlistEntries(scan: ScanResult): Violation[] {
+	const unused = (
+		label: string,
+		allow: ReadonlySet<string>,
+		used: ReadonlySet<string>,
+	): Violation[] => {
+		const names = [...allow].filter((name) => !used.has(name));
+		return names.length
+			? [
+					{
+						file: integrationsRel,
+						message: `${label} allowlist entries unused by the integration definitions: ${names.join(", ")}`,
+					},
+				]
+			: [];
+	};
+	return [
+		...unused("zod member", zodBuilderMembers, scan.zodMembersUsed),
+		...unused("syntax node type", syntaxNodeTypes, scan.syntaxUsed),
+		...unused("syntax operator", syntaxOperators, scan.operatorsUsed),
+		...unused("member name", memberNamesRead, scan.membersUsed),
+	];
 }
 
 function printAndExit(violations: readonly Violation[]): never {
@@ -2599,7 +2831,7 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"z.core.Doc compile inside a function",
 		{
-			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => z.core.Doc([], {}).write("return 1").compile()() };\n`,
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => new z.core.Doc([], {}).write("return 1").compile()() };\n`,
 		},
 		"zod namespace read inside a function",
 	);
@@ -2692,6 +2924,102 @@ function runNegativeCases(parser: ParserApi) {
 		},
 		"semantic flag VariableDeclaration.declare=true",
 	);
+	// Round 5 (R5-M1 … R5-M4): one seeded negative per escape and per new
+	// rule. Each names the rule that now refuses it; many also raise the
+	// older messages beside it, which is expected and left as is.
+	negativeScan(
+		parser,
+		"R5-M1 regex literal as module-level state",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const slot = /init/;\nexport const probe = { value: (input: string) => { const prev = slot.source; slot.compile(input); return prev; } };\n",
+		},
+		"unsupported syntax RegExpLiteral",
+	);
+	negativeScan(
+		parser,
+		"R5-M1 global regex lastIndex",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const counter = /./g;\nexport const probe = { value: (n: number) => { const prev = counter.lastIndex; counter.test(""); return prev; } };\n`,
+		},
+		"member name lastIndex not used by any definition",
+	);
+	negativeScan(
+		parser,
+		"R5-M2 schema.toJSONSchema inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nconst store: Record<string, unknown> = {};\nexport const probe = { value: (input: unknown) => { schema.toJSONSchema({ external: { defs: store, registry: { get: () => undefined } }, metadata: { get: () => ({ id: "slot", leaked: input }) } } as never); return store; } };\n`,
+		},
+		"member name toJSONSchema not used by any definition",
+	);
+	negativeScan(
+		parser,
+		"R5-M2 destructured ~standard",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => { const { "~standard": std } = schema; void std.validate("x"); return {}; } };\n`,
+		},
+		"member name ~standard not used by any definition",
+	);
+	negativeScan(
+		parser,
+		"R5-M3 detached zod builder",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst s = z.string;\nconst latch: { message?: string; error?: unknown } = { message: "unseen" };\nexport const probe = { value: () => { s(latch as never); return latch; } };\n`,
+		},
+		"zod-rooted expression used outside a call callee",
+	);
+	negativeScan(
+		parser,
+		"R5-M3 prebuilt schema builder method with a params object",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nconst latch: { message?: string; error?: unknown } = { message: "unseen" };\nexport const probe = { value: () => { schema.nonoptional(latch as never); return latch; } };\n`,
+		},
+		"member name nonoptional not used by any definition",
+	);
+	negativeScan(
+		parser,
+		"schema binding destructured",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nconst { safeParse } = schema;\nexport const probe = { value: safeParse };\n`,
+		},
+		"zod schema binding may not be destructured",
+	);
+	negativeScan(
+		parser,
+		"R5-M4 valueOf coerced by unary plus at module load",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const hook = { valueOf: () => Math.random() };\nconst ranAtLoad = +hook;\nexport const probe = { value: ranAtLoad };\n",
+		},
+		"unsupported operator +",
+	);
+	negativeScan(
+		parser,
+		"R5-M4 toString coerced by a template literal at module load",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				// biome-ignore lint/suspicious/noTemplateCurlyInString: fixture source must contain a literal ${hook} placeholder
+				"const hook = { toString: () => Math.random() };\nconst ranAtLoad = `${hook}`;\nexport const probe = { value: ranAtLoad };\n",
+		},
+		"unsupported syntax TemplateLiteral",
+	);
+	negativeScan(
+		parser,
+		"R5-M4 valueOf coerced by binary plus at module load",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const hook = { valueOf: () => Math.random() };\nconst ranAtLoad = "" + hook;\nexport const probe = { value: ranAtLoad };\n`,
+		},
+		"unsupported operator +",
+	);
+	negativeScan(
+		parser,
+		"R5-M4 throwing valueOf inside try/catch at module load",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"try { +({ valueOf() { throw new Set<string>(); } }); } catch (e) { void e; }\nexport const probe = { value: 1 };\n",
+		},
+		"unsupported operator +",
+	);
 	// The pinned parser cannot produce an unrecognised binding pattern or an
 	// unvisited child from valid syntax, so both fail-closed paths are fed a
 	// crafted AST through the parser seam the guard already tests.
@@ -2753,21 +3081,38 @@ function runNegativeCases(parser: ParserApi) {
 		{ "apps/toolgw/src/integrations/probe.ts": "" },
 		"unvisited node type CallExpression",
 	);
-	// The allowlist stays usage-derived: an entry nothing reads fails closed.
-	const unused = unusedZodMembers({
+	// Every allowlist stays usage-derived: an entry nothing uses fails closed,
+	// one list at a time.
+	const fullUsage: ScanResult = {
 		files: new Map(),
 		rootModules: [],
 		violations: [],
-		zodMembersUsed: new Set(["string"]),
-	});
-	assert(
-		unused.some((item) =>
-			item.message.includes(
-				"unused by the integration definitions: array, strictObject",
+		zodMembersUsed: zodBuilderMembers,
+		syntaxUsed: syntaxNodeTypes,
+		operatorsUsed: syntaxOperators,
+		membersUsed: memberNamesRead,
+	};
+	const unusedCases: readonly (readonly [keyof UsageSets, string, string])[] = [
+		["zodMembersUsed", "zod member", "string"],
+		["syntaxUsed", "syntax node type", "Identifier"],
+		["operatorsUsed", "syntax operator", "&&"],
+		["membersUsed", "member name", "string"],
+	];
+	for (const [key, label, entry] of unusedCases) {
+		const partial: ScanResult = { ...fullUsage };
+		partial[key] = new Set(
+			[...fullUsage[key]].filter((name) => name !== entry),
+		);
+		const unused = unusedAllowlistEntries(partial);
+		assert(
+			unused.some(
+				(item) =>
+					item.message ===
+					`${label} allowlist entries unused by the integration definitions: ${entry}`,
 			),
-		),
-		`unused allowlist entries must fail: ${JSON.stringify(unused)}`,
-	);
+			`${label} unused allowlist entry must fail: ${JSON.stringify(unused)}`,
+		);
+	}
 	negativeDigestCoverage(parser);
 	assert.throws(
 		() => requireParserApi({}),
@@ -2790,8 +3135,22 @@ async function main() {
 	}
 	const scan = scanIntegrationTree(repositoryRoot, parser);
 	if (scan.violations.length) printAndExit(scan.violations);
-	const unusedMembers = unusedZodMembers(scan);
-	if (unusedMembers.length) printAndExit(unusedMembers);
+	if (process.argv.includes("--derive-usage")) {
+		// Reproduce the committed allowlists from the real tree:
+		// `bun run apps/toolgw/src/integration-registry-check.ts --derive-usage`.
+		console.log(
+			`syntaxNodeTypes (${scan.syntaxUsed.size}): ${JSON.stringify([...scan.syntaxUsed].sort())}`,
+		);
+		console.log(
+			`syntaxOperators (${scan.operatorsUsed.size}): ${JSON.stringify([...scan.operatorsUsed].sort())}`,
+		);
+		console.log(
+			`memberNamesRead (${scan.membersUsed.size}): ${JSON.stringify([...scan.membersUsed].sort())}`,
+		);
+		return;
+	}
+	const unused = unusedAllowlistEntries(scan);
+	if (unused.length) printAndExit(unused);
 
 	let registryModule: typeof import("./integration-registry");
 	let digestModule: typeof import("./integration-digests.gen");
