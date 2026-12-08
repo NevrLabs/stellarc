@@ -86,7 +86,7 @@ const own = (v: object, key: string) => Object.hasOwn(v, key);
 const hasControls = (text: string) =>
 	[...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
 	if (Array.isArray(value))
 		return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
 	if (plain(value))

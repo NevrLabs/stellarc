@@ -1,0 +1,408 @@
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import { z } from "zod";
+import { integrationDigests } from "./integration-digests.gen";
+import type {
+	ApiOperation,
+	Integration,
+	IntegrationOperation,
+	MirroredMcpOperation,
+	ParameterRule,
+} from "./integration-types";
+import { resend } from "./integrations/resend";
+import { canonicalJson } from "./openapi-operation";
+
+export type RegistrySource = {
+	readonly modulePath: string;
+	readonly definition: Integration;
+};
+
+export type RegisteredIntegration = Readonly<{
+	modulePath: string;
+	definition: Integration;
+	definitionRevision: string;
+	codeDigest: string;
+}>;
+
+const effectClasses = new Set([
+	"none",
+	"reversible",
+	"compensatable",
+	"irreversible",
+]);
+const methods = new Set(["GET", "POST", "PATCH", "PUT", "DELETE"]);
+const sha256Hex = /^[0-9a-f]{64}$/;
+
+function invalid(reason: string): never {
+	throw new Error(`invalid_config:${reason}`);
+}
+
+function plain(value: unknown): value is Record<string, unknown> {
+	return (
+		value !== null &&
+		typeof value === "object" &&
+		(Object.getPrototypeOf(value) === Object.prototype ||
+			Object.getPrototypeOf(value) === null)
+	);
+}
+
+function onlyKeys(
+	value: Record<string, unknown>,
+	keys: readonly string[],
+): boolean {
+	return Object.keys(value).every((key) => keys.includes(key));
+}
+
+function boundedText(value: unknown, maxChars: number): value is string {
+	return (
+		typeof value === "string" && value.length > 0 && value.length <= maxChars
+	);
+}
+
+function parameterRules(
+	value: unknown,
+	key: string,
+): Readonly<Record<string, ParameterRule>> | undefined {
+	if (value === undefined) return undefined;
+	if (!plain(value) || !onlyKeys(value, Object.keys(value))) invalid(key);
+	for (const [name, rule] of Object.entries(value)) {
+		if (
+			!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ||
+			["constructor", "prototype"].includes(name) ||
+			!plain(rule) ||
+			!onlyKeys(rule, ["required", "maxChars"]) ||
+			(rule.required !== undefined && typeof rule.required !== "boolean") ||
+			!Number.isInteger(rule.maxChars) ||
+			(rule.maxChars as number) < 1 ||
+			(rule.maxChars as number) > 8192
+		)
+			invalid(`${key}:${name}`);
+	}
+	return value as Readonly<Record<string, ParameterRule>>;
+}
+
+function validateEndpoint(origin: string) {
+	let url: URL;
+	try {
+		url = new URL(origin);
+	} catch {
+		invalid("endpoint");
+	}
+	if (
+		url.username ||
+		url.password ||
+		url.pathname !== "/" ||
+		url.search ||
+		url.hash ||
+		origin !== url.origin
+	)
+		invalid("endpoint");
+	if (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname))
+		return;
+	if (
+		url.protocol !== "https:" ||
+		isIP(url.hostname) ||
+		url.hostname.includes(":") ||
+		!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(url.hostname) ||
+		/(?:^|\.)(?:localhost|local|internal|invalid|test)$/.test(url.hostname)
+	)
+		invalid("endpoint");
+}
+
+function validateApiOperation(operation: ApiOperation) {
+	if (
+		!methods.has(operation.method) ||
+		(operation.method === "GET" && operation.body !== undefined)
+	)
+		invalid("method");
+	if (
+		!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=:@/-]|\{[A-Za-z][A-Za-z0-9_]*\})*$/.test(
+			operation.pathTemplate,
+		) ||
+		operation.pathTemplate.includes("//") ||
+		operation.pathTemplate
+			.split("/")
+			.some((part) => part === "." || part === "..")
+	)
+		invalid("pathTemplate");
+	const path = parameterRules(operation.path, "path");
+	parameterRules(operation.query, "query");
+	const names = [...operation.pathTemplate.matchAll(/\{([^{}]+)\}/g)].map(
+		(match) => match[1],
+	);
+	if (
+		names.some((name) => !path || !(name in path)) ||
+		Object.keys(path ?? {}).some((name) => !names.includes(name))
+	)
+		invalid("pathTemplate:parameters");
+	if (operation.body !== undefined) normalizeSchema(operation.body, "body");
+}
+
+function validateMcpOperation(operation: MirroredMcpOperation) {
+	if (
+		!boundedText(operation.upstreamTool, 256) ||
+		!sha256Hex.test(operation.upstreamToolDigest)
+	)
+		invalid("mcpTransport");
+}
+
+function normalizeSchema(schema: z.ZodType, key: string): unknown {
+	try {
+		const normalized = z.toJSONSchema(schema);
+		canonicalJson(normalized);
+		return normalized;
+	} catch {
+		invalid(key);
+	}
+}
+
+function validateOperation(operation: IntegrationOperation) {
+	if (!plain(operation)) invalid("operation");
+	const baseKeys = [
+		"kind",
+		"name",
+		"title",
+		"description",
+		"effectClass",
+		"inputSchema",
+		"outputSchema",
+		"transformInput",
+		"transformResponse",
+		"approval",
+	];
+	const keys = [
+		...baseKeys,
+		...(operation.kind === "api"
+			? ["method", "pathTemplate", "path", "query", "body"]
+			: ["upstreamTool", "upstreamToolDigest"]),
+	];
+	if (!onlyKeys(operation, keys)) invalid("operation:keys");
+	if (
+		!/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(operation.name) ||
+		!boundedText(operation.title, 256) ||
+		!boundedText(operation.description, 4096) ||
+		!effectClasses.has(operation.effectClass)
+	)
+		invalid("operation:fields");
+	if (
+		(operation.transformInput !== undefined &&
+			typeof operation.transformInput !== "function") ||
+		(operation.transformResponse !== undefined &&
+			typeof operation.transformResponse !== "function") ||
+		(operation.approval !== undefined &&
+			typeof operation.approval !== "function")
+	)
+		invalid("operation:functions");
+	if (operation.approval !== undefined) invalid("approval_unsupported");
+	normalizeSchema(operation.inputSchema, "inputSchema");
+	normalizeSchema(operation.outputSchema, "outputSchema");
+	if (operation.kind === "api") validateApiOperation(operation);
+	else if (operation.kind === "mcp") validateMcpOperation(operation);
+	else invalid("operation:kind");
+}
+
+function validateIntegration(definition: Integration) {
+	if (
+		!plain(definition) ||
+		!onlyKeys(definition, ["id", "revision", "transport", "operations"])
+	)
+		invalid("integration:keys");
+	if (
+		!/^[a-z][a-z0-9-]{0,63}$/.test(definition.id) ||
+		!/^[A-Za-z0-9_.-]{1,128}$/.test(definition.revision) ||
+		!Array.isArray(definition.operations) ||
+		definition.operations.length === 0
+	)
+		invalid("integration:fields");
+	if (definition.transport.kind === "api") {
+		const endpoint = definition.transport.endpoint;
+		if (
+			!onlyKeys(definition.transport as unknown as Record<string, unknown>, [
+				"kind",
+				"endpoint",
+			])
+		)
+			invalid("transport:keys");
+		if (endpoint.mode === "fixed") {
+			if (!onlyKeys(endpoint, ["mode", "origin"])) invalid("endpoint:keys");
+			validateEndpoint(endpoint.origin);
+		} else if (endpoint.mode === "nonproduction-fixture") {
+			if (!onlyKeys(endpoint, ["mode"])) invalid("endpoint:keys");
+		} else invalid("endpoint:mode");
+	} else if (definition.transport.kind === "mcp") {
+		if (
+			!onlyKeys(definition.transport as unknown as Record<string, unknown>, [
+				"kind",
+				"transport",
+			]) ||
+			definition.transport.transport !== "streamable-http"
+		)
+			invalid("transport");
+	} else invalid("transport:kind");
+	const names = new Set<string>();
+	for (const operation of definition.operations) {
+		validateOperation(operation);
+		if (names.has(operation.name)) invalid("operation:duplicate");
+		names.add(operation.name);
+	}
+}
+
+function deepFreezeDefinition<T>(value: T, seen = new WeakSet<object>()): T {
+	if (
+		(typeof value !== "object" && typeof value !== "function") ||
+		value === null ||
+		seen.has(value)
+	)
+		return value;
+	seen.add(value);
+	if (Array.isArray(value) || plain(value)) {
+		for (const item of Object.values(value)) deepFreezeDefinition(item, seen);
+		Object.freeze(value);
+	} else if (typeof value === "function") Object.freeze(value);
+	return value;
+}
+
+function operationDescriptor(operation: IntegrationOperation) {
+	const base = {
+		kind: operation.kind,
+		name: operation.name,
+		title: operation.title,
+		description: operation.description,
+		effectClass: operation.effectClass,
+	};
+	if (operation.kind === "api")
+		return {
+			...base,
+			method: operation.method,
+			pathTemplate: operation.pathTemplate,
+			path: operation.path ?? null,
+			query: operation.query ?? null,
+			bodySchema: operation.body
+				? normalizeSchema(operation.body, "body")
+				: null,
+		};
+	return {
+		...base,
+		upstreamTool: operation.upstreamTool,
+		upstreamToolDigest: operation.upstreamToolDigest,
+	};
+}
+
+function definitionDescriptor(definition: Integration) {
+	return {
+		id: definition.id,
+		revision: definition.revision,
+		transport: definition.transport,
+		operations: definition.operations.map(operationDescriptor),
+	};
+}
+
+function definitionSchemas(definition: Integration) {
+	return definition.operations.map((operation) => ({
+		name: operation.name,
+		input: normalizeSchema(operation.inputSchema, "inputSchema"),
+		output: normalizeSchema(operation.outputSchema, "outputSchema"),
+	}));
+}
+
+function digestText(text: string) {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function manifestDigest(id: string, revision: string): string {
+	const revisions = (
+		integrationDigests as Record<
+			string,
+			Record<string, { codeDigest?: unknown }> | undefined
+		>
+	)[id];
+	const digest = revisions?.[revision]?.codeDigest;
+	if (typeof digest !== "string" || !sha256Hex.test(digest))
+		invalid("codeDigest:missing");
+	return digest;
+}
+
+export function createIntegrationRegistry(
+	sources: readonly RegistrySource[],
+): readonly RegisteredIntegration[] {
+	if (!Array.isArray(sources) || sources.length === 0) invalid("registry");
+	const modulePaths = new Set<string>();
+	const registrations: RegisteredIntegration[] = [];
+	for (const source of sources) {
+		if (
+			!plain(source as unknown) ||
+			!onlyKeys(source as unknown as Record<string, unknown>, [
+				"modulePath",
+				"definition",
+			]) ||
+			!/^apps\/toolgw\/src\/integrations\/[A-Za-z0-9_-]+\.ts$/.test(
+				source.modulePath,
+			) ||
+			modulePaths.has(source.modulePath)
+		)
+			invalid("registry:source");
+		modulePaths.add(source.modulePath);
+		validateIntegration(source.definition);
+		const codeDigest = manifestDigest(
+			source.definition.id,
+			source.definition.revision,
+		);
+		const definitionRevision = digestText(
+			canonicalJson({
+				descriptor: definitionDescriptor(source.definition),
+				schemas: definitionSchemas(source.definition),
+				codeDigest,
+			}),
+		);
+		registrations.push(
+			Object.freeze({
+				modulePath: source.modulePath,
+				definition: deepFreezeDefinition(source.definition),
+				definitionRevision,
+				codeDigest,
+			}),
+		);
+	}
+	return Object.freeze(registrations);
+}
+
+function findOperation(
+	registration: RegisteredIntegration,
+	operationName: string,
+): IntegrationOperation {
+	const operation = registration.definition.operations.find(
+		(candidate) => candidate.name === operationName,
+	);
+	if (!operation) throw new Error("unknown_operation");
+	return operation;
+}
+
+function rejectThenable(result: unknown): unknown {
+	let then: unknown;
+	try {
+		then = (result as { then?: unknown } | null | undefined)?.then;
+	} catch {
+		throw new Error("definition_integrity");
+	}
+	if (typeof then === "function") throw new Error("definition_integrity");
+	return result;
+}
+
+export function invokeIntegrationFunction(
+	registration: RegisteredIntegration,
+	operationName: string,
+	functionName: "transformInput" | "transformResponse" | "approval",
+	input: unknown,
+): unknown {
+	const operation = findOperation(registration, operationName);
+	const fn = operation[functionName];
+	if (!fn) throw new Error("unknown_operation");
+	return rejectThenable(fn(input));
+}
+
+export const integrationRegistry = createIntegrationRegistry([
+	{
+		modulePath: "apps/toolgw/src/integrations/resend.ts",
+		definition: resend,
+	},
+]);
