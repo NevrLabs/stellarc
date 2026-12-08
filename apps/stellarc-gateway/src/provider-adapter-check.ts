@@ -470,6 +470,38 @@ try {
 		},
 	});
 	console.log("PASS adapter-quota-unknown-reset-stays-plain-429");
+
+	upstream = () =>
+		Response.json(
+			{ error: { message: "provider raw detail", scope: "model" } },
+			{
+				status: 429,
+				headers: {
+					"x-ratelimit-reset": "9000000000000000",
+					"content-type": "application/json",
+				},
+			},
+		);
+	const implausibleReset = await chat(a);
+	assert.deepEqual(
+		[
+			implausibleReset.status,
+			implausibleReset.headers.get("retry-after"),
+			await implausibleReset.json(),
+		],
+		[
+			429,
+			null,
+			{
+				error: {
+					message: "upstream_failure",
+					type: "rate_limit_error",
+					code: "upstream_failure",
+				},
+			},
+		],
+	);
+	console.log("PASS adapter-quota-implausible-epoch-stays-plain-429");
 	upstream = () => sse(emptyTerminal);
 
 	const heldShare = (

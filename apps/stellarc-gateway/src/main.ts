@@ -65,6 +65,16 @@ const countTokensAdmission = {
 const issuerRequestAborts = Metric.counter(
 	"stellarc_gateway_issuer_request_aborts_total",
 );
+const maxDateEpochMs = 8_640_000_000_000_000;
+const quotaResetIso = (resetAt: number | undefined) => {
+	if (
+		resetAt === undefined ||
+		!Number.isFinite(resetAt) ||
+		Math.abs(resetAt) > maxDateEpochMs
+	)
+		return undefined;
+	return new Date(resetAt).toISOString();
+};
 
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
@@ -618,6 +628,8 @@ export async function gatewayApp(
 			requestId && modelPath(path) ? { "x-request-id": requestId } : {};
 		const errorHeaders = { ...responseHeaders, ...generated, ...retry };
 		if (adapterChatPath(path)) {
+			const resetAtIso =
+				error instanceof QuotaDenied ? quotaResetIso(error.resetAt) : undefined;
 			return Response.json(
 				{
 					error: {
@@ -628,9 +640,7 @@ export async function gatewayApp(
 							? {
 									code: "quota_exhausted",
 									scope: error.scope,
-									...(error.resetAt === undefined
-										? {}
-										: { reset_at: new Date(error.resetAt).toISOString() }),
+									...(resetAtIso === undefined ? {} : { reset_at: resetAtIso }),
 								}
 							: {}),
 					},

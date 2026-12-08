@@ -7,6 +7,8 @@ import type {
 	UsageObserver,
 } from "../provider-adapters";
 
+const maxDateEpochMs = 8_640_000_000_000_000;
+
 const object = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
 
@@ -91,9 +93,16 @@ function classifyQuota(
 	for (const candidate of resetCandidates) {
 		if (!candidate || !/^\d{1,16}$/.test(candidate)) continue;
 		const value = Number(candidate);
-		if (value >= 1_000_000_000_000) resetAt = value;
-		else if (value >= 1_000_000_000) resetAt = value * 1000;
-		if (resetAt !== undefined) break;
+		const epoch =
+			value >= 1_000_000_000_000
+				? value
+				: value >= 1_000_000_000
+					? value * 1000
+					: undefined;
+		if (epoch !== undefined && epoch <= maxDateEpochMs) {
+			resetAt = epoch;
+			break;
+		}
 	}
 	const error = object(body.error) ? body.error : {};
 	const scopeText = typeof error.scope === "string" ? error.scope : "";
