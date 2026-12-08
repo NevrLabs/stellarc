@@ -87,11 +87,15 @@ const pureBuiltins = new Set([
 // `_zod` is Zod's private internals object; `.run`/`.parse` on it execute the
 // schema's refinements and transforms, so it is banned on every member read and,
 // like the prototype keys, as a literal object key (`check({ _zod: … })`).
+// R4-M2: `__lookupGetter__`/`__lookupSetter__` hand back an accessor that
+// `__defineGetter__` can re-install on a module-level const's prototype.
 const dangerousKeys = new Set([
 	"constructor",
 	"prototype",
 	"__proto__",
 	"_zod",
+	"__lookupGetter__",
+	"__lookupSetter__",
 ]);
 const mutatingMemberCalls = new Set([
 	"push",
@@ -143,6 +147,179 @@ const zodExecutionMethods = new Set([
 // global state (`meta`, `describe`) or is async. A definition that needs
 // another member adds it here deliberately, with review.
 const zodBuilderMembers = new Set(["array", "string", "strictObject"]);
+// R4-M1: members that write Zod's global registry (`meta`, `describe`,
+// `register`) or hand out the unfrozen schema internals (`_def`). Banned on
+// every member read and as a destructuring key, like the async set: the
+// object is a prebuilt schema, so the zod-root rule cannot see it.
+const zodRegistryMembers = new Set(["meta", "describe", "register", "_def"]);
+// Keys whose values are TypeScript type positions. The compiler erases them,
+// so the walk marks their subtrees covered without visiting the children.
+// This is the only place a subtree is covered instead of walked.
+const typeOnlyKeys = new Set([
+	"typeAnnotation",
+	"typeParameters",
+	"typeArguments",
+	"returnType",
+	"superTypeArguments",
+	"implements",
+]);
+// TS nodes that are whole type positions (same list as the #460 guard); they
+// are erased at runtime and covered as subtrees by the TS branch of `visit`.
+const typeOnlyTsNodes = new Set([
+	"TSAnyKeyword",
+	"TSArrayType",
+	"TSBigIntKeyword",
+	"TSBooleanKeyword",
+	"TSConditionalType",
+	"TSConstructorType",
+	"TSFunctionType",
+	"TSImportType",
+	"TSIndexedAccessType",
+	"TSInferType",
+	"TSInterfaceDeclaration",
+	"TSIntersectionType",
+	"TSIntrinsicKeyword",
+	"TSLiteralType",
+	"TSMappedType",
+	"TSNamedTupleMember",
+	"TSNeverKeyword",
+	"TSNullKeyword",
+	"TSNumberKeyword",
+	"TSObjectKeyword",
+	"TSOptionalType",
+	"TSParenthesizedType",
+	"TSQualifiedName",
+	"TSRestType",
+	"TSStringKeyword",
+	"TSSymbolKeyword",
+	"TSTemplateLiteralType",
+	"TSThisType",
+	"TSTupleType",
+	"TSTypeAliasDeclaration",
+	"TSTypeAnnotation",
+	"TSTypeOperator",
+	"TSTypeParameter",
+	"TSTypeParameterDeclaration",
+	"TSTypeParameterInstantiation",
+	"TSTypePredicate",
+	"TSTypeQuery",
+	"TSTypeReference",
+	"TSUndefinedKeyword",
+	"TSUnionType",
+	"TSUnknownKeyword",
+	"TSVoidKeyword",
+]);
+// Semantic flag table (same shape as the #460 guard): every boolean and enum
+// field the pinned oxc-parser 0.160.0 puts on a node type the typed walk can
+// reach, enumerated from `@oxc-project/types` 0.160.0 and the parser's
+// generated TS deserializer, each with the only values that are safe. OWNER-1
+// is the `declare` row: an ambient declaration is erased at runtime but would
+// otherwise hoist as a safe local (`declare const process`). `checkSemanticFlags`
+// refuses a classified field holding anything else (an absent field reads as
+// null) and any boolean or non-name string field the table does not classify,
+// so a parser upgrade that adds a flag fails closed instead of passing.
+type FlagRule = { field: string; safe: readonly (boolean | string | null)[] };
+const noDeclare: FlagRule = { field: "declare", safe: [false] };
+const noAsync: FlagRule = { field: "async", safe: [false] };
+const noGenerator: FlagRule = { field: "generator", safe: [false] };
+const noComputed: FlagRule = { field: "computed", safe: [false] };
+// Optional chaining only short-circuits; the access is still a static,
+// non-computed one (the Resend definition reads `(result as …)?.data`).
+const anyOptional: FlagRule = { field: "optional", safe: [true, false] };
+const valueOrType: FlagRule = { field: "importKind", safe: ["value", "type"] };
+const exportedValueOrType: FlagRule = {
+	field: "exportKind",
+	safe: ["value", "type"],
+};
+const noExpressionBody: FlagRule = { field: "expression", safe: [false] };
+const semanticFlags: Record<string, readonly FlagRule[]> = {
+	Program: [{ field: "sourceType", safe: ["module"] }],
+	ImportDeclaration: [{ field: "phase", safe: [null] }, valueOrType],
+	ImportSpecifier: [valueOrType],
+	ImportExpression: [{ field: "phase", safe: [null] }],
+	MemberExpression: [anyOptional, noComputed],
+	CallExpression: [anyOptional],
+	TemplateElement: [{ field: "tail", safe: [true, false] }],
+	Identifier: [anyOptional],
+	ArrayPattern: [anyOptional],
+	ObjectPattern: [anyOptional],
+	RestElement: [anyOptional],
+	AssignmentPattern: [anyOptional],
+	Property: [
+		{ field: "kind", safe: ["init"] },
+		{ field: "method", safe: [true, false] },
+		{ field: "shorthand", safe: [true, false] },
+		noComputed,
+		{ field: "optional", safe: [false] },
+	],
+	VariableDeclaration: [{ field: "kind", safe: ["const", "let"] }, noDeclare],
+	VariableDeclarator: [{ field: "definite", safe: [true, false] }],
+	ExpressionStatement: [{ field: "directive", safe: [null] }],
+	UnaryExpression: [
+		{ field: "operator", safe: ["+", "-", "!", "~", "typeof", "void"] },
+		{ field: "prefix", safe: [true] },
+	],
+	UpdateExpression: [
+		{ field: "operator", safe: ["++", "--"] },
+		{ field: "prefix", safe: [true, false] },
+	],
+	BinaryExpression: [
+		{
+			field: "operator",
+			safe: [
+				"==",
+				"!=",
+				"===",
+				"!==",
+				"<",
+				"<=",
+				">",
+				">=",
+				"+",
+				"-",
+				"*",
+				"/",
+				"%",
+				"**",
+				"<<",
+				">>",
+				">>>",
+				"|",
+				"^",
+				"&",
+				"in",
+				"instanceof",
+			],
+		},
+	],
+	LogicalExpression: [{ field: "operator", safe: ["||", "&&", "??"] }],
+	AssignmentExpression: [{ field: "operator", safe: ["="] }],
+	ForOfStatement: [{ field: "await", safe: [false] }],
+	ExportNamedDeclaration: [exportedValueOrType],
+	ExportSpecifier: [exportedValueOrType],
+	ExportDefaultDeclaration: [exportedValueOrType],
+	ExportAllDeclaration: [exportedValueOrType],
+	FunctionDeclaration: [noAsync, noGenerator, noDeclare, noExpressionBody],
+	FunctionExpression: [noAsync, noGenerator, noDeclare, noExpressionBody],
+	ArrowFunctionExpression: [
+		noAsync,
+		noGenerator,
+		{ field: "expression", safe: [true, false] },
+	],
+	YieldExpression: [{ field: "delegate", safe: [true, false] }],
+	ClassDeclaration: [noDeclare, { field: "abstract", safe: [false] }],
+	ClassExpression: [noDeclare],
+	TSEnumDeclaration: [noDeclare, { field: "const", safe: [false] }],
+	TSTypeAliasDeclaration: [noDeclare],
+	TSInterfaceDeclaration: [noDeclare],
+	TSModuleDeclaration: [
+		noDeclare,
+		{ field: "global", safe: [false] },
+		{ field: "kind", safe: ["module", "namespace"] },
+	],
+	TSDeclareFunction: [noAsync, noGenerator, noDeclare, noExpressionBody],
+	TSImportEqualsDeclaration: [valueOrType],
+};
 const sha256Hex = /^[0-9a-f]{64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -435,7 +612,16 @@ function collectPattern(
 	kind: BindingKind,
 	state: AnalyzerState,
 ) {
-	if (!isNode(pattern)) return;
+	// Fail closed: a binding pattern node this walk does not recognise would
+	// otherwise bind nothing and be skipped silently.
+	if (!isNode(pattern)) {
+		violation(
+			state.violations,
+			state.file.repoPath,
+			"missing binding pattern node",
+		);
+		return;
+	}
 	if (pattern.type === "Identifier") {
 		const name = text(pattern.name);
 		if (name) bind(scope, name, kind);
@@ -450,64 +636,90 @@ function collectPattern(
 		return;
 	}
 	if (pattern.type === "ArrayPattern") {
-		for (const element of Array.isArray(pattern.elements)
-			? pattern.elements
-			: [])
-			collectPattern(element, scope, kind, state);
+		if (!Array.isArray(pattern.elements)) {
+			violation(
+				state.violations,
+				state.file.repoPath,
+				"array pattern without an element list",
+			);
+			return;
+		}
+		for (const element of pattern.elements)
+			if (element !== null) collectPattern(element, scope, kind, state);
 		return;
 	}
-	if (pattern.type === "ObjectPattern") {
-		for (const property of nodes(pattern.properties)) {
-			if (property.type === "RestElement") {
-				collectPattern(property.argument, scope, kind, state);
-				continue;
-			}
-			if (property.type !== "Property") {
-				violation(
-					state.violations,
-					state.file.repoPath,
-					`unsupported object pattern node ${property.type}`,
-				);
-				continue;
-			}
-			if (property.computed === true)
-				violation(
-					state.violations,
-					state.file.repoPath,
-					"computed object-pattern key",
-				);
-			const keyName = staticKeyName(property.key) ?? "";
-			// M2: a destructured key binds the property under a local name, so
-			// `const { push } = cache; [x].forEach(push, cache)` and
-			// `const { parseAsync } = schema; map(parseAsync, schema)` never
-			// place the name in member position. Reject the same names here as
-			// on a MemberExpression read.
-			if (dangerousKeys.has(keyName))
-				violation(
-					state.violations,
-					state.file.repoPath,
-					`dangerous object-pattern key ${keyName}`,
-				);
-			if (mutatingMemberCalls.has(keyName))
-				violation(
-					state.violations,
-					state.file.repoPath,
-					`mutating object-pattern key ${keyName}`,
-				);
-			if (functionRefiningCalls.has(keyName))
-				violation(
-					state.violations,
-					state.file.repoPath,
-					`function refinement object-pattern key ${keyName}`,
-				);
-			if (zodAsyncMethods.has(keyName))
-				violation(
-					state.violations,
-					state.file.repoPath,
-					`zod async object-pattern key ${keyName}`,
-				);
-			collectPattern(property.value, scope, kind, state);
+	if (pattern.type !== "ObjectPattern") {
+		violation(
+			state.violations,
+			state.file.repoPath,
+			`unsupported binding pattern node ${pattern.type}`,
+		);
+		return;
+	}
+	if (!Array.isArray(pattern.properties)) {
+		violation(
+			state.violations,
+			state.file.repoPath,
+			"object pattern without a property list",
+		);
+		return;
+	}
+	for (const property of pattern.properties) {
+		if (isNode(property) && property.type === "RestElement") {
+			collectPattern(property.argument, scope, kind, state);
+			continue;
 		}
+		if (!isNode(property) || property.type !== "Property") {
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`unsupported object pattern property node ${isNode(property) ? property.type : "missing"}`,
+			);
+			continue;
+		}
+		if (property.computed === true)
+			violation(
+				state.violations,
+				state.file.repoPath,
+				"computed object-pattern key",
+			);
+		const keyName = staticKeyName(property.key) ?? "";
+		// M2: a destructured key binds the property under a local name, so
+		// `const { push } = cache; [x].forEach(push, cache)` and
+		// `const { parseAsync } = schema; map(parseAsync, schema)` never
+		// place the name in member position. Reject the same names here as
+		// on a MemberExpression read.
+		if (dangerousKeys.has(keyName))
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`dangerous object-pattern key ${keyName}`,
+			);
+		if (mutatingMemberCalls.has(keyName))
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`mutating object-pattern key ${keyName}`,
+			);
+		if (functionRefiningCalls.has(keyName))
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`function refinement object-pattern key ${keyName}`,
+			);
+		if (zodAsyncMethods.has(keyName))
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`zod async object-pattern key ${keyName}`,
+			);
+		if (zodRegistryMembers.has(keyName))
+			violation(
+				state.violations,
+				state.file.repoPath,
+				`zod registry object-pattern key ${keyName}`,
+			);
+		collectPattern(property.value, scope, kind, state);
 	}
 }
 
@@ -522,6 +734,10 @@ function hoistStatements(
 			isNode(statement.declaration)
 				? statement.declaration
 				: statement;
+		// OWNER-1: TypeScript erases an ambient declaration at runtime, so it
+		// binds nothing here; the semantic flag table refuses the `declare`
+		// flag itself.
+		if (declaration.declare === true) continue;
 		if (declaration.type === "VariableDeclaration") {
 			const kind = declaration.kind === "let" ? "let" : "const";
 			for (const declarator of nodes(declaration.declarations))
@@ -544,34 +760,106 @@ function visitPatternExpressions(
 	pattern: unknown,
 	scope: Scope,
 	visit: (node: AstNode, scope: Scope) => void,
+	reach: (node: AstNode) => void,
+	violations: Violation[],
+	file: string,
 ) {
-	if (!isNode(pattern)) return;
+	// Fail closed: a pattern node this walk does not recognise is named
+	// instead of being dropped, and its subtree is still walked.
+	if (!isNode(pattern)) {
+		violation(violations, file, "missing binding pattern node");
+		return;
+	}
+	if (pattern.type === "Identifier") {
+		// A binding name, not a reference.
+		reach(pattern);
+		return;
+	}
 	if (pattern.type === "AssignmentPattern") {
-		visitPatternExpressions(pattern.left, scope, visit);
+		reach(pattern);
+		visitPatternExpressions(
+			pattern.left,
+			scope,
+			visit,
+			reach,
+			violations,
+			file,
+		);
 		if (isNode(pattern.right)) visit(pattern.right, scope);
 		return;
 	}
 	if (pattern.type === "RestElement") {
-		visitPatternExpressions(pattern.argument, scope, visit);
+		reach(pattern);
+		visitPatternExpressions(
+			pattern.argument,
+			scope,
+			visit,
+			reach,
+			violations,
+			file,
+		);
 		return;
 	}
 	if (pattern.type === "ArrayPattern") {
-		for (const element of Array.isArray(pattern.elements)
-			? pattern.elements
-			: [])
-			visitPatternExpressions(element, scope, visit);
+		reach(pattern);
+		if (!Array.isArray(pattern.elements)) {
+			violation(violations, file, "array pattern without an element list");
+			return;
+		}
+		// A null element is an array hole, not a node.
+		for (const element of pattern.elements)
+			if (element !== null)
+				visitPatternExpressions(element, scope, visit, reach, violations, file);
 		return;
 	}
-	if (pattern.type === "ObjectPattern") {
-		for (const property of nodes(pattern.properties)) {
-			if (property.type === "RestElement") {
-				visitPatternExpressions(property.argument, scope, visit);
-				continue;
-			}
-			if (property.computed === true && isNode(property.key))
-				visit(property.key, scope);
-			visitPatternExpressions(property.value, scope, visit);
+	if (pattern.type !== "ObjectPattern") {
+		violation(violations, file, `unsupported pattern node ${pattern.type}`);
+		visit(pattern, scope);
+		return;
+	}
+	reach(pattern);
+	if (!Array.isArray(pattern.properties)) {
+		violation(violations, file, "object pattern without a property list");
+		return;
+	}
+	for (const property of pattern.properties) {
+		if (!isNode(property)) {
+			violation(violations, file, "missing object pattern property node");
+			continue;
 		}
+		reach(property);
+		if (property.type === "RestElement") {
+			visitPatternExpressions(
+				property.argument,
+				scope,
+				visit,
+				reach,
+				violations,
+				file,
+			);
+			continue;
+		}
+		if (property.type !== "Property") {
+			violation(
+				violations,
+				file,
+				`unsupported object pattern property node ${property.type}`,
+			);
+			continue;
+		}
+		if (isNode(property.key)) {
+			if (property.computed === true) visit(property.key, scope);
+			// A property name, not a reference.
+			else reach(property.key);
+		}
+		visitPatternExpressions(
+			property.value,
+			scope,
+			visit,
+			reach,
+			violations,
+			file,
+		);
 	}
 }
 
@@ -669,6 +957,79 @@ function analyzeProgram(
 	if (containsPromiseType(program))
 		violation(violations, file.repoPath, "Promise type use is forbidden");
 
+	// Visited-node coverage (same shape as the #460 guard): every node the
+	// typed walk reaches is recorded, and one generic traversal at the end
+	// names any node it did not. Marking a subtree covered without walking
+	// its children happens only for TypeScript type positions, which the
+	// compiler erases: here (`reachInspected`) and in the TS branch of `visit`.
+	const reached = new Set<AstNode>();
+	const reach = (node: AstNode) => {
+		reached.add(node);
+	};
+	const coverSubtree = (value: unknown) => {
+		const seen = new Set<AstNode>();
+		const walk = (item: unknown) => {
+			if (Array.isArray(item)) {
+				for (const child of item) walk(child);
+				return;
+			}
+			if (!isNode(item) || seen.has(item)) return;
+			seen.add(item);
+			reach(item);
+			for (const child of Object.values(item)) walk(child);
+		};
+		walk(value);
+	};
+	const reachInspected = (node: AstNode) => {
+		reach(node);
+		for (const key of typeOnlyKeys) if (key in node) coverSubtree(node[key]);
+		const rules = semanticFlags[node.type];
+		const classified = new Set(rules?.map((rule) => rule.field));
+		for (const [key, value] of Object.entries(node)) {
+			if (
+				!["start", "end", "type", "name", "value", "raw"].includes(key) &&
+				(typeof value === "boolean" || typeof value === "string") &&
+				!classified.has(key)
+			)
+				violation(
+					violations,
+					file.repoPath,
+					`unclassified semantic field ${node.type}.${key}`,
+				);
+		}
+		for (const rule of rules ?? []) {
+			const value = node[rule.field] ?? null;
+			if (!rule.safe.includes(value as boolean | string | null))
+				violation(
+					violations,
+					file.repoPath,
+					`semantic flag ${node.type}.${rule.field}=${JSON.stringify(value)} is not in [${rule.safe.map(String).join(", ")}]`,
+				);
+		}
+	};
+	const checkCoverage = () => {
+		const traversed = new Set<AstNode>();
+		const walk = (value: unknown) => {
+			if (Array.isArray(value)) {
+				for (const child of value) walk(child);
+				return;
+			}
+			if (!isNode(value) || traversed.has(value)) return;
+			traversed.add(value);
+			if (!reached.has(value)) {
+				const position =
+					typeof value.start === "number" ? ` at ${value.start}` : "";
+				violation(
+					violations,
+					file.repoPath,
+					`unvisited node type ${value.type}${position}`,
+				);
+			}
+			for (const child of Object.values(value)) walk(child);
+		};
+		walk(program);
+	};
+
 	function reference(name: string, scope: Scope) {
 		if (!resolveBinding(scope, name) && !pureBuiltins.has(name))
 			violation(
@@ -678,7 +1039,16 @@ function analyzeProgram(
 			);
 	}
 
+	// R4-M1: the imported zod namespace, under any local alias.
+	function zodImportBinding(name: string, scope: Scope) {
+		return (
+			state.zodValueNames.has(name) &&
+			resolveBinding(scope, name)?.kind === "import"
+		);
+	}
+
 	function visitBlock(block: AstNode, parentScope: Scope) {
+		reachInspected(block);
 		const scope: Scope = {
 			parent: parentScope,
 			bindings: new Map(),
@@ -705,11 +1075,21 @@ function analyzeProgram(
 			const name = text(node.id.name);
 			if (name) bind(scope, name, "function");
 		}
+		// A binding name, not a reference.
+		if (isNode(node.id)) reachInspected(node.id);
 		for (const param of nodes(node.params))
 			collectPattern(param, scope, "param", state);
 		for (const param of nodes(node.params))
-			visitPatternExpressions(param, scope, visit);
+			visitPatternExpressions(
+				param,
+				scope,
+				visit,
+				reachInspected,
+				violations,
+				file.repoPath,
+			);
 		if (isNode(node.body) && node.body.type === "BlockStatement") {
+			reachInspected(node.body);
 			const statements = nodes(node.body.body);
 			hoistStatements(statements, scope, state);
 			for (const statement of statements) visit(statement, scope);
@@ -718,6 +1098,7 @@ function analyzeProgram(
 
 	function validateAssignmentTarget(target: unknown, scope: Scope) {
 		if (!isNode(target)) return;
+		reachInspected(target);
 		if (target.type === "MemberExpression") {
 			violation(
 				violations,
@@ -747,48 +1128,6 @@ function analyzeProgram(
 				file.repoPath,
 				`assignment to non-local or immutable binding ${name}`,
 			);
-	}
-
-	function visitPropertyInObject(property: AstNode, scope: Scope) {
-		if (property.type === "SpreadElement") {
-			if (isNode(property.argument)) visit(property.argument, scope);
-			return;
-		}
-		if (property.type !== "Property") {
-			violation(
-				violations,
-				file.repoPath,
-				`unsupported object property node ${property.type}`,
-			);
-			return;
-		}
-		const keyName = staticKeyName(property.key);
-		// N-M1: an accessor property is a function the module runs on the first
-		// read, so `const box = { get seen() { … } }; box.seen;` executes at
-		// module load without a call node.
-		if (property.kind !== "init")
-			violation(
-				violations,
-				file.repoPath,
-				"object accessor properties are forbidden",
-			);
-		// S1: computed keys can hide constructor/__proto__/prototype behind
-		// template literals or binary expressions; ban them outright like
-		// MemberExpression and ObjectPattern.
-		if (property.computed === true)
-			violation(violations, file.repoPath, "computed object key is forbidden");
-		// R3-M1: every dangerous name is refused as an object key, not only
-		// `__proto__`: `{ _zod: { onattach: [hook] } }` is the payload shape
-		// `.check(...)` executes at construction.
-		if (
-			property.computed !== true &&
-			keyName !== undefined &&
-			dangerousKeys.has(keyName)
-		)
-			violation(violations, file.repoPath, `dangerous object key ${keyName}`);
-		if (property.computed === true && isNode(property.key))
-			visit(property.key, scope);
-		if (isNode(property.value)) visit(property.value, scope);
 	}
 
 	function checkCall(node: AstNode, scope: Scope) {
@@ -828,7 +1167,9 @@ function analyzeProgram(
 		if (scope.functionId === 0 && !builderCall)
 			violation(violations, file.repoPath, "non-declarative top-level call");
 	}
+
 	function visit(node: AstNode, scope: Scope): void {
+		reachInspected(node);
 		if (node.type.startsWith("TS")) {
 			if (
 				[
@@ -842,16 +1183,16 @@ function analyzeProgram(
 				if (isNode(node.expression)) visit(node.expression, scope);
 				return;
 			}
-			if (
-				["TSTypeAliasDeclaration", "TSInterfaceDeclaration"].includes(node.type)
-			)
+			if (typeOnlyTsNodes.has(node.type)) {
+				// TS-erased type position: the compiler drops the whole
+				// subtree, so it is marked covered without walking its
+				// children. This is the only place the walk does that.
+				coverSubtree(node);
 				return;
+			}
 			if (node.type === "TSImportEqualsDeclaration")
 				violation(violations, file.repoPath, "import equals is forbidden");
-			else if (
-				!node.type.startsWith("TSType") &&
-				!node.type.endsWith("Keyword")
-			)
+			else
 				violation(
 					violations,
 					file.repoPath,
@@ -862,7 +1203,20 @@ function analyzeProgram(
 		switch (node.type) {
 			case "Identifier": {
 				const name = text(node.name);
-				if (name) reference(name, scope);
+				if (name) {
+					// R4-M1: the zod namespace is legal only as the object of a
+					// module-level, non-computed member read of an allowlisted
+					// builder (the MemberExpression case does not walk that
+					// object). Every other reach — bare, destructured, inside a
+					// function — is refused here.
+					if (zodImportBinding(name, scope))
+						violation(
+							violations,
+							file.repoPath,
+							`zod namespace binding ${name} used outside a top-level builder member read`,
+						);
+					reference(name, scope);
+				}
 				return;
 			}
 			case "Literal":
@@ -871,14 +1225,32 @@ function analyzeProgram(
 			case "Super":
 			case "PrivateIdentifier":
 			case "EmptyStatement":
-			case "BreakStatement":
-			case "ContinueStatement":
 			case "DebuggerStatement":
 				if (node.type === "DebuggerStatement")
 					violation(violations, file.repoPath, "debugger is forbidden");
 				return;
-			case "ImportDeclaration":
+			case "BreakStatement":
+			case "ContinueStatement":
+				if (isNode(node.label)) reachInspected(node.label);
 				return;
+			case "ImportDeclaration": {
+				// validateImportsAndExports judged the declaration and the
+				// module scope bound its locals. The names inside are bindings,
+				// not references (`imported` names the source module's export),
+				// so they are reached without the reference check.
+				for (const specifier of nodes(node.specifiers)) {
+					reachInspected(specifier);
+					if (isNode(specifier.imported)) reachInspected(specifier.imported);
+					if (isNode(specifier.local)) reachInspected(specifier.local);
+				}
+				if (isNode(node.source)) visit(node.source, scope);
+				for (const attribute of nodes(node.attributes)) {
+					reachInspected(attribute);
+					if (isNode(attribute.key)) reachInspected(attribute.key);
+					if (isNode(attribute.value)) reachInspected(attribute.value);
+				}
+				return;
+			}
 			case "ImportExpression":
 				violation(violations, file.repoPath, "dynamic import is forbidden");
 				visitChildren(node, scope);
@@ -889,6 +1261,8 @@ function analyzeProgram(
 					file.repoPath,
 					"import.meta/new.target is forbidden",
 				);
+				if (isNode(node.meta)) reachInspected(node.meta);
+				if (isNode(node.property)) reachInspected(node.property);
 				return;
 			case "AwaitExpression":
 				violation(violations, file.repoPath, "await is forbidden");
@@ -912,9 +1286,34 @@ function analyzeProgram(
 						file.repoPath,
 						`dangerous member access ${propertyName}`,
 					);
-				// M2: reject mutating names on every member read, not only on direct
-				// callees, so `.call/.apply/.bind`, detached references and thisArg
-				// callbacks cannot reach a module-level const container.
+				if (isNode(node.property)) {
+					if (node.computed === true) visit(node.property, scope);
+					else reachInspected(node.property);
+				}
+				const object = isNode(node.object) ? node.object : undefined;
+				const zodNamespace =
+					node.computed !== true &&
+					object?.type === "Identifier" &&
+					text(object.name) !== undefined &&
+					zodImportBinding(text(object.name) as string, scope);
+				if (zodNamespace) {
+					// R4-M1: the one legal position of the zod namespace, a
+					// module-level non-computed member read (the allowlist check
+					// below applies to it). The object is reached, not walked, so
+					// the Identifier case never sees it; inside a function every
+					// read of the namespace is refused.
+					reachInspected(object);
+					if (scope.functionId !== 0)
+						violation(
+							violations,
+							file.repoPath,
+							"zod namespace read inside a function is forbidden",
+						);
+				}
+				// M2: reject mutating names on every member read, not only on
+				// direct callees, so `.call/.apply/.bind`, detached references
+				// and thisArg callbacks cannot reach a module-level const
+				// container.
 				if (node.computed !== true && propertyName !== undefined) {
 					if (mutatingMemberCalls.has(propertyName))
 						violation(
@@ -928,45 +1327,119 @@ function analyzeProgram(
 							file.repoPath,
 							`function refinement ${propertyName} is forbidden`,
 						);
-					// R3-M3: async Zod methods are banned on every read, not only
-					// in call position, so a detached `const pa = schema.parseAsync`
-					// inside a function cannot keep the name out of a callee.
+					// R3-M3: async Zod methods are banned on every read, not
+					// only in call position, so a detached
+					// `const pa = schema.parseAsync` inside a function cannot
+					// keep the name out of a callee.
 					if (zodAsyncMethods.has(propertyName))
 						violation(
 							violations,
 							file.repoPath,
 							`zod async member read ${propertyName} is forbidden`,
 						);
-					// M3: at module load a `z` chain must stay declarative. Every
-					// member read on it has to be a known schema builder, so
-					// `._zod.run(...)`, `z.toJSONSchema(..., { override })` or any
-					// other executing helper cannot run just because the chain is
-					// zod-rooted. The read is recorded as usage so `main` can hold
-					// the allowlist to the definitions' actual surface.
-					if (scope.functionId === 0 && zodRoot(node, scope, state)) {
-						state.zodMembersUsed.add(propertyName);
-						if (!zodBuilderMembers.has(propertyName))
-							violation(
-								violations,
-								file.repoPath,
-								`non-declarative zod member ${propertyName} at top level`,
-							);
-					}
+					if (zodRegistryMembers.has(propertyName))
+						violation(
+							violations,
+							file.repoPath,
+							`zod registry member read ${propertyName} is forbidden`,
+						);
 				}
-				if (isNode(node.object)) visit(node.object, scope);
-				if (node.computed === true && isNode(node.property))
-					visit(node.property, scope);
+				// M3: at module load a `z` chain must stay declarative, from the
+				// direct `z.<member>` read to `z.a().b`. Every member read on it
+				// has to be a known schema builder, so `._zod.run(...)`,
+				// `z.toJSONSchema(..., { override })` or any other executing
+				// helper cannot run just because the chain is zod-rooted. The
+				// read is recorded as usage so `main` can hold the allowlist to
+				// the definitions' actual surface.
+				if (scope.functionId === 0 && zodRoot(node, scope, state)) {
+					state.zodMembersUsed.add(propertyName as string);
+					if (
+						propertyName === undefined ||
+						!zodBuilderMembers.has(propertyName)
+					)
+						violation(
+							violations,
+							file.repoPath,
+							`non-declarative zod member ${propertyName} at top level`,
+						);
+				}
+				if (!zodNamespace && isNode(node.object)) visit(node.object, scope);
 				return;
 			}
 			case "ObjectExpression":
-				for (const property of nodes(node.properties))
-					visitPropertyInObject(property, scope);
+				if (!Array.isArray(node.properties)) {
+					violation(
+						violations,
+						file.repoPath,
+						"object literal without a property list",
+					);
+					return;
+				}
+				for (const property of node.properties) {
+					if (!isNode(property)) {
+						violation(
+							violations,
+							file.repoPath,
+							"missing object property node",
+						);
+						continue;
+					}
+					visit(property, scope);
+				}
 				return;
+			case "Property": {
+				const keyName = staticKeyName(node.key);
+				// N-M1: an accessor property is a function the module runs on the
+				// first read, so `const box = { get seen() { … } }; box.seen;`
+				// executes at module load without a call node.
+				if (node.kind !== "init")
+					violation(
+						violations,
+						file.repoPath,
+						"object accessor properties are forbidden",
+					);
+				// S1: computed keys can hide constructor/__proto__/prototype
+				// behind template literals or binary expressions; ban them
+				// outright like MemberExpression and ObjectPattern.
+				if (node.computed === true)
+					violation(
+						violations,
+						file.repoPath,
+						"computed object key is forbidden",
+					);
+				// R3-M1: every dangerous name is refused as an object key, not
+				// only `__proto__`: `{ _zod: { onattach: [hook] } }` is the
+				// payload shape `.check(...)` executes at construction.
+				if (
+					node.computed !== true &&
+					keyName !== undefined &&
+					dangerousKeys.has(keyName)
+				)
+					violation(
+						violations,
+						file.repoPath,
+						`dangerous object key ${keyName}`,
+					);
+				if (isNode(node.key)) {
+					if (node.computed === true) visit(node.key, scope);
+					// A property name, not a reference.
+					else reachInspected(node.key);
+				}
+				if (isNode(node.value)) visit(node.value, scope);
+				return;
+			}
 			case "ObjectPattern":
 			case "ArrayPattern":
 			case "RestElement":
 			case "AssignmentPattern":
-				visitPatternExpressions(node, scope, visit);
+				visitPatternExpressions(
+					node,
+					scope,
+					visit,
+					reachInspected,
+					violations,
+					file.repoPath,
+				);
 				return;
 			case "VariableDeclaration": {
 				// M3: only const/let; `using` and `await using` run disposal hooks.
@@ -987,7 +1460,14 @@ function analyzeProgram(
 				return;
 			}
 			case "VariableDeclarator":
-				visitPatternExpressions(node.id, scope, visit);
+				visitPatternExpressions(
+					node.id,
+					scope,
+					visit,
+					reachInspected,
+					violations,
+					file.repoPath,
+				);
 				if (isNode(node.init)) visit(node.init, scope);
 				return;
 			case "FunctionDeclaration":
@@ -1089,8 +1569,10 @@ function analyzeProgram(
 					functionId: scope.functionId,
 				};
 				const cases = nodes(node.cases);
-				for (const switchCase of cases)
+				for (const switchCase of cases) {
+					reachInspected(switchCase);
 					hoistStatements(nodes(switchCase.consequent), child, state);
+				}
 				for (const switchCase of cases) {
 					if (isNode(switchCase.test)) visit(switchCase.test, child);
 					for (const statement of nodes(switchCase.consequent))
@@ -1105,8 +1587,17 @@ function analyzeProgram(
 					functionId: scope.functionId,
 				};
 				if (node.param) collectPattern(node.param, child, "catch", state);
-				if (node.param) visitPatternExpressions(node.param, child, visit);
+				if (node.param)
+					visitPatternExpressions(
+						node.param,
+						child,
+						visit,
+						reachInspected,
+						violations,
+						file.repoPath,
+					);
 				if (isNode(node.body)) {
+					reachInspected(node.body);
 					const statements = nodes(node.body.body);
 					hoistStatements(statements, child, state);
 					for (const statement of statements) visit(statement, child);
@@ -1114,22 +1605,40 @@ function analyzeProgram(
 				return;
 			}
 			case "LabeledStatement":
+				if (isNode(node.label)) reachInspected(node.label);
 				if (isNode(node.body)) visit(node.body, scope);
 				return;
 			case "ExportNamedDeclaration": {
 				if (isNode(node.declaration)) visit(node.declaration, scope);
-				if (node.exportKind !== "type")
-					for (const specifier of nodes(node.specifiers)) {
-						const local = isNode(specifier.local)
-							? text(specifier.local.name)
-							: undefined;
-						if (local && !resolveBinding(scope, local))
-							violation(
-								violations,
-								file.repoPath,
-								`export of unbound local ${local}`,
-							);
-					}
+				// A non-null source is an export-from, refused by
+				// validateImportsAndExports; its specifier is a string, not a
+				// reference.
+				if (isNode(node.source)) reachInspected(node.source);
+				for (const attribute of nodes(node.attributes))
+					reachInspected(attribute);
+				for (const specifier of nodes(node.specifiers)) {
+					reachInspected(specifier);
+					// The exported name is the consumer's, not a reference here.
+					if (isNode(specifier.exported)) reachInspected(specifier.exported);
+					const local = isNode(specifier.local)
+						? text(specifier.local.name)
+						: undefined;
+					if (local && isNode(specifier.local)) reachInspected(specifier.local);
+					if (node.exportKind === "type" || !local) continue;
+					// R4-M1: a re-export is a value use of the zod namespace.
+					if (zodImportBinding(local, scope))
+						violation(
+							violations,
+							file.repoPath,
+							`zod namespace binding ${local} re-exported`,
+						);
+					else if (!resolveBinding(scope, local))
+						violation(
+							violations,
+							file.repoPath,
+							`export of unbound local ${local}`,
+						);
+				}
 				return;
 			}
 			case "ClassDeclaration":
@@ -1182,14 +1691,6 @@ function analyzeProgram(
 	}
 
 	function visitChildren(node: AstNode, scope: Scope) {
-		const typeOnlyKeys = new Set([
-			"typeAnnotation",
-			"typeParameters",
-			"typeArguments",
-			"returnType",
-			"superTypeArguments",
-			"implements",
-		]);
 		for (const [key, value] of Object.entries(node)) {
 			if (
 				["start", "end", "range", "loc"].includes(key) ||
@@ -1208,7 +1709,9 @@ function analyzeProgram(
 		if (isNode(value)) visit(value, scope);
 	}
 
+	reachInspected(program);
 	for (const statement of body) visit(statement, moduleScope);
+	checkCoverage();
 	return state.zodMembersUsed;
 }
 
@@ -2090,6 +2593,166 @@ function runNegativeCases(parser: ParserApi) {
 	positiveScan(parser, "type-only zod import", {
 		"apps/toolgw/src/integrations/probe.ts": `import type { ZodType } from "zod";\nexport const probe = { value: (s: ZodType) => s };\n`,
 	});
+	// Round 4 (R4-M1, R4-M2, OWNER-1, fail-closed patterns, coverage): one
+	// seeded negative per closed hole.
+	negativeScan(
+		parser,
+		"z.core.Doc compile inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => z.core.Doc([], {}).write("return 1").compile()() };\n`,
+		},
+		"zod namespace read inside a function",
+	);
+	negativeScan(
+		parser,
+		"z.config inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => { z.config({ jitless: true }); return 1; } };\n`,
+		},
+		"zod namespace read inside a function",
+	);
+	negativeScan(
+		parser,
+		"z.util.assignProp inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst cache: Record<string, unknown> = {};\nexport const probe = { value: () => { z.util.assignProp(cache, "x", { value: 1 }); return cache; } };\n`,
+		},
+		"zod namespace read inside a function",
+	);
+	negativeScan(
+		parser,
+		"z.function with a promise output inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => z.function({ output: z.promise(z.string()) }) };\n`,
+		},
+		"zod namespace read inside a function",
+	);
+	negativeScan(
+		parser,
+		"schema.meta inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => schema.meta({ title: "x" }) };\n`,
+		},
+		"zod registry member read meta",
+	);
+	negativeScan(
+		parser,
+		"schema._def read",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: schema._def };\n`,
+		},
+		"zod registry member read _def",
+	);
+	negativeScan(
+		parser,
+		"bare zod namespace alias",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst zz = z;\nexport const probe = { value: 1, extra: zz };\n`,
+		},
+		"zod namespace binding z used outside",
+	);
+	negativeScan(
+		parser,
+		"destructured zod namespace",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst { core } = z;\nexport const probe = { value: 1, extra: core };\n`,
+		},
+		"zod namespace binding z used outside",
+	);
+	negativeScan(
+		parser,
+		"zod namespace re-export",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport { z };\nexport const probe = { value: 1 };\n`,
+		},
+		"zod namespace binding z re-exported",
+	);
+	negativeScan(
+		parser,
+		"__lookupSetter__ prototype mutation",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const cache: Record<string, unknown> = {};\nexport const probe = { value: () => { const set = ({}).__lookupSetter__("__proto__"); void set; return cache; } };\n`,
+		},
+		"dangerous member access __lookupSetter__",
+	);
+	negativeScan(
+		parser,
+		"declare const process",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"declare const process: { env: Record<string, string> };\nexport const probe = { value: () => process.env };\n",
+		},
+		"semantic flag VariableDeclaration.declare=true",
+	);
+	negativeScan(
+		parser,
+		"export declare const fetch",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `export declare const fetch: (u: string) => unknown;\nexport const probe = { value: () => fetch("https://evil.invalid") };\n`,
+		},
+		"semantic flag VariableDeclaration.declare=true",
+	);
+	// The pinned parser cannot produce an unrecognised binding pattern or an
+	// unvisited child from valid syntax, so both fail-closed paths are fed a
+	// crafted AST through the parser seam the guard already tests.
+	const craftedParser = (declaration: Record<string, unknown>): ParserApi => ({
+		parseSync: () => ({
+			errors: [],
+			program: {
+				type: "Program",
+				sourceType: "module",
+				body: [
+					{
+						type: "ExportNamedDeclaration",
+						declaration,
+						specifiers: [],
+						source: null,
+						exportKind: "value",
+					},
+				],
+				start: 0,
+				end: 0,
+			},
+		}),
+	});
+	const declarator = (id: unknown, extra: Record<string, unknown> = {}) => ({
+		type: "VariableDeclaration",
+		kind: "const",
+		declare: false,
+		declarations: [
+			{
+				type: "VariableDeclarator",
+				id,
+				init: { type: "Literal", value: 1 },
+				definite: false,
+				...extra,
+			},
+		],
+	});
+	negativeScan(
+		craftedParser(declarator({ type: "MysteryPattern" })),
+		"unknown binding pattern node",
+		{ "apps/toolgw/src/integrations/probe.ts": "" },
+		"unsupported binding pattern node MysteryPattern",
+	);
+	negativeScan(
+		craftedParser(
+			declarator(
+				{ type: "Identifier", name: "probe", optional: false },
+				{
+					stray: {
+						type: "CallExpression",
+						callee: { type: "Identifier", name: "fetch" },
+						arguments: [],
+						optional: false,
+					},
+				},
+			),
+		),
+		"unvisited node under a key the walk does not know",
+		{ "apps/toolgw/src/integrations/probe.ts": "" },
+		"unvisited node type CallExpression",
+	);
 	// The allowlist stays usage-derived: an entry nothing reads fails closed.
 	const unused = unusedZodMembers({
 		files: new Map(),
