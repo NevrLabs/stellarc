@@ -1621,8 +1621,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"tagged template hidden mutation",
 		{
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: fixture source must contain a literal ${x} placeholder
 			"apps/toolgw/src/integrations/probe.ts":
+				// biome-ignore lint/suspicious/noTemplateCurlyInString: fixture source must contain a literal ${x} placeholder
 				"const cache: unknown[] = [];\nexport const probe = { value: (x: unknown) => { cache.push`${x}`; return cache.length; } };\n",
 		},
 		"tagged template expression is forbidden",
