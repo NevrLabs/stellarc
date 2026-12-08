@@ -9,12 +9,19 @@ export type ProviderRoute = Readonly<{
 	endpoint: string;
 	credential: string;
 	contextLength?: number;
+	maxCompletionTokens?: number;
+	inputModalities?: readonly string[];
 }>;
+export type QuotaEvidence = {
+	readonly resetAt?: number;
+	readonly scope: "account" | "model";
+};
 export class ProviderRoutingError extends Error {
 	constructor(
 		readonly status: number,
 		readonly reason: string,
 		readonly retryAfter?: string,
+		readonly quota?: QuotaEvidence,
 	) {
 		super(reason);
 	}
@@ -63,10 +70,17 @@ const nativeErrorFrame = (
 	protocol: ProviderProtocol,
 	status: number,
 	reason: string,
+	structured = false,
 ) => {
 	const type = nativeErrorType(protocol, status);
 	if (protocol === "chat")
-		return `data: ${JSON.stringify({ error: { type, message: reason } })}\n\n`;
+		return `data: ${JSON.stringify({
+			error: {
+				type,
+				message: reason,
+				...(structured ? { code: reason } : {}),
+			},
+		})}\n\n`;
 	return `event: error\ndata: ${JSON.stringify({ type: "error", error: { type, message: reason } })}\n\n`;
 };
 
@@ -89,6 +103,8 @@ export function validateRoutes(value: unknown): readonly ProviderRoute[] {
 							"endpoint",
 							"credential",
 							"contextLength",
+							"maxCompletionTokens",
+							"inputModalities",
 						].includes(k),
 				) ||
 				![v.alias, v.provider, v.model, v.credential].every(identifier) ||
@@ -97,7 +113,17 @@ export function validateRoutes(value: unknown): readonly ProviderRoute[] {
 				typeof v.endpoint !== "string" ||
 				(v.contextLength !== undefined &&
 					(!Number.isSafeInteger(v.contextLength) ||
-						Number(v.contextLength) <= 0))
+						Number(v.contextLength) <= 0)) ||
+				(v.maxCompletionTokens !== undefined &&
+					(!Number.isSafeInteger(v.maxCompletionTokens) ||
+						Number(v.maxCompletionTokens) <= 0)) ||
+				(v.inputModalities !== undefined &&
+					(!Array.isArray(v.inputModalities) ||
+						v.inputModalities.some(
+							(modality) =>
+								typeof modality !== "string" ||
+								!/^[a-z][a-z0-9-]{0,31}$/.test(modality),
+						)))
 			)
 				return fail(503, "invalid_routes");
 			let endpoint: URL;
@@ -147,6 +173,26 @@ export function modelCatalog(routes: readonly ProviderRoute[]) {
 				...(r.contextLength === undefined
 					? {}
 					: { context_length: r.contextLength }),
+				...(r.maxCompletionTokens === undefined
+					? {}
+					: { max_completion_tokens: r.maxCompletionTokens }),
+				...(r.inputModalities === undefined
+					? {}
+					: {
+							input_modalities: r.inputModalities,
+							capabilities: {
+								...(r.inputModalities.includes("image")
+									? { vision: true }
+									: {}),
+								...(r.inputModalities.includes("pdf") ? { pdf: true } : {}),
+								...(r.inputModalities.includes("audio")
+									? { audio_input: true }
+									: {}),
+								...(r.inputModalities.includes("video")
+									? { video_input: true }
+									: {}),
+							},
+						}),
 			})),
 	};
 }
@@ -351,7 +397,14 @@ export async function providerResponse(
 		/** Must abort `signal`: cleanup assumes a parked read resumes into an abort check. */
 		abort?: () => void;
 		settled?: () => void;
-		rewriteModel?: { from: string; to: string };
+		rewriteModel?: { from: string; to: string; unconditional?: boolean };
+		structuredErrors?: boolean;
+		classifyQuota?: (
+			status: number,
+			safeHeaders: Headers,
+			body: Readonly<Record<string, unknown>>,
+		) => QuotaEvidence | undefined;
+		now?: () => number;
 	},
 ): Promise<Response> {
 	// Only Chat and Messages completion JSON are qualified. Responses JSON stays disabled.
@@ -363,12 +416,101 @@ export async function providerResponse(
 		void upstream.body?.cancel().catch(() => {});
 	};
 	if (!upstream.ok) {
+		let quota: QuotaEvidence | undefined;
+		if (
+			control.classifyQuota &&
+			(upstream.status === 402 || upstream.status === 429)
+		) {
+			let body: Readonly<Record<string, unknown>> = {};
+			try {
+				if (upstream.body) {
+					const errorReader = upstream.body.getReader();
+					const errorChunks: Uint8Array[] = [];
+					let errorBytes = 0;
+					let errorReading: ReturnType<typeof errorReader.read> | undefined;
+					let rejectInterrupted!: (error: Error) => void;
+					const interrupted = new Promise<never>((_, reject) => {
+						rejectInterrupted = reject;
+					});
+					void interrupted.catch(() => {});
+					const cancel = () => {
+						rejectInterrupted(
+							control.signal.reason instanceof Error
+								? control.signal.reason
+								: new Error("aborted"),
+						);
+						void errorReader.cancel().catch(() => {});
+					};
+					control.signal.addEventListener("abort", cancel, { once: true });
+					try {
+						if (control.signal.aborted) cancel();
+						for (;;) {
+							errorReading = errorReader.read();
+							const part = await Promise.race([errorReading, interrupted]);
+							errorReading = undefined;
+							control.signal.throwIfAborted();
+							if (part.done) break;
+							errorBytes += part.value.byteLength;
+							if (errorBytes > 64 * 1024) break;
+							errorChunks.push(part.value);
+						}
+						if (errorBytes <= 64 * 1024) {
+							const parsed: unknown = JSON.parse(
+								new TextDecoder("utf-8", { fatal: true }).decode(
+									Buffer.concat(errorChunks),
+								),
+							);
+							if (object(parsed)) body = parsed;
+						}
+					} finally {
+						control.signal.removeEventListener("abort", cancel);
+						void errorReader.cancel().catch(() => {});
+						await errorReading?.catch(() => {});
+						errorReader.releaseLock();
+					}
+				}
+			} catch {
+				if (control.signal.aborted) control.signal.throwIfAborted();
+				body = {};
+			}
+			const safeHeaders = new Headers();
+			upstream.headers.forEach((value, name) => {
+				if (
+					name === "date" ||
+					name === "retry-after" ||
+					name.startsWith("ratelimit-") ||
+					name.startsWith("x-ratelimit-") ||
+					name.startsWith("x-rate-limit-")
+				)
+					safeHeaders.set(name, value);
+			});
+			quota = control.classifyQuota(upstream.status, safeHeaders, body);
+		}
 		stop();
-		const retry = upstream.headers.get("retry-after") ?? "";
+		const retry =
+			upstream.headers.get("retry-after") ??
+			upstream.headers.get("ratelimit-reset") ??
+			"";
+		const headerRetry = /^\d{1,6}$/.test(retry) ? retry : undefined;
+		if (quota) {
+			const now = control.now?.() ?? Date.now();
+			let resetAt = quota.resetAt;
+			if (resetAt === undefined && headerRetry)
+				resetAt = now + Number(headerRetry) * 1000;
+			if (resetAt !== undefined && resetAt > now) {
+				const retryAfter = String(
+					Math.max(1, Math.ceil((resetAt - now) / 1000)),
+				);
+				throw new ProviderRoutingError(429, "quota_exhausted", retryAfter, {
+					resetAt,
+					scope: quota.scope,
+				});
+			}
+		}
 		throw new ProviderRoutingError(
 			upstream.status === 429 ? 429 : 502,
 			"upstream_failure",
-			/^\d{1,6}$/.test(retry) ? retry : undefined,
+			headerRetry,
 		);
 	}
 	const contentType = upstream.headers
@@ -521,7 +663,12 @@ export async function providerResponse(
 			) {
 				return fail(502, "provider_invalid_message");
 			}
-			if (protocol === "messages" && control.rewriteModel)
+			if (
+				control.rewriteModel &&
+				(control.rewriteModel.unconditional === true
+					? typeof value.model === "string"
+					: protocol === "messages")
+			)
 				value.model = control.rewriteModel.to;
 			await cleanup();
 			await finish("completed");
@@ -578,11 +725,29 @@ export async function providerResponse(
 			)
 				return fail(502, "provider_event_mismatch");
 			if (control.rewriteModel) {
-				if (value.model === control.rewriteModel.from)
-					value.model = control.rewriteModel.to;
+				const rewriteUnconditional =
+					control.rewriteModel.unconditional === true;
 				// Any upstream spelling (dated, proxied) is replaced, not only exact.
-				if (value.type === "message_start" && object(value.message))
+				if (
+					typeof value.model === "string" &&
+					(rewriteUnconditional || value.model === control.rewriteModel.from)
+				)
+					value.model = control.rewriteModel.to;
+				if (
+					value.type === "message_start" &&
+					object(value.message) &&
+					(rewriteUnconditional
+						? typeof value.message.model === "string"
+						: true)
+				)
 					value.message.model = control.rewriteModel.to;
+				if (
+					object(value.response) &&
+					typeof value.response.model === "string" &&
+					(rewriteUnconditional ||
+						value.response.model === control.rewriteModel.from)
+				)
+					value.response.model = control.rewriteModel.to;
 			}
 			if (protocol === "messages" && value.type === "message_stop")
 				terminal = true;
@@ -647,7 +812,12 @@ export async function providerResponse(
 						const failure = signalFailure ?? safeStreamFailure(error);
 						controller.enqueue(
 							encoder.encode(
-								nativeErrorFrame(protocol, failure.status, failure.reason),
+								nativeErrorFrame(
+									protocol,
+									failure.status,
+									failure.reason,
+									control.structuredErrors === true,
+								),
 							),
 						);
 						controller.close();

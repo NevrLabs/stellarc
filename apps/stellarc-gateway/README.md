@@ -188,6 +188,39 @@ upstream spells it. The 30 s request deadline answers 408 `request_deadline`
 after them; the run is recorded as cancelled. A Messages-only configuration leaves Chat in local-fixture
 mode (no inference, no spend).
 
+### Server-owned provider adapters
+
+`GATEWAY_MODEL_CONFIG_PATH` selects the checked-in provider-adapter mode. The
+file is server-owned JSON with `connections`, `routes` and `groups`; callers
+cannot choose an endpoint, upstream model, credential, or provider. S1 mounts
+only direct Chat routes backed by the checked-in `glm-chat` adapter; group
+fallback and non-Chat adapter wires remain disabled. Adapter mode requires
+`GATEWAY_ENABLE_LIVE=approved`, does no provider I/O at startup, and is
+exclusive with the legacy `GATEWAY_PROVIDER_URL` and
+`GATEWAY_MESSAGES_PROVIDER_URL` route slots: setting both modes is a startup
+failure.
+
+A connection binds an org, connection name, checked-in adapter id, and a
+credential reference such as `{ "kind": "api-key", "secretRef":
+"GATEWAY_GLM_SECRET" }`. The referenced environment variable holds the secret;
+the config file never does. Adapter Chat responses use OpenAI structured
+errors, keep the gateway-generated `x-request-id`, admit the 32 MiB governed
+model body budget, and always rewrite upstream model spellings to the client
+alias. Owner operators issue or revoke disposable shares offline with:
+
+```sh
+GATEWAY_OWNER_DATABASE_URL=... \
+GATEWAY_MODEL_CONFIG_PATH=... \
+bun apps/llmgw/src/model-share-cli.ts issue <alias> <operator> <principal> <ttl-seconds> <calls>
+GATEWAY_OWNER_DATABASE_URL=... \
+GATEWAY_MODEL_CONFIG_PATH=... \
+bun apps/llmgw/src/model-share-cli.ts revoke <alias> <operator> <share>
+```
+
+The CLI performs the same audited `modelShares.issue`/`revoke` transaction as
+the serving path. It is not a public management API and does not authorize a
+live or paid canary by itself.
+
 The model-sharing candidate requires both `GATEWAY_MODEL_SHARE_ORG` and
 `GATEWAY_MODEL_SHARE_CONNECTION` alongside the approved configured provider
 route. In that mode only same-org agents with a current share can see or call
@@ -198,8 +231,8 @@ example `glm-5.3`). Without an explicit alias, both names are the same. The
 alias is part of the grant binding; changing it requires a new share. A share
 limits admitted calls, not tokens or spend. Use a new connection ID if the
 upstream project changes, even if the secret handle stays
-the same. Share issue/revoke are internal only; no public management API or
-live provider rollout is enabled by the fixture proof.
+the same. Share issue/revoke are owner-only internal operations; no public
+management API or live provider rollout is enabled by the fixture proof.
 
 ## Tool registry
 

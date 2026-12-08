@@ -27,6 +27,17 @@ import { SqlTracing } from "../../../packages/db/src/index";
 import { TelemetryLive } from "../../../packages/telemetry/src/index";
 import { modelShares } from "../../llmgw/src/model-shares";
 import {
+	type AdapterModelConfig,
+	adapterById,
+	adapterConnection,
+	adapterProviderRoute,
+	adapterProviderRoutes,
+	bindAdapterRequestCredentials,
+	loadModelConfigFile,
+	prepareAdapterRequest,
+	validateAdapterModelConfig,
+} from "../../llmgw/src/provider-adapters";
+import {
 	modelCatalog,
 	type ProviderRoute,
 	ProviderRoutingError,
@@ -54,6 +65,16 @@ const countTokensAdmission = {
 const issuerRequestAborts = Metric.counter(
 	"stellarc_gateway_issuer_request_aborts_total",
 );
+const maxDateEpochMs = 8_640_000_000_000_000;
+const quotaResetIso = (resetAt: number | undefined) => {
+	if (
+		resetAt === undefined ||
+		!Number.isFinite(resetAt) ||
+		Math.abs(resetAt) > maxDateEpochMs
+	)
+		return undefined;
+	return new Date(resetAt).toISOString();
+};
 
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
@@ -63,6 +84,8 @@ export async function gatewayApp(
 		issuerDecisionTtlMs,
 		issuerVerifyDate,
 		requestDeadlineMs = 30000,
+		modelConfig: injectedModelConfig,
+		quotaNow,
 	}: {
 		unsharedStreamFixture?: boolean;
 		/** Fixture-only issuer transport; production uses global fetch. */
@@ -73,6 +96,10 @@ export async function gatewayApp(
 		issuerDecisionTtlMs?: number;
 		issuerVerifyDate?: () => Date | undefined;
 		requestDeadlineMs?: number;
+		/** Check-only injection for the server-owned adapter configuration. */
+		modelConfig?: unknown;
+		/** Check-only clock for quota reset derivation. */
+		quotaNow?: () => number;
 	} = {},
 ) {
 	const required = (key: string) => {
@@ -150,6 +177,39 @@ export async function gatewayApp(
 		env.GATEWAY_MESSAGES_MODEL_ALIAS,
 		messagesProviderSecret,
 	].some((value) => value !== undefined);
+	const modelConfigPath = env.GATEWAY_MODEL_CONFIG_PATH;
+	const legacyChatConfigured = [
+		providerUrl,
+		providerModel,
+		env.GATEWAY_MODEL_ALIAS,
+		providerSecret,
+		shareOrg,
+		shareProject,
+	].some((value) => value !== undefined);
+	if (
+		(modelConfigPath !== undefined || injectedModelConfig !== undefined) &&
+		(legacyChatConfigured || messagesConfigured)
+	)
+		throw new Error("Invalid adapter model configuration");
+	if (modelConfigPath !== undefined && injectedModelConfig !== undefined)
+		throw new Error("Invalid adapter model configuration");
+	const adapterConfig: AdapterModelConfig | undefined =
+		modelConfigPath !== undefined || injectedModelConfig !== undefined
+			? validateAdapterModelConfig(
+					modelConfigPath !== undefined
+						? loadModelConfigFile(modelConfigPath)
+						: injectedModelConfig,
+				)
+			: undefined;
+	if (
+		adapterConfig &&
+		(!providerEnabled ||
+			adapterConfig.groups.length !== 0 ||
+			adapterConfig.routes.some((route) =>
+				route.wires.some((wire) => wire !== "chat"),
+			))
+	)
+		throw new Error("Invalid adapter model configuration");
 	if (
 		(providerUrl && !fixture) ||
 		env.GATEWAY_MODEL_ALIAS !== undefined ||
@@ -214,11 +274,11 @@ export async function gatewayApp(
 				])[0]
 			: undefined;
 	const configuredProviderPaths = [
-		...(providerUrl ? ["/v1/chat/completions"] : []),
+		...(providerUrl || adapterConfig ? ["/v1/chat/completions"] : []),
 		...(messagesRoute ? ["/v1/messages", "/v1/messages/count_tokens"] : []),
 	];
 	const providerMode =
-		providerEnabled && (providerUrl || messagesRoute)
+		providerEnabled && (providerUrl || messagesRoute || adapterConfig)
 			? "configured-not-canary-verified"
 			: "LOCAL FIXTURE ONLY";
 	const integration = configuredIntegration(env);
@@ -450,13 +510,45 @@ export async function gatewayApp(
 		messagesRoute && shareOrg && shareProject
 			? modelShares(store, shareOrg, shareProject, messagesRoute)
 			: undefined;
-	const catalog = (visible: { chat: boolean; messages: boolean }) => {
+	const adapterStates = adapterConfig
+		? adapterConfig.routes.flatMap((item) =>
+				item.wires.map((wire) => {
+					const binding = adapterConnection(adapterConfig, item.connection);
+					const adapter = adapterById(binding.adapterId);
+					const providerRoute = adapterProviderRoute(adapterConfig, item, wire);
+					return {
+						item,
+						wire,
+						binding,
+						adapter,
+						providerRoute,
+						shares: modelShares(
+							store,
+							binding.org,
+							binding.connection,
+							providerRoute,
+						),
+					};
+				}),
+			)
+		: [];
+	const catalog = (visible: {
+		chat: boolean;
+		messages: boolean;
+		adapterAliases?: ReadonlySet<string>;
+	}) => {
 		const configured: ProviderRoute[] = [];
 		if (providerUrl && visible.chat)
 			configured.push(...(shareRoute ? [shareRoute] : providerRoutes()));
 		if (visible.messages && messagesRoute) configured.push(messagesRoute);
+		if (adapterConfig && visible.adapterAliases)
+			configured.push(
+				...adapterProviderRoutes(adapterConfig).filter((route) =>
+					visible.adapterAliases?.has(route.alias),
+				),
+			);
 		const fixture =
-			!providerUrl && visible.chat
+			!providerUrl && !adapterConfig && visible.chat
 				? [
 						{
 							id: modelAlias,
@@ -482,6 +574,15 @@ export async function gatewayApp(
 			super(status, reason);
 		}
 	}
+	class QuotaDenied extends RetryDenied {
+		constructor(
+			retryAfter: string | undefined,
+			readonly resetAt: number | undefined,
+			readonly scope: "account" | "model",
+		) {
+			super(429, "quota_exhausted", retryAfter);
+		}
+	}
 	const anthropicErrorType = (status: number) => {
 		if (status === 401) return "authentication_error";
 		if (status === 403) return "permission_error";
@@ -494,19 +595,63 @@ export async function gatewayApp(
 	};
 	const nativeMessagesPath = (path: string) =>
 		path === "/v1/messages" || path === "/v1/messages/count_tokens";
+	const modelPath = (path: string) =>
+		nativeMessagesPath(path) ||
+		path === "/v1/chat/completions" ||
+		path === "/v1/models" ||
+		/^\/orgs\/[a-z0-9-]{1,64}\/v1\/chat\/completions$/.test(path);
+	const adapterChatPath = (path: string) =>
+		adapterConfig !== undefined &&
+		(path === "/v1/chat/completions" ||
+			/^\/orgs\/[a-z0-9-]{1,64}\/v1\/chat\/completions$/.test(path));
+	const openaiErrorType = (status: number) => {
+		if (status === 401) return "authentication_error";
+		if (status === 403) return "permission_error";
+		if (status === 404) return "not_found_error";
+		if (status === 408) return "timeout_error";
+		if (status === 413) return "request_too_large";
+		if (status === 429) return "rate_limit_error";
+		if (status >= 500) return "server_error";
+		return "invalid_request_error";
+	};
 	const errorResponse = (
 		path: string,
 		error: Denied,
 		responseHeaders: Record<string, string>,
+		requestId?: string,
 	) => {
 		const retry: Record<string, string> =
 			error instanceof RetryDenied && error.retryAfter
 				? { "retry-after": error.retryAfter }
 				: {};
+		const generated: Record<string, string> =
+			requestId && modelPath(path) ? { "x-request-id": requestId } : {};
+		const errorHeaders = { ...responseHeaders, ...generated, ...retry };
+		if (adapterChatPath(path)) {
+			const resetAtIso =
+				error instanceof QuotaDenied ? quotaResetIso(error.resetAt) : undefined;
+			return Response.json(
+				{
+					error: {
+						message: error.reason,
+						type: openaiErrorType(error.status),
+						code: error.reason,
+						...(error instanceof QuotaDenied
+							? {
+									code: "quota_exhausted",
+									scope: error.scope,
+									...(resetAtIso === undefined ? {} : { reset_at: resetAtIso }),
+								}
+							: {}),
+					},
+				},
+				{ status: error.status, headers: errorHeaders },
+			);
+		}
 		if (!nativeMessagesPath(path))
 			return Response.json(
 				{ error: error.reason },
-				{ status: error.status, headers: { ...responseHeaders, ...retry } },
+				{ status: error.status, headers: errorHeaders },
 			);
 		return Response.json(
 			{
@@ -518,7 +663,7 @@ export async function gatewayApp(
 			},
 			{
 				status: error.status,
-				headers: { ...responseHeaders, ...retry },
+				headers: errorHeaders,
 			},
 		);
 	};
@@ -532,9 +677,14 @@ export async function gatewayApp(
 	function handler(request: Request): Promise<Response> {
 		if (stopping) {
 			const path = new URL(request.url).pathname;
-			if (messagesRoute !== undefined && nativeMessagesPath(path))
+			if (modelPath(path))
 				return Promise.resolve(
-					errorResponse(path, new Denied(503, "stopping"), securityHeaders()),
+					errorResponse(
+						path,
+						new Denied(503, "stopping"),
+						securityHeaders(),
+						crypto.randomUUID(),
+					),
 				);
 			return Promise.resolve(new Response("stopping", { status: 503 }));
 		}
@@ -549,6 +699,7 @@ export async function gatewayApp(
 	async function handle(request: Request): Promise<Response> {
 		const url = new URL(request.url);
 		const headers = securityHeaders();
+		const requestId = crypto.randomUUID();
 		if (url.origin !== origin)
 			return new Response("wrong origin", { status: 400, headers });
 		if (request.method === "GET" && url.pathname === "/health")
@@ -577,13 +728,20 @@ export async function gatewayApp(
 				{ headers: { ...headers, "content-type": "text/css" } },
 			);
 		if (stopping || active >= 8) {
-			if (messagesRoute !== undefined && nativeMessagesPath(url.pathname))
+			if (
+				adapterChatPath(url.pathname) ||
+				(messagesRoute !== undefined && nativeMessagesPath(url.pathname))
+			)
 				return errorResponse(
 					url.pathname,
 					new Denied(429, "capacity"),
 					headers,
+					requestId,
 				);
-			return new Response("capacity", { status: 429, headers });
+			return new Response("capacity", {
+				status: 429,
+				headers: { ...headers, "x-request-id": requestId },
+			});
 		}
 		active++;
 		let transferred = false;
@@ -608,9 +766,12 @@ export async function gatewayApp(
 			controllers.delete(abort);
 			request.signal.removeEventListener("abort", disconnect);
 		};
+		let finishModelCall:
+			| ((outcome: "completed" | "cancelled" | "failed") => Promise<void>)
+			| undefined;
+		let cleanupModelCall: (() => void) | undefined;
 		try {
 			const parent = trace(request.headers);
-			const requestId = crypto.randomUUID();
 			let runId: string | undefined;
 			// One admitted run per tool call; a code-mode request can hold several.
 			const terminals = new Map<string, Promise<void>>();
@@ -934,8 +1095,9 @@ export async function gatewayApp(
 							): value is Record<string, unknown> =>
 								!!value && typeof value === "object" && !Array.isArray(value);
 							let data: Record<string, unknown> = {};
-							let chatVisible = !chatShares;
+							let chatVisible = !chatShares && !adapterConfig;
 							let messagesVisible = false;
+							const adapterAliases = new Set<string>();
 							const llmOrg = (
 								await store.authorize(
 									credential,
@@ -945,7 +1107,8 @@ export async function gatewayApp(
 									span.traceId,
 									delegation,
 									false,
-									models && (chatShares || messagesShares)
+									models &&
+										(chatShares || messagesShares || adapterStates.length)
 										? async (run, actor) => {
 												if (chatShares)
 													chatVisible = await chatShares.check(run, actor);
@@ -954,6 +1117,12 @@ export async function gatewayApp(
 														run,
 														actor,
 													);
+												for (const state of adapterStates)
+													if (
+														state.binding.org === actor.org &&
+														(await state.shares.check(run, actor))
+													)
+														adapterAliases.add(state.item.alias);
 												return true;
 											}
 										: undefined,
@@ -961,8 +1130,12 @@ export async function gatewayApp(
 							).principal.org;
 							if (models)
 								return Response.json(
-									catalog({ chat: chatVisible, messages: messagesVisible }),
-									{ headers },
+									catalog({
+										chat: chatVisible,
+										messages: messagesVisible,
+										adapterAliases,
+									}),
+									{ headers: { ...headers, "x-request-id": requestId } },
 								);
 							// Authenticated (admit=false, no run or spend) before buffering;
 							// still validated before admission so a bad request spends nothing.
@@ -971,7 +1144,9 @@ export async function gatewayApp(
 								request,
 								abort.signal,
 								lease,
-								messages ? 32 * 1024 * 1024 : 64 * 1024,
+								messages || adapterChatPath(url.pathname)
+									? 32 * 1024 * 1024
+									: 64 * 1024,
 							);
 							if (messagesCreate) {
 								if (
@@ -991,6 +1166,14 @@ export async function gatewayApp(
 									!Array.isArray(candidate.messages)
 								)
 									throw new Denied(400, "invalid_request");
+							} else if (adapterConfig) {
+								if (
+									!isRecord(candidate) ||
+									typeof candidate.model !== "string" ||
+									(candidate.stream !== undefined &&
+										typeof candidate.stream !== "boolean")
+								)
+									throw new Denied(400, "invalid_request");
 							} else if (
 								!isRecord(candidate) ||
 								(!providerUrl && candidate.stream !== true) ||
@@ -998,7 +1181,14 @@ export async function gatewayApp(
 							)
 								throw new Denied(400, "stream_model_required");
 							data = candidate;
-							let plan: ReturnType<typeof prepareProviderRequest> | undefined;
+							let plan:
+								| ReturnType<typeof prepareProviderRequest>
+								| ReturnType<typeof bindAdapterRequestCredentials>
+								| undefined;
+							let preparedAdapterRequest:
+								| ReturnType<typeof prepareAdapterRequest>
+								| undefined;
+							let adapterState: (typeof adapterStates)[number] | undefined;
 							if (messagesCreate) {
 								if (!messagesRoute) throw new Denied(404, "not_found");
 								plan = prepareProviderRequest(
@@ -1020,6 +1210,21 @@ export async function gatewayApp(
 											? messagesProviderSecret
 											: undefined,
 								);
+							} else if (adapterConfig && chat) {
+								preparedAdapterRequest = prepareAdapterRequest(
+									adapterConfig,
+									"/v1/chat/completions",
+									data,
+									llmOrg,
+								);
+								adapterState = adapterStates.find(
+									(state) =>
+										state.item.alias === preparedAdapterRequest?.route.alias &&
+										state.binding.connection ===
+											preparedAdapterRequest.binding.connection &&
+										state.wire === "chat",
+								);
+								if (!adapterState) throw new Denied(503, "unavailable");
 							} else if (providerUrl) {
 								plan = prepareProviderRequest(
 									shareRoute ? [shareRoute] : providerRoutes(),
@@ -1083,7 +1288,9 @@ export async function gatewayApp(
 									result.headers.set(key, value);
 								return result;
 							}
-							const routeShares = messagesCreate ? messagesShares : chatShares;
+							const routeShares =
+								adapterState?.shares ??
+								(messagesCreate ? messagesShares : chatShares);
 							const admitted = await store.authorize(
 								await current(),
 								llmOrg,
@@ -1095,17 +1302,36 @@ export async function gatewayApp(
 								routeShares?.reserve,
 							);
 							runId = admitted.runId;
+							if (admitted.runId === undefined)
+								throw new Denied(503, "unavailable");
+							const callRunId = admitted.runId;
+							const finishCall = (
+								outcome: "completed" | "cancelled" | "failed",
+							) => settle(callRunId, outcome);
+							finishModelCall = finishCall;
 							const share = admitted.modelShare?.share;
+							const callAbort = new AbortController();
+							const propagateAbort = () => callAbort.abort(abort.signal.reason);
+							abort.signal.addEventListener("abort", propagateAbort, {
+								once: true,
+							});
+							if (abort.signal.aborted) propagateAbort();
 							const cancelled = () => {
-								void finish("cancelled")
-									.catch(() => {})
-									.finally(release);
+								void finishCall("cancelled").catch(() => {});
 							};
 							abort.signal.addEventListener("abort", cancelled, { once: true });
 							if (abort.signal.aborted) cancelled();
+							const cleanupCall = () => {
+								abort.signal.removeEventListener("abort", propagateAbort);
+								abort.signal.removeEventListener("abort", cancelled);
+								if (finishModelCall === finishCall) finishModelCall = undefined;
+								if (cleanupModelCall === cleanupCall)
+									cleanupModelCall = undefined;
+							};
+							cleanupModelCall = cleanupCall;
 							if (abort.signal.aborted)
-								throw abort.signal.reason instanceof Denied
-									? abort.signal.reason
+								throw callAbort.signal.reason instanceof Denied
+									? callAbort.signal.reason
 									: new Denied(499, "cancelled");
 							await runtime.runPromise(
 								Metric.update(
@@ -1114,7 +1340,7 @@ export async function gatewayApp(
 								),
 							);
 							const authorize = async () => {
-								abort.signal.throwIfAborted();
+								callAbort.signal.throwIfAborted();
 								// DB statement/lock/acquire bounds belong to the pool; do not
 								// abandon raced authorization work against a closing pool.
 								const work = store
@@ -1138,15 +1364,21 @@ export async function gatewayApp(
 								} finally {
 									authorities.delete(work);
 								}
-								abort.signal.throwIfAborted();
+								callAbort.signal.throwIfAborted();
 							};
 							let response: Response;
-							if (plan) {
+							if (preparedAdapterRequest) {
 								await authorize();
+								plan = bindAdapterRequestCredentials(
+									preparedAdapterRequest,
+									(secretRef) => env[secretRef],
+								);
+							} else if (plan) await authorize();
+							if (plan) {
 								response = await fetch(plan.endpoint, {
 									method: "POST",
 									redirect: plan.redirect,
-									signal: abort.signal,
+									signal: callAbort.signal,
 									headers: plan.headers,
 									body: JSON.stringify(plan.body),
 								});
@@ -1175,10 +1407,10 @@ export async function gatewayApp(
 									{ headers: { "content-type": "text/event-stream" } },
 								);
 							}
-							if (abort.signal.aborted) {
+							if (callAbort.signal.aborted) {
 								void response.body?.cancel().catch(() => {});
-								throw abort.signal.reason instanceof Denied
-									? abort.signal.reason
+								throw callAbort.signal.reason instanceof Denied
+									? callAbort.signal.reason
 									: new Denied(499, "cancelled");
 							}
 							const result = await providerResponse(
@@ -1186,11 +1418,26 @@ export async function gatewayApp(
 								messagesCreate ? "messages" : "chat",
 								data.stream === true,
 								{
-									signal: abort.signal,
+									signal: callAbort.signal,
 									authorize,
-									finish,
-									abort: () => abort.abort(),
-									settled: release,
+									finish: finishCall,
+									abort: () => callAbort.abort(),
+									settled: () => {
+										cleanupCall();
+										release();
+									},
+									structuredErrors: adapterState !== undefined,
+									...(adapterState
+										? {
+												classifyQuota: adapterState.adapter.quota.classifyQuota,
+												now: quotaNow ?? (() => Date.now()),
+												rewriteModel: {
+													from: String(plan?.body.model ?? ""),
+													to: String(data.model),
+													unconditional: true,
+												},
+											}
+										: {}),
 									...(messagesCreate &&
 									messagesProviderModel &&
 									messagesModelAlias
@@ -1231,6 +1478,24 @@ export async function gatewayApp(
 								return new Denied(error.status, error.reason);
 							}
 							if (
+								adapterChatPath(url.pathname) &&
+								error instanceof ProviderRoutingError
+							) {
+								if (error.reason === "quota_exhausted" && error.quota)
+									return new QuotaDenied(
+										error.retryAfter,
+										error.quota.resetAt,
+										error.quota.scope,
+									);
+								if (error.reason === "upstream_failure")
+									return new RetryDenied(
+										error.status,
+										error.reason,
+										error.retryAfter,
+									);
+								return new Denied(error.status, error.reason);
+							}
+							if (
 								error instanceof ProviderRoutingError &&
 								[
 									"invalid_request",
@@ -1245,7 +1510,9 @@ export async function gatewayApp(
 						Effect.catch((error) =>
 							Effect.tryPromise({
 								try: async () => {
-									await finish(abort.signal.aborted ? "cancelled" : "failed");
+									await (finishModelCall ?? finish)(
+										abort.signal.aborted ? "cancelled" : "failed",
+									);
 									if (url.pathname.startsWith("/manage/"))
 										await store.securityEvent(
 											"management.deny",
@@ -1253,7 +1520,7 @@ export async function gatewayApp(
 											requestId,
 											span.traceId,
 										);
-									return errorResponse(url.pathname, error, headers);
+									return errorResponse(url.pathname, error, headers, requestId);
 								},
 								catch: () => new Denied(503, "audit_unavailable"),
 							}).pipe(
@@ -1263,6 +1530,7 @@ export async function gatewayApp(
 											url.pathname,
 											new Denied(503, "audit_unavailable"),
 											headers,
+											requestId,
 										),
 									),
 								),
@@ -1287,9 +1555,13 @@ export async function gatewayApp(
 				url.pathname,
 				error instanceof Denied ? error : new Denied(503, "unavailable"),
 				headers,
+				requestId,
 			);
 		} finally {
-			if (!transferred) release();
+			if (!transferred) {
+				cleanupModelCall?.();
+				release();
+			}
 		}
 	}
 	return {
