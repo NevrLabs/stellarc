@@ -1514,7 +1514,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"dangerous ObjectPattern key",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const { constructor: c } = {};\nexport const probe = { value: c };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const { constructor: c } = {};\nexport const probe = { value: c };\n",
 		},
 		"dangerous object-pattern key constructor",
 	);
@@ -1546,7 +1547,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"module-level new",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const seen = new Set<string>();\nexport const probe = { value: () => seen.size };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const seen = new Set<string>();\nexport const probe = { value: () => seen.size };\n",
 		},
 		"top-level new expression is forbidden",
 	);
@@ -1554,7 +1556,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"Set.add mutating member call",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const seen = new Set<string>();\nexport const probe = { value: (x: string) => seen.add(x) };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const seen = new Set<string>();\nexport const probe = { value: (x: string) => seen.add(x) };\n",
 		},
 		"mutating member access add",
 	);
@@ -1599,7 +1602,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"syntax error fails closed",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "export const probe = { value: 1 };;(\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"export const probe = { value: 1 };;(\n",
 		},
 		"integration file cannot parse",
 	);
@@ -1608,7 +1612,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"tagged template top-level execution",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "function boot(_s: TemplateStringsArray) { return new Set<string>(); }\nconst seen = boot``;\nexport const probe = { value: seen };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"function boot(_s: TemplateStringsArray) { return new Set<string>(); }\nconst seen = boot``;\nexport const probe = { value: seen };\n",
 		},
 		"tagged template expression is forbidden",
 	);
@@ -1617,7 +1622,8 @@ function runNegativeCases(parser: ParserApi) {
 		"tagged template hidden mutation",
 		{
 			// biome-ignore lint/suspicious/noTemplateCurlyInString: fixture source must contain a literal ${x} placeholder
-			"apps/toolgw/src/integrations/probe.ts": "const cache: unknown[] = [];\nexport const probe = { value: (x: unknown) => { cache.push`${x}`; return cache.length; } };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const cache: unknown[] = [];\nexport const probe = { value: (x: unknown) => { cache.push`${x}`; return cache.length; } };\n",
 		},
 		"tagged template expression is forbidden",
 	);
@@ -1626,7 +1632,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"delete on module-level const",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const cache: { flag?: boolean } = {};\nexport const probe = { value: () => { delete cache.flag; return cache; } };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const cache: { flag?: boolean } = {};\nexport const probe = { value: () => { delete cache.flag; return cache; } };\n",
 		},
 		"delete is forbidden",
 	);
@@ -1634,7 +1641,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"Array.prototype.push.call refinement",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const cache: string[] = [];\nexport const probe = { value: (x: string) => Array.prototype.push.call(cache, x) };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const cache: string[] = [];\nexport const probe = { value: (x: string) => Array.prototype.push.call(cache, x) };\n",
 		},
 		"function refinement call",
 	);
@@ -1642,7 +1650,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"detached mutating reference",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "const cache: string[] = [];\nconst p = cache.push;\nexport const probe = { value: p };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"const cache: string[] = [];\nconst p = cache.push;\nexport const probe = { value: p };\n",
 		},
 		"mutating member access push",
 	);
@@ -1650,7 +1659,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"static class property",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "class Holder { static cache: string[] = []; }\nexport const probe = { value: Holder };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"class Holder { static cache: string[] = []; }\nexport const probe = { value: Holder };\n",
 		},
 		"class declarations are forbidden",
 	);
@@ -1659,7 +1669,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"top-level for await",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "for await (const x of [1]) { void x; }\nexport const probe = { value: 1 };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"for await (const x of [1]) { void x; }\nexport const probe = { value: 1 };\n",
 		},
 		"for await is forbidden",
 	);
@@ -1667,7 +1678,8 @@ function runNegativeCases(parser: ParserApi) {
 		parser,
 		"using declaration",
 		{
-			"apps/toolgw/src/integrations/probe.ts": "using handle = { [Symbol.dispose]: () => undefined };\nexport const probe = { value: handle };\n",
+			"apps/toolgw/src/integrations/probe.ts":
+				"using handle = { [Symbol.dispose]: () => undefined };\nexport const probe = { value: handle };\n",
 		},
 		"variable kind using is forbidden",
 	);
