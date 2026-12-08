@@ -397,7 +397,7 @@ export async function providerResponse(
 		/** Must abort `signal`: cleanup assumes a parked read resumes into an abort check. */
 		abort?: () => void;
 		settled?: () => void;
-		rewriteModel?: { from: string; to: string };
+		rewriteModel?: { from: string; to: string; unconditional?: boolean };
 		structuredErrors?: boolean;
 		classifyQuota?: (
 			status: number,
@@ -627,9 +627,9 @@ export async function providerResponse(
 			}
 			if (
 				control.rewriteModel &&
-				typeof value.model === "string" &&
-				(control.structuredErrors === true ||
-					value.model === control.rewriteModel.from)
+				(control.rewriteModel.unconditional === true
+					? typeof value.model === "string"
+					: protocol === "messages")
 			)
 				value.model = control.rewriteModel.to;
 			await cleanup();
@@ -687,20 +687,24 @@ export async function providerResponse(
 			)
 				return fail(502, "provider_event_mismatch");
 			if (control.rewriteModel) {
+				const rewriteUnconditional =
+					control.rewriteModel.unconditional === true;
 				// Any upstream spelling (dated, proxied) is replaced, not only exact.
 				if (
 					typeof value.model === "string" &&
-					(control.structuredErrors === true ||
-						value.model === control.rewriteModel.from)
+					(rewriteUnconditional || value.model === control.rewriteModel.from)
 				)
 					value.model = control.rewriteModel.to;
 				if (
 					value.type === "message_start" &&
 					object(value.message) &&
-					typeof value.message.model === "string"
+					(rewriteUnconditional
+						? typeof value.message.model === "string"
+						: true)
 				)
 					value.message.model = control.rewriteModel.to;
 				if (
+					rewriteUnconditional &&
 					value.type === "response.completed" &&
 					object(value.response) &&
 					typeof value.response.model === "string"

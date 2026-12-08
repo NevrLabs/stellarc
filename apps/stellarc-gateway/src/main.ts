@@ -1398,6 +1398,7 @@ export async function gatewayApp(
 												rewriteModel: {
 													from: String(plan?.body.model ?? ""),
 													to: String(data.model),
+													unconditional: true,
 												},
 											}
 										: {}),
