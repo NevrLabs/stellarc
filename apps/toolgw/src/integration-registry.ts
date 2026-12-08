@@ -64,17 +64,18 @@ function parameterRules(
 	key: string,
 ): Readonly<Record<string, ParameterRule>> | undefined {
 	if (value === undefined) return undefined;
-	if (!plain(value) || !onlyKeys(value, Object.keys(value))) invalid(key);
+	if (!plain(value)) invalid(key);
 	for (const [name, rule] of Object.entries(value)) {
 		if (
 			!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ||
-			["constructor", "prototype"].includes(name) ||
+			["constructor", "prototype", "__proto__"].includes(name) ||
 			!plain(rule) ||
 			!onlyKeys(rule, ["required", "maxChars"]) ||
-			(rule.required !== undefined && typeof rule.required !== "boolean") ||
+			(Object.hasOwn(rule, "required") && typeof rule.required !== "boolean") ||
+			typeof rule.maxChars !== "number" ||
 			!Number.isInteger(rule.maxChars) ||
-			(rule.maxChars as number) < 1 ||
-			(rule.maxChars as number) > 8192
+			rule.maxChars < 1 ||
+			rule.maxChars > 8192
 		)
 			invalid(`${key}:${name}`);
 	}
@@ -116,6 +117,7 @@ function validateApiOperation(operation: ApiOperation) {
 	)
 		invalid("method");
 	if (
+		typeof operation.pathTemplate !== "string" ||
 		!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=:@/-]|\{[A-Za-z][A-Za-z0-9_]*\})*$/.test(
 			operation.pathTemplate,
 		) ||
@@ -130,8 +132,9 @@ function validateApiOperation(operation: ApiOperation) {
 	const names = [...operation.pathTemplate.matchAll(/\{([^{}]+)\}/g)].map(
 		(match) => match[1],
 	);
+	// M5: own-property check so `{toString}` cannot bind to an inherited name.
 	if (
-		names.some((name) => !path || !(name in path)) ||
+		names.some((name) => !path || !Object.hasOwn(path, name)) ||
 		Object.keys(path ?? {}).some((name) => !names.includes(name))
 	)
 		invalid("pathTemplate:parameters");
@@ -178,9 +181,11 @@ function validateOperation(operation: IntegrationOperation) {
 	];
 	if (!onlyKeys(operation, keys)) invalid("operation:keys");
 	if (
+		typeof operation.name !== "string" ||
 		!/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(operation.name) ||
 		!boundedText(operation.title, 256) ||
 		!boundedText(operation.description, 4096) ||
+		typeof operation.effectClass !== "string" ||
 		!effectClasses.has(operation.effectClass)
 	)
 		invalid("operation:fields");
@@ -208,40 +213,39 @@ function validateIntegration(definition: Integration) {
 	)
 		invalid("integration:keys");
 	if (
-		!/^[a-z][a-z0-9-]{0,63}$/.test(definition.id) ||
+		typeof definition.id !== "string" ||
+		!/^[a-z][a-z0-9_-]{0,63}$/.test(definition.id) ||
+		typeof definition.revision !== "string" ||
 		!/^[A-Za-z0-9_.-]{1,128}$/.test(definition.revision) ||
 		!Array.isArray(definition.operations) ||
 		definition.operations.length === 0
 	)
 		invalid("integration:fields");
-	if (definition.transport.kind === "api") {
-		const endpoint = definition.transport.endpoint;
-		if (
-			!onlyKeys(definition.transport as unknown as Record<string, unknown>, [
-				"kind",
-				"endpoint",
-			])
-		)
-			invalid("transport:keys");
+	const { transport } = definition;
+	if (!plain(transport)) invalid("transport");
+	if (transport.kind === "api") {
+		const endpoint = transport.endpoint as unknown;
+		if (!onlyKeys(transport, ["kind", "endpoint"])) invalid("transport:keys");
+		if (!plain(endpoint)) invalid("endpoint");
 		if (endpoint.mode === "fixed") {
 			if (!onlyKeys(endpoint, ["mode", "origin"])) invalid("endpoint:keys");
+			if (typeof endpoint.origin !== "string") invalid("endpoint");
 			validateEndpoint(endpoint.origin);
 		} else if (endpoint.mode === "nonproduction-fixture") {
 			if (!onlyKeys(endpoint, ["mode"])) invalid("endpoint:keys");
 		} else invalid("endpoint:mode");
-	} else if (definition.transport.kind === "mcp") {
+	} else if (transport.kind === "mcp") {
 		if (
-			!onlyKeys(definition.transport as unknown as Record<string, unknown>, [
-				"kind",
-				"transport",
-			]) ||
-			definition.transport.transport !== "streamable-http"
+			!onlyKeys(transport, ["kind", "transport"]) ||
+			transport.transport !== "streamable-http"
 		)
 			invalid("transport");
 	} else invalid("transport:kind");
 	const names = new Set<string>();
 	for (const operation of definition.operations) {
 		validateOperation(operation);
+		// M5: an operation must belong to its integration's transport kind.
+		if (operation.kind !== transport.kind) invalid("operation:kind");
 		if (names.has(operation.name)) invalid("operation:duplicate");
 		names.add(operation.name);
 	}
@@ -273,7 +277,17 @@ function deepFreezeDefinition<T>(value: T, seen = new WeakSet<object>()): T {
 		Object.freeze(value);
 		return value;
 	}
-	if (value instanceof z.ZodType) initializeLazyAccessors(value);
+	// M6: freeze the ZodType instance shell only, after its prototype lazy
+	// accessors have installed the instance's own methods (a cold shell cannot
+	// be frozen: Zod's defineLazy would throw on the frozen instance). Zod's
+	// private `_zod`/`def` graph is deliberately left unfrozen; the harness in
+	// integration-registry-check.ts proves the frozen schemas still parse and
+	// serialize, and Zod 4.6.7 does not write runtime caches into `_zod`.
+	if (value instanceof z.ZodType) {
+		initializeLazyAccessors(value);
+		Object.freeze(value);
+		return value;
+	}
 	for (const item of Object.values(value)) deepFreezeDefinition(item, seen);
 	Object.freeze(value);
 	return value;
@@ -327,13 +341,18 @@ function digestText(text: string) {
 }
 
 function manifestDigest(id: string, revision: string): string {
+	// M5: own-property lookups so an id like "constructor" cannot reach a prototype.
+	if (typeof id !== "string" || !Object.hasOwn(integrationDigests, id))
+		invalid("codeDigest:missing");
 	const revisions = (
 		integrationDigests as Record<
 			string,
 			Record<string, { codeDigest?: unknown }> | undefined
 		>
 	)[id];
-	const digest = revisions?.[revision]?.codeDigest;
+	if (!revisions || !Object.hasOwn(revisions, revision))
+		invalid("codeDigest:missing");
+	const digest = revisions[revision]?.codeDigest;
 	if (typeof digest !== "string" || !sha256Hex.test(digest))
 		invalid("codeDigest:missing");
 	return digest;
@@ -344,6 +363,7 @@ export function createIntegrationRegistry(
 ): readonly RegisteredIntegration[] {
 	if (!Array.isArray(sources) || sources.length === 0) invalid("registry");
 	const modulePaths = new Set<string>();
+	const definitionIds = new Set<string>();
 	const registrations: RegisteredIntegration[] = [];
 	for (const source of sources) {
 		if (
@@ -352,6 +372,7 @@ export function createIntegrationRegistry(
 				"modulePath",
 				"definition",
 			]) ||
+			typeof source.modulePath !== "string" ||
 			!/^apps\/toolgw\/src\/integrations\/[A-Za-z0-9_-]+\.ts$/.test(
 				source.modulePath,
 			) ||
@@ -360,6 +381,10 @@ export function createIntegrationRegistry(
 			invalid("registry:source");
 		modulePaths.add(source.modulePath);
 		validateIntegration(source.definition);
+		// M5: one definition id per registry, across distinct modules.
+		if (definitionIds.has(source.definition.id))
+			invalid("registry:duplicate_definition_id");
+		definitionIds.add(source.definition.id);
 		const codeDigest = manifestDigest(
 			source.definition.id,
 			source.definition.revision,
@@ -413,7 +438,8 @@ export function invokeIntegrationFunction(
 ): unknown {
 	const operation = findOperation(registration, operationName);
 	const fn = operation[functionName];
-	if (!fn) throw new Error("unknown_operation");
+	// N1: the operation exists; only the optional hook is absent.
+	if (!fn) throw new Error("operation_function_absent");
 	return rejectThenable(fn(input));
 }
 

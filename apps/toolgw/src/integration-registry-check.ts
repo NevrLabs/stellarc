@@ -8,10 +8,12 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import type { RegisteredIntegration } from "./integration-registry";
 import type { Integration } from "./integration-types";
 import { canonicalJson } from "./openapi-operation";
@@ -95,6 +97,27 @@ const mutatingMemberCalls = new Set([
 	"delete",
 	"clear",
 	"add",
+]);
+// M2: `fn.call/apply/bind` reach a function without a direct callee; a detached
+// reference passed as a callback is covered by the member-read rule above.
+const functionRefiningCalls = new Set(["call", "apply", "bind"]);
+// M3: Zod methods that are async or execute the schema's refinements/transforms.
+const zodAsyncMethods = new Set([
+	"spa",
+	"parseAsync",
+	"safeParseAsync",
+	"decodeAsync",
+	"safeDecodeAsync",
+	"encodeAsync",
+	"safeEncodeAsync",
+]);
+const zodExecutionMethods = new Set([
+	"parse",
+	"safeParse",
+	"decode",
+	"encode",
+	"safeDecode",
+	"safeEncode",
 ]);
 const sha256Hex = /^[0-9a-f]{64}$/;
 
@@ -204,7 +227,7 @@ function resolveHelperImport(
 	if (!existsSync(resolved) || !lstatSync(resolved).isFile())
 		return { error: `unresolved helper import: ${specifier}` };
 	if (
-		(extension && existsSync(base) && lstatSync(base).isFile()) ||
+		(!extension && existsSync(base) && lstatSync(base).isFile()) ||
 		hasSymlinkInPath(resolved, integrationsAbs)
 	)
 		return { error: `ambiguous or symlinked helper import: ${specifier}` };
@@ -446,35 +469,34 @@ function hoistStatements(
 function visitPatternExpressions(
 	pattern: unknown,
 	scope: Scope,
-	state: AnalyzerState,
 	visit: (node: AstNode, scope: Scope) => void,
 ) {
 	if (!isNode(pattern)) return;
 	if (pattern.type === "AssignmentPattern") {
-		visitPatternExpressions(pattern.left, scope, state, visit);
+		visitPatternExpressions(pattern.left, scope, visit);
 		if (isNode(pattern.right)) visit(pattern.right, scope);
 		return;
 	}
 	if (pattern.type === "RestElement") {
-		visitPatternExpressions(pattern.argument, scope, state, visit);
+		visitPatternExpressions(pattern.argument, scope, visit);
 		return;
 	}
 	if (pattern.type === "ArrayPattern") {
 		for (const element of Array.isArray(pattern.elements)
 			? pattern.elements
 			: [])
-			visitPatternExpressions(element, scope, state, visit);
+			visitPatternExpressions(element, scope, visit);
 		return;
 	}
 	if (pattern.type === "ObjectPattern") {
 		for (const property of nodes(pattern.properties)) {
 			if (property.type === "RestElement") {
-				visitPatternExpressions(property.argument, scope, state, visit);
+				visitPatternExpressions(property.argument, scope, visit);
 				continue;
 			}
 			if (property.computed === true && isNode(property.key))
 				visit(property.key, scope);
-			visitPatternExpressions(property.value, scope, state, visit);
+			visitPatternExpressions(property.value, scope, visit);
 		}
 	}
 }
@@ -488,6 +510,8 @@ function unwrapExpression(node: AstNode): AstNode {
 			"TSSatisfiesExpression",
 			"TSTypeAssertion",
 			"TSNonNullExpression",
+			"TSInstantiationExpression",
+			"ParenthesizedExpression",
 		].includes(current.type) &&
 		isNode(current.expression)
 	)
@@ -596,7 +620,7 @@ function analyzeProgram(
 		for (const param of nodes(node.params))
 			collectPattern(param, scope, "param", state);
 		for (const param of nodes(node.params))
-			visitPatternExpressions(param, scope, state, visit);
+			visitPatternExpressions(param, scope, visit);
 		if (isNode(node.body) && node.body.type === "BlockStatement") {
 			const statements = nodes(node.body.body);
 			hoistStatements(statements, scope, state);
@@ -651,17 +675,13 @@ function analyzeProgram(
 			return;
 		}
 		const keyName = staticKeyName(property.key);
-		if (
-			(property.computed === true &&
-				keyName !== undefined &&
-				dangerousKeys.has(keyName)) ||
-			(property.computed !== true && keyName === "__proto__")
-		)
-			violation(
-				violations,
-				file.repoPath,
-				`dangerous object key ${keyName ?? "unknown"}`,
-			);
+		// S1: computed keys can hide constructor/__proto__/prototype behind
+		// template literals or binary expressions; ban them outright like
+		// MemberExpression and ObjectPattern.
+		if (property.computed === true)
+			violation(violations, file.repoPath, "computed object key is forbidden");
+		if (property.computed !== true && keyName === "__proto__")
+			violation(violations, file.repoPath, `dangerous object key ${keyName}`);
 		if (property.computed === true && isNode(property.key))
 			visit(property.key, scope);
 		if (isNode(property.value)) visit(property.value, scope);
@@ -670,23 +690,32 @@ function analyzeProgram(
 	function checkCall(node: AstNode, scope: Scope) {
 		if (!isNode(node.callee)) return;
 		const callee = unwrapExpression(node.callee);
-		if (
-			callee.type === "MemberExpression" &&
-			callee.computed !== true &&
-			isNode(callee.property)
-		) {
+		// M3: execution and async Zod methods. Async/spa are banned everywhere;
+		// parse/decode/encode execute arbitrary refinements and transforms, so
+		// they are banned at module load time alongside any other top-level call.
+		if (callee.type === "MemberExpression" && callee.computed !== true) {
 			const name = staticKeyName(callee.property);
-			if (name !== undefined && mutatingMemberCalls.has(name))
+			if (name !== undefined && zodAsyncMethods.has(name))
 				violation(
 					violations,
 					file.repoPath,
-					`mutating member call ${name} is forbidden`,
+					`zod async method ${name} is forbidden`,
+				);
+			if (
+				scope.functionId === 0 &&
+				name !== undefined &&
+				zodExecutionMethods.has(name) &&
+				zodRoot(callee, state)
+			)
+				violation(
+					violations,
+					file.repoPath,
+					`zod execution method ${name} at top level is forbidden`,
 				);
 		}
 		if (scope.functionId === 0 && !zodRoot(callee, state))
 			violation(violations, file.repoPath, "non-declarative top-level call");
 	}
-
 	function visit(node: AstNode, scope: Scope): void {
 		if (node.type.startsWith("TS")) {
 			if (
@@ -771,6 +800,23 @@ function analyzeProgram(
 						file.repoPath,
 						`dangerous member access ${propertyName}`,
 					);
+				// M2: reject mutating names on every member read, not only on direct
+				// callees, so `.call/.apply/.bind`, detached references and thisArg
+				// callbacks cannot reach a module-level const container.
+				if (node.computed !== true && propertyName !== undefined) {
+					if (mutatingMemberCalls.has(propertyName))
+						violation(
+							violations,
+							file.repoPath,
+							`mutating member access ${propertyName} is forbidden`,
+						);
+					if (functionRefiningCalls.has(propertyName))
+						violation(
+							violations,
+							file.repoPath,
+							`function refinement ${propertyName} is forbidden`,
+						);
+				}
 				if (isNode(node.object)) visit(node.object, scope);
 				if (node.computed === true && isNode(node.property))
 					visit(node.property, scope);
@@ -784,11 +830,16 @@ function analyzeProgram(
 			case "ArrayPattern":
 			case "RestElement":
 			case "AssignmentPattern":
-				visitPatternExpressions(node, scope, state, visit);
+				visitPatternExpressions(node, scope, visit);
 				return;
 			case "VariableDeclaration": {
-				if (node.kind === "var")
-					violation(violations, file.repoPath, "var is forbidden");
+				// M3: only const/let; `using` and `await using` run disposal hooks.
+				if (node.kind !== "const" && node.kind !== "let")
+					violation(
+						violations,
+						file.repoPath,
+						`variable kind ${text(node.kind) ?? node.kind} is forbidden`,
+					);
 				if (scope.functionId === 0 && node.kind === "let")
 					violation(
 						violations,
@@ -800,7 +851,7 @@ function analyzeProgram(
 				return;
 			}
 			case "VariableDeclarator":
-				visitPatternExpressions(node.id, scope, state, visit);
+				visitPatternExpressions(node.id, scope, visit);
 				if (isNode(node.init)) visit(node.init, scope);
 				return;
 			case "FunctionDeclaration":
@@ -812,8 +863,7 @@ function analyzeProgram(
 				visitBlock(node, scope);
 				return;
 			case "CallExpression":
-			case "NewExpression":
-			case "TaggedTemplateExpression": {
+			case "NewExpression": {
 				if (node.type === "NewExpression" && scope.functionId === 0)
 					violation(
 						violations,
@@ -834,6 +884,22 @@ function analyzeProgram(
 				visitChildren(node, scope);
 				return;
 			}
+			case "TaggedTemplateExpression":
+				// M1: the invoked expression lives on node.tag, never node.callee;
+				// integration modules have no legitimate use, so fail closed.
+				violation(
+					violations,
+					file.repoPath,
+					"tagged template expression is forbidden",
+				);
+				visitChildren(node, scope);
+				return;
+			case "UnaryExpression":
+				// M2: `delete obj.key` mutates a module-level const object without a call.
+				if (node.operator === "delete")
+					violation(violations, file.repoPath, "delete is forbidden");
+				visitChildren(node, scope);
+				return;
 			case "AssignmentExpression":
 				validateAssignmentTarget(node.left, scope);
 				if (isNode(node.right)) visit(node.right, scope);
@@ -857,6 +923,9 @@ function analyzeProgram(
 			}
 			case "ForInStatement":
 			case "ForOfStatement": {
+				// M3: `for await` makes the module async without an AwaitExpression node.
+				if (node.await === true)
+					violation(violations, file.repoPath, "for await is forbidden");
 				const child: Scope = {
 					parent: scope,
 					bindings: new Map(),
@@ -900,8 +969,7 @@ function analyzeProgram(
 					functionId: scope.functionId,
 				};
 				if (node.param) collectPattern(node.param, child, "catch", state);
-				if (node.param)
-					visitPatternExpressions(node.param, child, state, visit);
+				if (node.param) visitPatternExpressions(node.param, child, visit);
 				if (isNode(node.body)) {
 					const statements = nodes(node.body.body);
 					hoistStatements(statements, child, state);
@@ -929,50 +997,15 @@ function analyzeProgram(
 				return;
 			}
 			case "ClassDeclaration":
-			case "ClassExpression": {
-				if (nodes(node.decorators).length !== 0)
-					violation(violations, file.repoPath, "decorators are forbidden");
-				if (isNode(node.superClass)) visit(node.superClass, scope);
-				for (const element of nodes(isNode(node.body) ? node.body.body : [])) {
-					if (element.type === "StaticBlock") {
-						violation(
-							violations,
-							file.repoPath,
-							"class static blocks are forbidden",
-						);
-						continue;
-					}
-					if (
-						![
-							"MethodDefinition",
-							"PropertyDefinition",
-							"AccessorProperty",
-						].includes(element.type)
-					) {
-						violation(
-							violations,
-							file.repoPath,
-							`unsupported class element ${element.type}`,
-						);
-						continue;
-					}
-					const keyName = staticKeyName(element.key);
-					if (
-						element.computed === true &&
-						keyName !== undefined &&
-						dangerousKeys.has(keyName)
-					)
-						violation(
-							violations,
-							file.repoPath,
-							`dangerous class key ${keyName}`,
-						);
-					if (element.computed === true && isNode(element.key))
-						visit(element.key, scope);
-					if (isNode(element.value)) visit(element.value, scope);
-				}
+			case "ClassExpression":
+				// M2: design §6.2 bans mutable class singletons; integration modules
+				// have no legitimate class, so static fields and accessors cannot exist.
+				violation(
+					violations,
+					file.repoPath,
+					"class declarations are forbidden",
+				);
 				return;
-			}
 			case "WithStatement":
 				violation(violations, file.repoPath, "with is forbidden");
 				visitChildren(node, scope);
@@ -998,7 +1031,6 @@ function analyzeProgram(
 						"TemplateLiteral",
 						"ThrowStatement",
 						"TryStatement",
-						"UnaryExpression",
 						"WhileStatement",
 					].includes(node.type)
 				) {
@@ -1313,14 +1345,35 @@ function negativeScan(
 	name: string,
 	files: Readonly<Record<string, string>>,
 	expected: string,
+	after?: (root: string) => void,
 ) {
 	const root = makeFixtureRoot(files);
 	try {
+		after?.(root);
 		const scan = scanIntegrationTree(root, parser);
 		assert(
 			scan.violations.some((item) => item.message.includes(expected)),
 			`${name}: expected violation containing ${JSON.stringify(expected)}, got ${JSON.stringify(scan.violations)}`,
 		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+function positiveScan(
+	parser: ParserApi,
+	name: string,
+	files: Readonly<Record<string, string>>,
+) {
+	const root = makeFixtureRoot(files);
+	try {
+		const scan = scanIntegrationTree(root, parser);
+		assert.deepEqual(
+			scan.violations,
+			[],
+			`${name}: expected no violations, got ${JSON.stringify(scan.violations)}`,
+		);
+		return scan;
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -1420,7 +1473,7 @@ function runNegativeCases(parser: ParserApi) {
 			"apps/toolgw/src/integrations/probe.ts":
 				"const cache: string[] = [];\nexport const probe = { value: (input: string) => { cache.push(input); return input; } };\n",
 		},
-		"mutating member call push",
+		"mutating member access push",
 	);
 	negativeScan(
 		parser,
@@ -1447,6 +1500,228 @@ function runNegativeCases(parser: ParserApi) {
 			"apps/toolgw/src/integrations/probe.ts": `const x = { a: 1 };\nexport const probe = { value: x["a"] };\n`,
 		},
 		"computed member access is forbidden",
+	);
+	// S2: round-3 M15 amendments and fail-closed paths, one seeded case per rule.
+	negativeScan(
+		parser,
+		"computed access on a call result",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const x = (() => {})["constructor"];\nexport const probe = { value: x };\n`,
+		},
+		"computed member access is forbidden",
+	);
+	negativeScan(
+		parser,
+		"dangerous ObjectPattern key",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const { constructor: c } = {};\nexport const probe = { value: c };\n",
+		},
+		"dangerous object-pattern key constructor",
+	);
+	negativeScan(
+		parser,
+		"computed ObjectPattern key",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const k = "a";\nconst { [k]: c } = { a: 1 };\nexport const probe = { value: c };\n`,
+		},
+		"computed object-pattern key",
+	);
+	negativeScan(
+		parser,
+		"import equals",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import fs = require("node:fs");\nexport const probe = { value: fs };\n`,
+		},
+		"import equals is forbidden",
+	);
+	negativeScan(
+		parser,
+		"export default",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "export default { value: 1 };\n",
+		},
+		"unsupported export node ExportDefaultDeclaration",
+	);
+	negativeScan(
+		parser,
+		"module-level new",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const seen = new Set<string>();\nexport const probe = { value: () => seen.size };\n",
+		},
+		"top-level new expression is forbidden",
+	);
+	negativeScan(
+		parser,
+		"Set.add mutating member call",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const seen = new Set<string>();\nexport const probe = { value: (x: string) => seen.add(x) };\n",
+		},
+		"mutating member access add",
+	);
+	negativeScan(
+		parser,
+		"symlinked helper import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { helperValue } from "./helpers/helper";\nexport const probe = { value: helperValue };\n`,
+			"apps/toolgw/src/integrations/helpers/real-helper.ts":
+				"export const helperValue = 1;\n",
+		},
+		"symlink",
+		(root) =>
+			symlinkSync(
+				"real-helper.ts",
+				`${root}/apps/toolgw/src/integrations/helpers/helper.ts`,
+			),
+	);
+	negativeScan(
+		parser,
+		"symlinked helper directory escape",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { helperValue } from "./helpers/helper";\nexport const probe = { value: helperValue };\n`,
+			"outside/helper.ts": "export const helperValue = 1;\n",
+		},
+		"symlink",
+		(root) =>
+			symlinkSync(
+				`${root}/outside`,
+				`${root}/apps/toolgw/src/integrations/helpers`,
+			),
+	);
+	negativeScan(
+		parser,
+		"integration-types value import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { Integration } from "../integration-types";\nexport const probe = { value: Integration };\n`,
+		},
+		"integration-types must be import type",
+	);
+	negativeScan(
+		parser,
+		"syntax error fails closed",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "export const probe = { value: 1 };;(\n",
+		},
+		"integration file cannot parse",
+	);
+	// M1: tagged templates bypassed checkCall entirely.
+	negativeScan(
+		parser,
+		"tagged template top-level execution",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "function boot(_s: TemplateStringsArray) { return new Set<string>(); }\nconst seen = boot``;\nexport const probe = { value: seen };\n",
+		},
+		"tagged template expression is forbidden",
+	);
+	negativeScan(
+		parser,
+		"tagged template hidden mutation",
+		{
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: fixture source must contain a literal ${x} placeholder
+			"apps/toolgw/src/integrations/probe.ts": "const cache: unknown[] = [];\nexport const probe = { value: (x: unknown) => { cache.push`${x}`; return cache.length; } };\n",
+		},
+		"tagged template expression is forbidden",
+	);
+	// M2: delete, function refinement, detached reference, static class field.
+	negativeScan(
+		parser,
+		"delete on module-level const",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const cache: { flag?: boolean } = {};\nexport const probe = { value: () => { delete cache.flag; return cache; } };\n",
+		},
+		"delete is forbidden",
+	);
+	negativeScan(
+		parser,
+		"Array.prototype.push.call refinement",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const cache: string[] = [];\nexport const probe = { value: (x: string) => Array.prototype.push.call(cache, x) };\n",
+		},
+		"function refinement call",
+	);
+	negativeScan(
+		parser,
+		"detached mutating reference",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "const cache: string[] = [];\nconst p = cache.push;\nexport const probe = { value: p };\n",
+		},
+		"mutating member access push",
+	);
+	negativeScan(
+		parser,
+		"static class property",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "class Holder { static cache: string[] = []; }\nexport const probe = { value: Holder };\n",
+		},
+		"class declarations are forbidden",
+	);
+	// M3: for await, using, and Zod execution/async methods.
+	negativeScan(
+		parser,
+		"top-level for await",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "for await (const x of [1]) { void x; }\nexport const probe = { value: 1 };\n",
+		},
+		"for await is forbidden",
+	);
+	negativeScan(
+		parser,
+		"using declaration",
+		{
+			"apps/toolgw/src/integrations/probe.ts": "using handle = { [Symbol.dispose]: () => undefined };\nexport const probe = { value: handle };\n",
+		},
+		"variable kind using is forbidden",
+	);
+	negativeScan(
+		parser,
+		"zod execution at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst leaked = z.any().parse(null);\nexport const probe = { value: leaked };\n`,
+		},
+		"zod execution method parse at top level",
+	);
+	negativeScan(
+		parser,
+		"zod async parse anywhere",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => schema.parseAsync("x") };\n`,
+		},
+		"zod async method parseAsync",
+	);
+	// S1: computed keys hiding dangerous names behind template/binary expressions.
+	negativeScan(
+		parser,
+		"computed template-literal key",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const x = { [`__proto__`]: { a: 1 } };\nexport const probe = { value: x };\n",
+		},
+		"computed object key is forbidden",
+	);
+	negativeScan(
+		parser,
+		"computed binary-expression key",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `const x = { ["con" + "structor"]: 1 };\nexport const probe = { value: x };\n`,
+		},
+		"computed object key is forbidden",
+	);
+	// M4: a `.ts`-suffixed helper import must be accepted (inverted-condition fix).
+	positiveScan(parser, "ts-suffixed helper import", {
+		"apps/toolgw/src/integrations/probe.ts": `import { helperValue } from "./helpers/helper.ts";\nexport const probe = { value: helperValue };\n`,
+		"apps/toolgw/src/integrations/helpers/helper.ts":
+			"export const helperValue = 1;\n",
+	});
+	negativeScan(
+		parser,
+		"extensionless helper collision",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { helperValue } from "./helpers/helper";\nexport const probe = { value: helperValue };\n`,
+			"apps/toolgw/src/integrations/helpers/helper":
+				"export const helperValue = 1;\n",
+			"apps/toolgw/src/integrations/helpers/helper.ts":
+				"export const helperValue = 2;\n",
+		},
+		"ambiguous or symlinked helper import",
 	);
 	negativeDigestCoverage(parser);
 	assert.throws(
@@ -1526,6 +1801,34 @@ async function main() {
 		domains: [{ id: "domain-1", name: "example.test" }],
 	});
 
+	// M6: prove the frozen nested outputSchema is still usable. The projected
+	// value is the real transformResponse output, so this is the runtime shape.
+	assert(resendOperation.outputSchema instanceof z.ZodType);
+	assert(
+		resendOperation.outputSchema.safeParse(projected).success,
+		"frozen outputSchema must accept a projected valid output",
+	);
+	assert(
+		!resendOperation.outputSchema.safeParse({
+			domains: [{ id: "domain-1", name: "example.test", secret: "kept" }],
+		}).success,
+		"frozen outputSchema must reject an extra-key output",
+	);
+	assert(
+		!resendOperation.outputSchema.safeParse({ domains: "not-a-list" }).success,
+		"frozen outputSchema must reject a malformed output",
+	);
+	assert.equal(
+		typeof z.toJSONSchema(resendOperation.outputSchema),
+		"object",
+		"frozen outputSchema must still convert to JSON Schema",
+	);
+	assert(
+		Object.isFrozen(resendOperation.outputSchema) &&
+			Object.isFrozen(resendOperation.inputSchema),
+		"frozen schemas must remain frozen after use",
+	);
+
 	const thenResult = {} as { then?: () => undefined };
 	// biome-ignore lint/suspicious/noThenProperty: negative control must construct a thenable
 	thenResult.then = () => undefined;
@@ -1572,6 +1875,97 @@ async function main() {
 			]),
 		/approval_unsupported/,
 		"S1a registration must refuse approval predicates",
+	);
+
+	// M5/S3: runtime registration must refuse what the type system cannot.
+	const asSource = (definition: unknown) => [
+		{ modulePath: "apps/toolgw/src/integrations/probe.ts", definition },
+	];
+	assert(
+		"kind" in resendOperation && resendOperation.kind === "api",
+		"fixture assumes the api operation",
+	);
+	const apiOperation =
+		resendOperation.kind === "api" ? resendOperation : (undefined as never);
+	const {
+		method: _m,
+		pathTemplate: _p,
+		path: _pa,
+		query: _q,
+		...baseOperation
+	} = apiOperation;
+	const kindMismatch = {
+		...registration.definition,
+		operations: [
+			{
+				...baseOperation,
+				kind: "mcp",
+				upstreamTool: "listDomains",
+				upstreamToolDigest: "0".repeat(64),
+			},
+		],
+	};
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(asSource(kindMismatch) as never),
+		/invalid_config:operation:kind/,
+		"M5: operation kind must match transport kind",
+	);
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(
+				asSource({
+					...registration.definition,
+					operations: [
+						{ ...resendOperation, pathTemplate: "/items/{toString}", path: {} },
+					],
+				}) as never,
+			),
+		/invalid_config:pathTemplate:parameters/,
+		"M5: inherited path parameter names must not bind",
+	);
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry([
+				{
+					modulePath: registration.modulePath,
+					definition: registration.definition,
+				},
+				{
+					modulePath: "apps/toolgw/src/integrations/probe.ts",
+					definition: { ...registration.definition, revision: "2026-12-08.2" },
+				},
+			]),
+		/invalid_config:(registry:duplicate_definition_id|codeDigest:missing)/,
+		"M5: duplicate definition ids must be refused across modules",
+	);
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(
+				asSource({ ...registration.definition, id: undefined }) as never,
+			),
+		/invalid_config:integration:fields/,
+		"S3: a non-string id must not coerce to a passing regex",
+	);
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(
+				asSource({ ...registration.definition, transport: undefined }) as never,
+			),
+		/invalid_config:transport/,
+		"M5: a non-plain transport must fail closed",
+	);
+	// S3: underscore ids are legal (the S2b write fixture is `write_fixture`).
+	const underscoreId = {
+		...registration.definition,
+		id: "write_fixture",
+		operations: [{ ...resendOperation, name: "write_fixture_create" }],
+	};
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(asSource(underscoreId) as never),
+		/invalid_config:codeDigest:missing/,
+		"S3: an underscore id must pass the id regex and stop only at the digest",
 	);
 
 	runNegativeCases(parser);
