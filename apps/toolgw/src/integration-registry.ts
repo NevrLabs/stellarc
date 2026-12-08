@@ -144,6 +144,7 @@ function validateApiOperation(operation: ApiOperation) {
 function validateMcpOperation(operation: MirroredMcpOperation) {
 	if (
 		!boundedText(operation.upstreamTool, 256) ||
+		typeof operation.upstreamToolDigest !== "string" ||
 		!sha256Hex.test(operation.upstreamToolDigest)
 	)
 		invalid("mcpTransport");
@@ -277,12 +278,18 @@ function deepFreezeDefinition<T>(value: T, seen = new WeakSet<object>()): T {
 		Object.freeze(value);
 		return value;
 	}
-	// M6: freeze the ZodType instance shell only, after its prototype lazy
-	// accessors have installed the instance's own methods (a cold shell cannot
-	// be frozen: Zod's defineLazy would throw on the frozen instance). Zod's
-	// private `_zod`/`def` graph is deliberately left unfrozen; the harness in
-	// integration-registry-check.ts proves the frozen schemas still parse and
-	// serialize, and Zod 4.6.7 does not write runtime caches into `_zod`.
+	// M6: freeze the ZodType instance shell only, after its prototype accessors
+	// have installed the instance's own bound methods (zod 4.6.7 installs
+	// `parse`/`safeParse`/`toJSONSchema`/… as prototype getters that define an
+	// own property on first read, so a cold frozen shell throws "Cannot define
+	// property safeParse, object is not extensible"). The private `_zod`/`def`
+	// graph is deliberately left unfrozen, and that is load-bearing: zod 4.6.7
+	// writes lazy caches into it on first read (`defineLazyInternal` memoizes
+	// `values`, `pattern`, `optin`, `optout` and `propValues` on the instance's
+	// `_zod`, and an object's `_zod.def.shape` is a getter that defines a
+	// frozen value on first read), so freezing it would break the first parse.
+	// The harness in integration-registry-check.ts proves the frozen schemas
+	// still parse and serialize.
 	if (value instanceof z.ZodType) {
 		initializeLazyAccessors(value);
 		Object.freeze(value);

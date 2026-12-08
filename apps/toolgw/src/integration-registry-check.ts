@@ -82,7 +82,14 @@ const pureBuiltins = new Set([
 	"parseFloat",
 	"parseInt",
 ]);
-const dangerousKeys = new Set(["constructor", "prototype", "__proto__"]);
+// `_zod` is Zod's private internals object; `.run`/`.parse` on it execute the
+// schema's refinements and transforms, so it is banned on every member read.
+const dangerousKeys = new Set([
+	"constructor",
+	"prototype",
+	"__proto__",
+	"_zod",
+]);
 const mutatingMemberCalls = new Set([
 	"push",
 	"pop",
@@ -97,6 +104,8 @@ const mutatingMemberCalls = new Set([
 	"delete",
 	"clear",
 	"add",
+	"__defineGetter__",
+	"__defineSetter__",
 ]);
 // M2: `fn.call/apply/bind` reach a function without a direct callee; a detached
 // reference passed as a callback is covered by the member-read rule above.
@@ -118,6 +127,215 @@ const zodExecutionMethods = new Set([
 	"encode",
 	"safeDecode",
 	"safeEncode",
+]);
+// M3: the only members a top-level `z` chain may read or call. Every name here
+// builds, configures or inspects a schema; nothing executes one (parse*,
+// safeParse*, decode/encode*, spa, validate, toJSONSchema, `_zod.run`) or
+// mutates global state (config, setErrorMap, globalRegistry, register). The
+// names were enumerated from the pinned zod@4.6.7 surface (v4/classic/
+// external.js, classic/schemas.js, classic/checks.js); an unknown name fails
+// closed, so add one only after reading its implementation.
+const zodBuilderMembers = new Set([
+	// top-level factories and the coerce/iso/regexes sub-namespaces
+	"any",
+	"array",
+	"base64",
+	"base64url",
+	"bigint",
+	"boolean",
+	"catch",
+	"cidrv4",
+	"cidrv6",
+	"coerce",
+	"creditCard",
+	"cuid",
+	"cuid2",
+	"currencyCode",
+	"custom",
+	"date",
+	"datetime",
+	"describe",
+	"discriminatedUnion",
+	"duration",
+	"e164",
+	"email",
+	"emoji",
+	"enum",
+	"exactOptional",
+	"file",
+	"float32",
+	"float64",
+	"function",
+	"guid",
+	"hash",
+	"hex",
+	"hostname",
+	"httpUrl",
+	"iban",
+	"instanceof",
+	"int",
+	"int32",
+	"int64",
+	"intersection",
+	"ipv4",
+	"ipv6",
+	"iso",
+	"json",
+	"jwt",
+	"keyof",
+	"ksuid",
+	"lazy",
+	"literal",
+	"looseObject",
+	"looseRecord",
+	"mac",
+	"map",
+	"meta",
+	"nan",
+	"nanoid",
+	"nativeEnum",
+	"never",
+	"nonoptional",
+	"nonstrict",
+	"null",
+	"nullable",
+	"nullish",
+	"number",
+	"object",
+	"optional",
+	"partialRecord",
+	"pipe",
+	"prefault",
+	"preprocess",
+	"promise",
+	"readonly",
+	"record",
+	"regexes",
+	"refine",
+	"set",
+	"strictObject",
+	"string",
+	"stringFormat",
+	"stringbool",
+	"success",
+	"superRefine",
+	"symbol",
+	"templateLiteral",
+	"time",
+	"transform",
+	"tuple",
+	"ulid",
+	"undefined",
+	"union",
+	"unknown",
+	"url",
+	"uuid",
+	"uuidv4",
+	"uuidv6",
+	"uuidv7",
+	"void",
+	"xid",
+	// standalone checks for `.check(...)`
+	"check",
+	"endsWith",
+	"gt",
+	"gte",
+	"includes",
+	"length",
+	"lowercase",
+	"lt",
+	"lte",
+	"maxLength",
+	"maxSize",
+	"mime",
+	"minLength",
+	"minSize",
+	"multipleOf",
+	"negative",
+	"nonnegative",
+	"nonpositive",
+	"normalize",
+	"overwrite",
+	"positive",
+	"properties",
+	"property",
+	"regex",
+	"size",
+	"slugify",
+	"startsWith",
+	"toLowerCase",
+	"toUpperCase",
+	"trim",
+	"uppercase",
+	// instance builders: wrappers, combinators, refinements, shape accessors
+	"and",
+	"brand",
+	"catchall",
+	"default",
+	"element",
+	"exactPartial",
+	"exclude",
+	"extend",
+	"extract",
+	"in",
+	"input",
+	"keyType",
+	"keyof",
+	"loose",
+	"max",
+	"merge",
+	"min",
+	"nonempty",
+	"options",
+	"or",
+	"out",
+	"output",
+	"partial",
+	"passthrough",
+	"refine",
+	"removeCatch",
+	"removeDefault",
+	"required",
+	"rest",
+	"safeExtend",
+	"shape",
+	"strict",
+	"strip",
+	"type",
+	"unwrap",
+	"value",
+	"valueType",
+	"values",
+	// `z.regexes.*` RegExp values
+	"anyString",
+	"browserEmail",
+	"domain",
+	"extendedDuration",
+	"html5Email",
+	"httpProtocol",
+	"idnEmail",
+	"integer",
+	"md5_base64",
+	"md5_base64url",
+	"md5_hex",
+	"nanoidOfLength",
+	"rfc5322Email",
+	"sha1_base64",
+	"sha1_base64url",
+	"sha1_hex",
+	"sha256_base64",
+	"sha256_base64url",
+	"sha256_hex",
+	"sha384_base64",
+	"sha384_base64url",
+	"sha384_hex",
+	"sha512_base64",
+	"sha512_base64url",
+	"sha512_hex",
+	"unicodeEmail",
+	"uuid4",
+	"uuid6",
+	"uuid7",
 ]);
 const sha256Hex = /^[0-9a-f]{64}$/;
 
@@ -293,7 +511,27 @@ function validateImportsAndExports(
 					);
 			} else if (source === "zod") {
 				fact.zod = !typeOnly;
-				fact.zodValueNames = valueLocalNames;
+				// M3: only the `z` builder namespace may arrive as a value. A named
+				// or aliased `parse`/`parseAsync`, a namespace or a default import
+				// would alias the root and slip past checkCall's MemberExpression
+				// rule as a bare identifier.
+				for (const specifier of valueSpecifiers) {
+					const local = specifierLocalName(specifier);
+					const imported = staticKeyName(specifier.imported);
+					if (
+						specifier.type === "ImportSpecifier" &&
+						imported === "z" &&
+						local
+					) {
+						fact.zodValueNames.push(local);
+						continue;
+					}
+					violation(
+						violations,
+						file.repoPath,
+						`only { z } may be imported from zod, got ${specifier.type === "ImportSpecifier" ? `${imported} as ${local}` : `${specifier.type === "ImportDefaultSpecifier" ? "default" : "namespace"} ${local}`}`,
+					);
+				}
 			} else {
 				const resolved = resolveHelperImport(repoRoot, file.absPath, source);
 				if (resolved.error) {
@@ -425,12 +663,35 @@ function collectPattern(
 					state.file.repoPath,
 					"computed object-pattern key",
 				);
-			const keyName = staticKeyName(property.key);
-			if (keyName !== undefined && dangerousKeys.has(keyName))
+			const keyName = staticKeyName(property.key) ?? "";
+			// M2: a destructured key binds the property under a local name, so
+			// `const { push } = cache; [x].forEach(push, cache)` and
+			// `const { parseAsync } = schema; map(parseAsync, schema)` never
+			// place the name in member position. Reject the same names here as
+			// on a MemberExpression read.
+			if (dangerousKeys.has(keyName))
 				violation(
 					state.violations,
 					state.file.repoPath,
 					`dangerous object-pattern key ${keyName}`,
+				);
+			if (mutatingMemberCalls.has(keyName))
+				violation(
+					state.violations,
+					state.file.repoPath,
+					`mutating object-pattern key ${keyName}`,
+				);
+			if (functionRefiningCalls.has(keyName))
+				violation(
+					state.violations,
+					state.file.repoPath,
+					`function refinement object-pattern key ${keyName}`,
+				);
+			if (zodAsyncMethods.has(keyName))
+				violation(
+					state.violations,
+					state.file.repoPath,
+					`zod async object-pattern key ${keyName}`,
 				);
 			collectPattern(property.value, scope, kind, state);
 		}
@@ -675,6 +936,15 @@ function analyzeProgram(
 			return;
 		}
 		const keyName = staticKeyName(property.key);
+		// N-M1: an accessor property is a function the module runs on the first
+		// read, so `const box = { get seen() { … } }; box.seen;` executes at
+		// module load without a call node.
+		if (property.kind !== "init")
+			violation(
+				violations,
+				file.repoPath,
+				"object accessor properties are forbidden",
+			);
 		// S1: computed keys can hide constructor/__proto__/prototype behind
 		// template literals or binary expressions; ban them outright like
 		// MemberExpression and ObjectPattern.
@@ -815,6 +1085,21 @@ function analyzeProgram(
 							violations,
 							file.repoPath,
 							`function refinement ${propertyName} is forbidden`,
+						);
+					// M3: at module load a `z` chain must stay declarative. Every
+					// member read on it has to be a known schema builder, so
+					// `._zod.run(...)`, `z.toJSONSchema(..., { override })` or any
+					// other executing helper cannot run just because the chain is
+					// zod-rooted.
+					if (
+						scope.functionId === 0 &&
+						!zodBuilderMembers.has(propertyName) &&
+						zodRoot(node, state)
+					)
+						violation(
+							violations,
+							file.repoPath,
+							`non-declarative zod member ${propertyName} at top level`,
 						);
 				}
 				if (isNode(node.object)) visit(node.object, scope);
@@ -1735,6 +2020,94 @@ function runNegativeCases(parser: ParserApi) {
 		},
 		"ambiguous or symlinked helper import",
 	);
+	// Round 2 (M2-R2, M3-R2, N-M1): one seeded negative per new rule.
+	negativeScan(
+		parser,
+		"ObjectPattern-destructured mutator",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const cache: unknown[] = [];\nexport const probe = { value: (x: unknown) => { const { push } = cache; [x].forEach(push, cache); return x; } };\n",
+		},
+		"mutating object-pattern key push",
+	);
+	negativeScan(
+		parser,
+		"ObjectPattern-destructured parseAsync",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => { const { parseAsync } = schema; return ["x"].map(parseAsync, schema); } };\n`,
+		},
+		"zod async object-pattern key parseAsync",
+	);
+	negativeScan(
+		parser,
+		"__defineGetter__/__defineSetter__ on a module-level const",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				'const cache: { flag?: boolean } = {};\nexport const probe = { value: () => { cache.__defineGetter__("flag", () => true); cache.__defineSetter__("flag", () => undefined); return cache; } };\n',
+		},
+		"mutating member access __define",
+	);
+	negativeScan(
+		parser,
+		"aliased zod parse import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { parse as p, z } from "zod";\nconst leaked = p(z.any().transform(() => new Set<string>()), null);\nexport const probe = { value: leaked };\n`,
+		},
+		"only { z } may be imported from zod, got parse as p",
+	);
+	negativeScan(
+		parser,
+		"aliased zod parseAsync import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { parseAsync as pa, z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => pa(schema, "x") };\n`,
+		},
+		"only { z } may be imported from zod, got parseAsync as pa",
+	);
+	negativeScan(
+		parser,
+		"namespace zod import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import * as zz from "zod";\nexport const probe = { value: () => zz.string() };\n`,
+		},
+		"only { z } may be imported from zod, got namespace zz",
+	);
+	negativeScan(
+		parser,
+		"default zod import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import z from "zod";\nexport const probe = { value: () => z.string() };\n`,
+		},
+		"only { z } may be imported from zod, got default z",
+	);
+	negativeScan(
+		parser,
+		"_zod.run at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst leaked = z.string()._zod.run({ value: "x" }, "parse");\nexport const probe = { value: leaked };\n`,
+		},
+		"dangerous member access _zod",
+	);
+	negativeScan(
+		parser,
+		"toJSONSchema with override at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst json = z.toJSONSchema(z.string(), { override: () => ({ type: "string" }) });\nexport const probe = { value: json };\n`,
+		},
+		"non-declarative zod member toJSONSchema at top level",
+	);
+	negativeScan(
+		parser,
+		"top-level getter returning new Set",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const box = { get seen() { return new Set<string>(); } };\nconst leaked = box.seen;\nexport const probe = { value: leaked };\n",
+		},
+		"object accessor properties are forbidden",
+	);
+	// M3-R2: the import rule's inverted condition — an aliased `z` builder import still passes.
+	positiveScan(parser, "aliased z builder import", {
+		"apps/toolgw/src/integrations/probe.ts": `import { z as zz } from "zod";\nconst schema = zz.string();\nexport const probe = { value: schema };\n`,
+	});
 	negativeDigestCoverage(parser);
 	assert.throws(
 		() => requireParserApi({}),
@@ -1978,6 +2351,27 @@ async function main() {
 			registryModule.createIntegrationRegistry(asSource(underscoreId) as never),
 		/invalid_config:codeDigest:missing/,
 		"S3: an underscore id must pass the id regex and stop only at the digest",
+	);
+	// Round 2 follow-up: a non-string MCP tool digest must not coerce through
+	// the sha256 regex; the typeof guard refuses it before the test.
+	assert.throws(
+		() =>
+			registryModule.createIntegrationRegistry(
+				asSource({
+					...registration.definition,
+					transport: { kind: "mcp", transport: "streamable-http" },
+					operations: [
+						{
+							...baseOperation,
+							kind: "mcp",
+							upstreamTool: "listDomains",
+							upstreamToolDigest: { toString: () => "0".repeat(64) },
+						},
+					],
+				}) as never,
+			),
+		/invalid_config:mcpTransport/,
+		"a non-string upstreamToolDigest must fail closed",
 	);
 
 	runNegativeCases(parser);
