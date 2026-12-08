@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -16,7 +17,7 @@ type AstNode = { type: string; [key: string]: unknown };
 type Violation = { file: string; message: string };
 type Scope = {
 	parent: Scope | undefined;
-	bindings: Map<string, string>;
+	bindings: Set<string>;
 	functionId: number;
 };
 
@@ -35,7 +36,6 @@ const pureBuiltins = new Set([
 	"Map",
 	"Math",
 	"Number",
-	"Object",
 	"Set",
 	"String",
 	"undefined",
@@ -46,7 +46,21 @@ const pureBuiltins = new Set([
 	"parseFloat",
 	"parseInt",
 ]);
-const dangerousKeys = new Set(["constructor", "prototype", "__proto__"]);
+const dangerousKeys = new Set([
+	"constructor",
+	"prototype",
+	"__proto__",
+	"__defineGetter__",
+	"__defineSetter__",
+	"__lookupGetter__",
+	"__lookupSetter__",
+	"getOwnPropertyDescriptor",
+	"getOwnPropertyDescriptors",
+	"getPrototypeOf",
+	"setPrototypeOf",
+	"defineProperty",
+	"defineProperties",
+]);
 const safeObjectMethods = new Set([
 	"entries",
 	"freeze",
@@ -229,8 +243,8 @@ function validateImportsAndExports(
 	return valueNames;
 }
 
-function bind(scope: Scope, name: string, kind: string) {
-	scope.bindings.set(name, kind);
+function bind(scope: Scope, name: string) {
+	scope.bindings.add(name);
 }
 
 function resolveBinding(scope: Scope, name: string) {
@@ -242,34 +256,34 @@ function resolveBinding(scope: Scope, name: string) {
 	return false;
 }
 
-function collectPattern(pattern: unknown, scope: Scope, kind: string) {
+function collectPattern(pattern: unknown, scope: Scope) {
 	if (!isNode(pattern)) return;
 	if (pattern.type === "Identifier") {
 		const name = text(pattern.name);
-		if (name) bind(scope, name, kind);
+		if (name) bind(scope, name);
 		return;
 	}
 	if (pattern.type === "AssignmentPattern") {
-		collectPattern(pattern.left, scope, kind);
+		collectPattern(pattern.left, scope);
 		return;
 	}
 	if (pattern.type === "RestElement") {
-		collectPattern(pattern.argument, scope, kind);
+		collectPattern(pattern.argument, scope);
 		return;
 	}
 	if (pattern.type === "ArrayPattern") {
 		for (const element of Array.isArray(pattern.elements)
 			? pattern.elements
 			: [])
-			collectPattern(element, scope, kind);
+			collectPattern(element, scope);
 		return;
 	}
 	if (pattern.type === "ObjectPattern")
 		for (const property of nodes(pattern.properties)) {
 			if (property.type === "RestElement")
-				collectPattern(property.argument, scope, kind);
+				collectPattern(property.argument, scope);
 			else if (property.type === "Property")
-				collectPattern(property.value, scope, kind);
+				collectPattern(property.value, scope);
 		}
 }
 
@@ -282,18 +296,14 @@ function hoistStatements(statements: readonly AstNode[], scope: Scope) {
 				: statement;
 		if (declaration.type === "VariableDeclaration")
 			for (const declarator of nodes(declaration.declarations))
-				collectPattern(
-					declarator.id,
-					scope,
-					declaration.kind === "var" ? "var" : "const",
-				);
+				collectPattern(declarator.id, scope);
 		else if (
 			(declaration.type === "FunctionDeclaration" ||
 				declaration.type === "ClassDeclaration") &&
 			isNode(declaration.id) &&
 			text(declaration.id.name)
 		)
-			bind(scope, text(declaration.id.name) as string, "function");
+			bind(scope, text(declaration.id.name) as string);
 	}
 }
 
@@ -353,10 +363,10 @@ function analyzeProgram(
 	let nextFunctionId = 1;
 	const moduleScope: Scope = {
 		parent: undefined,
-		bindings: new Map(),
+		bindings: new Set(),
 		functionId: 0,
 	};
-	for (const name of importedValueNames) bind(moduleScope, name, "import");
+	for (const name of importedValueNames) bind(moduleScope, name);
 	const body = nodes(program.body);
 	hoistStatements(body, moduleScope);
 	const reference = (name: string, scope: Scope) => {
@@ -367,7 +377,7 @@ function analyzeProgram(
 	function visitBlock(block: AstNode, parentScope: Scope) {
 		const scope: Scope = {
 			parent: parentScope,
-			bindings: new Map(),
+			bindings: new Set(),
 			functionId: parentScope.functionId,
 		};
 		const statements = nodes(block.body);
@@ -382,15 +392,14 @@ function analyzeProgram(
 			violation(violations, file, "generator function is forbidden");
 		const scope: Scope = {
 			parent: parentScope,
-			bindings: new Map(),
+			bindings: new Set(),
 			functionId: nextFunctionId++,
 		};
 		if (node.type === "FunctionExpression" && isNode(node.id)) {
 			const name = text(node.id.name);
-			if (name) bind(scope, name, "function");
+			if (name) bind(scope, name);
 		}
-		for (const param of nodes(node.params))
-			collectPattern(param, scope, "param");
+		for (const param of nodes(node.params)) collectPattern(param, scope);
 		for (const param of nodes(node.params))
 			visitPatternExpressions(param, scope, visit, violations, file);
 		if (isNode(node.body) && node.body.type === "BlockStatement") {
@@ -550,7 +559,7 @@ function analyzeProgram(
 			case "ForStatement": {
 				const child: Scope = {
 					parent: scope,
-					bindings: new Map(),
+					bindings: new Set(),
 					functionId: scope.functionId,
 				};
 				if (isNode(node.init) && node.init.type === "VariableDeclaration")
@@ -567,7 +576,7 @@ function analyzeProgram(
 					violation(violations, file, "for await is forbidden");
 				const child: Scope = {
 					parent: scope,
-					bindings: new Map(),
+					bindings: new Set(),
 					functionId: scope.functionId,
 				};
 				if (isNode(node.left) && node.left.type === "VariableDeclaration") {
@@ -587,7 +596,7 @@ function analyzeProgram(
 				if (isNode(node.discriminant)) visit(node.discriminant, scope);
 				const child: Scope = {
 					parent: scope,
-					bindings: new Map(),
+					bindings: new Set(),
 					functionId: scope.functionId,
 				};
 				for (const switchCase of nodes(node.cases)) {
@@ -600,10 +609,10 @@ function analyzeProgram(
 			case "CatchClause": {
 				const child: Scope = {
 					parent: scope,
-					bindings: new Map(),
+					bindings: new Set(),
 					functionId: scope.functionId,
 				};
-				if (node.param) collectPattern(node.param, child, "catch");
+				if (node.param) collectPattern(node.param, child);
 				if (node.param)
 					visitPatternExpressions(node.param, child, visit, violations, file);
 				if (isNode(node.body)) visitBlock(node.body, child);
@@ -622,8 +631,7 @@ function analyzeProgram(
 						violation(violations, file, "unsupported export specifier");
 						continue;
 					}
-					const name = text(specifier.local.name);
-					if (name) reference(name, scope);
+					visit(specifier.local, scope);
 				}
 				return;
 			case "UnaryExpression":
@@ -665,11 +673,9 @@ function analyzeProgram(
 						"TemplateLiteral",
 						"ThrowStatement",
 						"TryStatement",
-						"UnaryExpression",
 						"UpdateExpression",
 						"AssignmentExpression",
 						"WhileStatement",
-						"TaggedTemplateExpression",
 					].includes(node.type)
 				) {
 					visitChildren(node, scope);
@@ -774,7 +780,7 @@ console.log("PASS provider-adapter-static-guard-clean-tree");
 
 const fixtureRoot = mkdtempSync(path.join(tmpdir(), "modelgw-adapter-guard-"));
 try {
-	const fixtures: Record<string, [string, string]> = {
+	const fixtures: Record<string, [string, string, ...string[]]> = {
 		"env.ts": ["export const value = process.env.SECRET;\n", "process"],
 		"fetch.ts": ["export const value = fetch;\n", "fetch"],
 		"node.ts": [
@@ -818,6 +824,13 @@ try {
 		"object-reflection.ts": [
 			'const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => {}), "constructor");\nexport { desc };\n',
 			"unsafe Object reflection",
+			"dangerous member access getOwnPropertyDescriptor",
+			"dangerous member access getPrototypeOf",
+		],
+		"proto-accessor-pollution.ts": [
+			'const lookup = ({}).__lookupGetter__("__proto__");\nconst polluted = {};\npolluted.__defineGetter__("polluted", lookup);\nexport const value = polluted;\n',
+			"dangerous member access __lookupGetter__",
+			"dangerous member access __defineGetter__",
 		],
 		"async-function.ts": [
 			"export const value = async () => 1;\n",
@@ -879,16 +892,39 @@ try {
 		),
 		`empty tree was accepted: ${JSON.stringify(emptyViolations)}`,
 	);
-	for (const [name, [source, expected]] of Object.entries(fixtures)) {
+	for (const [name, [source, ...expected]] of Object.entries(fixtures)) {
 		for (const entry of readdirSync(fixtureRoot))
 			rmSync(path.join(fixtureRoot, entry), { recursive: true, force: true });
 		writeFileSync(path.join(fixtureRoot, name), source);
 		const violations = scanTree(fixtureRoot);
-		assert.ok(
-			violations.some((item) => item.message.includes(expected)),
-			`${name} did not reject ${expected}: ${JSON.stringify(violations)}`,
-		);
+		for (const message of expected)
+			assert.ok(
+				violations.some((item) => item.message.includes(message)),
+				`${name} did not reject ${message}: ${JSON.stringify(violations)}`,
+			);
 	}
+
+	for (const entry of readdirSync(fixtureRoot))
+		rmSync(path.join(fixtureRoot, entry), { recursive: true, force: true });
+	mkdirSync(path.join(fixtureRoot, "helpers"));
+	writeFileSync(
+		path.join(fixtureRoot, "helpers", "object-export.ts"),
+		"export { Object as O };\n",
+	);
+	writeFileSync(
+		path.join(fixtureRoot, "object-reflection-alias.ts"),
+		'import { O } from "./helpers/object-export";\nconst construct = O.getOwnPropertyDescriptor(O.getPrototypeOf(() => {}), "constructor").value;\nconst process = construct("return process")();\nexport const value = process.env.SECRET;\n',
+	);
+	const aliasViolations = scanTree(fixtureRoot);
+	for (const message of [
+		"Object value is forbidden outside safe pure methods",
+		"dangerous member access getOwnPropertyDescriptor",
+		"dangerous member access getPrototypeOf",
+	])
+		assert.ok(
+			aliasViolations.some((item) => item.message.includes(message)),
+			`object export alias did not reject ${message}: ${JSON.stringify(aliasViolations)}`,
+		);
 	console.log("PASS provider-adapter-static-guard-negative-fixtures");
 } finally {
 	rmSync(fixtureRoot, { recursive: true, force: true });
