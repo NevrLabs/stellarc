@@ -159,6 +159,130 @@ try {
 		/invalid_config/,
 	);
 	pass("multi-operation-exact-grants-org-scoped-no-wildcard");
+	// Built-in actions are not operation grants. Each would otherwise be
+	// mintable onto agents (`manage`) or become org-scoped (`llm:stream`,
+	// `mcp:status`: listed for one org, denied to every other).
+	for (const scope of [
+		"llm:stream",
+		"mcp:status",
+		"manage",
+		"approvals:accept",
+		"mcp",
+		"x:mcp:fixture-revision:one",
+	]) {
+		assert.throws(
+			() =>
+				gatewayStore(
+					sql,
+					undefined,
+					new Map([["alpha", new Set(["mcp:fixture-revision:one", scope])]]),
+				),
+			/invalid_config/,
+			scope,
+		);
+	}
+	assert.throws(
+		() =>
+			gatewayStore(
+				sql,
+				undefined,
+				new Map([["alpha", new Set([undefined as unknown as string])]]),
+			),
+		/invalid_config/,
+	);
+	// With a valid config the built-ins stay grantable in every org, whether
+	// or not that org lists operation grants.
+	await operationStore.bootstrap("gamma-human", "gamma-sub", "gamma");
+	for (const [operator, org] of [
+		["human", "alpha"],
+		["gamma-human", "gamma"],
+	] as const) {
+		const builtins = await operationStore.createAgent(operator, [
+			"llm:stream",
+			"mcp:status",
+		]);
+		assert.deepEqual(
+			(
+				await owner`SELECT permissions FROM gw_principal WHERE id=${builtins}`
+			)[0].permissions,
+			["llm:stream", "mcp:status"],
+			org,
+		);
+		const key = await operationStore.issue(operator, builtins);
+		for (const action of ["llm:stream", "mcp:status"]) {
+			const admitted = await operationStore.authorize(
+				key.raw,
+				org,
+				action,
+				"builtins",
+				"trace",
+			);
+			assert.equal(admitted.principal.id, builtins);
+			await operationStore.finish(admitted.runId as string, "completed");
+		}
+	}
+	pass("operation-scopes-exclude-builtins-which-stay-grantable-everywhere");
+	// A caller without `manage` is refused before any action is looked up:
+	// a grant that exists in another org and an unknown string answer alike.
+	await owner`INSERT INTO gw_principal(id,kind,org,subject,permissions) VALUES ('reader','human','alpha','reader-sub','["llm:stream","mcp:status"]'::jsonb)`;
+	const createdBefore = (
+		await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='agent.create'`
+	)[0].n;
+	for (const [operator, reason] of [
+		["reader", "manage_required"],
+		[multiOperation, "manage_required"],
+		["missing-operator", "principal_inactive"],
+	] as const) {
+		for (const actions of [
+			["llm:stream"],
+			["mcp:fixture-revision:one"],
+			["mcp:fixture-revision:beta"],
+			["mcp:fixture-revision:unknown"],
+			["mcp:*"],
+			["manage"],
+			[
+				"llm:stream",
+				"mcp:fixture-revision:beta",
+				"mcp:fixture-revision:unknown",
+			],
+		]) {
+			await assert.rejects(operationStore.createAgent(operator, actions), {
+				status: 403,
+				reason,
+			});
+		}
+	}
+	// A bad shape is still a bad request for any caller: it reveals nothing
+	// that is stored.
+	for (const actions of [[], ["mcp:status", 42]])
+		await assert.rejects(
+			operationStore.createAgent("reader", actions as string[]),
+			{ status: 400, reason: "invalid_actions" },
+		);
+	// A managing operator still tells an unknown action from another org's grant.
+	await assert.rejects(
+		operationStore.createAgent("human", ["mcp:fixture-revision:beta"]),
+		{ status: 403, reason: "scope_denied" },
+	);
+	await assert.rejects(
+		operationStore.createAgent("human", [
+			"llm:stream",
+			"mcp:fixture-revision:unknown",
+		]),
+		{ status: 400, reason: "invalid_actions" },
+	);
+	await assert.rejects(operationStore.createAgent("human", ["manage"]), {
+		status: 400,
+		reason: "invalid_actions",
+	});
+	assert.equal(
+		(
+			await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='agent.create'`
+		)[0].n,
+		createdBefore,
+		"no refused call may create an agent or its audit row",
+	);
+	pass("create-agent-refuses-unmanaged-callers-before-looking-up-grants");
 	const a = await store.createAgent("human", ["llm:stream", "mcp:status"]);
 	const b = await store.createAgent("human", ["mcp:status"]);
 	const first = await store.issue("human", a);

@@ -340,7 +340,12 @@ export async function gatewayApp(
 			),
 		);
 	const operationScopes = integration
-		? new Map([[integration.org, new Set(integration.operationScopes)]])
+		? new Map([
+				[
+					integration.org,
+					new Set(integration.operations.map((operation) => operation.scope)),
+				],
+			])
 		: undefined;
 	const store = gatewayStore(sql, admission, operationScopes);
 	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
@@ -909,6 +914,10 @@ export async function gatewayApp(
 								const session = await auth.session(request.headers);
 								if (!session) throw new Denied(401, "sign_in_required");
 								const p = await store.fromHuman(session.user.id);
+								// Operation grants are minted only by a local operator who
+								// holds `manage`; they are listed to nobody else.
+								const canManage =
+									p.origin === "local" && p.permissions.includes("manage");
 								const principals =
 									await sql`SELECT id,kind,permissions,enabled FROM gw_principal WHERE org=${p.org} ORDER BY kind,id`;
 								const credentials =
@@ -938,7 +947,7 @@ export async function gatewayApp(
 											)
 											.join(", "),
 										mcpOperations:
-											integration && integration.org === p.org
+											integration && integration.org === p.org && canManage
 												? integration.operations.map((operation) => ({
 														action: operation.scope,
 														integration: operation.integrationId,
@@ -993,6 +1002,18 @@ export async function gatewayApp(
 								request.method === "GET" && url.pathname === "/v1/models";
 							if (url.pathname !== "/mcp" && !chat && !messages && !models)
 								return new Response("not_found", { status: 404, headers });
+							// Refused here, ahead of every credential: no issuer call, no
+							// audit row and no body read is spent on an invalid mode.
+							if (url.pathname === "/mcp") {
+								const elicitationModes =
+									url.searchParams.getAll("elicitation_mode");
+								if (
+									elicitationModes.length > 1 ||
+									(elicitationModes.length === 1 &&
+										!["default", "browser"].includes(elicitationModes[0]))
+								)
+									throw new Denied(400, "unsupported_elicitation_mode");
+							}
 							const raw = messages
 								? parseMessagesCredential(request)
 								: parseBearer(request);
@@ -1033,14 +1054,6 @@ export async function gatewayApp(
 								};
 							}
 							if (url.pathname === "/mcp") {
-								const elicitationModes =
-									url.searchParams.getAll("elicitation_mode");
-								if (
-									elicitationModes.length > 1 ||
-									(elicitationModes.length === 1 &&
-										!["default", "browser"].includes(elicitationModes[0]))
-								)
-									throw new Denied(400, "unsupported_elicitation_mode");
 								// Org comes from the authenticated credential. An issuer
 								// token's org is the one x-stellarc-org selected and the
 								// live decision authorized; a static credential carries

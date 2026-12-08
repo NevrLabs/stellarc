@@ -810,7 +810,35 @@ try {
 		unauthenticatedMcp.headers.get("www-authenticate"),
 		`Bearer resource_metadata="${gatewayOrigin}/.well-known/oauth-protected-resource/mcp"`,
 	);
-	await unauthenticatedMcp.text();
+	// A 401 body is the one opaque reason and nothing else, with or without
+	// a static-shaped bearer.
+	assert.deepEqual(await unauthenticatedMcp.json(), {
+		error: "invalid_credential",
+	});
+	for (const authorization of ["Bearer invalid", `Bearer ${"A".repeat(43)}`]) {
+		const refused = await gw.handler(
+			new Request(`${gatewayOrigin}/mcp`, {
+				method: "POST",
+				headers: {
+					authorization,
+					"content-type": "application/json",
+					accept: "application/json, text/event-stream",
+				},
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+			}),
+		);
+		assert.equal(refused.status, 401, authorization);
+		assert.equal(
+			refused.headers.get("www-authenticate"),
+			`Bearer resource_metadata="${gatewayOrigin}/.well-known/oauth-protected-resource/mcp"`,
+			authorization,
+		);
+		assert.deepEqual(
+			await refused.json(),
+			{ error: "invalid_credential" },
+			authorization,
+		);
+	}
 	console.log("PASS oauth-protected-resource-metadata-and-issuer-401");
 	const store = gatewayStore(owner);
 	const agentId = await store.createAgent("operator", ["llm:stream"]);
@@ -4278,6 +4306,127 @@ try {
 		},
 		30000,
 		"s3",
+	);
+
+	await check(
+		"elicitation-mode-refused-before-issuer-audit-and-body",
+		async () => {
+			const bearer = await mint();
+			const headers = {
+				authorization: `Bearer ${bearer}`,
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": "2025-11-25",
+			};
+			const initialize = JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "initialize",
+				params: {
+					protocolVersion: "2025-11-25",
+					capabilities: {},
+					clientInfo: { name: "issuer-fixture", version: "1" },
+				},
+			});
+			const events = async () =>
+				(await owner`SELECT count(*)::int AS n FROM gw_audit`)[0].n;
+			const before = {
+				calls: calls(),
+				denies: await countDenies(),
+				runs: await countRuns(),
+				events: await events(),
+			};
+			// A valid issuer token: before the fix each of these asked the
+			// issuer for a decision, and the body was read first.
+			for (const query of [
+				"?elicitation_mode=model",
+				"?elicitation_mode=",
+				"?elicitation_mode=Browser",
+				"?elicitation_mode=default&elicitation_mode=default",
+			]) {
+				const body = slowBody(initialize);
+				let taken = false;
+				void body.taken.then(() => {
+					taken = true;
+				});
+				const response = await gw.handler(
+					new Request(`${gatewayOrigin}/mcp${query}`, {
+						method: "POST",
+						headers,
+						body: body.body,
+					}),
+				);
+				assert.equal(response.status, 400, query);
+				assert.deepEqual(
+					await response.json(),
+					{ error: "unsupported_elicitation_mode" },
+					query,
+				);
+				body.release();
+				assert.equal(taken, false, `${query}: the body was read`);
+			}
+			assert.deepEqual(calls(), before.calls, "no issuer call");
+			assert.equal(await countDenies(), before.denies, "no denial row");
+			assert.equal(await countRuns(), before.runs, "no run");
+			assert.equal(await events(), before.events, "no audit row");
+			// Control: the same token under a valid mode is decided by the
+			// issuer, and its body is read.
+			const decided = issuerCalls.decision;
+			const control = slowBody(initialize);
+			const response = gw.handler(
+				new Request(`${gatewayOrigin}/mcp?elicitation_mode=browser`, {
+					method: "POST",
+					headers,
+					body: control.body,
+				}),
+			);
+			const first = await Promise.race([
+				control.taken.then(() => "taken" as const),
+				response.then(
+					() => "answered" as const,
+					() => "answered" as const,
+				),
+			]);
+			control.release();
+			assert.equal(first, "taken", "answered before reading the body");
+			assert.equal((await response).status, 200);
+			await (await response).text();
+			assert.equal(issuerCalls.decision, decided + 1, "the issuer was asked");
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"mcp-401-for-a-refused-issuer-token-is-exact-and-opaque",
+		async () => {
+			const token = tamper(await mint());
+			const refused = await gw.handler(
+				new Request(`${gatewayOrigin}/mcp`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${token}`,
+						"content-type": "application/json",
+						accept: "application/json, text/event-stream",
+					},
+					body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+				}),
+			);
+			assert.equal(refused.status, 401);
+			assert.equal(
+				refused.headers.get("www-authenticate"),
+				`Bearer resource_metadata="${gatewayOrigin}/.well-known/oauth-protected-resource/mcp"`,
+			);
+			const text = await refused.text();
+			assert.deepEqual(JSON.parse(text), { error: "issuer_token_invalid" });
+			assert.deepEqual(Object.keys(JSON.parse(text)), ["error"]);
+			assert.ok(
+				!text.includes("alice") &&
+					!text.includes("acme") &&
+					!text.includes(token),
+				"no claim or token is echoed",
+			);
+		},
 	);
 
 	const failed = [...early, ...r2];

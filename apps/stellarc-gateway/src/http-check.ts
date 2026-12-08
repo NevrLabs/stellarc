@@ -381,11 +381,14 @@ try {
 		const text = await response.text();
 		return { status: response.status, text };
 	};
-	assert.equal(
-		(await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "invalid"))
-			.status,
-		401,
+	const invalidBearer = await rpc(
+		{ jsonrpc: "2.0", id: 1, method: "tools/list" },
+		"invalid",
 	);
+	assert.equal(invalidBearer.status, 401);
+	assert.deepEqual(JSON.parse(invalidBearer.text), {
+		error: "invalid_credential",
+	});
 	const staticChallenge = await fetch(`${base}/mcp`, {
 		method: "POST",
 		headers: {
@@ -399,7 +402,10 @@ try {
 		staticChallenge.headers.get("www-authenticate"),
 		'Bearer realm="stellarc-gateway"',
 	);
-	await staticChallenge.text();
+	// The body is the one opaque reason and nothing else.
+	assert.deepEqual(await staticChallenge.json(), {
+		error: "invalid_credential",
+	});
 	assert.equal(
 		(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status,
 		404,
@@ -434,14 +440,77 @@ try {
 			}),
 		});
 		const text = await response.text();
-		return { status: response.status, text };
+		return {
+			status: response.status,
+			text,
+			negotiated: response.headers.get("mcp-protocol-version"),
+		};
 	};
+	// One MCP reply is a JSON body or one SSE data line.
+	const rpcResult = (text: string): { result?: { protocolVersion?: string } } =>
+		JSON.parse(
+			text.startsWith("{")
+				? text
+				: (
+						text.split("\n").find((line) => line.startsWith("data: ")) ?? ""
+					).slice(6),
+		);
+	// A requested stateful version is negotiated exactly: a silent fallback
+	// to the server's newest would hide a missing protocol entry.
 	for (const version of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
 		const initialized = await initializeProtocol(version);
 		assert.equal(initialized.status, 200, version);
 		assert.match(initialized.text, /stellarc-gateway/, version);
+		assert.equal(
+			rpcResult(initialized.text).result?.protocolVersion,
+			version,
+			`${version} must be negotiated as requested`,
+		);
+		assert.equal(initialized.negotiated, version);
 	}
 	pass("mcp-stateful-protocol-versions-initialize");
+	// 2026-07-28 is the stateless protocol: it has no initialize, so a
+	// stateful handshake that offers it is negotiated down to the newest
+	// stateful version. Its own entry is proven by a stateless call being
+	// accepted where an unconfigured version is refused.
+	const offeredStateless = await initializeProtocol("2026-07-28");
+	assert.equal(offeredStateless.status, 200);
+	assert.equal(
+		rpcResult(offeredStateless.text).result?.protocolVersion,
+		"2025-11-25",
+		"initialize cannot negotiate the stateless protocol",
+	);
+	const stateless = async (version: string) =>
+		fetch(`${base}/mcp`, {
+			method: "POST",
+			headers: {
+				...headers,
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": version,
+				"mcp-method": "tools/call",
+				"mcp-name": "stellarc_status",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 14,
+				method: "tools/call",
+				params: {
+					name: "stellarc_status",
+					arguments: {},
+					_meta: {
+						"io.modelcontextprotocol/protocolVersion": version,
+						"io.modelcontextprotocol/clientCapabilities": {},
+					},
+				},
+			}),
+		});
+	const modernAccepted = await stateless("2026-07-28");
+	assert.equal(modernAccepted.status, 200);
+	assert.match(await modernAccepted.text(), /LOCAL FIXTURE ONLY/);
+	const unconfigured = await stateless("2024-11-05");
+	assert.equal(unconfigured.status, 400);
+	assert.match(await unconfigured.text(), /Unsupported protocol version/);
+	pass("mcp-stateless-protocol-version-served-only-when-configured");
 	for (const mode of ["default", "browser"])
 		assert.equal(
 			(await initializeProtocol("2025-11-25", `?elicitation_mode=${mode}`))
@@ -455,12 +524,107 @@ try {
 		"?elicitation_mode=native",
 		"?elicitation_mode=automatic",
 		"?elicitation_mode=unknown",
+		"?elicitation_mode=",
+		"?elicitation_mode=Browser",
+		"?elicitation_mode=DEFAULT",
+		"?elicitation_mode=default&elicitation_mode=default",
+		"?elicitation_mode=browser&elicitation_mode=browser",
 	]) {
 		const refused = await initializeProtocol("2025-11-25", query);
 		assert.equal(refused.status, 400, query);
 		assert.match(refused.text, /unsupported_elicitation_mode/, query);
+		assert.deepEqual(JSON.parse(refused.text), {
+			error: "unsupported_elicitation_mode",
+		});
 	}
 	pass("mcp-elicitation-mode-validation");
+	// An invalid mode is refused before the body is read. Each body would
+	// answer with its own error (`invalid_json`, `body_limit`) if it were
+	// read first; the controls prove that it is, under a valid mode.
+	const modeBody = async (query: string, init: RequestInit) => {
+		const response = await fetch(`${base}/mcp${query}`, {
+			method: "POST",
+			headers: { ...headers, accept: "application/json, text/event-stream" },
+			...init,
+		});
+		return { status: response.status, body: await response.json() };
+	};
+	const bodies = [
+		["malformed", { body: "{" }, 400, "invalid_json"],
+		["oversized", { body: "x".repeat(64 * 1024 + 1) }, 413, "body_limit"],
+	] as const;
+	for (const [name, init, status, reason] of bodies) {
+		assert.deepEqual(
+			await modeBody("?elicitation_mode=default", init),
+			{ status, body: { error: reason } },
+			`control ${name}`,
+		);
+		assert.deepEqual(
+			await modeBody("?elicitation_mode=model", init),
+			{ status: 400, body: { error: "unsupported_elicitation_mode" } },
+			name,
+		);
+	}
+	// Directly through the handler: a body the gateway never pulls from.
+	for (const [name, extra] of [
+		["malformed", {}],
+		["oversized", { "content-length": String(64 * 1024 + 1) }],
+	] as const) {
+		const probe = { pulled: false };
+		const stream = new ReadableStream<Uint8Array>(
+			{
+				pull: (controller) => {
+					probe.pulled = true;
+					controller.enqueue(new TextEncoder().encode("{"));
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const refused = await app.handler(
+			new Request(`${origin}/mcp?elicitation_mode=model`, {
+				method: "POST",
+				headers: {
+					...headers,
+					...extra,
+					accept: "application/json, text/event-stream",
+				},
+				body: stream,
+			}),
+		);
+		assert.equal(refused.status, 400, name);
+		assert.deepEqual(
+			await refused.json(),
+			{ error: "unsupported_elicitation_mode" },
+			name,
+		);
+		assert.equal(
+			probe.pulled,
+			false,
+			`${name} body was read before the mode was refused`,
+		);
+	}
+	// The same stream under a valid mode is pulled: the probe can see a read.
+	const controlProbe = { pulled: false };
+	const control = await app.handler(
+		new Request(`${origin}/mcp?elicitation_mode=default`, {
+			method: "POST",
+			headers: { ...headers, accept: "application/json, text/event-stream" },
+			body: new ReadableStream<Uint8Array>(
+				{
+					pull: (controller) => {
+						controlProbe.pulled = true;
+						controller.enqueue(new TextEncoder().encode("{"));
+						controller.close();
+					},
+				},
+				{ highWaterMark: 0 },
+			),
+		}),
+	);
+	assert.equal(control.status, 400);
+	assert.deepEqual(await control.json(), { error: "invalid_json" });
+	assert.equal(controlProbe.pulled, true);
+	pass("mcp-elicitation-mode-refused-before-body-read");
 	const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 	assert.equal(list.status, 200);
 	assert.match(list.text, /stellarc_status/);
@@ -530,7 +694,9 @@ try {
 		},
 	});
 	assert.equal(unauthenticatedDelete.status, 401);
-	await unauthenticatedDelete.text();
+	assert.deepEqual(await unauthenticatedDelete.json(), {
+		error: "invalid_credential",
+	});
 	assert.equal(
 		(
 			await owner`SELECT count(*)::int AS n FROM gw_audit WHERE org='system' AND kind='call.deny' AND actor='anonymous'`
@@ -684,17 +850,14 @@ try {
 	);
 	pass("mcp-invalid-bearer-durable-denial");
 	await app.store.revoke("operator", raw.id);
-	assert.equal(
-		(
-			await rpc({
-				jsonrpc: "2.0",
-				id: 5,
-				method: "tools/call",
-				params: { name: "stellarc_status", arguments: {} },
-			})
-		).status,
-		401,
-	);
+	const revoked = await rpc({
+		jsonrpc: "2.0",
+		id: 5,
+		method: "tools/call",
+		params: { name: "stellarc_status", arguments: {} },
+	});
+	assert.equal(revoked.status, 401);
+	assert.deepEqual(JSON.parse(revoked.text), { error: "invalid_credential" });
 	pass("mcp-current-credential-revocation");
 	const consoleHtml = await (await fetch(`${base}/`)).text();
 	assert.match(consoleHtml, /id="mcp"/);
@@ -714,76 +877,116 @@ try {
 		alg: "RS256",
 		use: "sig",
 	};
-	let loginNonce = "";
-	const originalFetch = globalThis.fetch;
-	let operatorCookie = "";
-	globalThis.fetch = (async (
-		input: RequestInfo | URL,
-		options?: RequestInit,
-	) => {
-		const url = String(input);
-		if (url === `${issuer}/keys`) return Response.json({ keys: [jwk] });
-		if (url !== `${issuer}/token`) return originalFetch(input, options);
-		const body = new URLSearchParams(String(options?.body ?? ""));
-		const verifier = body.get("code_verifier");
-		assert.ok(verifier);
-		assert.equal(
-			createHash("sha256").update(verifier).digest("base64url"),
-			loginNonce,
-		);
-		const seconds = Math.floor(Date.now() / 1000);
-		const encode = (v: unknown) =>
-			Buffer.from(JSON.stringify(v)).toString("base64url");
-		const unsigned = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({
-			iss: issuer,
-			sub: "approved-sub",
-			aud: "fixture",
-			nonce: loginNonce,
-			iat: seconds,
-			exp: seconds + 60,
-		})}`;
-		const sig = sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString(
-			"base64url",
-		);
-		return Response.json({
-			access_token: "PRIVATE_UPSTREAM_TOKEN",
-			id_token: `${unsigned}.${sig}`,
-			token_type: "Bearer",
-			expires_in: 60,
-		});
-	}) as typeof fetch;
-	try {
-		const loginStart = await app.handler(
-			new Request(`${origin}/auth/login`, {
-				method: "POST",
-				headers: { origin, "content-type": "application/json" },
-				body: "{}",
-			}),
-		);
-		assert.equal(loginStart.status, 200);
-		const loginUrl = new URL((await loginStart.json()).url);
-		loginNonce = loginUrl.searchParams.get("nonce") ?? "";
-		assert.ok(loginNonce);
-		const stateCookie = loginStart.headers
-			.getSetCookie()
-			.map((c) => c.split(";")[0])
-			.join("; ");
-		const loginCallback = await app.handler(
-			new Request(
-				`${origin}/api/auth/callback/zitadel?code=fixture&state=${loginUrl.searchParams.get("state")}&iss=${issuer}`,
-				{ headers: { cookie: stateCookie } },
-			),
-		);
-		assert.equal(loginCallback.status, 302);
-		operatorCookie =
-			loginCallback.headers
+	// The fixture OIDC provider signs whichever subject the login asks for.
+	// Each login is one user: the gateway maps the Better Auth user onto the
+	// gateway principal of the same id.
+	const signIn = async (subject: string) => {
+		let loginNonce = "";
+		const originalFetch = globalThis.fetch;
+		let cookie = "";
+		globalThis.fetch = (async (
+			input: RequestInfo | URL,
+			options?: RequestInit,
+		) => {
+			const url = String(input);
+			if (url === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+			if (url !== `${issuer}/token`) return originalFetch(input, options);
+			const body = new URLSearchParams(String(options?.body ?? ""));
+			const verifier = body.get("code_verifier");
+			assert.ok(verifier);
+			assert.equal(
+				createHash("sha256").update(verifier).digest("base64url"),
+				loginNonce,
+			);
+			const seconds = Math.floor(Date.now() / 1000);
+			const encode = (v: unknown) =>
+				Buffer.from(JSON.stringify(v)).toString("base64url");
+			const unsigned = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({
+				iss: issuer,
+				sub: subject,
+				aud: "fixture",
+				nonce: loginNonce,
+				iat: seconds,
+				exp: seconds + 60,
+			})}`;
+			const sig = sign(
+				"RSA-SHA256",
+				Buffer.from(unsigned),
+				privateKey,
+			).toString("base64url");
+			return Response.json({
+				access_token: "PRIVATE_UPSTREAM_TOKEN",
+				id_token: `${unsigned}.${sig}`,
+				token_type: "Bearer",
+				expires_in: 60,
+			});
+		}) as typeof fetch;
+		try {
+			const loginStart = await app.handler(
+				new Request(`${origin}/auth/login`, {
+					method: "POST",
+					headers: { origin, "content-type": "application/json" },
+					body: "{}",
+				}),
+			);
+			assert.equal(loginStart.status, 200);
+			const loginUrl = new URL((await loginStart.json()).url);
+			loginNonce = loginUrl.searchParams.get("nonce") ?? "";
+			assert.ok(loginNonce);
+			const stateCookie = loginStart.headers
 				.getSetCookie()
-				.find((c) => c.includes("session_token="))
-				?.split(";")[0] ?? "";
-		assert.ok(operatorCookie, "operator session cookie missing");
-	} finally {
-		globalThis.fetch = originalFetch;
+				.map((c) => c.split(";")[0])
+				.join("; ");
+			const loginCallback = await app.handler(
+				new Request(
+					`${origin}/api/auth/callback/zitadel?code=fixture&state=${loginUrl.searchParams.get("state")}&iss=${issuer}`,
+					{ headers: { cookie: stateCookie } },
+				),
+			);
+			assert.equal(loginCallback.status, 302);
+			cookie =
+				loginCallback.headers
+					.getSetCookie()
+					.find((c) => c.includes("session_token="))
+					?.split(";")[0] ?? "";
+			return cookie;
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	};
+	const operatorCookie = await signIn("approved-sub");
+	assert.ok(operatorCookie, "operator session cookie missing");
+	// Three more humans for the status gate: a managing operator of another
+	// org, a same-org human without `manage`, and an issuer-synced human that
+	// carries `manage` but is not a local principal.
+	for (const [id, org, subject, origin, permissions] of [
+		[
+			"beta-operator",
+			"beta",
+			"beta-sub",
+			"local",
+			["manage", "llm:stream", "mcp:status"],
+		],
+		["viewer", "alpha", "viewer-sub", "local", ["llm:stream", "mcp:status"]],
+		[
+			"issuer-human",
+			"alpha",
+			"issuer-sub",
+			"stellarc-auth",
+			["manage", "llm:stream", "mcp:status"],
+		],
+	] as const) {
+		await owner`INSERT INTO gw_principal(id,kind,org,subject,permissions,origin) VALUES (${id},'human',${org},${subject},${JSON.stringify(permissions)}::text::jsonb,${origin})`;
+		await owner`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES (${id},${id},${`${id}@identity.invalid`},true,now(),now()) ON CONFLICT (id) DO NOTHING`;
+		await owner`INSERT INTO account(id,"userId","accountId","providerId","createdAt","updatedAt") VALUES (${`linked-${id}`},${id},${subject},'zitadel',now(),now()) ON CONFLICT (id) DO NOTHING`;
 	}
+	const betaCookie = await signIn("beta-sub");
+	const viewerCookie = await signIn("viewer-sub");
+	const issuerCookie = await signIn("issuer-sub");
+	assert.ok(
+		betaCookie && viewerCookie && issuerCookie,
+		"session cookies missing for the gate fixtures",
+	);
 	const fixtureManage = await app.handler(
 		new Request(`${origin}/manage/status`, {
 			headers: { cookie: operatorCookie },
@@ -874,9 +1077,140 @@ try {
 			],
 			["resend", "listDomains", "List domains"],
 		);
+		// Operation grants are listed only to a local operator of the owning
+		// org who holds `manage`: not to another org's operator, not to a
+		// same-org human without `manage`, not to an issuer-synced human.
+		const action = liveManageJson.mcpOperations[0].action;
+		for (const [cookie, id, org] of [
+			[betaCookie, "beta-operator", "beta"],
+			[viewerCookie, "viewer", "alpha"],
+			[issuerCookie, "issuer-human", "alpha"],
+		] as const) {
+			const gated = await liveApp.handler(
+				new Request(`${origin}/manage/status`, { headers: { cookie } }),
+			);
+			assert.equal(gated.status, 200, id);
+			const gatedJson = await gated.json();
+			assert.equal(gatedJson.principal.id, id);
+			assert.equal(gatedJson.principal.org, org);
+			assert.deepEqual(
+				gatedJson.mcpOperations,
+				[],
+				`${id} must not be shown operation grants`,
+			);
+		}
+		// The route mints exactly the listed grant, and refuses anyone who
+		// cannot manage before it looks the action up.
+		const mint = (cookie: string, actions: string[]) =>
+			liveApp.handler(
+				new Request(`${origin}/manage/agents`, {
+					method: "POST",
+					headers: {
+						cookie,
+						origin,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ actions }),
+				}),
+			);
+		const minted = await mint(operatorCookie, ["mcp:status", action]);
+		assert.equal(minted.status, 200);
+		const mintedId = (await minted.json()).id;
+		assert.deepEqual(
+			(
+				await owner`SELECT permissions FROM gw_principal WHERE id=${mintedId}`
+			)[0].permissions,
+			["mcp:status", action],
+		);
+		for (const actions of [
+			["mcp:status", action],
+			["mcp:status", "mcp:unknown:grant"],
+			["llm:stream"],
+		]) {
+			const refused = await mint(viewerCookie, actions);
+			assert.equal(refused.status, 403, actions.join());
+			assert.deepEqual(
+				await refused.json(),
+				{ error: "manage_required" },
+				actions.join(),
+			);
+		}
+		const mintedKey = await liveApp.store.issue("operator", mintedId);
+		const mintedHeaders = {
+			authorization: `Bearer ${mintedKey.raw}`,
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+			"mcp-protocol-version": "2025-11-25",
+		};
+		// The only upstream this read may reach is the in-process Resend fixture.
+		const fetchBefore = globalThis.fetch;
+		let resendReads = 0;
+		globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input) !== "https://api.resend.com/domains")
+				return fetchBefore(input, init);
+			resendReads++;
+			assert.equal(
+				new Headers(init?.headers).get("authorization"),
+				"Bearer fixture-resend-secret",
+			);
+			return Promise.resolve(
+				Response.json({
+					object: "list",
+					data: [
+						{
+							id: "domain-fixture",
+							name: "minted.invalid",
+							ignored: "not public",
+						},
+					],
+				}),
+			);
+		}) as typeof fetch;
+		try {
+			const session = await liveApp.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers: mintedHeaders,
+					body: JSON.stringify(initPayload),
+				}),
+			);
+			assert.equal(session.status, 200);
+			const mintedSession = session.headers.get("mcp-session-id");
+			assert.ok(mintedSession);
+			await session.text();
+			const listed = await liveApp.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers: { ...mintedHeaders, "mcp-session-id": mintedSession },
+					body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+				}),
+			);
+			assert.equal(listed.status, 200);
+			assert.match(await listed.text(), /resend_list_domains/);
+			const read = await liveApp.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers: { ...mintedHeaders, "mcp-session-id": mintedSession },
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 3,
+						method: "tools/call",
+						params: { name: "resend_list_domains", arguments: {} },
+					}),
+				}),
+			);
+			assert.equal(read.status, 200);
+			const readText = await read.text();
+			assert.match(readText, /minted\.invalid/);
+			assert.doesNotMatch(readText, /not public/);
+			assert.equal(resendReads, 1);
+		} finally {
+			globalThis.fetch = fetchBefore;
+		}
 	} finally {
 		await liveApp.dispose();
 	}
+	pass("manage-operation-grants-gated-and-route-mint-reads-domains");
 	pass("status-and-console-truthful-across-provider-and-mounted-tools");
 	console.log(
 		JSON.stringify({ checks, realOidc: false, provider: "LOCAL FIXTURE ONLY" }),

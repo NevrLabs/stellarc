@@ -98,6 +98,9 @@ export function gatewayStore(
 ) {
 	// The app host supplies exact operation grants keyed by org. Core stores and
 	// compares them but deliberately knows nothing about the tool registry.
+	// Only `mcp:` operation grants may enter this set: a built-in action
+	// (`manage`, `llm:stream`, `mcp:status`) would otherwise become mintable
+	// onto agents or be denied to every org that does not list it.
 	const operationScopeGrants = new Map<string, ReadonlySet<string>>();
 	if (operationScopes !== undefined) {
 		const entries = [...operationScopes.entries()];
@@ -109,7 +112,8 @@ export function gatewayStore(
 				[...scopes].some(
 					(scope) =>
 						typeof scope !== "string" ||
-						scope.length === 0 ||
+						!scope.startsWith("mcp:") ||
+						scope === "mcp:status" ||
 						scope.length > 512 ||
 						scope.includes("*") ||
 						[...scope].some(
@@ -258,19 +262,25 @@ export function gatewayStore(
 		return p;
 	}
 	async function createAgent(operator: string, actions: string[]) {
+		// Shape only. Whether an action exists is decided after the caller's
+		// own authority, so a caller without `manage` learns nothing about
+		// which grants exist, in any org.
 		if (
 			!Array.isArray(actions) ||
 			!actions.length ||
-			actions.some(
-				(a) =>
-					typeof a !== "string" ||
-					(!allOperationScopes.has(a) &&
-						!["llm:stream", "mcp:status"].includes(a)),
-			)
+			actions.some((a) => typeof a !== "string")
 		)
 			throw new Denied(400, "invalid_actions");
 		return transaction(async (tx) => {
 			const p = await manage(tx, operator);
+			if (
+				actions.some(
+					(a) =>
+						!allOperationScopes.has(a) &&
+						!["llm:stream", "mcp:status"].includes(a),
+				)
+			)
+				throw new Denied(400, "invalid_actions");
 			const orgScopes = operationScopeGrants.get(p.org);
 			if (
 				actions.some(

@@ -32,13 +32,8 @@ const digestText = (text: string) =>
 const compatibilityToolNames: ReadonlyMap<string, string> = new Map([
 	["resend.listDomains", "resend_list_domains"],
 ]);
-const plans = new Map<string, OperationPlan>();
-
-function apiPlan(operation: ApiOperation): OperationPlan {
-	const key = `${registration.definition.id}.${operation.name}`;
-	const existing = plans.get(key);
-	if (existing) return existing;
-	const plan = Object.freeze({
+const planOf = (operation: ApiOperation): OperationPlan =>
+	Object.freeze({
 		revision: registration.definitionRevision,
 		endpoint: endpoint.origin,
 		method: operation.method,
@@ -54,9 +49,21 @@ function apiPlan(operation: ApiOperation): OperationPlan {
 		}),
 		effectClass: operation.effectClass,
 	} satisfies OperationPlan);
-	plans.set(key, plan);
-	return plan;
-}
+// The registry is static, so every plan is built once here and shared.
+const plans: ReadonlyMap<string, OperationPlan> = Object.freeze(
+	new Map(
+		registration.definition.operations.flatMap((operation) =>
+			operation.kind === "api"
+				? [
+						[
+							`${registration.definition.id}.${operation.name}`,
+							planOf(operation),
+						] as const,
+					]
+				: [],
+		),
+	),
+);
 
 export type ConfiguredIntegrationOperation = Readonly<{
 	key: string;
@@ -67,7 +74,6 @@ export type ConfiguredIntegrationOperation = Readonly<{
 	description: string;
 	scope: string;
 	revision: string;
-	bindingDigest: string;
 	plan: OperationPlan;
 	registration: RegisteredIntegration;
 	definition: IntegrationOperation;
@@ -125,6 +131,10 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 					bindingDigest,
 				]),
 			);
+			// A registered API transport only carries API operations, so the
+			// plan exists; a missing one is a configuration fault, never a fallback.
+			const plan = plans.get(key);
+			if (!plan) throw new Error("Invalid Resend integration configuration");
 			return Object.freeze({
 				key,
 				toolName,
@@ -134,8 +144,7 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 				description: definition.description,
 				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
 				revision: registration.definitionRevision,
-				bindingDigest,
-				plan: apiPlan(definition),
+				plan,
 				registration,
 				definition,
 			}) satisfies ConfiguredIntegrationOperation;
@@ -145,12 +154,7 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 	if (!first) throw new Error("Invalid Resend integration configuration");
 	return Object.freeze({
 		org,
-		connectionId: connection,
 		operations,
-		operationScopes: Object.freeze(
-			operations.map((operation) => operation.scope),
-		),
-		name: first.toolName,
 		scope: first.scope,
 		plan: first.plan,
 		resolveCredential: async (handle: string) =>

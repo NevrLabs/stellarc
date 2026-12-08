@@ -679,7 +679,12 @@ try {
 	// Code mode over /mcp: one program chains granted tools; each call keeps
 	// its own admission, run and scope checks, and results reach the caller
 	// only if every scope they were read under is still granted at return.
-	const execute = async (key: Key, id: string, code: string) => {
+	const execute = async (
+		key: Key,
+		id: string,
+		code: string,
+		more: HeadersInit = {},
+	) => {
 		const response = await request(
 			key,
 			"/mcp",
@@ -689,7 +694,7 @@ try {
 				method: "tools/call",
 				params: { name: "execute", arguments: { code } },
 			},
-			{ ...rpc, "mcp-session-id": id },
+			{ ...rpc, ...more, "mcp-session-id": id },
 		);
 		const raw = await response.text();
 		const line = raw.startsWith("{")
@@ -759,6 +764,70 @@ try {
 		],
 	);
 	console.log("PASS toolgw-codemode-composes-scoped-tools");
+
+	// Delegation cannot carry a tool operation: the granted coder, calling
+	// under a delegation, neither sees nor reaches the Resend operation,
+	// directly or from a code-mode program.
+	const mcpDelegation = await store.delegate("operator", coderId, {
+		actions: ["mcp:status"],
+		resource: "gateway",
+		ttl: 60,
+		calls: 5,
+	});
+	const underDelegation = { ...rpc, "x-stellarc-delegation": mcpDelegation };
+	const delegatedInit = await request(coder, "/mcp", init, underDelegation);
+	assert.equal(delegatedInit.status, 200);
+	const delegatedSession = delegatedInit.headers.get("mcp-session-id");
+	assert.ok(delegatedSession);
+	await delegatedInit.text();
+	const delegatedHeaders = {
+		...underDelegation,
+		"mcp-session-id": delegatedSession,
+	};
+	const delegatedList = await request(
+		coder,
+		"/mcp",
+		{ jsonrpc: "2.0", id: 6, method: "tools/list" },
+		delegatedHeaders,
+	);
+	assert.equal(delegatedList.status, 200);
+	assert.doesNotMatch(
+		await delegatedList.text(),
+		/resend_list_domains/,
+		"a delegated caller must not see the operation",
+	);
+	const delegatedCall = await request(
+		coder,
+		"/mcp",
+		{
+			jsonrpc: "2.0",
+			id: 7,
+			method: "tools/call",
+			params: { name: "resend_list_domains", arguments: {} },
+		},
+		delegatedHeaders,
+	);
+	const delegatedCallText = await delegatedCall.text();
+	assert.doesNotMatch(delegatedCallText, /domain-fixture|not public/);
+	assert.match(delegatedCallText, /error|denied|not found|unavailable/i);
+	assert.equal(toolSends, 2, "a delegated direct call must not reach Resend");
+	const delegatedProgram = envelope(
+		await execute(
+			coder,
+			delegatedSession,
+			`const found = await tools.search({ query: "resend" });
+			let called = "no";
+			try { await tools.resend.listDomains({}); called = "yes"; } catch { called = "refused"; }
+			return { found: found.items.length, called };`,
+			underDelegation,
+		),
+	);
+	assert.deepEqual(delegatedProgram.execution.value, {
+		found: 0,
+		called: "refused",
+	});
+	assert.equal(toolSends, 2, "a delegated program must not reach Resend");
+	console.log("PASS toolgw-delegated-caller-sees-and-calls-no-operation");
 
 	// Revoke after a successful scoped read but before the program returns:
 	// the program swallows the later failure, the gateway must still withhold.
