@@ -58,7 +58,7 @@ function nonnegativeInteger(value: unknown) {
 function createChatUsageObserver(): UsageObserver {
 	let captured: Counts | undefined;
 	return {
-		feed(piece) {
+		feed: (piece) => {
 			if (!object(piece.usage)) return;
 			const usage = piece.usage;
 			const input = nonnegativeInteger(usage.prompt_tokens);
@@ -68,8 +68,8 @@ function createChatUsageObserver(): UsageObserver {
 				? usage.prompt_tokens_details
 				: {};
 			captured = {
-				...(input === undefined ? {} : { input }),
-				...(output === undefined ? {} : { output }),
+				...(input === undefined ? {} : { input: input }),
+				...(output === undefined ? {} : { output: output }),
 				...(nonnegativeInteger(details.cached_tokens) === undefined
 					? {}
 					: { cacheRead: nonnegativeInteger(details.cached_tokens) as number }),
@@ -107,7 +107,7 @@ function classifyQuota(
 	const error = object(body.error) ? body.error : {};
 	const scopeText = typeof error.scope === "string" ? error.scope : "";
 	return {
-		...(resetAt === undefined ? {} : { resetAt }),
+		...(resetAt === undefined ? {} : { resetAt: resetAt }),
 		scope: scopeText === "model" ? "model" : "account",
 	};
 }
@@ -159,6 +159,6 @@ export const glmChat: Adapter = {
 	},
 	cache: { mode: "pass", applyCache: identity },
 	usage: { createUsageObserver: createChatUsageObserver, contextReserve: 0 },
-	quota: { classifyQuota },
-	health: { classifyHealth },
+	quota: { classifyQuota: classifyQuota },
+	health: { classifyHealth: classifyHealth },
 };

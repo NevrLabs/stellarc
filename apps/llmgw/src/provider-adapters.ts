@@ -643,21 +643,46 @@ export function prepareAdapterRequest(
 	);
 	if (shaped.kind !== "http") fail(502, "adapter_invalid_plan");
 	const plan = shaped as HttpPlan;
+	const planPath = plan.path;
+	const planUpstreamWire = plan.upstreamWire;
+	const planUpstreamStream = plan.upstreamStream;
+	const planHeaders = plan.headers;
+	const planBody = plan.body;
+	const transportOrigin = transport.origin;
+	const transportPaths = transport.paths;
+	const transportFixedQuery = transport.fixedQuery;
+	const transportAuth = transport.auth;
+	const authKind = transportAuth.kind;
+	const authHeader = transportAuth.header;
+	const authScheme = transportAuth.scheme;
 	if (
-		plan.upstreamWire !== protocol ||
-		typeof plan.upstreamStream !== "boolean" ||
-		typeof plan.path !== "string" ||
-		!transport.paths.includes(plan.path) ||
-		!object(plan.body)
+		planUpstreamWire !== protocol ||
+		typeof planUpstreamStream !== "boolean" ||
+		typeof planPath !== "string" ||
+		typeof transportOrigin !== "string" ||
+		!Array.isArray(transportPaths) ||
+		!transportPaths.includes(planPath) ||
+		(transportFixedQuery !== undefined &&
+			typeof transportFixedQuery !== "string") ||
+		!object(planBody)
 	)
 		fail(502, "adapter_invalid_plan");
+	const endpoint = `${transportOrigin}${planPath}${transportFixedQuery ?? ""}`;
+	let endpointOrigin: string | undefined;
+	try {
+		endpointOrigin = new URL(endpoint).origin;
+	} catch {
+		fail(502, "adapter_invalid_plan");
+	}
+	if (endpointOrigin !== transportOrigin) fail(502, "adapter_invalid_plan");
 	return {
-		endpoint: `${transport.origin}${plan.path}${transport.fixedQuery ?? ""}`,
+		endpoint,
 		protocol,
-		upstreamWire: plan.upstreamWire,
-		upstreamStream: plan.upstreamStream,
-		headers: plan.headers,
-		body: plan.body,
+		upstreamWire: planUpstreamWire,
+		upstreamStream: planUpstreamStream,
+		headers: planHeaders,
+		body: planBody,
+		auth: { kind: authKind, header: authHeader, scheme: authScheme },
 		redirect: "error" as const,
 		adapter,
 		binding,
@@ -669,10 +694,14 @@ export function bindAdapterRequestCredentials(
 	prepared: ReturnType<typeof prepareAdapterRequest>,
 	credential: (secretRef: string) => string | undefined,
 ) {
-	const transport = asHttpTransport(prepared.adapter);
+	const auth = prepared.auth;
+	if (prepared.binding.credential.kind !== "api-key" || auth.kind !== "api-key")
+		fail(503, "credential_unavailable");
+	const authHeader = auth.header;
+	const authScheme = auth.scheme;
 	if (
-		prepared.binding.credential.kind !== "api-key" ||
-		transport.auth.kind !== "api-key"
+		(authHeader !== "authorization" && authHeader !== "x-api-key") ||
+		(authScheme !== "bearer" && authScheme !== "raw")
 	)
 		fail(503, "credential_unavailable");
 	const secret = credential(
@@ -681,9 +710,7 @@ export function bindAdapterRequestCredentials(
 	if (!secret || /[\r\n]/.test(secret)) fail(503, "credential_unavailable");
 	const headers = sanitizeAdapterHeaders(prepared.headers);
 	const value =
-		transport.auth.scheme === "bearer"
-			? `Bearer ${secret as string}`
-			: (secret as string);
-	headers.set(transport.auth.header, value);
+		authScheme === "bearer" ? `Bearer ${secret as string}` : (secret as string);
+	headers.set(authHeader, value);
 	return { ...prepared, headers };
 }

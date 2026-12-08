@@ -114,6 +114,107 @@ const typeOnlyTsNodes = new Set([
 	"TSUnknownKeyword",
 	"TSVoidKeyword",
 ]);
+const semanticFlagExpectations: Readonly<
+	Record<string, Readonly<Record<string, readonly unknown[]>>>
+> = {
+	Program: { sourceType: ["module"] },
+	Property: {
+		kind: ["init"],
+		method: [false],
+		shorthand: [false],
+		computed: [false],
+		optional: [false],
+	},
+	MemberExpression: { optional: [false], computed: [false] },
+	CallExpression: { optional: [false] },
+	VariableDeclaration: { kind: ["const", "let"], declare: [false] },
+	VariableDeclarator: { definite: [false] },
+	ForOfStatement: { await: [false] },
+	FunctionDeclaration: {
+		generator: [false],
+		async: [false],
+		declare: [false],
+		expression: [false],
+	},
+	FunctionExpression: {
+		generator: [false],
+		async: [false],
+		declare: [false],
+		expression: [false],
+	},
+	ArrowFunctionExpression: { async: [false], generator: [false] },
+	YieldExpression: { delegate: [false] },
+	ClassDeclaration: { abstract: [false], declare: [false] },
+	ClassExpression: { abstract: [false], declare: [false] },
+	MethodDefinition: {
+		kind: ["method"],
+		computed: [false],
+		static: [false],
+		override: [false],
+		optional: [false],
+	},
+	TSAbstractMethodDefinition: {
+		kind: ["method"],
+		computed: [false],
+		static: [false],
+		override: [false],
+		optional: [false],
+	},
+	PropertyDefinition: {
+		computed: [false],
+		static: [false],
+		declare: [false],
+		override: [false],
+		optional: [false],
+		definite: [false],
+		readonly: [false],
+	},
+	TSAbstractPropertyDefinition: {
+		computed: [false],
+		static: [false],
+		declare: [false],
+		override: [false],
+		optional: [false],
+		definite: [false],
+		readonly: [false],
+	},
+	AccessorProperty: {
+		computed: [false],
+		static: [false],
+		override: [false],
+		definite: [false],
+		declare: [false],
+		optional: [false],
+		readonly: [false],
+	},
+	TSAbstractAccessorProperty: {
+		computed: [false],
+		static: [false],
+		override: [false],
+		definite: [false],
+		declare: [false],
+		optional: [false],
+		readonly: [false],
+	},
+	ImportExpression: { phase: [null] },
+	ImportDeclaration: { phase: [null], importKind: ["type", "value"] },
+	ImportSpecifier: { importKind: ["value"] },
+	ExportNamedDeclaration: { exportKind: ["value"] },
+	ExportDefaultDeclaration: { exportKind: ["value"] },
+	ExportAllDeclaration: { exportKind: ["value"] },
+	ExportSpecifier: { exportKind: ["value"] },
+	TSEnumDeclaration: { const: [false], declare: [false] },
+	TSEnumMember: { computed: [false] },
+	TSTypeAliasDeclaration: { declare: [false] },
+	TSInterfaceDeclaration: { declare: [false] },
+	TSModuleDeclaration: { declare: [false], global: [false] },
+	TSImportEqualsDeclaration: { importKind: ["value"] },
+	TSParameterProperty: {
+		override: [false],
+		readonly: [false],
+		static: [false],
+	},
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
@@ -293,10 +394,11 @@ function hoistStatements(statements: readonly AstNode[], scope: Scope) {
 			isNode(statement.declaration)
 				? statement.declaration
 				: statement;
-		if (declaration.type === "VariableDeclaration")
+		if (declaration.type === "VariableDeclaration") {
+			if (declaration.declare === true) continue;
 			for (const declarator of nodes(declaration.declarations))
 				collectPattern(declarator.id, scope);
-		else if (
+		} else if (
 			(declaration.type === "FunctionDeclaration" ||
 				declaration.type === "ClassDeclaration") &&
 			isNode(declaration.id) &&
@@ -406,7 +508,28 @@ function analyzeProgram(
 	violations: Violation[],
 ) {
 	const reachedNodes = new Set<AstNode>();
+	const semanticFlagsChecked = new Set<AstNode>();
+	const checkSemanticFlags = (node: AstNode) => {
+		const expectations = semanticFlagExpectations[node.type];
+		if (!expectations) return;
+		for (const [field, safeValues] of Object.entries(expectations)) {
+			if (safeValues.some((safe) => Object.is(safe, node[field]))) continue;
+			const expectation =
+				safeValues.length === 1
+					? `must be ${String(safeValues[0])}`
+					: `must be one of ${safeValues.map(String).join(", ")}`;
+			violation(
+				violations,
+				file,
+				`semantic flag ${node.type}.${field} ${expectation}`,
+			);
+		}
+	};
 	const reach = (node: AstNode) => {
+		if (!semanticFlagsChecked.has(node)) {
+			semanticFlagsChecked.add(node);
+			checkSemanticFlags(node);
+		}
 		reachedNodes.add(node);
 	};
 	const coverSubtree = (value: unknown) => {
@@ -532,6 +655,13 @@ function analyzeProgram(
 			);
 			return;
 		}
+		const propertyKind = text(property.kind);
+		if (propertyKind !== "init")
+			violation(
+				violations,
+				file,
+				`object property kind ${propertyKind ?? "unknown"} is forbidden`,
+			);
 		if (property.computed === true)
 			violation(violations, file, "computed object key is forbidden");
 		if (isNode(property.key)) {
@@ -730,6 +860,12 @@ function analyzeProgram(
 				return;
 			case "VariableDeclaration": {
 				const kind = text(node.kind);
+				if (node.declare === true)
+					violation(
+						violations,
+						file,
+						"ambient variable declaration is forbidden",
+					);
 				if (kind === "var" || kind === "using" || kind === "await using")
 					violation(violations, file, `${kind} declaration is forbidden`);
 				else if (kind === "let" && scope.functionId === 0)
@@ -996,6 +1132,30 @@ try {
 	const fixtures: Record<string, [string, string, ...string[]]> = {
 		"env.ts": ["export const value = process.env.SECRET;\n", "process"],
 		"fetch.ts": ["export const value = fetch;\n", "fetch"],
+		"ambient-process.ts": [
+			"declare const process: { env: Record<string, string> };\nexport const value = process.env.SECRET;\n",
+			"semantic flag VariableDeclaration.declare",
+			"ambient variable declaration is forbidden",
+		],
+		"ambient-export-fetch.ts": [
+			"export declare const fetch: (input: string) => unknown;\nexport const value = fetch;\n",
+			"semantic flag VariableDeclaration.declare",
+			"ambient variable declaration is forbidden",
+		],
+		"object-getter.ts": [
+			'export const value = { get path() { return "/x"; } };\n',
+			"semantic flag Property.kind",
+			"object property kind get is forbidden",
+		],
+		"object-setter.ts": [
+			"export const value = { set path(input) {} };\n",
+			"semantic flag Property.kind",
+			"object property kind set is forbidden",
+		],
+		"optional-member.ts": [
+			"const box = { path: 1 };\nexport const value = box?.path;\n",
+			"semantic flag MemberExpression.optional",
+		],
 		"node.ts": [
 			'import { readFileSync } from "node:fs";\nexport const value = readFileSync;\n',
 			"forbidden import",

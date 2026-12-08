@@ -11,7 +11,12 @@ import {
 	gatewaySchema,
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
-import { sanitizeAdapterHeaders } from "../../llmgw/src/provider-adapters";
+import { glmChat } from "../../llmgw/src/adapters/glm-chat";
+import {
+	prepareAdapterRequest,
+	sanitizeAdapterHeaders,
+	validateAdapterModelConfig,
+} from "../../llmgw/src/provider-adapters";
 import { gatewayApp } from "./main";
 
 // LOCAL interception of the adapter's pinned HTTPS URL only. No provider call,
@@ -108,6 +113,36 @@ const env: Record<string, string | undefined> = {
 	GATEWAY_ENABLE_LIVE: "approved",
 	GATEWAY_GLM_SECRET: secret,
 };
+const adapterModelConfig = validateAdapterModelConfig(modelConfig);
+const chatWire = glmChat.wires.chat;
+assert.ok(chatWire);
+const originalShapeRequest = chatWire.shapeRequest;
+let pathReads = 0;
+chatWire.shapeRequest = (call) => {
+	const shaped = originalShapeRequest(call);
+	if (shaped.kind !== "http") return shaped;
+	const validPath = shaped.path;
+	return {
+		...shaped,
+		get path() {
+			pathReads += 1;
+			return pathReads <= 2 ? validPath : "-evasion";
+		},
+	};
+};
+try {
+	const prepared = prepareAdapterRequest(
+		adapterModelConfig,
+		"/v1/chat/completions",
+		{ model: alias, messages: [] },
+		"alpha",
+	);
+	assert.equal(prepared.endpoint, endpoint);
+	assert.equal(pathReads, 1);
+} finally {
+	chatWire.shapeRequest = originalShapeRequest;
+}
+console.log("PASS adapter-plan-path-getter-read-once-pinned-endpoint");
 
 type Send = {
 	headers: Headers;
