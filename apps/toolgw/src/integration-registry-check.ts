@@ -1502,7 +1502,12 @@ async function main() {
 	assert(Object.isFrozen(registration.definition.transport));
 	assert(Object.isFrozen(registration.definition.operations));
 	assert(Object.isFrozen(registration.definition.operations[0]));
-	assert.equal(registration.definition.operations[0]?.approval, undefined);
+	const resendOperation = registration.definition.operations[0];
+	assert(Object.isFrozen(resendOperation.inputSchema));
+	assert(Object.isFrozen(resendOperation.outputSchema));
+	assert(resendOperation.inputSchema.safeParse({}).success);
+	assert(!resendOperation.inputSchema.safeParse({ extra: true }).success);
+	assert.equal(resendOperation.approval, undefined);
 
 	const validInput = registryModule.invokeIntegrationFunction(
 		registration,

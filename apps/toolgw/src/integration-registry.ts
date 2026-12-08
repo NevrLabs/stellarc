@@ -247,6 +247,20 @@ function validateIntegration(definition: Integration) {
 	}
 }
 
+function initializeLazyAccessors(value: object) {
+	for (
+		let prototype = Object.getPrototypeOf(value);
+		prototype !== null && prototype !== Object.prototype;
+		prototype = Object.getPrototypeOf(prototype)
+	) {
+		for (const key of Object.getOwnPropertyNames(prototype)) {
+			const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+			if (descriptor?.get !== undefined)
+				void (value as unknown as Record<string, unknown>)[key];
+		}
+	}
+}
+
 function deepFreezeDefinition<T>(value: T, seen = new WeakSet<object>()): T {
 	if (
 		(typeof value !== "object" && typeof value !== "function") ||
@@ -255,10 +269,13 @@ function deepFreezeDefinition<T>(value: T, seen = new WeakSet<object>()): T {
 	)
 		return value;
 	seen.add(value);
-	if (Array.isArray(value) || plain(value)) {
-		for (const item of Object.values(value)) deepFreezeDefinition(item, seen);
+	if (typeof value === "function") {
 		Object.freeze(value);
-	} else if (typeof value === "function") Object.freeze(value);
+		return value;
+	}
+	if (value instanceof z.ZodType) initializeLazyAccessors(value);
+	for (const item of Object.values(value)) deepFreezeDefinition(item, seen);
+	Object.freeze(value);
 	return value;
 }
 
