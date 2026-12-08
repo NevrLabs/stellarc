@@ -222,6 +222,7 @@ const operatorNodeTypes = new Set([
 	"BinaryExpression",
 	"LogicalExpression",
 	"AssignmentExpression",
+	"UpdateExpression",
 ]);
 const syntaxOperators = new Set(["!", "!==", "&&", "===", "typeof"]);
 const memberNamesRead = new Set([
@@ -804,7 +805,8 @@ function collectPattern(
 				`zod registry object-pattern key ${keyName}`,
 			);
 		// R5: a destructuring key is a property read under another syntax.
-		if (property.computed !== true && keyName) checkMemberRead(keyName, state);
+		if (property.computed !== true && keyName !== undefined)
+			checkMemberRead(keyName, state);
 		collectPattern(property.value, scope, kind, state);
 	}
 }
@@ -832,7 +834,8 @@ function hoistStatements(
 				// chain on it, hands out its internals (`~standard`, `def`)
 				// without a member read.
 				const schemaInit =
-					isNode(declarator.init) && zodCallInit(declarator.init, scope, state);
+					isNode(declarator.init) &&
+					schemaRooted(declarator.init, scope, state);
 				collectPattern(
 					declarator.id,
 					scope,
@@ -3138,6 +3141,9 @@ async function main() {
 	if (process.argv.includes("--derive-usage")) {
 		// Reproduce the committed allowlists from the real tree:
 		// `bun run apps/toolgw/src/integration-registry-check.ts --derive-usage`.
+		console.log(
+			`zodBuilderMembers (${scan.zodMembersUsed.size}): ${JSON.stringify([...scan.zodMembersUsed].sort())}`,
+		);
 		console.log(
 			`syntaxNodeTypes (${scan.syntaxUsed.size}): ${JSON.stringify([...scan.syntaxUsed].sort())}`,
 		);
