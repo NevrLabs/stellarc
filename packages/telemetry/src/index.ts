@@ -21,13 +21,13 @@ import {
 	InMemoryMetricExporter,
 	PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
-import type { SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import type { SpanProcessor } from "@opentelemetry/sdk-trace";
 import {
-	BasicTracerProvider,
 	BatchSpanProcessor,
 	InMemorySpanExporter,
 	SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+	TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { Effect, Layer } from "effect";
 
 /** Attribute map type of the otel Resource the SDK layers consume. */
@@ -51,13 +51,14 @@ const resource = (
 /**
  * NodeSdk-equivalent composition, rebuilt from @effect/opentelemetry parts.
  *
- * NodeSdk.layer itself cannot be imported under the pinned lockfile: it
- * statically imports @opentelemetry/sdk-trace-node, which the lockfile does
- * not install (optional peer). Every other building block it composes —
- * Resource, OtelTracer, OtelMetrics, OtelLogger — imports fine, and
- * NodeTracerProvider is a thin subclass of BasicTracerProvider (which
- * sdk-trace-base ships), so the composition below reproduces NodeSdk.layer
- * exactly: same layers, same wiring, same flush/shutdown semantics.
+ * @effect/opentelemetry's NodeSdk.layer became importable under the pinned
+ * lockfile once the 4.2.x suite moved to the OTel v3 train (its TracerProvider
+ * now comes from @opentelemetry/sdk-trace, which ships the node platform
+ * pieces itself, instead of the uninstalled sdk-trace-node optional peer).
+ * The composition stays regardless: TelemetryTest hands the in-memory
+ * exporters/processors straight to the integration suites, which NodeSdk's
+ * own config surface does not expose — and it pins the exact wiring: same
+ * layers, same flush-then-shutdown semantics.
  */
 const sdkLayer = (config: {
 	resource: Parameters<typeof Resource.configToAttributes>[0];
@@ -83,7 +84,7 @@ const sdkLayer = (config: {
 				return yield* Effect.acquireRelease(
 					Effect.sync(
 						() =>
-							new BasicTracerProvider({
+							new TracerProvider({
 								resource: otelResource,
 								spanProcessors: asArray(
 									config.spanProcessor,
@@ -131,9 +132,9 @@ export const TelemetryLive = (serviceName: string) => {
 	const base = endpoint.replace(/\/$/, "");
 	return sdkLayer({
 		resource: resource(serviceName),
-		spanProcessor: new BatchSpanProcessor(
-			new OTLPTraceExporter({ url: `${base}/v1/traces` }),
-		),
+		spanProcessor: new BatchSpanProcessor({
+			exporter: new OTLPTraceExporter({ url: `${base}/v1/traces` }),
+		}),
 		metricReader: new PeriodicExportingMetricReader({
 			exporter: new OTLPMetricExporter({ url: `${base}/v1/metrics` }),
 		}),
@@ -153,7 +154,7 @@ export const TelemetryTest = () => {
 	const logProcessor = new SimpleLogRecordProcessor({ exporter: logs });
 	const layer = sdkLayer({
 		resource: resource("stellarc-test"),
-		spanProcessor: new SimpleSpanProcessor(spans),
+		spanProcessor: new SimpleSpanProcessor({ exporter: spans }),
 		logRecordProcessor: logProcessor,
 		metricReader: reader,
 	});
