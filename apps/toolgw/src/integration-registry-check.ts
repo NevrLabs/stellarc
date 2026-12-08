@@ -47,12 +47,14 @@ type ScannedFile = {
 	repoPath: string;
 	sha256: string;
 	valueImports: readonly string[];
+	zodMembersUsed: ReadonlySet<string>;
 };
 
 type ScanResult = {
 	files: Map<string, ScannedFile>;
 	rootModules: string[];
 	violations: Violation[];
+	zodMembersUsed: ReadonlySet<string>;
 };
 
 type ManifestFileEntry = readonly [string, string];
@@ -83,7 +85,8 @@ const pureBuiltins = new Set([
 	"parseInt",
 ]);
 // `_zod` is Zod's private internals object; `.run`/`.parse` on it execute the
-// schema's refinements and transforms, so it is banned on every member read.
+// schema's refinements and transforms, so it is banned on every member read and,
+// like the prototype keys, as a literal object key (`check({ _zod: … })`).
 const dangerousKeys = new Set([
 	"constructor",
 	"prototype",
@@ -119,6 +122,8 @@ const zodAsyncMethods = new Set([
 	"safeDecodeAsync",
 	"encodeAsync",
 	"safeEncodeAsync",
+	"validateAsync",
+	"implementAsync",
 ]);
 const zodExecutionMethods = new Set([
 	"parse",
@@ -128,215 +133,16 @@ const zodExecutionMethods = new Set([
 	"safeDecode",
 	"safeEncode",
 ]);
-// M3: the only members a top-level `z` chain may read or call. Every name here
-// builds, configures or inspects a schema; nothing executes one (parse*,
-// safeParse*, decode/encode*, spa, validate, toJSONSchema, `_zod.run`) or
-// mutates global state (config, setErrorMap, globalRegistry, register). The
-// names were enumerated from the pinned zod@4.6.7 surface (v4/classic/
-// external.js, classic/schemas.js, classic/checks.js); an unknown name fails
-// closed, so add one only after reading its implementation.
-const zodBuilderMembers = new Set([
-	// top-level factories and the coerce/iso/regexes sub-namespaces
-	"any",
-	"array",
-	"base64",
-	"base64url",
-	"bigint",
-	"boolean",
-	"catch",
-	"cidrv4",
-	"cidrv6",
-	"coerce",
-	"creditCard",
-	"cuid",
-	"cuid2",
-	"currencyCode",
-	"custom",
-	"date",
-	"datetime",
-	"describe",
-	"discriminatedUnion",
-	"duration",
-	"e164",
-	"email",
-	"emoji",
-	"enum",
-	"exactOptional",
-	"file",
-	"float32",
-	"float64",
-	"function",
-	"guid",
-	"hash",
-	"hex",
-	"hostname",
-	"httpUrl",
-	"iban",
-	"instanceof",
-	"int",
-	"int32",
-	"int64",
-	"intersection",
-	"ipv4",
-	"ipv6",
-	"iso",
-	"json",
-	"jwt",
-	"keyof",
-	"ksuid",
-	"lazy",
-	"literal",
-	"looseObject",
-	"looseRecord",
-	"mac",
-	"map",
-	"meta",
-	"nan",
-	"nanoid",
-	"nativeEnum",
-	"never",
-	"nonoptional",
-	"nonstrict",
-	"null",
-	"nullable",
-	"nullish",
-	"number",
-	"object",
-	"optional",
-	"partialRecord",
-	"pipe",
-	"prefault",
-	"preprocess",
-	"promise",
-	"readonly",
-	"record",
-	"regexes",
-	"refine",
-	"set",
-	"strictObject",
-	"string",
-	"stringFormat",
-	"stringbool",
-	"success",
-	"superRefine",
-	"symbol",
-	"templateLiteral",
-	"time",
-	"transform",
-	"tuple",
-	"ulid",
-	"undefined",
-	"union",
-	"unknown",
-	"url",
-	"uuid",
-	"uuidv4",
-	"uuidv6",
-	"uuidv7",
-	"void",
-	"xid",
-	// standalone checks for `.check(...)`
-	"check",
-	"endsWith",
-	"gt",
-	"gte",
-	"includes",
-	"length",
-	"lowercase",
-	"lt",
-	"lte",
-	"maxLength",
-	"maxSize",
-	"mime",
-	"minLength",
-	"minSize",
-	"multipleOf",
-	"negative",
-	"nonnegative",
-	"nonpositive",
-	"normalize",
-	"overwrite",
-	"positive",
-	"properties",
-	"property",
-	"regex",
-	"size",
-	"slugify",
-	"startsWith",
-	"toLowerCase",
-	"toUpperCase",
-	"trim",
-	"uppercase",
-	// instance builders: wrappers, combinators, refinements, shape accessors
-	"and",
-	"brand",
-	"catchall",
-	"default",
-	"element",
-	"exactPartial",
-	"exclude",
-	"extend",
-	"extract",
-	"in",
-	"input",
-	"keyType",
-	"keyof",
-	"loose",
-	"max",
-	"merge",
-	"min",
-	"nonempty",
-	"options",
-	"or",
-	"out",
-	"output",
-	"partial",
-	"passthrough",
-	"refine",
-	"removeCatch",
-	"removeDefault",
-	"required",
-	"rest",
-	"safeExtend",
-	"shape",
-	"strict",
-	"strip",
-	"type",
-	"unwrap",
-	"value",
-	"valueType",
-	"values",
-	// `z.regexes.*` RegExp values
-	"anyString",
-	"browserEmail",
-	"domain",
-	"extendedDuration",
-	"html5Email",
-	"httpProtocol",
-	"idnEmail",
-	"integer",
-	"md5_base64",
-	"md5_base64url",
-	"md5_hex",
-	"nanoidOfLength",
-	"rfc5322Email",
-	"sha1_base64",
-	"sha1_base64url",
-	"sha1_hex",
-	"sha256_base64",
-	"sha256_base64url",
-	"sha256_hex",
-	"sha384_base64",
-	"sha384_base64url",
-	"sha384_hex",
-	"sha512_base64",
-	"sha512_base64url",
-	"sha512_hex",
-	"unicodeEmail",
-	"uuid4",
-	"uuid6",
-	"uuid7",
-]);
+// The only members a top-level `z` chain may read or call. The list is
+// usage-derived: it is exactly the set of member names the checked-in
+// `integrations/*.ts` definitions read on zod-rooted chains at module load
+// (recomputed by the unused-entry check in `main`), not the zod surface. Only
+// pure declarative schema builders belong here: nothing that runs a callback at
+// module load (`lazy().unwrap`, `check` with an onattach hook), returns a
+// caller-supplied non-schema value (`value`, `shape`, `options`, …), writes
+// global state (`meta`, `describe`) or is async. A definition that needs
+// another member adds it here deliberately, with review.
+const zodBuilderMembers = new Set(["array", "string", "strictObject"]);
 const sha256Hex = /^[0-9a-f]{64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -510,27 +316,33 @@ function validateImportsAndExports(
 						"integration-types must be import type from an integration module",
 					);
 			} else if (source === "zod") {
-				fact.zod = !typeOnly;
-				// M3: only the `z` builder namespace may arrive as a value. A named
-				// or aliased `parse`/`parseAsync`, a namespace or a default import
-				// would alias the root and slip past checkCall's MemberExpression
-				// rule as a bare identifier.
-				for (const specifier of valueSpecifiers) {
-					const local = specifierLocalName(specifier);
-					const imported = staticKeyName(specifier.imported);
-					if (
-						specifier.type === "ImportSpecifier" &&
-						imported === "z" &&
-						local
-					) {
-						fact.zodValueNames.push(local);
-						continue;
+				// R3-M2: a type-only declaration carries no value, so it is accepted
+				// untouched. oxc-parser keeps `importKind: "value"` on the specifiers
+				// of `import type { ZodType } from "zod"`, so the value loop below
+				// must be gated on the declaration, not on the specifiers.
+				if (!typeOnly) {
+					fact.zod = true;
+					// M3: only the `z` builder namespace may arrive as a value. A named
+					// or aliased `parse`/`parseAsync`, a namespace or a default import
+					// would alias the root and slip past checkCall's MemberExpression
+					// rule as a bare identifier.
+					for (const specifier of valueSpecifiers) {
+						const local = specifierLocalName(specifier);
+						const imported = staticKeyName(specifier.imported);
+						if (
+							specifier.type === "ImportSpecifier" &&
+							imported === "z" &&
+							local
+						) {
+							fact.zodValueNames.push(local);
+							continue;
+						}
+						violation(
+							violations,
+							file.repoPath,
+							`only { z } may be imported from zod, got ${specifier.type === "ImportSpecifier" ? `${imported} as ${local}` : `${specifier.type === "ImportDefaultSpecifier" ? "default" : "namespace"} ${local}`}`,
+						);
 					}
-					violation(
-						violations,
-						file.repoPath,
-						`only { z } may be imported from zod, got ${specifier.type === "ImportSpecifier" ? `${imported} as ${local}` : `${specifier.type === "ImportDefaultSpecifier" ? "default" : "namespace"} ${local}`}`,
-					);
 				}
 			} else {
 				const resolved = resolveHelperImport(repoRoot, file.absPath, source);
@@ -587,6 +399,7 @@ type AnalyzerState = {
 	violations: Violation[];
 	zodValueNames: Set<string>;
 	nextFunctionId: number;
+	zodMembersUsed: Set<string>;
 };
 
 function bind(scope: Scope, name: string, kind: BindingKind) {
@@ -780,17 +593,30 @@ function unwrapExpression(node: AstNode): AstNode {
 	return current;
 }
 
-function zodRoot(callee: AstNode, state: AnalyzerState): boolean {
+// R3-M2: a chain is zod-rooted only when it starts at the imported `z` binding
+// as resolved lexically (a block-local `const z` shadowing the import is not
+// it) and every step is a plain non-computed member read or a call whose callee
+// is one (`z.a().b()`); a computed access or a call of a call result is not a
+// schema builder step.
+function zodRoot(callee: AstNode, scope: Scope, state: AnalyzerState): boolean {
 	let current: AstNode | undefined = unwrapExpression(callee);
 	while (current) {
-		if (current.type === "Identifier")
-			return state.zodValueNames.has(text(current.name) ?? "");
-		if (current.type === "MemberExpression" && isNode(current.object)) {
+		if (current.type === "Identifier") {
+			const name = text(current.name) ?? "";
+			return (
+				state.zodValueNames.has(name) &&
+				resolveBinding(scope, name)?.kind === "import"
+			);
+		}
+		if (current.type === "MemberExpression") {
+			if (current.computed === true || !isNode(current.object)) return false;
 			current = unwrapExpression(current.object);
 			continue;
 		}
 		if (current.type === "CallExpression" && isNode(current.callee)) {
-			current = unwrapExpression(current.callee);
+			const inner = unwrapExpression(current.callee);
+			if (inner.type !== "MemberExpression") return false;
+			current = inner;
 			continue;
 		}
 		return false;
@@ -823,12 +649,13 @@ function analyzeProgram(
 	file: ScannedFile,
 	imports: readonly ImportFact[],
 	violations: Violation[],
-) {
+): ReadonlySet<string> {
 	const state: AnalyzerState = {
 		file,
 		violations,
 		zodValueNames: new Set(imports.flatMap((fact) => fact.zodValueNames)),
 		nextFunctionId: 1,
+		zodMembersUsed: new Set(),
 	};
 	const moduleScope: Scope = {
 		parent: undefined,
@@ -950,7 +777,14 @@ function analyzeProgram(
 		// MemberExpression and ObjectPattern.
 		if (property.computed === true)
 			violation(violations, file.repoPath, "computed object key is forbidden");
-		if (property.computed !== true && keyName === "__proto__")
+		// R3-M1: every dangerous name is refused as an object key, not only
+		// `__proto__`: `{ _zod: { onattach: [hook] } }` is the payload shape
+		// `.check(...)` executes at construction.
+		if (
+			property.computed !== true &&
+			keyName !== undefined &&
+			dangerousKeys.has(keyName)
+		)
 			violation(violations, file.repoPath, `dangerous object key ${keyName}`);
 		if (property.computed === true && isNode(property.key))
 			visit(property.key, scope);
@@ -975,7 +809,7 @@ function analyzeProgram(
 				scope.functionId === 0 &&
 				name !== undefined &&
 				zodExecutionMethods.has(name) &&
-				zodRoot(callee, state)
+				zodRoot(callee, scope, state)
 			)
 				violation(
 					violations,
@@ -983,7 +817,15 @@ function analyzeProgram(
 					`zod execution method ${name} at top level is forbidden`,
 				);
 		}
-		if (scope.functionId === 0 && !zodRoot(callee, state))
+		// R3-M1: a top-level call is declarative only when its callee is a plain
+		// non-computed member call on a zod-rooted chain (`z.string()`,
+		// `z.string().min(1)`); a call result, a computed access or a bare
+		// identifier is not a builder step.
+		const builderCall =
+			callee.type === "MemberExpression" &&
+			callee.computed !== true &&
+			zodRoot(callee, scope, state);
+		if (scope.functionId === 0 && !builderCall)
 			violation(violations, file.repoPath, "non-declarative top-level call");
 	}
 	function visit(node: AstNode, scope: Scope): void {
@@ -1086,21 +928,30 @@ function analyzeProgram(
 							file.repoPath,
 							`function refinement ${propertyName} is forbidden`,
 						);
+					// R3-M3: async Zod methods are banned on every read, not only
+					// in call position, so a detached `const pa = schema.parseAsync`
+					// inside a function cannot keep the name out of a callee.
+					if (zodAsyncMethods.has(propertyName))
+						violation(
+							violations,
+							file.repoPath,
+							`zod async member read ${propertyName} is forbidden`,
+						);
 					// M3: at module load a `z` chain must stay declarative. Every
 					// member read on it has to be a known schema builder, so
 					// `._zod.run(...)`, `z.toJSONSchema(..., { override })` or any
 					// other executing helper cannot run just because the chain is
-					// zod-rooted.
-					if (
-						scope.functionId === 0 &&
-						!zodBuilderMembers.has(propertyName) &&
-						zodRoot(node, state)
-					)
-						violation(
-							violations,
-							file.repoPath,
-							`non-declarative zod member ${propertyName} at top level`,
-						);
+					// zod-rooted. The read is recorded as usage so `main` can hold
+					// the allowlist to the definitions' actual surface.
+					if (scope.functionId === 0 && zodRoot(node, scope, state)) {
+						state.zodMembersUsed.add(propertyName);
+						if (!zodBuilderMembers.has(propertyName))
+							violation(
+								violations,
+								file.repoPath,
+								`non-declarative zod member ${propertyName} at top level`,
+							);
+					}
 				}
 				if (isNode(node.object)) visit(node.object, scope);
 				if (node.computed === true && isNode(node.property))
@@ -1358,6 +1209,7 @@ function analyzeProgram(
 	}
 
 	for (const statement of body) visit(statement, moduleScope);
+	return state.zodMembersUsed;
 }
 
 function parseAndGuardFile(
@@ -1373,6 +1225,7 @@ function parseAndGuardFile(
 		repoPath,
 		sha256: createHash("sha256").update(sourceBytes).digest("hex"),
 		valueImports: [],
+		zodMembersUsed: new Set(),
 	};
 	let parsed: ReturnType<typeof parseResult>;
 	try {
@@ -1401,9 +1254,15 @@ function parseAndGuardFile(
 		repoRoot,
 		violations,
 	);
-	analyzeProgram(parsed.program, file, imports, violations);
+	const zodMembersUsed = analyzeProgram(
+		parsed.program,
+		file,
+		imports,
+		violations,
+	);
 	return {
 		...file,
+		zodMembersUsed,
 		valueImports: imports
 			.filter((fact) => !fact.typeOnly && fact.resolved !== undefined)
 			.map((fact) => fact.resolved as string),
@@ -1451,7 +1310,12 @@ function scanIntegrationTree(repoRoot: string, parser: ParserApi): ScanResult {
 			integrationsRel,
 			"guarded integrations directory missing",
 		);
-		return { files: new Map(), rootModules: [], violations };
+		return {
+			files: new Map(),
+			rootModules: [],
+			violations,
+			zodMembersUsed: new Set(),
+		};
 	}
 	const scanned = new Map<string, ScannedFile>();
 	for (const absPath of collectIntegrationFiles(
@@ -1467,7 +1331,14 @@ function scanIntegrationTree(repoRoot: string, parser: ParserApi): ScanResult {
 		.sort();
 	if (rootModules.length === 0)
 		violation(violations, integrationsRel, "no integration modules found");
-	return { files: scanned, rootModules, violations };
+	return {
+		files: scanned,
+		rootModules,
+		violations,
+		zodMembersUsed: new Set(
+			[...scanned.values()].flatMap((file) => [...file.zodMembersUsed]),
+		),
+	};
 }
 
 function closureEntries(scan: ScanResult, entry: string): ManifestFileEntry[] {
@@ -1605,6 +1476,23 @@ function checkDigestCoverage(
 		}
 	}
 	return violations;
+}
+
+// The allowlist is usage-derived: an entry no checked-in definition reads on a
+// top-level zod-rooted chain is unused surface, so it fails closed instead of
+// widening the list ahead of use.
+function unusedZodMembers(scan: ScanResult): Violation[] {
+	const unused = [...zodBuilderMembers].filter(
+		(name) => !scan.zodMembersUsed.has(name),
+	);
+	return unused.length
+		? [
+				{
+					file: integrationsRel,
+					message: `zod member allowlist entries unused by the integration definitions: ${unused.join(", ")}`,
+				},
+			]
+		: [];
 }
 
 function printAndExit(violations: readonly Violation[]): never {
@@ -2108,6 +1996,115 @@ function runNegativeCases(parser: ParserApi) {
 	positiveScan(parser, "aliased z builder import", {
 		"apps/toolgw/src/integrations/probe.ts": `import { z as zz } from "zod";\nconst schema = zz.string();\nexport const probe = { value: schema };\n`,
 	});
+	// Round 3 (R3-M1, R3-M2, R3-M3): one seeded negative per closed hole.
+	negativeScan(
+		parser,
+		"lazy unwrap at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.lazy(() => z.string()).unwrap();\nexport const probe = { value: schema };\n`,
+		},
+		"non-declarative zod member unwrap at top level",
+	);
+	negativeScan(
+		parser,
+		"literal value extractor at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst fn = () => Array.from("ran");\nconst leaked = z.literal(fn).value();\nexport const probe = { value: leaked };\n`,
+		},
+		"non-declarative zod member value at top level",
+	);
+	negativeScan(
+		parser,
+		"function output with default at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst fn = z.function({ input: z.string() }).output(z.string().default("x"));\nexport const probe = { value: fn };\n`,
+		},
+		"non-declarative zod member output at top level",
+	);
+	negativeScan(
+		parser,
+		"check with onattach hook at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst hook = () => Array.from("ran");\nconst schema = z.string().check({ _zod: { check: () => undefined, onattach: [hook] } });\nexport const probe = { value: schema };\n`,
+		},
+		"non-declarative zod member check at top level",
+	);
+	negativeScan(
+		parser,
+		"call of a call result at top level",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst leaked = (z.string())();\nexport const probe = { value: leaked };\n`,
+		},
+		"non-declarative top-level call",
+	);
+	negativeScan(
+		parser,
+		"_zod object key",
+		{
+			"apps/toolgw/src/integrations/probe.ts":
+				"const box = { _zod: { run: () => 1 } };\nexport const probe = { value: box };\n",
+		},
+		"dangerous object key _zod",
+	);
+	negativeScan(
+		parser,
+		"block-local z shadowing the import",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\n{\n	const z = { string: () => Array.from("ran") };\n	const leaked = z.string();\n	if (leaked) { void leaked; }\n}\nexport const probe = { value: 1 };\n`,
+		},
+		"non-declarative top-level call",
+	);
+	negativeScan(
+		parser,
+		"import type { z } plus local use",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import type { z } from "zod";\nconst leaked = z.string();\nexport const probe = { value: leaked };\n`,
+		},
+		"non-declarative top-level call",
+	);
+	negativeScan(
+		parser,
+		"detached parseAsync read inside a function",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => { const pa = schema.parseAsync; void pa("x"); return 1; } };\n`,
+		},
+		"zod async member read parseAsync",
+	);
+	negativeScan(
+		parser,
+		"validateAsync anywhere",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nconst schema = z.string();\nexport const probe = { value: () => schema.validateAsync({}) };\n`,
+		},
+		"zod async method validateAsync",
+	);
+	negativeScan(
+		parser,
+		"implementAsync anywhere",
+		{
+			"apps/toolgw/src/integrations/probe.ts": `import { z } from "zod";\nexport const probe = { value: () => z.function({ input: z.string(), output: z.string() }).implementAsync((x) => x) };\n`,
+		},
+		"zod async method implementAsync",
+	);
+	// R3-M2: a type-only zod import carries no value and is accepted.
+	positiveScan(parser, "type-only zod import", {
+		"apps/toolgw/src/integrations/probe.ts": `import type { ZodType } from "zod";\nexport const probe = { value: (s: ZodType) => s };\n`,
+	});
+	// The allowlist stays usage-derived: an entry nothing reads fails closed.
+	const unused = unusedZodMembers({
+		files: new Map(),
+		rootModules: [],
+		violations: [],
+		zodMembersUsed: new Set(["string"]),
+	});
+	assert(
+		unused.some((item) =>
+			item.message.includes(
+				"unused by the integration definitions: array, strictObject",
+			),
+		),
+		`unused allowlist entries must fail: ${JSON.stringify(unused)}`,
+	);
 	negativeDigestCoverage(parser);
 	assert.throws(
 		() => requireParserApi({}),
@@ -2130,6 +2127,8 @@ async function main() {
 	}
 	const scan = scanIntegrationTree(repositoryRoot, parser);
 	if (scan.violations.length) printAndExit(scan.violations);
+	const unusedMembers = unusedZodMembers(scan);
+	if (unusedMembers.length) printAndExit(unusedMembers);
 
 	let registryModule: typeof import("./integration-registry");
 	let digestModule: typeof import("./integration-digests.gen");
