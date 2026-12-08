@@ -114,6 +114,13 @@ const typeOnlyTsNodes = new Set([
 	"TSUnknownKeyword",
 	"TSVoidKeyword",
 ]);
+// Enum-like keys: whatever their value, the table must classify them per type.
+const semanticFlagKeyNames = new Set([
+	"kind",
+	"importKind",
+	"exportKind",
+	"phase",
+]);
 const semanticFlagExpectations: Readonly<
 	Record<string, Readonly<Record<string, readonly unknown[]>>>
 > = {
@@ -142,7 +149,21 @@ const semanticFlagExpectations: Readonly<
 		declare: [false],
 		expression: [false],
 	},
-	ArrowFunctionExpression: { async: [false], generator: [false] },
+	// Type-level or syntax-shape flags with no runtime meaning: both values are
+	// safe, but the table must still name them so an unlisted one fails closed.
+	Identifier: { optional: [true, false] },
+	UnaryExpression: { prefix: [true, false] },
+	ArrowFunctionExpression: {
+		async: [false],
+		generator: [false],
+		expression: [true, false],
+	},
+	TSTypePredicate: { asserts: [true, false] },
+	TSTypeParameter: {
+		in: [true, false],
+		out: [true, false],
+		const: [true, false],
+	},
 	YieldExpression: { delegate: [false] },
 	ClassDeclaration: { abstract: [false], declare: [false] },
 	ClassExpression: { abstract: [false], declare: [false] },
@@ -510,8 +531,7 @@ function analyzeProgram(
 	const reachedNodes = new Set<AstNode>();
 	const semanticFlagsChecked = new Set<AstNode>();
 	const checkSemanticFlags = (node: AstNode) => {
-		const expectations = semanticFlagExpectations[node.type];
-		if (!expectations) return;
+		const expectations = semanticFlagExpectations[node.type] ?? {};
 		for (const [field, safeValues] of Object.entries(expectations)) {
 			if (safeValues.some((safe) => Object.is(safe, node[field]))) continue;
 			const expectation =
@@ -523,6 +543,18 @@ function analyzeProgram(
 				file,
 				`semantic flag ${node.type}.${field} ${expectation}`,
 			);
+		}
+		// Fail closed on shape: a boolean or enum-like flag the table does not
+		// classify for this node type is a violation, so a new parser flag cannot
+		// pass unreviewed.
+		for (const [field, value] of Object.entries(node)) {
+			if (field in expectations) continue;
+			if (typeof value === "boolean" || semanticFlagKeyNames.has(field))
+				violation(
+					violations,
+					file,
+					`unclassified semantic flag ${node.type}.${field}`,
+				);
 		}
 	};
 	const reach = (node: AstNode) => {
@@ -1288,6 +1320,11 @@ try {
 		"export-specifier.ts": [
 			"export { process };\n",
 			"free value identifier process",
+		],
+		// A flag the table does not name fails closed even on harmless code.
+		"unclassified-flag.ts": [
+			"const value = () => {\n	let n = 0;\n	return n++;\n};\nexport const result = value;\n",
+			"unclassified semantic flag UpdateExpression.prefix",
 		],
 	};
 	const emptyViolations = scanTree(fixtureRoot);

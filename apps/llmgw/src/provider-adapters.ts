@@ -242,6 +242,11 @@ function validateHttpAdapter(adapter: Adapter) {
 		transport.auth.scheme !== "bearer"
 	)
 		configInvalid();
+	// `transport` is read again at dispatch, so freeze what was just validated:
+	// adapter code cannot widen `paths` or swap `auth` between the two.
+	Object.freeze(transport.paths);
+	Object.freeze(transport.auth);
+	Object.freeze(transport);
 }
 
 function validateAdapter(adapter: Adapter, id: string) {
@@ -641,7 +646,8 @@ export function prepareAdapterRequest(
 	const shaped = adapter.cache.applyCache(
 		(wire as NonNullable<typeof wire>).shapeRequest(call),
 	);
-	if (shaped.kind !== "http") fail(502, "adapter_invalid_plan");
+	if (!object(shaped) || shaped.kind !== "http")
+		fail(502, "adapter_invalid_plan");
 	const plan = shaped as HttpPlan;
 	const planPath = plan.path;
 	const planUpstreamWire = plan.upstreamWire;
