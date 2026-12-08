@@ -94,8 +94,39 @@ const lock = (tx: AdmissionQuery) =>
 export function gatewayStore(
 	sql: Sql,
 	admission?: AdmissionTransaction,
-	operationScope?: { org: string; scope: string },
+	operationScopes?: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
+	// The app host supplies exact operation grants keyed by org. Core stores and
+	// compares them but deliberately knows nothing about the tool registry.
+	const operationScopeGrants = new Map<string, ReadonlySet<string>>();
+	if (operationScopes !== undefined) {
+		const entries = [...operationScopes.entries()];
+		if (entries.length > 64) throw new Error("invalid_config");
+		for (const [org, scopes] of entries) {
+			if (
+				!/^[a-z0-9-]{1,64}$/.test(org) ||
+				scopes.size > 128 ||
+				[...scopes].some(
+					(scope) =>
+						typeof scope !== "string" ||
+						scope.length === 0 ||
+						scope.length > 512 ||
+						scope.includes("*") ||
+						[...scope].some(
+							(character) =>
+								character.trim() !== character ||
+								character.charCodeAt(0) < 32 ||
+								character.charCodeAt(0) === 127,
+						),
+				)
+			)
+				throw new Error("invalid_config");
+			operationScopeGrants.set(org, new Set(scopes));
+		}
+	}
+	const allOperationScopes = new Set(
+		[...operationScopeGrants.values()].flatMap((scopes) => [...scopes]),
+	);
 	// ponytail: one short global authorization lock; shard by org after measured contention.
 	// Every grant/policy/credential mutation and admission uses this lock. Never hold it over I/O.
 	async function audit(
@@ -232,17 +263,19 @@ export function gatewayStore(
 			!actions.length ||
 			actions.some(
 				(a) =>
-					a !== operationScope?.scope &&
-					!["llm:stream", "mcp:status"].includes(a),
+					typeof a !== "string" ||
+					(!allOperationScopes.has(a) &&
+						!["llm:stream", "mcp:status"].includes(a)),
 			)
 		)
 			throw new Denied(400, "invalid_actions");
 		return transaction(async (tx) => {
 			const p = await manage(tx, operator);
+			const orgScopes = operationScopeGrants.get(p.org);
 			if (
-				operationScope &&
-				actions.includes(operationScope.scope) &&
-				p.org !== operationScope.org
+				actions.some(
+					(action) => allOperationScopes.has(action) && !orgScopes?.has(action),
+				)
 			)
 				throw new Denied(403, "scope_denied");
 			const id = crypto.randomUUID();

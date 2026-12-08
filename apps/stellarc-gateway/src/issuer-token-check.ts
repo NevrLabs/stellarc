@@ -785,6 +785,33 @@ try {
 	});
 	app = gw;
 	assert.ok(gw.stellarcAuth, "issuer integration configured");
+	const resourceMetadata = await gw.handler(
+		new Request(`${gatewayOrigin}/.well-known/oauth-protected-resource/mcp`),
+	);
+	assert.equal(resourceMetadata.status, 200);
+	assert.deepEqual(await resourceMetadata.json(), {
+		resource: `${gatewayOrigin}/mcp`,
+		authorization_servers: [authOrigin],
+		bearer_methods_supported: ["header"],
+		resource_name: "Stellarc Gateway",
+	});
+	const unauthenticatedMcp = await gw.handler(
+		new Request(`${gatewayOrigin}/mcp`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		}),
+	);
+	assert.equal(unauthenticatedMcp.status, 401);
+	assert.equal(
+		unauthenticatedMcp.headers.get("www-authenticate"),
+		`Bearer resource_metadata="${gatewayOrigin}/.well-known/oauth-protected-resource/mcp"`,
+	);
+	await unauthenticatedMcp.text();
+	console.log("PASS oauth-protected-resource-metadata-and-issuer-401");
 	const store = gatewayStore(owner);
 	const agentId = await store.createAgent("operator", ["llm:stream"]);
 	const agentKey = await store.issue("operator", agentId);
@@ -3732,6 +3759,10 @@ try {
 			};
 			const integration = configuredIntegration(resendEnv);
 			assert.ok(integration, "the integration is configured");
+			const listDomains = integration.operations.find(
+				(operation) => operation.key === "resend.listDomains",
+			);
+			assert.ok(listDomains, "the registry operation is configured");
 			const scoped = await gatewayApp(
 				{ ...gatewayEnv, ...resendEnv },
 				{ issuerFetch },
@@ -3742,7 +3773,7 @@ try {
 				...body,
 				permissions: [
 					...((body.permissions as string[]) ?? []),
-					`gateway:${integration.scope}`,
+					`gateway:${listDomains.scope}`,
 				],
 			});
 			try {
@@ -3788,7 +3819,7 @@ try {
 								jsonrpc: "2.0",
 								id: 2,
 								method: "tools/call",
-								params: { name: integration.name, arguments: {} },
+								params: { name: listDomains.toolName, arguments: {} },
 							}),
 						}),
 					);

@@ -39,6 +39,30 @@ function revoke(id, delegation) {
 		});
 	return button;
 }
+function renderOperationGrants() {
+	const parent = $("operation-grants");
+	parent.replaceChildren();
+	const operations = state?.mcpOperations ?? [];
+	if (!operations.length) {
+		const empty = document.createElement("p");
+		empty.className = "muted";
+		empty.textContent = "No registry operations are visible in this org.";
+		parent.append(empty);
+		return;
+	}
+	for (const operation of operations) {
+		const label = document.createElement("label");
+		const input = document.createElement("input");
+		input.type = "checkbox";
+		input.className = "operation-grant";
+		input.value = operation.action;
+		label.append(
+			input,
+			` ${operation.title} · ${operation.integration}.${operation.operation}`,
+		);
+		parent.append(label);
+	}
+}
 async function refresh() {
 	$("secret-value").value = "";
 	$("secret").hidden = true;
@@ -85,6 +109,7 @@ async function refresh() {
 		$("llm-url").textContent =
 			`${state.origin}/orgs/${state.principal.org}/v1/chat/completions`;
 		$("mcp-url").textContent = `${state.origin}/mcp`;
+		renderOperationGrants();
 	} catch (error) {
 		$("workspace").hidden = true;
 		$("login").hidden = false;
@@ -126,6 +151,8 @@ $("agent-dialog").addEventListener("close", () => {
 		const actions = [];
 		if (form.elements.llm.checked) actions.push("llm:stream");
 		if (form.elements.mcp.checked) actions.push("mcp:status");
+		for (const input of form.querySelectorAll("input.operation-grant:checked"))
+			actions.push(input.value);
 		await api("/manage/agents", { actions });
 		await refresh();
 	});

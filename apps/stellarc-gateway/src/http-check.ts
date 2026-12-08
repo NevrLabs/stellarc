@@ -386,7 +386,26 @@ try {
 			.status,
 		401,
 	);
-	const init = await rpc({
+	const staticChallenge = await fetch(`${base}/mcp`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+		},
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+	});
+	assert.equal(staticChallenge.status, 401);
+	assert.equal(
+		staticChallenge.headers.get("www-authenticate"),
+		'Bearer realm="stellarc-gateway"',
+	);
+	await staticChallenge.text();
+	assert.equal(
+		(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status,
+		404,
+	);
+	pass("static-mcp-plain-challenge-and-no-resource-metadata");
+	const initPayload = {
 		jsonrpc: "2.0",
 		id: 1,
 		method: "initialize",
@@ -395,10 +414,53 @@ try {
 			capabilities: {},
 			clientInfo: { name: "fixture", version: "1" },
 		},
-	});
+	};
+	const init = await rpc(initPayload);
 	console.log("MCP_INIT", init.status, init.text);
 	assert.equal(init.status, 200);
 	assert.match(init.text, /stellarc-gateway/);
+	const initializeProtocol = async (version: string, query = "") => {
+		const response = await fetch(`${base}/mcp${query}`, {
+			method: "POST",
+			headers: {
+				authorization: `Bearer ${raw.raw}`,
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": version,
+			},
+			body: JSON.stringify({
+				...initPayload,
+				params: { ...initPayload.params, protocolVersion: version },
+			}),
+		});
+		const text = await response.text();
+		return { status: response.status, text };
+	};
+	for (const version of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
+		const initialized = await initializeProtocol(version);
+		assert.equal(initialized.status, 200, version);
+		assert.match(initialized.text, /stellarc-gateway/, version);
+	}
+	pass("mcp-stateful-protocol-versions-initialize");
+	for (const mode of ["default", "browser"])
+		assert.equal(
+			(await initializeProtocol("2025-11-25", `?elicitation_mode=${mode}`))
+				.status,
+			200,
+			mode,
+		);
+	for (const query of [
+		"?elicitation_mode=default&elicitation_mode=browser",
+		"?elicitation_mode=model",
+		"?elicitation_mode=native",
+		"?elicitation_mode=automatic",
+		"?elicitation_mode=unknown",
+	]) {
+		const refused = await initializeProtocol("2025-11-25", query);
+		assert.equal(refused.status, 400, query);
+		assert.match(refused.text, /unsupported_elicitation_mode/, query);
+	}
+	pass("mcp-elicitation-mode-validation");
 	const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 	assert.equal(list.status, 200);
 	assert.match(list.text, /stellarc_status/);
@@ -730,6 +792,7 @@ try {
 	assert.equal(fixtureManage.status, 200);
 	const fixtureManageJson = await fixtureManage.json();
 	assert.equal(fixtureManageJson.mcp, "execute, stellarc_status");
+	assert.deepEqual(fixtureManageJson.mcpOperations, []);
 	assert.doesNotMatch(fixtureManageJson.mcp, /resend_list_domains|Metadata/);
 	const liveApp = await gatewayApp({
 		GATEWAY_ORIGIN: origin,
@@ -797,6 +860,19 @@ try {
 		assert.equal(
 			liveManageJson.mcp,
 			"execute, stellarc_status, resend_list_domains",
+		);
+		assert.equal(liveManageJson.mcpOperations.length, 1);
+		assert.match(
+			liveManageJson.mcpOperations[0].action,
+			/^mcp:[0-9a-f]{64}:[0-9a-f]{64}$/,
+		);
+		assert.deepEqual(
+			[
+				liveManageJson.mcpOperations[0].integration,
+				liveManageJson.mcpOperations[0].operation,
+				liveManageJson.mcpOperations[0].title,
+			],
+			["resend", "listDomains", "List domains"],
 		);
 	} finally {
 		await liveApp.dispose();

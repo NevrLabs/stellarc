@@ -101,7 +101,11 @@ try {
 	await owner`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state,gw_tool_approval TO gateway_runtime`;
 	await owner`GRANT SELECT ON gw_installation TO gateway_runtime`;
 	await owner`GRANT SELECT,INSERT ON gw_audit TO gateway_runtime`;
-	const store = gatewayStore(sql, undefined, { org, scope });
+	const store = gatewayStore(
+		sql,
+		undefined,
+		new Map([[org, new Set([scope])]]),
+	);
 	await store.bootstrap(operator, "fixture-human", org);
 	const agent = await store.createAgent(operator, [scope]);
 	const credential = await store.issue(operator, agent);

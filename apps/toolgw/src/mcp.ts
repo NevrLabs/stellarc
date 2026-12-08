@@ -2,15 +2,20 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { HttpRouter } from "effect/http";
+import { z } from "zod";
 import { Denied } from "../../../packages/core-auth/src/store";
 import { type CodeTool, codeLimits, runCode } from "./codemode";
-import type { configuredIntegration } from "./integrations";
+import { invokeIntegrationFunction } from "./integration-registry";
+import type {
+	ConfiguredIntegration,
+	ConfiguredIntegrationOperation,
+} from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
 
 type Invocation = {
 	authorize: (scope?: string) => Promise<{ runId?: string }>;
 	recheck: (scope: string) => Promise<void>;
-	canReadIntegration: boolean;
+	canReadOperation: (scope: string) => boolean;
 	finish: (
 		id: string,
 		outcome: "completed" | "failed" | "cancelled",
@@ -25,33 +30,45 @@ export function mcpGateway(
 	origin: string,
 	telemetry: Layer.Layer<never>,
 	memoMap: Layer.MemoMap,
-	integration?: ReturnType<typeof configuredIntegration>,
+	integration?: ConfiguredIntegration,
 	provider = "LOCAL FIXTURE ONLY",
 ) {
 	const current = new AsyncLocalStorage<Invocation>();
+	const operations = integration?.operations ?? [];
+	const operationsByToolName = new Map(
+		operations.map((operation) => [operation.toolName, operation]),
+	);
+	const operationsByKey = new Map(
+		operations.map((operation) => [operation.key, operation]),
+	);
 	const visibility = McpServer.visibility(({ target }) =>
-		Effect.sync(
-			() =>
-				target !== integration?.name ||
-				current.getStore()?.canReadIntegration === true,
-		),
+		Effect.sync(() => {
+			const operation = operationsByToolName.get(String(target));
+			return (
+				!operation ||
+				current.getStore()?.canReadOperation(operation.scope) === true
+			);
+		}),
 	);
 	const executor =
 		integration &&
 		createOperationExecutor(
-			{ [integration.name]: integration.plan },
+			Object.fromEntries(
+				operations.map((operation) => [operation.key, operation.plan]),
+			),
 			{ requestBytes: 8192, responseBytes: 65536, timeoutMillis: 5000 },
 			{
 				resolveCredential: integration.resolveCredential,
 				authorize: async (identity, phase) => {
+					const operation = operationsByKey.get(identity.operation);
 					const request = current.getStore();
 					if (
-						!request?.canReadIntegration ||
-						identity.operation !== integration.name ||
-						identity.revision !== integration.plan.revision
+						!operation ||
+						!request?.canReadOperation(operation.scope) ||
+						identity.revision !== operation.revision
 					)
 						return { kind: "deny", binding: identity.binding };
-					if (phase === "dispatch") await request.recheck(integration.scope);
+					if (phase === "dispatch") await request.recheck(operation.scope);
 					return { kind: "allow", binding: identity.binding };
 				},
 			},
@@ -66,6 +83,46 @@ export function mcpGateway(
 		typeof payload === "object" &&
 		!Array.isArray(payload) &&
 		!Object.keys(payload).length;
+	const inputJsonSchema = (operation: ConfiguredIntegrationOperation) => {
+		const schema = {
+			...(z.toJSONSchema(operation.definition.inputSchema) as Record<
+				string,
+				unknown
+			>),
+		};
+		delete schema.$schema;
+		return schema;
+	};
+	const publicInput = (
+		operation: ConfiguredIntegrationOperation,
+		input: unknown,
+	) => {
+		const parsed = operation.definition.inputSchema.safeParse(input);
+		if (!parsed.success) throw new Error("invalid_arguments");
+		if (!operation.definition.transformInput) return parsed.data;
+		return invokeIntegrationFunction(
+			operation.registration,
+			operation.operation,
+			"transformInput",
+			parsed.data,
+		);
+	};
+	const publicOutput = (
+		operation: ConfiguredIntegrationOperation,
+		result: unknown,
+	) => {
+		const transformed = operation.definition.transformResponse
+			? invokeIntegrationFunction(
+					operation.registration,
+					operation.operation,
+					"transformResponse",
+					result,
+				)
+			: result;
+		const parsed = operation.definition.outputSchema.safeParse(transformed);
+		if (!parsed.success) throw new Error("invalid_response");
+		return parsed.data;
+	};
 	// Each tool runs under its own admitted run whether it is called directly
 	// or from a code-mode program; signal is the caller's (program's) signal.
 	async function status(request: Invocation, signal: AbortSignal) {
@@ -87,43 +144,38 @@ export function mcpGateway(
 			runId: admitted.runId,
 		};
 	}
-	async function listDomains(request: Invocation, signal: AbortSignal) {
-		if (!integration || !executor || !request.canReadIntegration)
+	async function callOperation(
+		request: Invocation,
+		operation: ConfiguredIntegrationOperation,
+		input: unknown,
+		signal: AbortSignal,
+	) {
+		if (!integration || !executor || !request.canReadOperation(operation.scope))
 			throw new Error("Tool denied");
-		const { runId } = await request.authorize(integration.scope);
+		const transportInput = publicInput(operation, input);
+		const { runId } = await request.authorize(operation.scope);
 		if (!runId) throw new Error("Missing admitted run");
 		try {
-			const result = await executor.execute(integration.name, {}, signal);
+			const result = await executor.execute(
+				operation.key,
+				transportInput,
+				signal,
+			);
 			if (result.kind !== "completed") throw new Error("Tool unavailable");
-			const rows: unknown =
-				result.data && typeof result.data === "object" && "data" in result.data
-					? result.data.data
-					: null;
-			if (!Array.isArray(rows) || rows.length > 100)
-				throw new Error("Invalid tool response");
-			const domains = rows.map((row: unknown) => {
-				if (
-					!row ||
-					typeof row !== "object" ||
-					!("id" in row) ||
-					typeof row.id !== "string" ||
-					row.id.length > 128 ||
-					!("name" in row) ||
-					typeof row.name !== "string" ||
-					row.name.length > 253
-				)
-					throw new Error("Invalid domain");
-				return { id: row.id, name: row.name };
-			});
+			const output = publicOutput(operation, result.data);
 			await request.finish(runId, "completed");
-			await request.recheck(integration.scope);
+			await request.recheck(operation.scope);
 			signal.throwIfAborted();
-			return { domains };
+			return output;
 		} catch (error) {
 			await request.finish(runId, signal.aborted ? "cancelled" : "failed");
 			throw error;
 		}
 	}
+	const signature = (operation: ConfiguredIntegrationOperation) =>
+		operation.key === "resend.listDomains"
+			? "(input: {}) => Promise<{ domains: { id: string; name: string }[] }>"
+			: "(input: unknown) => Promise<unknown>";
 	const codeTools = (request: Invocation): CodeTool[] => [
 		{
 			path: "stellarc.status",
@@ -135,21 +187,18 @@ export function mcpGateway(
 				return status(request, signal);
 			},
 		},
-		...(integration && request.canReadIntegration
-			? [
-					{
-						path: "resend.listDomains",
-						description: "List domains for the approved Resend connection.",
-						signature:
-							"(input: {}) => Promise<{ domains: { id: string; name: string }[] }>",
-						scope: integration.scope,
-						call: (input: unknown, signal: AbortSignal) => {
-							if (!noArguments(input)) throw new Error("invalid_arguments");
-							return listDomains(request, signal);
-						},
-					},
-				]
-			: []),
+		...operations
+			.filter((operation) => request.canReadOperation(operation.scope))
+			.map(
+				(operation): CodeTool => ({
+					path: operation.key,
+					description: operation.description,
+					signature: signature(operation),
+					scope: operation.scope,
+					call: (input: unknown, signal: AbortSignal) =>
+						callOperation(request, operation, input, signal),
+				}),
+			),
 	];
 	const registrations = Layer.effectDiscard(
 		Effect.gen(function* () {
@@ -239,42 +288,53 @@ export function mcpGateway(
 					}).pipe(Effect.withSpan("stellarc.mcp.stellarc_status")),
 			});
 			if (integration && executor)
-				yield* server.addTool({
-					tool: new McpSchema.Tool({
-						name: integration.name,
-						description: "List domains for the approved Resend connection.",
-						inputSchema: {
-							type: "object",
-							properties: {},
-							additionalProperties: false,
-						},
-					}),
-					annotations: Context.empty(),
-					services,
-					handle: (payload: unknown) =>
-						Effect.tryPromise({
-							try: async () => {
-								const request = current.getStore();
-								if (!request || !noArguments(payload))
-									throw new Error("Tool denied");
-								return text(await listDomains(request, request.signal));
-							},
-							catch: denied,
+				for (const operation of operations) {
+					yield* server.addTool({
+						tool: new McpSchema.Tool({
+							name: operation.toolName,
+							description: operation.description,
+							inputSchema: inputJsonSchema(operation),
 						}),
-				});
+						annotations: Context.empty(),
+						services,
+						handle: (payload: unknown) =>
+							Effect.tryPromise({
+								try: async () => {
+									const request = current.getStore();
+									if (!request) throw new Error("Tool denied");
+									return text(
+										await callOperation(
+											request,
+											operation,
+											payload,
+											request.signal,
+										),
+									);
+								},
+								catch: denied,
+							}),
+					});
+				}
 		}),
 	).pipe(Layer.provide(visibility.layer));
 	const tools = [
 		"execute",
 		"stellarc_status",
-		...(integration && executor ? [integration.name] : []),
+		...(integration && executor
+			? operations.map((operation) => operation.toolName)
+			: []),
 	];
 	const sessions = new Map<string, { binding: string; expires: number }>();
 	const layer = McpServer.layerHttp({
 		name: "stellarc-gateway",
 		version: "0.1.0",
 		path: "/mcp",
-		protocols: [McpProtocol.v2025_11_25, McpProtocol.v2026_07_28],
+		protocols: [
+			McpProtocol.v2026_07_28,
+			McpProtocol.v2025_11_25,
+			McpProtocol.v2025_06_18,
+			McpProtocol.v2025_03_26,
+		],
 		allowedOrigins: [origin],
 		allowSessionTermination: true,
 		allowSubscriptions: false,

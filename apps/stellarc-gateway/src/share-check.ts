@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { getMigrations } from "better-auth/db/migration";
+import { Pool } from "pg";
 import postgres from "postgres";
-import { gatewayStore } from "../../../packages/core-auth/src/store";
+import { gatewayAuth } from "../../../packages/core-auth/src/auth";
+import { bindIdentity } from "../../../packages/core-auth/src/database";
+import {
+	gatewaySchema,
+	gatewayStore,
+} from "../../../packages/core-auth/src/store";
 import { configuredIntegration } from "../../toolgw/src/integrations";
 import { gatewayApp } from "./main";
 
@@ -10,10 +17,68 @@ const endpoint = "https://provider.invalid/v1/chat/completions";
 const alias = "glm";
 const upstreamModel = "glm-5.3";
 const secret = "only-the-intercepted-provider-may-see-this";
-const ownerDsn = process.env.GATEWAY_OWNER_DATABASE_URL;
-assert.ok(ownerDsn, "disposable owner DSN required");
-const owner = postgres(ownerDsn, { onnotice: () => {} });
+const ownerDsn = process.env.SPIKE_OWNER_DSN;
+const runtimeDsn = process.env.SPIKE_RUNTIME_DSN;
+assert.ok(ownerDsn && runtimeDsn, "disposable owner/runtime DSNs required");
+const runtimeUrl = new URL(runtimeDsn);
+const runtimeRole = decodeURIComponent(runtimeUrl.username);
+const runtimePassword = decodeURIComponent(runtimeUrl.password);
+assert.match(runtimeRole, /^[A-Za-z_][A-Za-z0-9_]*$/);
+const quotedRuntimeRole = `"${runtimeRole.replaceAll('"', '""')}"`;
+const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
+const owner = postgres(ownerDsn, { max: 3, onnotice: () => {} });
+await owner.unsafe(gatewaySchema);
+await bindIdentity(owner, issuer, "fixture", true);
+const authPool = new Pool({ connectionString: ownerDsn, max: 2 });
+const authConfig = {
+	origin,
+	issuer,
+	clientId: "fixture",
+	clientSecret: "fixture-secret",
+	secret: "fixture-secret-long-enough-for-library-checks",
+	database: authPool,
+	authorizationEndpoint: `${issuer}/authorize`,
+	tokenEndpoint: `${issuer}/token`,
+	jwksUri: `${issuer}/keys`,
+	audit: gatewayStore(owner).securityEvent,
+	approved: gatewayStore(owner).human,
+};
+await (
+	await getMigrations(gatewayAuth(authConfig).auth.options)
+).runMigrations();
+await authPool.end();
 const store = gatewayStore(owner);
+await store.bootstrap("operator", "alpha-operator", "alpha");
+await store.bootstrap("other-operator", "beta-operator", "beta");
+await owner.unsafe(
+	`CREATE ROLE ${quotedRuntimeRole} LOGIN PASSWORD ${sqlString(runtimePassword)}`,
+);
+await owner.unsafe(`GRANT USAGE ON SCHEMA public TO ${quotedRuntimeRole}`);
+await owner.unsafe(
+	`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO ${quotedRuntimeRole}`,
+);
+await owner.unsafe(
+	`GRANT SELECT ON gw_installation,gw_identity_binding TO ${quotedRuntimeRole}`,
+);
+await owner.unsafe(`GRANT SELECT,INSERT ON gw_audit TO ${quotedRuntimeRole}`);
+await owner.unsafe(
+	`GRANT SELECT,INSERT,UPDATE,DELETE ON "user",account,session,verification TO ${quotedRuntimeRole}`,
+);
+await owner.begin(async (tx) => {
+	await tx`CREATE TABLE IF NOT EXISTS gw_model_share (
+		id uuid PRIMARY KEY, org text NOT NULL,
+		principal text NOT NULL REFERENCES gw_principal(id),
+		connection text NOT NULL, expires_at timestamptz NOT NULL,
+		remaining integer NOT NULL CHECK (remaining >= 0),
+		revoked boolean NOT NULL DEFAULT false,
+		issued_by text NOT NULL REFERENCES gw_principal(id)
+	)`;
+	await tx`CREATE UNIQUE INDEX IF NOT EXISTS gw_model_share_current
+		ON gw_model_share(org,principal,connection) WHERE NOT revoked`;
+	await tx.unsafe(
+		`GRANT SELECT,INSERT,UPDATE (remaining,revoked) ON gw_model_share TO ${quotedRuntimeRole}`,
+	);
+});
 const sink = Bun.serve({
 	hostname: "127.0.0.1",
 	port: 0,
@@ -78,18 +143,16 @@ try {
 		{ message: "Invalid model share configuration" },
 	);
 	console.log("PASS configured-model-missing-secret-rejected-before-database");
-	await store.bootstrap("operator", "alpha-operator", "alpha");
-	await store.bootstrap("other-operator", "beta-operator", "beta");
 	const gateway = await gatewayApp({
 		GATEWAY_ORIGIN: origin,
 		GATEWAY_OIDC_ISSUER: issuer,
 		GATEWAY_OIDC_CLIENT: "fixture",
-		GATEWAY_OIDC_SECRET: process.env.GATEWAY_OIDC_SECRET,
-		GATEWAY_AUTH_SECRET: process.env.GATEWAY_AUTH_SECRET,
+		GATEWAY_OIDC_SECRET: "fixture-secret",
+		GATEWAY_AUTH_SECRET: authConfig.secret,
 		GATEWAY_OIDC_AUTHORIZE: `${issuer}/authorize`,
 		GATEWAY_OIDC_TOKEN: `${issuer}/token`,
 		GATEWAY_OIDC_JWKS: `${issuer}/keys`,
-		GATEWAY_DATABASE_URL: process.env.GATEWAY_DATABASE_URL,
+		GATEWAY_DATABASE_URL: runtimeDsn,
 		OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
 		GATEWAY_PROVIDER_URL: endpoint,
 		GATEWAY_PROVIDER_MODEL: upstreamModel,
@@ -152,7 +215,7 @@ try {
 	);
 	const policy = gateway.modelShares;
 	assert.ok(policy, "share policy configured");
-	const serving = postgres(process.env.GATEWAY_DATABASE_URL ?? "", { max: 1 });
+	const serving = postgres(runtimeDsn, { max: 1 });
 	try {
 		await assert.rejects(
 			serving`ALTER TABLE gw_model_share ADD COLUMN forbidden text`.execute(),
@@ -282,7 +345,7 @@ try {
 		const deadline = performance.now() + 1200;
 		for (;;) {
 			const [{ n }] =
-				await owner`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE l.locktype='advisory' AND l.objid=719324821 AND NOT l.granted AND a.usename='stellarc_gateway_runtime'`;
+				await owner`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE l.locktype='advisory' AND l.objid=719324821 AND NOT l.granted AND a.usename=${runtimeRole}`;
 			if (n >= 2) break;
 			assert.ok(
 				performance.now() < deadline,
@@ -310,7 +373,7 @@ try {
 		"INSERT ON gw_audit",
 		"INSERT ON gw_run",
 	]) {
-		await owner.unsafe(`REVOKE ${privilege} FROM stellarc_gateway_runtime`);
+		await owner.unsafe(`REVOKE ${privilege} FROM ${quotedRuntimeRole}`);
 		try {
 			const runs = await count();
 			const sent: number = sends;
@@ -324,7 +387,7 @@ try {
 				await owner`SELECT seq::text FROM gw_audit_state WHERE org='alpha'`;
 			assert.deepEqual(auditAfter, auditBefore, privilege);
 		} finally {
-			await owner.unsafe(`GRANT ${privilege} TO stellarc_gateway_runtime`);
+			await owner.unsafe(`GRANT ${privilege} TO ${quotedRuntimeRole}`);
 		}
 	}
 	console.log("PASS last-call-winner-and-share-audit-run-rollback");
@@ -558,9 +621,30 @@ try {
 		GATEWAY_RESEND_SECRET: resendSecret,
 	});
 	assert.ok(integration);
+	const listDomains = integration.operations.find(
+		(operation) => operation.key === "resend.listDomains",
+	);
+	assert.ok(listDomains);
+	assert.match(
+		listDomains.scope,
+		/^mcp:[0-9a-f]{64}:[0-9a-f]{64}$/,
+		"operation grant is revision and binding bound",
+	);
+	const otherBinding = configuredIntegration({
+		GATEWAY_RESEND_ORG: "alpha",
+		GATEWAY_RESEND_CONNECTION: "other-project",
+		GATEWAY_RESEND_SECRET: resendSecret,
+	});
+	assert.notEqual(
+		otherBinding?.operations.find(
+			(operation) => operation.key === "resend.listDomains",
+		)?.scope,
+		listDomains.scope,
+		"the operation grant changes with the connection binding",
+	);
 	const readerId = await gateway.store.createAgent("operator", [
 		"mcp:status",
-		integration.scope,
+		listDomains.scope,
 	]);
 	const reader = await store.issue("operator", readerId);
 	const readerSession = await openSession(reader);
@@ -576,13 +660,13 @@ try {
 	await assert.rejects(
 		gateway.store.createAgent("other-operator", [
 			"mcp:status",
-			integration.scope,
+			listDomains.scope,
 		]),
 		{ reason: "scope_denied" },
 	);
 	const outsider = await agent("other-operator", ["mcp:status"]);
 	// Seed an otherwise valid grant to exercise defense in depth at dispatch.
-	await owner`UPDATE gw_principal SET permissions=${owner.json(["mcp:status", integration.scope])} WHERE id=${outsider.principal}`;
+	await owner`UPDATE gw_principal SET permissions=${owner.json(["mcp:status", listDomains.scope])} WHERE id=${outsider.principal}`;
 	const outsiderSession = await openSession(outsider);
 	assert.doesNotMatch(
 		await (await listTools(outsider, outsiderSession)).text(),
@@ -639,7 +723,7 @@ try {
 	assert.equal(toolSends, 1);
 	const coderId = await gateway.store.createAgent("operator", [
 		"mcp:status",
-		integration.scope,
+		listDomains.scope,
 	]);
 	const coder = await store.issue("operator", coderId);
 	const coderSession = await openSession(coder);
@@ -671,7 +755,7 @@ try {
 		coderRuns.map((r) => [r.action, r.outcome]),
 		[
 			["mcp:status", "completed"],
-			[integration.scope, "completed"],
+			[listDomains.scope, "completed"],
 		],
 	);
 	console.log("PASS toolgw-codemode-composes-scoped-tools");
@@ -733,7 +817,7 @@ try {
 	assert.match(suppressed, /Tool denied or unavailable/);
 	assert.doesNotMatch(suppressed, /withhold-after-revocation|domain-fixture/);
 	const outcomes =
-		await owner`SELECT outcome FROM gw_run WHERE actor=${readerId} AND action=${integration.scope}`;
+		await owner`SELECT outcome FROM gw_run WHERE actor=${readerId} AND action=${listDomains.scope}`;
 	assert.deepEqual(outcomes.map((row) => row.outcome).sort(), [
 		"completed",
 		"completed",

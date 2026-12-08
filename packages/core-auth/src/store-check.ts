@@ -96,6 +96,69 @@ const pass = (s: string) => {
 };
 try {
 	await store.bootstrap("human", "approved-sub", "alpha");
+	const operationStore = gatewayStore(
+		sql,
+		undefined,
+		new Map([
+			[
+				"alpha",
+				new Set(["mcp:fixture-revision:one", "mcp:fixture-revision:two"]),
+			],
+			["beta", new Set(["mcp:fixture-revision:beta"])],
+		]),
+	);
+	const multiOperation = await operationStore.createAgent("human", [
+		"mcp:status",
+		"mcp:fixture-revision:one",
+		"mcp:fixture-revision:two",
+	]);
+	assert.deepEqual(
+		(
+			await owner`SELECT permissions FROM gw_principal WHERE id=${multiOperation}`
+		)[0].permissions,
+		["mcp:status", "mcp:fixture-revision:one", "mcp:fixture-revision:two"],
+	);
+	for (const action of [
+		"mcp:fixture-revision:one",
+		"mcp:fixture-revision:two",
+	]) {
+		const key = await operationStore.issue("human", multiOperation);
+		const admitted = await operationStore.authorize(
+			key.raw,
+			"alpha",
+			action,
+			"multi-operation",
+			"trace",
+		);
+		assert.equal(admitted.principal.id, multiOperation);
+		await operationStore.finish(admitted.runId as string, "completed");
+	}
+	await assert.rejects(
+		operationStore.createAgent("human", ["mcp:fixture-revision:beta"]),
+		{ reason: "scope_denied" },
+	);
+	await assert.rejects(
+		operationStore.createAgent("human", ["mcp:fixture-revision:unknown"]),
+		{ reason: "invalid_actions" },
+	);
+	await assert.rejects(operationStore.createAgent("human", ["mcp:*"]), {
+		reason: "invalid_actions",
+	});
+	await assert.rejects(
+		operationStore.delegate("human", multiOperation, {
+			actions: ["mcp:fixture-revision:one"],
+			resource: "gateway",
+			ttl: 60,
+			calls: 1,
+		}),
+		{ reason: "invalid_delegation" },
+	);
+	assert.throws(
+		() =>
+			gatewayStore(sql, undefined, new Map([["alpha", new Set(["mcp:*"])]])),
+		/invalid_config/,
+	);
+	pass("multi-operation-exact-grants-org-scoped-no-wildcard");
 	const a = await store.createAgent("human", ["llm:stream", "mcp:status"]);
 	const b = await store.createAgent("human", ["mcp:status"]);
 	const first = await store.issue("human", a);
