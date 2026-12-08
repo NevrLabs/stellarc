@@ -1,5 +1,12 @@
-import postgres from "postgres";
-import { Denied, gatewayStore } from "../../../packages/core-auth/src/store";
+import { PgClient } from "@effect/sql-pg";
+import { Effect, ManagedRuntime, Redacted } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import postgres, { type Row } from "postgres";
+import {
+	type AdmissionTransaction,
+	Denied,
+	gatewayStore,
+} from "../../../packages/core-auth/src/store";
 import { modelShares } from "./model-shares";
 import {
 	adapterConnection,
@@ -25,8 +32,40 @@ async function main() {
 	const binding = adapterConnection(config, route.connection);
 	const providerRoute = adapterProviderRoute(config, route, route.wires[0]);
 	const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
+	const admissionRuntime = ManagedRuntime.make(
+		PgClient.layer({
+			url: Redacted.make(ownerUrl),
+			maxConnections: 2,
+			connectTimeout: 3000,
+			acquireTimeout: 3000,
+			idleTimeout: 10000,
+			applicationName: "stellarc-model-share-cli",
+			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+		}),
+	);
+	const admission: AdmissionTransaction = (work) =>
+		admissionRuntime.runPromise(
+			Effect.flatMap(SqlClient, (sql) =>
+				sql.withTransaction(
+					Effect.contextWith((context) => {
+						const run = Effect.runPromiseWith(context);
+						return Effect.tryPromise({
+							try: () =>
+								work(
+									<Rows extends Row[]>(
+										parts: TemplateStringsArray,
+										...params: (string | null)[]
+									) => run(sql(parts, ...params)) as Promise<Rows>,
+									run,
+								),
+							catch: (error) => error,
+						});
+					}),
+				),
+			),
+		);
 	try {
-		const store = gatewayStore(sql);
+		const store = gatewayStore(sql, admission);
 		const policy = modelShares(
 			store,
 			binding.org,
@@ -56,6 +95,7 @@ async function main() {
 		}
 		throw new Error(usage);
 	} finally {
+		await admissionRuntime.dispose();
 		await sql.end();
 	}
 }
