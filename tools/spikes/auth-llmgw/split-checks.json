@@ -19,6 +19,7 @@
     { "id": "audit", "path": "packages/core-auth/src/audit-check.ts", "freshPostgresCluster": true },
     { "id": "remote-mcp", "path": "apps/toolgw/src/remote-mcp-check.ts", "freshPostgresCluster": false },
     { "id": "integration-catalog", "path": "apps/toolgw/src/integration-catalog-check.ts", "freshPostgresCluster": false },
+    { "id": "integration-registry", "path": "apps/toolgw/src/integration-registry-check.ts", "freshPostgresCluster": false },
     { "id": "openapi", "path": "apps/toolgw/src/openapi-operation-check.ts", "freshPostgresCluster": false },
     { "id": "approval", "path": "apps/toolgw/src/tool-approval-check.ts", "freshPostgresCluster": true, "openDefects": ["F1", "F2", "F3"] },
     { "id": "approved-write", "path": "apps/toolgw/src/approved-write-check.ts", "freshPostgresCluster": true },
