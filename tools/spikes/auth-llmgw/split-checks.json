@@ -17,7 +17,7 @@
     { "id": "store-recheck", "path": "packages/core-auth/src/store-recheck-check.ts", "freshPostgresCluster": true },
     { "id": "database", "path": "packages/core-auth/src/database-check.ts", "freshPostgresCluster": true },
     { "id": "audit", "path": "packages/core-auth/src/audit-check.ts", "freshPostgresCluster": true },
-    { "id": "remote-mcp", "path": "apps/toolgw/src/remote-mcp-check.ts", "freshPostgresCluster": false },
+    { "id": "remote-mcp", "path": "apps/toolgw/src/remote-mcp-check.ts", "freshPostgresCluster": true },
     { "id": "integration-catalog", "path": "apps/toolgw/src/integration-catalog-check.ts", "freshPostgresCluster": false },
     { "id": "integration-registry", "path": "apps/toolgw/src/integration-registry-check.ts", "freshPostgresCluster": false },
     { "id": "openapi", "path": "apps/toolgw/src/openapi-operation-check.ts", "freshPostgresCluster": false },

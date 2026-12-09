@@ -156,7 +156,7 @@ function copyJson(
 	try {
 		if (Array.isArray(value))
 			return value.map((item) => copyJson(item, state, depth + 1, seen));
-		const output: Record<string, unknown> = {};
+		const output: Record<string, unknown> = Object.create(null);
 		for (const [key, item] of Object.entries(value)) {
 			if (item === undefined) continue;
 			state.bytes += Buffer.byteLength(key);
@@ -200,7 +200,8 @@ export function mirroredMcpToolDigest(tool: {
 export function mirroredMcpJson(value: unknown, maxBytes: number) {
 	const state = { nodes: 0, bytes: 0 };
 	const copied = copyJson(value, state);
-	if (state.bytes > maxBytes) throw new Error("remote_schema_invalid");
+	if (Buffer.byteLength(JSON.stringify(copied)) > maxBytes)
+		throw new Error("remote_schema_invalid");
 	return copied;
 }
 

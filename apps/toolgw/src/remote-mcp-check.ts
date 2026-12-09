@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { Effect, Layer } from "effect";
+import postgres from "postgres";
+import {
+	gatewaySchema,
+	gatewayStore,
+} from "../../../packages/core-auth/src/store";
 import { configuredVantage } from "./integrations";
 import { mcpGateway } from "./mcp";
 import { connectRemoteMcp } from "./remote-mcp";
+import { needsApproval } from "./tool-surface";
 
 // Metadata-only local fixture MCP server. No external endpoints, no secrets.
 // Exercises: discovery, header custody, content/response/time bounds,
@@ -474,11 +480,39 @@ assert(mirroredOperation, "mirrored operation exists");
 assert.equal(mirroredOperation.definition.kind, "mcp");
 assert.equal(mirroredOperation.definition.effectClass, "none");
 assert.equal(mirroredOperation.definition.approval, undefined);
+assert.equal(
+	needsApproval(mirroredOperation.definition),
+	false,
+	"the read-only fixture mirror can never create an approval projection",
+);
 assert(
 	mirroredOperation.mirrored.available(),
 	"startup tools/list accepts the exact pinned tool",
 );
 const pinnedRevision = mirroredOperation.revision;
+const ownerDsn = process.env.SPIKE_OWNER_DSN;
+const runtimeDsn = process.env.SPIKE_RUNTIME_DSN;
+assert.ok(ownerDsn && runtimeDsn, "disposable owner/runtime DSNs required");
+const owner = postgres(ownerDsn, { max: 2, onnotice: () => {} });
+await owner.unsafe(gatewaySchema);
+await owner`CREATE ROLE gateway_runtime LOGIN PASSWORD 'disposable-only'`;
+await owner`GRANT USAGE ON SCHEMA public TO gateway_runtime`;
+await owner`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO gateway_runtime`;
+await owner`GRANT SELECT ON gw_installation TO gateway_runtime`;
+await owner`GRANT SELECT,INSERT ON gw_audit TO gateway_runtime`;
+const runtimeSql = postgres(runtimeDsn, { max: 3, onnotice: () => {} });
+const authorityStore = gatewayStore(
+	runtimeSql,
+	undefined,
+	new Map([["alpha", new Set([mirroredOperation.scope])]]),
+);
+await authorityStore.bootstrap("operator", "approved-sub", "alpha");
+const auditAgent = await authorityStore.createAgent("operator", [
+	"mcp:status",
+	mirroredOperation.scope,
+]);
+const auditCredential = await authorityStore.issue("operator", auditAgent);
+
 const memoMap = Effect.runSync(Layer.makeMemoMap);
 const mirroredGateway = mcpGateway(
 	gatewayOrigin,
@@ -552,6 +586,41 @@ const probe = (readable: string[]): [Probe, MirroredInvocation] => {
 		},
 	];
 };
+const auditRequestId = "mirrored-audit-request";
+const auditTrace = "mirrored-audit-trace";
+const dbInvocation: MirroredInvocation = {
+	authorize: async (scope = "mcp:status") =>
+		authorityStore.authorize(
+			auditCredential.raw,
+			"alpha",
+			scope,
+			auditRequestId,
+			auditTrace,
+			undefined,
+			true,
+		),
+	recheck: async (scope) => {
+		await authorityStore.authorize(
+			auditCredential.raw,
+			"alpha",
+			scope,
+			auditRequestId,
+			auditTrace,
+			undefined,
+			false,
+		);
+	},
+	canReadOperation: (scope) => scope === mirroredOperation.scope,
+	finish: (id, outcome) => authorityStore.finish(id, outcome),
+	credential: async () => auditCredential.raw,
+	trace: auditTrace,
+	signal: new AbortController().signal,
+	requestId: auditRequestId,
+	actor: auditAgent,
+	subject: auditAgent,
+	org: "alpha",
+};
+
 const direct = async (
 	invocation: MirroredInvocation,
 	name: string,
@@ -891,6 +960,71 @@ passLine(
 	"mirrored-reflected-secret-is-refused-before-transform-and-failures-are-opaque",
 );
 
+console.log("STAGE mirrored real audit projections");
+const auditGood = await direct(
+	dbInvocation,
+	"call",
+	asInput("tools.vantage.search", { query: "audit" }),
+);
+assert.equal(
+	executionValue<{ ok: boolean }>(auditGood.reply).ok,
+	true,
+	"real-authority mirrored call completes",
+);
+mode = "reflect-secret";
+reflectedAuth = null;
+const auditFailure = await direct(
+	dbInvocation,
+	"call",
+	asInput("tools.vantage.search", { query: "audit-reflection" }),
+);
+assert.equal(
+	executionValue<{ error?: { kind: string } }>(auditFailure.reply).error?.kind,
+	"ToolFailure",
+);
+assert.equal(reflectedAuth, `Bearer ${vantageSecret}`);
+mode = "ok";
+await mirrored.refresh();
+const auditRows = await owner`
+	SELECT kind,actor,subject,request,trace,payload::text AS payload
+	FROM gw_audit
+	WHERE actor=${auditAgent}
+	ORDER BY seq
+`;
+assert(
+	auditRows.filter((row) => row.kind === "call.admit").length >= 2,
+	"good and refused mirrored calls are admitted runs",
+);
+assert(
+	auditRows.some((row) => row.kind === "call.completed"),
+	"the good mirrored call has a completion audit",
+);
+assert(
+	auditRows.some((row) => row.kind === "call.failed"),
+	"the reflected-secret refusal has a failure audit",
+);
+assert(
+	auditRows.some((row) =>
+		(row.payload as string).includes(mirroredOperation.scope),
+	),
+	"the audit projection carries the operation scope",
+);
+const auditText = JSON.stringify(auditRows);
+for (const material of [
+	vantageSecret,
+	`Bearer ${vantageSecret}`,
+	auditCredential.raw,
+	"caller-credential-that-must-not-leave",
+])
+	assert(
+		!auditText.includes(material),
+		"audit projection must not contain credential or header material",
+	);
+assertNoVantageSecret(auditRows);
+passLine(
+	"mirrored-real-audit-projections-contain-no-secret-or-header-material",
+);
+
 console.log("STAGE mirrored endpoint custody");
 for (const env of [
 	{ ...vantageEnv, GATEWAY_VANTAGE_LOOPBACK: undefined },
@@ -912,5 +1046,7 @@ passLine("mirrored-endpoint-is-server-owned-explicit-loopback-only");
 await mirroredGateway.dispose();
 
 await remote.dispose();
+await runtimeSql.end();
+await owner.end();
 server.stop(true);
 console.log("REMOTE-MCP CHECK PASSED");
