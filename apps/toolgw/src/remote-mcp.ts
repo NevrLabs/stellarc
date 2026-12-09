@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import {
 	McpClient,
@@ -7,6 +8,7 @@ import {
 } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { Denied } from "../../../packages/core-auth/src/store";
+import { canonicalJson } from "./openapi-operation";
 
 // Bounded remote MCP client slice for the stellarc tool gateway.
 //
@@ -122,6 +124,85 @@ function bindResult(
 	if (chars > bounds.contentChars)
 		throw new Denied(502, "remote_content_chars");
 	return result;
+}
+
+
+/** Copy schema-decoded upstream JSON into plain data, bounded before it is
+ * canonicalized or scanned. Class instances produced by schema decoding are
+ * data here, never behavior; only own enumerable fields are copied. */
+function copyJson(
+	value: unknown,
+	state: { nodes: number; bytes: number },
+	depth = 0,
+	seen = new Set<object>(),
+): unknown {
+	if (value === null || typeof value === "boolean") {
+		state.bytes += 4;
+		return value;
+	}
+	if (typeof value === "number") {
+		if (!Number.isFinite(value)) throw new Error("remote_schema_invalid");
+		state.bytes += 8;
+		return value;
+	}
+	if (typeof value === "string") {
+		state.bytes += Buffer.byteLength(value);
+		return value;
+	}
+	if (typeof value !== "object") throw new Error("remote_schema_invalid");
+	if (++state.nodes > 4096 || depth > 32 || state.bytes > 1048576)
+		throw new Error("remote_schema_invalid");
+	if (seen.has(value)) throw new Error("remote_schema_invalid");
+	seen.add(value);
+	try {
+		if (Array.isArray(value))
+			return value.map((item) => copyJson(item, state, depth + 1, seen));
+		const output: Record<string, unknown> = {};
+		for (const [key, item] of Object.entries(value)) {
+			if (item === undefined) continue;
+			state.bytes += Buffer.byteLength(key);
+			output[key] = copyJson(item, state, depth + 1, seen);
+		}
+		return output;
+	} finally {
+		seen.delete(value);
+	}
+}
+
+/** The pinned four-field digest of one upstream MCP tool. Key order inside
+ * schemas does not matter because the tuple is canonicalized; presence and
+ * values do. */
+export function mirroredMcpToolDigest(tool: {
+	readonly name: unknown;
+	readonly inputSchema: unknown;
+	readonly outputSchema?: unknown;
+	readonly annotations?: unknown;
+}) {
+	if (typeof tool.name !== "string") throw new Error("remote_schema_invalid");
+	const state = { nodes: 0, bytes: 0 };
+	return createHash("sha256")
+		.update(
+			canonicalJson([
+				tool.name,
+				copyJson(tool.inputSchema, state),
+				tool.outputSchema === undefined || tool.outputSchema === null
+					? null
+					: copyJson(tool.outputSchema, state),
+				tool.annotations === undefined || tool.annotations === null
+					? null
+					: copyJson(tool.annotations, state),
+			]),
+		)
+		.digest("hex");
+}
+
+/** The same bounded copy used to validate transport arguments and to scan a
+ * mirrored result before any pure response transform runs. */
+export function mirroredMcpJson(value: unknown, maxBytes: number) {
+	const state = { nodes: 0, bytes: 0 };
+	const copied = copyJson(value, state);
+	if (state.bytes > maxBytes) throw new Error("remote_schema_invalid");
+	return copied;
 }
 
 export async function connectRemoteMcp(

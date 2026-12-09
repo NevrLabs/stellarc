@@ -244,6 +244,7 @@ const memberNamesRead = new Set([
 	"name",
 	"strictObject",
 	"string",
+	"structuredContent",
 ]);
 // Keys whose values are TypeScript type positions. The compiler erases them,
 // so the walk marks their subtrees covered without visiting the children.

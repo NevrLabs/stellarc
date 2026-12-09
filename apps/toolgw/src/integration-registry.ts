@@ -10,6 +10,7 @@ import type {
 	ParameterRule,
 } from "./integration-types";
 import { resend } from "./integrations/resend";
+import { vantage } from "./integrations/vantage";
 import { writeFixture } from "./integrations/write-fixture";
 import { canonicalJson } from "./openapi-operation";
 
@@ -458,5 +459,9 @@ export const integrationRegistry = createIntegrationRegistry([
 	{
 		modulePath: "apps/toolgw/src/integrations/write-fixture.ts",
 		definition: writeFixture,
+	},
+	{
+		modulePath: "apps/toolgw/src/integrations/vantage.ts",
+		definition: vantage,
 	},
 ]);

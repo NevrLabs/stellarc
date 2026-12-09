@@ -289,9 +289,12 @@ export async function gatewayApp(
 			: "LOCAL FIXTURE ONLY";
 	const integration = configuredIntegration(env);
 	const writeFixture = configuredWriteFixture(env);
-	const integrations = [integration, writeFixture].flatMap((entry) =>
-		entry ? [entry] : [],
-	);
+	const vantage = await configuredVantage(env);
+	const integrations: ConfiguredIntegration[] = [
+		integration,
+		writeFixture,
+		vantage,
+	].flatMap((entry) => (entry ? [entry] : []));
 	// Canonical standard base64 of exactly 32 bytes. Approval-gated operations
 	// fail closed without it; a malformed value is refused even when unused.
 	const approvalKeyText = env.GATEWAY_APPROVAL_KEY;

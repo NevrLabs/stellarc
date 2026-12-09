@@ -12,6 +12,7 @@ import { invokeIntegrationFunction } from "./integration-registry";
 import {
 	type ConfiguredIntegration,
 	type ConfiguredIntegrationOperation,
+	type ConfiguredMirroredMcpIntegration,
 	publicOutput,
 } from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
@@ -86,11 +87,24 @@ export function mcpGateway(
 	const operationsByKey = new Map(
 		operations.map((operation) => [operation.key, operation]),
 	);
+	const mirroredIntegrations = configured.filter(
+		(entry): entry is ConfiguredMirroredMcpIntegration => "refresh" in entry,
+	);
+	const refreshMirrored = async (request: Invocation) => {
+		const visible = mirroredIntegrations.filter((entry) =>
+			entry.operations.some((operation) =>
+				request.canReadOperation(operation.scope),
+			),
+		);
+		await Promise.all(visible.map((entry) => entry.refresh(request.signal)));
+	};
 	const executor =
 		configured.length > 0 &&
 		createOperationExecutor(
 			Object.fromEntries(
-				operations.map((operation) => [operation.key, operation.plan]),
+				operations.flatMap((operation) =>
+					operation.plan ? [[operation.key, operation.plan] as const] : [],
+				),
 			),
 			{ requestBytes: 8192, responseBytes: 65536, timeoutMillis: 5000 },
 			{
@@ -203,7 +217,10 @@ export function mcpGateway(
 		signal: AbortSignal,
 		mode: "call" | "code",
 	) {
-		if (!executor || !request.canReadOperation(operation.scope))
+		if (
+			!request.canReadOperation(operation.scope) ||
+			(!operation.mirrored && !executor)
+		)
 			throw new Error("Tool denied");
 		// Public input is checked before any authority or audit work, so a
 		// malformed input is the caller's to fix and costs no run.
@@ -235,14 +252,27 @@ export function mcpGateway(
 		const { runId } = await request.authorize(operation.scope);
 		if (!runId) throw new Error("Missing admitted run");
 		try {
-			const result = await executor.execute(
-				operation.key,
-				transportInput,
-				signal,
-			);
-			if (result.kind === "requiresApproval") throw new ApprovalNotEnabled();
-			if (result.kind !== "completed") throw new Error("Tool unavailable");
-			const output = publicOutput(operation, result.data);
+			const data = operation.mirrored
+				? await operation.mirrored.call(
+						transportInput,
+						signal,
+						async () => {
+							await request.recheck(operation.scope);
+						},
+					)
+				: await (async () => {
+						const result = await executor?.execute(
+							operation.key,
+							transportInput,
+							signal,
+						);
+						if (result?.kind === "requiresApproval")
+							throw new ApprovalNotEnabled();
+						if (result?.kind !== "completed")
+							throw new Error("Tool unavailable");
+						return result.data;
+					})();
+			const output = publicOutput(operation, data);
 			await request.finish(runId, "completed");
 			await request.recheck(operation.scope);
 			signal.throwIfAborted();
@@ -285,7 +315,11 @@ export function mcpGateway(
 			},
 		},
 		...operations
-			.filter((operation) => request.canReadOperation(operation.scope))
+			.filter(
+				(operation) =>
+					request.canReadOperation(operation.scope) &&
+					(operation.mirrored === undefined || operation.mirrored.available()),
+			)
 			.map(
 				(operation): SurfaceEntry => ({
 					path: operation.key,
@@ -323,15 +357,18 @@ export function mcpGateway(
 		>
 	> = {
 		skills: run("skills", (_request, payload) => skillsTool(payload)),
-		search: run("search", (request, payload) =>
-			searchTool(surface(request), payload),
-		),
-		describe: run("describe", (request, payload) =>
-			describeTool(surface(request), payload),
-		),
-		call: run("call", (request, payload) =>
-			callTool(surface(request), payload, request.signal),
-		),
+		search: run("search", async (request, payload) => {
+			await refreshMirrored(request);
+			return searchTool(surface(request), payload);
+		}),
+		describe: run("describe", async (request, payload) => {
+			await refreshMirrored(request);
+			return describeTool(surface(request), payload);
+		}),
+		call: run("call", async (request, payload) => {
+			await refreshMirrored(request);
+			return callTool(surface(request), payload, request.signal);
+		}),
 		resume: run("resume", async (request, payload) => {
 			// One answer for everything that is not this caller's own, known
 			// approval of an operation this caller holds: no state, no hint.
@@ -378,6 +415,7 @@ export function mcpGateway(
 						typeof payload.code !== "string"
 					)
 						throw new Denied(400, "invalid_arguments");
+					await refreshMirrored(request);
 					const tools = surface(request, "code");
 					const result = await runCode(payload.code, tools, request.signal);
 					// A value returned to the program is released to the caller
@@ -467,6 +505,11 @@ export function mcpGateway(
 				sessions.delete(session);
 			return response;
 		},
-		dispose: handler.dispose,
+		dispose: async () => {
+			await Promise.allSettled(
+				mirroredIntegrations.map((entry) => entry.dispose()),
+			);
+			await handler.dispose();
+		},
 	};
 }
