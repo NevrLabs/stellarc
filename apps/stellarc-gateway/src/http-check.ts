@@ -1544,17 +1544,25 @@ try {
 		assert.equal(writes.length, 2, "a cancelled request never sends");
 		pass("approvals-machine-decision-own-pending-and-grant-only");
 
-		// Unknown and malformed ids give a browser caller the same answer.
-		const unknownBrowser = await send(`/manage/approvals/${unknownId}`, {
-			cookie: operatorCookie,
-		});
+		// Hidden and unknown are indistinguishable: another org's real approval
+		// answers a beta operator exactly as an id that never existed does, and
+		// an unauthenticated caller gets one answer for both.
+		const hidden = await send(`/manage/approvals/${first}`, { cookie: betaCookie });
+		const missing = await send(`/manage/approvals/${unknownId}`, { cookie: betaCookie });
+		assert.equal(hidden.status, 404);
+		assert.equal(missing.status, 404);
+		assert.equal(await hidden.text(), await missing.text());
+		const anonHidden = await send(`/manage/approvals/${first}`);
+		const anonMissing = await send(`/manage/approvals/${unknownId}`);
+		assert.equal(anonHidden.status, 401);
+		assert.equal(anonMissing.status, 401);
+		assert.equal(await anonHidden.text(), await anonMissing.text());
 		const malformedBrowser = await send("/manage/approvals/not-an-id", {
 			cookie: operatorCookie,
 		});
-		assert.equal(unknownBrowser.status, 404);
-		assert.equal(malformedBrowser.status, 404);
-		assert.equal(await unknownBrowser.text(), await malformedBrowser.text());
-		pass("approvals-unknown-and-malformed-ids-answer-alike");
+		assert.equal(malformedBrowser.status, 404, "a malformed id never reaches the store");
+		await malformedBrowser.text();
+		pass("approvals-hidden-and-unknown-ids-answer-alike");
 	} finally {
 		await writeApp.dispose();
 		writeSink.stop(true);
