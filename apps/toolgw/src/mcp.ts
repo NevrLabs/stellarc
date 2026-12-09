@@ -336,18 +336,20 @@ export function mcpGateway(
 				status: "unavailable" as const,
 				reason: "not_found",
 			};
+			// Shape is the schema's: exactly {requestId: string}. Anything about
+			// the id's value, including a malformed one, is the one answer.
 			if (
 				!payload ||
 				typeof payload !== "object" ||
 				Array.isArray(payload) ||
 				Object.keys(payload).join() !== "requestId" ||
-				typeof (payload as { requestId?: unknown }).requestId !== "string" ||
-				!/^[0-9a-f-]{36}$/.test((payload as { requestId: string }).requestId)
+				typeof (payload as { requestId?: unknown }).requestId !== "string"
 			)
 				throw new InvalidToolInput(
 					"resume: pass {requestId} exactly, as returned by approval-required",
 				);
 			const id = (payload as { requestId: string }).requestId;
+			if (!/^[0-9a-f-]{36}$/.test(id)) return unavailable;
 			if (!approvalHost) return unavailable;
 			const row = await approvalHost.approvals
 				.detail(request.org, id)
