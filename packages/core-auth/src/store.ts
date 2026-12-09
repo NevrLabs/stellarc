@@ -277,7 +277,7 @@ export function gatewayStore(
 				actions.some(
 					(a) =>
 						!allOperationScopes.has(a) &&
-						!["llm:stream", "mcp:status"].includes(a),
+						!["llm:stream", "mcp:status", "approvals:accept"].includes(a),
 				)
 			)
 				throw new Denied(400, "invalid_actions");
@@ -338,10 +338,15 @@ export function gatewayStore(
 	) {
 		if (typeof raw !== "string") {
 			if (raw.failure) throw raw.failure;
-			// The decision's permissions arrive prefix-stripped. `manage` is
-			// dropped here as well, so an issuer token can never carry it.
+			// The decision's permissions arrive prefix-stripped. `manage` and
+			// `approvals:accept` are dropped here as well, so an issuer token can
+			// never carry either: they exist only as direct local grants.
 			const permissions = [
-				...new Set(raw.permissions.filter((p) => p !== "manage")),
+				...new Set(
+					raw.permissions.filter(
+						(p) => p !== "manage" && p !== "approvals:accept",
+					),
+				),
 			].sort();
 			const id = `sa_${hash(`${raw.org}\0${raw.subject}`).slice(0, 24)}`;
 			const subject = `stellarc-auth:${raw.org}:${raw.subject}`;
@@ -715,23 +720,106 @@ export function gatewayStore(
 			return r;
 		});
 	}
+	// Caller must use this store's advisory-locked transaction. Records the
+	// terminal outcome a run will take, so a crash before `finish` cannot turn a
+	// decided outcome into a lease-expiry interruption.
+	async function chooseTerminal(
+		tx: AdmissionQuery,
+		id: string,
+		outcome: "completed" | "cancelled" | "failed" | "interrupted",
+	) {
+		const [run] =
+			await tx`SELECT outcome,terminal_choice FROM gw_run WHERE id=${id} FOR UPDATE`;
+		if (!run) throw new Denied(404, "run_not_found");
+		if (
+			(run.terminal_choice && run.terminal_choice !== outcome) ||
+			(run.outcome !== "running" && run.outcome !== outcome)
+		)
+			throw new Denied(409, "run_already_finished");
+		await tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND terminal_choice IS NULL`;
+	}
+	const requireLock = async (tx: AdmissionQuery) => {
+		// bigint advisory key: classid 0, objid = the key, objsubid 1.
+		const [held] =
+			await tx`SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND classid=0 AND objid=719324821 AND objsubid=1 AND granted`;
+		if (!held) throw new Denied(500, "caller_lock_required");
+	};
+	// Authority check with no run behind it: used where the enqueue run is
+	// already finished (an approved write waiting to be claimed). Same shared
+	// evaluator as `recheckRun`; no admission, no delegation spend.
+	async function recheckAuthority(
+		tx: AdmissionQuery,
+		raw: string | VerifiedIdentity,
+		expected: {
+			org: string;
+			actor: string;
+			subject: string;
+			delegation?: string;
+			action: string;
+			request: string;
+		},
+	) {
+		await requireLock(tx);
+		const authority = await authorityInTransaction(
+			tx,
+			raw,
+			expected.org,
+			expected.action,
+			expected.request,
+			"",
+			expected.delegation,
+			false,
+		);
+		if ("error" in authority) throw authority.error;
+		if (
+			authority.principal.id !== expected.actor ||
+			authority.subject !== expected.subject
+		)
+			throw new Denied(403, "run_context");
+		return { principal: authority.principal, subject: authority.subject };
+	}
+	// Creates a run inside the caller's locked transaction (the dispatch run
+	// of a winning approval claim). Same backlog/capacity guard and admission
+	// audit as `authorize`, but no nested transaction and no delegation spend.
+	async function startRunInTransaction(
+		tx: AdmissionQuery,
+		run: {
+			org: string;
+			actor: string;
+			subject: string;
+			action: string;
+			request: string;
+			trace: string;
+			recoverAfterSeconds: number;
+		},
+	) {
+		await requireLock(tx);
+		if (
+			!Number.isInteger(run.recoverAfterSeconds) ||
+			run.recoverAfterSeconds < 1 ||
+			run.recoverAfterSeconds > 86_400
+		)
+			throw new Denied(500, "invalid_run");
+		const runId = crypto.randomUUID();
+		const [backlog] =
+			await tx`SELECT count(*)::int AS running,coalesce(bool_or(org=${run.org} AND (terminal_choice IS NOT NULL OR recover_after<=clock_timestamp())),false) AS pending FROM gw_run WHERE outcome='running'`;
+		if (backlog.pending) throw new Denied(503, "terminal_backlog");
+		if (backlog.running >= 64) throw new Denied(503, "run_capacity");
+		await audit(tx, run.org, "call.admit", run.actor, run.subject, run.request, run.trace, {
+			action: run.action,
+			delegation: "",
+			run: runId,
+		});
+		await tx`INSERT INTO gw_run(id,org,actor,subject,delegation,request,trace,action,recover_after) VALUES (${runId},${run.org},${run.actor},${run.subject},${null},${run.request},${run.trace},${run.action},clock_timestamp()+(${String(run.recoverAfterSeconds)}::integer*interval '1 second'))`;
+		return runId;
+	}
 	async function finish(
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
 	) {
 		// Persist the decision independently of the audit append. No success is
 		// published until the second transaction commits; recovery retains intent.
-		await transaction(async (tx) => {
-			const [run] =
-				await tx`SELECT outcome,terminal_choice FROM gw_run WHERE id=${id} FOR UPDATE`;
-			if (!run) throw new Denied(404, "run_not_found");
-			if (
-				(run.terminal_choice && run.terminal_choice !== outcome) ||
-				(run.outcome !== "running" && run.outcome !== outcome)
-			)
-				throw new Denied(409, "run_already_finished");
-			await tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND terminal_choice IS NULL`;
-		});
+		await transaction((tx) => chooseTerminal(tx, id, outcome));
 		return transaction(async (tx) => {
 			const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
 			if (!run) throw new Denied(404, "run_not_found");
@@ -815,6 +903,9 @@ export function gatewayStore(
 		delegate,
 		authorize,
 		recheckRun,
+		recheckAuthority,
+		startRunInTransaction,
+		chooseTerminal,
 		finish,
 		recover,
 		securityEvent,

@@ -383,7 +383,10 @@ export function issuerTokens(
 							permission.startsWith("gateway:"),
 					)
 					.map((permission) => permission.slice("gateway:".length))
-					.filter((permission) => permission !== "manage");
+					.filter(
+						(permission) =>
+							permission !== "manage" && permission !== "approvals:accept",
+					);
 				const expiresAtMs = body.expires_at * 1000;
 				if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
 					return { refused: true };
