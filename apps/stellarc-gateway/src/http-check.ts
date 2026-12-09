@@ -1122,6 +1122,32 @@ try {
 			)[0].permissions,
 			["mcp:status", action],
 		);
+		// The minted grant must not leak through the principal table either: a
+		// same-org human without `manage` sees the agent but not its grant,
+		// while the operator still sees the whole permission set.
+		const statusPrincipals = async (cookie: string) =>
+			(
+				await (
+					await liveApp.handler(
+						new Request(`${origin}/manage/status`, { headers: { cookie } }),
+					)
+				).json()
+			).principals as { id: string; permissions: string[] }[];
+		const viewerSeen = (await statusPrincipals(viewerCookie)).find(
+			(row) => row.id === mintedId,
+		);
+		assert.ok(viewerSeen, "viewer still sees the agent row");
+		assert.deepEqual(
+			viewerSeen.permissions,
+			["mcp:status"],
+			"viewer must not read operation grants from principals",
+		);
+		assert.deepEqual(
+			(await statusPrincipals(operatorCookie)).find(
+				(row) => row.id === mintedId,
+			)?.permissions,
+			["mcp:status", action],
+		);
 		for (const actions of [
 			["mcp:status", action],
 			["mcp:status", "mcp:unknown:grant"],

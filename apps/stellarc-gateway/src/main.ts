@@ -915,11 +915,24 @@ export async function gatewayApp(
 								if (!session) throw new Denied(401, "sign_in_required");
 								const p = await store.fromHuman(session.user.id);
 								// Operation grants are minted only by a local operator who
-								// holds `manage`; they are listed to nobody else.
+								// holds `manage`; they are listed to nobody else, neither in
+								// `mcpOperations` nor inside any principal's `permissions`.
 								const canManage =
 									p.origin === "local" && p.permissions.includes("manage");
-								const principals =
-									await sql`SELECT id,kind,permissions,enabled FROM gw_principal WHERE org=${p.org} ORDER BY kind,id`;
+								const isOperationGrant = (permission: string) =>
+									permission.startsWith("mcp:") && permission !== "mcp:status";
+								const principals = (
+									await sql`SELECT id,kind,permissions,enabled FROM gw_principal WHERE org=${p.org} ORDER BY kind,id`
+								).map((row) =>
+									canManage
+										? row
+										: {
+												...row,
+												permissions: (row.permissions as string[]).filter(
+													(permission) => !isOperationGrant(permission),
+												),
+											},
+								);
 								const credentials =
 									await sql`SELECT c.id,c.principal,c.expires_at,c.revoked FROM gw_credential c JOIN gw_principal p ON p.id=c.principal WHERE p.org=${p.org}`;
 								const delegations =
