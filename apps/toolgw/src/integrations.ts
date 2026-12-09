@@ -500,6 +500,10 @@ export async function configuredVantage(
 						const args = transportArguments(input);
 						await beforeDispatch();
 						const raw = await remote.callTool(tool, args, signal);
+						// PR475-R1-3: an upstream-reported error is a failure even
+						// when valid structured data rides along.
+						if ((raw as { isError?: unknown })?.isError === true)
+							throw new Error("upstream_reported_error");
 						return scanResult(raw);
 					},
 				}),

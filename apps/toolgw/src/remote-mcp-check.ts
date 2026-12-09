@@ -247,8 +247,11 @@ const server = Bun.serve({
 						jsonrpc: "2.0",
 						id: message.id,
 						result: {
-							content: [{ type: "text", text }],
+							content: [
+								{ type: "text", text: mode === "iserror" ? "partial" : text },
+							],
 							structuredContent: value,
+							...(mode === "iserror" ? { isError: true } : {}),
 						},
 					});
 				}
@@ -261,18 +264,6 @@ const server = Bun.serve({
 								type: "text",
 								text: "x",
 							})),
-						},
-					});
-				if (mode === "iserror")
-					return Response.json({
-						jsonrpc: "2.0",
-						id: message.id,
-						result: {
-							content: [{ type: "text", text: "partial" }],
-							structuredContent: {
-								results: [{ id: "e1", name: "iserror-case" }],
-							},
-							isError: true,
 						},
 					});
 				return Response.json({
@@ -1027,15 +1018,15 @@ passLine(
 );
 
 console.log("STAGE malformed input costs no upstream request");
-const callsBeforeBad = upstreamCallCount();
+const seenBeforeBad = seen.length;
 const badSearch = await direct(grantedInvocation, "search", { limit: 0 });
 assert(
 	badSearch.text.includes("search: query and namespace are strings"),
 	"the refusal is the tool's own input message",
 );
 assert.equal(
-	upstreamCallCount(),
-	callsBeforeBad,
+	seen.length,
+	seenBeforeBad,
 	"a malformed search payload contacts no upstream",
 );
 const badCall = await direct(grantedInvocation, "call", { calls: "nope" });
@@ -1044,8 +1035,8 @@ assert(
 	"the call refusal is the tool's own input message",
 );
 assert.equal(
-	upstreamCallCount(),
-	callsBeforeBad,
+	seen.length,
+	seenBeforeBad,
 	"a malformed call payload contacts no upstream",
 );
 const okSearch = await direct(grantedInvocation, "search", {
@@ -1053,8 +1044,8 @@ const okSearch = await direct(grantedInvocation, "search", {
 });
 assert.ok(okSearch.reply.result, "a valid search still answers");
 assert.ok(
-	upstreamCallCount() > callsBeforeBad,
-	"the counter really sees valid upstream calls",
+	seen.length > seenBeforeBad,
+	"the counter really sees valid upstream traffic (tools/list refresh)",
 );
 passLine("mirrored-meta-tool-validates-own-input-before-the-upstream");
 
@@ -1072,7 +1063,7 @@ const erroredOutcome = executionValue<{
 assert.equal(
 	erroredOutcome.ok,
 	false,
-	"isError:true never surfaces as a success",
+	`isError:true never surfaces as a success: ${JSON.stringify(erroredOutcome)}`,
 );
 assertNoVantageSecret(errored.reply);
 assertNoVantageSecret(errored.text);
