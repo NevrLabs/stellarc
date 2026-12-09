@@ -253,19 +253,13 @@ export function mcpGateway(
 		if (!runId) throw new Error("Missing admitted run");
 		try {
 			const data = operation.mirrored
-				? await operation.mirrored.call(
-						transportInput,
-						signal,
-						async () => {
-							await request.recheck(operation.scope);
-						},
-					)
+				? await operation.mirrored.call(transportInput, signal, async () => {
+						await request.recheck(operation.scope);
+					})
 				: await (async () => {
-						const result = await executor?.execute(
-							operation.key,
-							transportInput,
-							signal,
-						);
+						const result = executor
+							? await executor.execute(operation.key, transportInput, signal)
+							: undefined;
 						if (result?.kind === "requiresApproval")
 							throw new ApprovalNotEnabled();
 						if (result?.kind !== "completed")

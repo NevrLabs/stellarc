@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { McpSchema } from "effect/ai";
 import {
 	integrationRegistry,
 	invokeIntegrationFunction,
@@ -7,7 +8,6 @@ import {
 import type {
 	ApiOperation,
 	ConnectionBinding,
-	IntegrationOperation,
 	MirroredMcpOperation,
 } from "./integration-types";
 import { canonicalJson, type OperationPlan } from "./openapi-operation";
@@ -16,7 +16,6 @@ import {
 	mirroredMcpJson,
 	mirroredMcpToolDigest,
 } from "./remote-mcp";
-import type { McpSchema } from "effect/ai";
 
 // Checked-in, reviewed definitions are the only dispatch inputs. Discovery
 // providers may propose entries but never write or activate this registry.
@@ -143,36 +142,38 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 		]),
 	);
 	const operations = Object.freeze(
-		registration.definition.operations.map((definition) => {
-			if (definition.kind !== "api")
-				throw new Error("Invalid Resend integration configuration");
-			const key = `${binding.integrationId}.${definition.name}`;
-			const operationDigest = digestText(
-				canonicalJson([
-					binding.org,
-					binding.connectionId,
-					binding.integrationId,
-					definition.name,
-					bindingDigest,
-				]),
-			);
-			// A registered API transport only carries API operations, so the
-			// plan exists; a missing one is a configuration fault, never a fallback.
-			const plan = plans.get(key);
-			if (!plan) throw new Error("Invalid Resend integration configuration");
-			return Object.freeze({
-				key,
-				integrationId: binding.integrationId,
-				operation: definition.name,
-				title: definition.title,
-				description: definition.description,
-				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
-				revision: registration.definitionRevision,
-				plan,
-				registration,
-				definition,
-			}) satisfies ConfiguredApiIntegrationOperation;
-		}),
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api")
+					throw new Error("Invalid Resend integration configuration");
+				const key = `${binding.integrationId}.${definition.name}`;
+				const operationDigest = digestText(
+					canonicalJson([
+						binding.org,
+						binding.connectionId,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				// A registered API transport only carries API operations, so the
+				// plan exists; a missing one is a configuration fault, never a fallback.
+				const plan = plans.get(key);
+				if (!plan) throw new Error("Invalid Resend integration configuration");
+				return Object.freeze({
+					key,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
 	);
 	const first = operations[0];
 	if (!first) throw new Error("Invalid Resend integration configuration");
@@ -254,51 +255,53 @@ export function configuredWriteFixture(
 		]),
 	);
 	const operations = Object.freeze(
-		registration.definition.operations.map((definition) => {
-			if (definition.kind !== "api")
-				throw new Error("Invalid write fixture configuration");
-			const operationDigest = digestText(
-				canonicalJson([
-					org,
-					connection,
-					binding.integrationId,
-					definition.name,
-					bindingDigest,
-				]),
-			);
-			const plan: OperationPlan = Object.freeze({
-				revision: registration.definitionRevision,
-				endpoint: sink,
-				...(loopback ? { fixtureLoopback: true } : {}),
-				method: definition.method,
-				pathTemplate: definition.pathTemplate,
-				...(definition.path
-					? { path: Object.freeze({ ...definition.path }) }
-					: {}),
-				...(definition.query
-					? { query: Object.freeze({ ...definition.query }) }
-					: {}),
-				...(definition.body ? { body: definition.body } : {}),
-				credential: Object.freeze({
-					handle,
-					header: "authorization" as const,
-				}),
-				effectClass: definition.effectClass,
-				mayRequireApproval: definition.approval !== undefined,
-			});
-			return Object.freeze({
-				key: `${binding.integrationId}.${definition.name}`,
-				integrationId: binding.integrationId,
-				operation: definition.name,
-				title: definition.title,
-				description: definition.description,
-				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
-				revision: registration.definitionRevision,
-				plan,
-				registration,
-				definition,
-			}) satisfies ConfiguredApiIntegrationOperation;
-		}),
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api")
+					throw new Error("Invalid write fixture configuration");
+				const operationDigest = digestText(
+					canonicalJson([
+						org,
+						connection,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				const plan: OperationPlan = Object.freeze({
+					revision: registration.definitionRevision,
+					endpoint: sink,
+					...(loopback ? { fixtureLoopback: true } : {}),
+					method: definition.method,
+					pathTemplate: definition.pathTemplate,
+					...(definition.path
+						? { path: Object.freeze({ ...definition.path }) }
+						: {}),
+					...(definition.query
+						? { query: Object.freeze({ ...definition.query }) }
+						: {}),
+					...(definition.body ? { body: definition.body } : {}),
+					credential: Object.freeze({
+						handle,
+						header: "authorization" as const,
+					}),
+					effectClass: definition.effectClass,
+					mayRequireApproval: definition.approval !== undefined,
+				});
+				return Object.freeze({
+					key: `${binding.integrationId}.${definition.name}`,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
 	);
 	const first = operations[0];
 	if (!first) throw new Error("Invalid write fixture configuration");
@@ -312,7 +315,6 @@ export function configuredWriteFixture(
 			credentialHandle === handle ? `Bearer ${secret}` : "",
 	});
 }
-
 
 // First mirrored MCP binding. The endpoint and bearer are server-owned
 // configuration only; the registered integration contains neither.
@@ -414,10 +416,7 @@ export async function configuredVantage(
 	};
 	const markAllUnavailable = () => {
 		for (const definition of registration.definition.operations)
-			available.set(
-				`${registration.definition.id}.${definition.name}`,
-				false,
-			);
+			available.set(`${registration.definition.id}.${definition.name}`, false);
 	};
 	const checkedTool = async (
 		key: string,

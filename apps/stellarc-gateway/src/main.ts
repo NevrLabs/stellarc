@@ -49,13 +49,20 @@ import {
 } from "../../llmgw/src/provider-routing";
 import { approvedWrite } from "../../toolgw/src/approved-write";
 import {
+	type ConfiguredIntegration,
+	type ConfiguredIntegrationOperation,
 	configuredIntegration,
+	configuredVantage,
 	configuredWriteFixture,
 	publicOutput,
 } from "../../toolgw/src/integrations";
 import { mcpGateway } from "../../toolgw/src/mcp";
 import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { issuerTokens } from "./issuer-tokens";
+
+const operationsOf = (
+	entry: ConfiguredIntegration,
+): ConfiguredIntegrationOperation[] => [...entry.operations];
 
 // ponytail: 30 count_tokens admissions per actor per 60 s is the fixed D1
 // ceiling; upgrade path is measured per-org policy/configuration, not a caller knob.
@@ -1119,7 +1126,7 @@ export async function gatewayApp(
 										mcpOperations: canManage
 											? integrations
 													.filter((entry) => entry.org === p.org)
-													.flatMap((entry) => entry.operations)
+													.flatMap(operationsOf)
 													.map((operation) => ({
 														action: operation.scope,
 														integration: operation.integrationId,
@@ -1314,7 +1321,7 @@ export async function gatewayApp(
 										? []
 										: integrations
 												.filter((entry) => entry.org === org)
-												.flatMap((entry) => entry.operations)
+												.flatMap(operationsOf)
 												.filter((operation) =>
 													decision.principal.permissions.includes(
 														operation.scope,

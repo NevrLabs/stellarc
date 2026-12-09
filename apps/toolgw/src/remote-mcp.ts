@@ -126,7 +126,6 @@ function bindResult(
 	return result;
 }
 
-
 /** Copy schema-decoded upstream JSON into plain data, bounded before it is
  * canonicalized or scanned. Class instances produced by schema decoding are
  * data here, never behavior; only own enumerable fields are copied. */
