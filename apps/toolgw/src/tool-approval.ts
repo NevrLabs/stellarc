@@ -132,6 +132,9 @@ type Committed<T> = { refused: Denied } | { value: T };
 
 const hex64 = /^[a-f0-9]{64}$/;
 const ident128 = /^[A-Za-z0-9_.:-]{1,128}$/;
+// Approval ids are uuids: anything else is refused before it reaches a uuid
+// cast, which would surface as a database error instead of the plain refusal.
+const approvalId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const orgName = /^[a-z0-9-]{1,64}$/;
 const positiveInt = (n: unknown) => Number.isInteger(n) && (n as number) > 0;
 
@@ -359,7 +362,7 @@ export function createToolApprovals(
 			!["browser", "machine"].includes(channel)
 		)
 			throw new Denied(400, "invalid_action");
-		if (!ident128.test(String(id)) || !orgName.test(String(org)))
+		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		const outcome = await store.transaction(
 			async (tx): Promise<Committed<void>> => {
@@ -466,7 +469,7 @@ export function createToolApprovals(
 		onWin?: ClaimWin,
 	): Promise<ClaimedPayload> {
 		if (
-			!ident128.test(String(id)) ||
+			!approvalId.test(String(id)) ||
 			!orgName.test(String(org)) ||
 			!ident128.test(String(worker))
 		)
@@ -609,7 +612,7 @@ export function createToolApprovals(
 	) {
 		if (!["succeeded", "failed", "outcome_unknown"].includes(outcome))
 			throw new Denied(400, "invalid_outcome");
-		if (!ident128.test(String(id)) || !orgName.test(String(org)))
+		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		return store.transaction(async (tx) => {
 			const [row] =
@@ -783,7 +786,7 @@ export function createToolApprovals(
 	}
 
 	async function detail(org: string, id: string) {
-		if (!orgName.test(String(org)) || !ident128.test(String(id)))
+		if (!orgName.test(String(org)) || !approvalId.test(String(id)))
 			throw new Denied(400, "invalid_context");
 		const [row] = await store.sql`
 			SELECT id,state,operation,actor,subject,delegation,run_id,dispatch_run_id,projection,created_at,expires_at,(expires_at>clock_timestamp()) AS live,decided_by,decided_at,claimed_by,claimed_at

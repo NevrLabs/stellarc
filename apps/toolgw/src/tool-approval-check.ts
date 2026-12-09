@@ -1368,6 +1368,8 @@ try {
 		assert.ok(!rows.includes("fixture-frozen-args-never-leak"));
 	});
 	// --- S2b: decision authority, keyset paging, dispatch-run lifecycle -------
+	// Earlier groups leave enqueue runs open; the 64-run ceiling is not under test.
+	await owner`UPDATE gw_run SET outcome='completed', terminal_choice=NULL WHERE outcome='running'`;
 	const acceptAgent = await store.createAgent(human, [
 		"mcp:status",
 		"approvals:accept",
@@ -1663,7 +1665,8 @@ try {
 		// approval commit and its finish would.
 		const runId = String((await row(made.id)).run_id);
 		assert.equal((await runOutcome(runId)).outcome, "running");
-		await approvals.reconcile();
+		// 16 runs per pass (bounded); earlier groups left others open.
+		for (let pass = 0; pass < 20; pass++) await approvals.reconcile();
 		assert.equal((await runOutcome(runId)).outcome, "completed");
 		const [done] =
 			await owner`SELECT payload FROM gw_audit WHERE kind='call.completed' AND payload->>'run'=${runId}`;
