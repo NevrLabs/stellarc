@@ -648,7 +648,14 @@ try {
 	const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 	assert.equal(list.status, 200);
 	assert.doesNotMatch(list.text, /stellarc_status/);
-	for (const name of ["skills", "search", "describe", "call", "execute"])
+	for (const name of [
+		"skills",
+		"search",
+		"describe",
+		"call",
+		"execute",
+		"resume",
+	])
 		assert.match(list.text, new RegExp(`"name":"${name}"`), name);
 	const tool = await rpc({
 		jsonrpc: "2.0",
@@ -1032,7 +1039,7 @@ try {
 	const fixtureManageJson = await fixtureManage.json();
 	assert.equal(
 		fixtureManageJson.mcp,
-		"skills, search, describe, call, execute",
+		"skills, search, describe, call, execute, resume",
 	);
 	assert.deepEqual(fixtureManageJson.mcpOperations, []);
 	assert.doesNotMatch(
@@ -1102,7 +1109,7 @@ try {
 		assert.equal(liveManage.status, 200);
 		const liveManageJson = await liveManage.json();
 		// The mounted integration is reached through `call`, never listed.
-		assert.equal(liveManageJson.mcp, "skills, search, describe, call, execute");
+		assert.equal(liveManageJson.mcp, "skills, search, describe, call, execute, resume");
 		assert.doesNotMatch(liveManageJson.mcp, /resend_list_domains/);
 		assert.equal(liveManageJson.mcpOperations.length, 1);
 		assert.match(

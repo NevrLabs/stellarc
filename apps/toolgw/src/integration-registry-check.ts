@@ -165,7 +165,14 @@ const zodExecutionMethods = new Set([
 // caller-supplied non-schema value (`value`, `shape`, `options`, …), writes
 // global state (`meta`, `describe`) or is async. A definition that needs
 // another member adds it here deliberately, with review.
-const zodBuilderMembers = new Set(["array", "max", "string", "strictObject"]);
+const zodBuilderMembers = new Set([
+	"array",
+	"literal",
+	"max",
+	"min",
+	"string",
+	"strictObject",
+]);
 // R4-M1: members that write Zod's global registry (`meta`, `describe`,
 // `register`) or hand out the unfrozen schema internals (`_def`). Banned on
 // every member read and as a destructuring key, like the async set: the
@@ -230,8 +237,10 @@ const memberNamesRead = new Set([
 	"data",
 	"id",
 	"isArray",
+	"literal",
 	"map",
 	"max",
+	"min",
 	"name",
 	"strictObject",
 	"string",
@@ -3181,7 +3190,12 @@ async function main() {
 	);
 	if (coverage.length) printAndExit(coverage);
 
-	assert.equal(registryModule.integrationRegistry.length, 1);
+	assert.deepEqual(
+		registryModule.integrationRegistry.map(
+			(entry: { definition: { id: string } }) => entry.definition.id,
+		),
+		["resend", "write_fixture"],
+	);
 	const registration = registryModule.integrationRegistry[0];
 	assert.equal(registration.definition.id, "resend");
 	assert.match(registration.definitionRevision, sha256Hex);
@@ -3284,25 +3298,62 @@ async function main() {
 			),
 		/definition_integrity/,
 	);
+	// S2b lifts the S1a ban: a tighten-only predicate registers, and it is part
+	// of the pinned definition (its presence changes the descriptor-bound
+	// revision only through the code digest, so a stale digest still refuses).
+	const approvalProbe = {
+		...registration.definition.operations[0],
+		approval: () => "ask" as const,
+	};
+	assert.doesNotThrow(() =>
+		registryModule.createIntegrationRegistry([
+			{
+				modulePath: "apps/toolgw/src/integrations/resend.ts",
+				definition: {
+					...registration.definition,
+					operations: [approvalProbe],
+				},
+			},
+		]),
+	);
+	// A non-function predicate is still refused at registration.
 	assert.throws(
 		() =>
 			registryModule.createIntegrationRegistry([
 				{
-					modulePath: "apps/toolgw/src/integrations/probe.ts",
+					modulePath: "apps/toolgw/src/integrations/resend.ts",
 					definition: {
 						...registration.definition,
-						id: "probe",
-						operations: [
-							{
-								...registration.definition.operations[0],
-								approval: () => "ask" as const,
-							},
-						],
+						operations: [{ ...approvalProbe, approval: "ask" }],
 					},
 				},
 			]),
-		/approval_unsupported/,
-		"S1a registration must refuse approval predicates",
+		/operation:functions/,
+	);
+	// The predicate is invoked synchronously and a thenable result is refused.
+	const approvalRegistration = registryModule.createIntegrationRegistry([
+		{
+			modulePath: "apps/toolgw/src/integrations/resend.ts",
+			definition: {
+				...registration.definition,
+				operations: [
+					{
+						...approvalProbe,
+						approval: () => ({ then: () => undefined }),
+					},
+				],
+			},
+		},
+	])[0];
+	assert.throws(
+		() =>
+			registryModule.invokeIntegrationFunction(
+				approvalRegistration,
+				"listDomains",
+				"approval",
+				{},
+			),
+		/definition_integrity/,
 	);
 
 	// M5/S3: runtime registration must refuse what the type system cannot.

@@ -587,6 +587,8 @@ const probe = (
 			finish: async (id, outcome) => {
 				seen.finished.push([id, outcome]);
 			},
+			credential: async () => "fixture-credential",
+			trace: "",
 			signal: new AbortController().signal,
 			requestId: "pipeline-request",
 			actor: "actor",
@@ -897,8 +899,8 @@ try {
 	const listed = parseReply(await listResponse.text()).result?.tools ?? [];
 	assert.deepEqual(
 		listed.map((tool) => tool.name),
-		["skills", "search", "describe", "call", "execute"],
-		"intermediate tools/list: no direct tools, no resume yet",
+		["skills", "search", "describe", "call", "execute", "resume"],
+		"final tools/list: the six browser-mode meta-tools, no direct tools",
 	);
 	const hints = (readOnly: boolean, idempotent = false) => ({
 		readOnlyHint: readOnly,
@@ -908,7 +910,14 @@ try {
 	});
 	assert.deepEqual(
 		listed.map((tool) => tool.annotations),
-		[hints(true, true), hints(true), hints(true), hints(false), hints(false)],
+		[
+			hints(true, true),
+			hints(true),
+			hints(true),
+			hints(false),
+			hints(false),
+			hints(false),
+		],
 	);
 	assert.deepEqual(
 		listed.map((tool) => tool._meta),
@@ -916,6 +925,7 @@ try {
 			undefined,
 			undefined,
 			undefined,
+			{ "anthropic/maxResultSizeChars": 500_000 },
 			{ "anthropic/maxResultSizeChars": 500_000 },
 			{ "anthropic/maxResultSizeChars": 500_000 },
 		],
@@ -1143,6 +1153,7 @@ try {
 		"describe",
 		"call",
 		"execute",
+		"resume",
 	]);
 	const grantedToolList = (
 		await wire(granted, "", undefined, {}, "tools/list")

@@ -76,9 +76,9 @@ export function mcpGateway(
 			: [];
 	const operations = configured.flatMap((entry) => [...entry.operations]);
 	// Each integration resolves only its own credential handles.
-	const resolveCredential = async (handle: string, signal: AbortSignal) => {
+	const resolveCredential = async (handle: string, _signal: AbortSignal) => {
 		for (const entry of configured) {
-			const value = await entry.resolveCredential(handle, signal);
+			const value = await entry.resolveCredential(handle);
 			if (value) return value;
 		}
 		return "";
