@@ -457,7 +457,10 @@ try {
 			jsonrpc: "2.0",
 			id: 2,
 			method: "tools/call",
-			params: { name: "stellarc_status", arguments: {} },
+			params: {
+				name: "call",
+				arguments: { calls: { path: "tools.stellarc.status", input: {} } },
+			},
 		},
 		{ ...rpc, "mcp-session-id": session },
 	);
@@ -603,17 +606,54 @@ try {
 				jsonrpc: "2.0",
 				id: 4,
 				method: "tools/call",
-				params: { name: "resend_list_domains", arguments: {} },
+				params: {
+					name: "call",
+					arguments: { calls: { path: "tools.resend.listDomains", input: {} } },
+				},
 			},
 			{ ...rpc, "mcp-session-id": id },
 		);
 		return response.text();
 	};
+	// Integration operations are reached through the meta-tools, so what a
+	// caller can see is what `search` and `describe` return for it.
+	const meta = async (
+		key: Key,
+		id: string,
+		name: string,
+		args: unknown,
+		more: HeadersInit = {},
+	) => {
+		const response = await request(
+			key,
+			"/mcp",
+			{
+				jsonrpc: "2.0",
+				id: 8,
+				method: "tools/call",
+				params: { name, arguments: args },
+			},
+			{ ...rpc, ...more, "mcp-session-id": id },
+		);
+		return response.text();
+	};
 	assert.doesNotMatch(
 		await (await listTools(tool, session)).text(),
-		/resend_list_domains/,
+		/resend_list_domains|resend\.listDomains/,
 	);
-	await lookup(tool, session);
+	assert.doesNotMatch(
+		await meta(tool, session, "search", { query: "resend" }),
+		/resend/,
+	);
+	assert.doesNotMatch(
+		await meta(tool, session, "describe", {
+			paths: ["tools.resend.listDomains"],
+		}),
+		/Promise<\{ domains/,
+	);
+	const hiddenCall = await lookup(tool, session);
+	assert.match(hiddenCall, /UnknownTool/);
+	assert.doesNotMatch(hiddenCall, /domain-fixture/);
 	assert.equal(toolSends, 0);
 	const integration = configuredIntegration({
 		GATEWAY_RESEND_ORG: "alpha",
@@ -648,9 +688,20 @@ try {
 	]);
 	const reader = await store.issue("operator", readerId);
 	const readerSession = await openSession(reader);
-	assert.match(
+	assert.doesNotMatch(
 		await (await listTools(reader, readerSession)).text(),
-		/resend_list_domains/,
+		/resend_list_domains|resend\.listDomains/,
+		"operations are never direct tools",
+	);
+	assert.match(
+		await meta(reader, readerSession, "search", { query: "resend" }),
+		/tools\.resend\.listDomains/,
+	);
+	assert.match(
+		await meta(reader, readerSession, "describe", {
+			paths: ["tools.resend.listDomains"],
+		}),
+		/Promise<\{ domains: \{ id: string; name: string \}\[\] \}>/,
 	);
 	assert.equal(toolSends, 0);
 	const result = await lookup(reader, readerSession);
@@ -669,10 +720,10 @@ try {
 	await owner`UPDATE gw_principal SET permissions=${owner.json(["mcp:status", listDomains.scope])} WHERE id=${outsider.principal}`;
 	const outsiderSession = await openSession(outsider);
 	assert.doesNotMatch(
-		await (await listTools(outsider, outsiderSession)).text(),
-		/resend_list_domains/,
+		await meta(outsider, outsiderSession, "search", { query: "resend" }),
+		/resend/,
 	);
-	await lookup(outsider, outsiderSession);
+	assert.match(await lookup(outsider, outsiderSession), /UnknownTool/);
 	assert.equal(toolSends, 1);
 	console.log("PASS toolgw-approved-registry-read-and-scope");
 
@@ -793,8 +844,19 @@ try {
 	assert.equal(delegatedList.status, 200);
 	assert.doesNotMatch(
 		await delegatedList.text(),
-		/resend_list_domains/,
+		/resend_list_domains|resend\.listDomains/,
 		"a delegated caller must not see the operation",
+	);
+	assert.doesNotMatch(
+		await meta(
+			coder,
+			delegatedSession,
+			"search",
+			{ query: "resend" },
+			underDelegation,
+		),
+		/resend/,
+		"a delegated caller must not discover the operation",
 	);
 	const delegatedCall = await request(
 		coder,
@@ -803,13 +865,16 @@ try {
 			jsonrpc: "2.0",
 			id: 7,
 			method: "tools/call",
-			params: { name: "resend_list_domains", arguments: {} },
+			params: {
+				name: "call",
+				arguments: { calls: { path: "tools.resend.listDomains", input: {} } },
+			},
 		},
 		delegatedHeaders,
 	);
 	const delegatedCallText = await delegatedCall.text();
 	assert.doesNotMatch(delegatedCallText, /domain-fixture|not public/);
-	assert.match(delegatedCallText, /error|denied|not found|unavailable/i);
+	assert.match(delegatedCallText, /UnknownTool/);
 	assert.equal(toolSends, 2, "a delegated direct call must not reach Resend");
 	const delegatedProgram = envelope(
 		await execute(

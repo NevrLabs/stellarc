@@ -29,9 +29,6 @@ const endpoint = Object.freeze({
 const credentialHandle = "resend";
 const digestText = (text: string) =>
 	createHash("sha256").update(text).digest("hex");
-const compatibilityToolNames: ReadonlyMap<string, string> = new Map([
-	["resend.listDomains", "resend_list_domains"],
-]);
 const planOf = (operation: ApiOperation): OperationPlan =>
 	Object.freeze({
 		revision: registration.definitionRevision,
@@ -67,7 +64,6 @@ const plans: ReadonlyMap<string, OperationPlan> = Object.freeze(
 
 export type ConfiguredIntegrationOperation = Readonly<{
 	key: string;
-	toolName: string;
 	integrationId: string;
 	operation: string;
 	title: string;
@@ -112,16 +108,11 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 			binding.fixtureLoopback ?? false,
 		]),
 	);
-	const toolNames = new Set<string>();
 	const operations = Object.freeze(
 		registration.definition.operations.map((definition) => {
 			if (definition.kind !== "api")
 				throw new Error("Invalid Resend integration configuration");
 			const key = `${binding.integrationId}.${definition.name}`;
-			const toolName = compatibilityToolNames.get(key) ?? key.replace(".", "_");
-			if (toolNames.has(toolName))
-				throw new Error("Invalid Resend integration configuration");
-			toolNames.add(toolName);
 			const operationDigest = digestText(
 				canonicalJson([
 					binding.org,
@@ -137,7 +128,6 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 			if (!plan) throw new Error("Invalid Resend integration configuration");
 			return Object.freeze({
 				key,
-				toolName,
 				integrationId: binding.integrationId,
 				operation: definition.name,
 				title: definition.title,

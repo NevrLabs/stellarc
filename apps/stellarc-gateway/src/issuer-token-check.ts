@@ -1119,7 +1119,12 @@ try {
 						jsonrpc: "2.0",
 						id: 2,
 						method: "tools/call",
-						params: { name: "stellarc_status", arguments: {} },
+						params: {
+							name: "call",
+							arguments: {
+								calls: { path: "tools.stellarc.status", input: {} },
+							},
+						},
 					}),
 				}),
 			);
@@ -3714,7 +3719,12 @@ try {
 						jsonrpc: "2.0",
 						id: 2,
 						method: "tools/call",
-						params: { name: "stellarc_status", arguments: {} },
+						params: {
+							name: "call",
+							arguments: {
+								calls: { path: "tools.stellarc.status", input: {} },
+							},
+						},
 					}),
 				);
 				const pending = gw.handler(
@@ -3847,7 +3857,12 @@ try {
 								jsonrpc: "2.0",
 								id: 2,
 								method: "tools/call",
-								params: { name: listDomains.toolName, arguments: {} },
+								params: {
+									name: "call",
+									arguments: {
+										calls: { path: "tools.resend.listDomains", input: {} },
+									},
+								},
 							}),
 						}),
 					);
