@@ -237,13 +237,17 @@ const server = Bun.serve({
 											},
 										],
 									};
-					if (mode === "reflect-secret")
+					if (mode === "reflect-secret" || mode === "reflect-envelope-secret")
 						reflectedAuth = request.headers.get("authorization");
+					const text =
+						mode === "reflect-envelope-secret"
+							? (request.headers.get("authorization") ?? "missing")
+							: JSON.stringify(value);
 					return Response.json({
 						jsonrpc: "2.0",
 						id: message.id,
 						result: {
-							content: [{ type: "text", text: JSON.stringify(value) }],
+							content: [{ type: "text", text }],
 							structuredContent: value,
 						},
 					});
@@ -660,6 +664,8 @@ const assertNoVantageSecret = (value: unknown) => {
 };
 const upstreamCallCount = () =>
 	seen.filter((entry) => entry.method === "tools/call").length;
+const upstreamListCount = () =>
+	seen.filter((entry) => entry.method === "tools/list").length;
 
 // Warm the lazy MCP layer once, as the existing surface probe does.
 const [hiddenProbe, hiddenInvocation] = probe([]);
@@ -677,6 +683,7 @@ await mirroredGateway.handler(
 	hiddenInvocation,
 );
 
+const beforeHiddenLists = upstreamListCount();
 const hiddenSearch = await direct(hiddenInvocation, "search", {
 	query: "vantage",
 });
@@ -716,6 +723,11 @@ assert.equal(
 	"UnknownTool",
 );
 assert.equal(upstreamCallCount(), beforeHiddenCalls);
+assert.equal(
+	upstreamListCount(),
+	beforeHiddenLists,
+	"a caller with no mirrored grant never causes upstream discovery",
+);
 assert.equal(hiddenProbe.authorizations.length, 0, "hidden call admits no run");
 passLine(
 	"mirrored-hidden-and-unknown-answer-identically-without-auth-or-upstream",
@@ -914,6 +926,7 @@ passLine("mirrored-four-field-drift-refuses-list-and-dispatch");
 console.log("STAGE mirrored reflection and failure opacity");
 const failureModes = [
 	"reflect-secret",
+	"reflect-envelope-secret",
 	"call-hostile",
 	"bad-structured",
 	"drift-after-output",

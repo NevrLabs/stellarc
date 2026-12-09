@@ -426,11 +426,9 @@ export async function configuredVantage(
 		let tools: readonly McpSchema.Tool[];
 		try {
 			tools = await remote.listTools(signal);
-		} catch (error) {
+		} catch {
 			available.set(key, false);
-			throw error instanceof Error && error.name === "TypeError"
-				? new Error("remote_unavailable")
-				: new Error("remote_unavailable");
+			throw new Error("remote_unavailable");
 		}
 		const tool = verifiedTool(tools, definition);
 		available.set(key, tool !== undefined);
