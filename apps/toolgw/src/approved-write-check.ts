@@ -719,6 +719,24 @@ try {
 	assert.deepEqual(foreign, { status: "unavailable", reason: "not_found" });
 	assert.deepEqual(unknownId, foreign, "unknown looks like someone else's");
 	assert.deepEqual(malformed, foreign, "malformed looks like unknown");
+	// Each ownership column must refuse on its own: the row names the caller
+	// in one column and someone else in the other.
+	for (const [actorCol, subjectCol] of [
+		[other, undefined],
+		[undefined, other],
+	]) {
+		const split = await startS2b("split-owner-note");
+		if (actorCol)
+			await owner`UPDATE gw_tool_approval SET actor=${actorCol} WHERE id=${split.id}`;
+		if (subjectCol)
+			await owner`UPDATE gw_tool_approval SET subject=${subjectCol} WHERE id=${split.id}`;
+		assert.deepEqual(
+			await write.outcomeOf(s2bCredential.raw, split.id),
+			foreign,
+			"a half-owned approval answers like an unknown one",
+		);
+		await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE id=${split.id}`;
+	}
 	const declined = await startS2b("declined-note");
 	await approvals.decide(declined.id, org, operator, "decline", "browser");
 	assert.deepEqual(await write.outcomeOf(s2bCredential.raw, declined.id), {

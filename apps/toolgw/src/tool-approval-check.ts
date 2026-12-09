@@ -1489,6 +1489,20 @@ try {
 			"not_found",
 		);
 		await untouched(delegated.id);
+		// Own means actor AND subject: either one alone naming the decider
+		// is not enough (each guard must hold by itself).
+		for (const [actor, subject] of [
+			[otherAgent, acceptAgent],
+			[acceptAgent, otherAgent],
+		]) {
+			const split = await enqueueFor(acceptAgent);
+			await owner`UPDATE gw_tool_approval SET actor=${actor}, subject=${subject} WHERE id=${split.id}`;
+			await rejects(
+				approvals.decide(split.id, "alpha", acceptAgent, "cancel", "machine"),
+				"not_found",
+			);
+			await untouched(split.id);
+		}
 		await approvals.decide(mine.id, "alpha", acceptAgent, "cancel", "machine");
 		assert.equal((await row(mine.id)).state, "cancelled");
 		const [done] =
