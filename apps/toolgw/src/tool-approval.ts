@@ -15,16 +15,17 @@ import { Denied } from "../../../packages/core-auth/src/store";
  *            approved -> dispatching (exactly one winner) -> succeeded | failed | outcome_unknown
  *
  * Contract:
- * - Runtime never creates or migrates; `toolApprovalSchema` is applied by the
- *   owner only. INSERT/UPDATE on gw_tool_approval is granted to the runtime
- *   role, schema DDL is not.
+ * - Runtime never creates or migrates; `toolApprovalSchema` (owned by
+ *   packages/core-auth) is applied by the owner only. INSERT/UPDATE on
+ *   gw_tool_approval is granted to the runtime role, schema DDL is not.
  * - `enqueue` context values MUST come from a store.authorize()-verified
  *   admission (org/actor/subject/delegation/runId), never client headers.
  * - Full frozen args live only inside an AES-256-GCM envelope bound (AAD) to
  *   the digest of the verified context + frozen identity. `projection` is the
  *   redacted human view and must never contain args or secrets.
- * - `decide` authority is a verified enabled human principal in the row's org;
- *   there is no caller-supplied boolean.
+ * - `decide` authority is enforced under the row lock from the decider's own
+ *   kind/origin/permissions and the channel (browser or machine); there is no
+ *   caller-supplied boolean.
  * - `claim` releases the payload to exactly one winner across processes
  *   (advisory-locked transaction + conditional state UPDATE). Losers/replays
  *   never decrypt. The recheck callback runs INSIDE the claim transaction
@@ -39,32 +40,6 @@ import { Denied } from "../../../packages/core-auth/src/store";
  */
 
 export type GatewayStore = ReturnType<typeof gatewayStore>;
-
-export const toolApprovalSchema = `
-CREATE TABLE IF NOT EXISTS gw_tool_approval(
-	id uuid PRIMARY KEY,
-	org text NOT NULL,
-	actor text NOT NULL,
-	subject text NOT NULL,
-	delegation text,
-	run_id text NOT NULL,
-	operation text NOT NULL,
-	binding text NOT NULL,
-	request_digest text NOT NULL,
-	context_digest text NOT NULL,
-	projection jsonb NOT NULL,
-	envelope text NOT NULL,
-	state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','declined','cancelled','dispatching','succeeded','failed','outcome_unknown','expired')),
-	expires_at timestamptz NOT NULL,
-	decided_by text,
-	decided_at timestamptz,
-	claimed_by text,
-	claimed_at timestamptz,
-	created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-	updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
-);
-CREATE INDEX IF NOT EXISTS gw_tool_approval_queue ON gw_tool_approval(org,created_at) WHERE state IN ('pending','approved');
-`;
 
 export type ToolApprovalState =
 	| "pending"
@@ -115,7 +90,25 @@ export type ClaimedPayload = {
 	context: ApprovalContext;
 	identity: FrozenIdentity;
 	args: unknown;
+	/** The run created by the winning claim; `context.runId` stays the
+	 * enqueue run (provenance). Absent when no `onWin` was supplied. */
+	dispatchRunId?: string;
 };
+
+export type DecisionChannel = "browser" | "machine";
+
+/** Runs inside the claim transaction, after exactly one winner and before
+ * commit. Returns the dispatch run id; a throw rolls the whole claim back. */
+export type ClaimWin = (
+	tx: TransactionSql,
+	row: {
+		org: string;
+		actor: string;
+		subject: string;
+		runId: string;
+		operation: string;
+	},
+) => Promise<string>;
 
 export type ClaimRecheck = (
 	tx: TransactionSql,
@@ -357,21 +350,54 @@ export function createToolApprovals(
 	async function decide(
 		id: string,
 		org: string,
-		human: string,
+		decider: string,
 		action: "accept" | "decline" | "cancel",
+		channel: DecisionChannel,
 	) {
-		if (!["accept", "decline", "cancel"].includes(action))
+		if (
+			!["accept", "decline", "cancel"].includes(action) ||
+			!["browser", "machine"].includes(channel)
+		)
 			throw new Denied(400, "invalid_action");
 		if (!ident128.test(String(id)) || !orgName.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		const outcome = await store.transaction(
 			async (tx): Promise<Committed<void>> => {
+				const [who] =
+					await tx`SELECT kind,origin,permissions FROM gw_principal WHERE id=${decider} AND org=${org} AND enabled=true`;
+				// A browser decider is judged before the row is looked at, so a
+				// caller without browser authority gets one answer for every id.
+				// An issuer-synced human (origin stellarc-auth) is never browser
+				// authority.
+				if (
+					channel === "browser" &&
+					(who?.kind !== "human" || who.origin !== "local")
+				)
+					throw new Denied(403, "human_required");
 				const [row] =
 					await tx`SELECT *, (expires_at>clock_timestamp()) AS live FROM gw_tool_approval WHERE id=${id} FOR UPDATE`;
 				if (!row || row.org !== org) throw new Denied(404, "not_found");
-				const [decider] =
-					await tx`SELECT kind FROM gw_principal WHERE id=${human} AND org=${org} AND enabled=true`;
-				if (decider?.kind !== "human") throw new Denied(403, "human_required");
+				if (channel === "machine") {
+					// Own, undelegated approvals only; anyone else's gets the
+					// answer an unknown id gets, before any permission is read.
+					if (
+						!who ||
+						row.actor !== decider ||
+						row.subject !== decider ||
+						row.delegation !== null
+					)
+						throw new Denied(404, "not_found");
+					if (action === "decline") throw new Denied(403, "forbidden");
+					// Local agent accept needs the exact human-granted permission;
+					// anything else on this channel is a withdrawal by the owner.
+					if (
+						action === "accept" &&
+						(who.kind !== "agent" ||
+							who.origin !== "local" ||
+							!(who.permissions as string[]).includes("approvals:accept"))
+					)
+						throw new Denied(403, "forbidden");
+				}
 				// N1: expiry authority is the DB clock, not the app clock.
 				if (row.state === "expired" || row.live !== true) {
 					if (row.state === "pending" || row.state === "approved")
@@ -379,8 +405,12 @@ export function createToolApprovals(
 					// F1: commit the expired transition + audit, then deny.
 					return { refused: new Denied(410, "expired") };
 				}
-				// Cancel may withdraw a grant until the same row is claimed for dispatch.
-				const cancellable = action === "cancel" && row.state === "approved";
+				// A browser cancel may withdraw a grant until the same row is
+				// claimed for dispatch; a machine cancel only while pending.
+				const cancellable =
+					action === "cancel" &&
+					row.state === "approved" &&
+					channel === "browser";
 				if (row.state !== "pending" && !cancellable)
 					throw new Denied(409, "already_decided");
 				const next =
@@ -389,6 +419,7 @@ export function createToolApprovals(
 						: action === "decline"
 							? "declined"
 							: "cancelled";
+				const deciderKind = who.kind as string;
 				await audited(
 					tx,
 					org,
@@ -397,7 +428,7 @@ export function createToolApprovals(
 					row.subject,
 					row.run_id,
 					"",
-					{ approval: id, human, action },
+					{ approval: id, decider, deciderKind, channel, action },
 				);
 				// N1: guard the acceptance with the DB-time predicate — an
 				// audit wait that crosses the deadline must never release
@@ -405,7 +436,7 @@ export function createToolApprovals(
 				// record of the attempt; the miss below persists the F1
 				// expired transition instead.
 				const [accepted] =
-					await tx`UPDATE gw_tool_approval SET state=${next}, decided_by=${human}, decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state=${row.state} AND expires_at>clock_timestamp() RETURNING id`;
+					await tx`UPDATE gw_tool_approval SET state=${next}, decided_by=${decider}, decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state=${row.state} AND expires_at>clock_timestamp() RETURNING id`;
 				if (!accepted) {
 					await markExpired(tx, id, org, row.actor, row.subject, row.run_id);
 					// F1: commit the expired transition + audit, then deny.
@@ -419,7 +450,7 @@ export function createToolApprovals(
 					row.subject,
 					row.run_id,
 					"",
-					{ approval: id, human },
+					{ approval: id, decider, deciderKind, channel },
 				);
 				return { value: undefined };
 			},
@@ -432,6 +463,7 @@ export function createToolApprovals(
 		org: string,
 		worker: string,
 		recheck: ClaimRecheck,
+		onWin?: ClaimWin,
 	): Promise<ClaimedPayload> {
 		if (
 			!ident128.test(String(id)) ||
@@ -515,6 +547,23 @@ export function createToolApprovals(
 					// F1: commit the expired transition + audit, then deny.
 					return { refused: new Denied(410, "expired") };
 				}
+				// Only the single winner reaches here. The dispatch run is made
+				// in this transaction: if admission refuses, the claim rolls
+				// back and the row stays approved with nothing released.
+				const dispatchRunId = onWin
+					? await onWin(tx, {
+							org: row.org,
+							actor: row.actor,
+							subject: row.subject,
+							runId: row.run_id,
+							operation: row.operation,
+						})
+					: undefined;
+				if (dispatchRunId !== undefined) {
+					if (!ident128.test(String(dispatchRunId)))
+						throw new Denied(500, "integrity_failure");
+					await tx`UPDATE gw_tool_approval SET dispatch_run_id=${dispatchRunId} WHERE id=${id}`;
+				}
 				await audited(
 					tx,
 					org,
@@ -523,7 +572,12 @@ export function createToolApprovals(
 					row.subject,
 					row.run_id,
 					"",
-					{ approval: id, worker, externalEffect: "possible" },
+					{
+						approval: id,
+						worker,
+						externalEffect: "possible",
+						dispatch_run_id: dispatchRunId ?? "",
+					},
 				);
 				return {
 					value: {
@@ -538,6 +592,7 @@ export function createToolApprovals(
 						},
 						identity: released.identity,
 						args: released.args,
+						...(dispatchRunId === undefined ? {} : { dispatchRunId }),
 					},
 				};
 			},
@@ -565,6 +620,7 @@ export function createToolApprovals(
 			if (row.claimed_by !== worker) throw new Denied(403, "claim_owner");
 			if (row.state === outcome) return;
 			if (row.state !== "dispatching") throw new Denied(409, "not_reportable");
+			const dispatchRunId: string | null = row.dispatch_run_id ?? null;
 			await audited(
 				tx,
 				org,
@@ -573,11 +629,28 @@ export function createToolApprovals(
 				row.subject,
 				row.run_id,
 				"",
-				outcome === "outcome_unknown"
-					? { approval: id, worker, externalEffect: "unknown" }
-					: { approval: id, worker },
+				{
+					approval: id,
+					worker,
+					dispatch_run_id: dispatchRunId ?? "",
+					...(outcome === "outcome_unknown"
+						? { externalEffect: "unknown" }
+						: {}),
+				},
 			);
 			await tx`UPDATE gw_tool_approval SET state=${outcome}, updated_at=clock_timestamp() WHERE id=${id} AND state='dispatching'`;
+			// Persist the run's terminal choice with the report, so a crash
+			// after this commit settles it as reported, not as a lease expiry.
+			if (dispatchRunId)
+				await store.chooseTerminal(
+					tx,
+					dispatchRunId,
+					outcome === "succeeded"
+						? "completed"
+						: outcome === "failed"
+							? "failed"
+							: "interrupted",
+				);
 		});
 	}
 
@@ -604,13 +677,14 @@ export function createToolApprovals(
 			});
 		const stale =
 			await store.sql`SELECT id,org FROM gw_tool_approval WHERE state='dispatching' AND claimed_at+(${bounds.claimLeaseSeconds}*interval '1 second')<=clock_timestamp() ORDER BY claimed_at LIMIT 64`;
-		for (const row of stale)
-			await store.transaction(async (tx) => {
+		for (const row of stale) {
+			const dispatchRunId = await store.transaction(async (tx) => {
 				// F2: same proof-first shape — a stale candidate that lost the
 				// race (row already transitioned) must never gain an audit.
 				const winner =
-					await tx`UPDATE gw_tool_approval SET state='outcome_unknown', updated_at=clock_timestamp() WHERE id=${row.id} AND state='dispatching' AND claimed_at+(${bounds.claimLeaseSeconds}*interval '1 second')<=clock_timestamp() RETURNING actor,subject,run_id`;
-				if (!winner.length) return;
+					await tx`UPDATE gw_tool_approval SET state='outcome_unknown', updated_at=clock_timestamp() WHERE id=${row.id} AND state='dispatching' AND claimed_at+(${bounds.claimLeaseSeconds}*interval '1 second')<=clock_timestamp() RETURNING actor,subject,run_id,dispatch_run_id`;
+				if (!winner.length) return null;
+				const dispatch: string | null = winner[0].dispatch_run_id ?? null;
 				await audited(
 					tx,
 					row.org,
@@ -619,32 +693,91 @@ export function createToolApprovals(
 					winner[0].subject,
 					winner[0].run_id,
 					"",
-					{ approval: row.id, externalEffect: "unknown", recovered: "true" },
+					{
+						approval: row.id,
+						externalEffect: "unknown",
+						recovered: "true",
+						dispatch_run_id: dispatch ?? "",
+					},
 				);
+				// The effect is unknown: the dispatch run is interrupted, and
+				// that choice commits with the row so a crash below still
+				// settles it (store.recover finishes a chosen terminal at once).
+				if (dispatch) await store.chooseTerminal(tx, dispatch, "interrupted");
+				return dispatch;
 			});
+			if (dispatchRunId)
+				try {
+					await store.finish(dispatchRunId, "interrupted");
+				} catch {
+					// Retained terminal choice: store.recover() retries it.
+				}
+		}
 	}
+
+	// A committed approval row means the enqueue run's work is over and no
+	// external effect was possible: a run still open after a crash between
+	// enqueue commit and its own finish is completed here.
+	async function reconcile() {
+		const open =
+			await store.sql`SELECT r.id FROM gw_run r JOIN gw_tool_approval a ON a.run_id=r.id::text WHERE r.outcome='running' ORDER BY r.started_at LIMIT 16`;
+		for (const run of open)
+			try {
+				await store.finish(run.id, "completed");
+			} catch (error) {
+				if (!(error instanceof Denied && error.status === 409)) throw error;
+			}
+	}
+
+	// Keyset cursor over (created_at, id), newest first. The timestamp travels
+	// as PostgreSQL text at microsecond precision: a JS Date would round it and
+	// skip rows that share a millisecond.
+	const cursorOf = (row: { cursor_at: string; id: string }) =>
+		Buffer.from(JSON.stringify([row.cursor_at, row.id])).toString("base64url");
+	const parseCursor = (cursor: unknown): [string, string] => {
+		try {
+			const [at, id] = JSON.parse(
+				Buffer.from(String(cursor), "base64url").toString("utf8"),
+			);
+			if (
+				typeof at === "string" &&
+				/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(at) &&
+				typeof id === "string" &&
+				/^[0-9a-f-]{36}$/.test(id)
+			)
+				return [at, id];
+		} catch {
+			// fall through
+		}
+		throw new Denied(400, "invalid_page");
+	};
 
 	async function queue(
 		org: string,
-		opts: { limit?: number; before?: Date } = {},
+		opts: { limit?: number; before?: string; all?: boolean } = {},
 	) {
 		if (!orgName.test(String(org))) throw new Denied(400, "invalid_page");
 		const limit = opts.limit ?? 25;
 		if (!Number.isInteger(limit) || limit < 1 || limit > 50)
 			throw new Denied(400, "invalid_page");
+		const after =
+			opts.before === undefined ? undefined : parseCursor(opts.before);
 		const rows = await store.sql`
-			SELECT id,state,operation,actor,subject,run_id,projection,created_at,expires_at
+			SELECT id,state,operation,actor,subject,run_id,dispatch_run_id,projection,created_at,expires_at,
+				to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
 			FROM gw_tool_approval
-			WHERE org=${org} AND state IN ('pending','approved')
-				${opts.before ? store.sql`AND created_at < ${opts.before}` : store.sql``}
-			ORDER BY created_at DESC
+			WHERE org=${org}
+				${opts.all ? store.sql`` : store.sql`AND state IN ('pending','approved')`}
+				${after ? store.sql`AND (created_at,id) < (${after[0]}::timestamptz,${after[1]}::uuid)` : store.sql``}
+			ORDER BY created_at DESC, id DESC
 			LIMIT ${limit + 1}`;
 		const page = rows.slice(0, limit);
+		const last = page[page.length - 1];
 		return {
-			rows: page,
+			rows: page.map(({ cursor_at: _cursor, ...rest }) => rest),
 			next:
-				rows.length > limit
-					? new Date(page[page.length - 1].created_at)
+				rows.length > limit && last
+					? cursorOf({ cursor_at: last.cursor_at, id: last.id })
 					: undefined,
 		};
 	}
@@ -653,7 +786,7 @@ export function createToolApprovals(
 		if (!orgName.test(String(org)) || !ident128.test(String(id)))
 			throw new Denied(400, "invalid_context");
 		const [row] = await store.sql`
-			SELECT id,state,operation,actor,subject,delegation,run_id,projection,created_at,expires_at,decided_by,decided_at,claimed_by,claimed_at
+			SELECT id,state,operation,actor,subject,delegation,run_id,dispatch_run_id,projection,created_at,expires_at,decided_by,decided_at,claimed_by,claimed_at
 			FROM gw_tool_approval WHERE id=${id} AND org=${org}`;
 		if (!row) throw new Denied(404, "not_found");
 		return row;
@@ -666,6 +799,7 @@ export function createToolApprovals(
 		claim,
 		report,
 		recover,
+		reconcile,
 		queue,
 		detail,
 	});
