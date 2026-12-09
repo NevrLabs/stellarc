@@ -797,13 +797,12 @@ try {
 	// report() 409 after recovery already classified the row still settles the run.
 	const recovered = await startS2b("recovered-note");
 	await accept(recovered.id);
-	let recoveredRunId: string | undefined;
 	const holdBody = '{"note":"recovered-note"}';
 	heldSinkBodies.add(holdBody);
 	const landed = waitForSinkBody(holdBody);
 	const slow = write.outcomeOf(s2bCredential.raw, recovered.id);
 	await landed;
-	recoveredRunId = String((await detail(recovered.id)).dispatch_run_id);
+	const recoveredRunId = String((await detail(recovered.id)).dispatch_run_id);
 	await owner`UPDATE gw_tool_approval SET claimed_at=clock_timestamp()-interval '10 minutes' WHERE id=${recovered.id}`;
 	await approvals.recover();
 	assert.equal(await state(recovered.id), "outcome_unknown");

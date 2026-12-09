@@ -350,7 +350,7 @@ export function approvedWrite(
 		return { outcome, output };
 	}
 
-	const describe = (row: Record<string, unknown>) => ({
+	const summarize = (row: Record<string, unknown>) => ({
 		requestId: String(row.id),
 		expiresAt: new Date(row.expires_at as string | Date).toISOString(),
 		invocation: row.projection,
@@ -398,7 +398,7 @@ export function approvedWrite(
 		const done = settled(row.state);
 		if (done) return done;
 		if (row.live !== true) return unavailable("expired");
-		if (row.state === "pending") return { status: "pending", ...describe(row) };
+		if (row.state === "pending") return { status: "pending", ...summarize(row) };
 		try {
 			const { outcome, output } = await dispatch(raw, id, options, {
 				resumeRequest,

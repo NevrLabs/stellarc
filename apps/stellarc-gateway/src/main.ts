@@ -302,8 +302,7 @@ export async function gatewayApp(
 				? Buffer.from(approvalKeyText, "base64")
 				: undefined;
 		if (
-			!decoded ||
-			decoded.byteLength !== 32 ||
+			decoded?.byteLength !== 32 ||
 			decoded.toString("base64") !== approvalKeyText
 		)
 			throw new Error("Invalid approval key configuration");

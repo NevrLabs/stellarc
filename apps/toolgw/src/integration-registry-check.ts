@@ -3324,7 +3324,7 @@ async function main() {
 					modulePath: "apps/toolgw/src/integrations/resend.ts",
 					definition: {
 						...registration.definition,
-						operations: [{ ...approvalProbe, approval: "ask" }],
+						operations: [{ ...approvalProbe, approval: "ask" as never }],
 					},
 				},
 			]),
@@ -3339,7 +3339,7 @@ async function main() {
 				operations: [
 					{
 						...approvalProbe,
-						approval: () => ({ then: () => undefined }),
+						approval: (() => Promise.resolve("ask")) as never,
 					},
 				],
 			},

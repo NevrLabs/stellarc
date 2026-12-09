@@ -1442,7 +1442,7 @@ try {
 			await resume(asAccepting, first),
 			await resume(asAccepting, unknownId),
 			await resume(asAccepting, "not-a-request-id"),
-		].map((text) => (/unavailable[^"]*"?[^]*?not_found/.exec(text) ?? [text])[0]);
+		].map((text) => (/unavailable[\s\S]*?not_found/.exec(text) ?? [text])[0]);
 		assert.equal(new Set(answers).size, 1, answers.join(" | "));
 		assert.match(answers[0], /not_found/);
 
