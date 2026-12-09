@@ -335,7 +335,15 @@ try {
 	assert.equal(await resume(ambiguous.id), "outcome_unknown");
 	await assert.rejects(resume(ambiguous.id), { reason: "not_claimable" });
 	assert.equal(await state(ambiguous.id), "outcome_unknown");
-	const ambiguousRun = (await approvals.detail(org, ambiguous.id)).run_id;
+	// The dispatch run (not the enqueue run, which finished when the approval
+	// committed) carries the uncertain outcome.
+	const ambiguousDetail = await approvals.detail(org, ambiguous.id);
+	const ambiguousRun = ambiguousDetail.dispatch_run_id;
+	assert.ok(ambiguousRun, "a claimed approval has a dispatch run");
+	assert.notEqual(ambiguousRun, ambiguousDetail.run_id);
+	const [ambiguousEnqueue] =
+		await owner`SELECT outcome FROM gw_run WHERE id=${ambiguousDetail.run_id}`;
+	assert.equal(ambiguousEnqueue.outcome, "completed");
 	const terminal = await owner`
 		SELECT r.outcome, a.kind, a.payload->>'externalEffect' AS effect
 		FROM gw_run r JOIN gw_audit a ON a.payload->>'run'=r.id::text
@@ -359,7 +367,7 @@ try {
 	const delayedApproval = await approvals.detail(org, delayed.id);
 	assert.equal(delayedApproval.state, "failed");
 	const [delayedRun] =
-		await owner`SELECT outcome FROM gw_run WHERE id=${delayedApproval.run_id}`;
+		await owner`SELECT outcome FROM gw_run WHERE id=${delayedApproval.dispatch_run_id}`;
 	assert.equal(delayedRun.outcome, "failed");
 	await assert.rejects(resume(delayed.id), { reason: "not_claimable" });
 	assert.equal(sends, 2);
@@ -381,7 +389,7 @@ try {
 	const unresolvableApproval = await approvals.detail(org, unresolvable.id);
 	assert.equal(unresolvableApproval.state, "failed");
 	const [unresolvableRun] =
-		await owner`SELECT outcome FROM gw_run WHERE id=${unresolvableApproval.run_id}`;
+		await owner`SELECT outcome FROM gw_run WHERE id=${unresolvableApproval.dispatch_run_id}`;
 	assert.equal(unresolvableRun.outcome, "failed");
 	console.log(
 		"PASS approved-write-g2-credential-failure-after-claim-settles-failed",
