@@ -1464,6 +1464,20 @@ try {
 				!(p.permissions as string[]).includes("approvals:accept"),
 				"approvals:accept never reaches the principal",
 			);
+			// PR470-R1-3: the adapter's own strip, asserted before the store's
+			// second line of defence: what admit() returns carries neither
+			// protected permission, so nothing downstream ever sees them.
+			const auth = gw.stellarcAuth;
+			assert.ok(auth, "issuer adapter configured");
+			const admitted = await auth.admit(manageToken, "acme");
+			assert.ok(
+				!admitted.permissions.includes("manage"),
+				"the issuer adapter strips manage before anything downstream",
+			);
+			assert.ok(
+				!admitted.permissions.includes("approvals:accept"),
+				"the issuer adapter strips approvals:accept before anything downstream",
+			);
 			await ownerAuth`DELETE FROM auth_permission WHERE app='gateway' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			await ownerAuth`DELETE FROM auth_org_ceiling WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			await ownerAuth`DELETE FROM auth_role_grant WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
