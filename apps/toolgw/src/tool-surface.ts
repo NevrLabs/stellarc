@@ -209,7 +209,10 @@ const oneLine = (description: string) => {
 		: line;
 };
 
-export function searchTool(entries: readonly SurfaceEntry[], input: unknown) {
+// PR475-R1-2: the input checks are exported so the meta-tool handlers can
+// run them BEFORE contacting a mirrored upstream — a malformed payload costs
+// no upstream request. The tools run the same checks again on entry.
+export function validateSearchInput(input: unknown) {
 	if (!isRecord(input)) return refuse("search: input must be an object");
 	onlyKeys(input, ["query", "namespace", "limit", "offset"]);
 	const { query, namespace, limit, offset } = input;
@@ -222,6 +225,10 @@ export function searchTool(entries: readonly SurfaceEntry[], input: unknown) {
 		refuse(
 			"search: query and namespace are strings, limit is an integer above 0, offset an integer from 0",
 		);
+}
+export function searchTool(entries: readonly SurfaceEntry[], input: unknown) {
+	validateSearchInput(input);
+	const { query, namespace, limit, offset } = input as Record<string, unknown>;
 	const words = String(query ?? "")
 		.toLowerCase()
 		.split(/\s+/)
@@ -285,7 +292,7 @@ const nearest = (entries: readonly SurfaceEntry[], path: string) => {
 		.slice(0, 3);
 };
 
-export function describeTool(entries: readonly SurfaceEntry[], input: unknown) {
+export function validateDescribeInput(input: unknown) {
 	if (!isRecord(input)) return refuse("describe: input must be an object");
 	onlyKeys(input, ["paths"]);
 	const { paths } = input;
@@ -298,6 +305,10 @@ export function describeTool(entries: readonly SurfaceEntry[], input: unknown) {
 		refuse(
 			`describe: paths is an array of 1 to ${searchLimits.describePaths} exact tool paths`,
 		);
+}
+export function describeTool(entries: readonly SurfaceEntry[], input: unknown) {
+	validateDescribeInput(input);
+	const { paths } = input as Record<string, unknown>;
 	const known = bySurfacePath(entries);
 	const found: SurfaceEntry[] = [];
 	const missing: { path: string; matches: string[] }[] = [];
@@ -343,11 +354,7 @@ const failure = (
 	...(matches?.length ? { matches } : {}),
 });
 
-export async function callTool(
-	entries: readonly SurfaceEntry[],
-	input: unknown,
-	signal: AbortSignal,
-) {
+export function validateCallInput(input: unknown) {
 	if (!isRecord(input)) return refuse("call: input must be an object");
 	onlyKeys(input, ["calls"]);
 	const { calls } = input;
@@ -370,6 +377,15 @@ export async function callTool(
 		refuse(
 			`call: calls is one {path, input} or an array of 1 to ${codeLimits.calls} of them`,
 		);
+}
+export async function callTool(
+	entries: readonly SurfaceEntry[],
+	input: unknown,
+	signal: AbortSignal,
+) {
+	validateCallInput(input);
+	const { calls } = input as Record<string, unknown>;
+	const requests = Array.isArray(calls) ? calls : [calls];
 	const known = bySurfacePath(entries);
 	// Same `{path, ok}` record `execute` reports for each tool it called.
 	const attempted: { path: string; ok: boolean }[] = [];

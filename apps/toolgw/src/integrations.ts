@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { McpSchema } from "effect/ai";
 import {
 	integrationRegistry,
 	invokeIntegrationFunction,
@@ -7,9 +8,14 @@ import {
 import type {
 	ApiOperation,
 	ConnectionBinding,
-	IntegrationOperation,
+	MirroredMcpOperation,
 } from "./integration-types";
 import { canonicalJson, type OperationPlan } from "./openapi-operation";
+import {
+	connectRemoteMcp,
+	mirroredMcpJson,
+	mirroredMcpToolDigest,
+} from "./remote-mcp";
 
 // Checked-in, reviewed definitions are the only dispatch inputs. Discovery
 // providers may propose entries but never write or activate this registry.
@@ -64,7 +70,7 @@ const plans: ReadonlyMap<string, OperationPlan> = Object.freeze(
 	),
 );
 
-export type ConfiguredIntegrationOperation = Readonly<{
+type ConfiguredOperationBase = Readonly<{
 	key: string;
 	integrationId: string;
 	operation: string;
@@ -72,10 +78,35 @@ export type ConfiguredIntegrationOperation = Readonly<{
 	description: string;
 	scope: string;
 	revision: string;
-	plan: OperationPlan;
 	registration: RegisteredIntegration;
-	definition: IntegrationOperation;
 }>;
+
+export type ConfiguredApiIntegrationOperation = ConfiguredOperationBase &
+	Readonly<{
+		plan: OperationPlan;
+		definition: ApiOperation;
+		mirrored?: undefined;
+	}>;
+
+export type MirroredMcpRuntime = Readonly<{
+	available: () => boolean;
+	call: (
+		input: unknown,
+		signal: AbortSignal,
+		beforeDispatch: () => Promise<void>,
+	) => Promise<unknown>;
+}>;
+
+export type ConfiguredMcpIntegrationOperation = ConfiguredOperationBase &
+	Readonly<{
+		plan?: undefined;
+		definition: MirroredMcpOperation;
+		mirrored: MirroredMcpRuntime;
+	}>;
+
+export type ConfiguredIntegrationOperation =
+	| ConfiguredApiIntegrationOperation
+	| ConfiguredMcpIntegrationOperation;
 
 export function configuredIntegration(env: Record<string, string | undefined>) {
 	const org = env.GATEWAY_RESEND_ORG;
@@ -111,36 +142,38 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 		]),
 	);
 	const operations = Object.freeze(
-		registration.definition.operations.map((definition) => {
-			if (definition.kind !== "api")
-				throw new Error("Invalid Resend integration configuration");
-			const key = `${binding.integrationId}.${definition.name}`;
-			const operationDigest = digestText(
-				canonicalJson([
-					binding.org,
-					binding.connectionId,
-					binding.integrationId,
-					definition.name,
-					bindingDigest,
-				]),
-			);
-			// A registered API transport only carries API operations, so the
-			// plan exists; a missing one is a configuration fault, never a fallback.
-			const plan = plans.get(key);
-			if (!plan) throw new Error("Invalid Resend integration configuration");
-			return Object.freeze({
-				key,
-				integrationId: binding.integrationId,
-				operation: definition.name,
-				title: definition.title,
-				description: definition.description,
-				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
-				revision: registration.definitionRevision,
-				plan,
-				registration,
-				definition,
-			}) satisfies ConfiguredIntegrationOperation;
-		}),
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api")
+					throw new Error("Invalid Resend integration configuration");
+				const key = `${binding.integrationId}.${definition.name}`;
+				const operationDigest = digestText(
+					canonicalJson([
+						binding.org,
+						binding.connectionId,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				// A registered API transport only carries API operations, so the
+				// plan exists; a missing one is a configuration fault, never a fallback.
+				const plan = plans.get(key);
+				if (!plan) throw new Error("Invalid Resend integration configuration");
+				return Object.freeze({
+					key,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
 	);
 	const first = operations[0];
 	if (!first) throw new Error("Invalid Resend integration configuration");
@@ -154,9 +187,19 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 	});
 }
 
-export type ConfiguredIntegration = NonNullable<
-	ReturnType<typeof configuredIntegration>
->;
+export type ConfiguredMirroredMcpIntegration = Readonly<{
+	org: string;
+	connection: string;
+	operations: readonly ConfiguredMcpIntegrationOperation[];
+	resolveCredential: (handle: string) => Promise<string>;
+	refresh: (signal?: AbortSignal) => Promise<void>;
+	dispose: () => Promise<void>;
+}>;
+
+export type ConfiguredIntegration =
+	| NonNullable<ReturnType<typeof configuredIntegration>>
+	| NonNullable<ReturnType<typeof configuredWriteFixture>>
+	| ConfiguredMirroredMcpIntegration;
 
 // Non-production approval fixture binding. Registered only when explicitly
 // configured; its endpoint is the operator's test sink, never a provider.
@@ -212,51 +255,53 @@ export function configuredWriteFixture(
 		]),
 	);
 	const operations = Object.freeze(
-		registration.definition.operations.map((definition) => {
-			if (definition.kind !== "api")
-				throw new Error("Invalid write fixture configuration");
-			const operationDigest = digestText(
-				canonicalJson([
-					org,
-					connection,
-					binding.integrationId,
-					definition.name,
-					bindingDigest,
-				]),
-			);
-			const plan: OperationPlan = Object.freeze({
-				revision: registration.definitionRevision,
-				endpoint: sink,
-				...(loopback ? { fixtureLoopback: true } : {}),
-				method: definition.method,
-				pathTemplate: definition.pathTemplate,
-				...(definition.path
-					? { path: Object.freeze({ ...definition.path }) }
-					: {}),
-				...(definition.query
-					? { query: Object.freeze({ ...definition.query }) }
-					: {}),
-				...(definition.body ? { body: definition.body } : {}),
-				credential: Object.freeze({
-					handle,
-					header: "authorization" as const,
-				}),
-				effectClass: definition.effectClass,
-				mayRequireApproval: definition.approval !== undefined,
-			});
-			return Object.freeze({
-				key: `${binding.integrationId}.${definition.name}`,
-				integrationId: binding.integrationId,
-				operation: definition.name,
-				title: definition.title,
-				description: definition.description,
-				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
-				revision: registration.definitionRevision,
-				plan,
-				registration,
-				definition,
-			}) satisfies ConfiguredIntegrationOperation;
-		}),
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api")
+					throw new Error("Invalid write fixture configuration");
+				const operationDigest = digestText(
+					canonicalJson([
+						org,
+						connection,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				const plan: OperationPlan = Object.freeze({
+					revision: registration.definitionRevision,
+					endpoint: sink,
+					...(loopback ? { fixtureLoopback: true } : {}),
+					method: definition.method,
+					pathTemplate: definition.pathTemplate,
+					...(definition.path
+						? { path: Object.freeze({ ...definition.path }) }
+						: {}),
+					...(definition.query
+						? { query: Object.freeze({ ...definition.query }) }
+						: {}),
+					...(definition.body ? { body: definition.body } : {}),
+					credential: Object.freeze({
+						handle,
+						header: "authorization" as const,
+					}),
+					effectClass: definition.effectClass,
+					mayRequireApproval: definition.approval !== undefined,
+				});
+				return Object.freeze({
+					key: `${binding.integrationId}.${definition.name}`,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
 	);
 	const first = operations[0];
 	if (!first) throw new Error("Invalid write fixture configuration");
@@ -271,12 +316,238 @@ export function configuredWriteFixture(
 	});
 }
 
+// First mirrored MCP binding. The endpoint and bearer are server-owned
+// configuration only; the registered integration contains neither.
+export async function configuredVantage(
+	env: Record<string, string | undefined>,
+): Promise<ConfiguredMirroredMcpIntegration | undefined> {
+	const names = [
+		"GATEWAY_VANTAGE_ORG",
+		"GATEWAY_VANTAGE_CONNECTION",
+		"GATEWAY_VANTAGE_URL",
+		"GATEWAY_VANTAGE_SECRET",
+	] as const;
+	if (names.every((name) => env[name] === undefined)) return undefined;
+	const [org, connection, upstream, secret] = names.map((name) => env[name]);
+	let endpointUrl: URL | undefined;
+	try {
+		endpointUrl = upstream ? new URL(upstream) : undefined;
+	} catch {
+		endpointUrl = undefined;
+	}
+	if (
+		!org ||
+		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!connection ||
+		!/^[a-z0-9-]{1,64}$/.test(connection) ||
+		!upstream ||
+		!endpointUrl ||
+		!secret ||
+		!/^[\x21-\x7e]{1,4096}$/.test(secret)
+	)
+		throw new Error("Invalid Vantage integration configuration");
+	const loopback =
+		endpointUrl.protocol === "http:" &&
+		["127.0.0.1", "localhost", "[::1]"].includes(endpointUrl.hostname);
+	if (loopback && env.GATEWAY_VANTAGE_LOOPBACK !== "1")
+		throw new Error("Invalid Vantage integration configuration");
+	const found = integrationRegistry.find(
+		(candidate) => candidate.definition.id === "vantage",
+	);
+	if (!found) throw new Error("invalid_config:integration_missing");
+	const registration: RegisteredIntegration = found;
+	if (registration.definition.transport.kind !== "mcp")
+		throw new Error("Invalid Vantage integration configuration");
+	const handle = "vantage";
+	const endpoint = Object.freeze({
+		kind: "mcp-streamable-http" as const,
+		url: upstream,
+		credentialHeader: "authorization",
+	});
+	const binding: ConnectionBinding = Object.freeze({
+		org,
+		connectionId: connection,
+		integrationId: registration.definition.id,
+		endpoint,
+		credentialHandle: handle,
+		...(loopback ? { fixtureLoopback: true as const } : {}),
+	});
+	const bindingDigest = digestText(
+		canonicalJson([
+			binding.org,
+			binding.connectionId,
+			binding.integrationId,
+			binding.endpoint,
+			binding.credentialHandle,
+			binding.fixtureLoopback ?? false,
+		]),
+	);
+	const credential = `Bearer ${secret}`;
+	let remote: Awaited<ReturnType<typeof connectRemoteMcp>>;
+	try {
+		remote = await connectRemoteMcp(
+			{ url: upstream, headers: { authorization: credential } },
+			{
+				messageBytes: 65536,
+				contentItems: 32,
+				contentChars: 65536,
+				timeoutMillis: 5000,
+			},
+		);
+	} catch {
+		throw new Error("Invalid Vantage integration configuration");
+	}
+	const available = new Map<string, boolean>();
+	const verifiedTool = (
+		tools: readonly McpSchema.Tool[],
+		definition: MirroredMcpOperation,
+	) => {
+		const matches = tools.filter(
+			(tool) => tool.name === definition.upstreamTool,
+		);
+		if (matches.length !== 1) return undefined;
+		try {
+			return mirroredMcpToolDigest(matches[0]) === definition.upstreamToolDigest
+				? matches[0]
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	const markAllUnavailable = () => {
+		for (const definition of registration.definition.operations)
+			available.set(`${registration.definition.id}.${definition.name}`, false);
+	};
+	const checkedTool = async (
+		key: string,
+		definition: MirroredMcpOperation,
+		signal: AbortSignal,
+	) => {
+		let tools: readonly McpSchema.Tool[];
+		try {
+			tools = await remote.listTools(signal);
+		} catch {
+			available.set(key, false);
+			throw new Error("remote_unavailable");
+		}
+		const tool = verifiedTool(tools, definition);
+		available.set(key, tool !== undefined);
+		if (!tool) throw new Error("remote_tool_drift");
+		return tool;
+	};
+	const transportArguments = (input: unknown) => {
+		let copied: unknown;
+		try {
+			copied = mirroredMcpJson(input, 8192);
+		} catch {
+			throw new Error("invalid_arguments");
+		}
+		if (!copied || typeof copied !== "object" || Array.isArray(copied))
+			throw new Error("invalid_arguments");
+		return copied as Record<string, unknown>;
+	};
+	const scanResult = (raw: unknown) => {
+		let copied: unknown;
+		try {
+			copied = mirroredMcpJson(raw, 65536);
+		} catch {
+			throw new Error("invalid_response");
+		}
+		const rendered = JSON.stringify(copied);
+		const escaped = (value: string) => JSON.stringify(value).slice(1, -1);
+		if (
+			[secret, credential].some(
+				(value) =>
+					rendered.includes(value) || rendered.includes(escaped(value)),
+			)
+		)
+			throw new Error("invalid_response");
+		return copied;
+	};
+	const operations = Object.freeze(
+		registration.definition.operations.map((definition) => {
+			if (definition.kind !== "mcp")
+				throw new Error("Invalid Vantage integration configuration");
+			const key = `${binding.integrationId}.${definition.name}`;
+			const operationDigest = digestText(
+				canonicalJson([
+					binding.org,
+					binding.connectionId,
+					binding.integrationId,
+					definition.name,
+					bindingDigest,
+				]),
+			);
+			available.set(key, false);
+			return Object.freeze({
+				key,
+				integrationId: binding.integrationId,
+				operation: definition.name,
+				title: definition.title,
+				description: definition.description,
+				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+				revision: registration.definitionRevision,
+				registration,
+				definition,
+				mirrored: Object.freeze({
+					available: () => available.get(key) === true,
+					call: async (
+						input: unknown,
+						signal: AbortSignal,
+						beforeDispatch: () => Promise<void>,
+					) => {
+						const tool = await checkedTool(key, definition, signal);
+						const args = transportArguments(input);
+						await beforeDispatch();
+						const raw = await remote.callTool(tool, args, signal);
+						// PR475-R1-3: an upstream-reported error is a failure even
+						// when valid structured data rides along.
+						if ((raw as { isError?: unknown })?.isError === true)
+							throw new Error("upstream_reported_error");
+						return scanResult(raw);
+					},
+				}),
+			}) satisfies ConfiguredMcpIntegrationOperation;
+		}),
+	);
+	const refresh = async (signal?: AbortSignal) => {
+		let tools: readonly McpSchema.Tool[];
+		try {
+			tools = await remote.listTools(signal);
+		} catch {
+			markAllUnavailable();
+			return;
+		}
+		for (const definition of registration.definition.operations) {
+			if (definition.kind !== "mcp") continue;
+			available.set(
+				`${registration.definition.id}.${definition.name}`,
+				verifiedTool(tools, definition) !== undefined,
+			);
+		}
+	};
+	// Startup discovery runs once here; surfacing refreshes again before use,
+	// and dispatch verifies immediately before the upstream call.
+	await refresh();
+	return Object.freeze({
+		org,
+		connection,
+		operations,
+		resolveCredential: async (credentialHandle: string) =>
+			credentialHandle === handle ? credential : "",
+		refresh,
+		dispose: () => remote.dispose(),
+	});
+}
+
 /** Pure response transform, then the public output check. Shared by reads and
  * by the write path, where a failure here is outcome-unknown. */
 export function publicOutput(
 	operation: ConfiguredIntegrationOperation,
 	result: unknown,
 ) {
+	// PR475-R1-3 lives in the mirrored-MCP call wrapper (integrations.ts):
+	// an upstream-reported isError is a failure there, before any transform.
 	const transformed = operation.definition.transformResponse
 		? invokeIntegrationFunction(
 				operation.registration,

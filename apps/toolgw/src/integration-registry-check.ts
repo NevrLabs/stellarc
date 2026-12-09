@@ -244,6 +244,7 @@ const memberNamesRead = new Set([
 	"name",
 	"strictObject",
 	"string",
+	"structuredContent",
 ]);
 // Keys whose values are TypeScript type positions. The compiler erases them,
 // so the walk marks their subtrees covered without visiting the children.
@@ -3194,7 +3195,7 @@ async function main() {
 		registryModule.integrationRegistry.map(
 			(entry: { definition: { id: string } }) => entry.definition.id,
 		),
-		["resend", "write_fixture"],
+		["resend", "write_fixture", "vantage"],
 	);
 	const registration = registryModule.integrationRegistry[0];
 	assert.equal(registration.definition.id, "resend");
@@ -3224,6 +3225,32 @@ async function main() {
 			domains: Array.from({ length: 101 }, () => ({ id: "d", name: "n" })),
 		}).success,
 	);
+	const vantageRegistration = registryModule.integrationRegistry[2];
+	assert.equal(vantageRegistration.definition.id, "vantage");
+	assert.deepEqual(vantageRegistration.definition.transport, {
+		kind: "mcp",
+		transport: "streamable-http",
+	});
+	const vantageOperation = vantageRegistration.definition.operations[0];
+	assert(vantageOperation.kind === "mcp");
+	assert.equal(vantageOperation.upstreamTool, "search");
+	assert.match(vantageOperation.upstreamToolDigest, sha256Hex);
+	assert(
+		vantageOperation.inputSchema.safeParse({ query: "inventory" }).success,
+	);
+	assert(!vantageOperation.inputSchema.safeParse({ query: "" }).success);
+	assert(
+		vantageOperation.outputSchema.safeParse({
+			results: [{ id: "i", name: "n" }],
+		}).success,
+	);
+	assert(
+		!vantageOperation.outputSchema.safeParse({
+			results: [{ id: "i", name: "n", bearer: "x" }],
+		}).success,
+	);
+	assert(Object.isFrozen(vantageRegistration.definition));
+	assert(Object.isFrozen(vantageOperation));
 	assert.equal(resendOperation.approval, undefined);
 
 	const validInput = registryModule.invokeIntegrationFunction(

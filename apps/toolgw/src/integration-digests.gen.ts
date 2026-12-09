@@ -28,6 +28,18 @@ export const integrationDigests: IntegrationDigestManifest = {
 			],
 		},
 	},
+	vantage: {
+		"2026-12-10.1": {
+			codeDigest:
+				"08da982a62122560614c8cb7413b8c8a69776c29e7281980b4522b198a2c895f",
+			files: [
+				[
+					"apps/toolgw/src/integrations/vantage.ts",
+					"ef30188b8afc54538ee499681d79625d965e508339cddd2eeb7eade8809f648c",
+				],
+			],
+		},
+	},
 	write_fixture: {
 		"2026-12-09.1": {
 			codeDigest:
