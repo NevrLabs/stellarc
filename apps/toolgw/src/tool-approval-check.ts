@@ -1572,6 +1572,9 @@ try {
 		);
 		assert.equal(await runCount(), before + 1);
 		await approvals.report(made.id, "alpha", "w-win", "succeeded");
+		// A reported-but-unfinished run holds the org's admission (terminal
+		// backlog) until the executor settles it, as approvedWrite's finally does.
+		await store.finish(String(won.dispatchRunId), "completed");
 	});
 
 	await attempt("s2b-expired-claim-creates-no-dispatch-run", async () => {
