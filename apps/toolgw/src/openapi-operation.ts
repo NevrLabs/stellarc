@@ -19,6 +19,9 @@ export type OperationPlan = {
 	body?: z.ZodType;
 	credential: { handle: string; header: "authorization" | "x-api-key" };
 	effectClass?: EffectClass;
+	/** The operation defines an `approval` predicate, so it may need a
+	 * decision even though its method/effect class alone would not. */
+	mayRequireApproval?: boolean;
 };
 export type OperationIdentity = Readonly<{
 	operation: string;
@@ -278,6 +281,7 @@ function compileOperation(
 			body: p.body,
 			configDigest: digest(JSON.stringify(config)),
 			requiresApproval: p.method !== "GET" || effectClass !== "none",
+			mayRequireApproval: p.mayRequireApproval === true,
 		});
 	} catch {
 		throw new Error("invalid_config");
@@ -389,7 +393,20 @@ function prepareCompiled(
 		} else if (own(args, "body")) fail("invalid_arguments");
 		if (bytes(url.href) + bytes(body ?? "") > p.limits.requestBytes)
 			fail("request_too_large");
-		const requestDigest = digest(JSON.stringify([url.href, body ?? null]));
+		// Canonical, so key and query order never change what was approved.
+		const sortedQuery = [...url.searchParams.entries()].sort(
+			([an, av], [bn, bv]) =>
+				an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0,
+		);
+		const requestDigest = digest(
+			canonicalJson([
+				p.method,
+				url.origin,
+				url.pathname,
+				sortedQuery,
+				body === undefined ? null : JSON.parse(body),
+			]),
+		);
 		const identity: OperationIdentity = Object.freeze({
 			operation: p.operation,
 			revision: p.revision,
@@ -517,7 +534,7 @@ export function createOperationExecutor(
 				const stopped = await gate("gate", preparation.identity);
 				if (stopped) return stopped;
 			} else {
-				if (!p.requiresApproval) fail("denied");
+				if (!p.requiresApproval && !p.mayRequireApproval) fail("denied");
 				preparation = prepare(await bounded(() => source.input(signal)));
 			}
 			const credential = await bounded(() =>

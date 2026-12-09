@@ -1442,6 +1442,11 @@ try {
 			await ownerAuth`INSERT INTO auth_permission(app, permission) VALUES ('gateway', 'gateway:manage') ON CONFLICT DO NOTHING`;
 			await ownerAuth`INSERT INTO auth_org_ceiling(org_id, permission) VALUES ('acme', 'gateway:manage') ON CONFLICT DO NOTHING`;
 			await ownerAuth`INSERT INTO auth_role_grant(org_id, role, permission) VALUES ('acme', 'engineer', 'gateway:manage') ON CONFLICT DO NOTHING`;
+			// PR470-R1-3: the issuer filter strips approvals:accept the same way.
+			// Both grants are held, then both must be absent from the principal.
+			await ownerAuth`INSERT INTO auth_permission(app, permission) VALUES ('gateway', 'gateway:approvals:accept') ON CONFLICT DO NOTHING`;
+			await ownerAuth`INSERT INTO auth_org_ceiling(org_id, permission) VALUES ('acme', 'gateway:approvals:accept') ON CONFLICT DO NOTHING`;
+			await ownerAuth`INSERT INTO auth_role_grant(org_id, role, permission) VALUES ('acme', 'engineer', 'gateway:approvals:accept') ON CONFLICT DO NOTHING`;
 			gw.stellarcAuth?.resetCaches();
 			const response = await messagesRequest(
 				{ bearer: manageToken },
@@ -1455,9 +1460,27 @@ try {
 				!(p.permissions as string[]).includes("manage"),
 				"manage never reaches the principal",
 			);
-			await ownerAuth`DELETE FROM auth_permission WHERE app='gateway' AND permission='gateway:manage'`;
-			await ownerAuth`DELETE FROM auth_org_ceiling WHERE org_id='acme' AND permission='gateway:manage'`;
-			await ownerAuth`DELETE FROM auth_role_grant WHERE org_id='acme' AND permission='gateway:manage'`;
+			assert.ok(
+				!(p.permissions as string[]).includes("approvals:accept"),
+				"approvals:accept never reaches the principal",
+			);
+			// PR470-R1-3: the adapter's own strip, asserted before the store's
+			// second line of defence: what admit() returns carries neither
+			// protected permission, so nothing downstream ever sees them.
+			const auth = gw.stellarcAuth;
+			assert.ok(auth, "issuer adapter configured");
+			const admitted = await auth.admit(manageToken, "acme");
+			assert.ok(
+				!admitted.permissions.includes("manage"),
+				"the issuer adapter strips manage before anything downstream",
+			);
+			assert.ok(
+				!admitted.permissions.includes("approvals:accept"),
+				"the issuer adapter strips approvals:accept before anything downstream",
+			);
+			await ownerAuth`DELETE FROM auth_permission WHERE app='gateway' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
+			await ownerAuth`DELETE FROM auth_org_ceiling WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
+			await ownerAuth`DELETE FROM auth_role_grant WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			gw.stellarcAuth?.resetCaches();
 		},
 		8000,

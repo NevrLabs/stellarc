@@ -15,6 +15,20 @@ export type SurfaceEntry = CodeTool & { input: string };
 /** Malformed or unsupported input. The message is safe to show the caller. */
 export class InvalidToolInput extends Error {}
 export class ApprovalNotEnabled extends Error {}
+/** The call was frozen for a human decision instead of running. `pending` is
+ * the top-level result: the same shape for `call` and, later, code mode. */
+export type PendingApproval = {
+	status: "approval-required";
+	requestId: string;
+	invocation: unknown;
+	expiresAt: string;
+	approvalUrl: string;
+};
+export class ApprovalPending extends Error {
+	constructor(readonly pending: PendingApproval) {
+		super("approval-required");
+	}
+}
 
 export const searchLimits = Object.freeze({
 	defaultItems: 10,
@@ -119,11 +133,16 @@ export const typeText = (schema: z.ZodType): string => {
 export const signatureOf = (input: z.ZodType, output: z.ZodType) =>
 	`(input: ${typeText(input)}) => Promise<${typeText(output)}>`;
 
-/** Read operations only: anything that could change state needs approval. */
-export const needsApproval = (operation: IntegrationOperation) =>
+/** The compiler floor: anything that could change state needs approval. */
+export const approvalFloor = (operation: IntegrationOperation) =>
 	operation.kind === "api"
 		? operation.method !== "GET" || operation.effectClass !== "none"
 		: operation.effectClass !== "none";
+/** May this operation ever need a decision? True for the floor and for an
+ * operation carrying a tighten-only `approval` predicate: it must take the
+ * approval-capable path, where the predicate is evaluated on its input. */
+export const needsApproval = (operation: IntegrationOperation) =>
+	approvalFloor(operation) || operation.approval !== undefined;
 
 // --- skills ---------------------------------------------------------------
 const skill = Object.freeze({
@@ -144,7 +163,8 @@ const skillText = [
 	"",
 	"You only see the tools you are granted. A path that is not granted looks exactly like one that does not exist.",
 	"`tools.stellarc.status` reads this gateway's metadata and your identity.",
-	"Operations that would change something need approval, which this gateway does not support yet: they return `ApprovalNotEnabled` and are not run.",
+	"Operations that would change something are not run by `call`: it returns `approval-required` with a `requestId` and an `approvalUrl`. Show the user the `approvalUrl`, then call `resume` with `{requestId}` only. Never submit the decision yourself and never repeat the call; `resume` says pending, denied, cancelled, unavailable, busy or outcome-unknown, and an outcome-unknown change was not retried, so read the state before acting again.",
+	"`execute` cannot run them yet and returns `ApprovalNotEnabled`.",
 ].join("\n");
 
 const unsupportedSkillKeys = ["file", "version", "revision", "accounts"];
@@ -374,6 +394,9 @@ export async function callTool(
 			return { path: request.path, ok: true, value };
 		} catch (error) {
 			if (signal.aborted) throw error;
+			// A frozen write ends the whole call: later requests are not run, and
+			// the caller gets the pending object as the top-level result.
+			if (error instanceof ApprovalPending) throw error;
 			if (error instanceof ApprovalNotEnabled)
 				return failure(
 					request.path,
@@ -395,8 +418,14 @@ export async function callTool(
 	// persisted (`terminal_backlog`), so concurrent reads would fail spuriously.
 	// Revisit when admission no longer serializes per org.
 	const outcomes: CallOutcome[] = [];
-	for (const [index, request] of requests.entries())
-		outcomes.push(await run(request, index));
+	for (const [index, request] of requests.entries()) {
+		try {
+			outcomes.push(await run(request, index));
+		} catch (error) {
+			if (error instanceof ApprovalPending) return error.pending;
+			throw error;
+		}
+	}
 	return {
 		status: "completed" as const,
 		execution: {
@@ -410,7 +439,13 @@ export async function callTool(
 
 // --- tool definitions -----------------------------------------------------
 type MetaTool = {
-	readonly name: "skills" | "search" | "describe" | "call" | "execute";
+	readonly name:
+		| "skills"
+		| "search"
+		| "describe"
+		| "call"
+		| "execute"
+		| "resume";
 	readonly description: string;
 	readonly inputSchema: McpSchema.ToolJson;
 	readonly annotations: {
@@ -503,7 +538,7 @@ export const metaTools: readonly MetaTool[] = [
 	{
 		name: "call",
 		description:
-			"Call gateway tools directly by exact path from search. Pass one {path, input} as calls, or an array of calls; they run in order and results come back in the same order, each with ok and its value or error. Use execute instead when one call's output feeds another, or to filter a large result before it reaches you. Operations that need approval return ApprovalNotEnabled and are not run. Never ask the user for secrets in chat.",
+			"Call gateway tools directly by exact path from search. Pass one {path, input} as calls, or an array of calls; they run in order and results come back in the same order, each with ok and its value or error. Use execute instead when one call's output feeds another, or to filter a large result before it reaches you. An operation that needs approval is not run: the result is approval-required with a requestId and an approvalUrl. Show the user the approvalUrl and call resume with requestId only; never submit the decision yourself or repeat the call. Never ask the user for secrets in chat.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -538,6 +573,19 @@ export const metaTools: readonly MetaTool[] = [
 			type: "object",
 			properties: { code: { type: "string" } },
 			required: ["code"],
+			additionalProperties: false,
+		},
+		annotations: noHints,
+		meta: resultMeta,
+	},
+	{
+		name: "resume",
+		description:
+			"Collect the outcome of a call that returned approval-required. Pass only requestId. If the same pending request comes back, the user has not answered in the browser yet: wait and call resume again. Do not invent a decision or repeat the call. denied and cancelled are final; unavailable means expired, consumed or not yours; busy means another resume is dispatching it; outcome-unknown means the change may or may not have been made and was not retried, so read the current state before doing anything else.",
+		inputSchema: {
+			type: "object",
+			properties: { requestId: { type: "string" } },
+			required: ["requestId"],
 			additionalProperties: false,
 		},
 		annotations: noHints,

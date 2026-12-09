@@ -28,4 +28,16 @@ export const integrationDigests: IntegrationDigestManifest = {
 			],
 		},
 	},
+	write_fixture: {
+		"2026-12-09.1": {
+			codeDigest:
+				"fc85ddecd8cb2448b8b1fa97c33abecd9bd3561a3c162759dc50e5a245957e28",
+			files: [
+				[
+					"apps/toolgw/src/integrations/write-fixture.ts",
+					"4d215b11305ba8fdd401497ee550229b13f7d19cc1bf026ef0769db271a1b9c8",
+				],
+			],
+		},
+	},
 } as const;

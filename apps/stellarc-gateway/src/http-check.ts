@@ -10,6 +10,7 @@ import {
 	gatewaySchema,
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { gatewayApp } from "./main";
 
 // Real socket + disposable PG + local OTLP sink. NO live OIDC or inference.
@@ -27,6 +28,7 @@ const pool = new Pool({
 	max: 2,
 });
 await owner.unsafe(gatewaySchema);
+await owner.unsafe(toolApprovalSchema);
 await bindIdentity(owner, issuer, "fixture", true);
 const config = {
 	origin,
@@ -49,7 +51,7 @@ await pool.end();
 await gatewayStore(owner).bootstrap("operator", "approved-sub", "alpha");
 await owner`CREATE ROLE gateway_runtime LOGIN PASSWORD 'disposable-only'`;
 await owner`GRANT USAGE ON SCHEMA public TO gateway_runtime`;
-await owner`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO gateway_runtime`;
+await owner`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state,gw_tool_approval TO gateway_runtime`;
 await owner`GRANT SELECT ON gw_installation,gw_identity_binding TO gateway_runtime`;
 await owner`GRANT SELECT,INSERT ON gw_audit TO gateway_runtime`;
 await owner`GRANT SELECT,INSERT,UPDATE,DELETE ON "user",account,session,verification TO gateway_runtime`;
@@ -648,7 +650,14 @@ try {
 	const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 	assert.equal(list.status, 200);
 	assert.doesNotMatch(list.text, /stellarc_status/);
-	for (const name of ["skills", "search", "describe", "call", "execute"])
+	for (const name of [
+		"skills",
+		"search",
+		"describe",
+		"call",
+		"execute",
+		"resume",
+	])
 		assert.match(list.text, new RegExp(`"name":"${name}"`), name);
 	const tool = await rpc({
 		jsonrpc: "2.0",
@@ -1032,7 +1041,7 @@ try {
 	const fixtureManageJson = await fixtureManage.json();
 	assert.equal(
 		fixtureManageJson.mcp,
-		"skills, search, describe, call, execute",
+		"skills, search, describe, call, execute, resume",
 	);
 	assert.deepEqual(fixtureManageJson.mcpOperations, []);
 	assert.doesNotMatch(
@@ -1102,7 +1111,10 @@ try {
 		assert.equal(liveManage.status, 200);
 		const liveManageJson = await liveManage.json();
 		// The mounted integration is reached through `call`, never listed.
-		assert.equal(liveManageJson.mcp, "skills, search, describe, call, execute");
+		assert.equal(
+			liveManageJson.mcp,
+			"skills, search, describe, call, execute, resume",
+		);
 		assert.doesNotMatch(liveManageJson.mcp, /resend_list_domains/);
 		assert.equal(liveManageJson.mcpOperations.length, 1);
 		assert.match(
@@ -1291,6 +1303,358 @@ try {
 		}
 	} finally {
 		await liveApp.dispose();
+	}
+	// ---- S2b: approval routes through a real HTTP surface -----------------
+	// Non-production write fixture: the destination is this loopback sink, the
+	// secret is a fixture value, nothing leaves the process.
+	const writes: string[] = [];
+	const writeSink = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			writes.push(await request.text());
+			return Response.json({ accepted: true });
+		},
+	});
+	const writeApp = await gatewayApp({
+		GATEWAY_ORIGIN: origin,
+		GATEWAY_OIDC_ISSUER: issuer,
+		GATEWAY_OIDC_CLIENT: "fixture",
+		GATEWAY_OIDC_SECRET: "fixture-secret",
+		GATEWAY_AUTH_SECRET: config.secret,
+		GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
+		GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
+		GATEWAY_OIDC_JWKS: config.jwksUri,
+		GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
+		OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
+		GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
+		GATEWAY_WRITE_FIXTURE_ORG: "alpha",
+		GATEWAY_WRITE_FIXTURE_CONNECTION: "write-fixture-1",
+		GATEWAY_WRITE_FIXTURE_SINK: `http://127.0.0.1:${writeSink.port}`,
+		GATEWAY_WRITE_FIXTURE_SECRET: "fixture-write-secret",
+		GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
+	});
+	try {
+		const send = (
+			path: string,
+			init: RequestInit & { cookie?: string } = {},
+		) => {
+			const { cookie, ...rest } = init;
+			return writeApp.handler(
+				new Request(`${origin}${path}`, {
+					...rest,
+					headers: {
+						...(cookie ? { cookie } : {}),
+						...(path.startsWith("/manage/") ? { origin } : {}),
+						"content-type": "application/json",
+						...(rest.headers as Record<string, string> | undefined),
+					},
+				}),
+			);
+		};
+		const status = await (
+			await send("/manage/status", { cookie: operatorCookie })
+		).json();
+		const create = status.mcpOperations.find(
+			(entry: { integration: string }) => entry.integration === "write_fixture",
+		);
+		assert.ok(
+			create,
+			"the write fixture operation is listed to its org operator",
+		);
+		const mintAgent = async (actions: string[]) => {
+			const minted = await send("/manage/agents", {
+				method: "POST",
+				cookie: operatorCookie,
+				body: JSON.stringify({ actions }),
+			});
+			assert.equal(minted.status, 200, actions.join());
+			const id = (await minted.json()).id;
+			return { id, key: (await writeApp.store.issue("operator", id)).raw };
+		};
+		const plain = await mintAgent(["mcp:status", create.action]);
+		const accepting = await mintAgent([
+			"mcp:status",
+			create.action,
+			"approvals:accept",
+		]);
+		// Only a local operator holding `manage` mints approvals:accept.
+		const refusedMint = await send("/manage/agents", {
+			method: "POST",
+			cookie: viewerCookie,
+			body: JSON.stringify({ actions: ["mcp:status", "approvals:accept"] }),
+		});
+		assert.equal(refusedMint.status, 403);
+		const session = async (key: string) => {
+			const headers = {
+				authorization: `Bearer ${key}`,
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": "2025-11-25",
+			};
+			const opened = await send("/mcp", {
+				method: "POST",
+				headers,
+				body: JSON.stringify(initPayload),
+			});
+			assert.equal(opened.status, 200);
+			const id = opened.headers.get("mcp-session-id") ?? "";
+			await opened.text();
+			let n = 10;
+			return async (params: unknown) =>
+				(
+					await send("/mcp", {
+						method: "POST",
+						headers: { ...headers, "mcp-session-id": id },
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: ++n,
+							method: "tools/call",
+							params,
+						}),
+					})
+				).text();
+		};
+		const asPlain = await session(plain.key);
+		const asAccepting = await session(accepting.key);
+		const frozen = async (
+			caller: typeof asPlain,
+			note: string,
+		): Promise<string> => {
+			const text = await caller(
+				metaCall("tools.write_fixture.create", { note }),
+			);
+			assert.match(text, /approval-required/);
+			assert.doesNotMatch(text, /ApprovalNotEnabled/);
+			const id = /requestId\\?":\\?"([0-9a-f-]{36})/.exec(text)?.[1];
+			assert.ok(id, "approval-required carries a requestId");
+			assert.match(text, /approvalUrl/);
+			return id;
+		};
+		const resume = (caller: typeof asPlain, id: string) =>
+			caller({ name: "resume", arguments: { requestId: id } });
+		const decide = (path: string, init: RequestInit & { cookie?: string }) =>
+			send(path, { method: "POST", ...init });
+		const rows = async (id: string) =>
+			(await owner`SELECT state FROM gw_tool_approval WHERE id=${id}`)[0]
+				?.state;
+		const unknownId = "00000000-0000-4000-8000-000000000000";
+
+		// A gated call freezes: nothing reaches the sink before a decision.
+		const first = await frozen(asPlain, "first-note");
+		assert.equal(writes.length, 0, "the write is frozen, not sent");
+		assert.equal(await rows(first), "pending");
+		assert.match(await resume(asPlain, first), /pending/);
+		assert.equal(writes.length, 0, "resume decides nothing");
+		// Another caller's resume, an unknown id and a malformed one: one answer.
+		const answers = [
+			await resume(asAccepting, first),
+			await resume(asAccepting, unknownId),
+			await resume(asAccepting, "not-a-request-id"),
+		].map((text) => (/unavailable[\s\S]*?not_found/.exec(text) ?? [text])[0]);
+		assert.equal(new Set(answers).size, 1, answers.join(" | "));
+		assert.match(answers[0], /not_found/);
+
+		// Browser decision authority: signed-in, local, human, own org.
+		const queue = await (
+			await send("/manage/approvals", { cookie: operatorCookie })
+		).json();
+		const listed = queue.approvals.find((a: { id: string }) => a.id === first);
+		assert.ok(listed, "the pending approval is in the operator's queue");
+		assert.doesNotMatch(
+			JSON.stringify(listed),
+			/first-note/,
+			"values are redacted",
+		);
+		for (const [who, cookie, expected] of [
+			["anonymous", undefined, 401],
+			["issuer-synced human", issuerCookie, 403],
+			["other org's operator", betaCookie, 404],
+		] as const) {
+			const refused = await decide(`/manage/approvals/${first}/decide`, {
+				cookie,
+				body: JSON.stringify({ action: "accept" }),
+			});
+			assert.equal(refused.status, expected, who);
+			await refused.text();
+		}
+		// The exact-Origin boundary is judged before the session is read.
+		const noOrigin = await writeApp.handler(
+			new Request(`${origin}/manage/approvals/${first}/decide`, {
+				method: "POST",
+				headers: { cookie: operatorCookie, "content-type": "application/json" },
+				body: JSON.stringify({ action: "accept" }),
+			}),
+		);
+		assert.equal(noOrigin.status, 403, "no Origin, no decision");
+		await noOrigin.text();
+		assert.equal(
+			await rows(first),
+			"pending",
+			"refused decisions change nothing",
+		);
+		const bad = await decide(`/manage/approvals/${first}/decide`, {
+			cookie: operatorCookie,
+			body: JSON.stringify({ action: "accept", extra: true }),
+		});
+		assert.equal(bad.status, 400, "the body is exactly {action}");
+		await bad.text();
+		// A bearer on the browser route is not a credential there.
+		const bearerOnManage = await decide(`/manage/approvals/${first}/decide`, {
+			headers: { authorization: `Bearer ${accepting.key}` },
+			body: JSON.stringify({ action: "accept" }),
+		});
+		assert.equal(bearerOnManage.status, 401);
+		await bearerOnManage.text();
+		const accepted = await decide(`/manage/approvals/${first}/decide`, {
+			cookie: operatorCookie,
+			body: JSON.stringify({ action: "accept" }),
+		});
+		assert.equal(accepted.status, 200);
+		await accepted.text();
+		assert.equal(await rows(first), "approved");
+		assert.equal(writes.length, 0, "approval alone does not send");
+		const completed = await resume(asPlain, first);
+		assert.match(completed, /completed/);
+		assert.match(completed, /accepted/);
+		assert.deepEqual(writes, ['{"note":"first-note"}'], "exactly one send");
+		assert.match(await resume(asPlain, first), /settled/);
+		assert.equal(writes.length, 1, "resume again never sends again");
+		pass("approvals-browser-decision-freezes-sends-once-and-settles");
+
+		// Machine channel: an agent decides only its own request, only with the grant.
+		const mine = await frozen(asAccepting, "machine-note");
+		const notMine = await frozen(asPlain, "not-mine-note");
+		const machine = (key: string, id: string, action: string) =>
+			decide(`/v1/approvals/${id}/decide`, {
+				headers: { authorization: `Bearer ${key}` },
+				body: JSON.stringify({ action }),
+			});
+		for (const [label, response, expected] of [
+			["no grant", await machine(plain.key, notMine, "accept"), 403],
+			["not its own", await machine(accepting.key, notMine, "accept"), 404],
+			["unknown id", await machine(accepting.key, unknownId, "accept"), 404],
+			[
+				"decline is never a machine action",
+				await machine(accepting.key, mine, "decline"),
+				400,
+			],
+		] as const) {
+			assert.equal(response.status, expected, label);
+			await response.text();
+		}
+		const cookieOnMachine = await decide(`/v1/approvals/${mine}/decide`, {
+			cookie: operatorCookie,
+			headers: { authorization: `Bearer ${accepting.key}` },
+			body: JSON.stringify({ action: "accept" }),
+		});
+		assert.equal(cookieOnMachine.status, 400, "no cookie on the machine route");
+		await cookieOnMachine.text();
+		assert.equal(await rows(mine), "pending");
+		assert.equal(await rows(notMine), "pending");
+		const own = await machine(accepting.key, mine, "accept");
+		assert.equal(own.status, 200);
+		await own.text();
+		assert.match(await resume(asAccepting, mine), /completed/);
+		assert.equal(writes.length, 2);
+		// Cancel: the requester may withdraw its own pending request.
+		const cancelled = await machine(plain.key, notMine, "cancel");
+		assert.equal(cancelled.status, 200);
+		await cancelled.text();
+		assert.match(await resume(asPlain, notMine), /cancelled/);
+		assert.equal(writes.length, 2, "a cancelled request never sends");
+		pass("approvals-machine-decision-own-pending-and-grant-only");
+
+		// Hidden and unknown are indistinguishable: another org's real approval
+		// answers a beta operator exactly as an id that never existed does, and
+		// an unauthenticated caller gets one answer for both.
+		const hidden = await send(`/manage/approvals/${first}`, {
+			cookie: betaCookie,
+		});
+		const missing = await send(`/manage/approvals/${unknownId}`, {
+			cookie: betaCookie,
+		});
+		assert.equal(hidden.status, 404);
+		assert.equal(missing.status, 404);
+		assert.equal(await hidden.text(), await missing.text());
+		const anonHidden = await send(`/manage/approvals/${first}`);
+		const anonMissing = await send(`/manage/approvals/${unknownId}`);
+		assert.equal(anonHidden.status, 401);
+		assert.equal(anonMissing.status, 401);
+		assert.equal(await anonHidden.text(), await anonMissing.text());
+		// R1-1: a malformed id answers exactly as a well-formed unknown one, in
+		// status and in body, for a signed-in operator and for an anonymous
+		// caller, on the detail route, the browser decision and the machine one.
+		const sameAnswer = async (
+			label: string,
+			malformed: Response,
+			unknown: Response,
+		) => {
+			const [m, u] = [await malformed.text(), await unknown.text()];
+			assert.equal(malformed.status, unknown.status, `${label}: status`);
+			assert.equal(m, u, `${label}: body`);
+			return malformed.status;
+		};
+		assert.equal(
+			await sameAnswer(
+				"detail, signed in",
+				await send("/manage/approvals/not-an-id", { cookie: operatorCookie }),
+				await send(`/manage/approvals/${unknownId}`, {
+					cookie: operatorCookie,
+				}),
+			),
+			404,
+		);
+		assert.equal(
+			await sameAnswer(
+				"detail, anonymous",
+				await send("/manage/approvals/not-an-id"),
+				await send(`/manage/approvals/${unknownId}`),
+			),
+			401,
+		);
+		const browserDecide = (id: string, cookie?: string) =>
+			decide(`/manage/approvals/${id}/decide`, {
+				...(cookie ? { cookie } : {}),
+				body: JSON.stringify({ action: "accept" }),
+			});
+		assert.equal(
+			await sameAnswer(
+				"browser decision, signed in",
+				await browserDecide("not-an-id", operatorCookie),
+				await browserDecide(unknownId, operatorCookie),
+			),
+			404,
+		);
+		await sameAnswer(
+			"browser decision, anonymous",
+			await browserDecide("not-an-id"),
+			await browserDecide(unknownId),
+		);
+		assert.equal(
+			await sameAnswer(
+				"machine decision",
+				await machine(accepting.key, "not-an-id", "accept"),
+				await machine(accepting.key, unknownId, "accept"),
+			),
+			404,
+		);
+		assert.equal(
+			await sameAnswer(
+				"machine decision, no bearer",
+				await decide("/v1/approvals/not-an-id/decide", {
+					body: JSON.stringify({ action: "accept" }),
+				}),
+				await decide(`/v1/approvals/${unknownId}/decide`, {
+					body: JSON.stringify({ action: "accept" }),
+				}),
+			),
+			401,
+		);
+		pass("approvals-hidden-and-unknown-ids-answer-alike");
+	} finally {
+		await writeApp.dispose();
+		writeSink.stop(true);
 	}
 	pass("manage-operation-grants-gated-and-route-mint-reads-domains");
 	pass("status-and-console-truthful-across-provider-and-mounted-tools");

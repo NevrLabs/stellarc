@@ -8,8 +8,9 @@ import {
 	gatewayStore,
 	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { approvedWrite } from "./approved-write";
-import { createToolApprovals, toolApprovalSchema } from "./tool-approval";
+import { createToolApprovals } from "./tool-approval";
 
 const { SPIKE_OWNER_DSN, SPIKE_RUNTIME_DSN } = process.env;
 assert.ok(
@@ -184,7 +185,8 @@ try {
 	const startWith = (raw: string, note = `frozen-note-${++invocation}`) =>
 		write.request(raw, crypto.randomUUID(), "", argsFor(note));
 	const start = (note?: string) => startWith(credential.raw, note);
-	const accept = (id: string) => approvals.decide(id, org, operator, "accept");
+	const accept = (id: string) =>
+		approvals.decide(id, org, operator, "accept", "browser");
 	const resumeWith = (raw: string, id: string) => write.resume(raw, id);
 	const resume = (id: string) => resumeWith(credential.raw, id);
 	const state = async (id: string) => (await approvals.detail(org, id)).state;
@@ -259,9 +261,12 @@ try {
 	assert.equal(race.filter((item) => item.status === "rejected").length, 1);
 	assert.equal(await state(first.id), "succeeded");
 	assert.equal(resolverCalls, beforeSuccessfulResume + 1);
-	await assert.rejects(approvals.decide(first.id, org, operator, "cancel"), {
-		reason: "already_decided",
-	});
+	await assert.rejects(
+		approvals.decide(first.id, org, operator, "cancel", "browser"),
+		{
+			reason: "already_decided",
+		},
+	);
 	assert.equal(sends, 1);
 	assert.deepEqual(sentBodies, ['{"note":"frozen-note-first"}']);
 	console.log("PASS approved-write-g2-resume-uses-only-decrypted-frozen-args");
@@ -334,7 +339,15 @@ try {
 	assert.equal(await resume(ambiguous.id), "outcome_unknown");
 	await assert.rejects(resume(ambiguous.id), { reason: "not_claimable" });
 	assert.equal(await state(ambiguous.id), "outcome_unknown");
-	const ambiguousRun = (await approvals.detail(org, ambiguous.id)).run_id;
+	// The dispatch run (not the enqueue run, which finished when the approval
+	// committed) carries the uncertain outcome.
+	const ambiguousDetail = await approvals.detail(org, ambiguous.id);
+	const ambiguousRun = ambiguousDetail.dispatch_run_id;
+	assert.ok(ambiguousRun, "a claimed approval has a dispatch run");
+	assert.notEqual(ambiguousRun, ambiguousDetail.run_id);
+	const [ambiguousEnqueue] =
+		await owner`SELECT outcome FROM gw_run WHERE id=${ambiguousDetail.run_id}`;
+	assert.equal(ambiguousEnqueue.outcome, "completed");
 	const terminal = await owner`
 		SELECT r.outcome, a.kind, a.payload->>'externalEffect' AS effect
 		FROM gw_run r JOIN gw_audit a ON a.payload->>'run'=r.id::text
@@ -358,7 +371,7 @@ try {
 	const delayedApproval = await approvals.detail(org, delayed.id);
 	assert.equal(delayedApproval.state, "failed");
 	const [delayedRun] =
-		await owner`SELECT outcome FROM gw_run WHERE id=${delayedApproval.run_id}`;
+		await owner`SELECT outcome FROM gw_run WHERE id=${delayedApproval.dispatch_run_id}`;
 	assert.equal(delayedRun.outcome, "failed");
 	await assert.rejects(resume(delayed.id), { reason: "not_claimable" });
 	assert.equal(sends, 2);
@@ -380,7 +393,7 @@ try {
 	const unresolvableApproval = await approvals.detail(org, unresolvable.id);
 	assert.equal(unresolvableApproval.state, "failed");
 	const [unresolvableRun] =
-		await owner`SELECT outcome FROM gw_run WHERE id=${unresolvableApproval.run_id}`;
+		await owner`SELECT outcome FROM gw_run WHERE id=${unresolvableApproval.dispatch_run_id}`;
 	assert.equal(unresolvableRun.outcome, "failed");
 	console.log(
 		"PASS approved-write-g2-credential-failure-after-claim-settles-failed",
@@ -389,7 +402,8 @@ try {
 	const cancelled = await start();
 	await accept(cancelled.id);
 	const beforeCancelled = resolverCalls;
-	beforeClaim = () => approvals.decide(cancelled.id, org, operator, "cancel");
+	beforeClaim = () =>
+		approvals.decide(cancelled.id, org, operator, "cancel", "browser");
 	try {
 		await assert.rejects(resume(cancelled.id), { reason: "not_claimable" });
 		assert.equal(await state(cancelled.id), "cancelled");
@@ -652,6 +666,290 @@ try {
 	decision = "stands";
 	console.log(
 		"PASS approved-write-issuer-recheck-asks-the-live-decision-before-the-lock",
+	);
+
+	// --- S2b: run lifecycle, caller signal, resume outcomes, digest ----------
+	// Earlier cases leave pending/approved rows behind; the per-org cap of 8 is
+	// not under test here.
+	await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE state IN ('pending','approved')`;
+	// Fresh caller: the earlier cases revoke and re-scope the original agent.
+	const s2bAgent = await store.createAgent(operator, [scope]);
+	const s2bCredential = await store.issue(operator, s2bAgent);
+	const startS2b = (note?: string) => startWith(s2bCredential.raw, note);
+	const runState = async (id: unknown) =>
+		(
+			await owner`SELECT outcome,terminal_choice FROM gw_run WHERE id=${String(id)}`
+		)[0];
+	const detail = (id: string) => approvals.detail(org, id);
+
+	// Enqueue: the admission run is finished as soon as the approval commits, so
+	// a pending approval holds no run slot and cannot trip terminal_backlog.
+	const lifecycle = await startS2b("lifecycle-note");
+	const lifecycleRow = await detail(lifecycle.id);
+	assert.equal(lifecycleRow.state, "pending");
+	assert.equal((await runState(lifecycleRow.run_id)).outcome, "completed");
+	assert.equal(lifecycleRow.dispatch_run_id, null);
+	const [{ held }] =
+		await owner`SELECT count(*)::int AS held FROM gw_run WHERE outcome='running'`;
+	assert.equal(held, 0, "no run is held by a pending approval");
+	// Many pending approvals do not crowd out ordinary admission.
+	for (let n = 0; n < 6; n++) await startS2b(`pending-${n}`);
+	await store
+		.authorize(s2bCredential.raw, org, scope, crypto.randomUUID(), "")
+		.then((admitted) => store.finish(String(admitted.runId), "completed"));
+	console.log("PASS approved-write-s2b-pending-holds-no-run-and-no-backlog");
+
+	// resume(): pending -> same projection; denied; cancelled; unknown/foreign.
+	const pendingResult = await write.outcomeOf(s2bCredential.raw, lifecycle.id);
+	assert.equal(pendingResult.status, "pending");
+	assert.equal(
+		(pendingResult as { requestId: string }).requestId,
+		lifecycle.id,
+	);
+	assert.equal(await state(lifecycle.id), "pending", "resume decides nothing");
+	const foreign = await write.outcomeOf(otherCredential.raw, lifecycle.id);
+	const unknownId = await write.outcomeOf(
+		s2bCredential.raw,
+		"00000000-0000-4000-8000-000000000000",
+	);
+	const malformed = await write.outcomeOf(
+		s2bCredential.raw,
+		"not-a-request-id",
+	);
+	assert.deepEqual(foreign, { status: "unavailable", reason: "not_found" });
+	assert.deepEqual(unknownId, foreign, "unknown looks like someone else's");
+	assert.deepEqual(malformed, foreign, "malformed looks like unknown");
+	// Each ownership column must refuse on its own: the row names the caller
+	// in one column and someone else in the other.
+	for (const [actorCol, subjectCol] of [
+		[other, undefined],
+		[undefined, other],
+	]) {
+		const split = await startS2b("split-owner-note");
+		if (actorCol)
+			await owner`UPDATE gw_tool_approval SET actor=${actorCol} WHERE id=${split.id}`;
+		if (subjectCol)
+			await owner`UPDATE gw_tool_approval SET subject=${subjectCol} WHERE id=${split.id}`;
+		assert.deepEqual(
+			await write.outcomeOf(s2bCredential.raw, split.id),
+			foreign,
+			"a half-owned approval answers like an unknown one",
+		);
+		await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE id=${split.id}`;
+	}
+	const declined = await startS2b("declined-note");
+	await approvals.decide(declined.id, org, operator, "decline", "browser");
+	assert.deepEqual(await write.outcomeOf(s2bCredential.raw, declined.id), {
+		status: "denied",
+	});
+	const withdrawn = await startS2b("withdrawn-note");
+	await approvals.decide(withdrawn.id, org, operator, "cancel", "browser");
+	assert.deepEqual(await write.outcomeOf(s2bCredential.raw, withdrawn.id), {
+		status: "cancelled",
+	});
+	const sendsBeforeOutcomes = sends;
+	console.log(
+		"PASS approved-write-s2b-resume-pending-denied-cancelled-unavailable",
+	);
+
+	// completed, then settled: the second resume cannot dispatch again.
+	const done = await startS2b("completed-note");
+	await accept(done.id);
+	const completed = await write.outcomeOf(s2bCredential.raw, done.id);
+	assert.deepEqual(completed, {
+		status: "completed",
+		value: { accepted: true },
+	});
+	assert.equal(sends, sendsBeforeOutcomes + 1);
+	const doneRow = await detail(done.id);
+	assert.equal((await runState(doneRow.dispatch_run_id)).outcome, "completed");
+	assert.deepEqual(await write.outcomeOf(s2bCredential.raw, done.id), {
+		status: "unavailable",
+		reason: "settled",
+	});
+	assert.equal(sends, sendsBeforeOutcomes + 1, "no duplicate dispatch");
+	console.log(
+		"PASS approved-write-s2b-resume-completed-once-and-settles-dispatch-run",
+	);
+
+	// busy: a second resume while the first is dispatching.
+	const busy = await startS2b("busy-note");
+	await accept(busy.id);
+	const busyBody = '{"note":"busy-note"}';
+	heldSinkBodies.add(busyBody);
+	const arrived = waitForSinkBody(busyBody);
+	const firstResume = write.outcomeOf(s2bCredential.raw, busy.id);
+	await arrived;
+	assert.deepEqual(await write.outcomeOf(s2bCredential.raw, busy.id), {
+		status: "busy",
+	});
+	releaseSinkBody(busyBody);
+	assert.equal((await firstResume).status, "completed");
+	console.log("PASS approved-write-s2b-resume-busy-while-dispatching");
+
+	// outcome-unknown: the reply is lost after the send; the run is interrupted.
+	const unknown = await startS2b("unknown-note");
+	await accept(unknown.id);
+	loseReply = true;
+	try {
+		const result = await write.outcomeOf(s2bCredential.raw, unknown.id);
+		assert.equal(result.status, "outcome-unknown");
+		assert.match((result as { warning: string }).warning, /not retried/);
+	} finally {
+		loseReply = false;
+	}
+	const unknownRow = await detail(unknown.id);
+	assert.equal(
+		(await runState(unknownRow.dispatch_run_id)).outcome,
+		"interrupted",
+	);
+	assert.equal(
+		(await write.outcomeOf(s2bCredential.raw, unknown.id)).status,
+		"outcome-unknown",
+	);
+	console.log("PASS approved-write-s2b-resume-outcome-unknown-never-retried");
+
+	// A response that cannot be projected after dispatch is outcome-unknown, not
+	// a clean failure: the upstream change may have committed.
+	const refusing = approvedWrite(store, claimSeam, {
+		...connection,
+		finalize: () => {
+			throw new Error("invalid_response");
+		},
+	});
+	const projected = await refusing.request(
+		s2bCredential.raw,
+		crypto.randomUUID(),
+		"",
+		argsFor("projection-note"),
+	);
+	await accept(projected.id);
+	const sendsBeforeProjection = sends;
+	assert.equal(
+		(await refusing.outcomeOf(s2bCredential.raw, projected.id)).status,
+		"outcome-unknown",
+	);
+	assert.equal(sends, sendsBeforeProjection + 1);
+	assert.equal(await state(projected.id), "outcome_unknown");
+	const projectedRow = await detail(projected.id);
+	assert.equal(
+		(await runState(projectedRow.dispatch_run_id)).outcome,
+		"interrupted",
+	);
+	console.log(
+		"PASS approved-write-s2b-post-dispatch-projection-failure-is-outcome-unknown",
+	);
+
+	// report() 409 after recovery already classified the row still settles the run.
+	const recovered = await startS2b("recovered-note");
+	await accept(recovered.id);
+	const holdBody = '{"note":"recovered-note"}';
+	heldSinkBodies.add(holdBody);
+	const landed = waitForSinkBody(holdBody);
+	const slow = write.outcomeOf(s2bCredential.raw, recovered.id);
+	await landed;
+	const recoveredRunId = String((await detail(recovered.id)).dispatch_run_id);
+	await owner`UPDATE gw_tool_approval SET claimed_at=clock_timestamp()-interval '10 minutes' WHERE id=${recovered.id}`;
+	await approvals.recover();
+	assert.equal(await state(recovered.id), "outcome_unknown");
+	releaseSinkBody(holdBody);
+	assert.equal((await slow).status, "outcome-unknown");
+	assert.equal(
+		(await runState(recoveredRunId)).outcome,
+		"interrupted",
+		"the late report threw not_reportable; the run is still settled",
+	);
+	console.log(
+		"PASS approved-write-s2b-report-409-after-recovery-still-settles-the-run",
+	);
+
+	await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE state IN ('pending','approved')`;
+	// Caller disconnect before the claim stops the wait and dispatches nothing;
+	// after the claim commits it cannot abort the upstream fetch.
+	const before = await startS2b("abort-before-note");
+	await accept(before.id);
+	const early = new AbortController();
+	early.abort();
+	const sendsBeforeAbort = sends;
+	await assert.rejects(
+		write.dispatch(s2bCredential.raw, before.id, { signal: early.signal }),
+	);
+	assert.equal(sends, sendsBeforeAbort);
+	assert.equal(await state(before.id), "approved", "nothing was claimed");
+	const after = await startS2b("abort-after-note");
+	await accept(after.id);
+	const late = new AbortController();
+	const afterBody = '{"note":"abort-after-note"}';
+	heldSinkBodies.add(afterBody);
+	const reached = waitForSinkBody(afterBody);
+	const inFlight = write.outcomeOf(s2bCredential.raw, after.id, {
+		signal: late.signal,
+	});
+	await reached;
+	late.abort();
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	releaseSinkBody(afterBody);
+	assert.equal(
+		(await inFlight).status,
+		"completed",
+		"a disconnect after the claim cannot abort the dispatch",
+	);
+	assert.equal(await state(after.id), "succeeded");
+	console.log("PASS approved-write-s2b-caller-abort-ends-at-claim-commit");
+
+	await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE state IN ('pending','approved')`;
+	// Dispatch admission refused: the whole claim rolls back, the row stays approved.
+	const capped = await startS2b("capacity-note");
+	await accept(capped.id);
+	const hold = await store.authorize(
+		s2bCredential.raw,
+		org,
+		scope,
+		crypto.randomUUID(),
+		"",
+	);
+	await owner`UPDATE gw_run SET terminal_choice='completed' WHERE id=${String(hold.runId)}`;
+	const sendsBeforeBacklog = sends;
+	await assert.rejects(write.outcomeOf(s2bCredential.raw, capped.id), {
+		reason: "terminal_backlog",
+	});
+	assert.equal(await state(capped.id), "approved");
+	assert.equal((await detail(capped.id)).dispatch_run_id, null);
+	assert.equal(sends, sendsBeforeBacklog);
+	await store.finish(String(hold.runId), "completed");
+	assert.equal(
+		(await write.outcomeOf(s2bCredential.raw, capped.id)).status,
+		"completed",
+	);
+	console.log(
+		"PASS approved-write-s2b-dispatch-admission-refusal-rolls-the-claim-back",
+	);
+
+	await owner`UPDATE gw_tool_approval SET state='cancelled' WHERE state IN ('pending','approved')`;
+	// Canonical digest: object key order and query order never change it.
+	const reordered = await Promise.all([
+		write.request(s2bCredential.raw, crypto.randomUUID(), "", {
+			body: { note: "digest-note" },
+		}),
+		write.request(s2bCredential.raw, crypto.randomUUID(), "", {
+			body: { note: "digest-note" },
+		}),
+		write.request(s2bCredential.raw, crypto.randomUUID(), "", {
+			body: { note: "digest-other" },
+		}),
+	]);
+	const digests = await Promise.all(
+		reordered.map(
+			async (r) =>
+				(
+					await owner`SELECT request_digest FROM gw_tool_approval WHERE id=${r.id}`
+				)[0].request_digest,
+		),
+	);
+	assert.equal(digests[0], digests[1], "same request, same digest");
+	assert.notEqual(digests[0], digests[2], "different body, different digest");
+	console.log(
+		"PASS approved-write-s2b-request-digest-stable-for-the-same-request",
 	);
 } finally {
 	sink.stop(true);

@@ -2,16 +2,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import { Denied } from "../../../packages/core-auth/src/store";
+import {
+	Denied,
+	type VerifiedIdentity,
+} from "../../../packages/core-auth/src/store";
+import type { approvedWrite } from "./approved-write";
 import { runCode } from "./codemode";
 import { invokeIntegrationFunction } from "./integration-registry";
-import type {
-	ConfiguredIntegration,
-	ConfiguredIntegrationOperation,
+import {
+	type ConfiguredIntegration,
+	type ConfiguredIntegrationOperation,
+	publicOutput,
 } from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
+import type { createToolApprovals } from "./tool-approval";
 import {
 	ApprovalNotEnabled,
+	ApprovalPending,
+	approvalFloor,
 	callTool,
 	describeTool,
 	InvalidToolInput,
@@ -24,7 +32,19 @@ import {
 	typeText,
 } from "./tool-surface";
 
+/** Approval-gated operations: one durable write per operation key, the
+ * approvals queue they share, and where a human decides. Absent = approvals
+ * are not enabled and gated operations are refused. */
+export type ApprovalHost = {
+	writes: ReadonlyMap<string, ReturnType<typeof approvedWrite>>;
+	approvals: ReturnType<typeof createToolApprovals>;
+	approvalUrl: (requestId: string) => string;
+};
 type Invocation = {
+	/** The caller's credential as it stands now (an issuer identity is asked
+	 * its live decision again). */
+	credential: () => Promise<string | VerifiedIdentity>;
+	trace: string;
 	authorize: (scope?: string) => Promise<{ runId?: string }>;
 	recheck: (scope: string) => Promise<void>;
 	canReadOperation: (scope: string) => boolean;
@@ -42,23 +62,39 @@ export function mcpGateway(
 	origin: string,
 	telemetry: Layer.Layer<never>,
 	memoMap: Layer.MemoMap,
-	integration?: ConfiguredIntegration,
+	integrations?: ConfiguredIntegration | readonly ConfiguredIntegration[],
 	provider = "LOCAL FIXTURE ONLY",
+	approvalHost?: ApprovalHost,
 ) {
 	const current = new AsyncLocalStorage<Invocation>();
-	const operations = integration?.operations ?? [];
+	const configured: readonly ConfiguredIntegration[] = Array.isArray(
+		integrations,
+	)
+		? integrations
+		: integrations
+			? [integrations as ConfiguredIntegration]
+			: [];
+	const operations = configured.flatMap((entry) => [...entry.operations]);
+	// Each integration resolves only its own credential handles.
+	const resolveCredential = async (handle: string, _signal: AbortSignal) => {
+		for (const entry of configured) {
+			const value = await entry.resolveCredential(handle);
+			if (value) return value;
+		}
+		return "";
+	};
 	const operationsByKey = new Map(
 		operations.map((operation) => [operation.key, operation]),
 	);
 	const executor =
-		integration &&
+		configured.length > 0 &&
 		createOperationExecutor(
 			Object.fromEntries(
 				operations.map((operation) => [operation.key, operation.plan]),
 			),
 			{ requestBytes: 8192, responseBytes: 65536, timeoutMillis: 5000 },
 			{
-				resolveCredential: integration.resolveCredential,
+				resolveCredential,
 				authorize: async (identity, phase) => {
 					const operation = operationsByKey.get(identity.operation);
 					const request = current.getStore();
@@ -96,35 +132,43 @@ export function mcpGateway(
 		typeof payload === "object" &&
 		!Array.isArray(payload) &&
 		!Object.keys(payload).length;
-	const publicInput = (
+	const parsePublic = (
 		operation: ConfiguredIntegrationOperation,
 		input: unknown,
 	) => {
 		const parsed = operation.definition.inputSchema.safeParse(input);
 		if (!parsed.success) throw new InvalidToolInput("invalid_arguments");
-		if (!operation.definition.transformInput) return parsed.data;
-		return invokeIntegrationFunction(
-			operation.registration,
-			operation.operation,
-			"transformInput",
-			parsed.data,
-		);
+		return parsed.data;
 	};
-	const publicOutput = (
+	const transformPublic = (
 		operation: ConfiguredIntegrationOperation,
-		result: unknown,
-	) => {
-		const transformed = operation.definition.transformResponse
+		parsed: unknown,
+	) =>
+		operation.definition.transformInput
 			? invokeIntegrationFunction(
 					operation.registration,
 					operation.operation,
-					"transformResponse",
-					result,
+					"transformInput",
+					parsed,
 				)
-			: result;
-		const parsed = operation.definition.outputSchema.safeParse(transformed);
-		if (!parsed.success) throw new Error("invalid_response");
-		return parsed.data;
+			: parsed;
+	// Tighten-only: the floor always asks; a predicate can only add an ask.
+	// Anything but "ask" or nothing from it is a definition integrity failure.
+	const asksApproval = (
+		operation: ConfiguredIntegrationOperation,
+		parsed: unknown,
+	) => {
+		if (approvalFloor(operation.definition)) return true;
+		if (!operation.definition.approval) return false;
+		const answer = invokeIntegrationFunction(
+			operation.registration,
+			operation.operation,
+			"approval",
+			parsed,
+		);
+		if (answer === undefined) return false;
+		if (answer === "ask") return true;
+		throw new Error("definition_integrity");
 	};
 	// Each tool runs under its own admitted run whether it is called directly
 	// or from a code-mode program; signal is the caller's (program's) signal.
@@ -157,11 +201,37 @@ export function mcpGateway(
 		operation: ConfiguredIntegrationOperation,
 		input: unknown,
 		signal: AbortSignal,
+		mode: "call" | "code",
 	) {
-		if (!integration || !executor || !request.canReadOperation(operation.scope))
+		if (!executor || !request.canReadOperation(operation.scope))
 			throw new Error("Tool denied");
-		if (needsApproval(operation.definition)) throw new ApprovalNotEnabled();
-		const transportInput = publicInput(operation, input);
+		// Public input is checked before any authority or audit work, so a
+		// malformed input is the caller's to fix and costs no run.
+		const parsed = parsePublic(operation, input);
+		const transportInput = transformPublic(operation, parsed);
+		if (
+			needsApproval(operation.definition) &&
+			asksApproval(operation, parsed)
+		) {
+			// Never runs here. `call` freezes the request for a human decision;
+			// code mode cannot hold a program across one (it arrives later).
+			const write = approvalHost?.writes.get(operation.key);
+			if (!approvalHost || !write || mode !== "call")
+				throw new ApprovalNotEnabled();
+			const created = await write.request(
+				await request.credential(),
+				request.requestId,
+				request.trace,
+				transportInput,
+			);
+			throw new ApprovalPending({
+				status: "approval-required",
+				requestId: created.id,
+				invocation: created.projection,
+				expiresAt: created.expiresAt.toISOString(),
+				approvalUrl: approvalHost.approvalUrl(created.id),
+			});
+		}
 		const { runId } = await request.authorize(operation.scope);
 		if (!runId) throw new Error("Missing admitted run");
 		try {
@@ -198,7 +268,10 @@ export function mcpGateway(
 	// code-mode catalog all read this list, so a grant hidden here is hidden
 	// everywhere. `stellarc.status` is the host diagnostic, authorized by
 	// `mcp:status`; every other entry needs its exact operation grant.
-	const surface = (request: Invocation): SurfaceEntry[] => [
+	const surface = (
+		request: Invocation,
+		mode: "call" | "code" = "call",
+	): SurfaceEntry[] => [
 		{
 			path: "stellarc.status",
 			description: "Read this gateway's metadata and authenticated identity.",
@@ -223,7 +296,7 @@ export function mcpGateway(
 					}),
 					scope: operation.scope,
 					call: (input: unknown, signal: AbortSignal) =>
-						callOperation(request, operation, input, signal),
+						callOperation(request, operation, input, signal, mode),
 				}),
 			),
 	];
@@ -259,6 +332,39 @@ export function mcpGateway(
 		call: run("call", (request, payload) =>
 			callTool(surface(request), payload, request.signal),
 		),
+		resume: run("resume", async (request, payload) => {
+			// One answer for everything that is not this caller's own, known
+			// approval of an operation this caller holds: no state, no hint.
+			const unavailable = {
+				status: "unavailable" as const,
+				reason: "not_found",
+			};
+			// Shape is the schema's: exactly {requestId: string}. Anything about
+			// the id's value, including a malformed one, is the one answer.
+			if (
+				!payload ||
+				typeof payload !== "object" ||
+				Array.isArray(payload) ||
+				Object.keys(payload).join() !== "requestId" ||
+				typeof (payload as { requestId?: unknown }).requestId !== "string"
+			)
+				throw new InvalidToolInput(
+					"resume: pass {requestId} exactly, as returned by approval-required",
+				);
+			const id = (payload as { requestId: string }).requestId;
+			if (!/^[0-9a-f-]{36}$/.test(id)) return unavailable;
+			if (!approvalHost) return unavailable;
+			const row = await approvalHost.approvals
+				.detail(request.org, id)
+				.catch(() => undefined);
+			const write = row && approvalHost.writes.get(row.operation);
+			if (!write || !request.canReadOperation(write.scope)) return unavailable;
+			return write.outcomeOf(await request.credential(), id, {
+				signal: request.signal,
+				trace: request.trace,
+				recheck: () => request.credential(),
+			});
+		}),
 		execute: (payload) =>
 			Effect.tryPromise({
 				try: async () => {
@@ -272,7 +378,7 @@ export function mcpGateway(
 						typeof payload.code !== "string"
 					)
 						throw new Denied(400, "invalid_arguments");
-					const tools = surface(request);
+					const tools = surface(request, "code");
 					const result = await runCode(payload.code, tools, request.signal);
 					// A value returned to the program is released to the caller
 					// only if every scope it was read under is still granted.

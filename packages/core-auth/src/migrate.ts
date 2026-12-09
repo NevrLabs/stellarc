@@ -4,6 +4,7 @@ import postgres from "postgres";
 import { gatewayAuth } from "./auth";
 import { bindIdentity } from "./database";
 import { gatewaySchema, gatewayStore } from "./store";
+import { toolApprovalSchema } from "./tool-approval-schema";
 
 // Owner-only CLI. Runtime never migrates or bootstraps authority.
 const ownerUrl = process.env.GATEWAY_OWNER_DATABASE_URL;
@@ -92,6 +93,13 @@ try {
 			ON gw_model_share(org,principal,connection) WHERE NOT revoked`;
 		await tx.unsafe(
 			`GRANT SELECT,INSERT,UPDATE (remaining,revoked) ON gw_model_share TO "${role}"`,
+		);
+	});
+	await sql.begin(async (tx) => {
+		await tx`SET LOCAL lock_timeout = '2s'`;
+		await tx.unsafe(toolApprovalSchema);
+		await tx.unsafe(
+			`GRANT SELECT,INSERT,UPDATE ON gw_tool_approval TO "${role}"`,
 		);
 	});
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");

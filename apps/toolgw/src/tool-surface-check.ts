@@ -402,6 +402,26 @@ assert.equal(
 	}),
 	true,
 );
+// PR468-LOW-1: a read-classed operation carrying an `approval` predicate is
+// approval-capable. Without this the predicate would be dead code at the
+// call/execute boundary and the gated read would run unasked.
+const readClassed = {
+	kind: "api" as const,
+	name: "r",
+	title: "r",
+	description: "r",
+	effectClass: "none" as const,
+	inputSchema: z.strictObject({}),
+	outputSchema: z.strictObject({}),
+	method: "GET" as const,
+	pathTemplate: "/r",
+};
+assert.equal(needsApproval(readClassed), false);
+assert.equal(
+	needsApproval({ ...readClassed, approval: () => "ask" as const }),
+	true,
+	"a read-classed operation with an approval predicate must count as approval-capable",
+);
 pass("approval-floor-matches-the-executor-compiler-rule");
 
 // --- 2. The fixed pipeline through the real MCP handler -----------------------
@@ -450,6 +470,33 @@ const fixtureDefinition: Integration = {
 				const data = (result as { items: { id: unknown }[] }).items;
 				return { items: data.map((row) => ({ id: row.id })) };
 			},
+		},
+		{
+			// Read-classed (GET, effect none) but tighten-only: input.limit === 3
+			// asks for a decision. PR468-LOW-1: this must not run unasked.
+			kind: "api",
+			name: "gatedread",
+			title: "Gated read",
+			description: "Read fixture rows; some inputs need approval.",
+			effectClass: "none",
+			method: "GET",
+			pathTemplate: "/read",
+			path: {},
+			query: {},
+			inputSchema: z.strictObject({
+				limit: z.number().int().max(5).optional(),
+			}),
+			outputSchema: z.strictObject({
+				items: z.array(z.strictObject({ id: z.string() })),
+			}),
+			transformInput: () => ({}),
+			transformResponse: (result) => ({
+				items: (result as { items: { id: unknown }[] }).items.map((row) => ({
+					id: row.id,
+				})),
+			}),
+			approval: (input) =>
+				(input as { limit?: number }).limit === 3 ? "ask" : undefined,
 		},
 		{
 			kind: "api",
@@ -502,6 +549,7 @@ const fixtureOperation = (
 			...(definition.body ? { body: definition.body } : {}),
 			credential: { handle: "fixture", header: "authorization" as const },
 			effectClass,
+			mayRequireApproval: definition.approval !== undefined,
 		}),
 		registration,
 		definition,
@@ -509,12 +557,13 @@ const fixtureOperation = (
 };
 const read = fixtureOperation("read", "GET", "none");
 const write = fixtureOperation("write", "POST", "irreversible");
+const gatedRead = fixtureOperation("gatedread", "GET", "none");
 // ponytail: `configuredIntegration` infers a narrower operation type (grant
 // scope template, API-only definition) than the exported one; the fixture
 // provides the same fields, so cast once instead of widening production types.
 const fixtureIntegration = Object.freeze({
 	org: "alpha",
-	operations: Object.freeze([read, write]),
+	operations: Object.freeze([read, write, gatedRead]),
 	scope: read.scope,
 	plan: read.plan,
 	resolveCredential: async () => `Bearer ${secretValue}`,
@@ -587,6 +636,8 @@ const probe = (
 			finish: async (id, outcome) => {
 				seen.finished.push([id, outcome]);
 			},
+			credential: async () => "fixture-credential",
+			trace: "",
 			signal: new AbortController().signal,
 			requestId: "pipeline-request",
 			actor: "actor",
@@ -777,6 +828,39 @@ try {
 		);
 	}
 	{
+		// PR468-LOW-1: the tighten-only predicate is honoured at `call`. The
+		// asking input is refused before any run or upstream hit; an input the
+		// predicate does not ask about still runs, so it only ever tightens.
+		const [seen, invocation] = probe([gatedRead.scope]);
+		const hitsBefore = sinkHits;
+		const asked = await direct(
+			invocation,
+			"call",
+			asInput("tools.fixture.gatedread", { limit: 3 }),
+		);
+		assert.deepEqual(outcomeOf(asked).error?.kind, "ApprovalNotEnabled");
+		assert.deepEqual(seen.authorizations, [], "no run for an asking input");
+		assert.equal(sinkHits, hitsBefore, "an asking read is not dispatched");
+		const [, codeInvocation] = probe([gatedRead.scope]);
+		const program = await direct(codeInvocation, "execute", {
+			code: `let r = "ran"; try { await tools.fixture.gatedread({ limit: 3 }); } catch { r = "refused"; } return r;`,
+		});
+		assert.equal(textJson(program).execution.value, "refused");
+		assert.equal(sinkHits, hitsBefore, "code mode does not dispatch it either");
+		const quiet = await direct(
+			invocation,
+			"call",
+			asInput("tools.fixture.gatedread", { limit: 1 }),
+		);
+		assert.equal(
+			outcomeOf(quiet).ok,
+			true,
+			"an input it does not ask about runs",
+		);
+		assert.equal(sinkHits, hitsBefore + 1);
+		pass("approval-predicate-on-a-read-is-honoured-at-call-and-execute");
+	}
+	{
 		// A grant that is not held hides the operation in every surface at once.
 		const [seen, invocation] = probe([]);
 		const found = await direct(invocation, "search", { query: "fixture" });
@@ -897,8 +981,8 @@ try {
 	const listed = parseReply(await listResponse.text()).result?.tools ?? [];
 	assert.deepEqual(
 		listed.map((tool) => tool.name),
-		["skills", "search", "describe", "call", "execute"],
-		"intermediate tools/list: no direct tools, no resume yet",
+		["skills", "search", "describe", "call", "execute", "resume"],
+		"final tools/list: the six browser-mode meta-tools, no direct tools",
 	);
 	const hints = (readOnly: boolean, idempotent = false) => ({
 		readOnlyHint: readOnly,
@@ -908,7 +992,14 @@ try {
 	});
 	assert.deepEqual(
 		listed.map((tool) => tool.annotations),
-		[hints(true, true), hints(true), hints(true), hints(false), hints(false)],
+		[
+			hints(true, true),
+			hints(true),
+			hints(true),
+			hints(false),
+			hints(false),
+			hints(false),
+		],
 	);
 	assert.deepEqual(
 		listed.map((tool) => tool._meta),
@@ -916,6 +1007,7 @@ try {
 			undefined,
 			undefined,
 			undefined,
+			{ "anthropic/maxResultSizeChars": 500_000 },
 			{ "anthropic/maxResultSizeChars": 500_000 },
 			{ "anthropic/maxResultSizeChars": 500_000 },
 		],
@@ -1143,6 +1235,7 @@ try {
 		"describe",
 		"call",
 		"execute",
+		"resume",
 	]);
 	const grantedToolList = (
 		await wire(granted, "", undefined, {}, "tools/list")
