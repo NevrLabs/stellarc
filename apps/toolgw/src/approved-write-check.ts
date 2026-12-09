@@ -9,7 +9,8 @@ import {
 	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
 import { approvedWrite } from "./approved-write";
-import { createToolApprovals, toolApprovalSchema } from "./tool-approval";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
+import { createToolApprovals } from "./tool-approval";
 
 const { SPIKE_OWNER_DSN, SPIKE_RUNTIME_DSN } = process.env;
 assert.ok(
@@ -184,7 +185,7 @@ try {
 	const startWith = (raw: string, note = `frozen-note-${++invocation}`) =>
 		write.request(raw, crypto.randomUUID(), "", argsFor(note));
 	const start = (note?: string) => startWith(credential.raw, note);
-	const accept = (id: string) => approvals.decide(id, org, operator, "accept");
+	const accept = (id: string) => approvals.decide(id, org, operator, "accept", "browser");
 	const resumeWith = (raw: string, id: string) => write.resume(raw, id);
 	const resume = (id: string) => resumeWith(credential.raw, id);
 	const state = async (id: string) => (await approvals.detail(org, id)).state;
@@ -259,7 +260,7 @@ try {
 	assert.equal(race.filter((item) => item.status === "rejected").length, 1);
 	assert.equal(await state(first.id), "succeeded");
 	assert.equal(resolverCalls, beforeSuccessfulResume + 1);
-	await assert.rejects(approvals.decide(first.id, org, operator, "cancel"), {
+	await assert.rejects(approvals.decide(first.id, org, operator, "cancel", "browser"), {
 		reason: "already_decided",
 	});
 	assert.equal(sends, 1);
@@ -389,7 +390,7 @@ try {
 	const cancelled = await start();
 	await accept(cancelled.id);
 	const beforeCancelled = resolverCalls;
-	beforeClaim = () => approvals.decide(cancelled.id, org, operator, "cancel");
+	beforeClaim = () => approvals.decide(cancelled.id, org, operator, "cancel", "browser");
 	try {
 		await assert.rejects(resume(cancelled.id), { reason: "not_claimable" });
 		assert.equal(await state(cancelled.id), "cancelled");

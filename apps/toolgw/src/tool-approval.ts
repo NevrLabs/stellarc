@@ -786,7 +786,7 @@ export function createToolApprovals(
 		if (!orgName.test(String(org)) || !ident128.test(String(id)))
 			throw new Denied(400, "invalid_context");
 		const [row] = await store.sql`
-			SELECT id,state,operation,actor,subject,delegation,run_id,dispatch_run_id,projection,created_at,expires_at,decided_by,decided_at,claimed_by,claimed_at
+			SELECT id,state,operation,actor,subject,delegation,run_id,dispatch_run_id,projection,created_at,expires_at,(expires_at>clock_timestamp()) AS live,decided_by,decided_at,claimed_by,claimed_at
 			FROM gw_tool_approval WHERE id=${id} AND org=${org}`;
 		if (!row) throw new Denied(404, "not_found");
 		return row;

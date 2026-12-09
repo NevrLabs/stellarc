@@ -5,12 +5,12 @@ import {
 	gatewaySchema,
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import {
 	type ClaimRecheck,
 	createToolApprovals,
 	type FrozenIdentity,
 	type GatewayStore,
-	toolApprovalSchema,
 } from "./tool-approval";
 
 // Fixture key handle only: derived bytes, never real key material.
@@ -349,31 +349,31 @@ try {
 			"invalid_context",
 		);
 		await rejects(
-			approvals.decide(good.id, "alpha", agent, "accept"),
+			approvals.decide(good.id, "alpha", agent, "accept", "browser"),
 			"human_required",
 		);
 	});
 	await attempt("human-only-decision-foreign-org-agent-refused", async () => {
 		const { id } = await enqueue();
 		await rejects(
-			approvals.decide(id, "beta", humanBeta, "accept"),
+			approvals.decide(id, "beta", humanBeta, "accept", "browser"),
 			"not_found",
 		);
 		await rejects(
-			approvals.decide(id, "alpha", agent, "accept"),
+			approvals.decide(id, "alpha", agent, "accept", "browser"),
 			"human_required",
 		);
 		await rejects(
-			approvals.decide(id, "alpha", "no-such-human", "decline"),
+			approvals.decide(id, "alpha", "no-such-human", "decline", "browser"),
 			"human_required",
 		);
-		await approvals.decide(id, "alpha", human, "accept");
+		await approvals.decide(id, "alpha", human, "accept", "browser");
 		assert.equal((await row(id)).state, "approved");
 		await rejects(
-			approvals.decide(id, "alpha", human, "accept"),
+			approvals.decide(id, "alpha", human, "accept", "browser"),
 			"already_decided",
 		);
-		await approvals.decide(id, "alpha", human, "cancel");
+		await approvals.decide(id, "alpha", human, "cancel", "browser");
 		assert.equal((await row(id)).state, "cancelled");
 	});
 	await attempt(
@@ -381,7 +381,7 @@ try {
 		async () => {
 			for (const action of ["accept", "decline", "cancel"] as const) {
 				const { id } = await enqueue();
-				await approvals.decide(id, "alpha", human, action);
+				await approvals.decide(id, "alpha", human, action, "browser");
 				const events =
 					await owner`SELECT kind,payload FROM gw_audit WHERE payload->>'approval'=${id} AND kind LIKE 'tool.approval.%' ORDER BY seq`;
 				assert.deepEqual(
@@ -393,8 +393,11 @@ try {
 					],
 				);
 				assert.equal(events[1].payload.action, action);
-				assert.equal(events[1].payload.human, human);
-				assert.equal(events[2].payload.human, human);
+				assert.equal(events[1].payload.decider, human);
+				assert.equal(events[1].payload.deciderKind, "human");
+				assert.equal(events[1].payload.channel, "browser");
+				assert.equal(events[2].payload.decider, human);
+				assert.equal(events[2].payload.deciderKind, "human");
 				assert.equal(
 					(await row(id)).state,
 					action === "accept"
@@ -419,7 +422,7 @@ try {
 				for (const action of ["accept", "decline", "cancel"] as const) {
 					const { id } = await enqueue();
 					await rejects(
-						approvals.decide(id, "alpha", human, action),
+						approvals.decide(id, "alpha", human, action, "browser"),
 						"audit_denied",
 					);
 					const stored = await row(id);
@@ -440,7 +443,7 @@ try {
 	);
 	await attempt("single-claim-single-release-idempotent-report", async () => {
 		const { id, args, identity } = await enqueue();
-		await approvals.decide(id, "alpha", human, "accept");
+		await approvals.decide(id, "alpha", human, "accept", "browser");
 		const payload = await approvals.claim(
 			id,
 			"alpha",
@@ -487,7 +490,7 @@ try {
 			let unlock: (() => void) | undefined;
 			try {
 				const { id } = await enqueue();
-				await approvals.decide(id, "alpha", human, "accept");
+				await approvals.decide(id, "alpha", human, "accept", "browser");
 				const gate = new Promise<void>((resolve) => {
 					unlock = resolve;
 				});
@@ -553,7 +556,7 @@ try {
 		async () => {
 			const { id, args } = await enqueue();
 			assert.ok(isFixtureArgs(args), "default fixture args carry text+marker");
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			const outputs = await spawnWorkers(4, id);
 			const claimed = outputs.filter((o) => o.startsWith("CLAIMED"));
 			const denied = outputs.filter((o) => o.startsWith("DENIED"));
@@ -577,7 +580,7 @@ try {
 			assert.equal((await row(id)).state, "failed");
 		},
 	);
-	// Council R2 F1 regression (expected RED until the production fix):
+	// Council R2 F1 regression (fixed in production; stays as a regression):
 	// decide/claim refusal of an expired row must persist the expired
 	// transition AND exactly one tool.approval.expired audit. Current source
 	// throws inside sql.begin, rolling both writes back.
@@ -585,7 +588,7 @@ try {
 		const decideExpiry = await enqueue({ ttlSeconds: 1 });
 		await new Promise((r) => setTimeout(r, 1300));
 		await rejects(
-			approvals.decide(decideExpiry.id, "alpha", human, "accept"),
+			approvals.decide(decideExpiry.id, "alpha", human, "accept", "browser"),
 			"expired",
 		);
 		assert.equal(
@@ -601,7 +604,7 @@ try {
 			"F1: decide refusal must persist exactly one expiry audit",
 		);
 		const claimExpiry = await enqueue({ ttlSeconds: 1 });
-		await approvals.decide(claimExpiry.id, "alpha", human, "accept");
+		await approvals.decide(claimExpiry.id, "alpha", human, "accept", "browser");
 		await new Promise((r) => setTimeout(r, 1300));
 		await rejects(
 			approvals.claim(claimExpiry.id, "alpha", "worker-x", async () => true),
@@ -626,13 +629,13 @@ try {
 	});
 	await attempt("decline-and-cancel-block-claim", async () => {
 		const declined = await enqueue();
-		await approvals.decide(declined.id, "alpha", human, "decline");
+		await approvals.decide(declined.id, "alpha", human, "decline", "browser");
 		await rejects(
 			approvals.claim(declined.id, "alpha", "worker-x", async () => true),
 			"not_claimable",
 		);
 		const cancelled = await enqueue();
-		await approvals.decide(cancelled.id, "alpha", human, "cancel");
+		await approvals.decide(cancelled.id, "alpha", human, "cancel", "browser");
 		await rejects(
 			approvals.claim(cancelled.id, "alpha", "worker-x", async () => true),
 			"not_claimable",
@@ -644,21 +647,21 @@ try {
 		"tampered-envelope-binding-wrong-key-fail-closed-no-release",
 		async () => {
 			const tamperedJson = await enqueue();
-			await approvals.decide(tamperedJson.id, "alpha", human, "accept");
+			await approvals.decide(tamperedJson.id, "alpha", human, "accept", "browser");
 			await owner`UPDATE gw_tool_approval SET envelope='{"v":1,"alg":"aes-256-gcm","iv":"AAAA","tag":"AAAA","ct":"AAAA"}' WHERE id=${tamperedJson.id}`;
 			await rejects(
 				approvals.claim(tamperedJson.id, "alpha", "worker-x", async () => true),
 				"integrity_failure",
 			);
 			const tamperedByte = await enqueue();
-			await approvals.decide(tamperedByte.id, "alpha", human, "accept");
+			await approvals.decide(tamperedByte.id, "alpha", human, "accept", "browser");
 			await owner`UPDATE gw_tool_approval SET envelope=replace(envelope,'"ct":"','"ct":"X') WHERE id=${tamperedByte.id}`;
 			await rejects(
 				approvals.claim(tamperedByte.id, "alpha", "worker-x", async () => true),
 				"integrity_failure",
 			);
 			const tamperedBinding = await enqueue();
-			await approvals.decide(tamperedBinding.id, "alpha", human, "accept");
+			await approvals.decide(tamperedBinding.id, "alpha", human, "accept", "browser");
 			await owner`UPDATE gw_tool_approval SET binding=${"0".repeat(64)} WHERE id=${tamperedBinding.id}`;
 			await rejects(
 				approvals.claim(
@@ -675,7 +678,7 @@ try {
 				bounds,
 			);
 			const wrongKeyRow = await enqueue();
-			await approvals.decide(wrongKeyRow.id, "alpha", human, "accept");
+			await approvals.decide(wrongKeyRow.id, "alpha", human, "accept", "browser");
 			await rejects(
 				wrongKey.claim(wrongKeyRow.id, "alpha", "worker-x", async () => true),
 				"integrity_failure",
@@ -702,7 +705,7 @@ try {
 		"recheck-false-fails-closed-revoked-subject-blocks-release",
 		async () => {
 			const { id } = await enqueue();
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			const currentRights = async (
 				tx: Parameters<
 					Parameters<ReturnType<typeof createToolApprovals>["claim"]>[3]
@@ -733,7 +736,7 @@ try {
 			await approvals.report(id, "alpha", "worker-x", "succeeded");
 		},
 	);
-	// Council R2 F1 regression (expected RED until the production fix): the
+	// Council R2 F1 regression (fixed in production; stays as a regression): the
 	// claim_denied audit must persist after a refused recheck while the row
 	// stays approved. Current source appends the audit and then throws inside
 	// sql.begin, rolling the audit back.
@@ -741,7 +744,7 @@ try {
 		"reg-f1-claim-denied-audit-persists-row-stays-approved",
 		async () => {
 			const { id } = await enqueue();
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			await rejects(
 				approvals.claim(id, "alpha", "worker-cd", async () => false),
 				"claim_denied",
@@ -791,7 +794,7 @@ try {
 					"failed enqueue must not persist a row",
 				);
 				await rejects(
-					approvals.decide(before.id, "alpha", human, "accept"),
+					approvals.decide(before.id, "alpha", human, "accept", "browser"),
 					"audit_denied",
 				);
 				assert.equal((await row(before.id)).state, "pending");
@@ -799,7 +802,7 @@ try {
 				await owner`GRANT INSERT ON gw_audit TO gateway_runtime`;
 			}
 			const decided = await enqueue();
-			await approvals.decide(decided.id, "alpha", human, "accept");
+			await approvals.decide(decided.id, "alpha", human, "accept", "browser");
 			await owner`REVOKE INSERT ON gw_audit FROM gateway_runtime`;
 			try {
 				await rejects(
@@ -812,7 +815,7 @@ try {
 			}
 			// report rollback
 			const reporting = await enqueue();
-			await approvals.decide(reporting.id, "alpha", human, "accept");
+			await approvals.decide(reporting.id, "alpha", human, "accept", "browser");
 			await approvals.claim(
 				reporting.id,
 				"alpha",
@@ -856,7 +859,7 @@ try {
 			// recover (stale-dispatch loop) rollback
 			await owner`DELETE FROM gw_tool_approval WHERE state IN ('pending','approved') AND expires_at<=clock_timestamp()`;
 			const staleAr = await enqueue();
-			await approvals.decide(staleAr.id, "alpha", human, "accept");
+			await approvals.decide(staleAr.id, "alpha", human, "accept", "browser");
 			await tightApprovals.claim(
 				staleAr.id,
 				"alpha",
@@ -885,7 +888,7 @@ try {
 		"crash-recovery-classifies-unknown-never-redispatches",
 		async () => {
 			const { id } = await enqueue();
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			const holder = await holdWorker(id);
 			assert.match(holder.text, /^CLAIMED /);
 			assert.equal((await row(id)).state, "dispatching");
@@ -917,7 +920,7 @@ try {
 			assert.equal(events[0].n, 1);
 		},
 	);
-	// Council R2 F2 regression (expected RED until the production fix):
+	// Council R2 F2 regression (fixed in production; stays as a regression):
 	// recovery selects candidates outside the advisory-locked transaction, so
 	// a report committing in that window is audited outcome_unknown even
 	// though its conditional UPDATE transitions zero rows. Deterministic via
@@ -928,7 +931,7 @@ try {
 		"reg-f2-reported-row-never-gains-contradictory-unknown-audit",
 		async () => {
 			const { id } = await enqueue();
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			await tightApprovals.claim(id, "alpha", "worker-f2a", async () => true);
 			await new Promise((r) => setTimeout(r, 1300));
 			// Earlier groups' expired rows must not be recovery candidates:
@@ -1014,7 +1017,7 @@ try {
 			}
 		},
 	);
-	// Council R2 F2 regression (expected RED until the production fix): two
+	// Council R2 F2 regression (fixed in production; stays as a regression): two
 	// concurrent recoveries over the same stale candidate must record exactly
 	// one outcome_unknown event. Current source appends the audit before the
 	// conditional UPDATE in both, duplicating the event.
@@ -1022,7 +1025,7 @@ try {
 		"reg-f2-concurrent-recovery-records-single-unknown-event",
 		async () => {
 			const { id } = await enqueue();
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			await tightApprovals.claim(id, "alpha", "worker-f2b", async () => true);
 			await new Promise((r) => setTimeout(r, 1300));
 			await owner`DELETE FROM gw_tool_approval WHERE state IN ('pending','approved') AND expires_at<=clock_timestamp()`;
@@ -1102,13 +1105,13 @@ try {
 			}
 		},
 	);
-	// Council R2 F3 regression (expected RED until the production fix): the
+	// Council R2 F3 regression (fixed in production; stays as a regression): the
 	// same-outcome no-op runs before the claimed_by check, so a different
 	// worker silently acks another worker's terminal result. Same-owner replay
 	// must stay an idempotent no-op.
 	await attempt("reg-f3-terminal-replay-requires-claim-owner", async () => {
 		const { id } = await enqueue();
-		await approvals.decide(id, "alpha", human, "accept");
+		await approvals.decide(id, "alpha", human, "accept", "browser");
 		await approvals.claim(id, "alpha", "worker-f3", async () => true);
 		await approvals.report(id, "alpha", "worker-f3", "succeeded");
 		await approvals.report(id, "alpha", "worker-f3", "succeeded");
@@ -1120,7 +1123,7 @@ try {
 	});
 	await attempt("reg-f3-unknown-replay-requires-claim-owner", async () => {
 		const { id } = await enqueue();
-		await approvals.decide(id, "alpha", human, "accept");
+		await approvals.decide(id, "alpha", human, "accept", "browser");
 		await tightApprovals.claim(id, "alpha", "worker-f3u", async () => true);
 		await new Promise((r) => setTimeout(r, 1300));
 		await tightApprovals.recover();
@@ -1131,7 +1134,7 @@ try {
 			"claim_owner",
 		);
 	});
-	// Council R8 N1 regression (expected RED until the production fix): claim's
+	// Council R8 N1 regression (fixed in production; stays as a regression): claim's
 	// winning UPDATE lacks a DB-time expiry guard, so a recheck held past the
 	// deadline can still commit dispatching and release the payload. The recheck
 	// below releases ONLY once the database observes its own clock past
@@ -1140,7 +1143,7 @@ try {
 		"reg-n1-held-recheck-crossing-expiry-refuses-and-releases-nothing",
 		async () => {
 			const { id } = await enqueue({ ttlSeconds: 2 });
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			await rejects(
 				approvals.claim(id, "alpha", "worker-n1", async (tx) => {
 					await dbPastExpiry(tx, id);
@@ -1173,7 +1176,7 @@ try {
 		"reg-n1-expiry-crossing-audit-denial-rolls-back-nothing-released",
 		async () => {
 			const { id } = await enqueue({ ttlSeconds: 2 });
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			await owner`REVOKE INSERT ON gw_audit FROM gateway_runtime`;
 			try {
 				await rejects(
@@ -1200,7 +1203,7 @@ try {
 			}
 		},
 	);
-	// Council R8 N1 regression (expected RED until the production fix): decide's
+	// Council R8 N1 regression (fixed in production; stays as a regression): decide's
 	// acceptance UPDATE runs after an awaited audit append with no DB-time
 	// guard, so a decision whose audit wait crosses the deadline is still
 	// accepted. The wrapped store's audit gate releases ONLY once the database
@@ -1247,7 +1250,7 @@ try {
 			);
 			try {
 				await rejects(
-					slowAuditApprovals.decide(id, "alpha", human, "accept"),
+					slowAuditApprovals.decide(id, "alpha", human, "accept", "browser"),
 					"expired",
 				);
 				assert.ok(auditEntered, "decision entered the held audit path");
@@ -1256,7 +1259,8 @@ try {
 					await owner`SELECT payload FROM gw_audit WHERE kind='tool.approval.decision_attempt' AND payload->>'approval'=${id}`;
 				assert.equal(attempts.length, 1);
 				assert.equal(attempts[0].payload.action, "accept");
-				assert.equal(attempts[0].payload.human, human);
+				assert.equal(attempts[0].payload.decider, human);
+				assert.equal(attempts[0].payload.deciderKind, "human");
 				assert.equal(
 					(await row(id)).state,
 					"expired",
@@ -1282,7 +1286,7 @@ try {
 			}
 		},
 	);
-	// Council R8 N1 regression (expected RED until the production fix): the lazy
+	// Council R8 N1 regression (fixed in production; stays as a regression): the lazy
 	// expiry prechecks consult the application clock, so a skewed app clock
 	// expires a row the database has not expired. The winning DB-time predicate
 	// is the authority; this group pins the lazy prechecks to it.
@@ -1290,7 +1294,7 @@ try {
 		"reg-n1-skewed-app-clock-cannot-preexpire-live-row",
 		async () => {
 			const { id } = await enqueue({ ttlSeconds: 120 });
-			await approvals.decide(id, "alpha", human, "accept");
+			await approvals.decide(id, "alpha", human, "accept", "browser");
 			const stored = await row(id);
 			const realNow = Date.now;
 			try {
@@ -1312,10 +1316,8 @@ try {
 			}
 		},
 	);
-	// Council R2 pagination note: the cursor is created_at-only. Rows sharing
-	// a timestamp can be skipped between pages, so this group proves bounded
-	// tenant-scoped projection only — NOT tied-timestamp completeness. A
-	// (created_at,id) keyset fix is owed before the approval inbox ships.
+	// (created_at,id) keyset: bounded tenant-scoped projection here; tied
+	// timestamps are proved in `keyset-queue-pages-do-not-skip-tied-timestamps`.
 	await attempt(
 		"bounded-queue-detail-projections-tenant-isolated",
 		async () => {

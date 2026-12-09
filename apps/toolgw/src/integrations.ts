@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
 	integrationRegistry,
+	invokeIntegrationFunction,
 	type RegisteredIntegration,
 } from "./integration-registry";
 import type {
@@ -45,6 +46,7 @@ const planOf = (operation: ApiOperation): OperationPlan =>
 			header: endpoint.credentialHeader,
 		}),
 		effectClass: operation.effectClass,
+		mayRequireApproval: operation.approval !== undefined,
 	} satisfies OperationPlan);
 // The registry is static, so every plan is built once here and shared.
 const plans: ReadonlyMap<string, OperationPlan> = Object.freeze(
@@ -155,3 +157,133 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 export type ConfiguredIntegration = NonNullable<
 	ReturnType<typeof configuredIntegration>
 >;
+
+// Non-production approval fixture binding. Registered only when explicitly
+// configured; its endpoint is the operator's test sink, never a provider.
+// `GATEWAY_WRITE_FIXTURE_LOOPBACK=1` allows an http loopback sink for checks.
+export function configuredWriteFixture(
+	env: Record<string, string | undefined>,
+) {
+	const names = [
+		"GATEWAY_WRITE_FIXTURE_ORG",
+		"GATEWAY_WRITE_FIXTURE_CONNECTION",
+		"GATEWAY_WRITE_FIXTURE_SINK",
+		"GATEWAY_WRITE_FIXTURE_SECRET",
+	] as const;
+	if (names.every((name) => env[name] === undefined)) return undefined;
+	const [org, connection, sink, secret] = names.map((name) => env[name]);
+	const loopback = env.GATEWAY_WRITE_FIXTURE_LOOPBACK === "1";
+	if (
+		!org ||
+		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!connection ||
+		!/^[a-z0-9-]{1,64}$/.test(connection) ||
+		!sink ||
+		!secret ||
+		!/^[\x21-\x7e]{1,4096}$/.test(secret)
+	)
+		throw new Error("Invalid write fixture configuration");
+	const found = integrationRegistry.find(
+		(candidate) => candidate.definition.id === "write_fixture",
+	);
+	if (!found) throw new Error("invalid_config:integration_missing");
+	const registration: RegisteredIntegration = found;
+	const handle = "write_fixture";
+	const binding: ConnectionBinding = Object.freeze({
+		org,
+		connectionId: connection,
+		integrationId: registration.definition.id,
+		endpoint: Object.freeze({
+			kind: "api" as const,
+			origin: sink,
+			credentialHeader: "authorization" as const,
+		}),
+		credentialHandle: handle,
+		...(loopback ? { fixtureLoopback: true as const } : {}),
+	});
+	const bindingDigest = digestText(
+		canonicalJson([
+			binding.org,
+			binding.connectionId,
+			binding.integrationId,
+			binding.endpoint,
+			binding.credentialHandle,
+			binding.fixtureLoopback ?? false,
+		]),
+	);
+	const operations = Object.freeze(
+		registration.definition.operations.map((definition) => {
+			if (definition.kind !== "api")
+				throw new Error("Invalid write fixture configuration");
+			const operationDigest = digestText(
+				canonicalJson([
+					org,
+					connection,
+					binding.integrationId,
+					definition.name,
+					bindingDigest,
+				]),
+			);
+			const plan: OperationPlan = Object.freeze({
+				revision: registration.definitionRevision,
+				endpoint: sink,
+				...(loopback ? { fixtureLoopback: true } : {}),
+				method: definition.method,
+				pathTemplate: definition.pathTemplate,
+				...(definition.path ? { path: Object.freeze({ ...definition.path }) } : {}),
+				...(definition.query
+					? { query: Object.freeze({ ...definition.query }) }
+					: {}),
+				...(definition.body ? { body: definition.body } : {}),
+				credential: Object.freeze({
+					handle,
+					header: "authorization" as const,
+				}),
+				effectClass: definition.effectClass,
+				mayRequireApproval: definition.approval !== undefined,
+			});
+			return Object.freeze({
+				key: `${binding.integrationId}.${definition.name}`,
+				integrationId: binding.integrationId,
+				operation: definition.name,
+				title: definition.title,
+				description: definition.description,
+				scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+				revision: registration.definitionRevision,
+				plan,
+				registration,
+				definition,
+			}) satisfies ConfiguredIntegrationOperation;
+		}),
+	);
+	const first = operations[0];
+	if (!first) throw new Error("Invalid write fixture configuration");
+	return Object.freeze({
+		org,
+		connection,
+		operations,
+		scope: first.scope,
+		plan: first.plan,
+		resolveCredential: async (credentialHandle: string) =>
+			credentialHandle === handle ? `Bearer ${secret}` : "",
+	});
+}
+
+/** Pure response transform, then the public output check. Shared by reads and
+ * by the write path, where a failure here is outcome-unknown. */
+export function publicOutput(
+	operation: ConfiguredIntegrationOperation,
+	result: unknown,
+) {
+	const transformed = operation.definition.transformResponse
+		? invokeIntegrationFunction(
+				operation.registration,
+				operation.operation,
+				"transformResponse",
+				result,
+			)
+		: result;
+	const parsed = operation.definition.outputSchema.safeParse(transformed);
+	if (!parsed.success) throw new Error("invalid_response");
+	return parsed.data;
+}

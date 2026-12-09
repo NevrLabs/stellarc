@@ -10,6 +10,7 @@ import type {
 	ParameterRule,
 } from "./integration-types";
 import { resend } from "./integrations/resend";
+import { writeFixture } from "./integrations/write-fixture";
 import { canonicalJson } from "./openapi-operation";
 
 export type RegistrySource = {
@@ -199,7 +200,6 @@ function validateOperation(operation: IntegrationOperation) {
 			typeof operation.approval !== "function")
 	)
 		invalid("operation:functions");
-	if (operation.approval !== undefined) invalid("approval_unsupported");
 	normalizeSchema(operation.inputSchema, "inputSchema");
 	normalizeSchema(operation.outputSchema, "outputSchema");
 	if (operation.kind === "api") validateApiOperation(operation);
@@ -454,5 +454,9 @@ export const integrationRegistry = createIntegrationRegistry([
 	{
 		modulePath: "apps/toolgw/src/integrations/resend.ts",
 		definition: resend,
+	},
+	{
+		modulePath: "apps/toolgw/src/integrations/write-fixture.ts",
+		definition: writeFixture,
 	},
 ]);

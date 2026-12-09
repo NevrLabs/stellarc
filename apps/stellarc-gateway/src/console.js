@@ -63,6 +63,57 @@ function renderOperationGrants() {
 		parent.append(label);
 	}
 }
+let approvalCursor = null;
+function decisionButtons(row) {
+	const cell = document.createElement("span");
+	const choices =
+		row.state === "pending"
+			? [["accept", "Accept"], ["decline", "Decline"], ["cancel", "Cancel"]]
+			: row.state === "approved"
+				? [["cancel", "Cancel"]]
+				: [];
+	if (!choices.length) return "—";
+	for (const [value, label] of choices) {
+		const button = document.createElement("button");
+		button.textContent = label;
+		button.onclick = () =>
+			action(async () => {
+				await api(`/manage/approvals/${row.id}/decide`, { action: value });
+				await loadApprovals(true);
+			});
+		cell.append(button);
+	}
+	return cell;
+}
+async function loadApprovals(reset) {
+	if (reset) approvalCursor = null;
+	const query = approvalCursor
+		? `?cursor=${encodeURIComponent(approvalCursor)}`
+		: "";
+	const page = await api(`/manage/approvals${query}`);
+	const lines = page.approvals.map((row) => [
+		row.id,
+		row.operation,
+		JSON.stringify(row.projection?.arguments ?? {}),
+		new Date(row.expiresAt).toLocaleString(),
+		row.state,
+		decisionButtons(row),
+	]);
+	if (reset) rows("approval-rows", lines);
+	else $("approval-rows").append(...lines.map(rowOf));
+	approvalCursor = page.next;
+	$("more-approvals").hidden = !page.next;
+}
+function rowOf(fields) {
+	const row = document.createElement("tr");
+	for (const field of fields) {
+		const cell = document.createElement("td");
+		if (field instanceof Node) cell.append(field);
+		else cell.textContent = String(field);
+		row.append(cell);
+	}
+	return row;
+}
 async function refresh() {
 	$("secret-value").value = "";
 	$("secret").hidden = true;
@@ -110,6 +161,7 @@ async function refresh() {
 			`${state.origin}/orgs/${state.principal.org}/v1/chat/completions`;
 		$("mcp-url").textContent = `${state.origin}/mcp`;
 		renderOperationGrants();
+		await loadApprovals(true).catch(() => rows("approval-rows", []));
 	} catch (error) {
 		$("workspace").hidden = true;
 		$("login").hidden = false;
@@ -143,6 +195,7 @@ $("clear-secret").onclick = () => {
 	$("secret-value").value = "";
 	$("secret").hidden = true;
 };
+$("more-approvals").onclick = () => action(() => loadApprovals(false));
 $("new-agent").onclick = () => $("agent-dialog").showModal();
 $("agent-dialog").addEventListener("close", () => {
 	if ($("agent-dialog").returnValue !== "create") return;
@@ -151,6 +204,7 @@ $("agent-dialog").addEventListener("close", () => {
 		const actions = [];
 		if (form.elements.llm.checked) actions.push("llm:stream");
 		if (form.elements.mcp.checked) actions.push("mcp:status");
+		if (form.elements.approve.checked) actions.push("approvals:accept");
 		for (const input of form.querySelectorAll("input.operation-grant:checked"))
 			actions.push(input.value);
 		await api("/manage/agents", { actions });

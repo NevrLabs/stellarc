@@ -47,8 +47,14 @@ import {
 	providerResponse,
 	validateRoutes,
 } from "../../llmgw/src/provider-routing";
-import { configuredIntegration } from "../../toolgw/src/integrations";
+import { approvedWrite } from "../../toolgw/src/approved-write";
+import {
+	configuredIntegration,
+	configuredWriteFixture,
+	publicOutput,
+} from "../../toolgw/src/integrations";
 import { mcpGateway } from "../../toolgw/src/mcp";
+import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { issuerTokens } from "./issuer-tokens";
 
 // ponytail: 30 count_tokens admissions per actor per 60 s is the fixed D1
@@ -282,6 +288,27 @@ export async function gatewayApp(
 			? "configured-not-canary-verified"
 			: "LOCAL FIXTURE ONLY";
 	const integration = configuredIntegration(env);
+	const writeFixture = configuredWriteFixture(env);
+	const integrations = [integration, writeFixture].flatMap((entry) =>
+		entry ? [entry] : [],
+	);
+	// Canonical standard base64 of exactly 32 bytes. Approval-gated operations
+	// fail closed without it; a malformed value is refused even when unused.
+	const approvalKeyText = env.GATEWAY_APPROVAL_KEY;
+	let approvalKey: Uint8Array | undefined;
+	if (approvalKeyText !== undefined || writeFixture) {
+		const decoded =
+			typeof approvalKeyText === "string"
+				? Buffer.from(approvalKeyText, "base64")
+				: undefined;
+		if (
+			!decoded ||
+			decoded.byteLength !== 32 ||
+			decoded.toString("base64") !== approvalKeyText
+		)
+			throw new Error("Invalid approval key configuration");
+		approvalKey = new Uint8Array(decoded);
+	}
 	const pool = new Pool({
 		connectionString: required("GATEWAY_DATABASE_URL"),
 		max: 4,
@@ -339,15 +366,39 @@ export async function gatewayApp(
 				),
 			),
 		);
-	const operationScopes = integration
-		? new Map([
-				[
-					integration.org,
-					new Set(integration.operations.map((operation) => operation.scope)),
-				],
-			])
-		: undefined;
+	const scopesByOrg = new Map<string, Set<string>>();
+	for (const entry of integrations) {
+		const scopes = scopesByOrg.get(entry.org) ?? new Set<string>();
+		for (const operation of entry.operations) scopes.add(operation.scope);
+		scopesByOrg.set(entry.org, scopes);
+	}
+	const operationScopes = integrations.length ? scopesByOrg : undefined;
 	const store = gatewayStore(sql, admission, operationScopes);
+	const approvals = approvalKey
+		? createToolApprovals(store, approvalKey, {
+				maxPayloadBytes: 8192,
+				maxProjectionBytes: 4096,
+				maxPendingPerOrg: 64,
+				claimLeaseSeconds: 30,
+			})
+		: undefined;
+	// One durable write per approval-gated fixture operation. Its credential
+	// and sink stay server-side; nothing here is reachable without a grant.
+	const writes = new Map<string, ReturnType<typeof approvedWrite>>();
+	if (writeFixture && approvals)
+		for (const operation of writeFixture.operations)
+			writes.set(
+				operation.key,
+				approvedWrite(store, approvals, {
+					org: writeFixture.org,
+					scope: operation.scope,
+					connection: writeFixture.connection,
+					name: operation.key,
+					plan: operation.plan,
+					resolveCredential: writeFixture.resolveCredential,
+					finalize: (data) => publicOutput(operation, data),
+				}),
+			);
 	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
 	const auth = gatewayAuth({
 		origin,
@@ -375,11 +426,39 @@ export async function gatewayApp(
 	const finalizers = new Set<Promise<void>>();
 	const requests = new Set<Promise<Response>>();
 	const authorities = new Set<Promise<void>>();
-	const mcp = mcpGateway(origin, telemetry, memoMap, integration, providerMode);
+	const mcp = mcpGateway(
+		origin,
+		telemetry,
+		memoMap,
+		integrations,
+		providerMode,
+		approvals
+			? {
+					writes,
+					approvals,
+					approvalUrl: (requestId) => `${origin}/#approvals/${requestId}`,
+				}
+			: undefined,
+	);
 	const exportLoop = runtime.runFork(
 		Effect.forever(
 			Effect.tryPromise(() => audit.exportOnce()).pipe(
 				Effect.catch(() => Effect.logWarning("audit export pending")),
+				// Approvals first: a committed enqueue run is completed, then
+				// expiry and stale dispatches are classified, then the ordinary
+				// run recovery settles whatever those chose.
+				Effect.andThen(
+					approvals
+						? Effect.tryPromise(async () => {
+								await approvals.reconcile();
+								await approvals.recover();
+							}).pipe(
+								Effect.catch(() =>
+									Effect.logWarning("approval recovery pending"),
+								),
+							)
+						: Effect.void,
+				),
 				Effect.andThen(
 					Effect.tryPromise(() => store.recover()).pipe(
 						Effect.catch(() => Effect.logWarning("terminal recovery pending")),
@@ -494,6 +573,34 @@ export async function gatewayApp(
 		)?.[1];
 		return value && credentialShape(value) ? value : "";
 	};
+	const approvalId =
+		"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+	const machineDecision = new RegExp(`^/v1/approvals/(${approvalId})/decide$`);
+	const browserDecision = new RegExp(
+		`^/manage/approvals/(${approvalId})/decide$`,
+	);
+	const browserDetail = new RegExp(`^/manage/approvals/(${approvalId})$`);
+	// What a human sees of an approval: ids, state, expiry and the redacted
+	// projection. Never the envelope, the frozen arguments or a credential.
+	const redactedApproval = (row: Record<string, unknown>) => ({
+		id: row.id,
+		state: row.state,
+		operation: row.operation,
+		projection: row.projection,
+		createdAt: row.created_at,
+		expiresAt: row.expires_at,
+		runId: row.run_id,
+		dispatchRunId: row.dispatch_run_id ?? null,
+		...("decided_by" in row
+			? { decidedBy: row.decided_by ?? null, decidedAt: row.decided_at ?? null }
+			: {}),
+	});
+	const onlyAction = (value: unknown, actions: readonly string[]) =>
+		!!value &&
+		typeof value === "object" &&
+		!Array.isArray(value) &&
+		Object.keys(value).join() === "action" &&
+		actions.includes((value as { action: string }).action);
 	const parseMessagesCredential = (request: Request) => {
 		const authorization = request.headers.get("authorization");
 		const apiKeyHeader = request.headers.get("x-api-key");
@@ -851,7 +958,9 @@ export async function gatewayApp(
 							? "/manage/:action"
 							: url.pathname === "/mcp"
 								? "/mcp"
-								: url.pathname === "/v1/models" ||
+								: machineDecision.test(url.pathname)
+									? "/v1/approvals/:id/decide"
+									: url.pathname === "/v1/models" ||
 										url.pathname === "/v1/chat/completions" ||
 										url.pathname === "/v1/messages" ||
 										url.pathname === "/v1/messages/count_tokens"
@@ -905,6 +1014,51 @@ export async function gatewayApp(
 								}
 							}
 							if (
+								request.method === "GET" &&
+								(url.pathname === "/manage/approvals" ||
+									browserDetail.test(url.pathname))
+							) {
+								// Browser session only: a bearer on /manage/ is not a
+								// credential here and never falls through to a machine path.
+								// Page parameters are judged before the session is read.
+								const limitText = url.searchParams.get("limit");
+								const cursor = url.searchParams.get("cursor") ?? undefined;
+								if (
+									(limitText !== null &&
+										(!/^\d{1,2}$/.test(limitText) ||
+											Number(limitText) < 1 ||
+											Number(limitText) > 50)) ||
+									(cursor !== undefined && cursor.length > 200)
+								)
+									throw new Denied(400, "invalid_page");
+								const session = await auth.session(request.headers);
+								if (!session) throw new Denied(401, "sign_in_required");
+								const p = await store.fromHuman(session.user.id);
+								// An issuer-synced human is not a local one: the same answer
+								// for every id, listed or not.
+								if (p.origin !== "local") throw new Denied(403, "human_required");
+								if (!approvals) throw new Denied(404, "not_found");
+								if (url.pathname === "/manage/approvals") {
+									const page = await approvals.queue(p.org, {
+										all: true,
+										...(limitText === null ? {} : { limit: Number(limitText) }),
+										...(cursor === undefined ? {} : { before: cursor }),
+									});
+									return Response.json(
+										{
+											approvals: page.rows.map(redactedApproval),
+											next: page.next ?? null,
+										},
+										{ headers },
+									);
+								}
+								const id = (browserDetail.exec(url.pathname) as RegExpExecArray)[1];
+								return Response.json(
+									redactedApproval(await approvals.detail(p.org, id)),
+									{ headers },
+								);
+							}
+							if (
 								url.pathname === "/manage/status" &&
 								request.method === "GET"
 							) {
@@ -951,8 +1105,11 @@ export async function gatewayApp(
 										// Integration operations are reached through `call`, never listed.
 										mcp: mcp.tools.join(", "),
 										mcpOperations:
-											integration && integration.org === p.org && canManage
-												? integration.operations.map((operation) => ({
+											canManage
+												? integrations
+													.filter((entry) => entry.org === p.org)
+													.flatMap((entry) => entry.operations)
+													.map((operation) => ({
 														action: operation.scope,
 														integration: operation.integrationId,
 														operation: operation.operation,
@@ -972,6 +1129,20 @@ export async function gatewayApp(
 								const p = await browser(request);
 								const data = await body(request, abort.signal, lease);
 								let result: unknown;
+								const decision = browserDecision.exec(url.pathname);
+								if (decision) {
+									if (!approvals) throw new Denied(404, "not_found");
+									if (!onlyAction(data, ["accept", "decline", "cancel"]))
+										throw new Denied(400, "invalid_action");
+									await approvals.decide(
+										decision[1],
+										p.org,
+										p.id,
+										data.action,
+										"browser",
+									);
+									return Response.json({ decided: data.action }, { headers });
+								}
 								if (url.pathname === "/manage/agents")
 									result = { id: await store.createAgent(p.id, data.actions) };
 								else if (url.pathname === "/manage/credentials")
@@ -983,6 +1154,53 @@ export async function gatewayApp(
 									result = { id: await store.delegate(p.id, data.actor, data) };
 								else throw new Denied(404, "not_found");
 								return Response.json(result, { headers });
+							}
+							const machine = machineDecision.exec(url.pathname);
+							if (machine) {
+								// Bearer-only, no cookie, no delegation. Everything that can be
+								// judged from the request alone is judged first, so a malformed
+								// request spends no issuer call, no run and no audit row.
+								if (!approvals || request.method !== "POST")
+									return new Response("not_found", { status: 404, headers });
+								if (
+									request.headers.has("cookie") ||
+									request.headers.has("x-stellarc-delegation")
+								)
+									throw new Denied(400, "invalid_request");
+								const bearer = parseBearer(request);
+								if (!bearer) throw new Denied(401, "invalid_credential");
+								const input = await body(request, abort.signal, lease);
+								if (!onlyAction(input, ["cancel", "accept"]))
+									throw new Denied(400, "invalid_action");
+								let who: string | VerifiedIdentity = bearer;
+								if (stellarcAuth && jwtShape.test(bearer)) {
+									who = await stellarcAuth.admit(
+										bearer,
+										request.headers.get("x-stellarc-org") ?? undefined,
+										abort.signal,
+									);
+									abort.signal.throwIfAborted();
+								}
+								// Authenticate only (admit=false: no run). Cancel needs the
+								// ordinary caller authority; accept needs the exact grant.
+								// The final decision is decide()'s, under the row lock.
+								const caller = await store.authorize(
+									who,
+									undefined,
+									input.action === "accept" ? "approvals:accept" : "mcp:status",
+									requestId,
+									span.traceId,
+									undefined,
+									false,
+								);
+								await approvals.decide(
+									machine[1],
+									caller.principal.org,
+									caller.principal.id,
+									input.action,
+									"machine",
+								);
+								return Response.json({ decided: input.action }, { headers });
 							}
 							const delegation =
 								request.headers.get("x-stellarc-delegation") ?? undefined;
@@ -1081,17 +1299,15 @@ export async function gatewayApp(
 										? await body(request, abort.signal, lease)
 										: undefined;
 								const readableOperationScopes = new Set<string>(
-									integration !== undefined &&
-										org === integration.org &&
-										!delegation
-										? integration.operations
+									delegation
+										? []
+										: integrations
+												.filter((entry) => entry.org === org)
+												.flatMap((entry) => entry.operations)
 												.filter((operation) =>
-													decision.principal.permissions.includes(
-														operation.scope,
-													),
+													decision.principal.permissions.includes(operation.scope),
 												)
-												.map((operation) => operation.scope)
-										: [],
+												.map((operation) => operation.scope),
 								);
 								const canReadOperation = (scope: string) =>
 									readableOperationScopes.has(scope);
@@ -1109,6 +1325,9 @@ export async function gatewayApp(
 								});
 								const response = await mcp.handler(forwarded, {
 									requestId,
+									trace: span.traceId,
+									// An issuer identity is asked its live decision again.
+									credential: current,
 									actor: decision.principal.id,
 									subject: decision.subject,
 									org,
