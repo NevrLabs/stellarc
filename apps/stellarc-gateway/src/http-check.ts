@@ -1323,6 +1323,7 @@ try {
 		GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
 		GATEWAY_OIDC_JWKS: config.jwksUri,
 		GATEWAY_DATABASE_URL: process.env.SPIKE_RUNTIME_DSN,
+		OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
 		GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
 		GATEWAY_WRITE_FIXTURE_ORG: "alpha",
 		GATEWAY_WRITE_FIXTURE_CONNECTION: "write-fixture-1",
@@ -1337,7 +1338,8 @@ try {
 				new Request(`${origin}${path}`, {
 					...rest,
 					headers: {
-						...(cookie ? { cookie, origin } : {}),
+						...(cookie ? { cookie } : {}),
+						...(path.startsWith("/manage/") ? { origin } : {}),
 						"content-type": "application/json",
 						...(rest.headers as Record<string, string> | undefined),
 					},
@@ -1411,7 +1413,7 @@ try {
 			note: string,
 		): Promise<string> => {
 			const text = await caller(
-				metaCall("tools.write_fixture.create", { body: { note } }),
+				metaCall("tools.write_fixture.create", { note }),
 			);
 			assert.match(text, /approval-required/);
 			assert.doesNotMatch(text, /ApprovalNotEnabled/);
@@ -1463,6 +1465,16 @@ try {
 			assert.equal(refused.status, expected, who);
 			await refused.text();
 		}
+		// The exact-Origin boundary is judged before the session is read.
+		const noOrigin = await writeApp.handler(
+			new Request(`${origin}/manage/approvals/${first}/decide`, {
+				method: "POST",
+				headers: { cookie: operatorCookie, "content-type": "application/json" },
+				body: JSON.stringify({ action: "accept" }),
+			}),
+		);
+		assert.equal(noOrigin.status, 403, "no Origin, no decision");
+		await noOrigin.text();
 		assert.equal(await rows(first), "pending", "refused decisions change nothing");
 		const bad = await decide(`/manage/approvals/${first}/decide`, {
 			cookie: operatorCookie,
