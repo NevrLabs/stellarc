@@ -62,22 +62,22 @@ minimal Effect program bundles to ~6.3 KB (minified + gzipped). With Schema,
 
 ### Import and API Rename Maps
 
-- [v3 to v4 Import and API Rename Maps](./migration/v3-to-v4.md)
+- [v3 to v4 Import and API Rename Maps](./v3-to-v4.md)
 
 ### Core
 
-- [Services: `Context.Tag` → `Context.Service`](./migration/services.md)
-- [Cause: Flattened Structure](./migration/cause.md)
-- [Error Handling: `catch*` Renamings](./migration/error-handling.md)
-- [Forking: Renamed Combinators and New Options](./migration/forking.md)
-- [Effect Subtyping → Yieldable](./migration/yieldable.md)
-- [Fiber Keep-Alive: Automatic Process Lifetime Management](./migration/fiber-keep-alive.md)
-- [Layer Memoization Across `Effect.provide` Calls](./migration/layer-memoization.md)
-- [FiberRef: `FiberRef` → `Context.Reference`](./migration/fiberref.md)
-- [Runtime: `Runtime<R>` Removed](./migration/runtime.md)
-- [Scope](./migration/scope.md)
-- [Equality](./migration/equality.md)
+- [Services: `Context.Tag` → `Context.Service`](./services.md)
+- [Cause: Flattened Structure](./cause.md)
+- [Error Handling: `catch*` Renamings](./error-handling.md)
+- [Forking: Renamed Combinators and New Options](./forking.md)
+- [Effect Subtyping → Yieldable](./yieldable.md)
+- [Fiber Keep-Alive: Automatic Process Lifetime Management](./fiber-keep-alive.md)
+- [Layer Memoization Across `Effect.provide` Calls](./layer-memoization.md)
+- [FiberRef: `FiberRef` → `Context.Reference`](./fiberref.md)
+- [Runtime: `Runtime<R>` Removed](./runtime.md)
+- [Scope](./scope.md)
+- [Equality](./equality.md)
 
 ### Modules
 
-- [Schema v4 Migration Guide](./migration/schema.md)
+- [Schema v4 Migration Guide](./schema.md)

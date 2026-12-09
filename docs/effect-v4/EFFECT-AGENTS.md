@@ -103,7 +103,7 @@ export class SomeError extends Schema.TaggedError<SomeError>()("SomeError", {
 
 ### More examples
 
-- **[Creating effects from common sources](./ai-docs/src/01_effect/01_basics/10_creating-effects.ts)**:
+- **[Creating effects from common sources](./ai-docs/01_effect/01_basics/10_creating-effects.ts)**:
   Learn how to create effects from various sources, including plain values,
   synchronous code, Promise APIs, optional values, and callback-based APIs.
 
@@ -115,7 +115,7 @@ All validation and domain modeling in Effect is done with `Schema`.
 
 For a comprehensive guide, see [SCHEMA.md](https://github.com/Effect-TS/effect/blob/main/packages/effect/SCHEMA.md). Make sure to read the guide in chunks, as it is a large document.
 
-- **[Schema basics](./ai-docs/src/01_effect/02_schema/10_schema-basics.ts)**:
+- **[Schema basics](./ai-docs/01_effect/02_schema/10_schema-basics.ts)**:
   Define `Schema.Class`s, decode unknown input into typed values, and
   encode typed values back into their external representation.
 
@@ -173,11 +173,11 @@ export type DatabaseService = Database["Service"]
 
 ### More examples
 
-- **[Context.Reference](./ai-docs/src/01_effect/03_services/10_reference.ts)**: For defining configuration values, feature flags, or any other service that has a default value.
-- **[Composing services with the Layer module](./ai-docs/src/01_effect/03_services/20_layer-composition.ts)**:
+- **[Context.Reference](./ai-docs/01_effect/03_services/10_reference.ts)**: For defining configuration values, feature flags, or any other service that has a default value.
+- **[Composing services with the Layer module](./ai-docs/01_effect/03_services/20_layer-composition.ts)**:
   Build focused service layers, then compose them with `Layer.provide` and
   `Layer.provideMerge` based on what services you want to expose.
-- **[Creating Layers from configuration and/or Effects](./ai-docs/src/01_effect/03_services/20_layer-unwrap.ts)**: Build a layer dynamically from an Effect / Config with `Layer.unwrap`.
+- **[Creating Layers from configuration and/or Effects](./ai-docs/01_effect/03_services/20_layer-unwrap.ts)**: Build a layer dynamically from an Effect / Config with `Layer.unwrap`.
 
 ## Error handling
 
@@ -215,8 +215,8 @@ export const withFinalFallback = loadPort("invalid").pipe(
 
 ### More examples
 
-- **[Catch multiple errors with Effect.catchTags](./ai-docs/src/01_effect/04_errors/10_catch-tags.ts)**: Use `Effect.catchTags` to handle several tagged errors in one place.
-- **[Creating and handling errors with reasons](./ai-docs/src/01_effect/04_errors/20_reason-errors.ts)**:
+- **[Catch multiple errors with Effect.catchTags](./ai-docs/01_effect/04_errors/10_catch-tags.ts)**: Use `Effect.catchTags` to handle several tagged errors in one place.
+- **[Creating and handling errors with reasons](./ai-docs/01_effect/04_errors/20_reason-errors.ts)**:
   Define a tagged error with a tagged `reason` field, then recover with
   `Effect.catchReason`, `Effect.catchReasons`, or by unwrapping the reason into
   the error channel with `Effect.unwrapReason`.
@@ -225,32 +225,32 @@ export const withFinalFallback = loadPort("invalid").pipe(
 
 Learn how to safely manage resources in Effect using `Scope`s and finalizers.
 
-- **[Acquiring resources with Effect.acquireRelease](./ai-docs/src/01_effect/05_resources/10_acquire-release.ts)**:
+- **[Acquiring resources with Effect.acquireRelease](./ai-docs/01_effect/05_resources/10_acquire-release.ts)**:
   Define a service that uses `Effect.acquireRelease` to manage the lifecycle of
   a resource, ensuring that it is properly cleaned up when the service is no
   longer needed.
-- **[Creating Layers that run background tasks](./ai-docs/src/01_effect/05_resources/20_layer-side-effects.ts)**: Use Layer.effectDiscard to encapsulate background tasks without a service interface.
-- **[Dynamic resources with LayerMap](./ai-docs/src/01_effect/05_resources/30_layer-map.ts)**:
+- **[Creating Layers that run background tasks](./ai-docs/01_effect/05_resources/20_layer-side-effects.ts)**: Use Layer.effectDiscard to encapsulate background tasks without a service interface.
+- **[Dynamic resources with LayerMap](./ai-docs/01_effect/05_resources/30_layer-map.ts)**:
   Use `LayerMap.Service` to dynamically build and manage resources that are
   keyed by some identifier, such as a tenant ID.
 
 ## Running Effect programs
 
-- **[Running effects with NodeRuntime and BunRuntime](./ai-docs/src/01_effect/06_running/10_run-main.ts)**: Use `NodeRuntime.runMain` to run an Effect program as your process entrypoint.
-- **[Using Layer.launch as the application entry point](./ai-docs/src/01_effect/06_running/20_layer-launch.ts)**: Use `Layer.launch` to run a long-running Effect program as your process entrypoint.
+- **[Running effects with NodeRuntime and BunRuntime](./ai-docs/01_effect/06_running/10_run-main.ts)**: Use `NodeRuntime.runMain` to run an Effect program as your process entrypoint.
+- **[Using Layer.launch as the application entry point](./ai-docs/01_effect/06_running/20_layer-launch.ts)**: Use `Layer.launch` to run a long-running Effect program as your process entrypoint.
 
 ## Broadcasting messages with PubSub
 
 Use `PubSub` when you need one producer to fan out messages to many consumers.
 
-- **[Broadcasting domain events with PubSub](./ai-docs/src/01_effect/07_pubsub/10_pubsub.ts)**: Build an in-process event bus with `PubSub` and expose it as a service.
+- **[Broadcasting domain events with PubSub](./ai-docs/01_effect/07_pubsub/10_pubsub.ts)**: Build an in-process event bus with `PubSub` and expose it as a service.
 
 ## Working with Streams
 
 Effect Streams represent effectful, pull-based sequences of values over time.
 They let you model finite or infinite data sources.
 
-- **[Creating streams from common data sources](./ai-docs/src/03_stream/10_creating-streams.ts)**:
+- **[Creating streams from common data sources](./ai-docs/03_stream/10_creating-streams.ts)**:
   Learn how to create streams from various data sources. Includes:
   
   - `Stream.fromIterable` for arrays and other iterables
@@ -260,8 +260,8 @@ They let you model finite or infinite data sources.
   - `Stream.fromEventListener` for DOM events
   - `Stream.callback` for any callback-based API
   - `NodeStream.fromReadable` for Node.js readable streams
-- **[Consuming and transforming streams](./ai-docs/src/03_stream/20_consuming-streams.ts)**: How to transform and consume streams using operators like `map`, `flatMap`, `filter`, `mapEffect`, and various `run*` methods.
-- **[Decoding and encoding streams](./ai-docs/src/03_stream/30_encoding.ts)**:
+- **[Consuming and transforming streams](./ai-docs/03_stream/20_consuming-streams.ts)**: How to transform and consume streams using operators like `map`, `flatMap`, `filter`, `mapEffect`, and various `run*` methods.
+- **[Decoding and encoding streams](./ai-docs/03_stream/30_encoding.ts)**:
   Use `Stream.pipeThroughChannel` with the `Ndjson` and `SchemaBinary` modules to
   decode and encode streams of structured data.
 
@@ -271,19 +271,19 @@ They let you model finite or infinite data sources.
 from your application Layer, then use it anywhere you need imperative execution,
 like web handlers, framework hooks, worker queues, or legacy callback APIs.
 
-- **[Using ManagedRuntime with Hono](./ai-docs/src/04_integration/10_managed-runtime.ts)**: Use `ManagedRuntime` to run Effect programs from external frameworks while keeping your domain logic in services and Layers.
+- **[Using ManagedRuntime with Hono](./ai-docs/04_integration/10_managed-runtime.ts)**: Use `ManagedRuntime` to run Effect programs from external frameworks while keeping your domain logic in services and Layers.
 
 ## Batching external requests
 
 Learn how to batch multiple requests into fewer external calls.
 
-- **[Batching requests with RequestResolver](./ai-docs/src/05_batching/10_request-resolver.ts)**: Define request types with `Request.Class`, resolve them in batches with `RequestResolver`.
+- **[Batching requests with RequestResolver](./ai-docs/05_batching/10_request-resolver.ts)**: Define request types with `Request.Class`, resolve them in batches with `RequestResolver`.
 
 ## Working with Schedules
 
 Schedules define recurring patterns for retries, repeats and polling.
 
-- **[Working with the Schedule module](./ai-docs/src/06_schedule/10_schedules.ts)**: Build schedules, compose them, and use them with `Effect.retry` and `Effect.repeat`.
+- **[Working with the Schedule module](./ai-docs/06_schedule/10_schedules.ts)**: Build schedules, compose them, and use them with `Effect.retry` and `Effect.repeat`.
 
 ## Working with DateTime
 
@@ -291,10 +291,10 @@ When working with dates and time, use the `DateTime` module instead of `Date` an
 
 Use it when your Effect programs need testable current time, safe parsing, stable ISO formatting, time-zone conversion, or calendar arithmetic.
 
-- **[Creating and formatting DateTime values](./ai-docs/src/07_datetime/10_creating-and-formatting.ts)**:
+- **[Creating and formatting DateTime values](./ai-docs/07_datetime/10_creating-and-formatting.ts)**:
   Parse incoming date values safely, use Clock-powered current time, and format
   instants for API payloads or user-facing labels.
-- **[Working with time zones](./ai-docs/src/07_datetime/20_time-zones.ts)**:
+- **[Working with time zones](./ai-docs/07_datetime/20_time-zones.ts)**:
   Attach IANA zones to instants, render zoned ISO strings, and provide a
   CurrentTimeZone service for code that should use the workspace/user zone.
 
@@ -306,13 +306,13 @@ metrics. For exporting telemetry, use the lightweight Otlp modules from
 `@effect/opentelemetry` NodeSdk when integrating with an existing OpenTelemetry
 setup.
 
-- **[Customizing logging](./ai-docs/src/08_observability/10_logging.ts)**: Configure loggers & log-level filtering for production applications.
-- **[Setting up tracing with Otlp modules](./ai-docs/src/08_observability/20_otlp-tracing.ts)**: Configure Otlp tracing + log export with a reusable observability layer.
+- **[Customizing logging](./ai-docs/08_observability/10_logging.ts)**: Configure loggers & log-level filtering for production applications.
+- **[Setting up tracing with Otlp modules](./ai-docs/08_observability/20_otlp-tracing.ts)**: Configure Otlp tracing + log export with a reusable observability layer.
 
 ## Testing Effect programs
 
-- **[Writing Effect tests with @effect/vitest](./ai-docs/src/09_testing/10_effect-tests.ts)**: Using `it.effect` for Effect-based tests.
-- **[Testing services with shared layers](./ai-docs/src/09_testing/20_layer-tests.ts)**: How to test Effect services that depend on other services.
+- **[Writing Effect tests with @effect/vitest](./ai-docs/09_testing/10_effect-tests.ts)**: Using `it.effect` for Effect-based tests.
+- **[Testing services with shared layers](./ai-docs/09_testing/20_layer-tests.ts)**: How to test Effect services that depend on other services.
 
 ## Runtime type guards
 
@@ -349,7 +349,7 @@ Use the `effect/sql` modules together with a driver package such as
 `Model.Class` to derive schemas for the database and JSON boundaries, run
 migrations, and write type-safe queries.
 
-- **[Getting started with SQL](./ai-docs/src/40_sql/10_basics.ts)**:
+- **[Getting started with SQL](./ai-docs/40_sql/10_basics.ts)**:
   Define a schema-backed domain model, run migrations against a SQLite
   database, and expose a derived repository through a service.
 
@@ -357,16 +357,16 @@ migrations, and write type-safe queries.
 
 Build http clients with the `HttpClient` module.
 
-- **[Getting started with HttpClient](./ai-docs/src/50_http-client/10_basics.ts)**: Define a service that uses the HttpClient module to fetch data from an external API
+- **[Getting started with HttpClient](./ai-docs/50_http-client/10_basics.ts)**: Define a service that uses the HttpClient module to fetch data from an external API
 
 ## Building HttpApi servers
 
 `HttpApi` gives you schema-first, type-safe HTTP APIs with runtime validation, typed clients, and OpenAPI docs from one definition.
 
-- **[Getting started with HttpApi](./ai-docs/src/51_http-server/10_basics.ts)**:
+- **[Getting started with HttpApi](./ai-docs/51_http-server/10_basics.ts)**:
   Define a schema-first API, implement handlers, secure endpoints with
   middleware, serve it over HTTP, and call it using a generated typed client.
-- **[Testing HttpApi implementations](./ai-docs/src/51_http-server/20_testing.ts)**:
+- **[Testing HttpApi implementations](./ai-docs/51_http-server/20_testing.ts)**:
   Test handlers through an in-memory typed client with `HttpApiTest`, without
   starting an HTTP server or touching a real database.
 
@@ -374,7 +374,7 @@ Build http clients with the `HttpClient` module.
 
 Use the `effect/process` modules to define child processes and run them with `ChildProcessSpawner`.
 
-- **[Working with child processes](./ai-docs/src/60_child-process/10_working-with-child-processes.ts)**: This example shows how to collect process output, compose pipelines, and stream long-running command output.
+- **[Working with child processes](./ai-docs/60_child-process/10_working-with-child-processes.ts)**: This example shows how to collect process output, compose pipelines, and stream long-running command output.
 
 ## Building CLI applications
 
@@ -382,7 +382,7 @@ Use the "effect/cli" modules to build CLI applications. These modules
 provide utilities for parsing command-line arguments, handling user input, and
 managing the flow of a CLI application.
 
-- **[Getting started with Effect CLI modules](./ai-docs/src/70_cli/10_basics.ts)**:
+- **[Getting started with Effect CLI modules](./ai-docs/70_cli/10_basics.ts)**:
   Build a command-line app with typed arguments and flags, then wire subcommand
   handlers into a single executable command.
 
@@ -392,13 +392,13 @@ Effect's AI modules provide a provider-agnostic interface for language models.
 You can generate text, decode structured objects with `Schema` and stream partial
 responses.
 
-- **[Using LanguageModel for text, objects, and streams](./ai-docs/src/71_ai/10_language-model.ts)**:
+- **[Using LanguageModel for text, objects, and streams](./ai-docs/71_ai/10_language-model.ts)**:
   Configure a provider once, then use `LanguageModel` for plain text
   generation, schema-validated object generation, and streaming responses.
-- **[Defining and using AI tools](./ai-docs/src/71_ai/20_tools.ts)**:
+- **[Defining and using AI tools](./ai-docs/71_ai/20_tools.ts)**:
   Define tools with schemas, group them into toolkits, implement handlers,
   and pass them to `LanguageModel.generateText`.
-- **[Stateful chat sessions](./ai-docs/src/71_ai/30_chat.ts)**:
+- **[Stateful chat sessions](./ai-docs/71_ai/30_chat.ts)**:
   The AI `Chat` module maintains conversation history automatically. Build
   AI agents or chat assistants.
 
@@ -407,4 +407,4 @@ responses.
 The cluster modules let you model stateful services as entities and distribute
 them across multiple machines.
 
-- **[Defining cluster entities](./ai-docs/src/80_cluster/10_entities.ts)**: Define distributed entity RPCs and run them in a cluster.
+- **[Defining cluster entities](./ai-docs/80_cluster/10_entities.ts)**: Define distributed entity RPCs and run them in a cluster.
