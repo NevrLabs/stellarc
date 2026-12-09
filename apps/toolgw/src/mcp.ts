@@ -209,7 +209,10 @@ export function mcpGateway(
 		// malformed input is the caller's to fix and costs no run.
 		const parsed = parsePublic(operation, input);
 		const transportInput = transformPublic(operation, parsed);
-		if (needsApproval(operation.definition) && asksApproval(operation, parsed)) {
+		if (
+			needsApproval(operation.definition) &&
+			asksApproval(operation, parsed)
+		) {
 			// Never runs here. `call` freezes the request for a human decision;
 			// code mode cannot hold a program across one (it arrives later).
 			const write = approvalHost?.writes.get(operation.key);

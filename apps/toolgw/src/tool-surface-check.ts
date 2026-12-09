@@ -852,7 +852,11 @@ try {
 			"call",
 			asInput("tools.fixture.gatedread", { limit: 1 }),
 		);
-		assert.equal(outcomeOf(quiet).ok, true, "an input it does not ask about runs");
+		assert.equal(
+			outcomeOf(quiet).ok,
+			true,
+			"an input it does not ask about runs",
+		);
 		assert.equal(sinkHits, hitsBefore + 1);
 		pass("approval-predicate-on-a-read-is-honoured-at-call-and-execute");
 	}

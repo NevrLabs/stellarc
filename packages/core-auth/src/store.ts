@@ -805,11 +805,20 @@ export function gatewayStore(
 			await tx`SELECT count(*)::int AS running,coalesce(bool_or(org=${run.org} AND (terminal_choice IS NOT NULL OR recover_after<=clock_timestamp())),false) AS pending FROM gw_run WHERE outcome='running'`;
 		if (backlog.pending) throw new Denied(503, "terminal_backlog");
 		if (backlog.running >= 64) throw new Denied(503, "run_capacity");
-		await audit(tx, run.org, "call.admit", run.actor, run.subject, run.request, run.trace, {
-			action: run.action,
-			delegation: "",
-			run: runId,
-		});
+		await audit(
+			tx,
+			run.org,
+			"call.admit",
+			run.actor,
+			run.subject,
+			run.request,
+			run.trace,
+			{
+				action: run.action,
+				delegation: "",
+				run: runId,
+			},
+		);
 		await tx`INSERT INTO gw_run(id,org,actor,subject,delegation,request,trace,action,recover_after) VALUES (${runId},${run.org},${run.actor},${run.subject},${null},${run.request},${run.trace},${run.action},clock_timestamp()+(${String(run.recoverAfterSeconds)}::integer*interval '1 second'))`;
 		return runId;
 	}

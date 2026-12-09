@@ -134,7 +134,8 @@ const hex64 = /^[a-f0-9]{64}$/;
 const ident128 = /^[A-Za-z0-9_.:-]{1,128}$/;
 // Approval ids are uuids: anything else is refused before it reaches a uuid
 // cast, which would surface as a database error instead of the plain refusal.
-const approvalId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const approvalId =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const orgName = /^[a-z0-9-]{1,64}$/;
 const positiveInt = (n: unknown) => Number.isInteger(n) && (n as number) > 0;
 

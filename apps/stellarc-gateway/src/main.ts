@@ -960,11 +960,11 @@ export async function gatewayApp(
 								: machineDecision.test(url.pathname)
 									? "/v1/approvals/:id/decide"
 									: url.pathname === "/v1/models" ||
-										url.pathname === "/v1/chat/completions" ||
-										url.pathname === "/v1/messages" ||
-										url.pathname === "/v1/messages/count_tokens"
-									? url.pathname
-									: "/orgs/:org/v1/chat/completions",
+											url.pathname === "/v1/chat/completions" ||
+											url.pathname === "/v1/messages" ||
+											url.pathname === "/v1/messages/count_tokens"
+										? url.pathname
+										: "/orgs/:org/v1/chat/completions",
 					});
 					return yield* Effect.tryPromise({
 						try: async () => {
@@ -1035,7 +1035,8 @@ export async function gatewayApp(
 								const p = await store.fromHuman(session.user.id);
 								// An issuer-synced human is not a local one: the same answer
 								// for every id, listed or not.
-								if (p.origin !== "local") throw new Denied(403, "human_required");
+								if (p.origin !== "local")
+									throw new Denied(403, "human_required");
 								if (!approvals) throw new Denied(404, "not_found");
 								if (url.pathname === "/manage/approvals") {
 									const page = await approvals.queue(p.org, {
@@ -1051,7 +1052,9 @@ export async function gatewayApp(
 										{ headers },
 									);
 								}
-								const id = (browserDetail.exec(url.pathname) as RegExpExecArray)[1];
+								const id = (
+									browserDetail.exec(url.pathname) as RegExpExecArray
+								)[1];
 								return Response.json(
 									redactedApproval(await approvals.detail(p.org, id)),
 									{ headers },
@@ -1103,9 +1106,8 @@ export async function gatewayApp(
 										providerRoutes: configuredProviderPaths,
 										// Integration operations are reached through `call`, never listed.
 										mcp: mcp.tools.join(", "),
-										mcpOperations:
-											canManage
-												? integrations
+										mcpOperations: canManage
+											? integrations
 													.filter((entry) => entry.org === p.org)
 													.flatMap((entry) => entry.operations)
 													.map((operation) => ({
@@ -1115,7 +1117,7 @@ export async function gatewayApp(
 														title: operation.title,
 														description: operation.description,
 													}))
-												: [],
+											: [],
 										origin,
 									},
 									{ headers },
@@ -1304,7 +1306,9 @@ export async function gatewayApp(
 												.filter((entry) => entry.org === org)
 												.flatMap((entry) => entry.operations)
 												.filter((operation) =>
-													decision.principal.permissions.includes(operation.scope),
+													decision.principal.permissions.includes(
+														operation.scope,
+													),
 												)
 												.map((operation) => operation.scope),
 								);

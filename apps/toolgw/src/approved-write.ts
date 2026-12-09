@@ -56,7 +56,10 @@ type DispatchOptions = {
 	trace?: string;
 	/** Asks an issuer identity its live decision again (outside the claim's
 	 * lock). Defaults to the constructor's `recheck`. */
-	recheck?: (identity: VerifiedIdentity, signal: AbortSignal) => Promise<Credential>;
+	recheck?: (
+		identity: VerifiedIdentity,
+		signal: AbortSignal,
+	) => Promise<Credential>;
 };
 
 // One approval-gated operation: enqueue a frozen request, then dispatch it
@@ -197,7 +200,11 @@ export function approvedWrite(
 		raw: Credential,
 		id: string,
 		options: DispatchOptions = {},
-		known?: { resumeRequest: string; principal: { id: string }; subject: string },
+		known?: {
+			resumeRequest: string;
+			principal: { id: string };
+			subject: string;
+		},
 	): Promise<{ outcome: WriteOutcome; output?: unknown }> {
 		const resumeRequest = known?.resumeRequest ?? crypto.randomUUID();
 		const { principal, subject } =
@@ -248,7 +255,9 @@ export function approvedWrite(
 				if (typeof raw !== "string" && !recheck)
 					throw new Denied(503, "unavailable");
 				const current =
-					typeof raw === "string" || !recheck ? raw : await recheck(raw, signal);
+					typeof raw === "string" || !recheck
+						? raw
+						: await recheck(raw, signal);
 				caller?.throwIfAborted();
 				claim = approvals.claim(
 					id,
@@ -398,14 +407,16 @@ export function approvedWrite(
 		const done = settled(row.state);
 		if (done) return done;
 		if (row.live !== true) return unavailable("expired");
-		if (row.state === "pending") return { status: "pending", ...summarize(row) };
+		if (row.state === "pending")
+			return { status: "pending", ...summarize(row) };
 		try {
 			const { outcome, output } = await dispatch(raw, id, options, {
 				resumeRequest,
 				principal,
 				subject,
 			});
-			if (outcome === "succeeded") return { status: "completed", value: output };
+			if (outcome === "succeeded")
+				return { status: "completed", value: output };
 			if (outcome === "failed") return { status: "failed" };
 			return { status: "outcome-unknown", warning: unknownWarning };
 		} catch (error) {

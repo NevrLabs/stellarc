@@ -230,7 +230,9 @@ export function configuredWriteFixture(
 				...(loopback ? { fixtureLoopback: true } : {}),
 				method: definition.method,
 				pathTemplate: definition.pathTemplate,
-				...(definition.path ? { path: Object.freeze({ ...definition.path }) } : {}),
+				...(definition.path
+					? { path: Object.freeze({ ...definition.path }) }
+					: {}),
 				...(definition.query
 					? { query: Object.freeze({ ...definition.query }) }
 					: {}),

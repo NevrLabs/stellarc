@@ -1111,7 +1111,10 @@ try {
 		assert.equal(liveManage.status, 200);
 		const liveManageJson = await liveManage.json();
 		// The mounted integration is reached through `call`, never listed.
-		assert.equal(liveManageJson.mcp, "skills, search, describe, call, execute, resume");
+		assert.equal(
+			liveManageJson.mcp,
+			"skills, search, describe, call, execute, resume",
+		);
 		assert.doesNotMatch(liveManageJson.mcp, /resend_list_domains/);
 		assert.equal(liveManageJson.mcpOperations.length, 1);
 		assert.match(
@@ -1332,7 +1335,10 @@ try {
 		GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
 	});
 	try {
-		const send = (path: string, init: RequestInit & { cookie?: string } = {}) => {
+		const send = (
+			path: string,
+			init: RequestInit & { cookie?: string } = {},
+		) => {
 			const { cookie, ...rest } = init;
 			return writeApp.handler(
 				new Request(`${origin}${path}`, {
@@ -1352,7 +1358,10 @@ try {
 		const create = status.mcpOperations.find(
 			(entry: { integration: string }) => entry.integration === "write_fixture",
 		);
-		assert.ok(create, "the write fixture operation is listed to its org operator");
+		assert.ok(
+			create,
+			"the write fixture operation is listed to its org operator",
+		);
 		const mintAgent = async (actions: string[]) => {
 			const minted = await send("/manage/agents", {
 				method: "POST",
@@ -1452,7 +1461,11 @@ try {
 		).json();
 		const listed = queue.approvals.find((a: { id: string }) => a.id === first);
 		assert.ok(listed, "the pending approval is in the operator's queue");
-		assert.doesNotMatch(JSON.stringify(listed), /first-note/, "values are redacted");
+		assert.doesNotMatch(
+			JSON.stringify(listed),
+			/first-note/,
+			"values are redacted",
+		);
 		for (const [who, cookie, expected] of [
 			["anonymous", undefined, 401],
 			["issuer-synced human", issuerCookie, 403],
@@ -1475,7 +1488,11 @@ try {
 		);
 		assert.equal(noOrigin.status, 403, "no Origin, no decision");
 		await noOrigin.text();
-		assert.equal(await rows(first), "pending", "refused decisions change nothing");
+		assert.equal(
+			await rows(first),
+			"pending",
+			"refused decisions change nothing",
+		);
 		const bad = await decide(`/manage/approvals/${first}/decide`, {
 			cookie: operatorCookie,
 			body: JSON.stringify({ action: "accept", extra: true }),
@@ -1517,7 +1534,11 @@ try {
 			["no grant", await machine(plain.key, notMine, "accept"), 403],
 			["not its own", await machine(accepting.key, notMine, "accept"), 404],
 			["unknown id", await machine(accepting.key, unknownId, "accept"), 404],
-			["decline is never a machine action", await machine(accepting.key, mine, "decline"), 400],
+			[
+				"decline is never a machine action",
+				await machine(accepting.key, mine, "decline"),
+				400,
+			],
 		] as const) {
 			assert.equal(response.status, expected, label);
 			await response.text();
@@ -1547,8 +1568,12 @@ try {
 		// Hidden and unknown are indistinguishable: another org's real approval
 		// answers a beta operator exactly as an id that never existed does, and
 		// an unauthenticated caller gets one answer for both.
-		const hidden = await send(`/manage/approvals/${first}`, { cookie: betaCookie });
-		const missing = await send(`/manage/approvals/${unknownId}`, { cookie: betaCookie });
+		const hidden = await send(`/manage/approvals/${first}`, {
+			cookie: betaCookie,
+		});
+		const missing = await send(`/manage/approvals/${unknownId}`, {
+			cookie: betaCookie,
+		});
 		assert.equal(hidden.status, 404);
 		assert.equal(missing.status, 404);
 		assert.equal(await hidden.text(), await missing.text());
@@ -1560,7 +1585,11 @@ try {
 		const malformedBrowser = await send("/manage/approvals/not-an-id", {
 			cookie: operatorCookie,
 		});
-		assert.equal(malformedBrowser.status, 404, "a malformed id never reaches the store");
+		assert.equal(
+			malformedBrowser.status,
+			404,
+			"a malformed id never reaches the store",
+		);
 		await malformedBrowser.text();
 		pass("approvals-hidden-and-unknown-ids-answer-alike");
 	} finally {

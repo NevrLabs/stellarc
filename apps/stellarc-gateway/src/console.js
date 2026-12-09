@@ -68,7 +68,11 @@ function decisionButtons(row) {
 	const cell = document.createElement("span");
 	const choices =
 		row.state === "pending"
-			? [["accept", "Accept"], ["decline", "Decline"], ["cancel", "Cancel"]]
+			? [
+					["accept", "Accept"],
+					["decline", "Decline"],
+					["cancel", "Cancel"],
+				]
 			: row.state === "approved"
 				? [["cancel", "Cancel"]]
 				: [];
