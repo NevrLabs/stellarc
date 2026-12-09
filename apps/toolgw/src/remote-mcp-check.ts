@@ -263,6 +263,18 @@ const server = Bun.serve({
 							})),
 						},
 					});
+				if (mode === "iserror")
+					return Response.json({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: {
+							content: [{ type: "text", text: "partial" }],
+							structuredContent: {
+								results: [{ id: "e1", name: "iserror-case" }],
+							},
+							isError: true,
+						},
+					});
 				return Response.json({
 					jsonrpc: "2.0",
 					id: message.id,
@@ -1013,6 +1025,60 @@ assert(
 passLine(
 	"mirrored-reflected-secret-is-refused-before-transform-and-failures-are-opaque",
 );
+
+console.log("STAGE malformed input costs no upstream request");
+const callsBeforeBad = upstreamCallCount();
+const badSearch = await direct(grantedInvocation, "search", { limit: 0 });
+assert(
+	badSearch.text.includes("search: query and namespace are strings"),
+	"the refusal is the tool's own input message",
+);
+assert.equal(
+	upstreamCallCount(),
+	callsBeforeBad,
+	"a malformed search payload contacts no upstream",
+);
+const badCall = await direct(grantedInvocation, "call", { calls: "nope" });
+assert(
+	badCall.text.includes("call: calls is one"),
+	"the call refusal is the tool's own input message",
+);
+assert.equal(
+	upstreamCallCount(),
+	callsBeforeBad,
+	"a malformed call payload contacts no upstream",
+);
+const okSearch = await direct(grantedInvocation, "search", {
+	query: "opacity",
+});
+assert.ok(okSearch.reply.result, "a valid search still answers");
+assert.ok(
+	upstreamCallCount() > callsBeforeBad,
+	"the counter really sees valid upstream calls",
+);
+passLine("mirrored-meta-tool-validates-own-input-before-the-upstream");
+
+console.log("STAGE upstream isError is a failure even with structured data");
+mode = "iserror";
+const errored = await direct(
+	grantedInvocation,
+	"call",
+	asInput("tools.vantage.search", { query: "opacity" }),
+);
+const erroredOutcome = executionValue<{
+	ok: boolean;
+	error?: { kind: string; message: string };
+}>(errored.reply);
+assert.equal(
+	erroredOutcome.ok,
+	false,
+	"isError:true never surfaces as a success",
+);
+assertNoVantageSecret(errored.reply);
+assertNoVantageSecret(errored.text);
+mode = "ok";
+await mirrored.refresh();
+passLine("mirrored-upstream-iserror-is-a-failure-not-a-success");
 
 console.log("STAGE mirrored real audit projections");
 const auditGood = await direct(

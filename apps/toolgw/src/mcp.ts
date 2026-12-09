@@ -31,6 +31,9 @@ import {
 	signatureOf,
 	skillsTool,
 	typeText,
+	validateCallInput,
+	validateDescribeInput,
+	validateSearchInput,
 } from "./tool-surface";
 
 /** Approval-gated operations: one durable write per operation key, the
@@ -352,14 +355,19 @@ export function mcpGateway(
 	> = {
 		skills: run("skills", (_request, payload) => skillsTool(payload)),
 		search: run("search", async (request, payload) => {
+			// PR475-R1-2: own input first — a malformed payload costs no
+			// upstream request.
+			validateSearchInput(payload);
 			await refreshMirrored(request);
 			return searchTool(surface(request), payload);
 		}),
 		describe: run("describe", async (request, payload) => {
+			validateDescribeInput(payload);
 			await refreshMirrored(request);
 			return describeTool(surface(request), payload);
 		}),
 		call: run("call", async (request, payload) => {
+			validateCallInput(payload);
 			await refreshMirrored(request);
 			return callTool(surface(request), payload, request.signal);
 		}),

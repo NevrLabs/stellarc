@@ -542,6 +542,18 @@ export function publicOutput(
 	operation: ConfiguredIntegrationOperation,
 	result: unknown,
 ) {
+	// PR475-R1-3: an upstream-reported error is a failure even when valid
+	// structured data rides along — the caller never sees isError'd content
+	// as a success. A write path failure here stays outcome-unknown.
+	// ponytail: any envelope carrying isError:true is refused; a plain-HTTP
+	// result never has one, and a per-operation opt-out can be added if a
+	// real integration ever needs it.
+	if (
+		result &&
+		typeof result === "object" &&
+		(result as { isError?: unknown }).isError === true
+	)
+		throw new Error("upstream_reported_error");
 	const transformed = operation.definition.transformResponse
 		? invokeIntegrationFunction(
 				operation.registration,
