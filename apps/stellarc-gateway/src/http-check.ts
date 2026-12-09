@@ -455,6 +455,27 @@ try {
 						text.split("\n").find((line) => line.startsWith("data: ")) ?? ""
 					).slice(6),
 		);
+	// Integration and host operations are reached through the `call` meta-tool.
+	const metaCall = (path: string, input: unknown = {}) => ({
+		name: "call",
+		arguments: { calls: { path, input } },
+	});
+	const statusCall = metaCall("tools.stellarc.status");
+	// Result of an MCP tools/call reply: its text JSON and structuredContent.
+	const toolReply = (text: string) => {
+		const body = JSON.parse(
+			text.startsWith("{")
+				? text
+				: (
+						text.split("\n").find((line) => line.startsWith("data: ")) ?? ""
+					).slice(6),
+		);
+		return body.result as {
+			content: { text: string }[];
+			structuredContent: unknown;
+			isError?: boolean;
+		};
+	};
 	// A requested stateful version is negotiated exactly: a silent fallback
 	// to the server's newest would hide a missing protocol entry.
 	for (const version of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
@@ -488,15 +509,14 @@ try {
 				accept: "application/json, text/event-stream",
 				"mcp-protocol-version": version,
 				"mcp-method": "tools/call",
-				"mcp-name": "stellarc_status",
+				"mcp-name": "call",
 			},
 			body: JSON.stringify({
 				jsonrpc: "2.0",
 				id: 14,
 				method: "tools/call",
 				params: {
-					name: "stellarc_status",
-					arguments: {},
+					...statusCall,
 					_meta: {
 						"io.modelcontextprotocol/protocolVersion": version,
 						"io.modelcontextprotocol/clientCapabilities": {},
@@ -627,15 +647,33 @@ try {
 	pass("mcp-elicitation-mode-refused-before-body-read");
 	const list = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 	assert.equal(list.status, 200);
-	assert.match(list.text, /stellarc_status/);
+	assert.doesNotMatch(list.text, /stellarc_status/);
+	for (const name of ["skills", "search", "describe", "call", "execute"])
+		assert.match(list.text, new RegExp(`"name":"${name}"`), name);
 	const tool = await rpc({
 		jsonrpc: "2.0",
 		id: 3,
 		method: "tools/call",
-		params: { name: "stellarc_status", arguments: {} },
+		params: statusCall,
 	});
 	assert.equal(tool.status, 200);
 	assert.match(tool.text, /LOCAL FIXTURE ONLY/);
+	// The host diagnostic is an operation behind `call`, not a direct tool, and
+	// the same JSON is carried as text and as structuredContent.
+	const statusReply = toolReply(tool.text);
+	assert.equal(statusReply.isError, undefined);
+	assert.deepEqual(
+		statusReply.structuredContent,
+		JSON.parse(statusReply.content[0].text),
+	);
+	assert.equal(
+		(
+			statusReply.structuredContent as {
+				execution: { value: { ok: boolean; value: { provider: string } } };
+			}
+		).execution.value.value.provider,
+		"LOCAL FIXTURE ONLY",
+	);
 	const invalid = await rpc({
 		jsonrpc: "2.0",
 		id: 4,
@@ -754,15 +792,14 @@ try {
 			accept: "application/json, text/event-stream",
 			"mcp-protocol-version": "2026-07-28",
 			"mcp-method": "tools/call",
-			"mcp-name": "stellarc_status",
+			"mcp-name": "call",
 		},
 		body: JSON.stringify({
 			jsonrpc: "2.0",
 			id: 9,
 			method: "tools/call",
 			params: {
-				name: "stellarc_status",
-				arguments: {},
+				...statusCall,
 				_meta: {
 					"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 					"io.modelcontextprotocol/clientCapabilities": {},
@@ -801,15 +838,14 @@ try {
 					accept: "application/json, text/event-stream",
 					"mcp-protocol-version": "2026-07-28",
 					"mcp-method": "tools/call",
-					"mcp-name": "stellarc_status",
+					"mcp-name": "call",
 				},
 				body: JSON.stringify({
 					jsonrpc: "2.0",
 					id: 10,
 					method: "tools/call",
 					params: {
-						name: "stellarc_status",
-						arguments: {},
+						...statusCall,
 						_meta: {
 							"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 							"io.modelcontextprotocol/clientCapabilities": {},
@@ -854,7 +890,7 @@ try {
 		jsonrpc: "2.0",
 		id: 5,
 		method: "tools/call",
-		params: { name: "stellarc_status", arguments: {} },
+		params: statusCall,
 	});
 	assert.equal(revoked.status, 401);
 	assert.deepEqual(JSON.parse(revoked.text), { error: "invalid_credential" });
@@ -994,9 +1030,15 @@ try {
 	);
 	assert.equal(fixtureManage.status, 200);
 	const fixtureManageJson = await fixtureManage.json();
-	assert.equal(fixtureManageJson.mcp, "execute, stellarc_status");
+	assert.equal(
+		fixtureManageJson.mcp,
+		"skills, search, describe, call, execute",
+	);
 	assert.deepEqual(fixtureManageJson.mcpOperations, []);
-	assert.doesNotMatch(fixtureManageJson.mcp, /resend_list_domains|Metadata/);
+	assert.doesNotMatch(
+		fixtureManageJson.mcp,
+		/stellarc_status|resend_list_domains|Metadata/,
+	);
 	const liveApp = await gatewayApp({
 		GATEWAY_ORIGIN: origin,
 		GATEWAY_OIDC_ISSUER: issuer,
@@ -1032,15 +1074,14 @@ try {
 					accept: "application/json, text/event-stream",
 					"mcp-protocol-version": "2026-07-28",
 					"mcp-method": "tools/call",
-					"mcp-name": "stellarc_status",
+					"mcp-name": "call",
 				},
 				body: JSON.stringify({
 					jsonrpc: "2.0",
 					id: 13,
 					method: "tools/call",
 					params: {
-						name: "stellarc_status",
-						arguments: {},
+						...statusCall,
 						_meta: {
 							"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 							"io.modelcontextprotocol/clientCapabilities": {},
@@ -1060,10 +1101,9 @@ try {
 		);
 		assert.equal(liveManage.status, 200);
 		const liveManageJson = await liveManage.json();
-		assert.equal(
-			liveManageJson.mcp,
-			"execute, stellarc_status, resend_list_domains",
-		);
+		// The mounted integration is reached through `call`, never listed.
+		assert.equal(liveManageJson.mcp, "skills, search, describe, call, execute");
+		assert.doesNotMatch(liveManageJson.mcp, /resend_list_domains/);
 		assert.equal(liveManageJson.mcpOperations.length, 1);
 		assert.match(
 			liveManageJson.mcpOperations[0].action,
@@ -1212,7 +1252,23 @@ try {
 				}),
 			);
 			assert.equal(listed.status, 200);
-			assert.match(await listed.text(), /resend_list_domains/);
+			const listedText = await listed.text();
+			assert.doesNotMatch(listedText, /resend_list_domains/);
+			// A granted caller finds the operation through `search`.
+			const found = await liveApp.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers: { ...mintedHeaders, "mcp-session-id": mintedSession },
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 4,
+						method: "tools/call",
+						params: { name: "search", arguments: { query: "resend" } },
+					}),
+				}),
+			);
+			assert.equal(found.status, 200);
+			assert.match(await found.text(), /tools\.resend\.listDomains/);
 			const read = await liveApp.handler(
 				new Request(`${origin}/mcp`, {
 					method: "POST",
@@ -1221,7 +1277,7 @@ try {
 						jsonrpc: "2.0",
 						id: 3,
 						method: "tools/call",
-						params: { name: "resend_list_domains", arguments: {} },
+						params: metaCall("tools.resend.listDomains"),
 					}),
 				}),
 			);

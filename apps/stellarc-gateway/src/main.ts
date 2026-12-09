@@ -376,9 +376,6 @@ export async function gatewayApp(
 	const requests = new Set<Promise<Response>>();
 	const authorities = new Set<Promise<void>>();
 	const mcp = mcpGateway(origin, telemetry, memoMap, integration, providerMode);
-	const integrationToolNames = new Set(
-		integration?.operations.map((operation) => operation.toolName) ?? [],
-	);
 	const exportLoop = runtime.runFork(
 		Effect.forever(
 			Effect.tryPromise(() => audit.exportOnce()).pipe(
@@ -951,14 +948,8 @@ export async function gatewayApp(
 												? "Local fixture — no inference"
 												: "Configured — live canary not verified",
 										providerRoutes: configuredProviderPaths,
-										// The mounted integration is listed only to the org that owns it.
-										mcp: mcp.tools
-											.filter(
-												(t) =>
-													!integrationToolNames.has(t) ||
-													integration?.org === p.org,
-											)
-											.join(", "),
+										// Integration operations are reached through `call`, never listed.
+										mcp: mcp.tools.join(", "),
 										mcpOperations:
 											integration && integration.org === p.org && canManage
 												? integration.operations.map((operation) => ({

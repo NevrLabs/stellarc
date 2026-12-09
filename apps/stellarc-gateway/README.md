@@ -236,8 +236,16 @@ management API or live provider rollout is enabled by the fixture proof.
 
 ## Tool registry
 
-`/mcp` serves `execute`, the built-in `stellarc_status` tool, and, when
-configured, the pinned `resend_list_domains` read. `DELETE /mcp` ends a bound
+`/mcp` lists five meta-tools: `skills`, `search`, `describe`, `call` and
+`execute`. Operations are never direct tools: find them with `search`, read
+their full signature with `describe`, and run them with `call` (one
+`{path, input}` or an array, run in order) or from `execute`. Results are
+text JSON plus the same value as `structuredContent`. `tools.stellarc.status`
+is the host diagnostic, authorized by `mcp:status`; the configured pinned read
+is `tools.resend.listDomains`. A caller without the exact operation grant sees
+neither, and `describe`/`call` treat a hidden path like an unknown one.
+Operations that need approval return `ApprovalNotEnabled` and never run.
+`DELETE /mcp` ends a bound
 MCP session under the same credential, session binding and denial audit rules
 as `POST /mcp`; other HTTP methods on `/mcp` are refused with 405. Set
 `GATEWAY_RESEND_ORG`, `GATEWAY_RESEND_CONNECTION`, and `GATEWAY_RESEND_SECRET`
@@ -253,8 +261,8 @@ over the tools the caller is granted, with Executor-compatible discovery
 (`tools.search`, `tools.search.describe`) and the
 `{ status, execution: { ok, value, error, logs, toolCalls } }` result envelope.
 Tools sit under `tools.stellarc.status` and, when granted,
-`tools.resend.listDomains`. New operations should be added to code mode rather
-than as one more top-level MCP tool.
+`tools.resend.listDomains`. New operations are reached through `call` and code
+mode, never as one more top-level MCP tool.
 
 A program is a function body: statements, `return` and top-level `await`. A
 bare function expression such as `async () => { ... }` (the Executor v1

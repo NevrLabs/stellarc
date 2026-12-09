@@ -23,6 +23,7 @@
     { "id": "openapi", "path": "apps/toolgw/src/openapi-operation-check.ts", "freshPostgresCluster": false },
     { "id": "approval", "path": "apps/toolgw/src/tool-approval-check.ts", "freshPostgresCluster": true, "openDefects": ["F1", "F2", "F3"] },
     { "id": "approved-write", "path": "apps/toolgw/src/approved-write-check.ts", "freshPostgresCluster": true },
+    { "id": "tool-surface", "path": "apps/toolgw/src/tool-surface-check.ts", "freshPostgresCluster": true },
     { "id": "codemode", "path": "apps/toolgw/src/codemode-check.ts", "freshPostgresCluster": false },
     { "id": "bounded-sse", "path": "apps/llmgw/src/bounded-sse-check.ts", "freshPostgresCluster": false },
     { "id": "provider-adapter-guard", "path": "apps/llmgw/src/provider-adapter-guard-check.ts", "freshPostgresCluster": false },

@@ -2,15 +2,27 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import { z } from "zod";
 import { Denied } from "../../../packages/core-auth/src/store";
-import { type CodeTool, codeLimits, runCode } from "./codemode";
+import { runCode } from "./codemode";
 import { invokeIntegrationFunction } from "./integration-registry";
 import type {
 	ConfiguredIntegration,
 	ConfiguredIntegrationOperation,
 } from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
+import {
+	ApprovalNotEnabled,
+	callTool,
+	describeTool,
+	InvalidToolInput,
+	metaTools,
+	needsApproval,
+	type SurfaceEntry,
+	searchTool,
+	signatureOf,
+	skillsTool,
+	typeText,
+} from "./tool-surface";
 
 type Invocation = {
 	authorize: (scope?: string) => Promise<{ runId?: string }>;
@@ -35,20 +47,8 @@ export function mcpGateway(
 ) {
 	const current = new AsyncLocalStorage<Invocation>();
 	const operations = integration?.operations ?? [];
-	const operationsByToolName = new Map(
-		operations.map((operation) => [operation.toolName, operation]),
-	);
 	const operationsByKey = new Map(
 		operations.map((operation) => [operation.key, operation]),
-	);
-	const visibility = McpServer.visibility(({ target }) =>
-		Effect.sync(() => {
-			const operation = operationsByToolName.get(String(target));
-			return (
-				!operation ||
-				current.getStore()?.canReadOperation(operation.scope) === true
-			);
-		}),
 	);
 	const executor =
 		integration &&
@@ -73,32 +73,35 @@ export function mcpGateway(
 				},
 			},
 		);
-	const text = (value: unknown) => ({
-		content: [{ type: "text" as const, text: JSON.stringify(value) }],
-	});
+	// The text and `structuredContent` are one JSON value: round-tripping drops
+	// `undefined` fields, which the structured encoder would otherwise refuse.
+	const reply = (value: unknown, isError = false) => {
+		const json = JSON.stringify(value);
+		return {
+			content: [{ type: "text" as const, text: json }],
+			structuredContent: JSON.parse(json) as unknown,
+			...(isError ? { isError: true } : {}),
+		};
+	};
 	const denied = () =>
 		new McpSchema.InternalError({ message: "Tool denied or unavailable" });
+	// Malformed input is the caller's to fix and says why; anything else is
+	// the one opaque denial.
+	const failed = (error: unknown) =>
+		error instanceof InvalidToolInput
+			? new McpSchema.InvalidParams({ message: error.message })
+			: denied();
 	const noArguments = (payload: unknown) =>
 		!!payload &&
 		typeof payload === "object" &&
 		!Array.isArray(payload) &&
 		!Object.keys(payload).length;
-	const inputJsonSchema = (operation: ConfiguredIntegrationOperation) => {
-		const schema = {
-			...(z.toJSONSchema(operation.definition.inputSchema) as Record<
-				string,
-				unknown
-			>),
-		};
-		delete schema.$schema;
-		return schema;
-	};
 	const publicInput = (
 		operation: ConfiguredIntegrationOperation,
 		input: unknown,
 	) => {
 		const parsed = operation.definition.inputSchema.safeParse(input);
-		if (!parsed.success) throw new Error("invalid_arguments");
+		if (!parsed.success) throw new InvalidToolInput("invalid_arguments");
 		if (!operation.definition.transformInput) return parsed.data;
 		return invokeIntegrationFunction(
 			operation.registration,
@@ -144,6 +147,11 @@ export function mcpGateway(
 			runId: admitted.runId,
 		};
 	}
+	// Registry invocation pipeline, in this order: public input check, pure
+	// input transform, transport-argument check and server-owned execution
+	// (the executor refuses reflected credentials before returning data),
+	// pure response transform, then the public output check. Nothing that needs
+	// approval gets past the first line.
 	async function callOperation(
 		request: Invocation,
 		operation: ConfiguredIntegrationOperation,
@@ -152,6 +160,7 @@ export function mcpGateway(
 	) {
 		if (!integration || !executor || !request.canReadOperation(operation.scope))
 			throw new Error("Tool denied");
+		if (needsApproval(operation.definition)) throw new ApprovalNotEnabled();
 		const transportInput = publicInput(operation, input);
 		const { runId } = await request.authorize(operation.scope);
 		if (!runId) throw new Error("Missing admitted run");
@@ -161,6 +170,7 @@ export function mcpGateway(
 				transportInput,
 				signal,
 			);
+			if (result.kind === "requiresApproval") throw new ApprovalNotEnabled();
 			if (result.kind !== "completed") throw new Error("Tool unavailable");
 			const output = publicOutput(operation, result.data);
 			await request.finish(runId, "completed");
@@ -172,158 +182,142 @@ export function mcpGateway(
 			throw error;
 		}
 	}
-	const signature = (operation: ConfiguredIntegrationOperation) =>
-		operation.key === "resend.listDomains"
-			? "(input: {}) => Promise<{ domains: { id: string; name: string }[] }>"
-			: "(input: unknown) => Promise<unknown>";
-	const codeTools = (request: Invocation): CodeTool[] => [
+	const operationTypes = new Map(
+		operations.map((operation) => [
+			operation.key,
+			{
+				input: typeText(operation.definition.inputSchema),
+				signature: signatureOf(
+					operation.definition.inputSchema,
+					operation.definition.outputSchema,
+				),
+			},
+		]),
+	);
+	// The one caller-filtered projection: `search`, `describe`, `call` and the
+	// code-mode catalog all read this list, so a grant hidden here is hidden
+	// everywhere. `stellarc.status` is the host diagnostic, authorized by
+	// `mcp:status`; every other entry needs its exact operation grant.
+	const surface = (request: Invocation): SurfaceEntry[] => [
 		{
 			path: "stellarc.status",
 			description: "Read this gateway's metadata and authenticated identity.",
+			input: "{}",
 			signature:
-				"(input: {}) => Promise<{ service: string; actor: string; subject: string; org: string; requestId: string; runId: string }>",
+				"(input: {}) => Promise<{ service: string; provider: string; actor: string; subject: string; org: string; requestId: string; runId: string }>",
 			call: (input, signal) => {
-				if (!noArguments(input)) throw new Error("invalid_arguments");
+				if (!noArguments(input))
+					throw new InvalidToolInput("invalid_arguments");
 				return status(request, signal);
 			},
 		},
 		...operations
 			.filter((operation) => request.canReadOperation(operation.scope))
 			.map(
-				(operation): CodeTool => ({
+				(operation): SurfaceEntry => ({
 					path: operation.key,
 					description: operation.description,
-					signature: signature(operation),
+					...(operationTypes.get(operation.key) as {
+						input: string;
+						signature: string;
+					}),
 					scope: operation.scope,
 					call: (input: unknown, signal: AbortSignal) =>
 						callOperation(request, operation, input, signal),
 				}),
 			),
 	];
+	// A handler for one meta-tool: the host identity is required, then the
+	// pure tool function validates its own input before anything else runs.
+	const run =
+		(name: string, work: (request: Invocation, payload: unknown) => unknown) =>
+		(payload: unknown) =>
+			Effect.tryPromise({
+				try: async () => {
+					const request = current.getStore();
+					if (!request) throw new Denied(401, "missing_identity");
+					return reply(await work(request, payload));
+				},
+				catch: failed,
+			}).pipe(Effect.withSpan(`stellarc.mcp.${name}`));
+	const handlers: Record<
+		(typeof metaTools)[number]["name"],
+		(
+			payload: unknown,
+		) => Effect.Effect<
+			ReturnType<typeof reply>,
+			McpSchema.InternalError | McpSchema.InvalidParams
+		>
+	> = {
+		skills: run("skills", (_request, payload) => skillsTool(payload)),
+		search: run("search", (request, payload) =>
+			searchTool(surface(request), payload),
+		),
+		describe: run("describe", (request, payload) =>
+			describeTool(surface(request), payload),
+		),
+		call: run("call", (request, payload) =>
+			callTool(surface(request), payload, request.signal),
+		),
+		execute: (payload) =>
+			Effect.tryPromise({
+				try: async () => {
+					const request = current.getStore();
+					if (
+						!request ||
+						!payload ||
+						typeof payload !== "object" ||
+						Object.keys(payload).join() !== "code" ||
+						!("code" in payload) ||
+						typeof payload.code !== "string"
+					)
+						throw new Denied(400, "invalid_arguments");
+					const tools = surface(request);
+					const result = await runCode(payload.code, tools, request.signal);
+					// A value returned to the program is released to the caller
+					// only if every scope it was read under is still granted.
+					const used = new Set(
+						result.toolCalls
+							.filter((c) => c.ok)
+							.flatMap(
+								(c) => tools.find((t) => t.path === c.path)?.scope ?? [],
+							),
+					);
+					for (const scope of used) await request.recheck(scope);
+					request.signal.throwIfAborted();
+					// Executor-compatible envelope.
+					const { ok, value, error, logs, toolCalls } = result;
+					return reply(
+						{
+							status: "completed",
+							execution: { ok, value, error, logs, toolCalls },
+						},
+						!ok,
+					);
+				},
+				catch: denied,
+			}).pipe(Effect.withSpan("stellarc.mcp.execute")),
+	};
 	const registrations = Layer.effectDiscard(
 		Effect.gen(function* () {
 			const server = yield* McpServer.McpServer;
 			const services = yield* Effect.context<never>();
-			yield* server.addTool({
-				tool: new McpSchema.Tool({
-					name: "execute",
-					description: [
-						"Run one JavaScript program over the gateway tools you are granted (code mode).",
-						"Tools are async functions under `tools`; `tools.search({ query })` and `tools.search.describe({ paths })` list them.",
-						"Return a small JSON value; `console.log` output comes back in `logs`.",
-						`No fetch, process, timers or imports. Limits: ${codeLimits.calls} tool calls (${codeLimits.concurrentCalls} in flight), ${codeLimits.millis / 1000}s, ${codeLimits.sourceChars} source chars, ${codeLimits.valueBytes} bytes per value.`,
-						"Tool errors are opaque; earlier calls stay in effect, so never blindly re-run a failed program.",
-					].join(" "),
-					inputSchema: {
-						type: "object",
-						properties: { code: { type: "string" } },
-						required: ["code"],
-						additionalProperties: false,
-					},
-				}),
-				annotations: Context.empty(),
-				services,
-				handle: (payload: unknown) =>
-					Effect.tryPromise({
-						try: async () => {
-							const request = current.getStore();
-							if (
-								!request ||
-								!payload ||
-								typeof payload !== "object" ||
-								Object.keys(payload).join() !== "code" ||
-								!("code" in payload) ||
-								typeof payload.code !== "string"
-							)
-								throw new Denied(400, "invalid_arguments");
-							const tools = codeTools(request);
-							const result = await runCode(payload.code, tools, request.signal);
-							// A value returned to the program is released to the caller
-							// only if every scope it was read under is still granted.
-							const used = new Set(
-								result.toolCalls
-									.filter((c) => c.ok)
-									.flatMap(
-										(c) => tools.find((t) => t.path === c.path)?.scope ?? [],
-									),
-							);
-							for (const scope of used) await request.recheck(scope);
-							request.signal.throwIfAborted();
-							// Executor-compatible envelope.
-							const { ok, value, error, logs, toolCalls } = result;
-							return {
-								...text({
-									status: "completed",
-									execution: { ok, value, error, logs, toolCalls },
-								}),
-								isError: !ok,
-							};
-						},
-						catch: denied,
-					}).pipe(Effect.withSpan("stellarc.mcp.execute")),
-			});
-			yield* server.addTool({
-				tool: new McpSchema.Tool({
-					name: "stellarc_status",
-					description:
-						"Read this gateway's metadata and authenticated identity. No prompts, secrets or host commands.",
-					inputSchema: {
-						type: "object",
-						properties: {},
-						additionalProperties: false,
-					},
-				}),
-				annotations: Context.empty(),
-				services,
-				handle: (payload: unknown) =>
-					Effect.tryPromise({
-						try: async () => {
-							const request = current.getStore();
-							if (!request) throw new Denied(401, "missing_identity");
-							if (!noArguments(payload))
-								throw new Denied(400, "invalid_arguments");
-							return text(await status(request, request.signal));
-						},
-						catch: denied,
-					}).pipe(Effect.withSpan("stellarc.mcp.stellarc_status")),
-			});
-			if (integration && executor)
-				for (const operation of operations) {
-					yield* server.addTool({
-						tool: new McpSchema.Tool({
-							name: operation.toolName,
-							description: operation.description,
-							inputSchema: inputJsonSchema(operation),
-						}),
-						annotations: Context.empty(),
-						services,
-						handle: (payload: unknown) =>
-							Effect.tryPromise({
-								try: async () => {
-									const request = current.getStore();
-									if (!request) throw new Error("Tool denied");
-									return text(
-										await callOperation(
-											request,
-											operation,
-											payload,
-											request.signal,
-										),
-									);
-								},
-								catch: denied,
-							}),
-					});
-				}
+			for (const tool of metaTools)
+				yield* server.addTool({
+					tool: new McpSchema.Tool({
+						name: tool.name,
+						description: tool.description,
+						inputSchema: tool.inputSchema,
+						annotations: tool.annotations,
+						...(tool.meta ? { _meta: tool.meta } : {}),
+					}),
+					annotations: Context.empty(),
+					services,
+					handle: handlers[tool.name],
+				});
 		}),
-	).pipe(Layer.provide(visibility.layer));
-	const tools = [
-		"execute",
-		"stellarc_status",
-		...(integration && executor
-			? operations.map((operation) => operation.toolName)
-			: []),
-	];
+	);
+	const tools = metaTools.map((tool) => tool.name);
 	const sessions = new Map<string, { binding: string; expires: number }>();
 	const layer = McpServer.layerHttp({
 		name: "stellarc-gateway",
