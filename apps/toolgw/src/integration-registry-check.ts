@@ -165,7 +165,7 @@ const zodExecutionMethods = new Set([
 // caller-supplied non-schema value (`value`, `shape`, `options`, …), writes
 // global state (`meta`, `describe`) or is async. A definition that needs
 // another member adds it here deliberately, with review.
-const zodBuilderMembers = new Set(["array", "string", "strictObject"]);
+const zodBuilderMembers = new Set(["array", "max", "string", "strictObject"]);
 // R4-M1: members that write Zod's global registry (`meta`, `describe`,
 // `register`) or hand out the unfrozen schema internals (`_def`). Banned on
 // every member read and as a destructuring key, like the async set: the
@@ -231,6 +231,7 @@ const memberNamesRead = new Set([
 	"id",
 	"isArray",
 	"map",
+	"max",
 	"name",
 	"strictObject",
 	"string",
@@ -3194,6 +3195,21 @@ async function main() {
 	assert(Object.isFrozen(resendOperation.outputSchema));
 	assert(resendOperation.inputSchema.safeParse({}).success);
 	assert(!resendOperation.inputSchema.safeParse({ extra: true }).success);
+	assert(
+		resendOperation.outputSchema.safeParse({
+			domains: [{ id: "", name: "" }],
+		}).success,
+	);
+	assert(
+		!resendOperation.outputSchema.safeParse({
+			domains: [{ id: "x".repeat(129), name: "example.test" }],
+		}).success,
+	);
+	assert(
+		!resendOperation.outputSchema.safeParse({
+			domains: Array.from({ length: 101 }, () => ({ id: "d", name: "n" })),
+		}).success,
+	);
 	assert.equal(resendOperation.approval, undefined);
 
 	const validInput = registryModule.invokeIntegrationFunction(

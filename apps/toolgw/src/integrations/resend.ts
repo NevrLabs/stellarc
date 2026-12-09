@@ -3,12 +3,14 @@ import type { Integration } from "../integration-types";
 
 const inputSchema = z.strictObject({});
 const outputSchema = z.strictObject({
-	domains: z.array(
-		z.strictObject({
-			id: z.string(),
-			name: z.string(),
-		}),
-	),
+	domains: z
+		.array(
+			z.strictObject({
+				id: z.string().max(128),
+				name: z.string().max(253),
+			}),
+		)
+		.max(100),
 });
 
 export const resend: Integration = {

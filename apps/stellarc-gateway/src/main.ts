@@ -339,7 +339,15 @@ export async function gatewayApp(
 				),
 			),
 		);
-	const store = gatewayStore(sql, admission, integration);
+	const operationScopes = integration
+		? new Map([
+				[
+					integration.org,
+					new Set(integration.operations.map((operation) => operation.scope)),
+				],
+			])
+		: undefined;
+	const store = gatewayStore(sql, admission, operationScopes);
 	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
 	const auth = gatewayAuth({
 		origin,
@@ -368,6 +376,9 @@ export async function gatewayApp(
 	const requests = new Set<Promise<Response>>();
 	const authorities = new Set<Promise<void>>();
 	const mcp = mcpGateway(origin, telemetry, memoMap, integration, providerMode);
+	const integrationToolNames = new Set(
+		integration?.operations.map((operation) => operation.toolName) ?? [],
+	);
 	const exportLoop = runtime.runFork(
 		Effect.forever(
 			Effect.tryPromise(() => audit.exportOnce()).pipe(
@@ -626,7 +637,20 @@ export async function gatewayApp(
 				: {};
 		const generated: Record<string, string> =
 			requestId && modelPath(path) ? { "x-request-id": requestId } : {};
-		const errorHeaders = { ...responseHeaders, ...generated, ...retry };
+		const authenticate: Record<string, string> =
+			path === "/mcp" && error.status === 401
+				? {
+						"www-authenticate": stellarcAuth
+							? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`
+							: 'Bearer realm="stellarc-gateway"',
+					}
+				: {};
+		const errorHeaders = {
+			...responseHeaders,
+			...generated,
+			...retry,
+			...authenticate,
+		};
 		if (adapterChatPath(path)) {
 			const resetAtIso =
 				error instanceof QuotaDenied ? quotaResetIso(error.resetAt) : undefined;
@@ -712,6 +736,22 @@ export async function gatewayApp(
 				},
 				{ headers },
 			);
+		if (
+			url.pathname === "/.well-known/oauth-protected-resource/mcp" &&
+			request.method === "GET"
+		) {
+			if (!stellarcAuth)
+				return new Response("not_found", { status: 404, headers });
+			return Response.json(
+				{
+					resource: `${origin}/mcp`,
+					authorization_servers: [stellarcAuthEnv.origin],
+					bearer_methods_supported: ["header"],
+					resource_name: "Stellarc Gateway",
+				},
+				{ headers },
+			);
+		}
 		if (url.pathname === "/" && request.method === "GET")
 			return new Response(
 				await Bun.file(new URL("./console.html", import.meta.url)).text(),
@@ -874,8 +914,25 @@ export async function gatewayApp(
 								const session = await auth.session(request.headers);
 								if (!session) throw new Denied(401, "sign_in_required");
 								const p = await store.fromHuman(session.user.id);
-								const principals =
-									await sql`SELECT id,kind,permissions,enabled FROM gw_principal WHERE org=${p.org} ORDER BY kind,id`;
+								// Operation grants are minted only by a local operator who
+								// holds `manage`; they are listed to nobody else, neither in
+								// `mcpOperations` nor inside any principal's `permissions`.
+								const canManage =
+									p.origin === "local" && p.permissions.includes("manage");
+								const isOperationGrant = (permission: string) =>
+									permission.startsWith("mcp:") && permission !== "mcp:status";
+								const principals = (
+									await sql`SELECT id,kind,permissions,enabled FROM gw_principal WHERE org=${p.org} ORDER BY kind,id`
+								).map((row) =>
+									canManage
+										? row
+										: {
+												...row,
+												permissions: (row.permissions as string[]).filter(
+													(permission) => !isOperationGrant(permission),
+												),
+											},
+								);
 								const credentials =
 									await sql`SELECT c.id,c.principal,c.expires_at,c.revoked FROM gw_credential c JOIN gw_principal p ON p.id=c.principal WHERE p.org=${p.org}`;
 								const delegations =
@@ -898,11 +955,20 @@ export async function gatewayApp(
 										mcp: mcp.tools
 											.filter(
 												(t) =>
-													!integration ||
-													t !== integration.name ||
-													integration.org === p.org,
+													!integrationToolNames.has(t) ||
+													integration?.org === p.org,
 											)
 											.join(", "),
+										mcpOperations:
+											integration && integration.org === p.org && canManage
+												? integration.operations.map((operation) => ({
+														action: operation.scope,
+														integration: operation.integrationId,
+														operation: operation.operation,
+														title: operation.title,
+														description: operation.description,
+													}))
+												: [],
 										origin,
 									},
 									{ headers },
@@ -949,6 +1015,18 @@ export async function gatewayApp(
 								request.method === "GET" && url.pathname === "/v1/models";
 							if (url.pathname !== "/mcp" && !chat && !messages && !models)
 								return new Response("not_found", { status: 404, headers });
+							// Refused here, ahead of every credential: no issuer call, no
+							// audit row and no body read is spent on an invalid mode.
+							if (url.pathname === "/mcp") {
+								const elicitationModes =
+									url.searchParams.getAll("elicitation_mode");
+								if (
+									elicitationModes.length > 1 ||
+									(elicitationModes.length === 1 &&
+										!["default", "browser"].includes(elicitationModes[0]))
+								)
+									throw new Denied(400, "unsupported_elicitation_mode");
+							}
 							const raw = messages
 								? parseMessagesCredential(request)
 								: parseBearer(request);
@@ -1011,11 +1089,21 @@ export async function gatewayApp(
 									request.method === "POST"
 										? await body(request, abort.signal, lease)
 										: undefined;
-								const canReadIntegration =
+								const readableOperationScopes = new Set<string>(
 									integration !== undefined &&
-									org === integration.org &&
-									!delegation &&
-									decision.principal.permissions.includes(integration.scope);
+										org === integration.org &&
+										!delegation
+										? integration.operations
+												.filter((operation) =>
+													decision.principal.permissions.includes(
+														operation.scope,
+													),
+												)
+												.map((operation) => operation.scope)
+										: [],
+								);
+								const canReadOperation = (scope: string) =>
+									readableOperationScopes.has(scope);
 								const mcpRuns = new Set<string>();
 								const forwardedHeaders = new Headers(request.headers);
 								if (payload === undefined)
@@ -1035,9 +1123,9 @@ export async function gatewayApp(
 									org,
 									signal: abort.signal,
 									finish: settle,
-									canReadIntegration,
+									canReadOperation,
 									recheck: async (scope) => {
-										if (!canReadIntegration || scope !== integration?.scope)
+										if (!canReadOperation(scope))
 											throw new Denied(403, "scope_denied");
 										const check = store
 											.authorize(
@@ -1058,10 +1146,7 @@ export async function gatewayApp(
 										}
 									},
 									authorize: async (scope = "mcp:status") => {
-										if (
-											scope !== "mcp:status" &&
-											(!canReadIntegration || scope !== integration?.scope)
-										)
+										if (scope !== "mcp:status" && !canReadOperation(scope))
 											throw new Denied(403, "scope_denied");
 										const admitted = await store.authorize(
 											await current(),

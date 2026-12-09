@@ -19,11 +19,11 @@ export const integrationDigests: IntegrationDigestManifest = {
 	resend: {
 		"2026-12-08.1": {
 			codeDigest:
-				"ea4fcb71e0153f5427ef48e2312ed936c948d04a2e5e73ff94847215e88bcdee",
+				"f2a86ebff45752d67395c76c4e3ecb25ddb17d3f4a8a3ca59545b84f13b26c74",
 			files: [
 				[
 					"apps/toolgw/src/integrations/resend.ts",
-					"63e813af6ac318be79058a65c90b20362d531c0529c1734f1a60deb1f1fca408",
+					"a07778c787041612865b723818ce890aa1ba9f835467b20263bb568129f16001",
 				],
 			],
 		},
