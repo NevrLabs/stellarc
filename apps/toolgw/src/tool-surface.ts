@@ -213,9 +213,9 @@ const oneLine = (description: string) => {
 // run them BEFORE contacting a mirrored upstream — a malformed payload costs
 // no upstream request. The tools run the same checks again on entry.
 export function validateSearchInput(input: unknown) {
-	if (!isRecord(input)) refuse("search: input must be an object");
+	if (!isRecord(input)) return refuse("search: input must be an object");
 	onlyKeys(input, ["query", "namespace", "limit", "offset"]);
-	const { query, namespace, limit, offset } = input as Record<string, unknown>;
+	const { query, namespace, limit, offset } = input;
 	if (
 		(query !== undefined && !text(query)) ||
 		(namespace !== undefined && !text(namespace, 128)) ||
@@ -293,9 +293,9 @@ const nearest = (entries: readonly SurfaceEntry[], path: string) => {
 };
 
 export function validateDescribeInput(input: unknown) {
-	if (!isRecord(input)) refuse("describe: input must be an object");
+	if (!isRecord(input)) return refuse("describe: input must be an object");
 	onlyKeys(input, ["paths"]);
-	const { paths } = input as Record<string, unknown>;
+	const { paths } = input;
 	if (
 		!Array.isArray(paths) ||
 		paths.length < 1 ||
@@ -355,9 +355,9 @@ const failure = (
 });
 
 export function validateCallInput(input: unknown) {
-	if (!isRecord(input)) refuse("call: input must be an object");
+	if (!isRecord(input)) return refuse("call: input must be an object");
 	onlyKeys(input, ["calls"]);
-	const { calls } = input as Record<string, unknown>;
+	const { calls } = input;
 	const requests = Array.isArray(calls) ? calls : [calls];
 	// Every request is checked before any of them runs, so a malformed one
 	// never leaves its siblings half executed.
