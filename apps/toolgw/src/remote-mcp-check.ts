@@ -550,6 +550,7 @@ const parseReply = (text: string) =>
 			content: { type: string; text: string }[];
 			structuredContent?: unknown;
 			isError?: boolean;
+			tools?: { name: string }[];
 		};
 		error?: { code: number; message: string };
 	};
@@ -625,6 +626,23 @@ const dbInvocation: MirroredInvocation = {
 	org: "alpha",
 };
 
+const directList = async (invocation: MirroredInvocation) => {
+	const response = await mirroredGateway.handler(
+		new Request(`${gatewayOrigin}/mcp`, {
+			method: "POST",
+			headers: wireHeaders("tools/list"),
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 42,
+				method: "tools/list",
+				params: { _meta: stateless },
+			}),
+		}),
+		invocation,
+	);
+	assert.equal(response.status, 200);
+	return parseReply(await response.text());
+};
 const direct = async (
 	invocation: MirroredInvocation,
 	name: string,
@@ -684,6 +702,12 @@ await mirroredGateway.handler(
 );
 
 const beforeHiddenLists = upstreamListCount();
+const hiddenList = await directList(hiddenInvocation);
+assert.equal(
+	upstreamListCount(),
+	beforeHiddenLists,
+	"direct tools/list does not touch upstream for an ungranted caller",
+);
 const hiddenSearch = await direct(hiddenInvocation, "search", {
 	query: "vantage",
 });
@@ -729,11 +753,28 @@ assert.equal(
 	"a caller with no mirrored grant never causes upstream discovery",
 );
 assert.equal(hiddenProbe.authorizations.length, 0, "hidden call admits no run");
+assert.deepEqual(
+	hiddenList.result?.tools?.map((tool) => tool.name),
+	["skills", "search", "describe", "call", "execute", "resume"],
+	"direct tools/list still exposes only meta-tools",
+);
 passLine(
 	"mirrored-hidden-and-unknown-answer-identically-without-auth-or-upstream",
 );
 
 const [grantedProbe, grantedInvocation] = probe([mirroredOperation.scope]);
+const beforeGrantedList = upstreamListCount();
+const grantedList = await directList(grantedInvocation);
+assert.equal(
+	upstreamListCount(),
+	beforeGrantedList + 1,
+	"direct tools/list performs the upstream comparison for a granted caller",
+);
+assert.deepEqual(
+	grantedList.result?.tools?.map((tool) => tool.name),
+	["skills", "search", "describe", "call", "execute", "resume"],
+	"direct tools/list never exposes the mirrored operation as a direct tool",
+);
 const grantedSearch = await direct(grantedInvocation, "search", {
 	query: "vantage",
 });

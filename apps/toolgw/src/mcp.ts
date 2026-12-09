@@ -489,6 +489,19 @@ export function mcpGateway(
 				return new Response("session not found", { status: 404 });
 			if (!session && sessions.size >= 1000)
 				return new Response("session capacity", { status: 429 });
+			if (request.method === "POST") {
+				const payload = (await request
+					.clone()
+					.json()
+					.catch(() => undefined)) as { method?: unknown } | undefined;
+				if (
+					payload &&
+					typeof payload === "object" &&
+					!Array.isArray(payload) &&
+					payload.method === "tools/list"
+				)
+					await refreshMirrored(invocation);
+			}
 			const response = await current.run(invocation, () =>
 				handler.handler(request),
 			);
