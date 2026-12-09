@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import {
+	canonicalJson,
 	createOperationExecutor,
 	type OperationDecision,
 	type OperationIdentity,
 	type OperationPlan,
+	operationPreparer,
 } from "./openapi-operation";
 
 // Socket fixtures only: no provider, gateway, OAuth or real credential access.
@@ -550,6 +552,96 @@ try {
 			const r = await make().execute("resend", { body });
 			assert.equal(r.kind === "error" && r.outcomeUnknown, true);
 			assert.equal(calls, before + 1);
+		},
+	);
+	await check(
+		"request digest is canonical: key order never changes what was approved",
+		() => {
+			// canonicalJson carries the guarantee, so assert on it directly: the
+			// preparer builds query and body in plan order, which hides input order.
+			assert.equal(
+				canonicalJson({ a: 1, b: { y: [1, { q: 1, p: 2 }], x: 2 } }),
+				canonicalJson({ b: { x: 2, y: [1, { p: 2, q: 1 }] }, a: 1 }),
+			);
+			assert.notEqual(
+				canonicalJson({ a: 1, b: 2 }),
+				canonicalJson({ a: 2, b: 1 }),
+				"swapping values between keys is a different request",
+			);
+			assert.notEqual(
+				canonicalJson([1, 2]),
+				canonicalJson([2, 1]),
+				"array order is meaningful and kept",
+			);
+			const twoKeys: OperationPlan = {
+				revision: "r1",
+				endpoint: server.url.origin,
+				fixtureLoopback: true,
+				method: "POST",
+				pathTemplate: "/emails",
+				effectClass: "irreversible",
+				credential: { handle: "fixture-resend", header: "authorization" },
+				query: { a: { maxChars: 8 }, b: { maxChars: 8 } },
+				body: z.strictObject({ x: z.string().max(20), y: z.string().max(20) }),
+			};
+			const prepare = operationPreparer({ twoKeys }, bounds);
+			// Same operation, keys declared in the opposite order: the URL query
+			// and the body JSON come out in a different order, so only the
+			// canonical digest can make the two agree.
+			const reversedKeys: OperationPlan = {
+				...twoKeys,
+				query: { b: { maxChars: 8 }, a: { maxChars: 8 } },
+				body: z.strictObject({ y: z.string().max(20), x: z.string().max(20) }),
+			};
+			const prepareReversed = operationPreparer(
+				{ twoKeys: reversedKeys },
+				bounds,
+			);
+			const input = { query: { a: "1", b: "2" }, body: { x: "p", y: "q" } };
+			const [forward, reversed] = [
+				prepare("twoKeys", input),
+				prepareReversed("twoKeys", input),
+			];
+			assert(forward.kind === "prepared" && reversed.kind === "prepared");
+			assert.notEqual(
+				forward.url.href,
+				reversed.url.href,
+				"the fixture really does build a different URL",
+			);
+			assert.notEqual(
+				forward.body,
+				reversed.body,
+				"the fixture really does build a different body",
+			);
+			assert.equal(
+				forward.identity.requestDigest,
+				reversed.identity.requestDigest,
+				"declaration order never changes the digest",
+			);
+			const digestOf = (input: unknown) => {
+				const r = prepare("twoKeys", input);
+				assert.equal(r.kind, "prepared");
+				return r.kind === "prepared" ? r.identity.requestDigest : "";
+			};
+			const base = digestOf({
+				query: { a: "1", b: "2" },
+				body: { x: "p", y: "q" },
+			});
+			assert.equal(
+				digestOf({ body: { y: "q", x: "p" }, query: { b: "2", a: "1" } }),
+				base,
+				"reordered keys, same digest",
+			);
+			assert.notEqual(
+				digestOf({ query: { a: "1", b: "2" }, body: { x: "q", y: "p" } }),
+				base,
+				"a body value moved between keys changes the digest",
+			);
+			assert.notEqual(
+				digestOf({ query: { a: "2", b: "1" }, body: { x: "p", y: "q" } }),
+				base,
+				"a query value moved between names changes the digest",
+			);
 		},
 	);
 	console.log(`OPENAPI CHECK PASSED ${checked} groups`);

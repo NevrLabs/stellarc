@@ -1582,15 +1582,75 @@ try {
 		assert.equal(anonHidden.status, 401);
 		assert.equal(anonMissing.status, 401);
 		assert.equal(await anonHidden.text(), await anonMissing.text());
-		const malformedBrowser = await send("/manage/approvals/not-an-id", {
-			cookie: operatorCookie,
-		});
+		// R1-1: a malformed id answers exactly as a well-formed unknown one, in
+		// status and in body, for a signed-in operator and for an anonymous
+		// caller, on the detail route, the browser decision and the machine one.
+		const sameAnswer = async (
+			label: string,
+			malformed: Response,
+			unknown: Response,
+		) => {
+			const [m, u] = [await malformed.text(), await unknown.text()];
+			assert.equal(malformed.status, unknown.status, `${label}: status`);
+			assert.equal(m, u, `${label}: body`);
+			return malformed.status;
+		};
 		assert.equal(
-			malformedBrowser.status,
+			await sameAnswer(
+				"detail, signed in",
+				await send("/manage/approvals/not-an-id", { cookie: operatorCookie }),
+				await send(`/manage/approvals/${unknownId}`, {
+					cookie: operatorCookie,
+				}),
+			),
 			404,
-			"a malformed id never reaches the store",
 		);
-		await malformedBrowser.text();
+		assert.equal(
+			await sameAnswer(
+				"detail, anonymous",
+				await send("/manage/approvals/not-an-id"),
+				await send(`/manage/approvals/${unknownId}`),
+			),
+			401,
+		);
+		const browserDecide = (id: string, cookie?: string) =>
+			decide(`/manage/approvals/${id}/decide`, {
+				...(cookie ? { cookie } : {}),
+				body: JSON.stringify({ action: "accept" }),
+			});
+		assert.equal(
+			await sameAnswer(
+				"browser decision, signed in",
+				await browserDecide("not-an-id", operatorCookie),
+				await browserDecide(unknownId, operatorCookie),
+			),
+			404,
+		);
+		await sameAnswer(
+			"browser decision, anonymous",
+			await browserDecide("not-an-id"),
+			await browserDecide(unknownId),
+		);
+		assert.equal(
+			await sameAnswer(
+				"machine decision",
+				await machine(accepting.key, "not-an-id", "accept"),
+				await machine(accepting.key, unknownId, "accept"),
+			),
+			404,
+		);
+		assert.equal(
+			await sameAnswer(
+				"machine decision, no bearer",
+				await decide("/v1/approvals/not-an-id/decide", {
+					body: JSON.stringify({ action: "accept" }),
+				}),
+				await decide(`/v1/approvals/${unknownId}/decide`, {
+					body: JSON.stringify({ action: "accept" }),
+				}),
+			),
+			401,
+		);
 		pass("approvals-hidden-and-unknown-ids-answer-alike");
 	} finally {
 		await writeApp.dispose();

@@ -418,6 +418,37 @@ try {
 	await store.finish(active.runId as string, "cancelled");
 	pass("bounded-recovery-interrupted-orphan-not-live-run-no-effect-replay");
 	await store.bootstrap("human-beta", "approved-beta-sub", "beta");
+	// PR470-R1-3: an issuer identity that carries `manage` or `approvals:accept`
+	// never persists either, on first admission and again on a later re-sync.
+	// The decision's own permissions are kept, so the strip is not a blanket wipe.
+	for (const permissions of [
+		["mcp:status", "manage", "approvals:accept"],
+		["mcp:status", "approvals:accept"],
+	]) {
+		await store.authorize(
+			{
+				issuer: "stellarc-auth",
+				org: "beta",
+				subject: "issuer-strip",
+				sid: "strip-session",
+				permissions,
+			},
+			"beta",
+			"mcp:status",
+			`issuer-strip-${permissions.length}`,
+			"trace",
+		);
+		const [synced] =
+			await owner`SELECT permissions FROM gw_principal WHERE subject='stellarc-auth:beta:issuer-strip'`;
+		const kept = synced.permissions as string[];
+		assert.ok(!kept.includes("manage"), "manage is never persisted");
+		assert.ok(
+			!kept.includes("approvals:accept"),
+			"approvals:accept is never persisted",
+		);
+		assert.ok(kept.includes("mcp:status"), "ordinary grants are kept");
+	}
+	pass("issuer-identity-never-persists-manage-or-approvals-accept");
 	const betaAgent = await store.createAgent("human-beta", ["mcp:status"]);
 	const betaCredential = await store.issue("human-beta", betaAgent);
 	const blockedRuns: string[] = [];

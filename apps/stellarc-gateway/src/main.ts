@@ -573,12 +573,17 @@ export async function gatewayApp(
 		return value && credentialShape(value) ? value : "";
 	};
 	const approvalId =
-		"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-	const machineDecision = new RegExp(`^/v1/approvals/(${approvalId})/decide$`);
-	const browserDecision = new RegExp(
-		`^/manage/approvals/(${approvalId})/decide$`,
-	);
-	const browserDetail = new RegExp(`^/manage/approvals/(${approvalId})$`);
+		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+	// Any single path segment matches, so a malformed id takes the same route,
+	// the same authentication and the same body as a well-formed unknown one.
+	const machineDecision = /^\/v1\/approvals\/([^/]+)\/decide$/;
+	const browserDecision = /^\/manage\/approvals\/([^/]+)\/decide$/;
+	const browserDetail = /^\/manage\/approvals\/([^/]+)$/;
+	// A malformed id is looked up as an id that never exists, so the store
+	// answers it exactly as it answers any unknown id.
+	const neverAnApproval = "00000000-0000-4000-8000-000000000000";
+	const approvalOf = (id: string) =>
+		approvalId.test(id) ? id : neverAnApproval;
 	// What a human sees of an approval: ids, state, expiry and the redacted
 	// projection. Never the envelope, the frozen arguments or a credential.
 	const redactedApproval = (row: Record<string, unknown>) => ({
@@ -1056,7 +1061,9 @@ export async function gatewayApp(
 									browserDetail.exec(url.pathname) as RegExpExecArray
 								)[1];
 								return Response.json(
-									redactedApproval(await approvals.detail(p.org, id)),
+									redactedApproval(
+										await approvals.detail(p.org, approvalOf(id)),
+									),
 									{ headers },
 								);
 							}
@@ -1136,7 +1143,7 @@ export async function gatewayApp(
 									if (!onlyAction(data, ["accept", "decline", "cancel"]))
 										throw new Denied(400, "invalid_action");
 									await approvals.decide(
-										decision[1],
+										approvalOf(decision[1]),
 										p.org,
 										p.id,
 										data.action,
@@ -1195,7 +1202,7 @@ export async function gatewayApp(
 									false,
 								);
 								await approvals.decide(
-									machine[1],
+									approvalOf(machine[1]),
 									caller.principal.org,
 									caller.principal.id,
 									input.action,
