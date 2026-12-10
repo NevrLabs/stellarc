@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { type CodeTool, codeLimits, runCode } from "./codemode";
+import {
+	type CodeTool,
+	codeLimits,
+	ProgramPaused,
+	runCode,
+} from "./codemode";
 
 // Sandbox and host-boundary checks for code mode; no database or network.
 const sends: string[] = [];
@@ -265,3 +270,171 @@ assert.equal(cancelled, 1, "in-flight call observed cancellation");
 assert.deepEqual(aborted.toolCalls, [{ path: "fixture.slow", ok: false }]);
 held.resolve();
 console.log("PASS codemode-abort-joins-inflight");
+
+// S4: a write that needs approval ends the program. Fixture tools model the
+// registry's write path: claim the program's single write synchronously, then
+// freeze a request (one await), then pause the program with the pending object.
+let enqueued = 0;
+let enqueueGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+const writer = (path: string): CodeTool => ({
+	path,
+	description: "Freezes a request for approval.",
+	signature: "(input: { n: number }) => Promise<never>",
+	call: async (input, _signal, program) => {
+		program?.claimWrite();
+		enqueued++;
+		await enqueueGate?.promise;
+		throw new ProgramPaused({
+			status: "approval-required",
+			requestId: `request-${(input as { n: number }).n}`,
+		});
+	},
+});
+const withWrites: CodeTool[] = [...tools, writer("fixture.write")];
+
+// The program ends at the write: the pending object is the result, the rest
+// of the program never runs, and the write is recorded as awaiting approval.
+sends.length = 0;
+const paused = await execute(
+	`console.log("before"); await tools.fixture.write({ n: 1 }); console.log("after"); await tools.fixture.echo({ value: "after" }); return "unreachable";`,
+	withWrites,
+);
+assert.equal(paused.ok, false);
+assert.equal(paused.error, "approval_pending");
+assert.deepEqual(paused.pending, {
+	status: "approval-required",
+	requestId: "request-1",
+});
+assert.deepEqual(paused.logs, ["before"], "nothing after the write runs");
+assert.deepEqual(sends, [], "no tool call after the write reaches the host");
+assert.deepEqual(paused.toolCalls, [
+	{ path: "fixture.write", ok: false, awaitingApproval: true },
+]);
+console.log("PASS codemode-write-pauses-the-program");
+
+// One write per program, decided synchronously: two concurrent writes enqueue
+// once, and the second is refused with a typed error before it can enqueue.
+enqueued = 0;
+enqueueGate = Promise.withResolvers<void>();
+const raced = execute(
+	`const first = tools.fixture.write({ n: 1 });
+	 try { await tools.fixture.write({ n: 2 }); console.log("second-ran"); } catch (e) { console.log(e.message); }
+	 await first; console.log("after-first");`,
+	withWrites,
+);
+await Bun.sleep(50);
+assert.equal(enqueued, 1, "the second write never reaches enqueue");
+enqueueGate.resolve();
+const racedResult = await raced;
+enqueueGate = undefined;
+assert.equal(enqueued, 1);
+assert.deepEqual(racedResult.pending, {
+	status: "approval-required",
+	requestId: "request-1",
+});
+assert.equal(racedResult.logs.length, 1);
+assert.match(racedResult.logs[0] ?? "", /^WriteRefused: /);
+assert.ok(!racedResult.logs.includes("after-first"));
+// The same refusal for sequential writes whose first was not awaited, and in
+// a Promise.all over three.
+enqueued = 0;
+const triple = await execute(
+	`await Promise.all([tools.fixture.write({ n: 1 }), tools.fixture.write({ n: 2 }), tools.fixture.write({ n: 3 })]);`,
+	withWrites,
+);
+assert.equal(enqueued, 1);
+assert.deepEqual(triple.pending, {
+	status: "approval-required",
+	requestId: "request-1",
+});
+console.log("PASS codemode-second-write-refused-before-enqueue");
+
+// Once a write has claimed the program, no later call starts, even one the
+// program issued without awaiting the write.
+sends.length = 0;
+enqueued = 0;
+const unawaited = await execute(
+	`tools.fixture.write({ n: 5 }); try { await tools.fixture.echo({ value: "late" }); console.log("late-ran"); } catch (e) { console.log(e.message); }`,
+	withWrites,
+);
+assert.deepEqual(sends, [], "a call after the write never reaches the host");
+assert.equal(enqueued, 1);
+assert.deepEqual(unawaited.pending, {
+	status: "approval-required",
+	requestId: "request-5",
+});
+assert.ok(!unawaited.logs.includes("late-ran"));
+// A bare-function program still fails closed and enqueues nothing.
+enqueued = 0;
+const bareWrite = await execute(
+	`async () => { await tools.fixture.write({ n: 9 }); }`,
+	withWrites,
+);
+assert.equal(bareWrite.error, "program_is_a_function");
+assert.equal(enqueued, 0, "a bare function never reaches the write");
+assert.equal("pending" in bareWrite, false);
+console.log("PASS codemode-no-call-starts-after-a-write-and-bare-function-fails-closed");
+
+// A frozen write ends the program at once: an in-flight sibling is cancelled,
+// not waited for until the deadline.
+held = Promise.withResolvers<void>();
+const cancelledBefore = cancelled;
+const siblingStart = Date.now();
+const withSibling = await execute(
+	`const s = tools.fixture.slow({}); s.catch(() => {}); await tools.fixture.write({ n: 6 });`,
+	withWrites,
+);
+held.resolve();
+assert.ok(
+	Date.now() - siblingStart < 2_000,
+	"a frozen write ends the program without waiting for siblings",
+);
+assert.equal(cancelled, cancelledBefore + 1, "the in-flight sibling is cancelled");
+assert.deepEqual(withSibling.pending, {
+	status: "approval-required",
+	requestId: "request-6",
+});
+
+// A frozen write outranks every other ending: a caller abort while the
+// enqueue is in flight, a program that returns without awaiting it, and a
+// program that throws. The requestId is never lost.
+enqueueGate = Promise.withResolvers<void>();
+const stop = new AbortController();
+const abortedWrite = execute(
+	`await tools.fixture.write({ n: 7 });`,
+	withWrites,
+	stop.signal,
+);
+await Bun.sleep(30);
+stop.abort();
+await Bun.sleep(30);
+enqueueGate.resolve();
+const abortedResult = await abortedWrite;
+enqueueGate = undefined;
+assert.deepEqual(abortedResult.pending, {
+	status: "approval-required",
+	requestId: "request-7",
+});
+for (const code of [
+	`tools.fixture.write({ n: 8 }); return "returned-without-awaiting";`,
+	`tools.fixture.write({ n: 8 }); throw new Error("program-failed");`,
+	`tools.fixture.write({ n: 8 }); await tools.fixture.slow({});`,
+]) {
+	const result = await execute(code, withWrites);
+	assert.deepEqual(
+		result.pending,
+		{ status: "approval-required", requestId: "request-8" },
+		code,
+	);
+	assert.equal(result.ok, false, code);
+}
+console.log("PASS codemode-pending-outranks-abort-return-and-throw");
+
+// A read-only program is unaffected: no pending, no latch.
+const readOnly = await execute(
+	`const a = await tools.fixture.echo({ value: 1 }); const b = await tools.fixture.echo({ value: 2 }); return a.value + b.value;`,
+	withWrites,
+);
+assert.equal(readOnly.value, 3);
+assert.equal("pending" in readOnly, false);
+console.log("PASS codemode-reads-unaffected-by-write-latch");

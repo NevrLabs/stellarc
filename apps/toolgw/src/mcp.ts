@@ -241,7 +241,10 @@ export function mcpGateway(
 			if (!approvalHost || !write) throw new ApprovalNotEnabled();
 			// Code mode: one write per program, claimed before anything is
 			// awaited, so two concurrent writes cannot both enqueue.
-			if (mode === "code") program?.claimWrite();
+			if (mode === "code") {
+				if (!program) throw new ApprovalNotEnabled();
+				program.claimWrite();
+			}
 			const created = await write.request(
 				await request.credential(),
 				request.requestId,

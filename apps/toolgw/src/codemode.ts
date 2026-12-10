@@ -25,7 +25,8 @@ export type CodeTool = {
 /** Per-program state a tool may use. A tool about to enqueue a write calls
  * `claimWrite` synchronously, before it awaits anything. */
 export type ProgramGate = { claimWrite: () => void };
-/** A second write in one program: refused before it can enqueue. */
+/** Refused because a write in this program is already awaiting approval: a
+ * second write, or any call that would run after it. */
 export class WriteRefused extends Error {
 	constructor() {
 		super("write_already_pending");
@@ -103,13 +104,18 @@ export async function runCode(
 	tools: CodeTool[],
 	parent: AbortSignal,
 ): Promise<CodeResult> {
-	const held: Held = {};
+	const held: Held = { logs: [], toolCalls: [] };
 	let result: CodeResult;
 	try {
 		result = await runProgram(code, tools, parent, held);
 	} catch (error) {
 		if (!held.pending) throw error;
-		result = { ok: false, error: "approval_pending", logs: [], toolCalls: [] };
+		result = {
+			ok: false,
+			error: "program_failed",
+			logs: held.logs,
+			toolCalls: held.toolCalls,
+		};
 	}
 	// The program is joined, so no host call is still running and `held` is
 	// final. A frozen write outranks every other ending (a deadline, an abort,
@@ -125,7 +131,11 @@ export async function runCode(
 		: result;
 }
 
-type Held = { pending?: { value: unknown } };
+type Held = {
+	pending?: { value: unknown };
+	logs: string[];
+	toolCalls: CodeResult["toolCalls"];
+};
 
 async function runProgram(
 	code: string,
@@ -133,8 +143,7 @@ async function runProgram(
 	parent: AbortSignal,
 	held: Held,
 ): Promise<CodeResult> {
-	const logs: string[] = [];
-	const toolCalls: CodeResult["toolCalls"] = [];
+	const { logs, toolCalls } = held;
 	const fail = (error: string): CodeResult => ({
 		ok: false,
 		error,
@@ -179,8 +188,8 @@ async function runProgram(
 	let calls = 0;
 	let running = 0;
 	const waiting: (() => void)[] = [];
-	// One write per program. Set synchronously by the tool, so two concurrent
-	// writes cannot both reach the enqueue.
+	// One write per program. Set synchronously by the tool on entry, before it
+	// awaits anything, so two concurrent writes cannot both reach the enqueue.
 	let writePending = false;
 	const program: ProgramGate = {
 		claimWrite: () => {
@@ -209,6 +218,10 @@ async function runProgram(
 				const tool = byPath.get(path);
 				if (!tool || !counted || abort.signal.aborted)
 					throw new Error("tool_unavailable");
+				// Once a write has claimed the program, nothing else starts: a
+				// second write cannot enqueue and the rest of the program is not
+				// run (calls already in flight are cancelled when it ends).
+				if (writePending) throw new WriteRefused();
 				if (bytes(input) > codeLimits.valueBytes)
 					throw new Error("input_too_large");
 				while (running >= codeLimits.concurrentCalls) {
@@ -255,7 +268,7 @@ async function runProgram(
 						// second-write refusal is a fixed, typed message.
 						const error = ctx.newError(
 							failure instanceof WriteRefused
-								? "WriteRefused: one write per program; another is already awaiting approval"
+								? "WriteRefused: a write in this program is awaiting approval; no further tool calls run"
 								: "Tool denied or unavailable",
 						);
 						deferred.reject(error);
