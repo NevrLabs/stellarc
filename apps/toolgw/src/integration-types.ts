@@ -16,7 +16,7 @@ export type ParameterRule = {
 	readonly maxChars: number;
 };
 
-export type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+export type Method = "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 export interface ApiTransport {
 	readonly kind: "api";
@@ -51,13 +51,23 @@ export interface ApiOperation extends IntegrationOperationBase {
 	readonly body?: z.ZodType;
 }
 
+export interface ApiRequestOperation extends IntegrationOperationBase {
+	readonly kind: "api-request";
+	readonly basePath: string;
+	readonly methods: readonly Method[];
+	readonly accountIds: readonly string[];
+}
+
 export interface MirroredMcpOperation extends IntegrationOperationBase {
 	readonly kind: "mcp";
 	readonly upstreamTool: string;
 	readonly upstreamToolDigest: string;
 }
 
-export type IntegrationOperation = ApiOperation | MirroredMcpOperation;
+export type IntegrationOperation =
+	| ApiOperation
+	| ApiRequestOperation
+	| MirroredMcpOperation;
 
 export interface Integration {
 	readonly id: string;

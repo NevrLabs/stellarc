@@ -82,6 +82,11 @@ export function approvedWrite(
 		) => Promise<VerifiedIdentity>;
 		/** Per-operation bounds; the claim lease must exceed `timeoutMillis`. */
 		limits?: OperationBounds;
+		/** Exact top-level argument keys safe to show in the approval
+		 * projection. Nested object keys are themselves redacted whenever this
+		 * list is present, so caller-chosen body or query keys cannot leak into
+		 * the queue, console, or MCP result merely by reusing a top-level name. */
+		projectionKeys?: readonly string[];
 		/** Response transform + public output check. A throw after dispatch is
 		 * `outcome_unknown`: the upstream effect may already have committed. */
 		finalize?: (data: unknown) => unknown;
@@ -109,12 +114,23 @@ export function approvedWrite(
 	});
 	const plain = (value: unknown): value is Record<string, unknown> =>
 		value !== null && typeof value === "object" && !Array.isArray(value);
-	const redact = (value: unknown): unknown => {
-		if (Array.isArray(value)) return value.map((item) => redact(item));
-		if (plain(value))
-			return Object.fromEntries(
-				Object.entries(value).map(([key, item]) => [key, redact(item)]),
-			);
+	const projectionKeys = config.projectionKeys
+		? new Set(config.projectionKeys)
+		: undefined;
+	const redact = (value: unknown, depth = 0): unknown => {
+		if (Array.isArray(value))
+			return value.map((item) => redact(item, depth + 1));
+		if (plain(value)) {
+			const projected: Record<string, unknown> = {};
+			let redactedKeys = false;
+			for (const [key, item] of Object.entries(value)) {
+				if (!projectionKeys || (depth === 0 && projectionKeys.has(key)))
+					projected[key] = redact(item, depth + 1);
+				else redactedKeys = true;
+			}
+			if (redactedKeys) projected["[redacted-keys]"] = "[redacted]";
+			return projected;
+		}
 		return "[redacted]";
 	};
 

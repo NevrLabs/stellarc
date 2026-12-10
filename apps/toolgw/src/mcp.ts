@@ -242,6 +242,14 @@ export function mcpGateway(
 		// malformed input is the caller's to fix and costs no run.
 		const parsed = parsePublic(operation, input);
 		const transportInput = transformPublic(operation, parsed);
+		// Dynamic destinations (the Cloudflare path allowlist) are validated
+		// before approval or authority work. Refusal is the same invalid-input
+		// answer for every disallowed shape and costs no audit row or run.
+		if (
+			!operation.mirrored &&
+			operation.validateTransportInput?.(transportInput) === false
+		)
+			throw new InvalidToolInput("invalid_arguments");
 		if (
 			needsApproval(operation.definition) &&
 			asksApproval(operation, parsed)

@@ -128,11 +128,16 @@ export const typeText = (schema: z.ZodType): string => {
 export const signatureOf = (input: z.ZodType, output: z.ZodType) =>
 	`(input: ${typeText(input)}) => Promise<${typeText(output)}>`;
 
-/** The compiler floor: anything that could change state needs approval. */
+/** The compiler floor: anything that could change state needs approval. For
+ * `api-request` the method is input-dependent, so the floor is dynamic in the
+ * preparer/executor rather than static here. */
 export const approvalFloor = (operation: IntegrationOperation) =>
 	operation.kind === "api"
-		? operation.method !== "GET" || operation.effectClass !== "none"
-		: operation.effectClass !== "none";
+		? !["GET", "HEAD"].includes(operation.method) ||
+			operation.effectClass !== "none"
+		: operation.kind === "api-request"
+			? false
+			: operation.effectClass !== "none";
 /** May this operation ever need a decision? True for the floor and for an
  * operation carrying a tighten-only `approval` predicate: it must take the
  * approval-capable path, where the predicate is evaluated on its input. */

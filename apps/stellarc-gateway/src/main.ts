@@ -51,6 +51,8 @@ import { approvedWrite } from "../../toolgw/src/approved-write";
 import {
 	type ConfiguredIntegration,
 	type ConfiguredIntegrationOperation,
+	cloudflareOperationBounds,
+	configuredCloudflare,
 	configuredIntegration,
 	configuredVantage,
 	configuredWriteFixture,
@@ -296,17 +298,19 @@ export async function gatewayApp(
 			: "LOCAL FIXTURE ONLY";
 	const integration = configuredIntegration(env);
 	const writeFixture = configuredWriteFixture(env);
+	const cloudflare = configuredCloudflare(env);
 	const vantage = await configuredVantage(env);
 	const integrations: ConfiguredIntegration[] = [
 		integration,
 		writeFixture,
+		cloudflare,
 		vantage,
 	].flatMap((entry) => (entry ? [entry] : []));
 	// Canonical standard base64 of exactly 32 bytes. Approval-gated operations
 	// fail closed without it; a malformed value is refused even when unused.
 	const approvalKeyText = env.GATEWAY_APPROVAL_KEY;
 	let approvalKey: Uint8Array | undefined;
-	if (approvalKeyText !== undefined || writeFixture) {
+	if (approvalKeyText !== undefined || writeFixture || cloudflare) {
 		const decoded =
 			typeof approvalKeyText === "string"
 				? Buffer.from(approvalKeyText, "base64")
@@ -391,8 +395,8 @@ export async function gatewayApp(
 				claimLeaseSeconds: 30,
 			})
 		: undefined;
-	// One durable write per approval-gated fixture operation. Its credential
-	// and sink stay server-side; nothing here is reachable without a grant.
+	// One durable write per approval-gated operation. Credentials and upstream
+	// destinations stay server-side; nothing here is reachable without a grant.
 	const writes = new Map<string, ReturnType<typeof approvedWrite>>();
 	if (writeFixture && approvals)
 		for (const operation of writeFixture.operations)
@@ -405,6 +409,22 @@ export async function gatewayApp(
 					name: operation.key,
 					plan: operation.plan,
 					resolveCredential: writeFixture.resolveCredential,
+					finalize: (data) => publicOutput(operation, data),
+				}),
+			);
+	if (cloudflare && approvals)
+		for (const operation of cloudflare.operations)
+			writes.set(
+				operation.key,
+				approvedWrite(store, approvals, {
+					org: cloudflare.org,
+					scope: operation.scope,
+					connection: cloudflare.connection,
+					name: operation.key,
+					plan: operation.plan,
+					resolveCredential: cloudflare.resolveCredential,
+					limits: cloudflareOperationBounds,
+					projectionKeys: ["method", "path", "query", "body"],
 					finalize: (data) => publicOutput(operation, data),
 				}),
 			);

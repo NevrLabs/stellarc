@@ -8,25 +8,42 @@ export type EffectClass =
 	| "compensatable"
 	| "irreversible";
 type Parameter = { required?: boolean; maxChars: number };
-export type OperationPlan = {
+export type OperationMethod =
+	| "GET"
+	| "HEAD"
+	| "POST"
+	| "PUT"
+	| "PATCH"
+	| "DELETE";
+type OperationPlanBase = {
 	revision: string;
 	endpoint: string;
 	fixtureLoopback?: boolean;
-	method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-	pathTemplate: string;
-	path?: Record<string, Parameter>;
-	query?: Record<string, Parameter>;
-	body?: z.ZodType;
 	credential: { handle: string; header: "authorization" | "x-api-key" };
 	effectClass?: EffectClass;
 	/** The operation defines an `approval` predicate, so it may need a
 	 * decision even though its method/effect class alone would not. */
 	mayRequireApproval?: boolean;
 };
+export type StaticOperationPlan = OperationPlanBase & {
+	requestMode?: undefined;
+	method: OperationMethod;
+	pathTemplate: string;
+	path?: Record<string, Parameter>;
+	query?: Record<string, Parameter>;
+	body?: z.ZodType;
+};
+export type CloudflareRequestPlan = OperationPlanBase & {
+	requestMode: "cloudflare";
+	basePath: string;
+	methods: readonly OperationMethod[];
+	accountIds: readonly string[];
+};
+export type OperationPlan = StaticOperationPlan | CloudflareRequestPlan;
 export type OperationIdentity = Readonly<{
 	operation: string;
 	revision: string;
-	method: OperationPlan["method"];
+	method: OperationMethod;
 	effectClass: EffectClass;
 	requestDigest: string;
 	binding: string;
@@ -183,6 +200,17 @@ function validateBounds(bounds: OperationBounds) {
 	return limits;
 }
 
+const operationMethods = new Set([
+	"GET",
+	"HEAD",
+	"POST",
+	"PUT",
+	"PATCH",
+	"DELETE",
+]);
+const readMethods = new Set(["GET", "HEAD"]);
+const cloudflareId = /^[a-f0-9]{32}$/;
+
 function compileOperation(
 	id: string,
 	p: OperationPlan,
@@ -225,8 +253,66 @@ function compileOperation(
 				throw new Error();
 		}
 		if (
-			!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(p.method) ||
-			(p.method === "GET" && p.body)
+			!p.credential ||
+			!["authorization", "x-api-key"].includes(p.credential.header) ||
+			!/^[A-Za-z0-9_.:-]{1,256}$/.test(p.credential.handle)
+		)
+			throw new Error();
+		const effectClass: EffectClass = [
+			"none",
+			"reversible",
+			"compensatable",
+			"irreversible",
+		].includes(p.effectClass ?? "")
+			? (p.effectClass as EffectClass)
+			: "irreversible";
+		const common = {
+			operation: id,
+			revision: p.revision,
+			endpoint: url.origin,
+			credential: Object.freeze({ ...p.credential }),
+			effectClass,
+			fixtureLoopback: p.fixtureLoopback === true,
+			limits,
+		};
+		if (p.requestMode === "cloudflare") {
+			if (
+				!Array.isArray(p.methods) ||
+				p.methods.length === 0 ||
+				p.methods.length > operationMethods.size ||
+				new Set(p.methods).size !== p.methods.length ||
+				p.methods.some((method) => !operationMethods.has(method)) ||
+				typeof p.basePath !== "string" ||
+				p.basePath.length > 256 ||
+				!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=@-]+\/)*[A-Za-z0-9_.~!$&'()+,;=@-]+$/.test(
+					p.basePath,
+				) ||
+				p.basePath.split("/").some((part) => part === "." || part === "..") ||
+				!Array.isArray(p.accountIds) ||
+				p.accountIds.length < 1 ||
+				p.accountIds.length > 16 ||
+				new Set(p.accountIds).size !== p.accountIds.length ||
+				p.accountIds.some((account) => !cloudflareId.test(account))
+			)
+				throw new Error();
+			const config = Object.freeze({
+				...common,
+				requestMode: "cloudflare" as const,
+				basePath: p.basePath,
+				methods: Object.freeze([...p.methods]),
+				accountIds: Object.freeze([...p.accountIds]),
+			});
+			return Object.freeze({
+				...config,
+				body: undefined,
+				configDigest: digest(JSON.stringify(config)),
+				requiresApproval: false,
+				mayRequireApproval: p.mayRequireApproval === true,
+			});
+		}
+		if (
+			!operationMethods.has(p.method) ||
+			(readMethods.has(p.method) && p.body)
 		)
 			throw new Error();
 		if (
@@ -247,40 +333,21 @@ function compileOperation(
 			Object.keys(path).some((n) => !names.includes(n))
 		)
 			throw new Error();
-		if (
-			!p.credential ||
-			!["authorization", "x-api-key"].includes(p.credential.header) ||
-			!/^[A-Za-z0-9_.:-]{1,256}$/.test(p.credential.handle)
-		)
-			throw new Error();
-		const effectClass: EffectClass = [
-			"none",
-			"reversible",
-			"compensatable",
-			"irreversible",
-		].includes(p.effectClass ?? "")
-			? (p.effectClass as EffectClass)
-			: "irreversible";
 		const bodySchema = p.body ? canonicalJson(z.toJSONSchema(p.body)) : null;
 		const config = Object.freeze({
-			operation: id,
-			revision: p.revision,
-			endpoint: url.origin,
+			...common,
+			requestMode: null,
 			method: p.method,
 			pathTemplate: p.pathTemplate,
 			path,
 			query,
 			bodySchema,
-			credential: Object.freeze({ ...p.credential }),
-			effectClass,
-			fixtureLoopback: p.fixtureLoopback === true,
-			limits,
 		});
 		return Object.freeze({
 			...config,
 			body: p.body,
 			configDigest: digest(JSON.stringify(config)),
-			requiresApproval: p.method !== "GET" || effectClass !== "none",
+			requiresApproval: !readMethods.has(p.method) || effectClass !== "none",
 			mayRequireApproval: p.mayRequireApproval === true,
 		});
 	} catch {
@@ -323,8 +390,8 @@ export type OperationPreparation =
 
 type PreparedOperation = Extract<OperationPreparation, { kind: "prepared" }>;
 
-function prepareCompiled(
-	p: CompiledOperation,
+function prepareStaticCompiled(
+	p: Extract<CompiledOperation, { requestMode: null }>,
 	input: unknown,
 ): OperationPreparation {
 	try {
@@ -430,6 +497,167 @@ function prepareCompiled(
 	}
 }
 
+function cloudflarePathAllowed(path: string, accountIds: readonly string[]) {
+	if (
+		path.length < 2 ||
+		path.length > 2048 ||
+		!path.startsWith("/") ||
+		path.startsWith("//") ||
+		/[%?#\\: ]/.test(path) ||
+		hasControls(path)
+	)
+		return false;
+	const segments = path.slice(1).split("/");
+	if (
+		segments.some(
+			(segment) =>
+				segment.length === 0 ||
+				segment === "." ||
+				segment === ".." ||
+				!/^[A-Za-z0-9_.~!$'()+,;=@-]+$/.test(segment),
+		)
+	)
+		return false;
+	if (path === "/user/tokens/verify") return true;
+	if (
+		segments.length >= 3 &&
+		segments[0] === "accounts" &&
+		accountIds.includes(segments[1] as string)
+	)
+		return true;
+	return (
+		segments.length >= 3 &&
+		segments[0] === "zones" &&
+		cloudflareId.test(segments[1] as string)
+	);
+}
+
+function prepareCloudflareCompiled(
+	p: Extract<CompiledOperation, { requestMode: "cloudflare" }>,
+	input: unknown,
+): OperationPreparation {
+	try {
+		const decoded: unknown = JSON.parse(
+			jsonBytes(input, p.limits.requestBytes),
+		);
+		if (
+			!plain(decoded) ||
+			Object.keys(decoded).some(
+				(key) => !["method", "path", "query", "body"].includes(key),
+			) ||
+			!own(decoded, "method") ||
+			!own(decoded, "path")
+		)
+			fail("invalid_arguments");
+		// Path validation is deliberately first: method decides the effect
+		// class only after the destination path has been admitted, and the
+		// body is never consulted for either decision.
+		const path = decoded.path;
+		if (typeof path !== "string" || !cloudflarePathAllowed(path, p.accountIds))
+			fail("invalid_arguments");
+		const methodText = decoded.method;
+		if (
+			typeof methodText !== "string" ||
+			!(p.methods as readonly string[]).includes(methodText)
+		)
+			fail("invalid_arguments");
+		const method = methodText as OperationMethod;
+		const args = decoded;
+		const normalizedArgs: Record<string, unknown> = { method, path };
+		const fullPath = `${p.basePath}${path}`;
+		const url = new URL(p.endpoint + fullPath);
+		if (url.origin !== p.endpoint || url.pathname !== fullPath)
+			fail("invalid_arguments");
+		const query = own(args, "query") ? args.query : {};
+		if (!plain(query) || Object.keys(query).length > 64)
+			fail("invalid_arguments");
+		const normalizedQuery: Record<string, string | string[]> = {};
+		const queryEntries: [string, string][] = [];
+		const scalar = (value: unknown): string => {
+			if (
+				!["string", "number", "boolean"].includes(typeof value) ||
+				(typeof value === "number" && !Number.isFinite(value))
+			)
+				fail("invalid_arguments");
+			const text = String(value);
+			if (text.length > 2048 || hasControls(text)) fail("invalid_arguments");
+			return text;
+		};
+		for (const [name, value] of Object.entries(query)) {
+			if (!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(name))
+				fail("invalid_arguments");
+			if (Array.isArray(value)) {
+				if (value.length > 32) fail("invalid_arguments");
+				const values = value.map((item) => scalar(item));
+				normalizedQuery[name] = values;
+				for (const text of values) queryEntries.push([name, text]);
+			} else {
+				const text = scalar(value);
+				normalizedQuery[name] = text;
+				queryEntries.push([name, text]);
+			}
+		}
+		if (Object.keys(normalizedQuery).length)
+			normalizedArgs.query = normalizedQuery;
+		for (const [name, value] of queryEntries)
+			url.searchParams.append(name, value);
+		let body: string | undefined;
+		if (own(args, "body")) {
+			if (readMethods.has(method)) fail("invalid_arguments");
+			normalizedArgs.body = args.body;
+			body = jsonBytes(args.body, p.limits.requestBytes);
+		}
+		if (bytes(url.href) + bytes(body ?? "") > p.limits.requestBytes)
+			fail("request_too_large");
+		// Canonical, so key and query order never change what was approved.
+		const sortedQuery = [...url.searchParams.entries()].sort(
+			([an, av], [bn, bv]) =>
+				an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0,
+		);
+		const effectClass: EffectClass = readMethods.has(method)
+			? "none"
+			: p.effectClass;
+		const requestDigest = digest(
+			canonicalJson([
+				method,
+				url.origin,
+				url.pathname,
+				sortedQuery,
+				body === undefined ? null : JSON.parse(body),
+			]),
+		);
+		const identity: OperationIdentity = Object.freeze({
+			operation: p.operation,
+			revision: p.revision,
+			method,
+			effectClass,
+			requestDigest,
+			binding: digest(JSON.stringify([p.configDigest, requestDigest])),
+		});
+		return {
+			kind: "prepared",
+			args: deepFreeze(normalizedArgs),
+			url,
+			body,
+			identity,
+		};
+	} catch (error) {
+		return {
+			kind: "error",
+			code: error instanceof OperationError ? error.code : "unavailable",
+		};
+	}
+}
+
+function prepareCompiled(
+	p: CompiledOperation,
+	input: unknown,
+): OperationPreparation {
+	return p.requestMode === "cloudflare"
+		? prepareCloudflareCompiled(p, input)
+		: prepareStaticCompiled(p, input);
+}
+
 // Compile once: callers prepare inside the approval claim's global lock.
 export function operationPreparer(
 	registry: Record<string, OperationPlan>,
@@ -504,6 +732,10 @@ export function createOperationExecutor(
 			const found = plans.get(operation);
 			if (!found) fail("unknown_operation");
 			const p = found;
+			const requiresDecision = (identity: OperationIdentity) =>
+				p.requestMode === "cloudflare"
+					? !readMethods.has(identity.method) || identity.effectClass !== "none"
+					: p.requiresApproval;
 			const prepare = (input: unknown): PreparedOperation => {
 				const prepared = prepareCompiled(p, input);
 				if (prepared.kind === "error") fail(prepared.code);
@@ -524,7 +756,7 @@ export function createOperationExecutor(
 					fail("denied");
 				if (
 					d.kind === "requiresApproval" ||
-					(p.requiresApproval && d.kind !== "approved")
+					(requiresDecision(identity) && d.kind !== "approved")
 				)
 					return { kind: "requiresApproval", identity };
 			}
@@ -565,9 +797,9 @@ export function createOperationExecutor(
 			const denied = await gate("dispatch", identity);
 			if (denied) return denied;
 			checkAbort();
-			dispatchedMutation = p.requiresApproval;
+			dispatchedMutation = requiresDecision(identity);
 			const response = await fetch(url, {
-				method: p.method,
+				method: identity.method,
 				headers,
 				body,
 				signal,
@@ -576,51 +808,74 @@ export function createOperationExecutor(
 				referrerPolicy: "no-referrer",
 			});
 			try {
-				if (!response.ok) fail("upstream_failure");
-				const declared = response.headers.get("content-length");
-				if (
-					declared !== null &&
-					(!/^\d+$/.test(declared) || Number(declared) > limits.responseBytes)
-				)
-					fail("response_too_large");
-				const reader = response.body?.getReader();
-				const chunks: Uint8Array[] = [];
-				let total = 0;
-				if (reader) {
-					try {
-						while (true) {
-							const part = await bounded(() => reader.read());
-							checkAbort();
-							if (part.done) break;
-							total += part.value.byteLength;
-							if (total > limits.responseBytes) fail("response_too_large");
-							chunks.push(part.value);
-						}
-					} finally {
-						await reader.cancel().catch(() => {});
-						reader.releaseLock();
-					}
-				}
-				const text = new TextDecoder("utf-8", { fatal: true }).decode(
-					Buffer.concat(chunks),
-				);
-				let data: unknown;
-				try {
-					data = text ? JSON.parse(text) : null;
-				} catch {
-					fail("invalid_response");
-				}
-				// Refuse reflected custody secrets, including JSON-escaped echoes.
-				const rendered = JSON.stringify(data);
-				const token = credential.replace(/^Bearer\s+/i, "");
-				if (
-					[credential, token].some(
-						(s) =>
-							rendered.includes(s) ||
-							rendered.includes(JSON.stringify(s).slice(1, -1)),
+				const readJson = async () => {
+					const declared = response.headers.get("content-length");
+					if (
+						declared !== null &&
+						(!/^\d+$/.test(declared) || Number(declared) > limits.responseBytes)
 					)
-				)
-					fail("invalid_response");
+						fail("response_too_large");
+					const reader = response.body?.getReader();
+					const chunks: Uint8Array[] = [];
+					let total = 0;
+					if (reader) {
+						try {
+							while (true) {
+								const part = await bounded(() => reader.read());
+								checkAbort();
+								if (part.done) break;
+								total += part.value.byteLength;
+								if (total > limits.responseBytes) fail("response_too_large");
+								chunks.push(part.value);
+							}
+						} finally {
+							await reader.cancel().catch(() => {});
+							reader.releaseLock();
+						}
+					}
+					const text = new TextDecoder("utf-8", { fatal: true }).decode(
+						Buffer.concat(chunks),
+					);
+					try {
+						return text ? JSON.parse(text) : null;
+					} catch {
+						fail("invalid_response");
+					}
+				};
+				// Refuse reflected custody secrets, including JSON-escaped echoes.
+				const refuseReflectedCredential = (data: unknown) => {
+					const rendered = JSON.stringify(data);
+					const token = credential.replace(/^Bearer\s+/i, "");
+					if (
+						[credential, token].some(
+							(s) =>
+								rendered.includes(s) ||
+								rendered.includes(JSON.stringify(s).slice(1, -1)),
+						)
+					)
+						fail("invalid_response");
+				};
+				if (!response.ok) {
+					// Cloudflare error bodies can reflect submitted values back to the
+					// caller. They are read under the same byte bound and scanned before
+					// the failure is classified; the body itself is never returned.
+					if (p.requestMode === "cloudflare") {
+						const errorData = await readJson();
+						refuseReflectedCredential(errorData);
+					}
+					fail("upstream_failure");
+				}
+				const received = await readJson();
+				refuseReflectedCredential(received);
+				// HEAD has no response body by HTTP semantics. Supply the empty
+				// Cloudflare envelope only for that method; an empty or JSON-null
+				// body on any other method still fails public output validation.
+				const data =
+					p.requestMode === "cloudflare" &&
+					identity.method === "HEAD" &&
+					received === null
+						? { success: true, result: null, errors: [], messages: [] }
+						: received;
 				checkAbort();
 				return { kind: "completed", status: response.status, data };
 			} finally {

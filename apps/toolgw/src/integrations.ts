@@ -8,10 +8,15 @@ import {
 } from "./integration-registry";
 import type {
 	ApiOperation,
+	ApiRequestOperation,
 	ConnectionBinding,
 	MirroredMcpOperation,
 } from "./integration-types";
-import { canonicalJson, type OperationPlan } from "./openapi-operation";
+import {
+	canonicalJson,
+	type OperationPlan,
+	operationPreparer,
+} from "./openapi-operation";
 import {
 	connectRemoteMcp,
 	mirroredMcpJson,
@@ -85,8 +90,12 @@ type ConfiguredOperationBase = Readonly<{
 export type ConfiguredApiIntegrationOperation = ConfiguredOperationBase &
 	Readonly<{
 		plan: OperationPlan;
-		definition: ApiOperation;
+		definition: ApiOperation | ApiRequestOperation;
 		mirrored?: undefined;
+		/** Dynamic transport validation that must complete before approval or
+		 * authority work. Returns false for the operation's one invalid-input
+		 * answer; it never resolves credentials or contacts the upstream. */
+		validateTransportInput?: (input: unknown) => boolean;
 	}>;
 
 export type MirroredMcpRuntime = Readonly<{
@@ -203,6 +212,7 @@ export type ConfiguredMirroredMcpIntegration = Readonly<{
 export type ConfiguredIntegration =
 	| NonNullable<ReturnType<typeof configuredIntegration>>
 	| NonNullable<ReturnType<typeof configuredWriteFixture>>
+	| NonNullable<ReturnType<typeof configuredCloudflare>>
 	| ConfiguredMirroredMcpIntegration;
 
 // Non-production approval fixture binding. Registered only when explicitly
@@ -317,6 +327,150 @@ export function configuredWriteFixture(
 		plan: first.plan,
 		resolveCredential: async (credentialHandle: string) =>
 			credentialHandle === handle ? `Bearer ${secret}` : "",
+	});
+}
+
+export const cloudflareOperationBounds = Object.freeze({
+	requestBytes: 8192,
+	responseBytes: 65536,
+	timeoutMillis: 5000,
+});
+
+// Cloudflare's production destination is fixed in the checked-in definition.
+// A loopback origin is accepted only with the explicit fixture flag so checks
+// can stand a local Bun server in for api.cloudflare.com without making the
+// destination caller-controlled or silently configurable in production.
+export function configuredCloudflare(env: Record<string, string | undefined>) {
+	const names = [
+		"GATEWAY_CLOUDFLARE_ORG",
+		"GATEWAY_CLOUDFLARE_CONNECTION",
+		"GATEWAY_CLOUDFLARE_TOKEN",
+	] as const;
+	if (
+		names.every((name) => env[name] === undefined) &&
+		env.GATEWAY_CLOUDFLARE_ORIGIN === undefined
+	)
+		return undefined;
+	const [org, connection, token] = names.map((name) => env[name]);
+	const found = integrationRegistry.find(
+		(candidate) => candidate.definition.id === "cloudflare",
+	);
+	if (!found) throw new Error("invalid_config:integration_missing");
+	const registration: RegisteredIntegration = found;
+	const transport = registration.definition.transport;
+	if (transport.kind !== "api" || transport.endpoint.mode !== "fixed")
+		throw new Error("Invalid Cloudflare integration configuration");
+	const configuredOrigin =
+		env.GATEWAY_CLOUDFLARE_ORIGIN ?? transport.endpoint.origin;
+	let endpointUrl: URL | undefined;
+	try {
+		endpointUrl = new URL(configuredOrigin);
+	} catch {
+		endpointUrl = undefined;
+	}
+	if (
+		!org ||
+		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!connection ||
+		!/^[a-z0-9-]{1,64}$/.test(connection) ||
+		!token ||
+		!/^[\x21-\x7e]{1,4096}$/.test(token) ||
+		!endpointUrl ||
+		endpointUrl.username ||
+		endpointUrl.password ||
+		endpointUrl.pathname !== "/" ||
+		endpointUrl.search ||
+		endpointUrl.hash
+	)
+		throw new Error("Invalid Cloudflare integration configuration");
+	const loopback =
+		endpointUrl.protocol === "http:" &&
+		["127.0.0.1", "[::1]"].includes(endpointUrl.hostname);
+	if (loopback && env.GATEWAY_CLOUDFLARE_LOOPBACK !== "1")
+		throw new Error("Invalid Cloudflare integration configuration");
+	if (!loopback && endpointUrl.origin !== transport.endpoint.origin)
+		throw new Error("Invalid Cloudflare integration configuration");
+	const handle = "cloudflare";
+	const endpoint = Object.freeze({
+		kind: "api" as const,
+		origin: endpointUrl.origin,
+		credentialHeader: "authorization" as const,
+	});
+	const binding: ConnectionBinding = Object.freeze({
+		org,
+		connectionId: connection,
+		integrationId: registration.definition.id,
+		endpoint,
+		credentialHandle: handle,
+		...(loopback ? { fixtureLoopback: true as const } : {}),
+	});
+	const bindingDigest = digestText(
+		canonicalJson([
+			binding.org,
+			binding.connectionId,
+			binding.integrationId,
+			binding.endpoint,
+			binding.credentialHandle,
+			binding.fixtureLoopback ?? false,
+		]),
+	);
+	const operations = Object.freeze(
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api-request")
+					throw new Error("Invalid Cloudflare integration configuration");
+				const key = `${binding.integrationId}.${definition.name}`;
+				const operationDigest = digestText(
+					canonicalJson([
+						binding.org,
+						binding.connectionId,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				const plan: OperationPlan = Object.freeze({
+					revision: registration.definitionRevision,
+					endpoint: endpoint.origin,
+					...(loopback ? { fixtureLoopback: true } : {}),
+					requestMode: "cloudflare",
+					basePath: definition.basePath,
+					methods: Object.freeze([...definition.methods]),
+					accountIds: Object.freeze([...definition.accountIds]),
+					credential: Object.freeze({
+						handle,
+						header: "authorization" as const,
+					}),
+					effectClass: definition.effectClass,
+					mayRequireApproval: definition.approval !== undefined,
+				});
+				const prepare = operationPreparer(
+					{ [key]: plan },
+					cloudflareOperationBounds,
+				);
+				return Object.freeze({
+					key,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+					validateTransportInput: (input) =>
+						prepare(key, input).kind === "prepared",
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
+	);
+	return Object.freeze({
+		org,
+		connection,
+		operations,
+		resolveCredential: async (credentialHandle: string) =>
+			credentialHandle === handle ? `Bearer ${token}` : "",
 	});
 }
 
