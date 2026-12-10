@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import {
-	type CodeTool,
-	codeLimits,
-	ProgramPaused,
-	runCode,
-} from "./codemode";
+import { type CodeTool, codeLimits, ProgramPaused, runCode } from "./codemode";
 
 // Sandbox and host-boundary checks for code mode; no database or network.
 const sends: string[] = [];
@@ -339,7 +334,7 @@ assert.ok(!racedResult.logs.includes("after-first"));
 // a Promise.all over three.
 enqueued = 0;
 const triple = await execute(
-	`await Promise.all([tools.fixture.write({ n: 1 }), tools.fixture.write({ n: 2 }), tools.fixture.write({ n: 3 })]);`,
+	"await Promise.all([tools.fixture.write({ n: 1 }), tools.fixture.write({ n: 2 }), tools.fixture.write({ n: 3 })]);",
 	withWrites,
 );
 assert.equal(enqueued, 1);
@@ -367,13 +362,15 @@ assert.ok(!unawaited.logs.includes("late-ran"));
 // A bare-function program still fails closed and enqueues nothing.
 enqueued = 0;
 const bareWrite = await execute(
-	`async () => { await tools.fixture.write({ n: 9 }); }`,
+	"async () => { await tools.fixture.write({ n: 9 }); }",
 	withWrites,
 );
 assert.equal(bareWrite.error, "program_is_a_function");
 assert.equal(enqueued, 0, "a bare function never reaches the write");
 assert.equal("pending" in bareWrite, false);
-console.log("PASS codemode-no-call-starts-after-a-write-and-bare-function-fails-closed");
+console.log(
+	"PASS codemode-no-call-starts-after-a-write-and-bare-function-fails-closed",
+);
 
 // A frozen write ends the program at once: an in-flight sibling is cancelled,
 // not waited for until the deadline.
@@ -381,7 +378,7 @@ held = Promise.withResolvers<void>();
 const cancelledBefore = cancelled;
 const siblingStart = Date.now();
 const withSibling = await execute(
-	`const s = tools.fixture.slow({}); s.catch(() => {}); await tools.fixture.write({ n: 6 });`,
+	"const s = tools.fixture.slow({}); s.catch(() => {}); await tools.fixture.write({ n: 6 });",
 	withWrites,
 );
 held.resolve();
@@ -389,7 +386,11 @@ assert.ok(
 	Date.now() - siblingStart < 2_000,
 	"a frozen write ends the program without waiting for siblings",
 );
-assert.equal(cancelled, cancelledBefore + 1, "the in-flight sibling is cancelled");
+assert.equal(
+	cancelled,
+	cancelledBefore + 1,
+	"the in-flight sibling is cancelled",
+);
 assert.deepEqual(withSibling.pending, {
 	status: "approval-required",
 	requestId: "request-6",
@@ -401,7 +402,7 @@ assert.deepEqual(withSibling.pending, {
 enqueueGate = Promise.withResolvers<void>();
 const stop = new AbortController();
 const abortedWrite = execute(
-	`await tools.fixture.write({ n: 7 });`,
+	"await tools.fixture.write({ n: 7 });",
 	withWrites,
 	stop.signal,
 );
@@ -418,7 +419,7 @@ assert.deepEqual(abortedResult.pending, {
 for (const code of [
 	`tools.fixture.write({ n: 8 }); return "returned-without-awaiting";`,
 	`tools.fixture.write({ n: 8 }); throw new Error("program-failed");`,
-	`tools.fixture.write({ n: 8 }); await tools.fixture.slow({});`,
+	"tools.fixture.write({ n: 8 }); await tools.fixture.slow({});",
 ]) {
 	const result = await execute(code, withWrites);
 	assert.deepEqual(
@@ -432,7 +433,7 @@ console.log("PASS codemode-pending-outranks-abort-return-and-throw");
 
 // A read-only program is unaffected: no pending, no latch.
 const readOnly = await execute(
-	`const a = await tools.fixture.echo({ value: 1 }); const b = await tools.fixture.echo({ value: 2 }); return a.value + b.value;`,
+	"const a = await tools.fixture.echo({ value: 1 }); const b = await tools.fixture.echo({ value: 2 }); return a.value + b.value;",
 	withWrites,
 );
 assert.equal(readOnly.value, 3);

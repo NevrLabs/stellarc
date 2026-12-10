@@ -337,11 +337,8 @@ export function mcpGateway(
 						signature: string;
 					}),
 					scope: operation.scope,
-					call: (
-						input: unknown,
-						signal: AbortSignal,
-						program?: ProgramGate,
-					) => callOperation(request, operation, input, signal, mode, program),
+					call: (input: unknown, signal: AbortSignal, program?: ProgramGate) =>
+						callOperation(request, operation, input, signal, mode, program),
 				}),
 			),
 	];
@@ -466,7 +463,13 @@ export function mcpGateway(
 						const frozen = result.pending as PendingApproval | undefined;
 						if (frozen && approvalHost)
 							await approvalHost.approvals
-								.decide(frozen.requestId, request.org, request.actor, "cancel", "machine")
+								.decide(
+									frozen.requestId,
+									request.org,
+									request.actor,
+									"cancel",
+									"machine",
+								)
 								.catch(() => {});
 						throw error;
 					}

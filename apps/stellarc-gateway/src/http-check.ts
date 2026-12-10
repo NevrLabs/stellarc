@@ -1677,7 +1677,9 @@ try {
 				if (run && run.outcome !== "running") return run;
 				await Bun.sleep(20);
 			}
-			return (await owner`SELECT action,outcome FROM gw_run WHERE id=${runId}`)[0];
+			return (
+				await owner`SELECT action,outcome FROM gw_run WHERE id=${runId}`
+			)[0];
 		};
 
 		// read -> write: the write ends the program with the same pending
@@ -1716,7 +1718,11 @@ try {
 		const afterPaused = await approvalsFor(plain.id);
 		assert.equal(afterPaused.length, approvalsBefore + 1);
 		const frozenRow = afterPaused.at(-1);
-		assert.equal(frozenRow?.id, pending.requestId, "the requestId is preserved");
+		assert.equal(
+			frozenRow?.id,
+			pending.requestId,
+			"the requestId is preserved",
+		);
 		assert.equal(frozenRow?.state, "pending");
 		assert.equal(frozenRow?.dispatch_run_id, null);
 		assert.equal(writes.length, sendsBefore, "the write is frozen, not sent");
@@ -1757,42 +1763,48 @@ try {
 			`async () => { await tools.write_fixture.create({ note: "bare" }); }`,
 		);
 		assert.equal(bare.isError, true);
-		assert.match(JSON.stringify(bare.structuredContent), /program_is_a_function/);
+		assert.match(
+			JSON.stringify(bare.structuredContent),
+			/program_is_a_function/,
+		);
 		assert.equal((await approvalsFor(plain.id)).length, beforeBare);
 		pass("codemode-bare-function-with-a-write-fails-closed");
 
 		// A caller without the write's grant cannot reach it from code mode.
 		const bystander = await mintAgent(["mcp:status"]);
 		const asBystander = await session(bystander.key);
-		const hidden = await program(
+		const ungranted = await program(
 			asBystander,
 			`let r = "ran"; try { await tools.write_fixture.create({ note: "x" }); } catch { r = "refused"; } return r;`,
 		);
-		assert.match(JSON.stringify(hidden.structuredContent), /refused/);
+		assert.match(JSON.stringify(ungranted.structuredContent), /refused/);
 		assert.equal((await approvalsFor(bystander.id)).length, 0);
 		pass("codemode-write-needs-its-grant");
 
 		// Decide, then race three resumes: one external effect, one dispatch
 		// run, and the program that asked is never run again.
 		const statusRunsBeforeResume = await statusRuns(plain.id);
-		const decided = await decide(`/manage/approvals/${pending.requestId}/decide`, {
-			cookie: operatorCookie,
-			body: JSON.stringify({ action: "accept" }),
-		});
-		assert.equal(decided.status, 200);
-		await decided.text();
+		const acceptedForResume = await decide(
+			`/manage/approvals/${pending.requestId}/decide`,
+			{
+				cookie: operatorCookie,
+				body: JSON.stringify({ action: "accept" }),
+			},
+		);
+		assert.equal(acceptedForResume.status, 200);
+		await acceptedForResume.text();
 		assert.equal(writes.length, sendsBefore, "approval alone does not send");
-		const raced = await Promise.all([
+		const racedResumes = await Promise.all([
 			resume(asPlain, pending.requestId),
 			resume(asPlain, pending.requestId),
 			resume(asPlain, pending.requestId),
 		]);
 		assert.equal(
-			raced.filter((text) => /completed/.test(text)).length,
+			racedResumes.filter((text) => /completed/.test(text)).length,
 			1,
-			raced.join(" | "),
+			racedResumes.join(" | "),
 		);
-		for (const text of raced.filter((text) => !/completed/.test(text)))
+		for (const text of racedResumes.filter((text) => !/completed/.test(text)))
 			assert.match(text, /busy|settled/);
 		assert.deepEqual(
 			writes.slice(sendsBefore),
@@ -1845,10 +1857,20 @@ try {
 			new RegExp(String(withdrawn?.id)),
 			"the unreleased requestId is not in the reply",
 		);
-		assert.equal(withdrawn?.state, "cancelled", "the stranded row is withdrawn");
+		assert.equal(
+			withdrawn?.state,
+			"cancelled",
+			"the stranded row is withdrawn",
+		);
 		assert.match(await resume(asPlain, withdrawn?.id), /cancelled/);
-		assert.equal(writes.length, sendsBefore + 1, "a withdrawn write never sends");
+		assert.equal(
+			writes.length,
+			sendsBefore + 1,
+			"a withdrawn write never sends",
+		);
 		pass("codemode-unreleasable-pending-is-withdrawn-not-stranded");
+	} finally {
+		await writeApp.dispose();
 		writeSink.stop(true);
 	}
 	pass("manage-operation-grants-gated-and-route-mint-reads-domains");

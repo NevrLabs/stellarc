@@ -218,10 +218,6 @@ async function runProgram(
 				const tool = byPath.get(path);
 				if (!tool || !counted || abort.signal.aborted)
 					throw new Error("tool_unavailable");
-				// Once a write has claimed the program, nothing else starts: a
-				// second write cannot enqueue and the rest of the program is not
-				// run (calls already in flight are cancelled when it ends).
-				if (writePending) throw new WriteRefused();
 				if (bytes(input) > codeLimits.valueBytes)
 					throw new Error("input_too_large");
 				while (running >= codeLimits.concurrentCalls) {
@@ -233,9 +229,12 @@ async function runProgram(
 				}
 				running++;
 				try {
+					// Once a write has claimed the program nothing else starts: the
+					// rest of the program is not run, and a call that was queued
+					// behind the concurrency cap does not start after it.
+					if (writePending) throw new WriteRefused();
 					const out = JSON.stringify(
-						(await tool.call(JSON.parse(input), abort.signal, program)) ??
-							null,
+						(await tool.call(JSON.parse(input), abort.signal, program)) ?? null,
 					);
 					if (bytes(out) > codeLimits.valueBytes)
 						throw new Error("result_too_large");

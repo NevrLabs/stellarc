@@ -79,6 +79,8 @@ const skillDoc = skillsTool({ app: "stellarc", name: "stellarc" }) as {
 	content: string;
 };
 assert.match(skillDoc.content, /ApprovalNotEnabled/);
+assert.match(skillDoc.content, /WriteRefused/);
+assert.match(skillDoc.content, /never resumed/);
 assert.doesNotMatch(skillDoc.content, /resend|Bearer/i);
 for (const bad of [
 	{ app: "stellarc", name: "stellarc", file: "x.md" },
