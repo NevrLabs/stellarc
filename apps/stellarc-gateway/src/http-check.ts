@@ -1929,14 +1929,13 @@ try {
 				approvalUrl: (requestId) => `${origin}/#approvals/${requestId}`,
 			},
 		);
+		let operatorPermissionsRestore: string[] | undefined;
 		try {
 			const [operatorRow] =
 				await owner`SELECT permissions FROM gw_principal WHERE id='operator'`;
+			operatorPermissionsRestore = operatorRow.permissions as string[];
 			const operatorPermissions = [
-				...new Set([
-					...(operatorRow.permissions as string[]),
-					delegatedOperation.scope,
-				]),
+				...new Set([...operatorPermissionsRestore, delegatedOperation.scope]),
 			];
 			await owner`UPDATE gw_principal SET permissions=${owner.json(operatorPermissions)} WHERE id='operator'`;
 			const delegatedAgent = await writeApp.store.createAgent("operator", [
@@ -2086,8 +2085,120 @@ try {
 				sendsBeforeDelegated,
 				"a withdrawn delegated write never sends",
 			);
+			// PR481-R1-2: a pending envelope that fails validation must never
+			// strand its committed row. A malformed approval origin (host
+			// misconfiguration) is the reachable trigger: the envelope check
+			// refuses BEFORE release and the internal systemCancel withdraws
+			// the row immediately.
+			const badOrigin = "http://[::1";
+			const badApprovals = createToolApprovals(
+				writeApp.store,
+				new Uint8Array(Buffer.alloc(32, 7)),
+				{
+					maxPayloadBytes: 8192,
+					maxProjectionBytes: 4096,
+					maxPendingPerOrg: 64,
+					claimLeaseSeconds: 30,
+				},
+			);
+			const badWrite = approvedWrite(writeApp.store, badApprovals, {
+				org: delegatedFixture.org,
+				scope: delegatedOperation.scope,
+				connection: "write-fixture-1",
+				name: delegatedOperation.key,
+				plan: delegatedOperation.plan,
+				resolveCredential: delegatedFixture.resolveCredential,
+				finalize: (data) => publicOutput(delegatedOperation, data),
+			});
+			const badGateway = mcpGateway(
+				badOrigin,
+				Layer.empty,
+				Effect.runSync(Layer.makeMemoMap),
+				delegatedFixture,
+				"LOCAL FIXTURE ONLY",
+				{
+					writes: new Map([[delegatedOperation.key, badWrite]]),
+					approvals: badApprovals,
+					approvalUrl: (requestId: string) =>
+						`${badOrigin}/#approvals/${requestId}`,
+				},
+			);
+			const badRequestId = crypto.randomUUID();
+			const [beforeBad] =
+				await owner`SELECT count(*)::int AS n FROM gw_tool_approval WHERE actor=${delegatedAgent}`;
+			try {
+				const badResponse = await badGateway.handler(
+					new Request(`${origin}/mcp`, {
+						method: "POST",
+						headers: {
+							"content-type": "application/json",
+							accept: "application/json, text/event-stream",
+							"mcp-protocol-version": "2026-07-28",
+							"mcp-method": "tools/call",
+							"mcp-name": "execute",
+						},
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: 78,
+							method: "tools/call",
+							params: {
+								name: "execute",
+								arguments: {
+									code: `await tools.write_fixture.create({ note: "invalid-pending-origin" });`,
+								},
+								_meta: statelessMeta,
+							},
+						}),
+					}),
+					{
+						...delegatedInvocation,
+						trace: "invalid-pending-trace",
+						recheck: async () => {},
+						requestId: badRequestId,
+					},
+				);
+				assert.equal(badResponse.status, 200);
+				const badReply = toolReply(await badResponse.text());
+				assert.equal(
+					badReply.isError,
+					true,
+					"an unvalidatable pending becomes a tool failure",
+				);
+				assert.doesNotMatch(
+					JSON.stringify(badReply),
+					/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/,
+					"no requestId is released when the envelope fails",
+				);
+				const [badRow] =
+					await owner`SELECT id,state FROM gw_tool_approval WHERE actor=${delegatedAgent} ORDER BY created_at DESC LIMIT 1`;
+				const [afterBad] =
+					await owner`SELECT count(*)::int AS n FROM gw_tool_approval WHERE actor=${delegatedAgent}`;
+				assert.equal(
+					afterBad.n,
+					beforeBad.n + 1,
+					"the invalid-pending write committed its own approval row",
+				);
+				assert.ok(badRow, "the invalid-pending write committed a row");
+				assert.equal(
+					badRow.state,
+					"cancelled",
+					"a row whose envelope cannot be released is withdrawn immediately, not left for the TTL",
+				);
+				const badAudit =
+					await owner`SELECT payload FROM gw_audit WHERE kind='tool.approval.cancel' AND payload->>'approval'=${badRow.id}`;
+				assert.equal(
+					badAudit.length,
+					1,
+					"the invalid-pending withdrawal is audited",
+				);
+				pass("codemode-invalid-pending-envelope-withdraws-its-row");
+			} finally {
+				await badGateway.dispose();
+			}
 			pass("codemode-delegated-unreleasable-pending-is-withdrawn-immediately");
 		} finally {
+			if (operatorPermissionsRestore)
+				await owner`UPDATE gw_principal SET permissions=${owner.json(operatorPermissionsRestore)} WHERE id='operator'`;
 			await internalGateway.dispose();
 		}
 	} finally {

@@ -97,6 +97,7 @@ const mirroredSearchTool = (mode: string) => {
 
 let mode = "ok";
 let initializeFailureUsed = false;
+let holdInitUsed = false;
 const seen: Array<{
 	method: string;
 	auth: string | null;
@@ -128,6 +129,14 @@ const server = Bun.serve({
 		});
 		switch (message.method) {
 			case "initialize":
+				if (mode === "hold-init-once" && !holdInitUsed) {
+					// PR481-R1-1: hold the first initialize past the fixture's
+					// client timeout (1500 ms) so the build fails with
+					// remote_timeout and effect memoizes the failed build. Never
+					// respond: a late response would race the client abort.
+					holdInitUsed = true;
+					await new Promise(() => {});
+				}
 				if (mode === "fail-init-once" && !initializeFailureUsed) {
 					initializeFailureUsed = true;
 					return Response.json(
@@ -1062,8 +1071,30 @@ mode = "ok";
 await mirrored.refresh(undefined, { force: true });
 passLine("mirrored-one-shot-upstream-failure-rebuilds-and-recovers");
 
+console.log("STAGE a timed-out build is rebuilt, never cached (PR481-R1-1)");
+mode = "hold-init-once";
+holdInitUsed = false;
+const holding = await configuredVantage({
+	...vantageEnv,
+	GATEWAY_VANTAGE_CONNECTION: "holding-fixture",
+});
+assert(holding, "holding fixture binding configured");
+assert.equal(
+	holding.operations[0]?.mirrored.available(),
+	true,
+	"a timed-out upstream build is rebuilt and retried, never cached",
+);
+await holding.dispose();
+mode = "ok";
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-timed-out-build-rebuilds-and-recovers");
+
 console.log("STAGE caller-driven refresh is bounded");
 await mirrored.refresh(undefined, { force: true });
+// Warm this caller's refresh window first: the assertion proves searches
+// INSIDE the window cause no re-list, and the window is wall-clock, so the
+// stage must not depend on how long earlier stages took.
+await direct(grantedInvocation, "search", { query: "vantage" });
 const beforeBoundedLists = upstreamListCount();
 for (let i = 0; i < 3; i++)
 	await direct(grantedInvocation, "search", { query: "vantage" });

@@ -432,10 +432,14 @@ export async function configuredVantage(
 		releaseIfIdle(holder);
 	};
 	let rebuilding: Promise<void> | undefined;
-	const rebuildRemote = () => {
+	const rebuildRemote = (failed: unknown) => {
 		// Concurrent callers share one rebuild; each individual upstream operation
 		// still gets at most one retry, so a down upstream cannot be rebuild-looped.
+		// PR481-R1-3: retire only the holder that actually failed — a stale
+		// failure from a caller on a client another caller already rebuilt
+		// must not retire the healthy current client.
 		rebuilding ??= (async () => {
+			if (current !== failed) return;
 			const replacement = holderOf(await connect());
 			const previous = current;
 			current = replacement;
@@ -446,9 +450,13 @@ export async function configuredVantage(
 		});
 		return rebuilding;
 	};
+	// PR481-R1-1: a timed-out build is memoized by effect@4.1.7, so without
+	// remote_timeout here the operation would stay dead until restart.
 	const rebuildable = (error: unknown) =>
 		error instanceof Denied &&
-		["remote_failure", "remote_http_status"].includes(error.reason);
+		["remote_failure", "remote_http_status", "remote_timeout"].includes(
+			error.reason,
+		);
 	const cancelled = (error: unknown) =>
 		error instanceof Denied && error.status === 499;
 	// One rebuild per upstream operation: a rebuildable failure rebuilds the
@@ -458,17 +466,24 @@ export async function configuredVantage(
 	const remoteCall: <A>(
 		work: (remote: Remote) => Promise<A>,
 		signal: AbortSignal | undefined,
-	) => Promise<A> = async (work, signal) => {
+		replaySafe?: boolean,
+	) => Promise<A> = async (work, signal, replaySafe = true) => {
 		let failure: unknown;
+		let failedHolder: ReturnType<typeof acquireRemote> | undefined;
 		for (let attempt = 0; attempt <= MIRRORED_REBUILDS_PER_CALL; attempt++) {
 			if (attempt > 0) {
+				// PR481-R1-4: the retry replays the upstream call. Safe by
+				// default for reads; a mirrored write (effectClass other than
+				// "none") must never reach here, or it would be replayed.
+				if (!replaySafe) throw failure;
 				try {
-					await rebuildRemote();
+					await rebuildRemote(failedHolder);
 				} catch {
 					throw failure;
 				}
 			}
 			const holder = acquireRemote();
+			failedHolder = holder;
 			try {
 				return await work(holder.client);
 			} catch (error) {
@@ -617,6 +632,9 @@ export async function configuredVantage(
 						const raw = await remoteCall(
 							(remote) => remote.callTool(tool, args, signal),
 							signal,
+							// PR481-R1-4: callTool replays the upstream call on
+							// retry; only a read-only operation may do that.
+							definition.effectClass === "none",
 						);
 						// PR475-R1-3: an upstream-reported error is a failure even
 						// when valid structured data rides along.

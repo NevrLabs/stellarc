@@ -16,7 +16,7 @@ import {
 	publicOutput,
 } from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
-import type { PendingApproval } from "./pending-approval";
+import { isPendingApproval, type PendingApproval } from "./pending-approval";
 import type { createToolApprovals } from "./tool-approval";
 import {
 	ApprovalNotEnabled,
@@ -270,6 +270,15 @@ export function mcpGateway(
 				expiresAt: created.expiresAt.toISOString(),
 				approvalUrl: approvalHost.approvalUrl(created.id),
 			};
+			// PR481-R1-2: validate the envelope before releasing it. A pending
+			// that fails the check must not strand its committed row: withdraw
+			// it and fail the tool like any other host error.
+			if (!isPendingApproval(pending)) {
+				await approvalHost.approvals
+					.systemCancel(created.id, request.org)
+					.catch(() => {});
+				throw new Error("invalid_pending_approval");
+			}
 			// Code mode ends the program here; the rest of it never runs.
 			throw mode === "code"
 				? new ProgramPaused(pending)
