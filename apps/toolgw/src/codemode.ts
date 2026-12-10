@@ -16,14 +16,38 @@ export type CodeTool = {
 	signature: string;
 	/** Operation scope a successful result was read under. */
 	scope?: string;
-	call: (input: unknown, signal: AbortSignal) => Promise<unknown>;
+	call: (
+		input: unknown,
+		signal: AbortSignal,
+		program?: ProgramGate,
+	) => Promise<unknown>;
 };
+/** Per-program state a tool may use. A tool about to enqueue a write calls
+ * `claimWrite` synchronously, before it awaits anything. */
+export type ProgramGate = { claimWrite: () => void };
+/** Refused because this program has already used its one write — the earlier
+ * write may be awaiting approval OR may have failed before it completed; the
+ * program's write budget is spent either way. */
+export class WriteRefused extends Error {
+	constructor() {
+		super("write_already_pending");
+	}
+}
+/** Thrown by a tool that froze a request for a later decision. The program
+ * ends there with `pending` as its result and is never resumed. */
+export class ProgramPaused extends Error {
+	constructor(readonly pending: unknown) {
+		super("program_paused");
+	}
+}
 export type CodeResult = {
 	ok: boolean;
 	value?: unknown;
 	error?: string;
 	logs: string[];
-	toolCalls: { path: string; ok: boolean }[];
+	toolCalls: { path: string; ok: boolean; awaitingApproval?: true }[];
+	/** Set when a write froze a request: the program's whole result. */
+	pending?: unknown;
 };
 export const codeLimits = Object.freeze({
 	sourceChars: 65_536,
@@ -81,8 +105,46 @@ export async function runCode(
 	tools: CodeTool[],
 	parent: AbortSignal,
 ): Promise<CodeResult> {
-	const logs: string[] = [];
-	const toolCalls: CodeResult["toolCalls"] = [];
+	const held: Held = { logs: [], toolCalls: [] };
+	let result: CodeResult;
+	try {
+		result = await runProgram(code, tools, parent, held);
+	} catch (error) {
+		if (!held.pending) throw error;
+		result = {
+			ok: false,
+			error: "program_failed",
+			logs: held.logs,
+			toolCalls: held.toolCalls,
+		};
+	}
+	// The program is joined, so no host call is still running and `held` is
+	// final. A frozen write outranks every other ending (a deadline, an abort,
+	// a program error, a value returned without awaiting it): its approval row
+	// is committed, so its requestId must reach the caller.
+	return held.pending
+		? {
+				...result,
+				ok: false,
+				error: "approval_pending",
+				pending: held.pending.value,
+			}
+		: result;
+}
+
+type Held = {
+	pending?: { value: unknown };
+	logs: string[];
+	toolCalls: CodeResult["toolCalls"];
+};
+
+async function runProgram(
+	code: string,
+	tools: CodeTool[],
+	parent: AbortSignal,
+	held: Held,
+): Promise<CodeResult> {
+	const { logs, toolCalls } = held;
 	const fail = (error: string): CodeResult => ({
 		ok: false,
 		error,
@@ -127,6 +189,15 @@ export async function runCode(
 	let calls = 0;
 	let running = 0;
 	const waiting: (() => void)[] = [];
+	// One write per program. Set synchronously by the tool on entry, before it
+	// awaits anything, so two concurrent writes cannot both reach the enqueue.
+	let writePending = false;
+	const program: ProgramGate = {
+		claimWrite: () => {
+			if (writePending) throw new WriteRefused();
+			writePending = true;
+		},
+	};
 	const message = (handle: QuickJSHandle) => {
 		const e = ctx.dump(handle);
 		handle.dispose();
@@ -159,8 +230,12 @@ export async function runCode(
 				}
 				running++;
 				try {
+					// Once a write has claimed the program nothing else starts: the
+					// rest of the program is not run, and a call that was queued
+					// behind the concurrency cap does not start after it.
+					if (writePending) throw new WriteRefused();
 					const out = JSON.stringify(
-						(await tool.call(JSON.parse(input), abort.signal)) ?? null,
+						(await tool.call(JSON.parse(input), abort.signal, program)) ?? null,
 					);
 					if (bytes(out) > codeLimits.valueBytes)
 						throw new Error("result_too_large");
@@ -179,11 +254,23 @@ export async function runCode(
 						deferred.resolve(value);
 						value.dispose();
 					},
-					() => {
+					(failure) => {
+						// A frozen write: record it and leave its promise unsettled so
+						// the program cannot continue past it.
+						if (failure instanceof ProgramPaused && !held.pending) {
+							held.pending = { value: failure.pending };
+							toolCalls.push({ path, ok: false, awaitingApproval: true });
+							return;
+						}
 						if (counted) toolCalls.push({ path, ok: false });
 						if (closed) return;
-						// Never forward host error details into the program.
-						const error = ctx.newError("Tool denied or unavailable");
+						// Never forward host error details into the program; the
+						// second-write refusal is a fixed, typed message.
+						const error = ctx.newError(
+							failure instanceof WriteRefused
+								? "WriteRefused: this program has already used its one write; no further tool calls run"
+								: "Tool denied or unavailable",
+						);
 						deferred.reject(error);
 						error.dispose();
 					},
@@ -223,6 +310,8 @@ export async function runCode(
 		const promise = started.value;
 		try {
 			while (true) {
+				// A frozen write ends the program: nothing after it runs.
+				if (held.pending) return fail("approval_pending");
 				const jobs = run(() => runtime.executePendingJobs());
 				if (jobs.error) return fail(message(jobs.error));
 				if (abort.signal.aborted) return fail("deadline_exceeded");

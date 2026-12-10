@@ -1652,6 +1652,227 @@ try {
 			401,
 		);
 		pass("approvals-hidden-and-unknown-ids-answer-alike");
+
+		// ---- S4: the same approval flow inside code mode (`execute`) -------
+		const program = async (caller: typeof asPlain, code: string) =>
+			toolReply(await caller({ name: "execute", arguments: { code } }));
+		type Pending = {
+			status: string;
+			requestId: string;
+			invocation: unknown;
+			expiresAt: string;
+			approvalUrl: string;
+		};
+		const approvalsFor = (actor: string) =>
+			owner`SELECT id,state,run_id,dispatch_run_id FROM gw_tool_approval WHERE actor=${actor} ORDER BY created_at,id`;
+		const statusRuns = async (actor: string) =>
+			(
+				await owner`SELECT count(*)::int AS n FROM gw_run WHERE actor=${actor} AND action='mcp:status'`
+			)[0].n;
+		// A run's terminal outcome is persisted in a later transaction.
+		const outcomeOfRun = async (runId: string) => {
+			for (let i = 0; i < 100; i++) {
+				const [run] =
+					await owner`SELECT action,outcome FROM gw_run WHERE id=${runId}`;
+				if (run && run.outcome !== "running") return run;
+				await Bun.sleep(20);
+			}
+			return (
+				await owner`SELECT action,outcome FROM gw_run WHERE id=${runId}`
+			)[0];
+		};
+
+		// read -> write: the write ends the program with the same pending
+		// object `call` returns; nothing after it runs.
+		const directPending = toolReply(
+			await asPlain(metaCall("tools.write_fixture.create", { note: "direct" })),
+		).structuredContent as Pending;
+		const approvalsBefore = (await approvalsFor(plain.id)).length;
+		const statusBefore = await statusRuns(plain.id);
+		const sendsBefore = writes.length;
+		const paused = await program(
+			asPlain,
+			`const me = await tools.stellarc.status({});
+			console.log("before-write");
+			await tools.write_fixture.create({ note: "code-note" });
+			console.log("after-write");
+			await tools.stellarc.status({});
+			return { unreachable: me.org };`,
+		);
+		const pending = paused.structuredContent as Pending;
+		assert.equal(paused.isError, undefined, "a pending write is not an error");
+		assert.equal(pending.status, "approval-required");
+		assert.match(pending.requestId, /^[0-9a-f-]{36}$/);
+		assert.match(pending.approvalUrl, new RegExp(pending.requestId));
+		assert.ok(pending.expiresAt, "the pending object carries its expiry");
+		assert.deepEqual(
+			Object.keys(pending).sort(),
+			Object.keys(directPending).sort(),
+			"code mode returns the same top-level shape as call",
+		);
+		assert.doesNotMatch(
+			JSON.stringify(paused),
+			/code-note|before-write|after-write|unreachable|execution/,
+			"the program's own values and logs are not the result",
+		);
+		const afterPaused = await approvalsFor(plain.id);
+		assert.equal(afterPaused.length, approvalsBefore + 1);
+		const frozenRow = afterPaused.at(-1);
+		assert.equal(
+			frozenRow?.id,
+			pending.requestId,
+			"the requestId is preserved",
+		);
+		assert.equal(frozenRow?.state, "pending");
+		assert.equal(frozenRow?.dispatch_run_id, null);
+		assert.equal(writes.length, sendsBefore, "the write is frozen, not sent");
+		assert.equal(
+			await statusRuns(plain.id),
+			statusBefore + 1,
+			"only the read before the write ran: the program's tail did not",
+		);
+		const enqueueRun = await outcomeOfRun(frozenRow?.run_id);
+		assert.deepEqual(
+			[enqueueRun.action, enqueueRun.outcome],
+			[create.action, "completed"],
+			"the enqueue run carries the write's scope and holds no slot",
+		);
+		pass("codemode-write-returns-pending-and-skips-the-program-tail");
+
+		// Two concurrent writes: one approval row, never a stranded second.
+		const beforeRace = (await approvalsFor(plain.id)).length;
+		const racedPending = (
+			await program(
+				asPlain,
+				`await Promise.all([
+					tools.write_fixture.create({ note: "race-a" }),
+					tools.write_fixture.create({ note: "race-b" }),
+				]);`,
+			)
+		).structuredContent as Pending;
+		const afterRace = await approvalsFor(plain.id);
+		assert.equal(afterRace.length, beforeRace + 1, "one write per program");
+		assert.equal(afterRace.at(-1)?.id, racedPending.requestId);
+		assert.equal(writes.length, sendsBefore);
+		pass("codemode-concurrent-writes-enqueue-once");
+
+		// A bare function never reaches the write, and fails closed.
+		const beforeBare = (await approvalsFor(plain.id)).length;
+		const bare = await program(
+			asPlain,
+			`async () => { await tools.write_fixture.create({ note: "bare" }); }`,
+		);
+		assert.equal(bare.isError, true);
+		assert.match(
+			JSON.stringify(bare.structuredContent),
+			/program_is_a_function/,
+		);
+		assert.equal((await approvalsFor(plain.id)).length, beforeBare);
+		pass("codemode-bare-function-with-a-write-fails-closed");
+
+		// A caller without the write's grant cannot reach it from code mode.
+		const bystander = await mintAgent(["mcp:status"]);
+		const asBystander = await session(bystander.key);
+		const ungranted = await program(
+			asBystander,
+			`let r = "ran"; try { await tools.write_fixture.create({ note: "x" }); } catch { r = "refused"; } return r;`,
+		);
+		assert.match(JSON.stringify(ungranted.structuredContent), /refused/);
+		assert.equal((await approvalsFor(bystander.id)).length, 0);
+		pass("codemode-write-needs-its-grant");
+
+		// Decide, then race three resumes: one external effect, one dispatch
+		// run, and the program that asked is never run again.
+		const statusRunsBeforeResume = await statusRuns(plain.id);
+		const acceptedForResume = await decide(
+			`/manage/approvals/${pending.requestId}/decide`,
+			{
+				cookie: operatorCookie,
+				body: JSON.stringify({ action: "accept" }),
+			},
+		);
+		assert.equal(acceptedForResume.status, 200);
+		await acceptedForResume.text();
+		assert.equal(writes.length, sendsBefore, "approval alone does not send");
+		const racedResumes = await Promise.all([
+			resume(asPlain, pending.requestId),
+			resume(asPlain, pending.requestId),
+			resume(asPlain, pending.requestId),
+		]);
+		assert.equal(
+			racedResumes.filter((text) => /completed/.test(text)).length,
+			1,
+			racedResumes.join(" | "),
+		);
+		for (const text of racedResumes.filter((text) => !/completed/.test(text)))
+			assert.match(text, /busy|settled/);
+		assert.deepEqual(
+			writes.slice(sendsBefore),
+			['{"note":"code-note"}'],
+			"exactly one external effect",
+		);
+		const [settledRow] =
+			await owner`SELECT state,run_id,dispatch_run_id FROM gw_tool_approval WHERE id=${pending.requestId}`;
+		assert.equal(settledRow.state, "succeeded");
+		assert.ok(settledRow.dispatch_run_id);
+		assert.notEqual(settledRow.dispatch_run_id, settledRow.run_id);
+		const dispatchRun = await outcomeOfRun(settledRow.dispatch_run_id);
+		assert.deepEqual(
+			[dispatchRun.action, dispatchRun.outcome],
+			[create.action, "completed"],
+		);
+		assert.equal(
+			await statusRuns(plain.id),
+			statusRunsBeforeResume,
+			"resume dispatches only the frozen write; the program is not resumed",
+		);
+		assert.equal(writes.length, sendsBefore + 1);
+		pass("codemode-read-write-resume-one-effect-one-dispatch-run");
+
+		// The approval row is committed but its requestId cannot be released
+		// (live authority is gone before return): it is withdrawn, not stranded.
+		const authorizeOriginal = writeApp.store.authorize;
+		writeApp.store.authorize = async (...args) => {
+			if (args[2] === create.action && args[6] === false)
+				throw new Error("revoked");
+			return authorizeOriginal(...args);
+		};
+		const beforeRevoked = (await approvalsFor(plain.id)).length;
+		let revoked: Awaited<ReturnType<typeof program>>;
+		try {
+			revoked = await program(
+				asPlain,
+				`await tools.write_fixture.create({ note: "revoked-note" });`,
+			);
+		} finally {
+			writeApp.store.authorize = authorizeOriginal;
+		}
+		assert.equal(
+			revoked.isError,
+			true,
+			"a write after grant revocation is refused",
+		);
+		assert.match(JSON.stringify(revoked), /Tool denied or unavailable/);
+		const afterRevoked = await approvalsFor(plain.id);
+		assert.equal(afterRevoked.length, beforeRevoked + 1);
+		const withdrawn = afterRevoked.at(-1);
+		assert.doesNotMatch(
+			JSON.stringify(revoked),
+			new RegExp(String(withdrawn?.id)),
+			"the unreleased requestId is not in the reply",
+		);
+		assert.equal(
+			withdrawn?.state,
+			"cancelled",
+			"the stranded row is withdrawn",
+		);
+		assert.match(await resume(asPlain, withdrawn?.id), /cancelled/);
+		assert.equal(
+			writes.length,
+			sendsBefore + 1,
+			"a withdrawn write never sends",
+		);
+		pass("codemode-unreleasable-pending-is-withdrawn-not-stranded");
 	} finally {
 		await writeApp.dispose();
 		writeSink.stop(true);

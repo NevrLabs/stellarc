@@ -7,7 +7,8 @@ import type { IntegrationOperation } from "./integration-types";
 // here is pure over one caller-filtered projection (`SurfaceEntry[]`), so a
 // grant that is hidden from that projection is hidden from every surface.
 // Operations that need approval are refused where they would execute
-// (`ApprovalNotEnabled`); approvals themselves arrive in a later slice.
+// (`ApprovalNotEnabled`) when approvals are not enabled. Where they are, `call`
+// and code mode both return the pending object instead of running them.
 
 /** `path` is bare (`resend.listDomains`); the surface spells it `tools.<path>`. */
 export type SurfaceEntry = CodeTool & { input: string };
@@ -16,7 +17,7 @@ export type SurfaceEntry = CodeTool & { input: string };
 export class InvalidToolInput extends Error {}
 export class ApprovalNotEnabled extends Error {}
 /** The call was frozen for a human decision instead of running. `pending` is
- * the top-level result: the same shape for `call` and, later, code mode. */
+ * the top-level result: the same shape for `call` and code mode. */
 export type PendingApproval = {
 	status: "approval-required";
 	requestId: string;
@@ -164,7 +165,8 @@ const skillText = [
 	"You only see the tools you are granted. A path that is not granted looks exactly like one that does not exist.",
 	"`tools.stellarc.status` reads this gateway's metadata and your identity.",
 	"Operations that would change something are not run by `call`: it returns `approval-required` with a `requestId` and an `approvalUrl`. Show the user the `approvalUrl`, then call `resume` with `{requestId}` only. Never submit the decision yourself and never repeat the call; `resume` says pending, denied, cancelled, unavailable, busy or outcome-unknown, and an outcome-unknown change was not retried, so read the state before acting again.",
-	"`execute` cannot run them yet and returns `ApprovalNotEnabled`.",
+	"Where approvals are not enabled, `call` and `execute` refuse such operations with `ApprovalNotEnabled` and run nothing.",
+	"In `execute` the first write that needs approval ends the program on the spot: the result is the same `approval-required` object `call` returns, nothing after the write runs and the program is never resumed. A program gets one write — a write that fails before it completes still uses it; a second write, or any call that would start after it, is refused with `WriteRefused`. After `resume` completes, read the current state and start a new program for any work that remains.",
 ].join("\n");
 
 const unsupportedSkillKeys = ["file", "version", "revision", "accounts"];
@@ -584,6 +586,7 @@ export const metaTools: readonly MetaTool[] = [
 			"Return a small JSON value; `console.log` output comes back in `logs`.",
 			`No fetch, process, timers or imports. Limits: ${codeLimits.calls} tool calls (${codeLimits.concurrentCalls} in flight), ${codeLimits.millis / 1000}s, ${codeLimits.sourceChars} source chars, ${codeLimits.valueBytes} bytes per value.`,
 			"Tool errors are opaque; earlier calls stay in effect, so never blindly re-run a failed program.",
+			"A write that needs approval ends the program at once and returns approval-required with a requestId and an approvalUrl; the rest of the program is not run and is not resumed. One write per program. Show the user the approvalUrl, call resume with requestId only, then start a new program if more work remains.",
 		].join(" "),
 		inputSchema: {
 			type: "object",
