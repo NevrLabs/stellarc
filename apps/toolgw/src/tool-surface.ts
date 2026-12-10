@@ -128,12 +128,14 @@ export const typeText = (schema: z.ZodType): string => {
 export const signatureOf = (input: z.ZodType, output: z.ZodType) =>
 	`(input: ${typeText(input)}) => Promise<${typeText(output)}>`;
 
+import { apiReadMethods } from "./openapi-operation";
+
 /** The compiler floor: anything that could change state needs approval. For
  * `api-request` the method is input-dependent, so the floor is dynamic in the
  * preparer/executor rather than static here. */
 export const approvalFloor = (operation: IntegrationOperation) =>
 	operation.kind === "api"
-		? !["GET", "HEAD"].includes(operation.method) ||
+		? !apiReadMethods.includes(operation.method) ||
 			operation.effectClass !== "none"
 		: operation.kind === "api-request"
 			? false

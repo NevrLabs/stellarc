@@ -12,6 +12,7 @@ import {
 	configuredCloudflare,
 	publicOutput,
 } from "./integrations";
+import { cloudflareProjection } from "./integrations/cloudflare";
 import { mcpGateway } from "./mcp";
 import {
 	createOperationExecutor,
@@ -154,7 +155,8 @@ try {
 		plan: operation.plan,
 		resolveCredential: cloudflare.resolveCredential,
 		limits: cloudflareOperationBounds,
-		projectionKeys: ["method", "path", "query", "body"],
+		// PR484-R1-4: one shared projection config, shipped and checked.
+		...cloudflareProjection,
 		finalize: (data) => publicOutput(operation, data),
 	});
 	const writes = new Map([[operation.key, write]]);
@@ -493,6 +495,46 @@ try {
 				reorderedDuplicate.identity.requestDigest,
 				"cloudflare-request-digest-canonical: duplicate query order is canonical",
 			);
+		// PR484-R1-2: the digest must actually COVER method, path segments and
+		// query values — order stability alone would pass a constant digest.
+		// Each variant differs from `first` in EXACTLY one tuple member.
+		const methodChanged = prepare(operation.key, {
+			method: "DELETE",
+			path,
+			query: { zeta: "2", alpha: ["1", "0"] },
+			body: { z: 1, a: 2 },
+		});
+		assert.equal(methodChanged.kind, "prepared");
+		if (first.kind === "prepared" && methodChanged.kind === "prepared")
+			assert.notEqual(
+				first.identity.requestDigest,
+				methodChanged.identity.requestDigest,
+				"cloudflare-request-digest-covers: a different method is a different request",
+			);
+		const segmentChanged = prepare(operation.key, {
+			method: "POST",
+			path: `/zones/${account}/dns_records`,
+		});
+		assert.equal(segmentChanged.kind, "prepared");
+		if (first.kind === "prepared" && segmentChanged.kind === "prepared")
+			assert.notEqual(
+				first.identity.requestDigest,
+				segmentChanged.identity.requestDigest,
+				"cloudflare-request-digest-covers: a different route is a different request",
+			);
+		const valueMoved = prepare(operation.key, {
+			method: "POST",
+			path,
+			query: { zeta: "1", alpha: ["1", "0"] },
+			body: { z: 1, a: 2 },
+		});
+		assert.equal(valueMoved.kind, "prepared");
+		if (first.kind === "prepared" && valueMoved.kind === "prepared")
+			assert.notEqual(
+				first.identity.requestDigest,
+				valueMoved.identity.requestDigest,
+				"cloudflare-request-digest-covers: a value moved between query names is a different request",
+			);
 		const read = prepare(operation.key, { method: "GET", path });
 		assert.equal(read.kind, "prepared");
 		if (read.kind === "prepared")
@@ -667,20 +709,21 @@ try {
 		assert.equal(projection.destination, "loopback fixture");
 		assert(
 			!rows[0].projection.includes(marker) &&
-				!rows[0].projection.includes(account) &&
 				!rows[0].projection.includes(callerQueryKey) &&
 				!rows[0].projection.includes(callerBodyKey),
-			`write-method-approval-required: ${method} projection redacts values and caller-chosen keys`,
+			`write-method-approval-required: ${method} projection redacts values and caller-chosen keys (the account id in the allowlisted path is an identifier, not a secret)`,
 		);
 		assert.deepEqual(
 			projection.arguments,
 			{
-				method: "[redacted]",
-				path: "[redacted]",
+				// PR484-R1-1: method and allowlisted route are the decision an
+				// approver must see; query/body values stay redacted.
+				method,
+				path: `/accounts/${account}/dns_records`,
 				query: { "[redacted-keys]": "[redacted]" },
 				body: { "[redacted-keys]": "[redacted]" },
 			},
-			`write-method-approval-required: ${method} projection key allowlist is exact`,
+			`write-method-approval-required: ${method} projection shows the decision, redacts the rest`,
 		);
 		noSecret(
 			projection,

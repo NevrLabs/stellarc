@@ -19,11 +19,11 @@ export const integrationDigests: IntegrationDigestManifest = {
 	cloudflare: {
 		"2026-12-10.1": {
 			codeDigest:
-				"4f7f277a7f763342e5eb6bd1479e92cb1b75b3fcf9e4d75c5d27adacba1bca9a",
+				"744a71abd90cb4c94af9d37a3837f645db84120c5c1e068659e0bc854de76c8e",
 			files: [
 				[
 					"apps/toolgw/src/integrations/cloudflare.ts",
-					"7ebc548d8a9336fe0e7f5f9e47efc97867dcf7c9a7a490685f820d587322ceb0",
+					"fffef9a1a24511cf03443500925b25c32069da0a7c5f2186e36c79e00fcac971",
 				],
 			],
 		},

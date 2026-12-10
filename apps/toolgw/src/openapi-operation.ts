@@ -200,6 +200,9 @@ function validateBounds(bounds: OperationBounds) {
 	return limits;
 }
 
+/** The read-method set every effect-class decision must agree on (PR484-R1-6:
+ * one definition, three former copies). */
+export const apiReadMethods = ["GET", "HEAD"];
 const operationMethods = new Set([
 	"GET",
 	"HEAD",
@@ -208,7 +211,7 @@ const operationMethods = new Set([
 	"PATCH",
 	"DELETE",
 ]);
-const readMethods = new Set(["GET", "HEAD"]);
+const readMethods = new Set(apiReadMethods);
 const cloudflareId = /^[a-f0-9]{32}$/;
 
 function compileOperation(
@@ -618,6 +621,8 @@ function prepareCloudflareCompiled(
 			? "none"
 			: p.effectClass;
 		const requestDigest = digest(
+			// PR484-R1-2: method and pathname MUST stay in the tuple — the
+			// cloudflare-request check proves coverage with notEqual digests.
 			canonicalJson([
 				method,
 				url.origin,

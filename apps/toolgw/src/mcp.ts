@@ -121,6 +121,8 @@ export function mcpGateway(
 					operation.plan ? [[operation.key, operation.plan] as const] : [],
 				),
 			),
+			// PR484-R1-6: kept byte-equal to cloudflareOperationBounds in
+			// integrations.ts — change both together.
 			{ requestBytes: 8192, responseBytes: 65536, timeoutMillis: 5000 },
 			{
 				resolveCredential,

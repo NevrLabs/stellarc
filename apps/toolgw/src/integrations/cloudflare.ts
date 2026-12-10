@@ -19,6 +19,17 @@ const outputSchema = z.strictObject({
 // One generic Cloudflare API operation. The account id is an identifier, not
 // a secret; pinning it here means changing the permitted account repins the
 // definition and revokes previously granted operation scopes.
+// PR484-R1-3 recorded decision: the request digest and definitionRevision pin
+// the DEFINITION DATA below; the shared path-allowlist IMPLEMENTATION in
+// openapi-operation.ts is module code covered by the code digest, not by this
+// revision. Widening the allowlist implementation therefore does NOT repin —
+// any widening must go through a definition change here (or a new revision).
+// The approval projection shows `method` and `path` (the decision), and
+// redacts query/body values and caller-chosen keys (PR484-R1-1).
+export const cloudflareProjection = {
+	projectionKeys: ["method", "path", "query", "body"],
+	projectionShow: ["method", "path"],
+} as const;
 export const cloudflare: Integration = {
 	id: "cloudflare",
 	revision: "2026-12-10.1",
@@ -59,6 +70,10 @@ export const cloudflare: Integration = {
 			},
 			approval: (input) => {
 				const method = (input as { method?: unknown }).method;
+				// PR484-R1-6: the integration guard (R5 member allowlist)
+				// forbids helper calls like .includes here, so the read-method
+				// comparison is local. Keep in sync with openapi-operation's
+				// `readMethods` and tool-surface's approvalFloor.
 				return method === "GET" || method === "HEAD" ? undefined : "ask";
 			},
 		},

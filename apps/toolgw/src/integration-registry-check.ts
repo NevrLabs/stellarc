@@ -3277,6 +3277,11 @@ async function main() {
 		"cloudflare",
 		"cloudflare-contract-digest-registered",
 	);
+	assert.equal(
+		cloudflareRegistration.definition.operations.length,
+		1,
+		"cloudflare-contract-digest-registered: one operation, not seven (PR484-R1-5)",
+	);
 	assert.match(
 		cloudflareRegistration.definitionRevision,
 		sha256Hex,

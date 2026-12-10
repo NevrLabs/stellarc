@@ -87,6 +87,10 @@ export function approvedWrite(
 		 * list is present, so caller-chosen body or query keys cannot leak into
 		 * the queue, console, or MCP result merely by reusing a top-level name. */
 		projectionKeys?: readonly string[];
+		/** Top-level keys whose SCALAR values stay visible in the approval
+		 * projection (e.g. an enum method and an allowlisted route: the
+		 * decision an approver must see). Only applies at depth 0. */
+		projectionShow?: readonly string[];
 		/** Response transform + public output check. A throw after dispatch is
 		 * `outcome_unknown`: the upstream effect may already have committed. */
 		finalize?: (data: unknown) => unknown;
@@ -117,6 +121,9 @@ export function approvedWrite(
 	const projectionKeys = config.projectionKeys
 		? new Set(config.projectionKeys)
 		: undefined;
+	const projectionShow = config.projectionShow
+		? new Set(config.projectionShow)
+		: undefined;
 	const redact = (value: unknown, depth = 0): unknown => {
 		if (Array.isArray(value))
 			return value.map((item) => redact(item, depth + 1));
@@ -124,9 +131,14 @@ export function approvedWrite(
 			const projected: Record<string, unknown> = {};
 			let redactedKeys = false;
 			for (const [key, item] of Object.entries(value)) {
-				if (!projectionKeys || (depth === 0 && projectionKeys.has(key)))
-					projected[key] = redact(item, depth + 1);
-				else redactedKeys = true;
+				if (!projectionKeys || (depth === 0 && projectionKeys.has(key))) {
+					// PR484-R1-1: a decision-relevant scalar (method, route)
+					// stays visible; everything else is redacted as before.
+					projected[key] =
+						depth === 0 && projectionShow?.has(key)
+							? item
+							: redact(item, depth + 1);
+				} else redactedKeys = true;
 			}
 			if (redactedKeys) projected["[redacted-keys]"] = "[redacted]";
 			return projected;

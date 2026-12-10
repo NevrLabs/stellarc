@@ -58,6 +58,7 @@ import {
 	configuredWriteFixture,
 	publicOutput,
 } from "../../toolgw/src/integrations";
+import { cloudflareProjection } from "../../toolgw/src/integrations/cloudflare";
 import { mcpGateway } from "../../toolgw/src/mcp";
 import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { issuerTokens } from "./issuer-tokens";
@@ -424,7 +425,8 @@ export async function gatewayApp(
 					plan: operation.plan,
 					resolveCredential: cloudflare.resolveCredential,
 					limits: cloudflareOperationBounds,
-					projectionKeys: ["method", "path", "query", "body"],
+					// PR484-R1-4: one shared projection config, shipped and checked.
+					...cloudflareProjection,
 					finalize: (data) => publicOutput(operation, data),
 				}),
 			);

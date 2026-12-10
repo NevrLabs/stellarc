@@ -331,6 +331,8 @@ export function configuredWriteFixture(
 }
 
 export const cloudflareOperationBounds = Object.freeze({
+	// PR484-R1-6: kept byte-equal to mcpGateway's executor bounds in mcp.ts —
+	// change both together.
 	requestBytes: 8192,
 	responseBytes: 65536,
 	timeoutMillis: 5000,
