@@ -2044,7 +2044,11 @@ try {
 				delegation,
 				"the write really is delegated",
 			);
-			assert.notEqual(delegatedRow.actor, delegatedRow.subject);
+			assert.notEqual(
+				delegatedRow.actor,
+				delegatedRow.subject,
+				"the delegated row has actor != subject",
+			);
 			assert.equal(
 				delegatedRow.state,
 				"cancelled",
@@ -2062,9 +2066,21 @@ try {
 				1,
 				"the machine-cancel audit row is visible immediately",
 			);
-			assert.equal(machineCancelAudit[0].payload.channel, "machine");
-			assert.equal(machineCancelAudit[0].payload.deciderKind, "system");
-			assert.equal(machineCancelAudit[0].payload.internal, "true");
+			assert.equal(
+				machineCancelAudit[0].payload.channel,
+				"machine",
+				"the withdrawal audit is a machine-channel cancel",
+			);
+			assert.equal(
+				machineCancelAudit[0].payload.deciderKind,
+				"system",
+				"the withdrawal audit names the gateway as the decider",
+			);
+			assert.equal(
+				machineCancelAudit[0].payload.internal,
+				"true",
+				"the withdrawal audit is marked internal",
+			);
 			assert.equal(
 				writes.length,
 				sendsBeforeDelegated,

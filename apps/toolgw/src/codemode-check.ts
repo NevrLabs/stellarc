@@ -450,34 +450,48 @@ console.log("PASS codemode-pending-outranks-abort-return-and-throw");
 
 // The pending boundary validates the whole narrow shape: a host tool cannot
 // turn an arbitrary object into an approval-required program result.
-const invalidWriter: CodeTool = {
-	path: "fixture.invalidwrite",
-	description: "Claims a write and pauses with a malformed pending object.",
-	signature: "(input: {}) => Promise<never>",
-	call: async (_input, _signal, program) => {
-		program?.claimWrite();
-		throw new ProgramPaused({
-			status: "approval-required",
-			requestId: "not-a-request-id",
-		} as PendingApproval);
-	},
-};
-const invalidPending = await execute(
-	`try { await tools.fixture.invalidwrite({}); } catch (e) { console.log(e.message); } return "done";`,
-	[...tools, invalidWriter],
-);
-assert.equal(
-	invalidPending.ok,
-	true,
-	"a malformed pause is a tool failure the program can catch",
-);
-assert.equal(invalidPending.value, "done", "the program continued past it");
-assert.equal(
-	"pending" in invalidPending,
-	false,
-	"an invalid pending object is refused at the program boundary",
-);
-assert.match(invalidPending.logs[0] ?? "", /Tool denied or unavailable/);
+const malformedPendings: [string, Record<string, unknown>][] = [
+	["missing fields", { status: "approval-required", requestId: "not-an-id" }],
+	["wrong status", { ...fixturePending(9), status: "completed" }],
+	["extra key", { ...fixturePending(9), leaked: "secret" }],
+	[
+		"javascript-scheme approvalUrl",
+		{ ...fixturePending(9), approvalUrl: "javascript:alert(1)" },
+	],
+	["non-ISO expiresAt", { ...fixturePending(9), expiresAt: "tomorrow" }],
+	["non-object invocation", { ...fixturePending(9), invocation: "raw" }],
+];
+for (const [label, malformed] of malformedPendings) {
+	const invalidWriter: CodeTool = {
+		path: "fixture.invalidwrite",
+		description: "Claims a write and pauses with a malformed pending object.",
+		signature: "(input: {}) => Promise<never>",
+		call: async (_input, _signal, program) => {
+			program?.claimWrite();
+			throw new ProgramPaused(malformed as unknown as PendingApproval);
+		},
+	};
+	const invalidPending = await execute(
+		`try { await tools.fixture.invalidwrite({}); } catch (e) { console.log(e.message); } return "done";`,
+		[...tools, invalidWriter],
+	);
+	assert.equal(
+		"pending" in invalidPending,
+		false,
+		`a malformed pending (${label}) is refused at the program boundary`,
+	);
+	assert.equal(
+		invalidPending.ok,
+		true,
+		`a malformed pending (${label}) is a tool failure the program can catch`,
+	);
+	assert.equal(
+		invalidPending.value,
+		"done",
+		`the program continued past a malformed pending (${label})`,
+	);
+	assert.match(invalidPending.logs[0] ?? "", /Tool denied or unavailable/);
+}
 console.log("PASS codemode-invalid-pending-is-refused-at-the-boundary");
 
 // A read-only program is unaffected: no pending, no latch.

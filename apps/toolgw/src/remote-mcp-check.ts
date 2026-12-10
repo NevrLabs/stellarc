@@ -1072,6 +1072,17 @@ assert.equal(
 	beforeBoundedLists,
 	"caller-driven searches inside the one-second refresh window cause no re-list",
 );
+const beforeOtherCaller = upstreamListCount();
+await direct(
+	{ ...grantedInvocation, actor: "other-bounded-caller" },
+	"search",
+	{ query: "vantage" },
+);
+assert.equal(
+	upstreamListCount(),
+	beforeOtherCaller + 1,
+	"the bound is per caller: a different caller's own refresh is not throttled",
+);
 passLine("mirrored-caller-driven-refresh-is-bounded");
 
 console.log("STAGE caller abort does not hide a healthy operation");
