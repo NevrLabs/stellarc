@@ -166,7 +166,7 @@ const skillText = [
 	"`tools.stellarc.status` reads this gateway's metadata and your identity.",
 	"Operations that would change something are not run by `call`: it returns `approval-required` with a `requestId` and an `approvalUrl`. Show the user the `approvalUrl`, then call `resume` with `{requestId}` only. Never submit the decision yourself and never repeat the call; `resume` says pending, denied, cancelled, unavailable, busy or outcome-unknown, and an outcome-unknown change was not retried, so read the state before acting again.",
 	"Where approvals are not enabled, `call` and `execute` refuse such operations with `ApprovalNotEnabled` and run nothing.",
-	"In `execute` the first write that needs approval ends the program on the spot: the result is the same `approval-required` object `call` returns, nothing after the write runs and the program is never resumed. A program gets one write; a second write, or any call that would start after it, is refused with `WriteRefused`. After `resume` completes, read the current state and start a new program for any work that remains.",
+	"In `execute` the first write that needs approval ends the program on the spot: the result is the same `approval-required` object `call` returns, nothing after the write runs and the program is never resumed. A program gets one write — a write that fails before it completes still uses it; a second write, or any call that would start after it, is refused with `WriteRefused`. After `resume` completes, read the current state and start a new program for any work that remains.",
 ].join("\n");
 
 const unsupportedSkillKeys = ["file", "version", "revision", "accounts"];

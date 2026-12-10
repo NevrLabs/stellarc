@@ -206,7 +206,7 @@ for (const bare of [
 	"const f = () => 1; f;",
 ]) {
 	const refused = await execute(bare);
-	assert.equal(refused.ok, false);
+	assert.equal(refused.ok, false, "a bare-function program is refused");
 	assert.equal(refused.error, "program_is_a_function");
 }
 for (const [fine, value] of [
@@ -343,6 +343,34 @@ assert.deepEqual(triple.pending, {
 	requestId: "request-1",
 });
 console.log("PASS codemode-second-write-refused-before-enqueue");
+
+// PR479-R1-1: a write that fails BEFORE it completes still uses the program's
+// one write. The refusal states the invariant, not a pending approval: an
+// agent that catches the failure and retries gets no approval to wait for.
+const failingWriter: CodeTool = {
+	path: "fixture.failingwrite",
+	description: "Claims the write and fails before it completes.",
+	signature: "(input: { n: number }) => Promise<never>",
+	call: async (_input, _signal, program) => {
+		program?.claimWrite();
+		throw new Error("enqueue authority denied");
+	},
+};
+const withFailingWrite: CodeTool[] = [...tools, failingWriter];
+const caught = await execute(
+	`try { await tools.fixture.failingwrite({ n: 1 }); } catch {}
+	 try { await tools.fixture.failingwrite({ n: 2 }); console.log("second-ran"); }
+	 catch (e) { console.log(e.message); } return "done";`,
+	withFailingWrite,
+);
+assert.equal(caught.ok, true);
+assert.match(
+	caught.logs[0] ?? "",
+	/^WriteRefused: this program has already used its one write/,
+);
+assert.ok(!caught.logs.includes("second-ran"));
+assert.equal(caught.pending, undefined, "no approval exists to wait for");
+console.log("PASS codemode-failed-write-still-uses-the-one-write");
 
 // Once a write has claimed the program, no later call starts, even one the
 // program issued without awaiting the write.

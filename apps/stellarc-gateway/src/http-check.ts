@@ -1847,7 +1847,11 @@ try {
 		} finally {
 			writeApp.store.authorize = authorizeOriginal;
 		}
-		assert.equal(revoked.isError, true);
+		assert.equal(
+			revoked.isError,
+			true,
+			"a write after grant revocation is refused",
+		);
 		assert.match(JSON.stringify(revoked), /Tool denied or unavailable/);
 		const afterRevoked = await approvalsFor(plain.id);
 		assert.equal(afterRevoked.length, beforeRevoked + 1);

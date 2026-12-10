@@ -25,8 +25,9 @@ export type CodeTool = {
 /** Per-program state a tool may use. A tool about to enqueue a write calls
  * `claimWrite` synchronously, before it awaits anything. */
 export type ProgramGate = { claimWrite: () => void };
-/** Refused because a write in this program is already awaiting approval: a
- * second write, or any call that would run after it. */
+/** Refused because this program has already used its one write — the earlier
+ * write may be awaiting approval OR may have failed before it completed; the
+ * program's write budget is spent either way. */
 export class WriteRefused extends Error {
 	constructor() {
 		super("write_already_pending");
@@ -267,7 +268,7 @@ async function runProgram(
 						// second-write refusal is a fixed, typed message.
 						const error = ctx.newError(
 							failure instanceof WriteRefused
-								? "WriteRefused: a write in this program is awaiting approval; no further tool calls run"
+								? "WriteRefused: this program has already used its one write; no further tool calls run"
 								: "Tool denied or unavailable",
 						);
 						deferred.reject(error);
