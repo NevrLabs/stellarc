@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
-import { classifyPermission } from "../../../packages/agents/src/policy";
+import {
+	classifyPermission,
+	permissionIsChoice,
+} from "../../../packages/agents/src/policy";
 import type {
 	ContextReceiptRow,
 	FailureCode,
@@ -204,20 +207,29 @@ export class TranscriptFolder {
 	}
 }
 
-// The glob grammar and the ask > autoAllow > null-legacy classification live
-// in packages/agents/src/policy (NEVR-701) so the node's per-request
-// evaluation and the plane's registration-time conflict check share one
-// canonical implementation.
+// The glob grammar and the ask > choice > autoAllow > null-legacy
+// classification live in packages/agents/src/policy (NEVR-701) so the node's
+// per-request evaluation and the plane's registration-time conflict check
+// share one canonical implementation.
 
 /** Legacy answer for policy-less agents (and allowlisted requests): prefer
  * allow_once, then allow_always; otherwise cancel the tool call. A request
  * that parked because its options carry NO allow kind also settles cancelled
  * here on a grant — the protocol's no-selection settle (NEVR-701): never
  * select a reject-kind option on a grant, that would misattribute the
- * operator's choice in the harness's own log. */
+ * operator's choice in the harness's own log. The choice-is-not-an-approval
+ * law (NEVR-701 amendment, after Multica #12370 / MUL-10891 and Paseo
+ * #12907) extends the same no-selection settle to choices: a request
+ * offering more than one allow_once never has an option selected on a
+ * grant — the operator's "yes" cannot say WHICH answer, so the settle is
+ * `cancelled` while the approval item records the operator's actual
+ * decision, until a per-option verdict surface exists. */
 function pickPermission(
 	options: ReadonlyArray<acp.PermissionOption>,
 ): acp.RequestPermissionResponse {
+	// A choice is never an approval: selecting the first allow_once would
+	// answer a question on the operator's behalf.
+	if (permissionIsChoice(options)) return { outcome: { outcome: "cancelled" } };
 	const allow =
 		options.find((o) => o.kind === "allow_once") ??
 		options.find((o) => o.kind === "allow_always");
@@ -472,12 +484,44 @@ export async function runTask(
 					kind: o.kind,
 				})),
 			};
-			// Ask > autoAllow > null-legacy (NEVR-701, Paseo #9927 law): a
-			// tool matching the ask class parks unconditionally, even under
+			// Ask > choice > autoAllow > null-legacy (NEVR-701, Paseo #9927
+			// law, amended after Multica #12370 / MUL-10891 and Paseo #12907):
+			// a tool matching the ask class parks unconditionally, even under
 			// the null-policy allow-all and even when an autoAllow glob also
 			// matches — an explicit ask requirement survives every broad
 			// auto-accept default.
-			const cls = classifyPermission(task.agent.permissionPolicy, toolName);
+			const cls = classifyPermission(
+				task.agent.permissionPolicy,
+				toolName,
+				p.options,
+			);
+			// The choice law: a request offering more than one allow_once
+			// option is a choice, not an approval — ACP routes
+			// AskUserQuestion-style questions exactly this way, and an
+			// auto-answer that selects an option picks an answer on the
+			// user's behalf. The auto-answer path (autoAllow match or
+			// null-policy legacy) never selects for a choice: it answers the
+			// offered reject_once/reject_always — the
+			// dismissed-without-answer signal harnesses already handle — or
+			// `cancelled` when none is offered (denyPermission's no-selection
+			// settle). The trail still gets its audit item: a policy-answered
+			// choice is distinguishable from a park, exactly like an
+			// auto-allow.
+			if (cls === "choice") {
+				folder.approval({
+					request: {
+						...report,
+						arguments: p.toolCall.rawInput ?? null,
+					},
+					status: "auto_dismissed",
+					decidedAt: new Date().toISOString(),
+					decidedBy: "policy",
+				});
+				await flush(true).catch((e) =>
+					hooks.log?.(`approval flush failed: ${e}`),
+				);
+				return denyPermission(p.options);
+			}
 			const allowOption =
 				p.options.find((o) => o.kind === "allow_once") ??
 				p.options.find((o) => o.kind === "allow_always");
@@ -488,7 +532,8 @@ export async function runTask(
 			// resolvePermission writes). A request whose options carry NO
 			// allow kind cannot be policy-answered at all: it parks below
 			// instead of the legacy silent `cancelled` — the operator sees
-			// the offered options and decides.
+			// the offered options and decides. (A multi-allow_once request
+			// never reaches here: it was classified a choice above.)
 			if (cls === "auto" && allowOption) {
 				folder.approval({
 					request: {

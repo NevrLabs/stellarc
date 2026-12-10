@@ -70,8 +70,13 @@ export type McpServer = typeof McpServer.Type;
  * park for a human verdict — ask outranks autoAllow and the null-policy
  * legacy alike (Paseo #9927 law: an explicit ask requirement survives every
  * broad auto-accept default). Registration rejects an ask/autoAllow overlap
- * on the same tool. A null policy preserves the legacy behaviour exactly:
- * every `session/request_permission` answered allow_once. */
+ * on the same tool. A null policy preserves the legacy behaviour for
+ * approvals: every `session/request_permission` offering a single allow
+ * kind is answered allow_once. A request offering more than one
+ * `allow_once` option is a choice, not an approval (NEVR-701 amendment,
+ * after Multica #12370 / MUL-10891 and Paseo #12907): the auto-answer path
+ * answers its offered reject kind instead — never a selection on the
+ * user's behalf. */
 export const PermissionPolicy = Schema.Struct({
 	autoAllow: Schema.Array(
 		Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(256))),

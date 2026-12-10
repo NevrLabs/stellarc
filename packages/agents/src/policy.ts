@@ -90,32 +90,81 @@ export function policyOverlap(
 
 // ── per-request evaluation (the node side) ──────────────────────────────────
 
+/** Option kinds a permission request can offer (NEVR-701): the runner maps
+ * ACP `PermissionOption`s into this shape; only `kind` matters here. */
+export interface PermissionOptionKind {
+	readonly kind: string;
+}
+
+/** The choice-is-not-an-approval law (NEVR-701 amendment, after Multica
+ * #12370 / MUL-10891, merged 2026-12-10, and Paseo #12907, merged
+ * 2026-12-10): ACP has no dedicated question method, so a harness routing
+ * an AskUserQuestion-style choice escalates it as
+ * `session/request_permission` offering MULTIPLE `allow_once` options —
+ * one per answer. An auto-approver that treats `allow_once` as a safe
+ * single-use grant picks `options[0]` on the user's behalf (MUL-10891's
+ * headless auto-approver answered every question "within milliseconds
+ * with the first option"). So: a request offering more than one
+ * `allow_once` option is a choice, not an approval. Only `allow_once`
+ * counts — `allow_once` alongside `allow_always` is the standard
+ * grant-scope shape an approval harness offers, still an approval. */
+export function permissionIsChoice(
+	options: ReadonlyArray<PermissionOptionKind>,
+): boolean {
+	let allowOnce = 0;
+	for (const o of options) {
+		if (o.kind === "allow_once") allowOnce++;
+		if (allowOnce > 1) return true;
+	}
+	return false;
+}
+
 /** How a permission request resolves against the agent's policy:
  * - `ask` — the tool matches an `ask` glob: parks for a human verdict,
  *   unconditionally.
- * - `auto` — the null-policy legacy (everything allowed) or an `autoAllow`
- *   glob match: the node may answer without a human.
- * - `park` — a non-null policy that does not allowlist the tool.
+ * - `choice` — the auto-answer path (autoAllow match or null-policy
+ *   legacy) meets a choice (`permissionIsChoice`): the node answers
+ *   WITHOUT selecting an option — the offered reject kind, or
+ *   `cancelled` when none is offered. An auto-answer never picks an
+ *   answer on the user's behalf.
+ * - `auto` — the null-policy legacy (everything allowed) or an
+ *   `autoAllow` glob match on an approval: the node may answer without a
+ *   human.
+ * - `park` — a non-null policy that does not allowlist the tool. A choice
+ *   lands here too (or under `ask`); the verdict settle then applies the
+ *   choice law to the operator's grant.
  *
- * Evaluation order is ask > autoAllow > null-legacy (NEVR-701, after Paseo
- * #9927): an explicit ask requirement survives every broad auto-accept
- * default — a tool matching both `ask` and `autoAllow` parks, never
- * auto-answers. Pure per-request classification; config errors (an
- * ask/autoAllow overlap) are rejected at registration instead. */
-export type PermissionClass = "ask" | "auto" | "park";
+ * Evaluation order is ask > choice > autoAllow > null-legacy (NEVR-701,
+ * after Paseo #9927: an explicit ask requirement survives every broad
+ * auto-accept default — a tool matching both `ask` and `autoAllow` parks,
+ * never auto-answers; amended after Multica #12370 / MUL-10891 and Paseo
+ * #12907: a choice is never an approval). Pure per-request classification;
+ * config errors (an ask/autoAllow overlap) are rejected at registration
+ * instead. */
+export type PermissionClass = "ask" | "choice" | "auto" | "park";
 
 export function classifyPermission(
 	policy: PermissionPolicy | null | undefined,
 	toolName: string | null,
+	options?: ReadonlyArray<PermissionOptionKind>,
 ): PermissionClass {
 	// `ask` is checked FIRST and unconditionally — before the null-policy
-	// legacy allow-all. (Stored rows pre-dating the ask class decode without
-	// the key via the store's cast, hence the lenient access.)
+	// legacy allow-all AND before the choice law: a tool the policy asks
+	// about parks for a human even when the request is a choice; the
+	// verdict settle then records the operator's actual decision.
+	// (Stored rows pre-dating the ask class decode without the key via the
+	// store's cast, hence the lenient access.)
 	const ask = policy?.ask ?? [];
 	if (toolName && ask.some((p) => toolMatches(p, toolName))) return "ask";
-	if (!policy) return "auto"; // legacy: null policy allows everything
-	if (!toolName) return "park"; // untitled tool: no glob can name it
-	return policy.autoAllow.some((p) => toolMatches(p, toolName))
-		? "auto"
-		: "park";
+	const autoPath =
+		!policy ||
+		(toolName !== null &&
+			policy.autoAllow.some((p) => toolMatches(p, toolName)));
+	if (autoPath) {
+		// Omitted options keep the pre-amendment classification (approval):
+		// the runner always passes the offered options, unit tests and any
+		// other caller may omit them.
+		return options && permissionIsChoice(options) ? "choice" : "auto";
+	}
+	return "park";
 }

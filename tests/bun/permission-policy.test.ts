@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	classifyPermission,
+	permissionIsChoice,
 	policyOverlap,
 	toolGlobsIntersect,
 	toolMatches,
@@ -8,10 +9,10 @@ import {
 import type { PermissionPolicy } from "../../packages/agents/src/protocol";
 
 // NEVR-701 — canonical permission-policy semantics. The glob grammar and the
-// ask > autoAllow > null-legacy classification live in packages/agents/src/
-// policy so the node's per-request evaluation and the plane's
-// registration-time conflict check cannot drift apart; these tests pin the
-// shared behavior both sides rely on.
+// ask > choice > autoAllow > null-legacy classification live in
+// packages/agents/src/policy so the node's per-request evaluation and the
+// plane's registration-time conflict check cannot drift apart; these tests
+// pin the shared behavior both sides rely on.
 
 describe("toolMatches (glob grammar)", () => {
 	test("exact name matches itself", () => {
@@ -124,6 +125,102 @@ describe("classifyPermission (ask > autoAllow > null-legacy)", () => {
 		const oldRow = { autoAllow: ["deploy"] } as unknown as PermissionPolicy;
 		expect(classifyPermission(oldRow, "deploy")).toBe("auto");
 		expect(classifyPermission(oldRow, "destroy")).toBe("park");
+	});
+});
+
+// ── the choice-is-not-an-approval law (NEVR-701 amendment, after Multica
+// #12370 / MUL-10891 and Paseo #12907) ──────────────────────────────────────
+
+const CHOICE_OPTIONS = [
+	{ kind: "allow_once" },
+	{ kind: "allow_once" },
+	{ kind: "reject_once" },
+];
+
+describe("permissionIsChoice (multiple allow_once = a choice)", () => {
+	test("more than one allow_once option is a choice", () => {
+		expect(permissionIsChoice(CHOICE_OPTIONS)).toBe(true);
+		expect(
+			permissionIsChoice([
+				{ kind: "reject_once" },
+				{ kind: "allow_once" },
+				{ kind: "allow_once" },
+			]),
+		).toBe(true);
+	});
+	test("a single allow_once (with or without allow_always) is an approval", () => {
+		expect(permissionIsChoice([{ kind: "allow_once" }])).toBe(false);
+		expect(
+			permissionIsChoice([
+				{ kind: "allow_once" },
+				{ kind: "allow_always" },
+				{ kind: "reject_once" },
+			]),
+		).toBe(false);
+	});
+	test("only allow_once counts — duplicate allow_always is not a choice", () => {
+		expect(
+			permissionIsChoice([{ kind: "allow_always" }, { kind: "allow_always" }]),
+		).toBe(false);
+		expect(permissionIsChoice([])).toBe(false);
+		expect(permissionIsChoice([{ kind: "reject_once" }])).toBe(false);
+	});
+});
+
+describe("classifyPermission (choice class)", () => {
+	test("autoAllow glob match + choice → choice, never auto", () => {
+		expect(
+			classifyPermission(
+				{ autoAllow: ["deploy"], ask: [] },
+				"deploy",
+				CHOICE_OPTIONS,
+			),
+		).toBe("choice");
+	});
+	test("null policy + choice → choice — the legacy allow-all never selects", () => {
+		expect(classifyPermission(null, "anything", CHOICE_OPTIONS)).toBe("choice");
+	});
+	test("a choice with no reject kind is still a choice", () => {
+		expect(
+			classifyPermission(null, "x", [
+				{ kind: "allow_once" },
+				{ kind: "allow_once" },
+			]),
+		).toBe("choice");
+	});
+	test("a single-allow_once request stays an approval (the law changes nothing for approvals)", () => {
+		expect(
+			classifyPermission(null, "anything", [
+				{ kind: "allow_once" },
+				{ kind: "reject_once" },
+			]),
+		).toBe("auto");
+		expect(
+			classifyPermission({ autoAllow: ["deploy"], ask: [] }, "deploy", [
+				{ kind: "allow_once" },
+				{ kind: "allow_always" },
+			]),
+		).toBe("auto");
+	});
+	test("ask outranks the choice law too: a choice on an asked tool parks", () => {
+		expect(
+			classifyPermission(
+				{ ask: ["deploy"], autoAllow: ["deploy"] },
+				"deploy",
+				CHOICE_OPTIONS,
+			),
+		).toBe("ask");
+	});
+	test("a non-allowlisted tool parks even as a choice (the verdict settle applies)", () => {
+		expect(
+			classifyPermission({ autoAllow: [], ask: [] }, "deploy", CHOICE_OPTIONS),
+		).toBe("park");
+	});
+	test("omitted options keep the pre-amendment classification", () => {
+		expect(classifyPermission(null, "anything")).toBe("auto");
+		expect(
+			classifyPermission({ autoAllow: ["deploy"], ask: [] }, "deploy"),
+		).toBe("auto");
 	});
 });
 

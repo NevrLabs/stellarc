@@ -2011,6 +2011,276 @@ test("P13 reject-only wire answers at the harness seam (NEVR-701): deny selects 
 	expect(grantedMsg).toContain("rejected:none");
 });
 
+// ── the choice-is-not-an-approval law (NEVR-701 amendment, after Multica
+// #12370 / MUL-10891 and Paseo #12907) ──────────────────────────────────────
+// A permission request offering more than one allow_once option is a choice,
+// not an approval: ACP routes AskUserQuestion-style questions exactly this
+// way, and an auto-answer that selects an option picks an answer on the
+// user's behalf (MUL-10891's headless auto-approver answered every question
+// "within milliseconds with the first option"). Regression plays (a)-(c)
+// below; play (d) — a single-allow_once approval auto-answered exactly as
+// today — is pinned unchanged by P4/P5 above.
+
+test("P14 a choice under an autoAllow-matching policy is dismissed, never selected (NEVR-701 amendment): the reject_once is answered, not the first allow_once", async () => {
+	const p = await plane();
+	// The policy allowlists "deploy" — the tool the choice requests. Old
+	// behaviour: pickPermission selected the FIRST allow_once ("yes") on
+	// the user's behalf.
+	const { token, agentId } = await registerNodeAndPolicyAgent(p, {
+		autoAllow: ["deploy"],
+	});
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "perm-park choice",
+	});
+	const client = new PlaneClient(p.url, token);
+	const c = await claim(client);
+	const done = await executeClaimed(
+		client,
+		{
+			server: p.url,
+			token,
+			workRoot: await workRoot(),
+			concurrency: 1,
+			harnesses: { fake: FAKE },
+		},
+		c.task,
+	);
+	expect(done.outcome).toBe("completed");
+	const r = await p.op("GET", `tasks/${t.body.id}`);
+	expect(r.body.task.status).toBe("completed");
+	// No park, no permission events — the choice is answered, not parked.
+	const events = await p.db.sql<{ plugin_type: string }[]>`
+    SELECT plugin_type FROM event WHERE org='acme' AND plugin_type LIKE 'agents:task_permission%'`;
+	expect(events).toHaveLength(0);
+	// The WIRE answer: the harness received the reject_once optionId ("no")
+	// — the dismissed-without-answer signal — never the first allow_once
+	// ("yes") an auto-approver would have picked.
+	const toolResult = r.body.items.find(
+		(i: { kind: string }) => i.kind === "tool_result",
+	);
+	expect(toolResult.body.output).toEqual({ picked: "no" });
+	const msg = r.body.items
+		.filter((i: { kind: string }) => i.kind === "message")
+		.map(
+			(i: { body: { content: { text: string }[] } }) => i.body.content[0].text,
+		)
+		.join("");
+	expect(msg).toContain("rejected:no");
+	// The audit item: a policy-answered choice is distinguishable from a
+	// park in the trail, same settle shape as an auto-allow — the status
+	// says what actually happened (a dismissal, not an allow).
+	const approvals = r.body.items.filter(
+		(i: { kind: string }) => i.kind === "approval",
+	);
+	expect(approvals).toHaveLength(1);
+	expect(approvals[0].body).toMatchObject({
+		status: "auto_dismissed",
+		decidedBy: "policy",
+	});
+	expect(approvals[0].body.decidedAt).toBeTruthy();
+	expect(
+		approvals[0].body.request.options.map((o: { kind: string }) => o.kind),
+	).toEqual(["allow_once", "allow_once", "reject_once"]);
+});
+
+test("P15 the same under a null policy (NEVR-701 amendment): the legacy allow-all dismisses the choice, never selects", async () => {
+	const p = await plane();
+	// NULL policy — the everything-auto-allowed default whose doc comment
+	// promised allow_once for every request. A choice is the exception the
+	// law carves out: the legacy path answers the dismiss signal too.
+	const { token, agentId } = await registerNodeAndPolicyAgent(p, undefined);
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "perm-park choice",
+	});
+	const client = new PlaneClient(p.url, token);
+	const c = await claim(client);
+	const done = await executeClaimed(
+		client,
+		{
+			server: p.url,
+			token,
+			workRoot: await workRoot(),
+			concurrency: 1,
+			harnesses: { fake: FAKE },
+		},
+		c.task,
+	);
+	expect(done.outcome).toBe("completed");
+	const r = await p.op("GET", `tasks/${t.body.id}`);
+	expect(r.body.task.status).toBe("completed");
+	const events = await p.db.sql<{ plugin_type: string }[]>`
+    SELECT plugin_type FROM event WHERE org='acme' AND plugin_type LIKE 'agents:task_permission%'`;
+	expect(events).toHaveLength(0);
+	const toolResult = r.body.items.find(
+		(i: { kind: string }) => i.kind === "tool_result",
+	);
+	expect(toolResult.body.output).toEqual({ picked: "no" });
+	const msg = r.body.items
+		.filter((i: { kind: string }) => i.kind === "message")
+		.map(
+			(i: { body: { content: { text: string }[] } }) => i.body.content[0].text,
+		)
+		.join("");
+	expect(msg).toContain("rejected:no");
+	const approvals = r.body.items.filter(
+		(i: { kind: string }) => i.kind === "approval",
+	);
+	expect(approvals).toHaveLength(1);
+	expect(approvals[0].body).toMatchObject({
+		status: "auto_dismissed",
+		decidedBy: "policy",
+	});
+	expect(approvals[0].body.decidedAt).toBeTruthy();
+});
+
+test("P16 a grant on a parked choice settles cancelled, never a selection (NEVR-701 amendment): the approval item records the operator's actual decision", async () => {
+	const p = await plane(3000);
+	// Nothing allowlisted: the multi-allow_once request PARKS (a choice
+	// parks under the park class exactly like an approval would). The
+	// operator grants — but a grant cannot say WHICH allow_once, so the
+	// verdict settle is the no-selection cancelled, extended from the
+	// reject-only case (P12) to the choice class.
+	const { token, agentId } = await registerNodeAndPolicyAgent(p, {
+		autoAllow: [],
+	});
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "perm-park choice",
+	});
+	const client = new PlaneClient(p.url, token);
+	const c = await claim(client);
+	const running = executeClaimed(
+		client,
+		{
+			server: p.url,
+			token,
+			workRoot: await workRoot(),
+			concurrency: 1,
+			harnesses: { fake: FAKE },
+		},
+		c.task,
+	);
+	const parked = await waitFor(async () => {
+		const r = await p.op("GET", `tasks/${t.body.id}`);
+		return r.body.task.status === "needs_permission" ? r.body : undefined;
+	});
+	// The parked request shows the operator the choice shape — two
+	// allow_once options, one reject.
+	const parkedApprovals = parked.items.filter(
+		(i: { kind: string }) => i.kind === "approval",
+	);
+	expect(parkedApprovals).toHaveLength(1);
+	expect(parkedApprovals[0].body.status).toBe("pending");
+	expect(
+		parkedApprovals[0].body.request.options.map(
+			(o: { kind: string }) => o.kind,
+		),
+	).toEqual(["allow_once", "allow_once", "reject_once"]);
+	expect(
+		(
+			await p.op("POST", `tasks/${t.body.id}/permission`, {
+				decision: "grant",
+			})
+		).status,
+	).toBe(200);
+	const f = await running;
+	expect(f.outcome).toBe("completed");
+	const after = await p.op("GET", `tasks/${t.body.id}`);
+	expect(after.body.task.status).toBe("completed");
+	expect(after.body.task.attempt).toBe(1); // same attempt, same session
+	// The WIRE answer: cancelled — no optionId. The first allow_once ("yes")
+	// was NOT selected on the operator's behalf.
+	const toolResult = after.body.items.find(
+		(i: { kind: string }) => i.kind === "tool_result",
+	);
+	expect(toolResult.body.output).toEqual({ picked: "none" });
+	const msg = after.body.items
+		.filter((i: { kind: string }) => i.kind === "message")
+		.map(
+			(i: { body: { content: { text: string }[] } }) => i.body.content[0].text,
+		)
+		.join("");
+	expect(msg).toContain("rejected:none");
+	// The approval pair records the OPERATOR's actual decision — granted —
+	// not a policy answer and not a phantom denial.
+	const approvals = after.body.items.filter(
+		(i: { kind: string }) => i.kind === "approval",
+	);
+	expect(
+		approvals.map((a: { body: { status: string } }) => a.body.status),
+	).toEqual(["pending", "granted"]);
+	const events = await p.db.sql<{ plugin_type: string }[]>`
+    SELECT plugin_type FROM event WHERE org='acme' AND plugin_type LIKE 'agents:task_permission%' ORDER BY seq`;
+	expect(events.map((e) => e.plugin_type)).toEqual([
+		"agents:task_permission_requested",
+		"agents:task_permission_granted",
+	]);
+});
+
+test("P17 a choice offering no reject kind settles cancelled on the auto path (NEVR-701 amendment): proven at the harness seam", async () => {
+	// The law's last clause: a choice with NO reject kind offered answers
+	// outcome "cancelled" — denyPermission's no-selection settle. Direct
+	// runTask with stub hooks (P13 pattern): a null-policy agent, a request
+	// with two allow_once and no reject kind; it never parks, so the
+	// heartbeat carries no verdict.
+	const root = await workRoot();
+	const items: Item[] = [];
+	const outcome = await runTask(
+		{
+			id: "t-p17",
+			org: "acme",
+			attempt: 1,
+			prompt: "perm-park choice-no-reject",
+			subjectRef: null,
+			leaseMs: 60_000,
+			agent: {
+				id: "agt_p17",
+				name: "scoped",
+				harness: "fake",
+				model: null,
+				instructions: "",
+				mcpServers: [],
+				permissionPolicy: null,
+			},
+		},
+		FAKE,
+		{
+			workdir: join(root, "p17"),
+			heartbeatMs: 100,
+			onStart: async () => {},
+			onItems: async (batch) => {
+				items.push(...batch);
+			},
+			heartbeat: async () => ({ cancelled: false }),
+			onPermissionRequest: async () => {},
+		},
+	);
+	expect(outcome.outcome).toBe("completed");
+	// The WIRE answer: cancelled — the harness received no optionId (it
+	// offered no reject kind to signal dismissal with).
+	const toolResult = items.find((i) => i.kind === "tool_result");
+	expect(toolResult).toBeDefined();
+	expect(((toolResult as Item).body as { output: unknown }).output).toEqual({
+		picked: "none",
+	});
+	// The audit item, settled by the policy: one auto_dismissed.
+	const statuses = items
+		.filter((i) => i.kind === "approval")
+		.map((i) => (i.body as { status: string }).status);
+	expect(statuses).toEqual(["auto_dismissed"]);
+	const msg = items
+		.filter((i) => i.kind === "message")
+		.map(
+			(i) =>
+				((i.body as { content?: Array<{ text?: string }> }).content ?? [])[0]
+					?.text ?? "",
+		)
+		.join("");
+	expect(msg).toContain("rejected:none");
+});
+
 // ── attempt continuity (NEVR-415) ───────────────────────────────────────────
 
 test("R1 a lease-expiry retry replays the prior attempt's transcript into the new session — resume marker, not a cold re-run", async () => {

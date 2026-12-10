@@ -193,10 +193,18 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 		// Modifiers (NEVR-701): `tool=<name>` overrides the requested tool
 		// name (default "deploy"); `reject-only` offers ONLY reject-kind
 		// options — the request shape that must park instead of a silent
-		// cancelled, whatever the policy would have answered.
+		// cancelled, whatever the policy would have answered; `choice`
+		// offers TWO allow_once options plus one reject_once — the MUL-10891
+		// AskUserQuestion shape (ACP routes choices as
+		// session/request_permission with multiple allow_once), which the
+		// choice-is-not-an-approval law must never auto-answer with a
+		// selection; `choice-no-reject` offers only the two allow_once
+		// options — the cancelled-when-no-reject-offered case.
 		const toolTok = rest.find((t) => t.startsWith("tool="));
 		const tool = toolTok ? toolTok.slice(5) : "deploy";
 		const rejectOnly = rest.includes("reject-only");
+		const choiceNoReject = rest.includes("choice-no-reject");
+		const choice = choiceNoReject || rest.includes("choice");
 		const ask = async (toolCallId: string, toolName: string) => {
 			await ctx.client.notify(acp.CLIENT_METHODS.session_update, {
 				sessionId: p.sessionId,
@@ -210,6 +218,42 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 					rawInput: { target: "prod", force: true },
 				},
 			});
+			// Option sets (NEVR-701): reject-only parks; `choice` is the
+			// MUL-10891 AskUserQuestion shape (two allow_once — only
+			// allow_once counts, never allow_always); `choice-no-reject`
+			// offers no dismiss signal at all.
+			let requestOptions: acp.PermissionOption[];
+			if (rejectOnly) {
+				requestOptions = [
+					{ optionId: "no", name: "Reject", kind: "reject_once" },
+					{
+						optionId: "never",
+						name: "Always reject",
+						kind: "reject_always",
+					},
+				];
+			} else if (choice) {
+				requestOptions = [
+					{ optionId: "yes", name: "Allow", kind: "allow_once" },
+					{ optionId: "yes2", name: "Allow alt", kind: "allow_once" },
+				];
+				if (!choiceNoReject)
+					requestOptions.push({
+						optionId: "no",
+						name: "Reject",
+						kind: "reject_once",
+					});
+			} else {
+				requestOptions = [
+					{ optionId: "yes", name: "Allow", kind: "allow_once" },
+					{
+						optionId: "always",
+						name: "Always allow",
+						kind: "allow_always",
+					},
+					{ optionId: "no", name: "Reject", kind: "reject_once" },
+				];
+			}
 			const perm = await ctx.client.request(
 				acp.CLIENT_METHODS.session_request_permission,
 				{
@@ -220,24 +264,7 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 						name: toolName,
 						rawInput: { target: "prod", force: true },
 					},
-					options: rejectOnly
-						? [
-								{ optionId: "no", name: "Reject", kind: "reject_once" },
-								{
-									optionId: "never",
-									name: "Always reject",
-									kind: "reject_always",
-								},
-							]
-						: [
-								{ optionId: "yes", name: "Allow", kind: "allow_once" },
-								{
-									optionId: "always",
-									name: "Always allow",
-									kind: "allow_always",
-								},
-								{ optionId: "no", name: "Reject", kind: "reject_once" },
-							],
+					options: requestOptions,
 				},
 			);
 			const picked =
