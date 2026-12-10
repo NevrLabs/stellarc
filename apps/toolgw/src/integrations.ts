@@ -451,29 +451,34 @@ export async function configuredVantage(
 		["remote_failure", "remote_http_status"].includes(error.reason);
 	const cancelled = (error: unknown) =>
 		error instanceof Denied && error.status === 499;
+	// One rebuild per upstream operation: a rebuildable failure rebuilds the
+	// client once and retries once, then the typed failure stands. A down
+	// upstream therefore costs at most one extra connection attempt per call.
+	const MIRRORED_REBUILDS_PER_CALL = 1;
 	const remoteCall: <A>(
 		work: (remote: Remote) => Promise<A>,
 		signal: AbortSignal | undefined,
 	) => Promise<A> = async (work, signal) => {
-		const first = acquireRemote();
-		try {
-			return await work(first.client);
-		} catch (error) {
-			if (!rebuildable(error) || signal?.aborted) throw error;
-			try {
-				await rebuildRemote();
-			} catch {
-				throw error;
+		let failure: unknown;
+		for (let attempt = 0; attempt <= MIRRORED_REBUILDS_PER_CALL; attempt++) {
+			if (attempt > 0) {
+				try {
+					await rebuildRemote();
+				} catch {
+					throw failure;
+				}
 			}
-			const retry = acquireRemote();
+			const holder = acquireRemote();
 			try {
-				return await work(retry.client);
+				return await work(holder.client);
+			} catch (error) {
+				failure = error;
+				if (!rebuildable(error) || signal?.aborted) throw error;
 			} finally {
-				releaseRemote(retry);
+				releaseRemote(holder);
 			}
-		} finally {
-			releaseRemote(first);
 		}
+		throw failure;
 	};
 	// Availability is per configured connection, never process-global. A
 	// transient transport failure may hide a previously verified operation for
@@ -642,6 +647,11 @@ export async function configuredVantage(
 		)
 			return;
 		if (refreshInFlight) return refreshInFlight;
+		// Only entries still inside the window matter; drop the rest so the map
+		// is bounded by callers seen in the last window.
+		for (const [key, startedAt] of refreshStartedByCaller)
+			if (now - startedAt >= MIRRORED_REFRESH_MIN_INTERVAL_MS)
+				refreshStartedByCaller.delete(key);
 		refreshStartedByCaller.set(callerKey, now);
 		refreshInFlight = (async () => {
 			let tools: readonly McpSchema.Tool[];

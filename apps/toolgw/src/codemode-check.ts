@@ -466,8 +466,12 @@ const invalidPending = await execute(
 	`try { await tools.fixture.invalidwrite({}); } catch (e) { console.log(e.message); } return "done";`,
 	[...tools, invalidWriter],
 );
-assert.equal(invalidPending.ok, true);
-assert.equal(invalidPending.value, "done");
+assert.equal(
+	invalidPending.ok,
+	true,
+	"a malformed pause is a tool failure the program can catch",
+);
+assert.equal(invalidPending.value, "done", "the program continued past it");
 assert.equal(
 	"pending" in invalidPending,
 	false,

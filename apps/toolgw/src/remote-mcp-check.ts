@@ -1103,6 +1103,68 @@ assert.deepEqual(
 );
 passLine("mirrored-caller-abort-does-not-hide-healthy-operation");
 
+console.log("STAGE a persistent upstream failure rebuilds once per call");
+await mirrored.refresh(undefined, { force: true });
+mode = "hostile";
+const initializesBefore = () =>
+	seen.filter((entry) => entry.method === "initialize").length;
+const initializeBeforePersistent = initializesBefore();
+const listsBeforePersistent = upstreamListCount();
+const persistentFailure = await mirroredOperation.mirrored
+	.call({ query: "x" }, new AbortController().signal, async () => {})
+	.then(
+		() => undefined,
+		(error: unknown) => error,
+	);
+assert(
+	persistentFailure instanceof Error &&
+		persistentFailure.message === "remote_unavailable",
+	"a persistent upstream failure ends in the typed remote_unavailable failure",
+);
+assert.equal(
+	initializesBefore() - initializeBeforePersistent,
+	1,
+	"a failing call rebuilds the upstream client exactly once",
+);
+assert.equal(
+	upstreamListCount() - listsBeforePersistent,
+	2,
+	"a failing call is one attempt plus one retry, never a rebuild loop",
+);
+mode = "ok";
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-persistent-upstream-failure-rebuilds-once-per-call");
+
+console.log("STAGE transient hide is per connection and has a ceiling");
+const second = await configuredVantage({
+	...vantageEnv,
+	GATEWAY_VANTAGE_CONNECTION: "second-fixture",
+});
+assert(second, "second connection configured");
+assert.equal(second.operations[0]?.mirrored.available(), true);
+mode = "hostile";
+await mirrored.refresh(undefined, { force: true });
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	false,
+	"a failed listing hides the operation inside the transient window",
+);
+assert.equal(
+	second.operations[0]?.mirrored.available(),
+	true,
+	"a transient failure on one connection does not hide another connection",
+);
+mode = "ok";
+await Bun.sleep(1100);
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	true,
+	"the transient hide ends at its one-second ceiling without a restart",
+);
+await second.dispose();
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-availability-is-per-connection-with-a-bounded-ceiling");
+
 console.log("STAGE malformed input costs no upstream request");
 const seenBeforeBad = seen.length;
 const badSearch = await direct(grantedInvocation, "search", { limit: 0 });

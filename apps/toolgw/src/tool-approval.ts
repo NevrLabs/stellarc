@@ -360,37 +360,42 @@ export function createToolApprovals(
 	async function systemCancel(id: string, org: string) {
 		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
 			throw new Denied(400, "invalid_context");
-		await store.transaction(async (tx) => {
-			const [row] =
-				await tx`SELECT *, (expires_at>clock_timestamp()) AS live FROM gw_tool_approval WHERE id=${id} FOR UPDATE`;
-			if (!row || row.org !== org) throw new Denied(404, "not_found");
-			if (row.state === "expired" || row.live !== true) {
-				if (row.state === "pending" || row.state === "approved")
-					await markExpired(tx, id, org, row.actor, row.subject, row.run_id);
-				throw new Denied(410, "expired");
-			}
-			if (row.state !== "pending" && row.state !== "approved")
-				throw new Denied(409, "already_decided");
-			const withdrawn =
-				await tx`UPDATE gw_tool_approval SET state='cancelled', decided_by='gateway-internal', decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state IN ('pending','approved') RETURNING actor,subject,run_id`;
-			if (!withdrawn.length) throw new Denied(409, "already_decided");
-			await audited(
-				tx,
-				org,
-				"tool.approval.cancel",
-				withdrawn[0].actor,
-				withdrawn[0].subject,
-				withdrawn[0].run_id,
-				"",
-				{
-					approval: id,
-					decider: "gateway-internal",
-					deciderKind: "system",
-					channel: "machine",
-					internal: "true",
-				},
-			);
-		});
+		const outcome = await store.transaction(
+			async (tx): Promise<Committed<void>> => {
+				const [row] =
+					await tx`SELECT *, (expires_at>clock_timestamp()) AS live FROM gw_tool_approval WHERE id=${id} FOR UPDATE`;
+				if (!row || row.org !== org) throw new Denied(404, "not_found");
+				if (row.state === "expired" || row.live !== true) {
+					if (row.state === "pending" || row.state === "approved")
+						await markExpired(tx, id, org, row.actor, row.subject, row.run_id);
+					// Commit the expired transition + audit, then refuse.
+					return { refused: new Denied(410, "expired") };
+				}
+				if (row.state !== "pending" && row.state !== "approved")
+					throw new Denied(409, "already_decided");
+				const withdrawn =
+					await tx`UPDATE gw_tool_approval SET state='cancelled', decided_by='gateway-internal', decided_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=${id} AND state IN ('pending','approved') RETURNING actor,subject,run_id`;
+				if (!withdrawn.length) throw new Denied(409, "already_decided");
+				await audited(
+					tx,
+					org,
+					"tool.approval.cancel",
+					withdrawn[0].actor,
+					withdrawn[0].subject,
+					withdrawn[0].run_id,
+					"",
+					{
+						approval: id,
+						decider: "gateway-internal",
+						deciderKind: "system",
+						channel: "machine",
+						internal: "true",
+					},
+				);
+				return { value: undefined };
+			},
+		);
+		if ("refused" in outcome) throw outcome.refused;
 	}
 
 	async function decide(
