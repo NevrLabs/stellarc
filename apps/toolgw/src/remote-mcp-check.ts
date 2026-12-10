@@ -1102,6 +1102,24 @@ assert.equal(
 	true,
 	"one aborted caller cannot hide a healthy mirrored operation",
 );
+// The dispatch-time listing is also a caller path: an aborted dispatch must
+// not hide the operation for anyone else either.
+const abortedDispatch = await mirroredOperation.mirrored
+	.call({ query: "x" }, abortedRefresh.signal, async () => {})
+	.then(
+		() => "completed",
+		(error: unknown) => (error as Error).message,
+	);
+assert.equal(
+	abortedDispatch,
+	"remote_unavailable",
+	"an aborted dispatch fails with the typed unavailable failure",
+);
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	true,
+	"an aborted dispatch cannot hide a healthy mirrored operation",
+);
 const afterAbortSearch = await direct(grantedInvocation, "search", {
 	query: "vantage",
 });

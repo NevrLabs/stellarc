@@ -458,6 +458,14 @@ const malformedPendings: [string, Record<string, unknown>][] = [
 		"javascript-scheme approvalUrl",
 		{ ...fixturePending(9), approvalUrl: "javascript:alert(1)" },
 	],
+	["non-uuid requestId", { ...fixturePending(9), requestId: "request-9" }],
+	[
+		"oversize approvalUrl",
+		{
+			...fixturePending(9),
+			approvalUrl: `https://gateway.invalid/${"a".repeat(3000)}`,
+		},
+	],
 	["non-ISO expiresAt", { ...fixturePending(9), expiresAt: "tomorrow" }],
 	["non-object invocation", { ...fixturePending(9), invocation: "raw" }],
 ];

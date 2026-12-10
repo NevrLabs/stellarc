@@ -1907,7 +1907,7 @@ try {
 				ttl: 60,
 				calls: 4,
 			});
-			const delegatedEnqueue = async () => {
+			const delegatedEnqueue = async (ttlSeconds = 3600) => {
 				const label = `approval-${++sequence}`;
 				const admitted = await store.authorize(
 					agentCred.raw,
@@ -1931,7 +1931,7 @@ try {
 					identity: identityOf(args),
 					projection: { operation: "resend-emails" },
 					frozenArgs: args,
-					ttlSeconds: 3600,
+					ttlSeconds,
 				});
 				return created.id;
 			};
@@ -1982,6 +1982,15 @@ try {
 				"a claimed row is never withdrawn by the internal path",
 			);
 			await approvals.report(claimed, "alpha", "worker-sc", "failed");
+			// An expired row is refused, but the expiry itself commits first.
+			const stale = await delegatedEnqueue(1);
+			await new Promise((r) => setTimeout(r, 1300));
+			await rejects(approvals.systemCancel(stale, "alpha"), "expired");
+			assert.equal(
+				(await row(stale)).state,
+				"expired",
+				"the refused expired withdrawal still commits the expired transition",
+			);
 		},
 	);
 
