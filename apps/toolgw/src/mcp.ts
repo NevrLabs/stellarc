@@ -16,6 +16,7 @@ import {
 	publicOutput,
 } from "./integrations";
 import { createOperationExecutor } from "./openapi-operation";
+import type { PendingApproval } from "./pending-approval";
 import type { createToolApprovals } from "./tool-approval";
 import {
 	ApprovalNotEnabled,
@@ -26,7 +27,6 @@ import {
 	InvalidToolInput,
 	metaTools,
 	needsApproval,
-	type PendingApproval,
 	type SurfaceEntry,
 	searchTool,
 	signatureOf,
@@ -62,6 +62,10 @@ type Invocation = {
 	actor: string;
 	subject: string;
 	org: string;
+	/** Delegation id when this caller is acting through one. Write enqueue
+	 * keeps the same shape so compensation never depends on user-facing
+	 * decision authority. */
+	delegation?: string;
 };
 export function mcpGateway(
 	origin: string,
@@ -100,7 +104,14 @@ export function mcpGateway(
 				request.canReadOperation(operation.scope),
 			),
 		);
-		await Promise.all(visible.map((entry) => entry.refresh(request.signal)));
+		const callerKey = JSON.stringify([
+			request.actor,
+			request.subject,
+			request.delegation ?? "",
+		]);
+		await Promise.all(
+			visible.map((entry) => entry.refresh(request.signal, { callerKey })),
+		);
 	};
 	const executor =
 		configured.length > 0 &&
@@ -250,6 +261,7 @@ export function mcpGateway(
 				request.requestId,
 				request.trace,
 				transportInput,
+				request.delegation,
 			);
 			const pending: PendingApproval = {
 				status: "approval-required",
@@ -460,16 +472,10 @@ export function mcpGateway(
 						// The approval row is committed but its requestId cannot
 						// reach the caller: withdraw it (best effort; one that cannot
 						// be withdrawn expires and is audited by the maintenance loop).
-						const frozen = result.pending as PendingApproval | undefined;
+						const frozen = result.pending;
 						if (frozen && approvalHost)
 							await approvalHost.approvals
-								.decide(
-									frozen.requestId,
-									request.org,
-									request.actor,
-									"cancel",
-									"machine",
-								)
+								.systemCancel(frozen.requestId, request.org)
 								.catch(() => {});
 						throw error;
 					}

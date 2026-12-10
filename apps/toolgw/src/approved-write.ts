@@ -123,6 +123,7 @@ export function approvedWrite(
 		requestId: string,
 		trace: string,
 		input: unknown = {},
+		delegation?: string,
 	) {
 		const prepared = prepare(name, input);
 		if (prepared.kind === "error")
@@ -155,6 +156,7 @@ export function approvedWrite(
 			scope,
 			requestId,
 			trace,
+			delegation,
 		);
 		if (!runId) throw new Denied(503, "write_unavailable");
 		const projection = {
@@ -172,6 +174,7 @@ export function approvedWrite(
 					org,
 					actor: principal.id,
 					subject,
+					delegation,
 					runId,
 					request: requestId,
 					trace,

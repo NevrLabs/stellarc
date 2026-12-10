@@ -1351,6 +1351,7 @@ export async function gatewayApp(
 									actor: decision.principal.id,
 									subject: decision.subject,
 									org,
+									delegation,
 									signal: abort.signal,
 									finish: settle,
 									canReadOperation,

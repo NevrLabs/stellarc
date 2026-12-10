@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createConnection } from "node:net";
 import { getMigrations } from "better-auth/db/migration";
+import { Effect, Layer } from "effect";
 import { Pool } from "pg";
 import postgres from "postgres";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
@@ -11,6 +12,13 @@ import {
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
 import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
+import { approvedWrite } from "../../toolgw/src/approved-write";
+import {
+	configuredWriteFixture,
+	publicOutput,
+} from "../../toolgw/src/integrations";
+import { mcpGateway } from "../../toolgw/src/mcp";
+import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { gatewayApp } from "./main";
 
 // Real socket + disposable PG + local OTLP sink. NO live OIDC or inference.
@@ -1873,6 +1881,199 @@ try {
 			"a withdrawn write never sends",
 		);
 		pass("codemode-unreleasable-pending-is-withdrawn-not-stranded");
+
+		// PR479-R1-2 proper fix: the compensating withdrawal is internal, so a
+		// delegated row (actor != subject, delegation present) does not wait for
+		// the TTL. The production surface still hides operation grants from
+		// delegated callers; this fixture invokes the same MCP/code-mode write
+		// pipeline directly to pin compensation for the delegation shape.
+		const delegatedFixture = configuredWriteFixture({
+			GATEWAY_WRITE_FIXTURE_ORG: "alpha",
+			GATEWAY_WRITE_FIXTURE_CONNECTION: "write-fixture-1",
+			GATEWAY_WRITE_FIXTURE_SINK: `http://127.0.0.1:${writeSink.port}`,
+			GATEWAY_WRITE_FIXTURE_SECRET: "fixture-write-secret",
+			GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
+		});
+		assert.ok(delegatedFixture, "delegated write fixture configured");
+		const delegatedOperation = delegatedFixture.operations[0];
+		assert.ok(delegatedOperation, "delegated write operation exists");
+		assert.equal(delegatedOperation.scope, create.action);
+		const internalApprovals = createToolApprovals(
+			writeApp.store,
+			new Uint8Array(Buffer.alloc(32, 7)),
+			{
+				maxPayloadBytes: 8192,
+				maxProjectionBytes: 4096,
+				maxPendingPerOrg: 64,
+				claimLeaseSeconds: 30,
+			},
+		);
+		const internalWrite = approvedWrite(writeApp.store, internalApprovals, {
+			org: delegatedFixture.org,
+			scope: delegatedOperation.scope,
+			connection: "write-fixture-1",
+			name: delegatedOperation.key,
+			plan: delegatedOperation.plan,
+			resolveCredential: delegatedFixture.resolveCredential,
+			finalize: (data) => publicOutput(delegatedOperation, data),
+		});
+		const internalGateway = mcpGateway(
+			origin,
+			Layer.empty,
+			Effect.runSync(Layer.makeMemoMap),
+			delegatedFixture,
+			"LOCAL FIXTURE ONLY",
+			{
+				writes: new Map([[delegatedOperation.key, internalWrite]]),
+				approvals: internalApprovals,
+				approvalUrl: (requestId) => `${origin}/#approvals/${requestId}`,
+			},
+		);
+		try {
+			const [operatorRow] =
+				await owner`SELECT permissions FROM gw_principal WHERE id='operator'`;
+			const operatorPermissions = [
+				...new Set([
+					...(operatorRow.permissions as string[]),
+					delegatedOperation.scope,
+				]),
+			];
+			await owner`UPDATE gw_principal SET permissions=${owner.json(operatorPermissions)} WHERE id='operator'`;
+			const delegatedAgent = await writeApp.store.createAgent("operator", [
+				"mcp:status",
+				delegatedOperation.scope,
+			]);
+			const delegatedCredential = await writeApp.store.issue(
+				"operator",
+				delegatedAgent,
+			);
+			// store.delegate() only mints mcp:status/llm:stream delegations (and the
+			// production surface hides operations from delegated callers), so the
+			// delegation-shaped row this compensation must survive is seeded
+			// directly. The internal withdrawal may not depend on that shape.
+			const delegation = crypto.randomUUID();
+			await owner`INSERT INTO gw_delegation(id,org,actor,subject,audience,resource,actions,expires_at,remaining,depth) VALUES (${delegation},'alpha',${delegatedAgent},'operator','stellarc-gateway','gateway',${owner.json(["mcp:status", delegatedOperation.scope])},clock_timestamp()+interval '60 seconds',4,1)`;
+			const delegatedIdentity = await writeApp.store.authorize(
+				delegatedCredential.raw,
+				"alpha",
+				"mcp:status",
+				crypto.randomUUID(),
+				"",
+				delegation,
+				false,
+			);
+			assert.equal(delegatedIdentity.principal.id, delegatedAgent);
+			assert.equal(delegatedIdentity.subject, "operator");
+			let postCommitRechecks = 0;
+			const delegatedRequestId = crypto.randomUUID();
+			const delegatedSignal = new AbortController().signal;
+			const delegatedInvocation = {
+				credential: async () => delegatedCredential.raw,
+				trace: "delegated-compensation-trace",
+				authorize: async (scope = "mcp:status") =>
+					writeApp.store.authorize(
+						delegatedCredential.raw,
+						"alpha",
+						scope,
+						delegatedRequestId,
+						"delegated-compensation-trace",
+						delegation,
+						true,
+					),
+				recheck: async (_scope: string) => {
+					postCommitRechecks++;
+					throw new Error("forced post-commit scope recheck failure");
+				},
+				canReadOperation: (scope: string) => scope === delegatedOperation.scope,
+				finish: (id: string, outcome: "completed" | "failed" | "cancelled") =>
+					writeApp.store.finish(id, outcome),
+				signal: delegatedSignal,
+				requestId: delegatedRequestId,
+				actor: delegatedIdentity.principal.id,
+				subject: delegatedIdentity.subject,
+				org: "alpha",
+				delegation,
+			};
+			const statelessMeta = {
+				"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+				"io.modelcontextprotocol/clientCapabilities": {},
+			};
+			const sendsBeforeDelegated = writes.length;
+			const response = await internalGateway.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						accept: "application/json, text/event-stream",
+						"mcp-protocol-version": "2026-07-28",
+						"mcp-method": "tools/call",
+						"mcp-name": "execute",
+					},
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 77,
+						method: "tools/call",
+						params: {
+							name: "execute",
+							arguments: {
+								code: `await tools.write_fixture.create({ note: "delegated-compensation" });`,
+							},
+							_meta: statelessMeta,
+						},
+					}),
+				}),
+				delegatedInvocation,
+			);
+			assert.equal(response.status, 200);
+			const compensated = toolReply(await response.text());
+			assert.equal(
+				compensated.isError,
+				true,
+				"the forced post-commit failure does not release the requestId",
+			);
+			assert.equal(
+				postCommitRechecks,
+				1,
+				"the fixture really forced the post-commit scope recheck",
+			);
+			const [delegatedRow] =
+				await owner`SELECT id,state,actor,subject,delegation FROM gw_tool_approval WHERE actor=${delegatedAgent} ORDER BY created_at DESC LIMIT 1`;
+			assert.ok(delegatedRow, "the delegated write committed an approval row");
+			assert.equal(
+				delegatedRow.delegation,
+				delegation,
+				"the write really is delegated",
+			);
+			assert.notEqual(delegatedRow.actor, delegatedRow.subject);
+			assert.equal(
+				delegatedRow.state,
+				"cancelled",
+				"a delegated unreleased row is withdrawn immediately",
+			);
+			assert.doesNotMatch(
+				JSON.stringify(compensated),
+				new RegExp(String(delegatedRow.id)),
+				"the unreleased delegated requestId is not in the reply",
+			);
+			const machineCancelAudit =
+				await owner`SELECT payload FROM gw_audit WHERE kind='tool.approval.cancel' AND payload->>'approval'=${delegatedRow.id}`;
+			assert.equal(
+				machineCancelAudit.length,
+				1,
+				"the machine-cancel audit row is visible immediately",
+			);
+			assert.equal(machineCancelAudit[0].payload.channel, "machine");
+			assert.equal(machineCancelAudit[0].payload.deciderKind, "system");
+			assert.equal(machineCancelAudit[0].payload.internal, "true");
+			assert.equal(
+				writes.length,
+				sendsBeforeDelegated,
+				"a withdrawn delegated write never sends",
+			);
+			pass("codemode-delegated-unreleasable-pending-is-withdrawn-immediately");
+		} finally {
+			await internalGateway.dispose();
+		}
 	} finally {
 		await writeApp.dispose();
 		writeSink.stop(true);
