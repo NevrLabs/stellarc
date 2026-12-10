@@ -7,7 +7,7 @@ import {
 	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
 import type { approvedWrite } from "./approved-write";
-import { runCode } from "./codemode";
+import { type ProgramGate, ProgramPaused, runCode } from "./codemode";
 import { invokeIntegrationFunction } from "./integration-registry";
 import {
 	type ConfiguredIntegration,
@@ -26,6 +26,7 @@ import {
 	InvalidToolInput,
 	metaTools,
 	needsApproval,
+	type PendingApproval,
 	type SurfaceEntry,
 	searchTool,
 	signatureOf,
@@ -219,6 +220,7 @@ export function mcpGateway(
 		input: unknown,
 		signal: AbortSignal,
 		mode: "call" | "code",
+		program?: ProgramGate,
 	) {
 		if (
 			!request.canReadOperation(operation.scope) ||
@@ -233,24 +235,30 @@ export function mcpGateway(
 			needsApproval(operation.definition) &&
 			asksApproval(operation, parsed)
 		) {
-			// Never runs here. `call` freezes the request for a human decision;
-			// code mode cannot hold a program across one (it arrives later).
+			// Never runs here. Both `call` and code mode freeze the request for
+			// a human decision; the dispatch happens later, through `resume`.
 			const write = approvalHost?.writes.get(operation.key);
-			if (!approvalHost || !write || mode !== "call")
-				throw new ApprovalNotEnabled();
+			if (!approvalHost || !write) throw new ApprovalNotEnabled();
+			// Code mode: one write per program, claimed before anything is
+			// awaited, so two concurrent writes cannot both enqueue.
+			if (mode === "code") program?.claimWrite();
 			const created = await write.request(
 				await request.credential(),
 				request.requestId,
 				request.trace,
 				transportInput,
 			);
-			throw new ApprovalPending({
+			const pending: PendingApproval = {
 				status: "approval-required",
 				requestId: created.id,
 				invocation: created.projection,
 				expiresAt: created.expiresAt.toISOString(),
 				approvalUrl: approvalHost.approvalUrl(created.id),
-			});
+			};
+			// Code mode ends the program here; the rest of it never runs.
+			throw mode === "code"
+				? new ProgramPaused(pending)
+				: new ApprovalPending(pending);
 		}
 		const { runId } = await request.authorize(operation.scope);
 		if (!runId) throw new Error("Missing admitted run");
@@ -326,8 +334,11 @@ export function mcpGateway(
 						signature: string;
 					}),
 					scope: operation.scope,
-					call: (input: unknown, signal: AbortSignal) =>
-						callOperation(request, operation, input, signal, mode),
+					call: (
+						input: unknown,
+						signal: AbortSignal,
+						program?: ProgramGate,
+					) => callOperation(request, operation, input, signal, mode, program),
 				}),
 			),
 	];
@@ -421,25 +432,41 @@ export function mcpGateway(
 					const tools = surface(request, "code");
 					const result = await runCode(payload.code, tools, request.signal);
 					// A value returned to the program is released to the caller
-					// only if every scope it was read under is still granted.
+					// only if every scope it was read under is still granted. A
+					// frozen write counts under its own scope.
 					const used = new Set(
 						result.toolCalls
-							.filter((c) => c.ok)
+							.filter((c) => c.ok || c.awaitingApproval)
 							.flatMap(
 								(c) => tools.find((t) => t.path === c.path)?.scope ?? [],
 							),
 					);
-					for (const scope of used) await request.recheck(scope);
-					request.signal.throwIfAborted();
-					// Executor-compatible envelope.
-					const { ok, value, error, logs, toolCalls } = result;
-					return reply(
-						{
-							status: "completed",
-							execution: { ok, value, error, logs, toolCalls },
-						},
-						!ok,
-					);
+					try {
+						for (const scope of used) await request.recheck(scope);
+						request.signal.throwIfAborted();
+						// A write froze: the result is the pending object, the same
+						// top-level shape `call` returns, and nothing else.
+						if (result.pending !== undefined) return reply(result.pending);
+						// Executor-compatible envelope.
+						const { ok, value, error, logs, toolCalls } = result;
+						return reply(
+							{
+								status: "completed",
+								execution: { ok, value, error, logs, toolCalls },
+							},
+							!ok,
+						);
+					} catch (error) {
+						// The approval row is committed but its requestId cannot
+						// reach the caller: withdraw it (best effort; one that cannot
+						// be withdrawn expires and is audited by the maintenance loop).
+						const frozen = result.pending as PendingApproval | undefined;
+						if (frozen && approvalHost)
+							await approvalHost.approvals
+								.decide(frozen.requestId, request.org, request.actor, "cancel", "machine")
+								.catch(() => {});
+						throw error;
+					}
 				},
 				catch: denied,
 			}).pipe(Effect.withSpan("stellarc.mcp.execute")),
