@@ -4,11 +4,13 @@ import { z } from "zod";
 import { integrationDigests } from "./integration-digests.gen";
 import type {
 	ApiOperation,
+	ApiRequestOperation,
 	Integration,
 	IntegrationOperation,
 	MirroredMcpOperation,
 	ParameterRule,
 } from "./integration-types";
+import { cloudflare } from "./integrations/cloudflare";
 import { resend } from "./integrations/resend";
 import { vantage } from "./integrations/vantage";
 import { writeFixture } from "./integrations/write-fixture";
@@ -32,7 +34,7 @@ const effectClasses = new Set([
 	"compensatable",
 	"irreversible",
 ]);
-const methods = new Set(["GET", "POST", "PATCH", "PUT", "DELETE"]);
+const methods = new Set(["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"]);
 const sha256Hex = /^[0-9a-f]{64}$/;
 
 function invalid(reason: string): never {
@@ -115,7 +117,7 @@ function validateEndpoint(origin: string) {
 function validateApiOperation(operation: ApiOperation) {
 	if (
 		!methods.has(operation.method) ||
-		(operation.method === "GET" && operation.body !== undefined)
+		(["GET", "HEAD"].includes(operation.method) && operation.body !== undefined)
 	)
 		invalid("method");
 	if (
@@ -141,6 +143,34 @@ function validateApiOperation(operation: ApiOperation) {
 	)
 		invalid("pathTemplate:parameters");
 	if (operation.body !== undefined) normalizeSchema(operation.body, "body");
+}
+
+function validateApiRequestOperation(operation: ApiRequestOperation) {
+	if (
+		typeof operation.basePath !== "string" ||
+		operation.basePath.length > 256 ||
+		!/^\/(?:[A-Za-z0-9_.~!$&'()+,;=@-]+\/)*[A-Za-z0-9_.~!$&'()+,;=@-]+$/.test(
+			operation.basePath,
+		) ||
+		operation.basePath.split("/").some((part) => part === "." || part === "..")
+	)
+		invalid("apiRequest:basePath");
+	if (
+		!Array.isArray(operation.methods) ||
+		operation.methods.length === 0 ||
+		operation.methods.length > methods.size ||
+		new Set(operation.methods).size !== operation.methods.length ||
+		operation.methods.some((method) => !methods.has(method))
+	)
+		invalid("apiRequest:methods");
+	if (
+		!Array.isArray(operation.accountIds) ||
+		operation.accountIds.length < 1 ||
+		operation.accountIds.length > 16 ||
+		new Set(operation.accountIds).size !== operation.accountIds.length ||
+		operation.accountIds.some((account) => !/^[a-f0-9]{32}$/.test(account))
+	)
+		invalid("apiRequest:accountIds");
 }
 
 function validateMcpOperation(operation: MirroredMcpOperation) {
@@ -180,7 +210,9 @@ function validateOperation(operation: IntegrationOperation) {
 		...baseKeys,
 		...(operation.kind === "api"
 			? ["method", "pathTemplate", "path", "query", "body"]
-			: ["upstreamTool", "upstreamToolDigest"]),
+			: operation.kind === "api-request"
+				? ["basePath", "methods", "accountIds"]
+				: ["upstreamTool", "upstreamToolDigest"]),
 	];
 	if (!onlyKeys(operation, keys)) invalid("operation:keys");
 	if (
@@ -204,6 +236,8 @@ function validateOperation(operation: IntegrationOperation) {
 	normalizeSchema(operation.inputSchema, "inputSchema");
 	normalizeSchema(operation.outputSchema, "outputSchema");
 	if (operation.kind === "api") validateApiOperation(operation);
+	else if (operation.kind === "api-request")
+		validateApiRequestOperation(operation);
 	else if (operation.kind === "mcp") validateMcpOperation(operation);
 	else invalid("operation:kind");
 }
@@ -246,8 +280,12 @@ function validateIntegration(definition: Integration) {
 	const names = new Set<string>();
 	for (const operation of definition.operations) {
 		validateOperation(operation);
-		// M5: an operation must belong to its integration's transport kind.
-		if (operation.kind !== transport.kind) invalid("operation:kind");
+		// M5: an operation must belong to its integration's transport family.
+		const apiTransportOperation =
+			transport.kind === "api" &&
+			(operation.kind === "api" || operation.kind === "api-request");
+		if (operation.kind !== transport.kind && !apiTransportOperation)
+			invalid("operation:kind");
 		if (names.has(operation.name)) invalid("operation:duplicate");
 		names.add(operation.name);
 	}
@@ -319,6 +357,13 @@ function operationDescriptor(operation: IntegrationOperation) {
 			bodySchema: operation.body
 				? normalizeSchema(operation.body, "body")
 				: null,
+		};
+	if (operation.kind === "api-request")
+		return {
+			...base,
+			basePath: operation.basePath,
+			methods: [...operation.methods],
+			accountIds: [...operation.accountIds],
 		};
 	return {
 		...base,
@@ -463,5 +508,9 @@ export const integrationRegistry = createIntegrationRegistry([
 	{
 		modulePath: "apps/toolgw/src/integrations/vantage.ts",
 		definition: vantage,
+	},
+	{
+		modulePath: "apps/toolgw/src/integrations/cloudflare.ts",
+		definition: cloudflare,
 	},
 ]);

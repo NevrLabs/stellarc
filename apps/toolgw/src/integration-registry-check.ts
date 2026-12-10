@@ -167,11 +167,18 @@ const zodExecutionMethods = new Set([
 // another member adds it here deliberately, with review.
 const zodBuilderMembers = new Set([
 	"array",
+	"boolean",
+	"enum",
 	"literal",
 	"max",
 	"min",
+	"number",
+	"optional",
+	"record",
 	"string",
 	"strictObject",
+	"union",
+	"unknown",
 ]);
 // R4-M1: members that write Zod's global registry (`meta`, `describe`,
 // `register`) or hand out the unfrozen schema internals (`_def`). Banned on
@@ -231,20 +238,32 @@ const operatorNodeTypes = new Set([
 	"AssignmentExpression",
 	"UpdateExpression",
 ]);
-const syntaxOperators = new Set(["!", "!==", "&&", "===", "typeof"]);
+const syntaxOperators = new Set(["!", "!==", "&&", "===", "typeof", "||"]);
 const memberNamesRead = new Set([
 	"array",
+	"boolean",
 	"data",
+	"enum",
+	"errors",
 	"id",
 	"isArray",
 	"literal",
 	"map",
 	"max",
+	"messages",
+	"method",
 	"min",
 	"name",
+	"number",
+	"optional",
+	"record",
+	"result",
 	"strictObject",
 	"string",
 	"structuredContent",
+	"success",
+	"union",
+	"unknown",
 ]);
 // Keys whose values are TypeScript type positions. The compiler erases them,
 // so the walk marks their subtrees covered without visiting the children.
@@ -3195,7 +3214,7 @@ async function main() {
 		registryModule.integrationRegistry.map(
 			(entry: { definition: { id: string } }) => entry.definition.id,
 		),
-		["resend", "write_fixture", "vantage"],
+		["resend", "write_fixture", "vantage", "cloudflare"],
 	);
 	const registration = registryModule.integrationRegistry[0];
 	assert.equal(registration.definition.id, "resend");
@@ -3251,6 +3270,107 @@ async function main() {
 	);
 	assert(Object.isFrozen(vantageRegistration.definition));
 	assert(Object.isFrozen(vantageOperation));
+
+	const cloudflareRegistration = registryModule.integrationRegistry[3];
+	assert.equal(
+		cloudflareRegistration.definition.id,
+		"cloudflare",
+		"cloudflare-contract-digest-registered",
+	);
+	assert.equal(
+		cloudflareRegistration.definition.operations.length,
+		1,
+		"cloudflare-contract-digest-registered: one operation, not seven (PR484-R1-5)",
+	);
+	assert.match(
+		cloudflareRegistration.definitionRevision,
+		sha256Hex,
+		"cloudflare-contract-digest-registered",
+	);
+	assert.deepEqual(cloudflareRegistration.definition.transport, {
+		kind: "api",
+		endpoint: { mode: "fixed", origin: "https://api.cloudflare.com" },
+	});
+	const cloudflareOperation = cloudflareRegistration.definition.operations[0];
+	assert(cloudflareOperation.kind === "api-request");
+	assert.equal(cloudflareOperation.basePath, "/client/v4");
+	assert.deepEqual(
+		[...cloudflareOperation.methods],
+		["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+	);
+	assert.deepEqual(
+		[...cloudflareOperation.accountIds],
+		["9cae505bcadb074e6c33f86ec946a261"],
+	);
+	assert(
+		cloudflareOperation.inputSchema.safeParse({
+			method: "GET",
+			path: "/user/tokens/verify",
+			query: { expand: ["a", "b"], active: true },
+		}).success,
+	);
+	assert(
+		cloudflareOperation.inputSchema.safeParse({
+			method: "POST",
+			path: "/zones/0123456789abcdef0123456789abcdef/dns_records",
+			body: { type: "A", name: "fixture.invalid" },
+		}).success,
+	);
+	assert(
+		!cloudflareOperation.inputSchema.safeParse({
+			method: "get",
+			path: "/user/tokens/verify",
+		}).success,
+	);
+	assert(
+		!cloudflareOperation.inputSchema.safeParse({
+			method: "GET",
+			path: "/user/tokens/verify",
+			extra: true,
+		}).success,
+	);
+	assert(
+		cloudflareOperation.outputSchema.safeParse({
+			success: true,
+			result: { id: "fixture" },
+			errors: [],
+			messages: [],
+		}).success,
+	);
+	assert(
+		!cloudflareOperation.outputSchema.safeParse({
+			success: true,
+			result: null,
+			errors: [],
+		}).success,
+	);
+	assert.equal(
+		registryModule.invokeIntegrationFunction(
+			cloudflareRegistration,
+			"request",
+			"approval",
+			{ method: "GET", path: "/user/tokens/verify" },
+		),
+		undefined,
+		"cloudflare-read-never-approval",
+	);
+	assert.equal(
+		registryModule.invokeIntegrationFunction(
+			cloudflareRegistration,
+			"request",
+			"approval",
+			{
+				method: "DELETE",
+				path: "/zones/0123456789abcdef0123456789abcdef/dns_records/1",
+			},
+		),
+		"ask",
+		"write-method-approval-required",
+	);
+	assert(Object.isFrozen(cloudflareRegistration.definition));
+	assert(Object.isFrozen(cloudflareOperation));
+	assert(Object.isFrozen(cloudflareOperation.methods));
+	assert(Object.isFrozen(cloudflareOperation.accountIds));
 	assert.equal(resendOperation.approval, undefined);
 
 	const validInput = registryModule.invokeIntegrationFunction(
