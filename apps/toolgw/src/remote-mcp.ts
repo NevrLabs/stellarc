@@ -170,7 +170,10 @@ function copyJson(
 
 /** The pinned four-field digest of one upstream MCP tool. Key order inside
  * schemas does not matter because the tuple is canonicalized; presence and
- * values do. */
+ * values do. The input is the Effect-decoded `McpSchema.Tool` — including
+ * decoder defaults and with unknown wire keys already stripped — so a pinned
+ * digest must be captured through this same helper, never by hashing raw
+ * upstream JSON independently. */
 export function mirroredMcpToolDigest(tool: {
 	readonly name: unknown;
 	readonly inputSchema: unknown;

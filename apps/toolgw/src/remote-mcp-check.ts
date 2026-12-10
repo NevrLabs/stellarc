@@ -96,6 +96,8 @@ const mirroredSearchTool = (mode: string) => {
 };
 
 let mode = "ok";
+let initializeFailureUsed = false;
+let holdInitUsed = false;
 const seen: Array<{
 	method: string;
 	auth: string | null;
@@ -127,6 +129,25 @@ const server = Bun.serve({
 		});
 		switch (message.method) {
 			case "initialize":
+				if (mode === "hold-init-once" && !holdInitUsed) {
+					// PR481-R1-1: hold the first initialize past the fixture's
+					// client timeout (1500 ms) so the build fails with
+					// remote_timeout and effect memoizes the failed build. Never
+					// respond: a late response would race the client abort.
+					holdInitUsed = true;
+					await new Promise(() => {});
+				}
+				if (mode === "fail-init-once" && !initializeFailureUsed) {
+					initializeFailureUsed = true;
+					return Response.json(
+						{
+							jsonrpc: "2.0",
+							id: message.id,
+							error: { code: -32000, message: "fixture initialize failure" },
+						},
+						{ status: 503 },
+					);
+				}
 				return Response.json({
 					jsonrpc: "2.0",
 					id: message.id,
@@ -908,12 +929,16 @@ assert.equal(
 );
 await startupDrifted.dispose();
 mode = "ok";
-await mirrored.refresh();
+await mirrored.refresh(undefined, { force: true });
 assert(mirroredOperation.mirrored.available());
 
 for (const kind of ["name", "input", "output", "annotations"] as const) {
 	mode = `drift-${kind}`;
-	const driftedSearch = await direct(grantedInvocation, "search", {
+	const driftInvocation = {
+		...grantedInvocation,
+		actor: `drift-surface-${kind}`,
+	};
+	const driftedSearch = await direct(driftInvocation, "search", {
 		query: "vantage",
 	});
 	assert.deepEqual(
@@ -938,14 +963,17 @@ for (const kind of ["name", "input", "output", "annotations"] as const) {
 		"drift never mutates the definition revision",
 	);
 	mode = "ok";
-	await mirrored.refresh();
+	await mirrored.refresh(undefined, { force: true });
 	assert(mirroredOperation.mirrored.available());
 
 	mode = `drift-after-${kind}`;
 	listCount = 0;
 	const beforeCalls = upstreamCallCount();
+	// A fresh caller: the per-caller refresh bound would otherwise skip the
+	// surfacing list, shifting the fixture's list parity so the drift would
+	// land on the surfacing list instead of the dispatch re-list.
 	const dispatchDrift = await direct(
-		grantedInvocation,
+		{ ...grantedInvocation, actor: `drift-dispatch-${kind}` },
 		"call",
 		asInput("tools.vantage.search", { query: "drift" }),
 	);
@@ -962,7 +990,7 @@ for (const kind of ["name", "input", "output", "annotations"] as const) {
 	);
 	assert.equal(mirroredOperation.mirrored.available(), false);
 	mode = "ok";
-	await mirrored.refresh();
+	await mirrored.refresh(undefined, { force: true });
 	assert(mirroredOperation.mirrored.available());
 }
 passLine("mirrored-four-field-drift-refuses-list-and-dispatch");
@@ -981,7 +1009,7 @@ for (const failureMode of failureModes) {
 	if (failureMode.startsWith("drift-after-")) listCount = 0;
 	reflectedAuth = null;
 	const failed = await direct(
-		grantedInvocation,
+		{ ...grantedInvocation, actor: `opacity-${failureMode}` },
 		"call",
 		asInput("tools.vantage.search", { query: "opacity" }),
 	);
@@ -1001,7 +1029,7 @@ for (const failureMode of failureModes) {
 			"the fixture really reflected the configured bearer",
 		);
 	mode = "ok";
-	await mirrored.refresh();
+	await mirrored.refresh(undefined, { force: true });
 }
 assert.equal(new Set(failureOutcomes).size, 1, "failure details are opaque");
 assertNoVantageSecret(grantedProbe);
@@ -1016,6 +1044,186 @@ assert(
 passLine(
 	"mirrored-reflected-secret-is-refused-before-transform-and-failures-are-opaque",
 );
+
+console.log("STAGE upstream client rebuild recovers a one-shot failure");
+mode = "fail-init-once";
+initializeFailureUsed = false;
+const initializeBeforeRecover = seen.filter(
+	(entry) => entry.method === "initialize",
+).length;
+const recovering = await configuredVantage({
+	...vantageEnv,
+	GATEWAY_VANTAGE_CONNECTION: "recovering-fixture",
+});
+assert(recovering, "recovering fixture binding configured");
+assert.equal(
+	recovering.operations[0]?.mirrored.available(),
+	true,
+	"a one-shot upstream initialize failure is rebuilt and retried",
+);
+assert(
+	seen.filter((entry) => entry.method === "initialize").length >=
+		initializeBeforeRecover + 2,
+	"the retried refresh uses a rebuilt upstream client",
+);
+await recovering.dispose();
+mode = "ok";
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-one-shot-upstream-failure-rebuilds-and-recovers");
+
+console.log("STAGE a timed-out build is rebuilt, never cached (PR481-R1-1)");
+mode = "hold-init-once";
+holdInitUsed = false;
+const holding = await configuredVantage({
+	...vantageEnv,
+	GATEWAY_VANTAGE_CONNECTION: "holding-fixture",
+});
+assert(holding, "holding fixture binding configured");
+assert.equal(
+	holding.operations[0]?.mirrored.available(),
+	true,
+	"a timed-out upstream build is rebuilt and retried, never cached",
+);
+await holding.dispose();
+mode = "ok";
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-timed-out-build-rebuilds-and-recovers");
+
+console.log("STAGE caller-driven refresh is bounded");
+await mirrored.refresh(undefined, { force: true });
+// Warm this caller's refresh window first: the assertion proves searches
+// INSIDE the window cause no re-list, and the window is wall-clock, so the
+// stage must not depend on how long earlier stages took.
+await direct(grantedInvocation, "search", { query: "vantage" });
+const beforeBoundedLists = upstreamListCount();
+for (let i = 0; i < 3; i++)
+	await direct(grantedInvocation, "search", { query: "vantage" });
+assert.equal(
+	upstreamListCount(),
+	beforeBoundedLists,
+	"caller-driven searches inside the one-second refresh window cause no re-list",
+);
+const beforeOtherCaller = upstreamListCount();
+await direct(
+	{ ...grantedInvocation, actor: "other-bounded-caller" },
+	"search",
+	{ query: "vantage" },
+);
+assert.equal(
+	upstreamListCount(),
+	beforeOtherCaller + 1,
+	"the bound is per caller: a different caller's own refresh is not throttled",
+);
+passLine("mirrored-caller-driven-refresh-is-bounded");
+
+console.log("STAGE caller abort does not hide a healthy operation");
+await mirrored.refresh(undefined, { force: true });
+assert(mirroredOperation.mirrored.available());
+const abortedRefresh = new AbortController();
+abortedRefresh.abort();
+const beforeAbortLists = upstreamListCount();
+await mirrored.refresh(abortedRefresh.signal, { force: true });
+assert.equal(
+	upstreamListCount(),
+	beforeAbortLists,
+	"a pre-aborted refresh sends no upstream request",
+);
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	true,
+	"one aborted caller cannot hide a healthy mirrored operation",
+);
+// The dispatch-time listing is also a caller path: an aborted dispatch must
+// not hide the operation for anyone else either.
+const abortedDispatch = await mirroredOperation.mirrored
+	.call({ query: "x" }, abortedRefresh.signal, async () => {})
+	.then(
+		() => "completed",
+		(error: unknown) => (error as Error).message,
+	);
+assert.equal(
+	abortedDispatch,
+	"remote_unavailable",
+	"an aborted dispatch fails with the typed unavailable failure",
+);
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	true,
+	"an aborted dispatch cannot hide a healthy mirrored operation",
+);
+const afterAbortSearch = await direct(grantedInvocation, "search", {
+	query: "vantage",
+});
+assert.deepEqual(
+	structured<{ items: { path: string }[] }>(afterAbortSearch.reply).items.map(
+		(item) => item.path,
+	),
+	["tools.vantage.search"],
+	"the healthy operation remains visible after another caller aborts",
+);
+passLine("mirrored-caller-abort-does-not-hide-healthy-operation");
+
+console.log("STAGE a persistent upstream failure rebuilds once per call");
+await mirrored.refresh(undefined, { force: true });
+mode = "hostile";
+const initializesBefore = () =>
+	seen.filter((entry) => entry.method === "initialize").length;
+const initializeBeforePersistent = initializesBefore();
+const listsBeforePersistent = upstreamListCount();
+const persistentFailure = await mirroredOperation.mirrored
+	.call({ query: "x" }, new AbortController().signal, async () => {})
+	.then(
+		() => undefined,
+		(error: unknown) => error,
+	);
+assert(
+	persistentFailure instanceof Error &&
+		persistentFailure.message === "remote_unavailable",
+	"a persistent upstream failure ends in the typed remote_unavailable failure",
+);
+assert.equal(
+	initializesBefore() - initializeBeforePersistent,
+	1,
+	"a failing call rebuilds the upstream client exactly once",
+);
+assert.equal(
+	upstreamListCount() - listsBeforePersistent,
+	2,
+	"a failing call is one attempt plus one retry, never a rebuild loop",
+);
+mode = "ok";
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-persistent-upstream-failure-rebuilds-once-per-call");
+
+console.log("STAGE transient hide is per connection and has a ceiling");
+const second = await configuredVantage({
+	...vantageEnv,
+	GATEWAY_VANTAGE_CONNECTION: "second-fixture",
+});
+assert(second, "second connection configured");
+assert.equal(second.operations[0]?.mirrored.available(), true);
+mode = "hostile";
+await mirrored.refresh(undefined, { force: true });
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	false,
+	"a failed listing hides the operation inside the transient window",
+);
+assert.equal(
+	second.operations[0]?.mirrored.available(),
+	true,
+	"a transient failure on one connection does not hide another connection",
+);
+mode = "ok";
+await Bun.sleep(1100);
+assert.equal(
+	mirroredOperation.mirrored.available(),
+	true,
+	"the transient hide ends at its one-second ceiling without a restart",
+);
+await second.dispose();
+await mirrored.refresh(undefined, { force: true });
+passLine("mirrored-availability-is-per-connection-with-a-bounded-ceiling");
 
 console.log("STAGE malformed input costs no upstream request");
 const seenBeforeBad = seen.length;
@@ -1039,9 +1247,12 @@ assert.equal(
 	seenBeforeBad,
 	"a malformed call payload contacts no upstream",
 );
-const okSearch = await direct(grantedInvocation, "search", {
-	query: "opacity",
-});
+// A fresh caller: the same caller's refresh is bounded (checked below).
+const okSearch = await direct(
+	{ ...grantedInvocation, actor: "counter-liveness-caller" },
+	"search",
+	{ query: "opacity" },
+);
 assert.ok(okSearch.reply.result, "a valid search still answers");
 assert.ok(
 	seen.length > seenBeforeBad,
@@ -1068,7 +1279,7 @@ assert.equal(
 assertNoVantageSecret(errored.reply);
 assertNoVantageSecret(errored.text);
 mode = "ok";
-await mirrored.refresh();
+await mirrored.refresh(undefined, { force: true });
 passLine("mirrored-upstream-iserror-is-a-failure-not-a-success");
 
 console.log("STAGE mirrored real audit projections");
@@ -1095,7 +1306,7 @@ assert.equal(
 );
 assert.equal(reflectedAuth, `Bearer ${vantageSecret}`);
 mode = "ok";
-await mirrored.refresh();
+await mirrored.refresh(undefined, { force: true });
 const auditRows = await owner`
 	SELECT kind,actor,subject,request,trace,payload::text AS payload
 	FROM gw_audit

@@ -2,6 +2,7 @@ import type { McpSchema } from "effect/ai";
 import { z } from "zod";
 import { type CodeTool, codeLimits } from "./codemode";
 import type { IntegrationOperation } from "./integration-types";
+import type { PendingApproval } from "./pending-approval";
 
 // The Executor-v2 read surface: skills, search, describe, call. Every function
 // here is pure over one caller-filtered projection (`SurfaceEntry[]`), so a
@@ -18,13 +19,6 @@ export class InvalidToolInput extends Error {}
 export class ApprovalNotEnabled extends Error {}
 /** The call was frozen for a human decision instead of running. `pending` is
  * the top-level result: the same shape for `call` and code mode. */
-export type PendingApproval = {
-	status: "approval-required";
-	requestId: string;
-	invocation: unknown;
-	expiresAt: string;
-	approvalUrl: string;
-};
 export class ApprovalPending extends Error {
 	constructor(readonly pending: PendingApproval) {
 		super("approval-required");

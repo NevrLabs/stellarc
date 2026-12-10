@@ -1895,6 +1895,120 @@ try {
 		},
 	);
 
+	// PR479-R1-2: the gateway's internal withdrawal is separate from the
+	// user-facing decide(): it cancels a delegated row at once, never an
+	// already-claimed one, and decide("machine") keeps refusing that row.
+	await attempt(
+		"system-cancel-withdraws-delegated-row-only-pre-claim",
+		async () => {
+			const delegation = await store.delegate(human, agent, {
+				actions: ["mcp:status"],
+				resource: "gateway",
+				ttl: 60,
+				calls: 4,
+			});
+			const delegatedEnqueue = async (ttlSeconds = 3600) => {
+				const label = `approval-${++sequence}`;
+				const admitted = await store.authorize(
+					agentCred.raw,
+					"alpha",
+					"mcp:status",
+					label,
+					"trace-approval",
+					delegation,
+				);
+				const args = frozenArgs();
+				const created = await approvals.enqueue({
+					context: {
+						org: "alpha",
+						actor: admitted.principal.id,
+						subject: admitted.subject,
+						delegation,
+						runId: admitted.runId as string,
+						request: label,
+						trace: "trace-approval",
+					},
+					identity: identityOf(args),
+					projection: { operation: "resend-emails" },
+					frozenArgs: args,
+					ttlSeconds,
+				});
+				return created.id;
+			};
+			const id = await delegatedEnqueue();
+			const pending = await row(id);
+			assert.notEqual(
+				pending.actor,
+				pending.subject,
+				"row is delegated-shaped",
+			);
+			const machineDecide = await approvals
+				.decide(id, "alpha", agent, "cancel", "machine")
+				.then(
+					() => "decided",
+					(error: { reason?: string }) => error.reason,
+				);
+			assert.equal(
+				machineDecide,
+				"not_found",
+				"the user-facing machine decide still refuses a delegated row",
+			);
+			assert.equal(
+				(await row(id)).state,
+				"pending",
+				"the user-facing machine decide left the delegated row pending",
+			);
+			await rejects(approvals.systemCancel(id, "beta"), "not_found");
+			await approvals.systemCancel(id, "alpha");
+			assert.equal(
+				(await row(id)).state,
+				"cancelled",
+				"the internal withdrawal cancels a delegated pending row at once",
+			);
+			const [audit] =
+				await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='tool.approval.cancel' AND payload->>'approval'=${id} AND payload->>'deciderKind'='system'`;
+			assert.equal(audit.n, 1, "exactly one system cancel audit row");
+			const repeated = await approvals.systemCancel(id, "alpha").then(
+				() => "withdrawn-again",
+				(error: { reason?: string }) => error.reason,
+			);
+			assert.equal(
+				repeated,
+				"already_decided",
+				"a second withdrawal of a cancelled row is refused",
+			);
+			const claimed = await delegatedEnqueue();
+			await approvals.decide(claimed, "alpha", human, "accept", "browser");
+			await approvals.claim(claimed, "alpha", "worker-sc", async () => true);
+			const claimedWithdrawal = await approvals
+				.systemCancel(claimed, "alpha")
+				.then(
+					() => "withdrawn",
+					(error: { reason?: string }) => error.reason,
+				);
+			assert.equal(
+				claimedWithdrawal,
+				"already_decided",
+				"a claimed row is never withdrawn by the internal path",
+			);
+			assert.equal(
+				(await row(claimed)).state,
+				"dispatching",
+				"a claimed row is never withdrawn by the internal path",
+			);
+			await approvals.report(claimed, "alpha", "worker-sc", "failed");
+			// An expired row is refused, but the expiry itself commits first.
+			const stale = await delegatedEnqueue(1);
+			await new Promise((r) => setTimeout(r, 1300));
+			await rejects(approvals.systemCancel(stale, "alpha"), "expired");
+			assert.equal(
+				(await row(stale)).state,
+				"expired",
+				"the refused expired withdrawal still commits the expired transition",
+			);
+		},
+	);
+
 	if (reds.length) {
 		console.log(
 			`TOOL APPROVAL CHECK RED ${reds.length} of ${checks.length + reds.length} groups`,

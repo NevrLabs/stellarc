@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { McpSchema } from "effect/ai";
+import { Denied } from "../../../packages/core-auth/src/store";
 import {
 	integrationRegistry,
 	invokeIntegrationFunction,
@@ -192,7 +193,10 @@ export type ConfiguredMirroredMcpIntegration = Readonly<{
 	connection: string;
 	operations: readonly ConfiguredMcpIntegrationOperation[];
 	resolveCredential: (handle: string) => Promise<string>;
-	refresh: (signal?: AbortSignal) => Promise<void>;
+	refresh: (
+		signal?: AbortSignal,
+		options?: { force?: boolean; callerKey?: string },
+	) => Promise<void>;
 	dispose: () => Promise<void>;
 }>;
 
@@ -383,9 +387,15 @@ export async function configuredVantage(
 		]),
 	);
 	const credential = `Bearer ${secret}`;
-	let remote: Awaited<ReturnType<typeof connectRemoteMcp>>;
-	try {
-		remote = await connectRemoteMcp(
+	type Remote = Awaited<ReturnType<typeof connectRemoteMcp>>;
+	type RemoteHolder = {
+		client: Remote;
+		active: number;
+		retired: boolean;
+		disposeStarted: boolean;
+	};
+	const connect = () =>
+		connectRemoteMcp(
 			{ url: upstream, headers: { authorization: credential } },
 			{
 				messageBytes: 65536,
@@ -394,10 +404,130 @@ export async function configuredVantage(
 				timeoutMillis: 5000,
 			},
 		);
+	const holderOf = (client: Remote): RemoteHolder => ({
+		client,
+		active: 0,
+		retired: false,
+		disposeStarted: false,
+	});
+	let current: RemoteHolder;
+	try {
+		current = holderOf(await connect());
 	} catch {
 		throw new Error("Invalid Vantage integration configuration");
 	}
-	const available = new Map<string, boolean>();
+	const releaseIfIdle = (holder: RemoteHolder) => {
+		if (holder.retired && holder.active === 0 && !holder.disposeStarted) {
+			holder.disposeStarted = true;
+			void holder.client.dispose().catch(() => {});
+		}
+	};
+	const acquireRemote = () => {
+		const holder = current;
+		holder.active++;
+		return holder;
+	};
+	const releaseRemote = (holder: RemoteHolder) => {
+		holder.active--;
+		releaseIfIdle(holder);
+	};
+	let rebuilding: Promise<void> | undefined;
+	const rebuildRemote = (failed: unknown) => {
+		// Concurrent callers share one rebuild; each individual upstream operation
+		// still gets at most one retry, so a down upstream cannot be rebuild-looped.
+		// PR481-R1-3: retire only the holder that actually failed — a stale
+		// failure from a caller on a client another caller already rebuilt
+		// must not retire the healthy current client.
+		rebuilding ??= (async () => {
+			if (current !== failed) return;
+			const replacement = holderOf(await connect());
+			const previous = current;
+			current = replacement;
+			previous.retired = true;
+			releaseIfIdle(previous);
+		})().finally(() => {
+			rebuilding = undefined;
+		});
+		return rebuilding;
+	};
+	// PR481-R1-1: a timed-out build is memoized by effect@4.1.7, so without
+	// remote_timeout here the operation would stay dead until restart.
+	const rebuildable = (error: unknown) =>
+		error instanceof Denied &&
+		["remote_failure", "remote_http_status", "remote_timeout"].includes(
+			error.reason,
+		);
+	const cancelled = (error: unknown) =>
+		error instanceof Denied && error.status === 499;
+	// One rebuild per upstream operation: a rebuildable failure rebuilds the
+	// client once and retries once, then the typed failure stands. A down
+	// upstream therefore costs at most one extra connection attempt per call.
+	const MIRRORED_REBUILDS_PER_CALL = 1;
+	const remoteCall: <A>(
+		work: (remote: Remote) => Promise<A>,
+		signal: AbortSignal | undefined,
+		replaySafe?: boolean,
+	) => Promise<A> = async (work, signal, replaySafe = true) => {
+		let failure: unknown;
+		let failedHolder: ReturnType<typeof acquireRemote> | undefined;
+		for (let attempt = 0; attempt <= MIRRORED_REBUILDS_PER_CALL; attempt++) {
+			if (attempt > 0) {
+				// PR481-R1-4: the retry replays the upstream call. Safe by
+				// default for reads; a mirrored write (effectClass other than
+				// "none") must never reach here, or it would be replayed.
+				if (!replaySafe) throw failure;
+				try {
+					await rebuildRemote(failedHolder);
+				} catch {
+					throw failure;
+				}
+			}
+			const holder = acquireRemote();
+			failedHolder = holder;
+			try {
+				return await work(holder.client);
+			} catch (error) {
+				failure = error;
+				if (!rebuildable(error) || signal?.aborted) throw error;
+			} finally {
+				releaseRemote(holder);
+			}
+		}
+		throw failure;
+	};
+	// Availability is per configured connection, never process-global. A
+	// transient transport failure may hide a previously verified operation for
+	// at most MIRRORED_TRANSIENT_HIDE_MS (1 second); after that ceiling the last
+	// verified state is visible again, and dispatch still re-verifies upstream
+	// before any tools/call. Caller cancellation never writes this state.
+	const MIRRORED_TRANSIENT_HIDE_MS = 1_000;
+	const MIRRORED_REFRESH_MIN_INTERVAL_MS = 1_000;
+	type Availability = { verified: boolean; transientUntil: number };
+	const availability = new Map<string, Availability>();
+	const availabilityState = (key: string) => {
+		let state = availability.get(key);
+		if (!state) {
+			state = { verified: false, transientUntil: 0 };
+			availability.set(key, state);
+		}
+		return state;
+	};
+	const availableNow = (key: string) => {
+		const state = availabilityState(key);
+		return state.verified && state.transientUntil <= Date.now();
+	};
+	const setVerified = (key: string, verified: boolean) => {
+		const state = availabilityState(key);
+		state.verified = verified;
+		state.transientUntil = 0;
+	};
+	const markTransient = (key: string) => {
+		const state = availabilityState(key);
+		state.transientUntil = Math.max(
+			state.transientUntil,
+			Date.now() + MIRRORED_TRANSIENT_HIDE_MS,
+		);
+	};
 	const verifiedTool = (
 		tools: readonly McpSchema.Tool[],
 		definition: MirroredMcpOperation,
@@ -414,9 +544,9 @@ export async function configuredVantage(
 			return undefined;
 		}
 	};
-	const markAllUnavailable = () => {
+	const markAllTransient = () => {
 		for (const definition of registration.definition.operations)
-			available.set(`${registration.definition.id}.${definition.name}`, false);
+			markTransient(`${registration.definition.id}.${definition.name}`);
 	};
 	const checkedTool = async (
 		key: string,
@@ -425,13 +555,13 @@ export async function configuredVantage(
 	) => {
 		let tools: readonly McpSchema.Tool[];
 		try {
-			tools = await remote.listTools(signal);
-		} catch {
-			available.set(key, false);
+			tools = await remoteCall((remote) => remote.listTools(signal), signal);
+		} catch (error) {
+			if (!cancelled(error)) markTransient(key);
 			throw new Error("remote_unavailable");
 		}
 		const tool = verifiedTool(tools, definition);
-		available.set(key, tool !== undefined);
+		setVerified(key, tool !== undefined);
 		if (!tool) throw new Error("remote_tool_drift");
 		return tool;
 	};
@@ -478,7 +608,7 @@ export async function configuredVantage(
 					bindingDigest,
 				]),
 			);
-			available.set(key, false);
+			availabilityState(key);
 			return Object.freeze({
 				key,
 				integrationId: binding.integrationId,
@@ -490,7 +620,7 @@ export async function configuredVantage(
 				registration,
 				definition,
 				mirrored: Object.freeze({
-					available: () => available.get(key) === true,
+					available: () => availableNow(key),
 					call: async (
 						input: unknown,
 						signal: AbortSignal,
@@ -499,7 +629,13 @@ export async function configuredVantage(
 						const tool = await checkedTool(key, definition, signal);
 						const args = transportArguments(input);
 						await beforeDispatch();
-						const raw = await remote.callTool(tool, args, signal);
+						const raw = await remoteCall(
+							(remote) => remote.callTool(tool, args, signal),
+							signal,
+							// PR481-R1-4: callTool replays the upstream call on
+							// retry; only a read-only operation may do that.
+							definition.effectClass === "none",
+						);
 						// PR475-R1-3: an upstream-reported error is a failure even
 						// when valid structured data rides along.
 						if ((raw as { isError?: unknown })?.isError === true)
@@ -510,25 +646,54 @@ export async function configuredVantage(
 			}) satisfies ConfiguredMcpIntegrationOperation;
 		}),
 	);
-	const refresh = async (signal?: AbortSignal) => {
-		let tools: readonly McpSchema.Tool[];
-		try {
-			tools = await remote.listTools(signal);
-		} catch {
-			markAllUnavailable();
+	const refreshStartedByCaller = new Map<string, number>();
+	let refreshInFlight: Promise<void> | undefined;
+	const refresh = async (
+		signal?: AbortSignal,
+		options: { force?: boolean; callerKey?: string } = {},
+	) => {
+		const now = Date.now();
+		// Caller-driven surfacing is bounded per caller on this connection:
+		// inside this window one caller cannot make the gateway refresh-loop the
+		// upstream. Dispatch-time checkedTool stays uncached, so the drift-refusal
+		// guarantee is unchanged.
+		const callerKey = options.callerKey ?? "";
+		if (
+			options.force !== true &&
+			now - (refreshStartedByCaller.get(callerKey) ?? 0) <
+				MIRRORED_REFRESH_MIN_INTERVAL_MS
+		)
 			return;
-		}
-		for (const definition of registration.definition.operations) {
-			if (definition.kind !== "mcp") continue;
-			available.set(
-				`${registration.definition.id}.${definition.name}`,
-				verifiedTool(tools, definition) !== undefined,
-			);
-		}
+		if (refreshInFlight) return refreshInFlight;
+		// Only entries still inside the window matter; drop the rest so the map
+		// is bounded by callers seen in the last window.
+		for (const [key, startedAt] of refreshStartedByCaller)
+			if (now - startedAt >= MIRRORED_REFRESH_MIN_INTERVAL_MS)
+				refreshStartedByCaller.delete(key);
+		refreshStartedByCaller.set(callerKey, now);
+		refreshInFlight = (async () => {
+			let tools: readonly McpSchema.Tool[];
+			try {
+				tools = await remoteCall((remote) => remote.listTools(signal), signal);
+			} catch (error) {
+				if (!cancelled(error)) markAllTransient();
+				return;
+			}
+			for (const definition of registration.definition.operations) {
+				if (definition.kind !== "mcp") continue;
+				setVerified(
+					`${registration.definition.id}.${definition.name}`,
+					verifiedTool(tools, definition) !== undefined,
+				);
+			}
+		})().finally(() => {
+			refreshInFlight = undefined;
+		});
+		return refreshInFlight;
 	};
 	// Startup discovery runs once here; surfacing refreshes again before use,
 	// and dispatch verifies immediately before the upstream call.
-	await refresh();
+	await refresh(undefined, { force: true });
 	return Object.freeze({
 		org,
 		connection,
@@ -536,7 +701,7 @@ export async function configuredVantage(
 		resolveCredential: async (credentialHandle: string) =>
 			credentialHandle === handle ? credential : "",
 		refresh,
-		dispose: () => remote.dispose(),
+		dispose: () => current.client.dispose(),
 	});
 }
 

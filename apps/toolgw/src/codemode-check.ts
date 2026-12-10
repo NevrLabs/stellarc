@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type CodeTool, codeLimits, ProgramPaused, runCode } from "./codemode";
+import type { PendingApproval } from "./pending-approval";
 
 // Sandbox and host-boundary checks for code mode; no database or network.
 const sends: string[] = [];
@@ -271,6 +272,19 @@ console.log("PASS codemode-abort-joins-inflight");
 // freeze a request (one await), then pause the program with the pending object.
 let enqueued = 0;
 let enqueueGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+const fixturePending = (n: number): PendingApproval => {
+	const requestId = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+	return {
+		status: "approval-required",
+		requestId,
+		approvalUrl: `https://gateway.invalid/#approvals/${requestId}`,
+		expiresAt: "2026-12-10T00:00:00.000Z",
+		invocation: {
+			operation: "write_fixture.create",
+			arguments: { note: "[redacted]" },
+		},
+	};
+};
 const writer = (path: string): CodeTool => ({
 	path,
 	description: "Freezes a request for approval.",
@@ -279,10 +293,7 @@ const writer = (path: string): CodeTool => ({
 		program?.claimWrite();
 		enqueued++;
 		await enqueueGate?.promise;
-		throw new ProgramPaused({
-			status: "approval-required",
-			requestId: `request-${(input as { n: number }).n}`,
-		});
+		throw new ProgramPaused(fixturePending((input as { n: number }).n));
 	},
 });
 const withWrites: CodeTool[] = [...tools, writer("fixture.write")];
@@ -296,10 +307,7 @@ const paused = await execute(
 );
 assert.equal(paused.ok, false);
 assert.equal(paused.error, "approval_pending");
-assert.deepEqual(paused.pending, {
-	status: "approval-required",
-	requestId: "request-1",
-});
+assert.deepEqual(paused.pending, fixturePending(1));
 assert.deepEqual(paused.logs, ["before"], "nothing after the write runs");
 assert.deepEqual(sends, [], "no tool call after the write reaches the host");
 assert.deepEqual(paused.toolCalls, [
@@ -323,10 +331,7 @@ enqueueGate.resolve();
 const racedResult = await raced;
 enqueueGate = undefined;
 assert.equal(enqueued, 1);
-assert.deepEqual(racedResult.pending, {
-	status: "approval-required",
-	requestId: "request-1",
-});
+assert.deepEqual(racedResult.pending, fixturePending(1));
 assert.equal(racedResult.logs.length, 1);
 assert.match(racedResult.logs[0] ?? "", /^WriteRefused: /);
 assert.ok(!racedResult.logs.includes("after-first"));
@@ -338,10 +343,7 @@ const triple = await execute(
 	withWrites,
 );
 assert.equal(enqueued, 1);
-assert.deepEqual(triple.pending, {
-	status: "approval-required",
-	requestId: "request-1",
-});
+assert.deepEqual(triple.pending, fixturePending(1));
 console.log("PASS codemode-second-write-refused-before-enqueue");
 
 // PR479-R1-1: a write that fails BEFORE it completes still uses the program's
@@ -382,10 +384,7 @@ const unawaited = await execute(
 );
 assert.deepEqual(sends, [], "a call after the write never reaches the host");
 assert.equal(enqueued, 1);
-assert.deepEqual(unawaited.pending, {
-	status: "approval-required",
-	requestId: "request-5",
-});
+assert.deepEqual(unawaited.pending, fixturePending(5));
 assert.ok(!unawaited.logs.includes("late-ran"));
 // A bare-function program still fails closed and enqueues nothing.
 enqueued = 0;
@@ -419,10 +418,7 @@ assert.equal(
 	cancelledBefore + 1,
 	"the in-flight sibling is cancelled",
 );
-assert.deepEqual(withSibling.pending, {
-	status: "approval-required",
-	requestId: "request-6",
-});
+assert.deepEqual(withSibling.pending, fixturePending(6));
 
 // A frozen write outranks every other ending: a caller abort while the
 // enqueue is in flight, a program that returns without awaiting it, and a
@@ -440,24 +436,71 @@ await Bun.sleep(30);
 enqueueGate.resolve();
 const abortedResult = await abortedWrite;
 enqueueGate = undefined;
-assert.deepEqual(abortedResult.pending, {
-	status: "approval-required",
-	requestId: "request-7",
-});
+assert.deepEqual(abortedResult.pending, fixturePending(7));
 for (const code of [
 	`tools.fixture.write({ n: 8 }); return "returned-without-awaiting";`,
 	`tools.fixture.write({ n: 8 }); throw new Error("program-failed");`,
 	"tools.fixture.write({ n: 8 }); await tools.fixture.slow({});",
 ]) {
 	const result = await execute(code, withWrites);
-	assert.deepEqual(
-		result.pending,
-		{ status: "approval-required", requestId: "request-8" },
-		code,
-	);
+	assert.deepEqual(result.pending, fixturePending(8), code);
 	assert.equal(result.ok, false, code);
 }
 console.log("PASS codemode-pending-outranks-abort-return-and-throw");
+
+// The pending boundary validates the whole narrow shape: a host tool cannot
+// turn an arbitrary object into an approval-required program result.
+const malformedPendings: [string, Record<string, unknown>][] = [
+	["missing fields", { status: "approval-required", requestId: "not-an-id" }],
+	["wrong status", { ...fixturePending(9), status: "completed" }],
+	["extra key", { ...fixturePending(9), leaked: "secret" }],
+	[
+		"javascript-scheme approvalUrl",
+		{ ...fixturePending(9), approvalUrl: "javascript:alert(1)" },
+	],
+	["non-uuid requestId", { ...fixturePending(9), requestId: "request-9" }],
+	[
+		"oversize approvalUrl",
+		{
+			...fixturePending(9),
+			approvalUrl: `https://gateway.invalid/${"a".repeat(3000)}`,
+		},
+	],
+	["non-ISO expiresAt", { ...fixturePending(9), expiresAt: "tomorrow" }],
+	["non-object invocation", { ...fixturePending(9), invocation: "raw" }],
+];
+for (const [label, malformed] of malformedPendings) {
+	const invalidWriter: CodeTool = {
+		path: "fixture.invalidwrite",
+		description: "Claims a write and pauses with a malformed pending object.",
+		signature: "(input: {}) => Promise<never>",
+		call: async (_input, _signal, program) => {
+			program?.claimWrite();
+			throw new ProgramPaused(malformed as unknown as PendingApproval);
+		},
+	};
+	const invalidPending = await execute(
+		`try { await tools.fixture.invalidwrite({}); } catch (e) { console.log(e.message); } return "done";`,
+		[...tools, invalidWriter],
+	);
+	assert.equal(
+		"pending" in invalidPending,
+		false,
+		`a malformed pending (${label}) is refused at the program boundary`,
+	);
+	assert.equal(
+		invalidPending.ok,
+		true,
+		`a malformed pending (${label}) is a tool failure the program can catch`,
+	);
+	assert.equal(
+		invalidPending.value,
+		"done",
+		`the program continued past a malformed pending (${label})`,
+	);
+	assert.match(invalidPending.logs[0] ?? "", /Tool denied or unavailable/);
+}
+console.log("PASS codemode-invalid-pending-is-refused-at-the-boundary");
 
 // A read-only program is unaffected: no pending, no latch.
 const readOnly = await execute(

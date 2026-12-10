@@ -4,6 +4,7 @@ import {
 	type QuickJSDeferredPromise,
 	type QuickJSHandle,
 } from "quickjs-emscripten-core";
+import { isPendingApproval, type PendingApproval } from "./pending-approval";
 
 // Code mode: a model writes one JavaScript program over `tools.*` instead of
 // issuing one MCP call per step. The program runs in a fresh QuickJS (WASM)
@@ -36,8 +37,13 @@ export class WriteRefused extends Error {
 /** Thrown by a tool that froze a request for a later decision. The program
  * ends there with `pending` as its result and is never resumed. */
 export class ProgramPaused extends Error {
-	constructor(readonly pending: unknown) {
+	constructor(readonly pending: PendingApproval) {
 		super("program_paused");
+		// ProgramPaused is the boundary between a host tool and the program
+		// result. Validate there: a malformed pause is a tool failure, never a
+		// pending approval projection.
+		if (!isPendingApproval(pending))
+			throw new Error("invalid_pending_approval");
 	}
 }
 export type CodeResult = {
@@ -47,7 +53,7 @@ export type CodeResult = {
 	logs: string[];
 	toolCalls: { path: string; ok: boolean; awaitingApproval?: true }[];
 	/** Set when a write froze a request: the program's whole result. */
-	pending?: unknown;
+	pending?: PendingApproval;
 };
 export const codeLimits = Object.freeze({
 	sourceChars: 65_536,
@@ -133,7 +139,7 @@ export async function runCode(
 }
 
 type Held = {
-	pending?: { value: unknown };
+	pending?: { value: PendingApproval };
 	logs: string[];
 	toolCalls: CodeResult["toolCalls"];
 };
