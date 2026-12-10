@@ -1968,13 +1968,28 @@ try {
 			const [audit] =
 				await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='tool.approval.cancel' AND payload->>'approval'=${id} AND payload->>'deciderKind'='system'`;
 			assert.equal(audit.n, 1, "exactly one system cancel audit row");
-			await rejects(approvals.systemCancel(id, "alpha"), "already_decided");
+			const repeated = await approvals.systemCancel(id, "alpha").then(
+				() => "withdrawn-again",
+				(error: { reason?: string }) => error.reason,
+			);
+			assert.equal(
+				repeated,
+				"already_decided",
+				"a second withdrawal of a cancelled row is refused",
+			);
 			const claimed = await delegatedEnqueue();
 			await approvals.decide(claimed, "alpha", human, "accept", "browser");
 			await approvals.claim(claimed, "alpha", "worker-sc", async () => true);
-			await rejects(
-				approvals.systemCancel(claimed, "alpha"),
+			const claimedWithdrawal = await approvals
+				.systemCancel(claimed, "alpha")
+				.then(
+					() => "withdrawn",
+					(error: { reason?: string }) => error.reason,
+				);
+			assert.equal(
+				claimedWithdrawal,
 				"already_decided",
+				"a claimed row is never withdrawn by the internal path",
 			);
 			assert.equal(
 				(await row(claimed)).state,
