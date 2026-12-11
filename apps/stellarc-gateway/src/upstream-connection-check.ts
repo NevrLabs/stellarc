@@ -227,6 +227,41 @@ const fixture = Bun.serve({
 const fixtureOrigin = `http://127.0.0.1:${fixture.port}`;
 const sends = () => hits.filter((hit) => hit.path.endsWith("/send"));
 
+// ---- D13: the compiled input surface ---------------------------------------
+// No property of any compiled Gmail input resolves to an account, connection,
+// credential, token or mailbox concept: an exact allowlist over the compiled
+// JSON Schema, not a name blocklist.
+const allowedProperties = new Set([
+	"maxResults",
+	"to",
+	"cc",
+	"bcc",
+	"subject",
+	"text",
+	"id",
+]);
+const offSurface = (schema: z.ZodType) =>
+	Object.keys(
+		(z.toJSONSchema(schema) as { properties?: object }).properties ?? {},
+	).filter((name) => !allowedProperties.has(name));
+for (const operation of gmail.operations)
+	assert.deepEqual(
+		offSurface(operation.inputSchema),
+		[],
+		`D13 input-surface-allowlist: gmail.${operation.name} names only fixed fields`,
+	);
+assert.deepEqual(
+	offSurface(z.strictObject({ id: z.string(), account: z.string() })),
+	["account"],
+	"D13 input-surface-allowlist: a fixture schema with an account property fails the same rule",
+);
+assert.deepEqual(
+	gmail.operations.map((operation) => operation.name),
+	["listMessages", "send", "trash", "untrash"],
+	"D13 no-permanent-delete: the registry holds exactly these four Gmail operations",
+);
+pass("input-surface-allowlist-and-no-delete");
+
 // ---- database + gateway ----------------------------------------------------
 const owner = postgres(ownerDsn, { max: 3, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerDsn, max: 2 });
@@ -544,41 +579,6 @@ const connect = async (
 	as = operatorCookie,
 ) => resultOf(await (await consent(agent, as, over)).call());
 
-// ---- D13: the compiled input surface ---------------------------------------
-// No property of any compiled Gmail input resolves to an account, connection,
-// credential, token or mailbox concept: an exact allowlist over the compiled
-// JSON Schema, not a name blocklist.
-const allowedProperties = new Set([
-	"maxResults",
-	"to",
-	"cc",
-	"bcc",
-	"subject",
-	"text",
-	"id",
-]);
-const offSurface = (schema: z.ZodType) =>
-	Object.keys(
-		(z.toJSONSchema(schema) as { properties?: object }).properties ?? {},
-	).filter((name) => !allowedProperties.has(name));
-for (const operation of gmail.operations)
-	assert.deepEqual(
-		offSurface(operation.inputSchema),
-		[],
-		`D13 input-surface-allowlist: gmail.${operation.name} names only fixed fields`,
-	);
-assert.deepEqual(
-	offSurface(z.strictObject({ id: z.string(), account: z.string() })),
-	["account"],
-	"D13 input-surface-allowlist: a fixture schema with an account property fails the same rule",
-);
-assert.deepEqual(
-	gmail.operations.map((operation) => operation.name),
-	["listMessages", "send", "trash", "untrash"],
-	"D13 no-permanent-delete: the registry holds exactly these four Gmail operations",
-);
-pass("input-surface-allowlist-and-no-delete");
-
 // ---- 1: no connection -------------------------------------------------------
 const none = await newAgent();
 const asNone = await mcp(none.key);
@@ -601,6 +601,13 @@ const asNone = await mcp(none.key);
 		"no connection: a send fails",
 	);
 	assert.equal(hits.length, 0, "no connection: zero upstream dispatch");
+	assert.equal(
+		(
+			await owner`SELECT count(*)::int AS n FROM gw_run WHERE outcome='running'`
+		)[0].n,
+		0,
+		"no-connection-send: a refused enqueue leaves no run open",
+	);
 	assert.equal(
 		await approvalCount(),
 		approvalsBefore,
@@ -703,10 +710,18 @@ pass("input-naming-an-account-or-from-is-rejected-by-schema");
 	);
 	const started = await consent(none.id, operatorCookie);
 	const q = started.authorizeUrl.searchParams;
-	assert.equal(q.get("code_challenge_method"), "S256");
-	assert.equal(q.get("access_type"), "offline");
-	assert.equal(q.get("prompt"), "consent");
-	assert.equal(q.get("redirect_uri"), `${origin}/manage/connections/callback`);
+	assert.equal(
+		q.get("code_challenge_method"),
+		"S256",
+		"D5 pkce-s256: the authorize request uses an S256 challenge",
+	);
+	assert.equal(q.get("access_type"), "offline", "D5 offline access requested");
+	assert.equal(q.get("prompt"), "consent", "D5 prompt=consent requested");
+	assert.equal(
+		q.get("redirect_uri"),
+		`${origin}/manage/connections/callback`,
+		"D5 the redirect is the fixed callback route",
+	);
 	assert.equal(
 		q.get("scope"),
 		"openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send",
@@ -753,7 +768,7 @@ let connectionA: Record<string, unknown>;
 	assert.equal(
 		await connections.resolveCredential({ ...ownWho, org: "beta" }),
 		"",
-		"a caller of another org resolves nothing",
+		"D1 org-scoped-resolution: a caller of another org resolves nothing",
 	);
 	assert.equal(connectionA.state, "active");
 	assert.equal(connectionA.external_subject, "alice@corp.example");
@@ -789,6 +804,17 @@ let connectionA: Record<string, unknown>;
 		await consentRowCount(first.state),
 		0,
 		"INV1 consent-replay-refused: the state stays consumed",
+	);
+	// The post-consent redirect is the fixed path and a closed code: nothing
+	// in the request can steer it.
+	const steered = await send(
+		`/manage/connections/callback?code=x&state=${first.state}&return=${encodeURIComponent("https://evil.invalid/x")}`,
+		{ cookie: operatorCookie },
+	);
+	assert.equal(
+		steered.headers.get("location"),
+		`${origin}/#connections=refused`,
+		"D5 fixed-redirect: a return parameter never steers the post-consent redirect",
 	);
 	assert.ok(
 		(await auditRows("connection.consent_refused")).some(
@@ -912,6 +938,10 @@ const agentB = await newAgent();
 			{ email: "mallory@evil.example", hd: "evil.example" },
 		],
 		["hd absent", { email: "mallory@gmail.com", hd: undefined }],
+		[
+			"email domain disagrees with hd",
+			{ email: "mallory@evil.example", hd: allowedDomain },
+		],
 	] as const) {
 		assert.equal(
 			await connect(agentB.id, over),
@@ -1022,7 +1052,11 @@ let sendBinding = "";
 		"alice@corp.example",
 		"the approval projection shows the mailbox",
 	);
-	assert.equal(pending.projection.to, "bob@elsewhere.example");
+	assert.equal(
+		pending.projection.to,
+		"bob@elsewhere.example",
+		"the approval projection shows the recipients",
+	);
 	assert.doesNotMatch(
 		JSON.stringify(pending.projection),
 		/line one|hello there/,
@@ -1032,7 +1066,11 @@ let sendBinding = "";
 	assert.match(sendBinding, /^[a-f0-9]{64}$/);
 	assert.equal((await decide(id, "accept")).status, 200);
 	assert.equal(sends().length, 0, "approval alone sends nothing");
-	assert.match(await resume(asA, id), /completed/);
+	assert.match(
+		await resume(asA, id),
+		/completed/,
+		"INV7 send-dispatches-once-with-server-built-mime: the approved send completes",
+	);
 	assert.equal(
 		sends().length,
 		1,
@@ -1193,7 +1231,11 @@ let sendBinding = "";
 	);
 	await decide(pending, "accept");
 	const identityBefore = (await connectionOf(agentA.id)).identity_version;
-	assert.equal(await connect(agentA.id), "#connections=connected");
+	assert.equal(
+		await connect(agentA.id),
+		"#connections=connected",
+		"reconnect-in-place: an operator reconnects the same agent",
+	);
 	const reconnected = await connectionOf(agentA.id);
 	assert.equal(reconnected.id, idBefore, "reconnect keeps the row id");
 	assert.equal(
@@ -1220,6 +1262,7 @@ let sendBinding = "";
 	assert.equal(
 		await connect(agentA.id, { email: "bob@corp.example" }),
 		"#connections=connected",
+		"reconnect-in-place: an operator reconnects a different mailbox",
 	);
 	const changed = await connectionOf(agentA.id);
 	assert.equal(changed.id, idBefore, "a new mailbox still reuses the row");
@@ -1246,7 +1289,7 @@ let sendBinding = "";
 	pass("reconnect-upserts-in-place-and-mailbox-change-fails-approval");
 }
 
-// ---- 8: two waiters, one token call; a caller abort ends only its own wait --
+// ---- 8: two waiters, one token call ---------------------------------------
 {
 	await owner`UPDATE gw_upstream_connection SET expires_at=now()-interval '1 hour' WHERE principal_id=${agentA.id}`;
 	const before = refreshCalls();
@@ -1256,25 +1299,13 @@ let sendBinding = "";
 		const one = connections.resolveCredential(who);
 		while (refreshCalls() === before)
 			await new Promise((resolve) => setTimeout(resolve, 10));
+		// The first token call is parked at the provider; the second waiter
+		// arrives while it is in flight.
 		const two = connections.resolveCredential(who);
-		// The second waiter has long reached its claim; the first token call is
-		// still parked at the provider.
 		await new Promise((resolve) => setTimeout(resolve, 300));
-		const leaving = new AbortController();
-		const third = connections.resolveCredential(who, undefined, leaving.signal);
-		leaving.abort();
-		assert.equal(
-			await third.then(
-				() => "resolved",
-				(error: { reason?: string }) => String(error.reason),
-			),
-			"cancelled",
-			"refresh-caller-abort: a leaving caller ends only its own wait",
-		);
-		const versionBefore = (await connectionOf(agentA.id)).secret_version;
 		hold.release();
 		const [first, second] = await Promise.all([one, two]);
-		assert.match(first, /^Bearer fx-access-/);
+		assert.match(first, /^Bearer fx-access-/, "the first waiter is served");
 		assert.equal(
 			first,
 			second,
@@ -1285,16 +1316,56 @@ let sendBinding = "";
 			1,
 			"refresh-single-flight: two waiters, one token call",
 		);
+	} finally {
+		hold.release();
+		refreshHold = undefined;
+	}
+	pass("refresh-two-waiters-one-token-call");
+}
+
+// ---- 8a: a caller abort ends only its own wait ----------------------------
+{
+	await owner`UPDATE gw_upstream_connection SET expires_at=now()-interval '1 hour' WHERE principal_id=${agentA.id}`;
+	const before = refreshCalls();
+	const versionBefore = (await connectionOf(agentA.id)).secret_version;
+	const who = { org: "alpha", subject: agentA.id, delegated: false };
+	const hold = holdRefreshes();
+	try {
+		const stayer = connections.resolveCredential(who);
+		while (refreshCalls() === before)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		const leaving = new AbortController();
+		const leaver = connections.resolveCredential(
+			who,
+			undefined,
+			leaving.signal,
+		);
+		leaving.abort();
+		assert.equal(
+			await Promise.race([
+				leaver.then(
+					() => "resolved",
+					(error: { reason?: string }) => String(error.reason),
+				),
+				new Promise<string>((resolve) =>
+					setTimeout(() => resolve("still waiting"), 2000),
+				),
+			]),
+			"cancelled",
+			"refresh-caller-abort: a leaving caller ends only its own wait",
+		);
+		hold.release();
+		assert.match(await stayer, /^Bearer fx-access-/);
 		assert.equal(
 			(await connectionOf(agentA.id)).secret_version,
 			versionBefore + 1,
-			"refresh-caller-abort: the server-side refresh finished despite a caller leaving",
+			"refresh-caller-abort: the server-side refresh finished",
 		);
 	} finally {
 		hold.release();
 		refreshHold = undefined;
 	}
-	pass("refresh-two-waiters-one-token-call-and-abort-ends-only-its-wait");
+	pass("refresh-caller-abort-ends-only-its-own-wait");
 }
 
 // ---- 8b: trash and untrash are approval-gated, typed by id --------------------
@@ -1399,12 +1470,19 @@ const agentD = await newAgent();
 		);
 		assert.equal(hits.length, hitsBefore, "zero dispatch with either token");
 		await owner`UPDATE gw_upstream_connection SET refresh_intent_at=now()-interval '1 hour' WHERE id=${d.id}`;
-		await connections.reap();
+		// The shipped maintenance loop runs the reaper (every few seconds);
+		// poll for the effect, never call it directly.
+		for (
+			let wait = 0;
+			wait < 400 && (await connectionOf(agentD.id)).state !== "refresh_failed";
+			wait++
+		)
+			await new Promise((resolve) => setTimeout(resolve, 100));
 		const repaired = await connectionOf(agentD.id);
 		assert.equal(
 			repaired.state,
 			"refresh_failed",
-			"INV5 lost-commit-reaped: the connection is marked refresh_failed",
+			"INV5 lost-commit-reaped: the connection is marked refresh_failed by the maintenance loop",
 		);
 		assert.equal(
 			repaired.secret_cipher,
@@ -1521,7 +1599,7 @@ const agentD = await newAgent();
 			await owner`SELECT count(*)::int AS n FROM gw_tool_approval WHERE actor=${agentA.id} AND state IN ('pending','approved')`
 		)[0].n,
 		0,
-		"no open approval survives a disconnect",
+		"INV6 disconnect-is-terminal-and-audited: no open approval survives a disconnect",
 	);
 	const row = await connectionOf(agentA.id);
 	assert.equal(
