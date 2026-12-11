@@ -449,7 +449,7 @@ export function upstreamConnections(
 		options?: { refresh: true },
 		signal?: AbortSignal,
 	): Promise<string> {
-		if (!ctx || ctx.delegated || ctx.org !== config.org) return "";
+		if (!ctx || ctx.delegated) return "";
 		const row = await activeRow(ctx.org, ctx.subject);
 		if (!row) return "";
 		if (
@@ -498,7 +498,7 @@ export function upstreamConnections(
 		hex(canonicalJson([integrationId, id, identityVersion]));
 	/** Enqueue time: the caller's own active connection, or none. */
 	async function link(who: Who) {
-		if (who.delegated || who.org !== config.org) return undefined;
+		if (who.delegated) return undefined;
 		const [row] =
 			await sql`SELECT id,identity_version,external_subject FROM gw_upstream_connection WHERE org=${who.org} AND principal_id=${who.subject} AND provider=${provider} AND state='active' AND secret_cipher IS NOT NULL`;
 		return row
@@ -510,7 +510,7 @@ export function upstreamConnections(
 	}
 	/** Claim time, inside the claim transaction: the live binding, or none. */
 	async function live(tx: TransactionSql, who: Who) {
-		if (who.delegated || who.org !== config.org) return undefined;
+		if (who.delegated) return undefined;
 		const [row] =
 			await tx`SELECT id,identity_version FROM gw_upstream_connection WHERE org=${who.org} AND principal_id=${who.subject} AND provider=${provider} AND state='active' AND secret_cipher IS NOT NULL`;
 		return row ? bindingOf(row.id, row.identity_version) : undefined;

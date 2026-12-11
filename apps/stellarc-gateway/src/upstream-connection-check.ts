@@ -81,7 +81,18 @@ const refreshCalls = () =>
 	tokenCalls.filter((call) => call.grant === "refresh").length;
 let refreshMode: "ok" | "invalid_grant" = "ok";
 const otlp: string[] = [];
-type Hit = { path: string; auth: string; body: string };
+type Hit = { path: string; query: string; auth: string; body: string };
+// While set, a refresh_token grant parks at the fixture until released: a
+// deterministic gate for the single-flight and caller-abort stages.
+let refreshHold: { promise: Promise<void>; release: () => void } | undefined;
+const holdRefreshes = () => {
+	let release: () => void = () => {};
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	refreshHold = { promise, release };
+	return refreshHold;
+};
 const hits: Hit[] = [];
 let sendMode: "ok" | "unauthorized-once" | "bad-request" = "ok";
 let unauthorizedServed = 0;
@@ -174,6 +185,7 @@ const fixture = Bun.serve({
 			if (form.get("grant_type") === "refresh_token") {
 				const presented = form.get("refresh_token") ?? "";
 				tokenCalls.push({ grant: "refresh" });
+				if (refreshHold) await refreshHold.promise;
 				// Rotation: only the current refresh token works, once.
 				if (refreshMode === "invalid_grant" || !liveRefresh.has(presented))
 					return Response.json({ error: "invalid_grant" }, { status: 400 });
@@ -195,7 +207,7 @@ const fixture = Bun.serve({
 		if (url.pathname.startsWith("/gmail/v1/users/me/messages")) {
 			const body = await request.text();
 			const auth = request.headers.get("authorization") ?? "";
-			hits.push({ path: url.pathname, auth, body });
+			hits.push({ path: url.pathname, query: url.search, auth, body });
 			if (!accessTokens.has(auth.replace(/^Bearer /, "")))
 				return Response.json({ error: "unauthenticated" }, { status: 401 });
 			if (url.pathname.endsWith("/send")) {
@@ -598,15 +610,6 @@ const asNone = await mcp(none.key);
 		await connections.resolveCredential({
 			org: "alpha",
 			subject: none.id,
-			delegated: true,
-		}),
-		"",
-		"a delegated caller never resolves a credential",
-	);
-	assert.equal(
-		await connections.resolveCredential({
-			org: "alpha",
-			subject: none.id,
 			delegated: false,
 		}),
 		"",
@@ -729,6 +732,29 @@ let connectionA: Record<string, unknown>;
 		"the post-consent redirect is the fixed path and a closed code",
 	);
 	connectionA = await connectionOf(agentA.id);
+	// A connected agent resolves its own credential; the same agent reached
+	// through a delegation resolves nothing and cannot even be linked.
+	const ownWho = { org: "alpha", subject: agentA.id, delegated: false };
+	assert.match(
+		await connections.resolveCredential(ownWho),
+		/^Bearer fx-access-/,
+		"a connected caller resolves its own credential",
+	);
+	assert.equal(
+		await connections.resolveCredential({ ...ownWho, delegated: true }),
+		"",
+		"D2 delegated-caller-resolves-nothing: a delegated caller never gets a credential",
+	);
+	assert.equal(
+		await connections.link({ ...ownWho, delegated: true }),
+		undefined,
+		"D2 delegated-caller-resolves-nothing: a delegated caller cannot bind an approval",
+	);
+	assert.equal(
+		await connections.resolveCredential({ ...ownWho, org: "beta" }),
+		"",
+		"a caller of another org resolves nothing",
+	);
 	assert.equal(connectionA.state, "active");
 	assert.equal(connectionA.external_subject, "alice@corp.example");
 	assert.equal(connectionA.hosted_domain, allowedDomain);
@@ -801,18 +827,29 @@ let connectionA: Record<string, unknown>;
 		onnotice: () => {},
 	});
 	try {
-		await assert.rejects(
-			runtimeSql`DELETE FROM gw_upstream_connection WHERE id=${connectionA.id as string}`,
+		const outcome = (work: PromiseLike<unknown>) =>
+			Promise.resolve(work).then(
+				() => "executed",
+				(error: { message?: string }) => String(error.message),
+			);
+		assert.match(
+			await outcome(
+				runtimeSql`DELETE FROM gw_upstream_connection WHERE id=${connectionA.id as string}`,
+			),
 			/permission denied/,
 			"runtime-grants: the runtime role cannot DELETE a connection",
 		);
-		await assert.rejects(
-			runtimeSql`UPDATE gw_upstream_connection SET principal_id='x' WHERE id=${connectionA.id as string}`,
+		assert.match(
+			await outcome(
+				runtimeSql`UPDATE gw_upstream_connection SET principal_id='x' WHERE id=${connectionA.id as string}`,
+			),
 			/permission denied/,
 			"runtime-grants: the runtime role cannot change a connection's owner",
 		);
-		await assert.rejects(
-			runtimeSql`UPDATE gw_upstream_connection SET org='beta' WHERE id=${connectionA.id as string}`,
+		assert.match(
+			await outcome(
+				runtimeSql`UPDATE gw_upstream_connection SET org='beta' WHERE id=${connectionA.id as string}`,
+			),
 			/permission denied/,
 			"runtime-grants: the runtime role cannot change a connection's org",
 		);
@@ -1118,7 +1155,11 @@ let sendBinding = "";
 		await asA(metaCall("tools.gmail.send", sendInput)),
 	);
 	await decide(queued, "accept");
-	assert.match(await resume(asA, queued), /completed/);
+	assert.match(
+		await resume(asA, queued),
+		/completed/,
+		"upstream-401-retries-once: the retried send completes",
+	);
 	const attempts = sends().slice(before);
 	assert.equal(
 		attempts.length,
@@ -1182,7 +1223,11 @@ let sendBinding = "";
 	);
 	const changed = await connectionOf(agentA.id);
 	assert.equal(changed.id, idBefore, "a new mailbox still reuses the row");
-	assert.equal(changed.identity_version, identityBefore + 1);
+	assert.equal(
+		changed.identity_version,
+		identityBefore + 1,
+		"reconnect-identity: a new mailbox bumps identity_version",
+	);
 	const sentMid = sends().length;
 	assert.doesNotMatch(
 		await resume(asA, stale),
@@ -1201,23 +1246,93 @@ let sendBinding = "";
 	pass("reconnect-upserts-in-place-and-mailbox-change-fails-approval");
 }
 
-// ---- 8: two waiters, one token call ---------------------------------------
+// ---- 8: two waiters, one token call; a caller abort ends only its own wait --
 {
 	await owner`UPDATE gw_upstream_connection SET expires_at=now()-interval '1 hour' WHERE principal_id=${agentA.id}`;
 	const before = refreshCalls();
 	const who = { org: "alpha", subject: agentA.id, delegated: false };
-	const [one, two] = await Promise.all([
-		connections.resolveCredential(who),
-		connections.resolveCredential(who),
-	]);
-	assert.match(one, /^Bearer fx-access-/);
-	assert.equal(one, two, "both waiters get the same refreshed credential");
-	assert.equal(
-		refreshCalls() - before,
-		1,
-		"refresh-single-flight: two waiters, one token call",
+	const hold = holdRefreshes();
+	try {
+		const one = connections.resolveCredential(who);
+		while (refreshCalls() === before)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		const two = connections.resolveCredential(who);
+		// The second waiter has long reached its claim; the first token call is
+		// still parked at the provider.
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const leaving = new AbortController();
+		const third = connections.resolveCredential(who, undefined, leaving.signal);
+		leaving.abort();
+		assert.equal(
+			await third.then(
+				() => "resolved",
+				(error: { reason?: string }) => String(error.reason),
+			),
+			"cancelled",
+			"refresh-caller-abort: a leaving caller ends only its own wait",
+		);
+		const versionBefore = (await connectionOf(agentA.id)).secret_version;
+		hold.release();
+		const [first, second] = await Promise.all([one, two]);
+		assert.match(first, /^Bearer fx-access-/);
+		assert.equal(
+			first,
+			second,
+			"refresh-single-flight: both waiters get the same refreshed credential",
+		);
+		assert.equal(
+			refreshCalls() - before,
+			1,
+			"refresh-single-flight: two waiters, one token call",
+		);
+		assert.equal(
+			(await connectionOf(agentA.id)).secret_version,
+			versionBefore + 1,
+			"refresh-caller-abort: the server-side refresh finished despite a caller leaving",
+		);
+	} finally {
+		hold.release();
+		refreshHold = undefined;
+	}
+	pass("refresh-two-waiters-one-token-call-and-abort-ends-only-its-wait");
+}
+
+// ---- 8b: trash and untrash are approval-gated, typed by id --------------------
+{
+	const asAgain = asA;
+	for (const operation of ["trash", "untrash"] as const) {
+		const queued = requestIdOf(
+			await asAgain(metaCall(`tools.gmail.${operation}`, { id: "m1" })),
+		);
+		const [row] =
+			await owner`SELECT projection FROM gw_tool_approval WHERE id=${queued}`;
+		assert.equal(
+			row.projection.message,
+			"m1",
+			`gmail-${operation}: the approval projection shows the message id`,
+		);
+		const gateBefore: number = hits.length;
+		await decide(queued, "accept");
+		assert.equal(
+			hits.length,
+			gateBefore,
+			`gmail-${operation}: approval alone sends nothing`,
+		);
+		assert.match(await resume(asAgain, queued), /completed/);
+		assert.equal(hits.length, gateBefore + 1);
+		assert.match(
+			hits[hits.length - 1].path,
+			new RegExp(`/gmail/v1/users/me/messages/m1/${operation}$`),
+			`gmail-${operation}: one POST to the message's ${operation} path`,
+		);
+	}
+	await asA(metaCall("tools.gmail.listMessages", { maxResults: 2 }));
+	assert.match(
+		hits[hits.length - 1].query,
+		/maxResults=2/,
+		"gmail-list: the typed maxResults reaches the upstream query",
 	);
-	pass("refresh-two-waiters-one-token-call");
+	pass("trash-untrash-and-list-are-typed-and-gated");
 }
 
 // ---- 9: INV5 refresh rotation lost commit -> reaper -----------------------
@@ -1229,6 +1344,11 @@ const agentD = await newAgent();
 	);
 	const asD = await mcp(agentD.key);
 	const d = await connectionOf(agentD.id);
+	// An approval accepted while the connection was healthy.
+	const acceptedBeforeFailure = requestIdOf(
+		await asD(metaCall("tools.gmail.send", sendInput)),
+	);
+	await decide(acceptedBeforeFailure, "accept");
 	// The same typed request from a different connection binds differently.
 	const dSend = requestIdOf(await asD(metaCall("tools.gmail.send", sendInput)));
 	const [dRow] =
@@ -1310,6 +1430,20 @@ const agentD = await newAgent();
 			/ToolFailure/,
 		);
 		assert.equal(hits.length, hitsBefore, "zero dispatch after the reaper ran");
+		// The accepted approval cannot be claimed against a failed connection.
+		assert.doesNotMatch(await resume(asD, acceptedBeforeFailure), /completed/);
+		assert.equal(
+			(
+				await owner`SELECT state FROM gw_tool_approval WHERE id=${acceptedBeforeFailure}`
+			)[0].state,
+			"approved",
+			"approval-fails-when-connection-not-active: the claim is refused and the row stays approved",
+		);
+		assert.equal(
+			hits.length,
+			hitsBefore,
+			"approval-fails-when-connection-not-active: zero dispatch",
+		);
 	} finally {
 		await owner.unsafe(
 			"DROP TRIGGER IF EXISTS gw_block_secret_commit ON gw_upstream_connection",
