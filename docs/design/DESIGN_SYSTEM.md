@@ -3,23 +3,27 @@
 > **Canonical reference for every visual decision in Stellarc.**
 > Owned by the `design-lead` agent.
 >
-> **Where the system lives (as shipped):**
-> - **Tokens** — modular files under `ui/src/design/tokens/`
->   (`colors.css`, `typography.css`, `spacing.css`, `radius.css`, `motion.css`,
->   `fonts.css`, `base.css`), stitched by `ui/src/design/styles.css`
->   (an `@import` manifest, imported first in `main.tsx`).
-> - **Canonical component classes** — `ui/src/design/styles/components.css`
->   (the `.ol-*` primitive library: button, badge, card, input, switch, …).
-> - **App-shell + view vocabulary** — `ui/src/index.css` (the `.gv-*`, `.stat`,
->   `.gtag`, `.srow`, `.topbar`, … layout classes) plus a small **alias block**
->   at the top mapping legacy short names (`--silver`, `--green`, `--sans`) to
->   canonical tokens (`--accent`, `--ok`, `--font-sans`).
-> - **React primitives** — `ui/src/components/shell.tsx`
->   (`PageHeader`, `EmptyState`, `StatPill`, `Badge`, `PlaceholderBadge`);
->   they emit the live `.gv-*`/`.stat`/`.gtag` vocabulary.
+> **Where the system lives on this branch (`effect/v4`):**
+> - **Tokens (shipped)** — the root `DESIGN.md` spec (Graphite dark / Paper
+>   light; gate-enforced by the `design-doc-lint` CI lane) and
+>   `apps/web/src/styles/app.css`, which ports
+>   `docs/design/shell/shell.css` 1:1 and maps the tokens to Tailwind
+>   utilities via `@theme inline`.
+> - **App-shell vocabulary (shipped)** — `apps/web/src/styles/app.css`
+>   (`--chrome`, `--side`, `--view`, `--accent`, …) plus the components
+>   under `apps/web/src/components/`.
+> - **Mockup** — `docs/design/shell/` (the reference HTML/CSS shell and
+>   screenshots).
+>
+> The `ui/src/...` paths quoted in the sections below are the **v1**
+> implementation — the `b9a1b0e` redesign on `main`, kept as the record of
+> where that vocabulary shipped. They do not exist on this branch; the token
+> tables in this document are the design target, not the shipped token names.
 >
 > **Rule: never hardcode a hex — only `var(--token)`.** A new visual need is a new
-> token in `tokens/` (in **both** theme blocks) *first*, then referenced.
+>   token (in **both** theme blocks) *first*, then referenced. On this branch
+>   the rule is enforced by `shadcn/no-raw-colors` in `apps/web/.oxlintrc.json`
+>   (the `ui-design-contracts` CI lane).
 
 ---
 
