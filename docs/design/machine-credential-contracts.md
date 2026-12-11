@@ -7,11 +7,16 @@
 > is the landed in-tree reference for the sourced, pre-registered scout-doc
 > pattern; `docs/design/remote-node-preview.md` is the pending sibling on open
 > PR #380 (NEVR-862). Seams re-read on `effect/v4` at `e328c95`; every
-> file:line below is that commit's.
+> file:line below is that commit's. Transport-binding admission amendment
+> (M4) pinned 2026-12-11 (NEVR-1097, from the 2026-12-11 competitors scout
+> report NEVR-1096 and its triage; scout PR #492 → `dev` `f5639741`;
+> precedents verified at triage: Paseo v0.21.1 release note read in full,
+> #12990 body-verified). M4's surface does not exist in-tree, so it cites no
+> file:line — the M1–M3 citations are unchanged.
 
-> **What this is.** The issuance and identity halves of the machine-credential
-> doctrine, pinned as law **before the surfaces that need them exist** — the
-> F4/F5/F6 pre-registration pattern in
+> **What this is.** The issuance, identity and transport-binding-admission
+> halves of the machine-credential doctrine, pinned as law **before the
+> surfaces that need them exist** — the F4/F5/F6 pre-registration pattern in
 > [agent-view-lifecycle-contracts.md](./agent-view-lifecycle-contracts.md):
 > pin the contract first, so the day the surface lands it is born pinned.
 > ADR 0018 §10 already owns the authority half — a token is identity, not
@@ -34,8 +39,13 @@
 > 2026-12-08T18:20:41Z, +1,242/−277, "fix(server): bind /mcp/agents callers
 > with per-agent capability tokens"; body-verified, re-pulled exact at
 > triage) made machine identity per-principal and revocable at every exit.
-> Stellarc has one of the three halves pinned; the other two are
-> pre-registered here.
+> **Paseo** v0.21.1 (released 2026-12-11T09:41:27Z, release note read in
+> full) supplied the fourth law's rollback clauses five hours after v0.21.0
+> shipped #12823's transport-locality gate: #12990 (merged
+> 2026-12-11T08:32:46Z, body-verified; the #12981 QA matrix — a closed
+> issue, not a PR — is the gate's failure catalog). Stellarc has one of the
+> three halves pinned; the other two, and the transport-binding half M4
+> adds, are pre-registered here.
 
 > **How to use.** Every law carries its precedent, the seam it pre-registers
 > against, and named regression play(s) in the `credential:` namespace. The
@@ -71,7 +81,7 @@ or a delegated service credential lands, Devin's law must already be pinned,
 and the per-principal identity of every machine credential it mints must
 already be law. This doc is that pin.
 
-## M. The three laws
+## M. The laws
 
 ### M1 — Credential classes are distinct
 
@@ -189,6 +199,76 @@ identity comes from the credential's own binding. Red when any terminal
 transition leaves the old credential usable, or when a self-declared identity
 parameter is trusted.
 
+### M4 — Transport-binding admission
+
+**Precedent.** Paseo's five-hour revert. #12823 (merged 2026-12-10T07:41:14Z,
+"restrict local-credential admission to local transports") shipped in v0.21.0
+(released 2026-12-11T04:47:07Z) a gate that keyed `local-credential`
+admission on the daemon's `listen` address — a deployment property — locking
+out every non-loopback bind (Docker bridge `172.17.0.1`, LAN), passwordless
+daemons included. #12990 (merged 2026-12-11T08:32:46Z, body-verified)
+reverted it for v0.21.1 (released 2026-12-11T09:41:27Z) — "so
+`$PASEO_HOME/local-credential` (`0600`) remains purely a filesystem-protected
+secret regardless of `daemon.listen` bind address." The release note,
+verbatim: "Fixed Desktop and local CLI on `0.21.0` rejecting the daemon
+password (and blocking passwordless daemons) when `daemon.listen` uses a
+non-loopback primary address." The revert is the law: a gate that keys
+authentication on where the service listens, not where the peer connects
+from, locks out the legitimate case it was named for.
+
+**Law (three clauses, as filed by the amendment).**
+
+1. **A transport-locality admission gate keys on the peer's actual locality
+   (the connection's source), never on the service's listen address.** A
+   non-loopback listen with a local peer is the legitimate case; a
+   deployment property is not an adversarial signal.
+2. **A filesystem-protected local secret (0600, owner-scoped path) admits on
+   its protection, not on the socket's shape.** Where stronger binding is
+   needed, it is a separate credential class, not a re-keying of the
+   existing one.
+3. **The fallback invariant: a rejected or stale credential never shadows or
+   blocks the next factor.** An explicit password (or env-provided
+   equivalent) is always attempted when the primary credential is refused; a
+   factorless (passwordless) service never answers "Incorrect password" —
+   there is no password to be incorrect.
+
+**Seam.** The admission path of any local credential Stellarc ever grows — a
+daemon, a node connector, a local CLI against a service. The surface does
+not exist today: no transport-locality admission code, no local-credential
+concept anywhere in the tree, and no transport-binding lines in this doc
+before the amendment (grep-verified on the PR head — the only `local` hits
+were M1's human-class lines), so this law adds a fourth pin rather than
+re-keying an existing one. Pure pre-registration: the day a local credential
+lands, it is born with the rollback clauses already pinned. The clauses lean
+on the earlier laws — clause 2's "a separate credential class, not a
+re-keying" is M1's class discipline, and clause 3's named refusal ("no
+password configured", never a misleading "Incorrect password") is M1's rule
+that the refusal names the class.
+
+M4 carries four registered plays, as filed by the amendment.
+
+*Regression play:* `credential: admission keys on the peer, never the listen
+address` — bind a service non-loopback (Docker bridge, LAN), connect from a
+local peer presenting a valid local credential; assert admission succeeds.
+Red when the gate keys on the listen address — the #12823 shape, the exact
+failure v0.21.1 reverted.
+
+*Regression play:* `credential: a stale local credential falls back to the
+explicit password` — present a stale local credential together with a valid
+explicit password; assert authentication succeeds — the next factor is
+attempted, with no lockout loop. Red when the stale credential shadows or
+blocks the password.
+
+*Regression play:* `credential: a passwordless service never answers
+incorrect password` — authenticate against a passwordless daemon; assert the
+refusal carries the correct "no password configured" class, never
+"Incorrect password." Red when a factorless service misnames a factor it
+does not have.
+
+*Regression play:* `credential: a wrong password rejects cleanly without
+looping` — present a wrong password; assert one clean rejection and no retry
+loop. Red when a wrong password sends the auth path into a loop.
+
 ## Corrections carried from triage (NEVR-1064)
 
 So no later doc repeats them:
@@ -220,10 +300,11 @@ adds, never contradicts:
   narrowing only" — the in-house precursor of M2's bound (a delegation may
   only narrow) and of ADR 0018 decision 4's "may only narrow."
 
-ADR 0015 states nothing of credential classes as such (M1) and nothing of
-per-principal revocation at every exit (M3): its backend token is
-org-grants-shaped, and its duty table gives the daemon no revocation
-discipline. The three laws are new here.
+ADR 0015 states nothing of credential classes as such (M1), nothing of
+per-principal revocation at every exit (M3), and nothing of transport-binding
+admission (M4) — it has no `listen`/locality lines at all: its backend token
+is org-grants-shaped, and its duty table gives the daemon no revocation
+discipline. All four laws are new here.
 
 ## What ADR 0018 §10 already says (cross-referenced, never restated)
 
@@ -236,11 +317,14 @@ covered by an earlier answer keeps it until the earlier of `expires_at` and
 60 s after that answer arrived; output already authorized is not recalled. A
 regression play asserting authority "follows at the next live decision"
 asserts within those bounds, never an instantaneous recall. ADR 0018 is not
-edited by this doc.
+edited by this doc, and it states nothing of transport-binding admission
+either — its only loopback mentions are the origin check's "loopback
+development excepted" and the S1 fixture's loopback socket, neither an
+admission gate; M4 is new here as well.
 
 ## What this doc does and does not pin
 
-- It pins the three laws and pre-registers their plays. It implements
+- It pins the four laws and pre-registers their plays. It implements
   nothing: no app code, no protocol or schema change, no new dependency, no
   CI change, no test — the plays go red-when-broken at implementation time.
 - It does not amend ADR 0018, ADR 0015, the roadmap, or any sibling law doc.
