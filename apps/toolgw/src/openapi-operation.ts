@@ -24,6 +24,9 @@ type OperationPlanBase = {
 	/** The operation defines an `approval` predicate, so it may need a
 	 * decision even though its method/effect class alone would not. */
 	mayRequireApproval?: boolean;
+	/** An upstream 401 is a definite auth refusal (nothing ran): resolve a
+	 * freshly refreshed credential once and send the same request once more. */
+	retryOnUnauthorized?: boolean;
 };
 export type StaticOperationPlan = OperationPlanBase & {
 	requestMode?: undefined;
@@ -57,6 +60,14 @@ export type OperationBounds = {
 	responseBytes: number;
 	timeoutMillis: number;
 };
+/** The authenticated caller a credential is resolved for (S6): read from the
+ * per-invocation store, never from tool input. A delegated caller is flagged
+ * so a per-user resolver can refuse it. */
+export type CredentialContext = Readonly<{
+	org: string;
+	subject: string;
+	delegated: boolean;
+}>;
 type Hooks = {
 	/** Server authority only. Bind verified actor/org/delegation in this closure.
 	 * Re-evaluate current rights AND durable approval at dispatch; never echo a
@@ -68,7 +79,21 @@ type Hooks = {
 		signal: AbortSignal,
 	) => Promise<OperationDecision>;
 	/** Private server credential lookup/refresh boundary, NOT implemented auth. */
-	resolveCredential: (handle: string, signal: AbortSignal) => Promise<string>;
+	resolveCredential: (
+		handle: string,
+		signal: AbortSignal,
+		ctx?: CredentialContext,
+		options?: { refresh: true },
+	) => Promise<string>;
+	/** Host-owned wire shaping, after the credential resolves and before the
+	 * size bound (S6: the gateway builds the Gmail MIME from the approved typed
+	 * fields and the caller's own mailbox). The approval digest covers the typed
+	 * body, never this output. */
+	wireBody?: (
+		operation: string,
+		body: string | undefined,
+		ctx?: CredentialContext,
+	) => Promise<string | undefined>;
 };
 export type OperationErrorCode =
 	| "unknown_operation"
@@ -277,6 +302,10 @@ function compileOperation(
 			effectClass,
 			fixtureLoopback: p.fixtureLoopback === true,
 			limits,
+			// Only present when set, so existing plans keep their config digest.
+			...(p.retryOnUnauthorized === true
+				? { retryOnUnauthorized: true as const }
+				: {}),
 		};
 		if (p.requestMode === "cloudflare") {
 			if (
@@ -684,7 +713,7 @@ export function createOperationExecutor(
 	const limits = validateBounds(bounds);
 	// Capture server callbacks too: later mutation of the supplied object cannot
 	// substitute caller authority or credential providers during an await.
-	const { authorize, resolveCredential } = hooks;
+	const { authorize, resolveCredential, wireBody } = hooks;
 	const plans = compileRegistry(registry, limits);
 
 	type InputSource =
@@ -698,6 +727,7 @@ export function createOperationExecutor(
 		operation: string,
 		source: InputSource,
 		callerSignal?: AbortSignal,
+		ctx?: CredentialContext,
 	): Promise<OperationOutcome> {
 		const controller = new AbortController();
 		let timedOut = false;
@@ -774,44 +804,72 @@ export function createOperationExecutor(
 				if (!p.requiresApproval && !p.mayRequireApproval) fail("denied");
 				preparation = prepare(await bounded(() => source.input(signal)));
 			}
-			const credential = await bounded(() =>
-				resolveCredential(p.credential.handle, signal),
-			);
-			checkAbort();
-			if (
-				typeof credential !== "string" ||
-				!credential.trim() ||
-				bytes(credential) > 8192 ||
-				/[^\x20-\x7e]/.test(credential)
-			)
-				fail("unavailable");
-			const headers = new Headers({
-				accept: "application/json",
-				[p.credential.header]: credential,
-			});
+			const resolveBearer = async (refresh: boolean) => {
+				const value = await bounded(() =>
+					resolveCredential(
+						p.credential.handle,
+						signal,
+						ctx,
+						refresh ? { refresh: true } : undefined,
+					),
+				);
+				checkAbort();
+				if (
+					typeof value !== "string" ||
+					!value.trim() ||
+					bytes(value) > 8192 ||
+					/[^\x20-\x7e]/.test(value)
+				)
+					fail("unavailable");
+				return value;
+			};
+			let credential = await resolveBearer(false);
 			if (!preparation) fail("unavailable");
-			const { url, body, identity } = preparation;
-			if (body !== undefined) headers.set("content-type", "application/json");
-			if (
-				bytes(url.href) +
-					bytes(body ?? "") +
-					[...headers].reduce((n, [k, v]) => n + bytes(k) + bytes(v) + 4, 0) >
-				limits.requestBytes
-			)
-				fail("request_too_large");
+			const { url, identity } = preparation;
+			const preparedBody = preparation.body;
+			const body = wireBody
+				? await bounded(() => wireBody(operation, preparedBody, ctx))
+				: preparedBody;
+			checkAbort();
+			const requestHeaders = (bearer: string) => {
+				const built = new Headers({
+					accept: "application/json",
+					[p.credential.header]: bearer,
+				});
+				if (body !== undefined) built.set("content-type", "application/json");
+				if (
+					bytes(url.href) +
+						bytes(body ?? "") +
+						[...built].reduce((n, [k, v]) => n + bytes(k) + bytes(v) + 4, 0) >
+					limits.requestBytes
+				)
+					fail("request_too_large");
+				return built;
+			};
+			const firstHeaders = requestHeaders(credential);
 			const denied = await gate("dispatch", identity);
 			if (denied) return denied;
 			checkAbort();
 			dispatchedMutation = requiresDecision(identity);
-			const response = await fetch(url, {
-				method: identity.method,
-				headers,
-				body,
-				signal,
-				redirect: "error",
-				credentials: "omit",
-				referrerPolicy: "no-referrer",
-			});
+			const send = (sent: Headers) =>
+				fetch(url, {
+					method: identity.method,
+					headers: sent,
+					body,
+					signal,
+					redirect: "error",
+					credentials: "omit",
+					referrerPolicy: "no-referrer",
+				});
+			let response = await send(firstHeaders);
+			// A 401 is the upstream's definite "not authenticated": nothing ran,
+			// so one refreshed retry cannot duplicate an effect. Any other
+			// status, a timeout or a transport error is never retried.
+			if (response.status === 401 && p.retryOnUnauthorized === true) {
+				await response.body?.cancel().catch(() => {});
+				credential = await resolveBearer(true);
+				response = await send(requestHeaders(credential));
+			}
 			try {
 				const readJson = async () => {
 					const declared = response.headers.get("content-length");
@@ -910,16 +968,18 @@ export function createOperationExecutor(
 		operation: string,
 		input: unknown,
 		callerSignal?: AbortSignal,
+		ctx?: CredentialContext,
 	): Promise<OperationOutcome> {
-		return run(operation, { kind: "fixed", input }, callerSignal);
+		return run(operation, { kind: "fixed", input }, callerSignal, ctx);
 	}
 
 	async function executeWithDeferredArgs(
 		operation: string,
 		input: (signal: AbortSignal) => Promise<unknown>,
 		callerSignal?: AbortSignal,
+		ctx?: CredentialContext,
 	): Promise<OperationOutcome> {
-		return run(operation, { kind: "deferred", input }, callerSignal);
+		return run(operation, { kind: "deferred", input }, callerSignal, ctx);
 	}
 	return Object.freeze({ execute, executeWithDeferredArgs });
 }

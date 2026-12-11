@@ -53,14 +53,17 @@ import {
 	type ConfiguredIntegrationOperation,
 	cloudflareOperationBounds,
 	configuredCloudflare,
+	configuredGmail,
 	configuredIntegration,
 	configuredVantage,
 	configuredWriteFixture,
+	gmailOperationBounds,
 	publicOutput,
 } from "../../toolgw/src/integrations";
 import { cloudflareProjection } from "../../toolgw/src/integrations/cloudflare";
 import { mcpGateway } from "../../toolgw/src/mcp";
 import { createToolApprovals } from "../../toolgw/src/tool-approval";
+import { upstreamConnections } from "../../toolgw/src/upstream-connections";
 import { issuerTokens } from "./issuer-tokens";
 
 const operationsOf = (
@@ -301,17 +304,19 @@ export async function gatewayApp(
 	const writeFixture = configuredWriteFixture(env);
 	const cloudflare = configuredCloudflare(env);
 	const vantage = await configuredVantage(env);
+	const gmail = configuredGmail(env);
 	const integrations: ConfiguredIntegration[] = [
 		integration,
 		writeFixture,
 		cloudflare,
+		gmail,
 		vantage,
 	].flatMap((entry) => (entry ? [entry] : []));
 	// Canonical standard base64 of exactly 32 bytes. Approval-gated operations
 	// fail closed without it; a malformed value is refused even when unused.
 	const approvalKeyText = env.GATEWAY_APPROVAL_KEY;
 	let approvalKey: Uint8Array | undefined;
-	if (approvalKeyText !== undefined || writeFixture || cloudflare) {
+	if (approvalKeyText !== undefined || writeFixture || cloudflare || gmail) {
 		const decoded =
 			typeof approvalKeyText === "string"
 				? Buffer.from(approvalKeyText, "base64")
@@ -430,6 +435,76 @@ export async function gatewayApp(
 					finalize: (data) => publicOutput(operation, data),
 				}),
 			);
+	// Per-user OAuth upstream connections (S6). The connection key is required
+	// whenever a connection binding is configured, not only for approvals.
+	let connections: ReturnType<typeof upstreamConnections> | undefined;
+	if (gmail) {
+		const keyText = env.GATEWAY_CONNECTION_KEY;
+		const decoded =
+			typeof keyText === "string" ? Buffer.from(keyText, "base64") : undefined;
+		if (decoded?.byteLength !== 32 || decoded.toString("base64") !== keyText)
+			throw new Error("Invalid connection key configuration");
+		const endpoint = (name: string, fallback: string) => {
+			const value = env[name] ?? fallback;
+			const url = new URL(value);
+			const loopback =
+				url.protocol === "http:" &&
+				["127.0.0.1", "[::1]"].includes(url.hostname) &&
+				env.GATEWAY_GOOGLE_LOOPBACK === "1";
+			if (url.protocol !== "https:" && !loopback)
+				throw new Error("Invalid Google endpoint configuration");
+			return value;
+		};
+		connections = upstreamConnections(store, approvals, {
+			org: gmail.org,
+			key: new Uint8Array(decoded),
+			clientId: required("GATEWAY_GOOGLE_CLIENT_ID"),
+			clientSecret: required("GATEWAY_GOOGLE_CLIENT_SECRET"),
+			hostedDomains: (env.GATEWAY_GOOGLE_HOSTED_DOMAINS ?? "")
+				.split(",")
+				.map((domain) => domain.trim())
+				.filter(Boolean),
+			redirectUri: `${origin}/manage/connections/callback`,
+			endpoints: {
+				authorize: endpoint(
+					"GATEWAY_GOOGLE_AUTHORIZE",
+					"https://accounts.google.com/o/oauth2/v2/auth",
+				),
+				token: endpoint(
+					"GATEWAY_GOOGLE_TOKEN",
+					"https://oauth2.googleapis.com/token",
+				),
+				jwks: endpoint(
+					"GATEWAY_GOOGLE_JWKS",
+					"https://www.googleapis.com/oauth2/v3/certs",
+				),
+				issuer: env.GATEWAY_GOOGLE_ISSUER ?? "https://accounts.google.com",
+			},
+		});
+		gmail.attach(connections);
+		if (approvals)
+			for (const operation of gmail.operations)
+				if (
+					operation.definition.kind === "api" &&
+					operation.definition.method !== "GET"
+				)
+					writes.set(
+						operation.key,
+						approvedWrite(store, approvals, {
+							org: gmail.org,
+							scope: operation.scope,
+							connection: gmail.connection,
+							name: operation.key,
+							plan: operation.plan,
+							resolveCredential: gmail.resolveCredential,
+							limits: gmailOperationBounds,
+							perUser: gmail.perUser,
+							detail: gmail.detail,
+							wireBody: gmail.wireBody,
+							finalize: (data) => publicOutput(operation, data),
+						}),
+					);
+	}
 	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
 	const auth = gatewayAuth({
 		origin,
@@ -483,6 +558,7 @@ export async function gatewayApp(
 						? Effect.tryPromise(async () => {
 								await approvals.reconcile();
 								await approvals.recover();
+								await connections?.reap();
 							}).pipe(
 								Effect.catch(() =>
 									Effect.logWarning("approval recovery pending"),
@@ -631,6 +707,16 @@ export async function gatewayApp(
 			? { decidedBy: row.decided_by ?? null, decidedAt: row.decided_at ?? null }
 			: {}),
 	});
+	const requireManager = (p: { origin: string; permissions: string[] }) => {
+		if (p.origin !== "local" || !p.permissions.includes("manage"))
+			throw new Denied(403, "manage_required");
+	};
+	// A body that carries exactly these keys and nothing else.
+	const onlyKeys = (value: unknown, keys: readonly string[]) =>
+		!!value &&
+		typeof value === "object" &&
+		!Array.isArray(value) &&
+		Object.keys(value).sort().join() === [...keys].sort().join();
 	const onlyAction = (value: unknown, actions: readonly string[]) =>
 		!!value &&
 		typeof value === "object" &&
@@ -1100,6 +1186,39 @@ export async function gatewayApp(
 								);
 							}
 							if (
+								request.method === "GET" &&
+								(url.pathname === "/manage/connections" ||
+									url.pathname === "/manage/connections/callback")
+							) {
+								// Browser session only. Not configured: the same answer as any unknown
+								// route, before the session is read.
+								if (!connections) throw new Denied(404, "not_found");
+								const session = await auth.session(request.headers);
+								if (!session) throw new Denied(401, "sign_in_required");
+								const p = await store.fromHuman(session.user.id);
+								requireManager(p);
+								if (url.pathname === "/manage/connections")
+									return Response.json(
+										{ connections: await connections.list(p.org) },
+										{ headers },
+									);
+								// The callback's only authority is the operator's own session: the consent
+								// row is consumed first, then this principal must equal the row's
+								// operator. The result is a closed code on a fixed path, never a
+								// state-carried URL.
+								const result = await connections.callback(
+									{ id: p.id, org: p.org },
+									url.searchParams,
+								);
+								return new Response(null, {
+									status: 302,
+									headers: {
+										...headers,
+										location: `${origin}/#connections=${result}`,
+									},
+								});
+							}
+							if (
 								url.pathname === "/manage/status" &&
 								request.method === "GET"
 							) {
@@ -1182,6 +1301,39 @@ export async function gatewayApp(
 										"browser",
 									);
 									return Response.json({ decided: data.action }, { headers });
+								}
+								const connectionRoute =
+									/^\/manage\/connections\/(?:start|([^/]+)\/disconnect)$/.exec(
+										url.pathname,
+									);
+								if (connectionRoute) {
+									if (!connections) throw new Denied(404, "not_found");
+									requireManager(p);
+									if (connectionRoute[1] !== undefined) {
+										if (!onlyKeys(data, []))
+											throw new Denied(400, "invalid_action");
+										return Response.json(
+											await connections.disconnect(
+												{ id: p.id, org: p.org },
+												connectionRoute[1],
+											),
+											{ headers },
+										);
+									}
+									if (
+										!onlyKeys(data, ["agent"]) ||
+										typeof data.agent !== "string"
+									)
+										throw new Denied(400, "invalid_request");
+									return Response.json(
+										{
+											authorizeUrl: await connections.start(
+												{ id: p.id, org: p.org },
+												data.agent,
+											),
+										},
+										{ headers },
+									);
 								}
 								if (url.pathname === "/manage/agents")
 									result = { id: await store.createAgent(p.id, data.actions) };
@@ -1907,6 +2059,8 @@ export async function gatewayApp(
 		store,
 		modelShares: chatShares,
 		messagesModelShares: messagesShares,
+		/** Diagnostic accessor (the check drives the reaper directly). */
+		connections,
 		stellarcAuth,
 		/** Diagnostic accessor (the fixture reads the counter). */
 		issuerRequestAborts: () =>

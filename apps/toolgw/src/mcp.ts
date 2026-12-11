@@ -15,7 +15,10 @@ import {
 	type ConfiguredMirroredMcpIntegration,
 	publicOutput,
 } from "./integrations";
-import { createOperationExecutor } from "./openapi-operation";
+import {
+	type CredentialContext,
+	createOperationExecutor,
+} from "./openapi-operation";
 import { isPendingApproval, type PendingApproval } from "./pending-approval";
 import type { createToolApprovals } from "./tool-approval";
 import {
@@ -84,10 +87,18 @@ export function mcpGateway(
 			? [integrations as ConfiguredIntegration]
 			: [];
 	const operations = configured.flatMap((entry) => [...entry.operations]);
-	// Each integration resolves only its own credential handles.
-	const resolveCredential = async (handle: string, _signal: AbortSignal) => {
+	// Each integration resolves only its own credential handles. A per-user
+	// integration (S6) is handed the authenticated caller's `{org, subject}`
+	// from the per-invocation store: never from tool input, and a delegated
+	// caller is flagged so its resolver can refuse it. Static ones ignore it.
+	const resolveCredential = async (
+		handle: string,
+		signal: AbortSignal,
+		ctx?: CredentialContext,
+		options?: { refresh: true },
+	) => {
 		for (const entry of configured) {
-			const value = await entry.resolveCredential(handle);
+			const value = await entry.resolveCredential(handle, signal, ctx, options);
 			if (value) return value;
 		}
 		return "";
@@ -95,6 +106,22 @@ export function mcpGateway(
 	const operationsByKey = new Map(
 		operations.map((operation) => [operation.key, operation]),
 	);
+	// Host-owned wire shaping (typed Gmail send -> server-built MIME): the one
+	// integration that owns the operation shapes it.
+	const wireBodyOf = new Map(
+		configured.flatMap((entry) =>
+			"wireBody" in entry
+				? entry.operations.map(
+						(operation) => [operation.key, entry.wireBody] as const,
+					)
+				: [],
+		),
+	);
+	const credentialContext = (request: Invocation): CredentialContext => ({
+		org: request.org,
+		subject: request.subject,
+		delegated: request.delegation !== undefined,
+	});
 	const mirroredIntegrations = configured.filter(
 		(entry): entry is ConfiguredMirroredMcpIntegration => "refresh" in entry,
 	);
@@ -126,6 +153,10 @@ export function mcpGateway(
 			{ requestBytes: 8192, responseBytes: 65536, timeoutMillis: 5000 },
 			{
 				resolveCredential,
+				wireBody: async (operation, body, ctx) => {
+					const shape = wireBodyOf.get(operation);
+					return shape ? shape(operation, body, ctx) : body;
+				},
 				authorize: async (identity, phase) => {
 					const operation = operationsByKey.get(identity.operation);
 					const request = current.getStore();
@@ -303,7 +334,12 @@ export function mcpGateway(
 					})
 				: await (async () => {
 						const result = executor
-							? await executor.execute(operation.key, transportInput, signal)
+							? await executor.execute(
+									operation.key,
+									transportInput,
+									signal,
+									credentialContext(request),
+								)
 							: undefined;
 						if (result?.kind === "requiresApproval")
 							throw new ApprovalNotEnabled();
