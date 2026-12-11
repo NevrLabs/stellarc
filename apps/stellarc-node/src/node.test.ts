@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
+import { sanitizeFailureDiagnostics } from "./failure-diagnostics";
 import { executeClaimed, type NodeConfig, PlaneClient, runNode } from "./main";
 import { runTask, TranscriptFolder } from "./runner";
 
@@ -71,6 +72,56 @@ describe("TranscriptFolder", () => {
 	});
 });
 
+describe("sanitizeFailureDiagnostics (FD1 ingest law, NEVR-1099)", () => {
+	test("strips whole SGR sequences, keeps their visible text", () => {
+		expect(sanitizeFailureDiagnostics("\x1b[2mdim\x1b[0m plain")).toBe(
+			"dim plain",
+		);
+		expect(sanitizeFailureDiagnostics("\x1b[38;5;196mred\x1b[0m")).toBe("red");
+		expect(sanitizeFailureDiagnostics("\x1b[2m")).toBe("");
+	});
+
+	test("strips BEL-terminated OSC whole", () => {
+		expect(sanitizeFailureDiagnostics("a\x1b]0;title\x07b")).toBe("ab");
+	});
+
+	test("ST-terminated OSC stops at its OWN terminator, keeping the text between", () => {
+		// Two hyperlink OSC-8 wraps around literal [5m]: a matcher greedy
+		// to the LAST terminator would swallow the literal text whole.
+		expect(
+			sanitizeFailureDiagnostics(
+				"\x1b]8;;http://x\x1b\\[5m]\x1b]8;;\x1b\\tail",
+			),
+		).toBe("[5m]tail");
+	});
+
+	test("keeps literal bracket text (no ESC, no strip)", () => {
+		expect(sanitizeFailureDiagnostics("see [5m] in the log")).toBe(
+			"see [5m] in the log",
+		);
+	});
+
+	test("drops stream artifacts: carriage returns, backspaces, NUL", () => {
+		expect(sanitizeFailureDiagnostics("spin\r\x08x")).toBe("spinx");
+		expect(sanitizeFailureDiagnostics("line1\r\nline2")).toBe("line1\nline2");
+		expect(sanitizeFailureDiagnostics("a\x00b")).toBe("ab");
+	});
+
+	test("keeps tabs and newlines", () => {
+		expect(sanitizeFailureDiagnostics("a\tb\nc")).toBe("a\tb\nc");
+	});
+
+	test("consumes a sequence the harness died mid-write", () => {
+		expect(sanitizeFailureDiagnostics("dying \x1b[2")).toBe("dying ");
+		expect(sanitizeFailureDiagnostics("dying \x1b]0;never")).toBe("dying ");
+	});
+
+	test("empty and clean input pass through unchanged", () => {
+		expect(sanitizeFailureDiagnostics("")).toBe("");
+		expect(sanitizeFailureDiagnostics("plain failure")).toBe("plain failure");
+	});
+});
+
 describe("runTask (fake ACP agent)", () => {
 	test("echo prompt completes end_turn and streams the assistant reply", async () => {
 		const items: unknown[] = [];
@@ -126,6 +177,31 @@ describe("runTask (fake ACP agent)", () => {
 		const failureCode = out.failureCode as string | undefined;
 		expect(out.outcome).toBe("failed");
 		expect(failureCode).toBe("platform.harness_exited");
+	});
+
+	test("noisy crash stores a failure message with no escape fragments (FD1 play a+b)", async () => {
+		const out = await runTask({ ...TASK, prompt: "crashnoisy" }, FAKE, {
+			workdir: await workRoot(),
+			heartbeatMs: 5_000,
+			onStart: async () => {},
+			onItems: async () => {},
+			heartbeat: async () => ({ cancelled: false }),
+			onPermissionRequest: async () => {
+				throw new Error("policy-less agent never parks");
+			},
+		});
+		const failureCode = out.failureCode as string | undefined;
+		const failureMessage = out.failureMessage as string;
+		expect(out.outcome).toBe("failed");
+		expect(failureCode).toBe("platform.harness_exited");
+		// The fixture's stderr carries SGR, BEL- and ST-terminated OSC
+		// around a literal [5m]. No escape survives ingest (play a)…
+		expect(failureMessage).not.toContain("\x1b");
+		expect(failureMessage).not.toContain("\x07");
+		expect(failureMessage).toContain("harness exited (code=3");
+		// …while the visible text and the literal bracket text do (play b).
+		expect(failureMessage).toContain("dim error");
+		expect(failureMessage).toContain("[5m]");
 	});
 
 	test("cancelled heartbeat cancels a hanging agent", async () => {
@@ -253,6 +329,27 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		const outcome = finish.outcome as string;
 		expect(outcome).toBe("failed");
 		expect(failureCode).toBe("platform.harness_unavailable");
+	});
+
+	test("noisy crash finish payload carries no escape fragments (FD1 play c)", async () => {
+		calls.length = 0;
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			await config({ fake: FAKE }),
+			{ ...TASK, prompt: "crashnoisy" },
+		);
+		expect(finish.outcome).toBe("failed");
+		const finishCall = calls.find((c) => c.path === "tasks/t1/finish");
+		expect(finishCall, "the plane must receive the finish body").toBeDefined();
+		const body = (finishCall?.body ?? {}) as { failureMessage?: string };
+		const failureMessage = String(body.failureMessage ?? "");
+		// The plane stores failure_message as-is (store.ts finishTask), so
+		// this payload is the error text every surface renders: it must
+		// carry the visible text, the literal bracket text, and no escape.
+		expect(failureMessage).not.toContain("\x1b");
+		expect(failureMessage).not.toContain("\x07");
+		expect(failureMessage).toContain("dim error");
+		expect(failureMessage).toContain("[5m]");
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

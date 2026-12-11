@@ -116,6 +116,21 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 				content: { type: "text", text: t },
 			},
 		});
+	if (verb === "crashnoisy") {
+		// FD1 regression fixture (NEVR-1099): die mid-diagnostic with
+		// coloured stderr — SGR, BEL- and ST-terminated OSC around a
+		// literal [5m]. None of the escapes may survive ingest; the
+		// literal bracket text must. The exit is deferred into the write
+		// callback so the coloured bytes are in the pipe before the
+		// child dies (the runner snapshots stderrTail when the child's
+		// 'exit' fires).
+		process.stderr.write(
+			"\x1b[2mdim error\x1b[0m \x1b]0;title\x07 \x1b]8;;http://x\x1b\\[5m]\x1b]8;;\x1b\\ literal\n",
+			() => {
+				process.exit(3);
+			},
+		);
+	}
 	if (verb === "crash") process.exit(3);
 	if (verb === "refuse") return { stopReason: "refusal" };
 	if (verb === "hang") {
