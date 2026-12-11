@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import type { TransactionSql } from "postgres";
 import {
 	Denied,
 	type VerifiedIdentity,
 } from "../../../packages/core-auth/src/store";
 import {
+	type CredentialContext,
 	createOperationExecutor,
 	type OperationBounds,
 	type OperationIdentity,
@@ -73,7 +75,36 @@ export function approvedWrite(
 		connection: string;
 		name: string;
 		plan: OperationPlan;
-		resolveCredential: (handle: string, signal: AbortSignal) => Promise<string>;
+		resolveCredential: (
+			handle: string,
+			signal: AbortSignal,
+			ctx?: CredentialContext,
+			options?: { refresh: true },
+		) => Promise<string>;
+		/** Per-user upstream connection (S6). When set, the approval binding
+		 * covers the caller's own connection `(id, identity_version)` instead of
+		 * the static `connection`, and dispatch re-reads the live row inside the
+		 * claim transaction: not active, not owned, or a different identity means
+		 * the claim is refused before any dispatch. Refresh never moves it. */
+		perUser?: {
+			link: (
+				who: CredentialContext,
+			) => Promise<{ binding: string; mailbox: string } | undefined>;
+			live: (
+				tx: TransactionSql,
+				who: CredentialContext,
+			) => Promise<string | undefined>;
+		};
+		/** Decision-relevant scalars the approver must see (recipients, a
+		 * message id), derived from the frozen args by host code. Values are
+		 * clipped; message text and subject are never offered here. */
+		detail?: (args: unknown) => Record<string, string>;
+		/** Host-owned wire shaping of the approved body (see executor hooks). */
+		wireBody?: (
+			operation: string,
+			body: string | undefined,
+			ctx?: CredentialContext,
+		) => Promise<string | undefined>;
 		/** Asks an issuer identity its live decision again. Called before the
 		 * claim takes its lock; the locked recheck sees only what it returns. */
 		recheck?: (
@@ -97,8 +128,18 @@ export function approvedWrite(
 		ttlSeconds?: number;
 	},
 ) {
-	const { org, scope, connection, name, plan, resolveCredential, finalize } =
-		config;
+	const {
+		org,
+		scope,
+		connection,
+		name,
+		plan,
+		resolveCredential,
+		finalize,
+		perUser,
+		wireBody,
+		detail,
+	} = config;
 	const limits = config.limits ?? defaultLimits;
 	const ttlSeconds = config.ttlSeconds ?? 900;
 	const registry = {
@@ -110,10 +151,10 @@ export function approvedWrite(
 	const prepare = operationPreparer(registry, limits);
 	if (approvals.claimLeaseSeconds * 1000 <= limits.timeoutMillis)
 		throw new Error("Approval claim lease must exceed executor deadline");
-	const bind = (identity: OperationIdentity) => ({
+	const bind = (identity: OperationIdentity, link: string = connection) => ({
 		...identity,
 		binding: createHash("sha256")
-			.update(JSON.stringify([scope, connection, identity.binding]))
+			.update(JSON.stringify([scope, link, identity.binding]))
 			.digest("hex"),
 	});
 	const plain = (value: unknown): value is Record<string, unknown> =>
@@ -187,12 +228,31 @@ export function approvedWrite(
 			delegation,
 		);
 		if (!runId) throw new Denied(503, "write_unavailable");
+		// Per-user connection: the caller's own, or nothing. No row is queued
+		// for a caller without one, and the enqueue run is not left open.
+		let link = connection;
+		let mailbox: string | undefined;
+		if (perUser) {
+			const found = await perUser.link({
+				org,
+				subject,
+				delegated: delegation !== undefined,
+			});
+			if (!found) {
+				await store.finish(runId, "failed").catch(() => {});
+				throw new Denied(503, "write_unavailable");
+			}
+			link = found.binding;
+			mailbox = found.mailbox;
+		}
 		const projection = {
 			operation: name,
 			effectClass: result.identity.effectClass,
 			destination: plan.fixtureLoopback
 				? "loopback fixture"
 				: new URL(plan.endpoint).host,
+			...(mailbox === undefined ? {} : { mailbox }),
+			...(detail ? detail(prepared.args) : {}),
 			arguments: redact(prepared.args),
 		};
 		let created: Awaited<ReturnType<typeof approvals.enqueue>>;
@@ -207,7 +267,7 @@ export function approvedWrite(
 					request: requestId,
 					trace,
 				},
-				identity: bind(result.identity),
+				identity: bind(result.identity, link),
 				projection,
 				frozenArgs: prepared.args,
 				ttlSeconds,
@@ -252,12 +312,14 @@ export function approvedWrite(
 		const caller = options.signal;
 		let claim: ReturnType<typeof approvals.claim> | undefined;
 		let claimedIdentity: FrozenIdentity | undefined;
+		let claimedLink = connection;
 		const executor = createOperationExecutor(registry, limits, {
 			resolveCredential,
+			...(wireBody ? { wireBody } : {}),
 			authorize: async (identity, phase) => {
 				if (phase !== "dispatch" || !claimedIdentity)
 					return { kind: "deny", binding: identity.binding };
-				const frozen = bind(identity);
+				const frozen = bind(identity, claimedLink);
 				if (
 					frozen.operation !== claimedIdentity.operation ||
 					frozen.revision !== claimedIdentity.revision ||
@@ -307,7 +369,20 @@ export function approvedWrite(
 							return false;
 						const prepared = prepare(name, released.args);
 						if (prepared.kind !== "prepared") return false;
-						const frozen = bind(prepared.identity);
+						// The live connection, read inside the claim: gone,
+						// disabled, or a different mailbox fails the approval.
+						let link = connection;
+						if (perUser) {
+							const liveLink = await perUser.live(tx, {
+								org,
+								subject: row.subject,
+								delegated: false,
+							});
+							if (!liveLink) return false;
+							link = liveLink;
+						}
+						claimedLink = link;
+						const frozen = bind(prepared.identity, link);
 						if (
 							row.binding !== frozen.binding ||
 							row.requestDigest !== frozen.requestDigest ||
@@ -352,6 +427,8 @@ export function approvedWrite(
 				claimedIdentity = payload.identity;
 				return payload.args;
 			},
+			undefined,
+			{ org, subject, delegated: false },
 		);
 		// Join a claim that outlived the executor's deadline. It cannot send once
 		// the executor aborts, but a committed claim must still be settled.

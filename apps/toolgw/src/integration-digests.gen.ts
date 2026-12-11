@@ -28,6 +28,18 @@ export const integrationDigests: IntegrationDigestManifest = {
 			],
 		},
 	},
+	gmail: {
+		"2026-12-11.1": {
+			codeDigest:
+				"7ebe90d9d69ec28cf8ba8366014d217e3d3a3c85e2aea9c7e1b9ad69421e711e",
+			files: [
+				[
+					"apps/toolgw/src/integrations/gmail.ts",
+					"f4ad2344bc0b1f1ccd769a9e3c6a4c3c50b5cbcad507daeb5964f771277a5d9d",
+				],
+			],
+		},
+	},
 	resend: {
 		"2026-12-08.1": {
 			codeDigest:

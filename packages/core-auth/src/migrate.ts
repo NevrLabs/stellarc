@@ -5,6 +5,10 @@ import { gatewayAuth } from "./auth";
 import { bindIdentity } from "./database";
 import { gatewaySchema, gatewayStore } from "./store";
 import { toolApprovalSchema } from "./tool-approval-schema";
+import {
+	upstreamConnectionGrants,
+	upstreamConnectionSchema,
+} from "./upstream-connection-schema";
 
 // Owner-only CLI. Runtime never migrates or bootstraps authority.
 const ownerUrl = process.env.GATEWAY_OWNER_DATABASE_URL;
@@ -101,6 +105,11 @@ try {
 		await tx.unsafe(
 			`GRANT SELECT,INSERT,UPDATE ON gw_tool_approval TO "${role}"`,
 		);
+	});
+	await sql.begin(async (tx) => {
+		await tx`SET LOCAL lock_timeout = '2s'`;
+		await tx.unsafe(upstreamConnectionSchema);
+		await tx.unsafe(upstreamConnectionGrants(role));
 	});
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 } finally {
