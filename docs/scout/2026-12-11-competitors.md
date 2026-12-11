@@ -146,7 +146,7 @@ Dec 10 ships the session-machine family (game controllers, GitHub-style markdown
 
 **Precedents (verified, body read in full):**
 - **Multica #12486** (merged 2026-12-11T04:40:19Z, +480/−32): `sanitizeAgentDiagnostic` "strips whole ANSI sequences before it drops control bytes, so stored task errors no longer keep bare `[2m` / `[0m` fragments on any surface. … **There is no frontend colour-code stripping**"; the OSC matcher "stops an OSC sequence at its own ST terminator instead of the last one in the string"; display = fixed heading, one-sentence state, one-line non-raw reason, collapsed preformatted Technical details, Submit-again with an isolated draft ("Nothing is sent until the user clicks Create"); list rows never carry the raw error; 80-char title cap.
-- **Plane #10542** (WEB-10560, merged 11:21:51Z, +165/−13, same window): the sanitize-where-you-write law — sanitization on the response serializer while the create/update serializer wrote raw is the same defect class at a different seam.
+- **Plane #10542** (WEB-10560, merged 07:01:21Z, +165/−13, same window): the sanitize-where-you-write law — sanitization on the response serializer while the create/update serializer wrote raw is the same defect class at a different seam.
 
 **Our seams (verified at effect/v4 `5313b98e`):** `stderrTail` (apps/stellarc-node/src/runner.ts:435-437) keeps the last 2000 bytes of raw child stderr and embeds `stderrTail.slice(-500)` verbatim into `failureMessage` at runner.ts:452 (harness exit) and runner.ts:733 (prompt failure) — zero sanitize code in the tree (grep for ansi/sanitize across apps/ and packages/: no hits). `failure_message` is stored as-is and becomes the error text of every surface that renders it. The failed-run notice surface (inbox-style) does not exist in apps/web yet — the display half is pre-registration; the ingest half is a live defect today.
 
@@ -162,7 +162,7 @@ Dec 10 ships the session-machine family (game controllers, GitHub-style markdown
    - **FD3 — Sanitize where you write.** Any validation/sanitization a read path performs on stored agent-authored content (comments, descriptions, diagnostics) must be performed by the write path that stores it — the response serializer is not the boundary (Plane WEB-10560's class).
 2. At pickup, the node-side half is small and real: apply FD1 at the two embed sites (runner.ts:452/:733) — one sanitizer module, tests covering SGR, BEL- and ST-terminated OSC, and literal `[5m]` text kept. The display half (FD2) is pre-registered for when a failed-run notice surface exists in apps/web.
 3. Regression plays (red-when-broken): (a) a failure message built from stderr containing SGR/OSC sequences stores none of them; (b) literal text like `[5m]` survives; (c) a failed task's stored `failure_message` renders no escape fragments on any existing surface.
-4. Provenance: Multica #12486 (merged 2026-12-11T04:40:19Z, +480/−32, body-verified), Plane #10542 (WEB-10560, merged 2026-12-11T11:21:51Z, +165/−13, body-verified) added to the doc's source line.
+4. Provenance: Multica #12486 (merged 2026-12-11T04:40:19Z, +480/−32, body-verified), Plane #10542 (WEB-10560, merged 2026-12-11T07:01:21Z, +165/−13, body-verified) added to the doc's source line.
 5. One PR to `effect/v4`, titled `<KEY>: pin the failure-diagnostics contracts + sanitize task failure messages at ingest`. Do not merge — the review lane gates it.
 
 *Acceptance:* one new doc + the ingest sanitizer and its tests; no display/UI surface changes; no deps.
