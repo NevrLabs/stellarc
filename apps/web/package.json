@@ -32,7 +32,7 @@
 		"@playwright/test": "1.66.0",
 		"@shadcn/lint": "0.2.5",
 		"@tailwindcss/vite": "4.3.5",
-		"@tanstack/react-hotkeys": "0.35.0",
+		"@tanstack/react-hotkeys": "0.37.0",
 		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
 		"@vitejs/plugin-react": "6.3.1",
