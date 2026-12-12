@@ -125,7 +125,13 @@ export function agentsHttp(
 				}
 				if (m === "POST" && rest.join("/") === "claim") {
 					const c = yield* body(Claim, request);
-					const task = yield* store.claim(n, c.waitMs);
+					// heldTaskIds null (unparseable/oversized) is dropped the same as
+					// absent: recovery off for this claim, reaper fallback (NEVR-983).
+					const task = yield* store.claim(
+						n,
+						c.waitMs,
+						c.heldTaskIds ?? undefined,
+					);
 					return task
 						? json(200, { task })
 						: new Response(null, { status: 204 });
@@ -142,18 +148,22 @@ export function agentsHttp(
 								s.attempt,
 								s.nativeSessionId,
 								s.contextReceipt,
+								s.claimGen,
 							),
 						);
 					}
 					if (action === "heartbeat") {
 						const a = yield* body(Attempt, request);
-						return json(200, yield* store.heartbeat(n, id, a.attempt));
+						return json(
+							200,
+							yield* store.heartbeat(n, id, a.attempt, a.claimGen),
+						);
 					}
 					if (action === "items") {
 						const i = yield* body(Items, request);
 						return json(
 							200,
-							yield* store.appendItems(n, id, i.attempt, i.items),
+							yield* store.appendItems(n, id, i.attempt, i.items, i.claimGen),
 						);
 					}
 					if (action === "finish") {
