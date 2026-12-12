@@ -426,6 +426,13 @@ export interface TaskResume {
 	readonly failureCode: FailureCode;
 	readonly items: ReadonlyArray<ResumeItem>;
 	readonly omitted: number;
+	/** NEVR-938: the attempt whose MISSING items ended the chain walk — a
+	 * broken link, not the chain's fresh root (a swallowed flush, or a death
+	 * before the first one). The digest names it so the model knows what the
+	 * replay does NOT carry, instead of presenting a short read as the whole
+	 * record (Paseo #11711's read half). Absent when the walk reached a
+	 * legitimate fresh root. */
+	readonly truncated?: number;
 }
 
 export const TASK_STATUSES = [
