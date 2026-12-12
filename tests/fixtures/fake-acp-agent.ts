@@ -123,6 +123,16 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 			await new Promise((r) => setTimeout(r, 50));
 		return { stopReason: "cancelled" };
 	}
+	if (verb === "slow") {
+		// Flush-chain probe (NEVR-890): stream a chunk, then hold the
+		// session open long enough for the runner's 500 ms flush timer to
+		// fire several times before the run ends.
+		const ms = Number(rest[0] ?? 2500);
+		await say("starting");
+		await new Promise((r) => setTimeout(r, ms));
+		await say("done");
+		return { stopReason: "end_turn" };
+	}
 	if (verb === "push" || verb === "pushcrash" || verb === "pushsecret") {
 		// NEVR-199: clone the bare repo (reused across attempts), commit
 		// as the agent, push — the fact the node must attribute.

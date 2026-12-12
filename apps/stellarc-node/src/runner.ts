@@ -556,10 +556,26 @@ export async function runTask(
 	const conn = clientApp.connect(stream);
 	const agent = conn.agent;
 
-	let flushing = Promise.resolve();
+	let flushing: Promise<void> = Promise.resolve();
+	/** Items whose last send failed, re-queued for the next flush: the
+	 * plane's appendItems is seq-keyed with ON CONFLICT DO NOTHING, so a
+	 * re-send is idempotent and the plane keeps what it already accepted
+	 * (NEVR-890). */
+	let unsent: Item[] = [];
 	const flush = (final = false) => {
-		const items = folder.take(final);
-		if (items.length) flushing = flushing.then(() => hooks.onItems(items));
+		const items = unsent.concat(folder.take(final));
+		unsent = [];
+		if (items.length)
+			flushing = flushing
+				.then(() => hooks.onItems(items))
+				.catch((error: unknown) => {
+					// An items-POST failure (a 4xx from a version-skewed
+					// plane) must not kill the attempt or poison the chain:
+					// log it, re-queue the batch, and let the next flush
+					// re-send — the drive loop never sees it (NEVR-890).
+					unsent = unsent.concat(items);
+					hooks.log?.(`items flush failed: ${error}`);
+				});
 		return flushing;
 	};
 	let sessionId: string | undefined;
