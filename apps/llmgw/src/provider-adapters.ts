@@ -94,10 +94,7 @@ export type Counts = Partial<
 	>
 >;
 export type HealthClass =
-	| "request"
-	| "rejected_no_effect"
-	| "ambiguous_transient"
-	| "credential";
+	"request" | "rejected_no_effect" | "ambiguous_transient" | "credential";
 export type UsageObserver = {
 	feed(piece: Json): void;
 	finalize(): Counts | undefined;

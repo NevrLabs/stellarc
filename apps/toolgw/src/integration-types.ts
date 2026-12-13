@@ -4,12 +4,7 @@ import type { EffectClass } from "./openapi-operation";
 export type { EffectClass } from "./openapi-operation";
 
 export type Json =
-	| null
-	| boolean
-	| number
-	| string
-	| Json[]
-	| { [key: string]: Json };
+	null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export type ParameterRule = {
 	readonly required?: boolean;

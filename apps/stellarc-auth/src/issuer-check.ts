@@ -1277,7 +1277,7 @@ try {
 				} as RequestInit),
 			)
 			.then((r) => r.status);
-	const form17 = "grant_type=client_credentials&x=" + "a".repeat(17 * 1024);
+	const form17 = `grant_type=client_credentials&x=${"a".repeat(17 * 1024)}`;
 	assert.equal(
 		await tokenBody({
 			headers: { "content-type": "application/x-www-form-urlencoded" },

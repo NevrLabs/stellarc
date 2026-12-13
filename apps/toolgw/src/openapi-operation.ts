@@ -3,10 +3,7 @@ import { isIP } from "node:net";
 import { z } from "zod";
 
 export type EffectClass =
-	| "none"
-	| "reversible"
-	| "compensatable"
-	| "irreversible";
+	"none" | "reversible" | "compensatable" | "irreversible";
 type Parameter = { required?: boolean; maxChars: number };
 export type OperationMethod =
 	| "GET"

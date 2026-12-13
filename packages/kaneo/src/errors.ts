@@ -27,11 +27,7 @@ export class BadRequest extends Schema.TaggedError<BadRequest>()(
 	{ httpApiStatus: 400 },
 ) {}
 export type DomainError =
-	| Unauthorized
-	| Forbidden
-	| NotFound
-	| Conflict
-	| BadRequest;
+	Unauthorized | Forbidden | NotFound | Conflict | BadRequest;
 export const DomainErrors = [
 	Unauthorized,
 	Forbidden,
