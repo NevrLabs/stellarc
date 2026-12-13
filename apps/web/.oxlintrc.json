@@ -1,15 +1,12 @@
 {
-	"jsPlugins": [
-		"@shadcn/lint",
-		{ "name": "design-system", "specifier": "outtrue" }
-	],
+	"jsPlugins": ["@shadcn/lint", { "name": "outtrue", "specifier": "outtrue" }],
 	"settings": {
 		"shadcn": {
 			"note": "NEVR-455 design-contract pass on apps/web (day-one, blocking, no budget). Contracts live here: tune allowlists and contracts, never delete rules. Owned components in src/components/ui style themselves; the override below exempts only that directory. NEVR-475 took the pass to zero exceptions: shell vocabulary (.tl-bar.cut, .mini, .search .k) is emitted from src/styles/app.css 1:1 with docs/design/shell/shell.css, Menu owns its trigger chrome via the variant prop, and the dead prototype hooks (lgroup/backlog/mc/ph) were deleted from markup. Keep it at zero: a new entry here is a recorded decision, never a convenience.",
 			"ui": "@/components/ui"
 		},
-		"design-system": {
-			"note": "NEVR-856 — outtrue 0.2.0 as the second design-system gate (TRIAL→ADOPT: the probe's 45 findings shrank to a recorded zero in the landing PR; every error names its fix). The recommended 15-rule set runs at error in the same lint:design pass as @shadcn/lint — outtrue covers the rule classes shadcn does not (rebuilt primitives, icon-button a11y, closed variants, duplicate primitives, template classnames, wrapper contracts). primitives = src/components/ui, so wrapped-libraries passes by construction: ui/menu.tsx lives inside the primitives folder and its @base-ui/react/menu import IS the wrapper contract — no allowlist entry exists or is needed. The three no-rebuilt-primitives overrides below are the recorded decisions for all 26 raw <button> sites (shell 14, board 9, home 3) — vocabulary chrome the mockup port owns, where Button's .btn/.ghost/.pri variants would restyle the port: (1) src/components/shell/** — the shell chrome is a 1:1 port of docs/design/shell/shell.css emitted from src/styles/app.css; the rail .v, tab-strip .tab-btn/.x/.tabs-more/.newtab, sidebar .row/.ib and header .search buttons ARE that port's vocabulary. (2) src/components/board/** — the board surfaces are the mockup port class-for-class: .ib icon buttons (add ticket, prev/next month, favorite), .vtab view tabs (role=tab), .x filter-chip close; Button is already used wherever the mockup chrome fits (New ticket, Filter, Display, Today, Triage with agent). (3) src/components/home/** — the .seg inbox filter is a native fieldset group (NEVR-505 a11y) in mockup vocabulary; its buttons carry no .btn chrome by design, and the toolbar's real CTA is already Button variant=primary. Each entry turns off ONLY no-rebuilt-primitives — every other rule (including no-template-classname) still fires on these surfaces. A new entry here is a recorded decision, never a convenience.",
+		"outtrue": {
+			"note": "NEVR-856 — outtrue as the second design-system gate (TRIAL→ADOPT: the probe's 45 findings shrank to a recorded zero in the landing PR; every error names its fix). The recommended 47-rule set runs at its shipped severity in the same lint:design pass as @shadcn/lint — 46 rules at error, text-contrast at warn (the vendor's shipped warn/error split) — and outtrue covers the rule classes shadcn does not (rebuilt primitives, icon-button a11y, closed variants, duplicate primitives, template classnames, wrapper contracts). primitives = src/components/ui, so wrapped-libraries passes by construction: ui/menu.tsx lives inside the primitives folder and its @base-ui/react/menu import IS the wrapper contract — no allowlist entry exists or is needed. The three no-rebuilt-primitives overrides below are the recorded decisions for all 26 raw <button> sites (shell 14, board 9, home 3) — vocabulary chrome the mockup port owns, where Button's .btn/.ghost/.pri variants would restyle the port: (1) src/components/shell/** — the shell chrome is a 1:1 port of docs/design/shell/shell.css emitted from src/styles/app.css; the rail .v, tab-strip .tab-btn/.x/.tabs-more/.newtab, sidebar .row/.ib and header .search buttons ARE that port's vocabulary. (2) src/components/board/** — the board surfaces are the mockup port class-for-class: .ib icon buttons (add ticket, prev/next month, favorite), .vtab view tabs (role=tab), .x filter-chip close; Button is already used wherever the mockup chrome fits (New ticket, Filter, Display, Today, Triage with agent). (3) src/components/home/** — the .seg inbox filter is a native fieldset group (NEVR-505 a11y) in mockup vocabulary; its buttons carry no .btn chrome by design, and the toolbar's real CTA is already Button variant=primary. Each entry turns off ONLY no-rebuilt-primitives — every other rule (including no-template-classname) still fires on these surfaces. A new entry here is a recorded decision, never a convenience. Refresh lineage: NEVR-895 (0.2.0→0.3.0), NEVR-909 (0.3.0→0.5.0), NEVR-1122 (0.5.0→0.10.0 — 0.9.0's namespace migration: rule IDs design-system/* → outtrue/*, the jsPlugin registration name, and this settings key; the 15→47 recommended-set re-sync, each new rule entering the pass at 0.10.0 semantics; 0.9.3 shipped #38 and 0.10.0 shipped #39, the false-positive / unsafe-autofix class) — refresh-at-merge, one vehicle, each refresh re-proves the recorded zero at the new rule set; never a baseline, at any step.",
 			"primitives": "src/components/ui"
 		}
 	},
@@ -25,21 +22,53 @@
 		"shadcn/no-inline-styles": ["error"],
 		"shadcn/no-unknown-classes": ["error"],
 		"shadcn/require-static-classes": ["error"],
-		"design-system/classname-passthrough": ["error"],
-		"design-system/closed-variants": ["error"],
-		"design-system/icon-button-label": ["error"],
-		"design-system/known-tokens": ["error"],
-		"design-system/layout-only-classname": ["error"],
-		"design-system/no-duplicate-primitives": ["error"],
-		"design-system/no-important": ["error"],
-		"design-system/no-raw-values": ["error"],
-		"design-system/no-reach-in-selectors": ["error"],
-		"design-system/no-rebuilt-primitives": ["error"],
-		"design-system/no-template-classname": ["error"],
-		"design-system/one-way-imports": ["error"],
-		"design-system/prefer-shorthand": ["error"],
-		"design-system/primitive-naming": ["error"],
-		"design-system/wrapped-libraries": ["error"]
+		"outtrue/antialiased-on-root": ["error"],
+		"outtrue/aria-label-needs-role": ["error"],
+		"outtrue/classname-passthrough": ["error"],
+		"outtrue/closed-variants": ["error"],
+		"outtrue/complete-truncation": ["error"],
+		"outtrue/dark-variant-matches-theme": ["error"],
+		"outtrue/dialog-needs-name": ["error"],
+		"outtrue/font-preload-crossorigin": ["error"],
+		"outtrue/icon-button-label": ["error"],
+		"outtrue/image-needs-name": ["error"],
+		"outtrue/inert-when-invisible": ["error"],
+		"outtrue/input-16px-on-mobile": ["error"],
+		"outtrue/keyed-presence-children": ["error"],
+		"outtrue/known-tokens": ["error"],
+		"outtrue/label-in-name": ["error"],
+		"outtrue/layout-only-classname": ["error"],
+		"outtrue/lazy-motion-features": ["error"],
+		"outtrue/muted-autoplay": ["error"],
+		"outtrue/no-dangling-label": ["error"],
+		"outtrue/no-dead-variants": ["error"],
+		"outtrue/no-double-disabled": ["error"],
+		"outtrue/no-duplicate-primitives": ["error"],
+		"outtrue/no-hidden-focusable": ["error"],
+		"outtrue/no-hidden-live-region": ["error"],
+		"outtrue/no-important": ["error"],
+		"outtrue/no-link-in-button-part": ["error"],
+		"outtrue/no-measure-on-animated": ["error"],
+		"outtrue/no-number-input-for-codes": ["error"],
+		"outtrue/no-paste-block": ["error"],
+		"outtrue/no-press-when-disabled": ["error"],
+		"outtrue/no-raw-values": ["error"],
+		"outtrue/no-reach-in-selectors": ["error"],
+		"outtrue/no-rebuilt-primitives": ["error"],
+		"outtrue/no-template-classname": ["error"],
+		"outtrue/no-zoom-lock": ["error"],
+		"outtrue/one-way-imports": ["error"],
+		"outtrue/pausable-video": ["error"],
+		"outtrue/prefer-shorthand": ["error"],
+		"outtrue/primitive-naming": ["error"],
+		"outtrue/reveal-on-focus": ["error"],
+		"outtrue/text-contrast": ["warn"],
+		"outtrue/transition-covers-change": ["error"],
+		"outtrue/unique-layout-id": ["error"],
+		"outtrue/valid-transition-list": ["error"],
+		"outtrue/visible-focus": ["error"],
+		"outtrue/while-drag-needs-drag": ["error"],
+		"outtrue/wrapped-libraries": ["error"]
 	},
 	"overrides": [
 		{
@@ -52,19 +81,19 @@
 		{
 			"files": ["src/components/shell/**"],
 			"rules": {
-				"design-system/no-rebuilt-primitives": "off"
+				"outtrue/no-rebuilt-primitives": "off"
 			}
 		},
 		{
 			"files": ["src/components/board/**"],
 			"rules": {
-				"design-system/no-rebuilt-primitives": "off"
+				"outtrue/no-rebuilt-primitives": "off"
 			}
 		},
 		{
 			"files": ["src/components/home/**"],
 			"rules": {
-				"design-system/no-rebuilt-primitives": "off"
+				"outtrue/no-rebuilt-primitives": "off"
 			}
 		}
 	]

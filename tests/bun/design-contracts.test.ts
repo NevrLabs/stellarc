@@ -375,11 +375,15 @@ test("NEVR-475 catch behaviour: un-exempted surfaces redden their exact rule", (
 
 /**
  * NEVR-856 — outtrue as the second design-system gate (TRIAL→ADOPT);
- * NEVR-895 refreshed the exact pin 0.2.0 → 0.3.0 at merge and NEVR-909 took
- * it 0.3.0 → 0.5.0 (0.3.1 dropped single-export-default, 0.4.0 changed the
- * alias/no-src behaviour, 0.5.0 fixed the alias warning) — refresh-at-merge,
- * one vehicle, never a baseline; each refresh re-proved the recorded zero
- * at the new semantics: more cases recognized, same zero.
+ * NEVR-895 refreshed the exact pin 0.2.0 → 0.3.0 at merge, NEVR-909 took it
+ * 0.3.0 → 0.5.0 (0.3.1 dropped single-export-default, 0.4.0 changed the
+ * alias/no-src behaviour, 0.5.0 fixed the alias warning), and NEVR-1122 took
+ * it 0.5.0 → 0.10.0: 0.9.0 renamed the namespace (design-system/* rule IDs,
+ * the jsPlugin registration name, and settings.design-system → outtrue) and
+ * grew the recommended set 15 → 47; 0.9.3 shipped #38 and 0.10.0 shipped
+ * #39 (the false-positive / unsafe-autofix class) — refresh-at-merge, one
+ * vehicle, never a baseline; each refresh re-proved the recorded zero at
+ * the new semantics: more cases recognized, same zero.
  *
  * The scout's 45-finding probe (26 no-rebuilt-primitives + 19
  * no-template-classname) shrank to a recorded zero in this PR: the 19
@@ -414,11 +418,11 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 	};
 	expect(
 		pkg.devDependencies?.outtrue,
-		"outtrue devDependency must stay exact-pinned at 0.5.0",
-	).toBe("0.5.0");
+		"outtrue devDependency must stay exact-pinned at 0.10.0",
+	).toBe("0.10.0");
 	expect(
 		pkg.devDependencies?.oxlint,
-		"oxlint stays at 1.95.0 — inside outtrue 0.5.0's peer range (>=1.92.0 <2); do not move it for this",
+		"oxlint stays at 1.95.0 — inside outtrue 0.10.0's peer range (>=1.92.0 <2); do not move it for this",
 	).toBe("1.95.0");
 	// The second gate is dev-only tooling, like the first.
 	expect(
@@ -443,18 +447,18 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 			(p) =>
 				typeof p === "object" &&
 				p !== null &&
-				(p as { name?: string }).name === "design-system" &&
+				(p as { name?: string }).name === "outtrue" &&
 				(p as { specifier?: string }).specifier === "outtrue",
 		),
-		"the design-system jsPlugin entry must stay beside @shadcn/lint",
+		"the outtrue jsPlugin entry (0.9.0 renamed design-system → outtrue) must stay beside @shadcn/lint",
 	).toBeDefined();
 	expect(
-		cfg.settings?.["design-system"]?.primitives,
-		"primitives must stay the package-relative form src/components/ui — 0.5.0 resolves it from the nearest package.json, and a repo-root prefix (apps/web/…) trips the one-time deprecation notice (an unset path is the NEVR-855 probe artifact)",
+		cfg.settings?.outtrue?.primitives,
+		"primitives must stay the package-relative form src/components/ui — 0.10.0 resolves it from the nearest package.json (under settings.outtrue since the 0.9.0 namespace migration), and a repo-root prefix (apps/web/…) trips the one-time deprecation notice (an unset path is the NEVR-855 probe artifact)",
 	).toBe("src/components/ui");
 });
 
-test("NEVR-856 contracts: the recommended 15-rule set at error, rule-for-rule with outtrue's shipped config", () => {
+test("NEVR-856 contracts: the recommended 47-rule set at shipped severity, rule-for-rule with outtrue's shipped config", () => {
 	const cfg = readJson(CONFIG) as {
 		rules?: Record<string, unknown>;
 	};
@@ -465,21 +469,26 @@ test("NEVR-856 contracts: the recommended 15-rule set at error, rule-for-rule wi
 		rules?: Record<string, string>;
 	};
 	const shippedRules = Object.keys(shipped.rules ?? {}).map((r) =>
-		r.replace(/^design-system\//, ""),
+		r.replace(/^outtrue\//, ""),
 	);
-	expect(shippedRules.length, "outtrue recommended set is 15 rules").toBe(15);
+	expect(shippedRules.length, "outtrue recommended set is 47 rules").toBe(47);
 	const configured = Object.keys(cfg.rules ?? {})
-		.filter((r) => r.startsWith("design-system/"))
-		.map((r) => r.replace(/^design-system\//, ""))
+		.filter((r) => r.startsWith("outtrue/"))
+		.map((r) => r.replace(/^outtrue\//, ""))
 		.sort();
 	expect(configured).toEqual([...shippedRules].sort());
+	// Severity follows the vendor's shipped form per rule — the warn/error
+	// split is theirs (text-contrast is the only warn in the 0.10.0 set).
 	for (const rule of shippedRules) {
-		const setting = cfg.rules?.[`design-system/${rule}`] as
+		const setting = cfg.rules?.[`outtrue/${rule}`] as
 			| [string, ...unknown[]]
 			| string
 			| undefined;
 		const severity = Array.isArray(setting) ? setting[0] : setting;
-		expect(severity, `design-system/${rule} must be an error`).toBe("error");
+		expect(
+			severity,
+			`outtrue/${rule} must sit at its shipped severity (${shipped.rules?.[`outtrue/${rule}`]}) — the warn/error split is the vendor's shipped form`,
+		).toBe(shipped.rules?.[`outtrue/${rule}`]);
 	}
 	// The shrink-to-zero pattern (NEVR-475 precedent): no baseline counts
 	// exist on the vehicle — outtrue ships a baseline mechanism and none of
@@ -501,7 +510,7 @@ test("NEVR-856 recorded decisions: exactly three no-rebuilt-primitives surfaces,
 		overrides?: Array<{ files?: string[]; rules?: Record<string, string> }>;
 	};
 	const recorded = cfg.overrides?.filter((o) =>
-		Object.keys(o.rules ?? {}).includes("design-system/no-rebuilt-primitives"),
+		Object.keys(o.rules ?? {}).includes("outtrue/no-rebuilt-primitives"),
 	);
 	expect(recorded?.length, "exactly three recorded surfaces").toBe(3);
 	for (const surface of RECORDED_SURFACES) {
@@ -513,13 +522,13 @@ test("NEVR-856 recorded decisions: exactly three no-rebuilt-primitives surfaces,
 		expect(
 			entry?.rules,
 			`${surface} turns off ONLY no-rebuilt-primitives — every other rule (including no-template-classname) still fires there`,
-		).toEqual({ "design-system/no-rebuilt-primitives": "off" });
+		).toEqual({ "outtrue/no-rebuilt-primitives": "off" });
 	}
 	// The laws live in the config's own standard place: the settings note
 	// (oxlint rejects unknown keys inside override entries, so the recorded
 	// law text is the note, like the shadcn precedent). Every recorded
 	// surface must be named there, with the never-a-convenience law.
-	const note = String(cfg.settings?.["design-system"]?.note ?? "");
+	const note = String(cfg.settings?.outtrue?.note ?? "");
 	expect(
 		note.length,
 		"the design-system settings note must exist",
@@ -574,11 +583,11 @@ test("NEVR-856 catch behaviour: a seeded rebuilt primitive and template classnam
 			result.status,
 			`oxlint must fail on the seeded file:\n${output}`,
 		).not.toBe(0);
-		expect(output).toContain("design-system(no-rebuilt-primitives)");
+		expect(output).toContain("outtrue(no-rebuilt-primitives)");
 		expect(output).toContain(
 			"<button> rebuilds a primitive the design system already has. Use Button.",
 		);
-		expect(output).toContain("design-system(no-template-classname)");
+		expect(output).toContain("outtrue(no-template-classname)");
 		expect(output).toContain(
 			"className is built with a template literal. Compose classes with cn().",
 		);
