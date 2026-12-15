@@ -60,9 +60,7 @@ export interface MirroredMcpOperation extends IntegrationOperationBase {
 }
 
 export type IntegrationOperation =
-	| ApiOperation
-	| ApiRequestOperation
-	| MirroredMcpOperation;
+	ApiOperation | ApiRequestOperation | MirroredMcpOperation;
 
 export interface Integration {
 	readonly id: string;
