@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -375,15 +381,22 @@ test("NEVR-475 catch behaviour: un-exempted surfaces redden their exact rule", (
 
 /**
  * NEVR-856 — outtrue as the second design-system gate (TRIAL→ADOPT);
- * NEVR-895 refreshed the exact pin 0.2.0 → 0.3.0 at merge, NEVR-909 took it
+ * NEVR-895 refreshed the exact pin 0.2.0 → 0.3.0 at merge, NEVR-909 took
  * 0.3.0 → 0.5.0 (0.3.1 dropped single-export-default, 0.4.0 changed the
- * alias/no-src behaviour, 0.5.0 fixed the alias warning), and NEVR-1122 took
+ * alias/no-src behaviour, 0.5.0 fixed the alias warning), NEVR-1122 took
  * it 0.5.0 → 0.10.0: 0.9.0 renamed the namespace (design-system/* rule IDs,
  * the jsPlugin registration name, and settings.design-system → outtrue) and
  * grew the recommended set 15 → 47; 0.9.3 shipped #38 and 0.10.0 shipped
- * #39 (the false-positive / unsafe-autofix class) — refresh-at-merge, one
- * vehicle, never a baseline; each refresh re-proved the recorded zero at
- * the new semantics: more cases recognized, same zero.
+ * #39 (the false-positive / unsafe-autofix class), and NEVR-1165 took it
+ * 0.10.0 → 1.1.1 — the 1.0 crossing: 0.11.0 removed eleven rules (four of
+ * them from this set) and renamed a concentric rule this pass never
+ * carried; 1.0.0 brought the primitive rules into recommended
+ * (complete-composition, index-in-sync, no-boolean-variants, no-deprecated
+ * new here), 1.1.0 moved logical-properties, smart-punctuation and
+ * text-wrap in from opinionated, and 1.1.1 taught text-wrap to read
+ * stylesheets that arrive through @import — refresh-at-merge, one vehicle,
+ * never a baseline; each refresh re-proved the recorded zero at the new
+ * semantics: more cases recognized, same zero.
  *
  * The scout's 45-finding probe (26 no-rebuilt-primitives + 19
  * no-template-classname) shrank to a recorded zero in this PR: the 19
@@ -418,11 +431,11 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 	};
 	expect(
 		pkg.devDependencies?.outtrue,
-		"outtrue devDependency must stay exact-pinned at 0.10.0",
-	).toBe("0.10.0");
+		"outtrue devDependency must stay exact-pinned at 1.1.1",
+	).toBe("1.1.1");
 	expect(
 		pkg.devDependencies?.oxlint,
-		"oxlint stays at 1.95.0 — inside outtrue 0.10.0's peer range (>=1.92.0 <2); do not move it for this",
+		"oxlint stays at 1.95.0 — inside outtrue 1.1.1's peer range (>=1.92.0 <2); do not move it for this",
 	).toBe("1.95.0");
 	// The second gate is dev-only tooling, like the first.
 	expect(
@@ -458,7 +471,7 @@ test("NEVR-856 wiring: outtrue exact-pin, both jsPlugins in one pass, primitives
 	).toBe("src/components/ui");
 });
 
-test("NEVR-856 contracts: the recommended 47-rule set at shipped severity, rule-for-rule with outtrue's shipped config", () => {
+test("NEVR-856 contracts: the recommended 50-rule set at shipped severity, rule-for-rule with outtrue's shipped config", () => {
 	const cfg = readJson(CONFIG) as {
 		rules?: Record<string, unknown>;
 	};
@@ -471,14 +484,14 @@ test("NEVR-856 contracts: the recommended 47-rule set at shipped severity, rule-
 	const shippedRules = Object.keys(shipped.rules ?? {}).map((r) =>
 		r.replace(/^outtrue\//, ""),
 	);
-	expect(shippedRules.length, "outtrue recommended set is 47 rules").toBe(47);
+	expect(shippedRules.length, "outtrue recommended set is 50 rules").toBe(50);
 	const configured = Object.keys(cfg.rules ?? {})
 		.filter((r) => r.startsWith("outtrue/"))
 		.map((r) => r.replace(/^outtrue\//, ""))
 		.sort();
 	expect(configured).toEqual([...shippedRules].sort());
 	// Severity follows the vendor's shipped form per rule — the warn/error
-	// split is theirs (text-contrast is the only warn in the 0.10.0 set).
+	// split is theirs (text-contrast is the only warn in the 1.1.1 set).
 	for (const rule of shippedRules) {
 		const setting = cfg.rules?.[`outtrue/${rule}`] as
 			| [string, ...unknown[]]
@@ -542,8 +555,28 @@ test("NEVR-856 recorded decisions: exactly three no-rebuilt-primitives surfaces,
 	).toBe(true);
 });
 
-test("NEVR-856 catch behaviour: a seeded rebuilt primitive and template classname redden the pass", () => {
+test("NEVR-856 catch behaviour: a seeded rebuilt primitive, template classname and unwrapped heading redden the pass", () => {
 	const probe = join(APP, "src", "design-contract-probe.test-fixture.tsx");
+	// NEVR-1165 — the @import fixture for outtrue 1.1.1's fix (#44): the
+	// base sheet settles <h4> only through the importer's @import, because
+	// the plugin's stylesheet walk skips __fixtures__ folders — the sheet
+	// is invisible unless the import is followed. Before 1.1.1, text-wrap
+	// was blind to stylesheets arriving through @import and the settled
+	// heading false-positived; the <h4> assertion below holds only while
+	// that fix does.
+	const importer = join(
+		APP,
+		"src",
+		"styles",
+		"design-contract-probe.test-fixture.css",
+	);
+	const imported = join(
+		APP,
+		"src",
+		"styles",
+		"__fixtures__",
+		"design-contract-probe-base.test-fixture.css",
+	);
 	writeFileSync(
 		probe,
 		[
@@ -555,15 +588,32 @@ test("NEVR-856 catch behaviour: a seeded rebuilt primitive and template classnam
 			'\t\t\t<span className={`row ${active ? "on" : ""}`}>',
 			"\t\t\t\tseeded template classname",
 			"\t\t\t</span>",
+			"\t\t\t<h5>seeded heading that never had its wrap settled</h5>",
+			"\t\t\t<h4>seeded heading settled through the import</h4>",
 			"\t\t</div>",
 			"\t);",
 			"}",
 			"",
 		].join("\n"),
 	);
+	writeFileSync(
+		importer,
+		'@import "./__fixtures__/design-contract-probe-base.test-fixture.css";\n',
+	);
+	mkdirSync(join(APP, "src", "styles", "__fixtures__"), { recursive: true });
+	writeFileSync(
+		imported,
+		[
+			"/* reachable only through the importer above */",
+			"h4 {",
+			"\ttext-wrap: balance;",
+			"}",
+			"",
+		].join("\n"),
+	);
 	try {
-		// The probe sits at src/, outside every recorded surface, so both
-		// finding classes must fire with their remediation text.
+		// The probe sits at src/, outside every recorded surface, so every
+		// finding class must fire with its remediation text.
 		const env = { ...process.env };
 		delete env.GITHUB_ACTIONS;
 		env.SHADCN_LINT_TAILWIND_TIMEOUT = "120000";
@@ -591,7 +641,21 @@ test("NEVR-856 catch behaviour: a seeded rebuilt primitive and template classnam
 		expect(output).toContain(
 			"className is built with a template literal. Compose classes with cn().",
 		);
+		// text-wrap joined the pass in this fold (1.1.0's preset move) and
+		// 1.1.1's @import fix is load-bearing here: the unsettled <h5> must
+		// fire at error, and the <h4> whose tag the @import'd sheet settles
+		// must stay silent — at ≤1.1.0 semantics it false-positived.
+		expect(output).toContain("outtrue(text-wrap)");
+		expect(output).toContain(
+			"<h5> wraps wherever the line runs out, which can leave one word on its last line. Add text-balance, which evens out the lines of a heading.",
+		);
+		expect(output).not.toContain("<h4> wraps wherever the line runs out");
 	} finally {
 		rmSync(probe, { force: true });
+		rmSync(importer, { force: true });
+		rmSync(join(APP, "src", "styles", "__fixtures__"), {
+			recursive: true,
+			force: true,
+		});
 	}
 });

@@ -16,7 +16,7 @@ import { PRIORITY_ICONS, PRIORITY_LABELS, STATUS_ICONS } from "@/lib/icons";
 function Prio({ pri }: { pri: Priority }) {
 	return (
 		<span className={cn("prio", `prio-${pri}`)} title={PRIORITY_LABELS[pri]}>
-			<Ico n={PRIORITY_ICONS[pri]} sm />
+			<Ico n={PRIORITY_ICONS[pri]} size="sm" />
 		</span>
 	);
 }
@@ -25,7 +25,7 @@ function Who({ t }: { t: Ticket }) {
 	if (!t.who) {
 		return (
 			<span className="av empty" title="Unassigned">
-				<Ico n="user" sm />
+				<Ico n="user" size="sm" />
 			</span>
 		);
 	}
@@ -43,7 +43,7 @@ function Who({ t }: { t: Ticket }) {
 function Sti({ s }: { s: StatusId }) {
 	return (
 		<span className={cn("sti", `sti-${s}`)}>
-			<Ico n={STATUS_ICONS[s]} sm />
+			<Ico n={STATUS_ICONS[s]} size="sm" />
 		</span>
 	);
 }
@@ -87,11 +87,11 @@ function ListGroup({
 	return (
 		<div>
 			<div className="lgroup-h">
-				<Ico n="chevron-down" sm />
+				<Ico n="chevron-down" size="sm" />
 				{head}
 				<span className="n">{cards.length}</span>
 				<button type="button" className="ib" aria-label="Add ticket">
-					<Ico n="plus" sm />
+					<Ico n="plus" size="sm" />
 				</button>
 			</div>
 			{[...cards].sort(byDue).map((t) => (
@@ -138,7 +138,7 @@ function BoardBoard({
 								<span>{s.label}</span>
 								<span className="n">{cs.length}</span>
 								<button type="button" className="ib" aria-label="Add ticket">
-									<Ico n="plus" sm />
+									<Ico n="plus" size="sm" />
 								</button>
 							</div>
 							{cs.map((t) => (
@@ -194,14 +194,14 @@ function BoardBacklog({ tickets }: { tickets: Ticket[] }) {
 	return (
 		<div className="list" data-testid="backlog-body">
 			<div className="bl-note">
-				<Ico n="archive" sm />
+				<Ico n="archive" size="sm" />
 				<span>
 					{b.length} tickets not scheduled. Move one to To do to start it, or
 					let an agent triage the list.
 				</span>
 				<span className="sp" />
 				<Button size="sm">
-					<Ico n="bot" sm />
+					<Ico n="bot" size="sm" />
 					Triage with agent
 				</Button>
 			</div>
@@ -370,11 +370,11 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 				<b>November 2026</b>
 				<span className="sp" />
 				<button type="button" className="ib" aria-label="Previous month">
-					<Ico n="chevron-right" sm flip />
+					<Ico n="chevron-right" size="sm" flip />
 				</button>
 				<Button size="sm">Today</Button>
 				<button type="button" className="ib" aria-label="Next month">
-					<Ico n="chevron-right" sm />
+					<Ico n="chevron-right" size="sm" />
 				</button>
 			</div>
 			<div className="cal-grid">
@@ -510,15 +510,15 @@ export function BoardWorkspace({
 			<div className="toolbar">
 				<div className="crumbs">
 					<span>Boards</span>
-					<Ico n="chevron-right" sm />
+					<Ico n="chevron-right" size="sm" />
 					<b>{board?.label ?? boardId}</b>
 					<button type="button" className="ib star" aria-label="Favorite">
-						<Ico n="star" sm />
+						<Ico n="star" size="sm" />
 					</button>
 				</div>
 				<span className="sp" />
 				<Button variant="primary">
-					<Ico n="plus" sm />
+					<Ico n="plus" size="sm" />
 					New ticket
 				</Button>
 			</div>
@@ -533,7 +533,7 @@ export function BoardWorkspace({
 							aria-selected={v.id === bview}
 							data-testid={`bview-${v.id}`}
 						>
-							<Ico n={v.icon} sm />
+							<Ico n={v.icon} size="sm" />
 							<span>{v.label}</span>
 						</button>
 					))}
@@ -548,7 +548,7 @@ export function BoardWorkspace({
 							data-testid={`bview-${v.id}`}
 							title={v.desc}
 						>
-							<Ico n={v.icon} sm />
+							<Ico n={v.icon} size="sm" />
 							<span>{v.label}</span>
 						</button>
 					))}
@@ -560,26 +560,26 @@ export function BoardWorkspace({
 					className="vtab add"
 					title="Save the current filters as a view"
 				>
-					<Ico n="plus" sm />
+					<Ico n="plus" size="sm" />
 					<span>View</span>
 				</button>
 				<span className="sp" />
 				<div className="filterbar">
 					{chips.map(([icon, label]) => (
 						<span className="fchip" key={label}>
-							<Ico n={icon} sm />
+							<Ico n={icon} size="sm" />
 							<span>{label}</span>
 							<button type="button" className="x" aria-label="Remove filter">
-								<Ico n="x" sm />
+								<Ico n="x" size="sm" />
 							</button>
 						</span>
 					))}
 					<Button variant="ghost" size="sm">
-						<Ico n="filter" sm />
+						<Ico n="filter" size="sm" />
 						Filter
 					</Button>
 					<Button variant="ghost" size="sm">
-						<Ico n="sliders-horizontal" sm />
+						<Ico n="sliders-horizontal" size="sm" />
 						Display
 					</Button>
 				</div>

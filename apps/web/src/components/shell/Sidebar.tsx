@@ -39,7 +39,7 @@ function SidebarRow({
 			{item.status ? (
 				<span className={cn("st", item.status)} />
 			) : item.icon ? (
-				<Ico n={item.icon} sm />
+				<Ico n={item.icon} size="sm" />
 			) : null}
 			<span className="t">
 				{item.label}
@@ -71,7 +71,7 @@ function RecentFooter() {
 					title="Open here. Ctrl+click opens a new tab."
 					onClick={() => go(r.ref)}
 				>
-					<Ico n={r.icon} sm />
+					<Ico n={r.icon} size="sm" />
 					<span className="t">{r.label}</span>
 					<span className="when">{r.when}</span>
 				</button>
@@ -97,7 +97,7 @@ export function Sidebar({
 				{viewLabel}
 				<span className="acts">
 					<button type="button" className="ib" aria-label="New">
-						<Ico n="plus" sm />
+						<Ico n="plus" size="sm" />
 					</button>
 				</span>
 			</div>
@@ -106,14 +106,14 @@ export function Sidebar({
 					<div className="grp" key={s.id}>
 						{s.label && (
 							<div className="grp-h">
-								{s.icon && <Ico n={s.icon} sm />}
+								{s.icon && <Ico n={s.icon} size="sm" />}
 								<span>{s.label}</span>
 								<button
 									type="button"
 									className="ib add"
 									aria-label={`Add to ${s.label}`}
 								>
-									<Ico n="plus" sm />
+									<Ico n="plus" size="sm" />
 								</button>
 							</div>
 						)}

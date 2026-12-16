@@ -27,7 +27,7 @@ function OrgSwitcher() {
 					<span className="whitespace-nowrap font-medium">
 						{orgs[0]?.name ?? "Nevr Labs"}
 					</span>
-					<Ico n="chevron-down" sm />
+					<Ico n="chevron-down" size="sm" />
 				</>
 			}
 		>
@@ -38,7 +38,7 @@ function OrgSwitcher() {
 			))}
 			<MenuSeparator />
 			<MenuItem onClick={() => navigate({ to: "/resources" })}>
-				<Ico n="plus" sm />
+				<Ico n="plus" size="sm" />
 				New organization…
 			</MenuItem>
 		</Menu>
@@ -64,7 +64,7 @@ function Avatar() {
 			<MenuSeparator />
 			{user ? (
 				<MenuItem onClick={() => authClient.signOut()}>
-					<Ico n="arrow-up-right" sm />
+					<Ico n="arrow-up-right" size="sm" />
 					Sign out
 				</MenuItem>
 			) : (
@@ -73,7 +73,7 @@ function Avatar() {
 						authClient.signIn.magicLink({ email, callbackURL: "/" })
 					}
 				>
-					<Ico n="arrow-up-right" sm />
+					<Ico n="arrow-up-right" size="sm" />
 					Sign in (magic link)
 				</MenuItem>
 			)}
@@ -90,7 +90,7 @@ export function Header({ tabs }: { tabs: React.ReactNode }) {
 			 * control ("Search Ctrl K"), so the accessible name always
 			 * contains the visible label text. */}
 			<button type="button" className="search" data-testid="search">
-				<Ico n="search" sm />
+				<Ico n="search" size="sm" />
 				<span>Search</span>
 				<span className="k">Ctrl K</span>
 			</button>

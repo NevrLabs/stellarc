@@ -12,7 +12,7 @@ export function InboxView() {
 				<div className="it" key={n.id}>
 					<span className={cn("u", !n.unread && "no")} />
 					<span className={cn("mini", n.agent && "bot")}>
-						{n.agent ? <Ico n="bot" sm /> : n.who.slice(0, 2)}
+						{n.agent ? <Ico n="bot" size="sm" /> : n.who.slice(0, 2)}
 					</span>
 					<span className="txt">
 						<span className="who">{n.who}</span>{" "}
@@ -41,7 +41,7 @@ function ListRowLite({ t }: { t: Ticket }) {
 			</span>
 			{!t.who ? (
 				<span className="av empty">
-					<Ico n="user" sm />
+					<Ico n="user" size="sm" />
 				</span>
 			) : (
 				<span className={cn("av", t.agent && "bot")}>{t.who[0]}</span>
@@ -73,7 +73,7 @@ export function MyTicketsView({ boardId }: { boardId: string }) {
 			{lgroup(<span>Assigned to me</span>, mine)}
 			{lgroup(
 				<>
-					<Ico n="git-pull-request" sm />
+					<Ico n="git-pull-request" size="sm" />
 					<span>Waiting for my review</span>
 				</>,
 				review,
@@ -102,7 +102,7 @@ export function HomeToolbar({ activeItem }: { activeItem?: string }) {
 			</fieldset>
 			{activeItem === "mine" && (
 				<Button variant="primary" data-testid="my-tickets-cta">
-					<Ico n="plus" sm />
+					<Ico n="plus" size="sm" />
 					New ticket
 				</Button>
 			)}
