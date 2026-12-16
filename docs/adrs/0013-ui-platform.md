@@ -1,7 +1,9 @@
 # ADR 0013: UI platform — React 19 web UI in a Tauri 2 shell for web + desktop + mobile
 
-Status: **proposed** (2026-10-13). Decides how `stellarc-ui` reaches web, desktop
-(Linux/Windows/macOS), and mobile (Android/iOS) without maintaining three UIs.
+Status: **proposed** (2026-10-13; **amended 2026-12-16** — the Tauri 2.x line is
+pinned and the v3 re-charter trigger is named; see "Addendum (2026-12-16)").
+Decides how `stellarc-ui` reaches web, desktop (Linux/Windows/macOS), and
+mobile (Android/iOS) without maintaining three UIs.
 Confirms the direction already fixed by ADR 0009 §Target platforms; this ADR is
 the decision record with current evidence, alternatives scored, and explicit
 reconsideration conditions for GPUI.
@@ -18,6 +20,16 @@ target; full rewrite of the frozen UI) and Dioxus (Rust rewrite, no TS/Effect
 reuse, young ecosystem). GPUI, Flutter, Lynx, Electrobun, and Capacitor are
 assessed below; none meets web + three desktop OSes + two mobile OSes from one
 codebase at lower cost than the chosen path.
+
+**Amendment (2026-12-16):** the shell is **pinned to the Tauri 2.x line**:
+`desktop/Cargo.toml`'s `tauri = "2"` float may absorb 2.x patch and minor
+releases only (live patch line at amendment time: 2.13.1, crates.io
+`max_stable`, re-verified 2026-12-16) and must never silently absorb a 3.0.
+The **Tauri v3 re-charter trigger** is explicit: this ADR is re-evaluated at
+the earlier of (a) Tauri v3 tagging a **stable** release **and** publishing
+its migration guide, or (b) the **2027 milestone review** — whichever comes
+first; never mid-line while v3 is in alpha or beta. Context and corroborating
+evidence: "Addendum (2026-12-16)".
 
 ## Constraints this must satisfy
 
@@ -200,3 +212,64 @@ All four, not any one:
 - **Tauri issue-search counts** (76/11/11) are keyword searches over open
   issues, not a curated defect taxonomy; they size the tail, they do not
   enumerate it.
+
+## Addendum (2026-12-16): Tauri 2.x pin and the v3 re-charter trigger
+
+Written 64 days after drafting, before review landed, to close a window the
+original text could not see: Tauri's v3 line did not exist on 2026-10-13.
+Source: `docs/scout/2026-12-16-cross-platform-ui.md` (read window
+2026-12-12 → 2026-12-16); the registry and tag reads below were re-verified
+at execution on 2026-12-16.
+
+### Context (what moved since 2026-10-13)
+
+- **Tauri v3 exists, in alpha.** Tags `tauri-v3.0.0-alpha.0` through
+  `tauri-v3.0.0-alpha.7` exist on tauri-apps/tauri (no beta, no stable at
+  2026-12-16); crates.io carries the published family at α.4–α.8 — `tauri`
+  newest 3.0.0-alpha.7 / `max_stable` 2.13.1, `tauri-runtime-wry` 2.14.0 /
+  α.7, `tauri-utils` 2.11.1 / α.5, `tauri-plugin` 2.8.1 / α.5, and
+  `tauri-runtime-cef` 3.0.0-alpha.8 registry-only with no stable — and the
+  CEF runtime was rewritten onto upstream winit (tauri-apps/tauri#16773,
+  merged 2026-12-12). At the observed ~2-week alpha cadence a v3 beta lands
+  around January 2027; an ADR silent on v3 would hand the 2027 runs an
+  ambiguous charter.
+- **react-native-web 0.22.0** (npm, published 2026-12-14, `latest`, now
+  under the React Foundation at `react/react-native-web`): TypeScript
+  rewrite, ESM-only, peer dependencies requiring exactly `react ^19.0.0`,
+  `react-dom ^19.0.0`, `@types/react ^19.0.0`. That is the React this ADR
+  already chose — the Option B mobile re-charter option set (ADR 0009) stays
+  coherent, not closer.
+- **The GPUI ecosystem consolidated**: `gpui-kit` 1.0.0 (crates.io
+  2026-12-14, longbridge/gpui-kit) — a semver-committed 1.0 component kit on
+  the official standalone `gpui` 0.3.0 crates, with a named production app
+  (Longbridge Pro). The strongest alternative-shell signal yet, still not a
+  candidate for a webview-first shell: GPUI has no web or mobile target, and
+  the four reconsideration conditions below remain unfired.
+
+### Decision (this amendment)
+
+1. **The shell is pinned to the Tauri 2.x line.** `desktop/Cargo.toml`'s
+   `tauri = "2"` float stays, bounded by this ADR to 2.x releases only; it
+   must never silently absorb a 3.0. This decides Stage 0's open
+   "pin-or-float" choice: the float is conscious, and this ADR is its bound.
+2. **The v3 re-evaluation trigger:** this ADR is re-chartered at the earlier
+   of (a) Tauri v3 tagging a **stable** release **and** publishing its
+   migration guide, or (b) the **2027 milestone review** — whichever comes
+   first. Never mid-line: no re-evaluation while v3 is in alpha or beta.
+3. Stage 3's CEF checkpoint is unchanged and strictly narrower than the
+   trigger: when `tauri-runtime-cef` ships stable, re-run the Linux IME/a11y
+   verification against it — an engine swap inside the 2.x shell line, not a
+   re-charter.
+
+### Consequences
+
+- A 2027 run can quote the charter without interpretation: **Tauri 2.x is
+  the shell line**; **v3 is re-evaluated only at the named trigger**; GPUI's
+  four reconsideration conditions are the only alternative-shell re-opener,
+  and none has fired.
+- Nothing in the window re-scores any option; the scoring table stands as
+  written on 2026-10-13 (rnw 0.22.0's exact React-19 requirement confirms
+  the chosen stack rather than Option B).
+- The 2026-12-16 registry state recorded here (tauri `max_stable` 2.13.1,
+  newest 3.0.0-alpha.7; `tauri-runtime-cef` α.8 registry-only, no stable) is
+  the baseline a future re-charter diffs against.
