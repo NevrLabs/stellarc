@@ -6,6 +6,7 @@ import { ROUTE_OF } from "@/components/shell/nav";
 import { Ico } from "@/components/ui/icon";
 import { boardViewsCollection, sectionsCollection } from "@/data/collections";
 import type { BoardViewId, ViewId } from "@/fixtures/data";
+import { cn } from "@/lib/cn";
 import { closeTab, openTab, selectTab, tabsStore } from "@/state/tabs";
 
 export interface Target {
@@ -139,7 +140,7 @@ export function Tabs() {
 					return (
 						<li
 							key={tab.id}
-							className={`tab ${tab.id === activeId ? "on" : ""}`}
+							className={cn("tab", tab.id === activeId && "on")}
 							data-testid="tab"
 							title={title}
 						>
@@ -149,7 +150,7 @@ export function Tabs() {
 								aria-current={tab.id === activeId ? "page" : undefined}
 								onClick={activate}
 							>
-								<Ico n={icon} sm />
+								<Ico n={icon} size="sm" />
 								<span className="t">{title}</span>
 							</button>
 							<button
@@ -167,7 +168,7 @@ export function Tabs() {
 									if (nextActive) go(nextActive.url);
 								}}
 							>
-								<Ico n="x" sm />
+								<Ico n="x" size="sm" />
 							</button>
 						</li>
 					);
@@ -175,7 +176,7 @@ export function Tabs() {
 			</ul>
 			<button
 				type="button"
-				className={`tabs-more ${hidden > 0 ? "show" : ""}`}
+				className={cn("tabs-more", hidden > 0 && "show")}
 				data-testid="tabs-more"
 				title="All tabs"
 				onClick={() => {
@@ -187,7 +188,7 @@ export function Tabs() {
 							: track.scrollWidth;
 				}}
 			>
-				<Ico n="chevron-down" sm />
+				<Ico n="chevron-down" size="sm" />
 				<span>{hidden > 0 ? hidden : ""}</span>
 			</button>
 			<button

@@ -79,7 +79,7 @@ export function PadPage({
 					{section && (
 						<>
 							<span>{section}</span>
-							<Ico n="chevron-right" sm />
+							<Ico n="chevron-right" size="sm" />
 						</>
 					)}
 					<b>{title}</b>
@@ -89,7 +89,7 @@ export function PadPage({
 			<div className="vp">
 				<div className="pad">
 					<h1 className="pg">{title}</h1>
-					<p className="sub">
+					<p className="sub text-pretty">
 						{section ?? ""} overview. Not designed in this pass.
 					</p>
 				</div>

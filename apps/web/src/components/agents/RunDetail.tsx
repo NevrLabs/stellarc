@@ -23,7 +23,7 @@ export function RunDetail({ item }: { item: string }) {
 			<div className="toolbar">
 				<div className="crumbs">
 					<span>Agents</span>
-					<Ico n="chevron-right" sm />
+					<Ico n="chevron-right" size="sm" />
 					<b>{item}</b>
 				</div>
 				<span className="sp" />
@@ -31,7 +31,7 @@ export function RunDetail({ item }: { item: string }) {
 			<div className="vp">
 				<div className="pad">
 					<h1 className="pg">{item}</h1>
-					<p className="sub">
+					<p className="sub text-pretty">
 						Context receipt — what each attempt received. Metadata only: sizes
 						and SHA-256 prefixes, never content.
 					</p>
@@ -56,7 +56,7 @@ export function RunDetail({ item }: { item: string }) {
 						</div>
 					</div>
 					{attempts.length === 0 ? (
-						<p className="sub">No receipt recorded for this run.</p>
+						<p className="sub text-pretty">No receipt recorded for this run.</p>
 					) : (
 						attempts.map((attempt) => (
 							<section key={attempt}>
