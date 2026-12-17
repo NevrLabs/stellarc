@@ -1,0 +1,100 @@
+== versions
+wrangler 4.175.0
+node (wrangler): v22.21.1
+node (driver): v22.12.0
+2026-12-17T14:06:36Z
+== wrangler d1 create stellarc-spike-durability
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+✅ Successfully created DB 'stellarc-spike-durability' in region APAC
+Created your new D1 database.
+
+To access your new D1 Database in your Worker, add the following snippet to your configuration file:
+{
+  "d1_databases": [
+    {
+      "binding": "stellarc_spike_durability",
+      "database_name": "stellarc-spike-durability",
+      "database_id": "6e01ed94-0910-4803-8efe-6d96c6348d49"
+    }
+  ]
+}
+? Would you like Wrangler to add it on your behalf?
+🤖 Using fallback value in non-interactive context: no
+d1 uuid: 6e01ed94-0910-4803-8efe-6d96c6348d49
+== diff wrangler.jsonc wrangler.deploy.jsonc
+16c16
+<       "database_id": "00000000-0000-0000-0000-000000000000"
+---
+>       "database_id": "6e01ed94-0910-4803-8efe-6d96c6348d49"
+== wrangler deploy -c wrangler.deploy.jsonc
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+Total Upload: 4.90 KiB / gzip: 1.84 KiB
+Your Worker has access to the following bindings:
+Binding                                       Resource                  
+env.LOG (Log)                                 Durable Object            
+env.DB (stellarc-spike-durability)            D1 Database               
+env.ALARM_MS ("200")                          Environment Variable      
+
+Uploaded stellarc-spike-durability (3.68 sec)
+Deployed stellarc-spike-durability triggers (1.68 sec)
+  https://stellarc-spike-durability.raisalpwardana.workers.dev
+Current Version ID: 3b7dcd05-ecef-4732-8c9f-81f493176be8
+url: https://stellarc-spike-durability.raisalpwardana.workers.dev
+== DO namespaces for stellarc-spike-durability after deploy
+[{"id": "48c6607d794d45d6abe7c05181560455", "name": "stellarc-spike-durability_Log", "script": "stellarc-spike-durability", "class": "Log", "use_sqlite": true}]
+== parity driver against https://stellarc-spike-durability.raisalpwardana.workers.dev
+undefined:1
+<!DOCTYPE html>
+^
+
+SyntaxError: Unexpected token '<', "<!DOCTYPE "... is not valid JSON
+    at JSON.parse (<anonymous>)
+    at parseJSONFromBytes (node:internal/deps/undici/undici:5731:19)
+    at successSteps (node:internal/deps/undici/undici:5712:27)
+    at fullyReadBody (node:internal/deps/undici/undici:4609:9)
+    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async consumeBody (node:internal/deps/undici/undici:5721:7)
+    at async file:///home/rpw/ci/workerd-do-durability/driver/parity.mjs:11:15
+
+Node.js v22.12.0
+parity exit=1
+== wrangler delete stellarc-spike-durability --force
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mCould not check whether "stellarc-spike-durability" owns any Cloudflare Container applications: Unauthorized[0m
+
+  If it deployed any, they will keep running and billing after this delete.
+
+
+Successfully deleted stellarc-spike-durability
+== wrangler d1 delete stellarc-spike-durability -y
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+Resource location: remote 
+
+About to delete remote database DB 'stellarc-spike-durability' (00000000-0000-0000-0000-000000000000).
+This action is irreversible and will permanently delete all data in the database.
+
+Deleting...
+
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/<account-id>/d1/database/00000000-0000-0000-0000-000000000000) failed.[0m
+
+  The database 00000000-0000-0000-0000-000000000000 could not be found [code: 7404]
+  
+  If you think this is a bug, please open an issue at: [4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose[0m
+
+
+🪵  Logs were written to "/home/rpw/.config/.wrangler/logs/wrangler-2026-12-17_14-06-57_426.log"
+== cleanup verification (Cloudflare API)
+GET /workers/scripts/stellarc-spike-durability -> 404
+GET /workers/scripts names: ['checkerboard', 'stopwatch', 'strata-wiki']
+GET /d1/database?name=stellarc-spike-durability -> [{'uuid': '6e01ed94-0910-4803-8efe-6d96c6348d49', 'name': 'stellarc-spike-durability', 'created_at': '2026-12-17T14:06:39.137Z', 'version': 'production', 'jurisdiction': None, 'num_tables': 0, 'file_size': 8192}]
+GET /d1/database/6e01ed94-0910-4803-8efe-6d96c6348d49 -> True []
+GET /workers/durable_objects/namespaces (script=stellarc-spike-durability) -> []
+PHASE4-DONE

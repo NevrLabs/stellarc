@@ -33,7 +33,7 @@ strace (fsync probe, user-space extract of Debian pkg): strace -- version 6.1
 | `config.capnp` | workerd config for the same `src/worker.js`: DO on `localDisk` (`do-disk` disk service), `ALARM_MS` text binding, and `DB` as a `wrapped` binding over workerd's built-in `cloudflare-internal:d1-api` module whose `fetcher` is `workerd/d1-shim.js`. |
 | `workerd/d1-shim.js` | BYOC D1 backend (~60 lines): answers D1's HTTP protocol (`/query`, `/execute`, `resultsFormat`) from a DO's SQLite, batch = one transaction, `sync()` before reply. The miniflare pattern without miniflare. |
 | `driver/lib.mjs`, `driver/parity.mjs`, `driver/crash.mjs` | Concurrent writers (8 loops, every 4th seq to D1), verifier (every acked seq present, recompute sha256 of every row, `meta.count == rows`, `PRAGMA quick_check`, alarm ticks), kill -9 loop. |
-| `scripts/phase1..3.sh`, `scripts/versions.sh` | Exactly what ran on fxbuilder. |
+| `scripts/phase1..3.sh`, `scripts/phase4-cloudflare.sh`, `scripts/versions.sh` | Exactly what ran on fxbuilder. |
 
 ## Commands
 
@@ -44,6 +44,8 @@ rsync -a --exclude node_modules --exclude .data --exclude .tools --exclude resul
 ssh fxbuilder-lan 'bash ~/ci/workerd-do-durability/scripts/phase1.sh'  # npm install --prefix $PWD, smoke, parity on workerd
 ssh fxbuilder-lan 'bash ~/ci/workerd-do-durability/scripts/phase2.sh'  # crash loop (60 kills) + offline integrity_check
 ssh fxbuilder-lan 'bash ~/ci/workerd-do-durability/scripts/phase3.sh'  # private Node 22.21.1, fsync probe, wrangler dev parity, whoami
+# token + account id on stdin only, see §3
+printf '%s\n%s\n' "$CLOUDFLARE_API_TOKEN" <account-id> | ssh fxbuilder-lan 'bash ~/ci/workerd-do-durability/scripts/phase4-cloudflare.sh'
 
 # the underlying invocations
 workerd serve config.capnp --directory-path do-disk=$PWD/.data/crash --socket-addr http=127.0.0.1:18787
@@ -295,33 +297,88 @@ D1 (`wrangler dev`). The driver checks those fields; it does not diff full `meta
 Note: `scripts/phase2.sh` also tried `wrangler dev` + `whoami` on the system Node 22.12 and both
 failed on wrangler's Node floor (`results/phase2.out`); phase3 re-ran them on Node 22.21.1.
 
-## 3. Cloudflare deploy — BLOCKED (no credentials)
+## 3. Same source on real Cloudflare (workers.dev) — PASS, then deleted
 
-`wrangler whoami` on fxbuilder (`results/wrangler-whoami.txt`):
+Owner's personal Cloudflare account (account id redacted in every saved file), 2026-12-17
+14:11–14:13 UTC. Same `src/worker.js`, same `wrangler.jsonc`; the only difference is the D1
+placeholder id swapped for a freshly created spike D1 (the `diff` is in the log). No kill test.
+
+Versions: wrangler 4.175.0 on Node v22.21.1 (private `.tools`), driver on Node v22.12.0,
+compatibility date `2026-12-01`, D1 region APAC, DO `use_sqlite: true`, Version ID
+`670043c1-f88c-49e2-8a47-8828444ad461`.
+
+```bash
+# Terminus: token never on argv, never on disk; stdin line 1 = token, line 2 = account id
+printf '%s\n%s\n' "$CLOUDFLARE_API_TOKEN" <account-id> |
+  ssh fxbuilder-lan 'bash ~/ci/workerd-do-durability/scripts/phase4-cloudflare.sh'
+# inside scripts/phase4-cloudflare.sh (CLOUDFLARE_API_TOKEN/ACCOUNT_ID exported from stdin)
+wrangler d1 create stellarc-spike-durability
+sed "s/0000…0000/<new d1 uuid>/" wrangler.jsonc > wrangler.deploy.jsonc
+wrangler deploy -c wrangler.deploy.jsonc
+# wait for 20 consecutive {"ok":true} from /health, start `wrangler tail --format json`
+node driver/parity.mjs https://stellarc-spike-durability.raisalpwardana.workers.dev 400
+wrangler delete stellarc-spike-durability --force
+wrangler d1 delete stellarc-spike-durability -y -c wrangler.deploy.jsonc
+```
+
+Result (`results/parity-cloudflare.txt`, full log `results/cloudflare-run.txt`):
 
 ```
-ls: cannot access '/home/rpw/.config/.wrangler/config': No such file or directory
-
- ⛅️ wrangler 4.175.0
-────────────────────
-Getting User settings...
-You are not authenticated. Please run `wrangler login`.
-To deploy without logging in, run a command like `wrangler deploy --temporary` to use a temporary preview account.
-whoami exit=0
+{
+  "base": "https://stellarc-spike-durability.raisalpwardana.workers.dev",
+  "alarm_start": { "ok": true, "alarm_ms": 200 },
+  "acked_do": 300, "acked_d1": 100, "errors": 0, "writes_per_s": 103,
+  "do": { "rows": 300, "lost": 0, "torn": 0, "count_matches": true, "integrity": "ok" },
+  "d1": { "rows": 100, "lost": 0, "torn": 0, "success": true, "count_matches": true },
+  "ticks_before": { "n": 19, "last": 1797516779121 },
+  "ticks_after_1500ms": { "n": 28, "last": 1797516780921 },
+  "alarm_advancing": true
+}
+PARITY PASS
+parity exit=0
 ```
 
-No `CLOUDFLARE_*`/`CF_*` env vars and no `~/.config/.wrangler/config`. Per the brief, no
-credentials were requested or created. wrangler offers `wrangler deploy --temporary` (a temporary
-preview account); that creates an account identity, so it was deliberately not used. Not run:
-deploy of `stellarc-spike-durability`, driver against it, delete. To run later with a token:
-`wrangler d1 create stellarc-spike-durability` → put its id in `wrangler.jsonc` → `wrangler deploy`
-→ `node driver/parity.mjs https://stellarc-spike-durability.<subdomain>.workers.dev 400` →
-`wrangler delete` + `wrangler d1 delete`.
+(JSON reflowed here; the raw file is the driver's verbatim output.) `PRAGMA quick_check` works in
+a Cloudflare SQLite DO (`integrity: "ok"`); alarms at 200 ms advanced 9 ticks in ~1.8 s.
+`wrangler tail` during the run saw 98 events, all `ok`/200 (74 `/write`, 23 `/d1/write`, 1
+`/health`; `results/cloudflare-tail-summary.txt`) — tail samples under load, so it is not a full
+request log.
 
-## Verdict: PARTIAL — acceptable for BYOC single-node, with named conditions
+**Run history — 4 deploys, only the last one passed.** All four were cleaned up.
 
-**One codebase, two runtimes: validated** locally (workerd standalone + `wrangler dev`), not yet on
-real Cloudflare (blocked above). **workerd `localDisk` DO storage survives process crashes**: 60
+| Run | Log | Outcome |
+|-----|-----|---------|
+| 1 | `cloudflare-run-attempt1.txt` | Driver crashed on HTML: brand-new workers.dev route not yet propagated (`/health` answered once, then "There is nothing here yet"). Also `wrangler d1 delete` resolved the name through `./wrangler.jsonc` and tried the placeholder id (`7404 not found`); the spike D1 was deleted by hand via `DELETE /accounts/<id>/d1/database/6e01ed94-…` (success, then `?name=` → `[]`). Fixed: `-c wrangler.deploy.jsonc`. |
+| 2 | `cloudflare-run-attempt2.txt` | Same propagation race: one JSON `/health`, then `error code: 1042` / 404 HTML. Fixed: require 20 consecutive JSON `/health` (runs 3 and 4 needed 56 and 72 one-second probes). |
+| 3 | `cloudflare-run-attempt3.txt`, `parity-cloudflare-attempt3.txt` | **PARITY FAIL on `errors: 1`**: one `/d1/write` was not acknowledged. 300/300 DO and 99/99 acked D1 rows present, 0 lost, 0 torn, counts match, alarm advancing. The driver does not keep the failed response, so the cause is **unknown** (edge propagation vs. a D1 error on a new database). The un-acked write is not in D1 (rows = acked), so nothing was half-applied. |
+| 4 | `cloudflare-run.txt`, `parity-cloudflare.txt` | PASS as above, with `wrangler tail` attached. |
+
+Runs 1–3 used earlier revisions of `phase4-cloudflare.sh` (no/short preflight, no tail); the
+committed script is the run-4 version. Treat run 3 as real: 1 failed write in 400 on a
+minutes-old worker + D1. A client of D1 over the network must retry un-acked writes either way.
+
+Cleanup proof: after each run the script re-queried the API (end of every log), and an independent
+re-check from the Terminus host (`results/cloudflare-cleanup-verify.txt`, 14:13:34 UTC):
+
+```
+GET /workers/scripts/stellarc-spike-durability -> 404
+GET /workers/scripts ids: ["checkerboard","stopwatch","strata-wiki"]      # pre-existing, untouched
+GET /d1/database (all names): ["strata-wiki"]                            # pre-existing, untouched
+GET /workers/durable_objects/namespaces (all): []
+GET https://stellarc-spike-durability.raisalpwardana.workers.dev/health -> 404
+```
+
+`wrangler delete` removed the DO namespace with the script (no `deleted_classes` migration
+needed). It also warned `Could not check whether … owns any Cloudflare Container applications:
+Unauthorized` (token lacks the Containers scope); none were deployed. After the runs no file under
+`~/ci/workerd-do-durability` or `~/.config/.wrangler` on fxbuilder contains the token
+(`grep -rlF -f -` with the token on stdin: no matches); `wrangler.deploy.jsonc` was removed.
+
+## Verdict: acceptable for BYOC single-node, with named conditions
+
+**One codebase, two runtimes: validated** on workerd standalone, `wrangler dev` and real
+Cloudflare (workers.dev + D1 + SQLite DO), unchanged `src/worker.js` everywhere (one of four
+Cloudflare runs had 1 un-acked D1 write, cause unknown; see §3). **workerd `localDisk` DO storage survives process crashes**: 60
 random kill -9s under concurrent load lost 0 of 16,327 acknowledged writes, tore nothing, kept
 SQLite integrity, and alarms resumed every time; restarts take ~60–90 ms. That is good enough to
 back a workflow engine, a queue and a vault **on one node**, provided:
