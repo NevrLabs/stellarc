@@ -1,0 +1,4 @@
+events 98
+74 ('ok', '/write', 200)
+23 ('ok', '/d1/write', 200)
+1 ('ok', '/health', 200)

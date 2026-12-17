@@ -1,0 +1,26 @@
+== offline sqlite integrity_check (workerd stopped)
+.data/crash/stellarc-spike-durability-d1/885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite ok wal
+.data/crash/stellarc-spike-durability-d1/metadata.sqlite ok wal
+.data/crash/stellarc-spike-durability-log/61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite ok wal
+.data/crash/stellarc-spike-durability-log/metadata.sqlite ok wal
+.data/crash/stellarc-spike-durability-d1/:
+total 5564
+drwxr-xr-x 2 rpw rpw    4096 Dec 17 13:57 .
+drwxr-xr-x 4 rpw rpw    4096 Dec 17 13:56 ..
+-rw-r--r-- 1 rpw rpw 5615616 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite
+-rw-r--r-- 1 rpw rpw   32768 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite-shm
+-rw-r--r-- 1 rpw rpw       0 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite-wal
+-rw-r--r-- 1 rpw rpw    8192 Dec 17 13:57 metadata.sqlite
+-rw-r--r-- 1 rpw rpw   32768 Dec 17 13:57 metadata.sqlite-shm
+-rw-r--r-- 1 rpw rpw       0 Dec 17 13:57 metadata.sqlite-wal
+
+.data/crash/stellarc-spike-durability-log/:
+total 16664
+drwxr-xr-x 2 rpw rpw     4096 Dec 17 13:57 .
+drwxr-xr-x 4 rpw rpw     4096 Dec 17 13:56 ..
+-rw-r--r-- 1 rpw rpw 16977920 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite
+-rw-r--r-- 1 rpw rpw    32768 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite-shm
+-rw-r--r-- 1 rpw rpw        0 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite-wal
+-rw-r--r-- 1 rpw rpw     8192 Dec 17 13:57 metadata.sqlite
+-rw-r--r-- 1 rpw rpw    32768 Dec 17 13:57 metadata.sqlite-shm
+-rw-r--r-- 1 rpw rpw        0 Dec 17 13:57 metadata.sqlite-wal

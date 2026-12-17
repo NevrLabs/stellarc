@@ -1,0 +1,8 @@
+ls: cannot access '/home/rpw/.config/.wrangler/config': No such file or directory
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+Getting User settings...
+You are not authenticated. Please run `wrangler login`.
+To deploy without logging in, run a command like `wrangler deploy --temporary` to use a temporary preview account.
+whoami exit=0

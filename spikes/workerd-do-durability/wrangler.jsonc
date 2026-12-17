@@ -1,0 +1,19 @@
+{
+  // Cloudflare (managed) config for the same source config.capnp runs on workerd.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stellarc-spike-durability",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "vars": { "ALARM_MS": "200" },
+  "durable_objects": { "bindings": [{ "name": "LOG", "class_name": "Log" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Log"] }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellarc-spike-durability",
+      // Placeholder: local `wrangler dev` only. A real deploy needs `wrangler d1 create`.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

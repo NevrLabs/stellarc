@@ -1,0 +1,6 @@
+# independent re-check from Terminus host 2026-12-17T14:13:34Z, account id redacted
+GET /workers/scripts/stellarc-spike-durability -> 404
+GET /workers/scripts ids: ["checkerboard","stopwatch","strata-wiki"]
+GET /d1/database (all names): ["strata-wiki"]
+GET /workers/durable_objects/namespaces (all): []
+GET https://stellarc-spike-durability.raisalpwardana.workers.dev/health -> 404

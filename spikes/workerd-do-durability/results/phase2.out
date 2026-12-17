@@ -1,0 +1,91 @@
+== fsync probe (strace)
+strace not installed on fxcompute-01; fsync probe skipped
+== crash loop
+{"i":47,"failures":[],"ready_ms":51,"dump_ms":326,"rows_do":9673,"rows_d1":3207,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":357,"kill_after_ms":679,"exit":{"code":null,"sig":"SIGKILL"},"acked":332,"unacked":6}
+{"i":48,"failures":[],"ready_ms":57,"dump_ms":498,"rows_do":9922,"rows_d1":3290,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":365,"kill_after_ms":1150,"exit":{"code":null,"sig":"SIGKILL"},"acked":321,"unacked":4}
+{"i":49,"failures":[],"ready_ms":65,"dump_ms":445,"rows_do":10164,"rows_d1":3370,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":375,"kill_after_ms":1119,"exit":{"code":null,"sig":"SIGKILL"},"acked":479,"unacked":8}
+{"i":50,"failures":[],"ready_ms":68,"dump_ms":401,"rows_do":10527,"rows_d1":3491,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":385,"kill_after_ms":57,"exit":{"code":null,"sig":"SIGKILL"},"acked":20,"unacked":8}
+{"i":51,"failures":[],"ready_ms":57,"dump_ms":396,"rows_do":10545,"rows_d1":3497,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":390,"kill_after_ms":554,"exit":{"code":null,"sig":"SIGKILL"},"acked":228,"unacked":8}
+{"i":52,"failures":[],"ready_ms":82,"dump_ms":1545,"rows_do":10717,"rows_d1":3554,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":395,"kill_after_ms":799,"exit":{"code":null,"sig":"SIGKILL"},"acked":363,"unacked":8}
+{"i":53,"failures":[],"ready_ms":60,"dump_ms":446,"rows_do":10990,"rows_d1":3645,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":404,"kill_after_ms":1449,"exit":{"code":null,"sig":"SIGKILL"},"acked":377,"unacked":7}
+{"i":54,"failures":[],"ready_ms":54,"dump_ms":415,"rows_do":11274,"rows_d1":3739,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":415,"kill_after_ms":67,"exit":{"code":null,"sig":"SIGKILL"},"acked":0,"unacked":8}
+{"i":55,"failures":[],"ready_ms":62,"dump_ms":397,"rows_do":11275,"rows_d1":3739,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":420,"kill_after_ms":1023,"exit":{"code":null,"sig":"SIGKILL"},"acked":302,"unacked":8}
+{"i":56,"failures":[],"ready_ms":57,"dump_ms":428,"rows_do":11504,"rows_d1":3815,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":429,"kill_after_ms":584,"exit":{"code":null,"sig":"SIGKILL"},"acked":185,"unacked":8}
+{"i":57,"failures":[],"ready_ms":60,"dump_ms":506,"rows_do":11644,"rows_d1":3862,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":437,"kill_after_ms":509,"exit":{"code":null,"sig":"SIGKILL"},"acked":179,"unacked":8}
+{"i":58,"failures":[],"ready_ms":53,"dump_ms":438,"rows_do":11782,"rows_d1":3907,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":444,"kill_after_ms":1004,"exit":{"code":null,"sig":"SIGKILL"},"acked":329,"unacked":8}
+{"i":59,"failures":[],"ready_ms":66,"dump_ms":494,"rows_do":12030,"rows_d1":3990,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":454,"kill_after_ms":932,"exit":{"code":null,"sig":"SIGKILL"},"acked":426,"unacked":7}
+{"i":60,"failures":[],"ready_ms":53,"dump_ms":500,"rows_do":12351,"rows_d1":4096,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":464,"exit":{"code":0,"sig":null}}
+SUMMARY {
+  "iterations_killed": 60,
+  "data_dir": "/home/rpw/ci/workerd-do-durability/.data/crash",
+  "acked_total": 16327,
+  "acked_do": 12246,
+  "acked_d1": 4081,
+  "unacked_inflight_at_kill": 450,
+  "lost_total_final": 0,
+  "max_lost_any_iteration": 0,
+  "torn_any_iteration": 0,
+  "integrity_not_ok": 0,
+  "alarm_not_resumed": [],
+  "ready_ms": {
+    "min": 50,
+    "p50": 57,
+    "max": 90
+  },
+  "max_dump_ms": 1545,
+  "final_rows": {
+    "do": 12351,
+    "d1": 4096
+  },
+  "failing_iterations": []
+}
+CRASH PASS
+crash exit=0
+== offline sqlite integrity_check (workerd stopped)
+== offline sqlite integrity_check (workerd stopped)
+.data/crash/stellarc-spike-durability-d1/885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite ok wal
+.data/crash/stellarc-spike-durability-d1/metadata.sqlite ok wal
+.data/crash/stellarc-spike-durability-log/61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite ok wal
+.data/crash/stellarc-spike-durability-log/metadata.sqlite ok wal
+.data/crash/stellarc-spike-durability-d1/:
+total 5564
+drwxr-xr-x 2 rpw rpw    4096 Dec 17 13:57 .
+drwxr-xr-x 4 rpw rpw    4096 Dec 17 13:56 ..
+-rw-r--r-- 1 rpw rpw 5615616 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite
+-rw-r--r-- 1 rpw rpw   32768 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite-shm
+-rw-r--r-- 1 rpw rpw       0 Dec 17 13:57 885a1a21d6868465807b0128695a91e6930e2b896a6b41396f34d0c45ca81fa5.sqlite-wal
+-rw-r--r-- 1 rpw rpw    8192 Dec 17 13:57 metadata.sqlite
+-rw-r--r-- 1 rpw rpw   32768 Dec 17 13:57 metadata.sqlite-shm
+-rw-r--r-- 1 rpw rpw       0 Dec 17 13:57 metadata.sqlite-wal
+
+.data/crash/stellarc-spike-durability-log/:
+total 16664
+drwxr-xr-x 2 rpw rpw     4096 Dec 17 13:57 .
+drwxr-xr-x 4 rpw rpw     4096 Dec 17 13:56 ..
+-rw-r--r-- 1 rpw rpw 16977920 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite
+-rw-r--r-- 1 rpw rpw    32768 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite-shm
+-rw-r--r-- 1 rpw rpw        0 Dec 17 13:57 61ca09aa51f71f45da49cfa708b0d76f3d41ab6978fc01cc1ba95ab76a9446fc.sqlite-wal
+-rw-r--r-- 1 rpw rpw     8192 Dec 17 13:57 metadata.sqlite
+-rw-r--r-- 1 rpw rpw    32768 Dec 17 13:57 metadata.sqlite-shm
+-rw-r--r-- 1 rpw rpw        0 Dec 17 13:57 metadata.sqlite-wal
+== wrangler dev parity
+file:///home/rpw/ci/workerd-do-durability/driver/lib.mjs:82
+  throw new Error(`not ready after ${timeoutMs}ms`);
+        ^
+
+Error: not ready after 60000ms
+    at waitReady (file:///home/rpw/ci/workerd-do-durability/driver/lib.mjs:82:9)
+    at async file:///home/rpw/ci/workerd-do-durability/driver/parity.mjs:10:1
+
+Node.js v22.12.0
+parity exit=1
+scripts/phase2.sh: line 47: kill: (1852692) - No such process
+Wrangler requires at least Node.js v22.19.0. You are using v22.12.0. Please update your version of Node.js.
+
+Consider using a Node.js version manager such as https://volta.sh/ or https://github.com/nvm-sh/nvm.
+== cloudflare auth probe
+Wrangler requires at least Node.js v22.19.0. You are using v22.12.0. Please update your version of Node.js.
+
+Consider using a Node.js version manager such as https://volta.sh/ or https://github.com/nvm-sh/nvm.
+whoami exit=1
+PHASE2-DONE
