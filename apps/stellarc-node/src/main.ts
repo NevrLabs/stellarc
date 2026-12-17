@@ -119,7 +119,10 @@ export async function executeClaimed(
 	task: TaskDescriptor,
 	log: (m: string) => void = () => {},
 ): Promise<Finish> {
-	const base = { attempt: task.attempt };
+	// Every report for this attempt carries the claim generation (NEVR-983):
+	// a redelivery bumps it, and the plane's CAS rejects a superseded
+	// generation's late reports.
+	const base = { attempt: task.attempt, claimGen: task.claimGen };
 	const harness = config.harnesses[task.agent.harness];
 	const workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let finish: Finish;
@@ -200,6 +203,14 @@ export async function runNode(
 		`connected to ${config.server}; harnesses: ${Object.keys(config.harnesses).join(", ")}`,
 	);
 	const running = new Set<Promise<unknown>>();
+	// Held-task report (NEVR-983, Multica #12061 / MUL-10604 pattern): every
+	// task id this node holds — in flight plus terminal reports still in
+	// delivery (the running set's lifecycle). The plane redelivers its
+	// claimed-but-unheld tasks: a claim whose response never reached this
+	// node is never added here, so the NEXT claim reports the list without it
+	// — that is the redelivery signal. Removed when the finish report
+	// completes (or fails): the plane's reaper owns anything after that.
+	const held = new Set<string>();
 	let backoff = 1000;
 	while (!options.signal?.aborted) {
 		if (running.size >= config.concurrency) {
@@ -210,7 +221,7 @@ export async function runNode(
 		try {
 			claimed = await plane.call<{ task: TaskDescriptor }>(
 				"claim",
-				{ waitMs: 20000 },
+				{ waitMs: 20000, heldTaskIds: [...held] },
 				options.signal,
 			);
 			backoff = 1000;
@@ -223,6 +234,7 @@ export async function runNode(
 		}
 		if (!claimed) continue;
 		const { task } = claimed;
+		held.add(task.id);
 		log(
 			`task ${task.id} attempt ${task.attempt} → ${task.agent.name} (${task.agent.harness})`,
 		);
@@ -233,7 +245,10 @@ export async function runNode(
 				),
 			)
 			.catch((error) => log(`task ${task.id} report failed: ${error}`))
-			.finally(() => running.delete(p));
+			.finally(() => {
+				held.delete(task.id);
+				running.delete(p);
+			});
 		running.add(p);
 	}
 	await Promise.allSettled(running);
