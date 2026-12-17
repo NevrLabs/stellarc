@@ -110,6 +110,126 @@ describe("runTask (fake ACP agent)", () => {
 		const failureCode = out.failureCode as string | undefined;
 		expect(out.outcome).toBe("failed");
 		expect(failureCode).toBe("agent_error.refusal");
+		expect(out.stopReason).toBe("refusal");
+	});
+
+	// NEVR-1127 — harness-completion contracts (docs/design/
+	// harness-completion-contracts.md). The fake agent's "stop <reason>" verb
+	// narrates first, then stops with the requested reason ("none" omits the
+	// field). Every play drives the real runTask wire path — the fake ACP
+	// harness over the real SDK client — so what these assert is the outcome
+	// the plane would receive through the one STOP map (runner.ts:64-82)
+	// consumed at its single call site (:717).
+	test("harness-completion: max_tokens stops fail with agent_error.max_tokens, never completed", async () => {
+		const out = await runTask({ ...TASK, prompt: "stop max_tokens" }, FAKE, {
+			workdir: await workRoot(),
+			heartbeatMs: 5_000,
+			onStart: async () => {},
+			onItems: async () => {},
+			heartbeat: async () => ({ cancelled: false }),
+			onPermissionRequest: async () => {
+				throw new Error("policy-less agent never parks");
+			},
+		});
+		expect(out).toEqual({
+			outcome: "failed",
+			stopReason: "max_tokens",
+			failureCode: "agent_error.max_tokens",
+		});
+	});
+
+	test("harness-completion: max_turn_requests stops fail with agent_error.max_turn_requests, never completed", async () => {
+		const out = await runTask(
+			{ ...TASK, prompt: "stop max_turn_requests" },
+			FAKE,
+			{
+				workdir: await workRoot(),
+				heartbeatMs: 5_000,
+				onStart: async () => {},
+				onItems: async () => {},
+				heartbeat: async () => ({ cancelled: false }),
+				onPermissionRequest: async () => {
+					throw new Error("policy-less agent never parks");
+				},
+			},
+		);
+		expect(out).toEqual({
+			outcome: "failed",
+			stopReason: "max_turn_requests",
+			failureCode: "agent_error.max_turn_requests",
+		});
+	});
+
+	test("harness-completion: an unknown stopReason fails closed via the fallback (agent_error.prompt_failed)", async () => {
+		const out = await runTask(
+			{ ...TASK, prompt: "stop bogus_unplanned_reason" },
+			FAKE,
+			{
+				workdir: await workRoot(),
+				heartbeatMs: 5_000,
+				onStart: async () => {},
+				onItems: async () => {},
+				heartbeat: async () => ({ cancelled: false }),
+				onPermissionRequest: async () => {
+					throw new Error("policy-less agent never parks");
+				},
+			},
+		);
+		expect(out).toEqual({
+			outcome: "failed",
+			stopReason: "bogus_unplanned_reason",
+			failureCode: "agent_error.prompt_failed",
+		});
+	});
+
+	test("harness-completion: a missing stopReason fails closed with agent_error.prompt_failed", async () => {
+		const out = await runTask({ ...TASK, prompt: "stop none" }, FAKE, {
+			workdir: await workRoot(),
+			heartbeatMs: 5_000,
+			onStart: async () => {},
+			onItems: async () => {},
+			heartbeat: async () => ({ cancelled: false }),
+			onPermissionRequest: async () => {
+				throw new Error("policy-less agent never parks");
+			},
+		});
+		const failureCode = out.failureCode as string | undefined;
+		expect(out.outcome).toBe("failed");
+		expect(failureCode).toBe("agent_error.prompt_failed");
+		// No reason named at all — and the run still fails: a harness that
+		// cannot say why it stopped has not succeeded.
+		expect(out.stopReason).toBeUndefined();
+	});
+
+	test("harness-completion: narration before a failed stop is transcript, never a completed run's result", async () => {
+		const items: unknown[] = [];
+		const out = await runTask({ ...TASK, prompt: "stop refusal" }, FAKE, {
+			workdir: await workRoot(),
+			heartbeatMs: 5_000,
+			onStart: async () => {},
+			onItems: async (batch) => {
+				items.push(...batch);
+			},
+			heartbeat: async () => ({ cancelled: false }),
+			onPermissionRequest: async () => {
+				throw new Error("policy-less agent never parks");
+			},
+		});
+		const failureCode = out.failureCode as string | undefined;
+		// The interim narration DID stream — it is transcript, kept as what
+		// happened. But the run it preceded failed, so there is no completed
+		// run whose delivered result it could be laundered into (the
+		// Multica #12603 failure mode).
+		const narration = items
+			.map((i) => i as { kind: string; body: unknown })
+			.filter((i) => i.kind === "message")
+			.map((i) => i.body as { role: string })
+			.filter((b) => b.role === "assistant");
+		expect(narration).toHaveLength(1);
+		expect(text(narration[0])).toBe("interim narration before the stop");
+		expect(out.outcome).toBe("failed");
+		expect(failureCode).toBe("agent_error.refusal");
+		expect(out.stopReason).toBe("refusal");
 	});
 
 	test("harness crash maps to platform.harness_exited", async () => {
