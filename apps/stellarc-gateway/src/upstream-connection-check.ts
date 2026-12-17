@@ -16,7 +16,11 @@ import {
 	upstreamConnectionSchema,
 } from "../../../packages/core-auth/src/upstream-connection-schema";
 import { gmail } from "../../toolgw/src/integrations/gmail";
-import { gatewayApp } from "./main";
+import {
+	type UpstreamConnectionConfig,
+	upstreamConnections,
+} from "../../toolgw/src/upstream-connections";
+import { gatewayApp, maintenanceTick } from "./main";
 
 // S6 fixture half. ONE loopback Bun.serve stands in for every external
 // endpoint (OAuth authorize, token, refresh, JWKS, the Gmail-like API and the
@@ -1222,6 +1226,60 @@ let sendBinding = "";
 	sendMode = "ok";
 	pass("upstream-401-retries-once-and-other-refusals-never-retry");
 }
+{
+	// PR489-R1-2: a 401 is a definite refusal — nothing ran — so when the
+	// refreshed credential then cannot be resolved, the approval settles
+	// failed, never outcome_unknown: the operator is never asked to
+	// reconcile a send that certainly did not happen.
+	sendMode = "unauthorized-once";
+	unauthorizedServed = 0;
+	refreshMode = "invalid_grant";
+	const before = sends().length;
+	const refreshesBefore = refreshCalls();
+	const queued = requestIdOf(
+		await asA(metaCall("tools.gmail.send", sendInput)),
+	);
+	await decide(queued, "accept");
+	const answer = await resume(asA, queued);
+	assert.doesNotMatch(
+		answer,
+		/outcome-unknown/,
+		"upstream-401-refresh-failure: never outcome_unknown",
+	);
+	assert.doesNotMatch(answer, /completed/);
+	assert.equal(
+		sends().length - before,
+		1,
+		"upstream-401-refresh-failure: exactly one attempt (the refused 401)",
+	);
+	assert.equal(
+		refreshCalls() - refreshesBefore,
+		1,
+		"upstream-401-refresh-failure: one refresh was attempted",
+	);
+	assert.equal(
+		(await owner`SELECT state FROM gw_tool_approval WHERE id=${queued}`)[0]
+			.state,
+		"failed",
+		"upstream-401-refresh-failure: the approval settles failed",
+	);
+	sendMode = "ok";
+	refreshMode = "ok";
+	// The refresh refusal marked the connection refresh_failed; the operator
+	// reconnects it (the same mailbox, so identity_version is unchanged) so
+	// the following stages start from an active connection again.
+	assert.equal(
+		await connect(agentA.id),
+		"#connections=connected",
+		"upstream-401-refresh-failure: the operator reconnects the failed connection",
+	);
+	assert.equal(
+		(await connectionOf(agentA.id)).state,
+		"active",
+		"upstream-401-refresh-failure: the reconnect restores an active connection",
+	);
+	pass("upstream-401-with-unresolvable-refresh-settles-failed");
+}
 
 // ---- 7: reconnect in place; a changed mailbox fails a pending approval -----
 {
@@ -1724,6 +1782,69 @@ const agentD = await newAgent();
 			"INV4 tokens-encrypted-at-rest: no fixture secret appears in any output, audit row, export or projection",
 		);
 	pass("no-fixture-secret-appears-in-any-output-audit-or-projection");
+}
+
+// ---- 12: the maintenance fixes ----------------------------------------------
+{
+	// PR489-R1-1: the shipped tick reaps connections with no approval host at
+	// all — a Gmail-only gateway. This is the same factory the loop runs,
+	// driven directly with approvals absent; the lost-commit effect itself is
+	// proven against the shipped loop in the reaper stage above.
+	let reaped = 0;
+	await maintenanceTick({
+		audit: { exportOnce: async () => {} },
+		approvals: undefined,
+		connections: { reap: async () => void reaped++ },
+		store: app.store,
+		warn: () => {},
+	})();
+	assert.equal(
+		reaped,
+		1,
+		"maintenance-tick-without-approvals: connection reaping runs with no approval host",
+	);
+	pass("connection-reaping-runs-without-an-approval-host");
+}
+{
+	// PR489-R1-4: the stale-intent threshold must dominate the token timeout,
+	// or the reaper can clear a secret mid-refresh and permanently drop the
+	// rotated token. The configuration itself is refused at construction.
+	const config = (
+		over: Partial<UpstreamConnectionConfig> = {},
+	): UpstreamConnectionConfig => ({
+		org: "alpha",
+		key: Buffer.alloc(32, 9),
+		clientId,
+		clientSecret,
+		hostedDomains: [allowedDomain],
+		redirectUri: `${fixtureOrigin}/callback`,
+		endpoints: {
+			authorize: `${fixtureOrigin}/authorize`,
+			token: `${fixtureOrigin}/token`,
+			jwks: `${fixtureOrigin}/jwks`,
+			issuer: googleIssuer,
+		},
+		...over,
+	});
+	assert.throws(
+		() =>
+			upstreamConnections(
+				app.store,
+				undefined,
+				config({
+					refreshStaleSeconds: 1,
+					timeoutMillis: 5000,
+				}),
+			),
+		/refreshStaleSeconds must exceed/,
+		"connection-config-guard: staleSeconds <= timeoutMillis is refused",
+	);
+	// The default configuration (30 s stale, 5 s timeout) constructs.
+	assert.doesNotThrow(
+		() => upstreamConnections(app.store, undefined, config()),
+		"connection-config-guard: the default configuration constructs",
+	);
+	pass("connection-config-requires-stale-above-token-timeout");
 }
 
 console.log(`DONE ${checks.length} checks`);

@@ -91,6 +91,12 @@ export function upstreamConnections(
 		throw new Error("Connection key must be exactly 32 bytes");
 	const staleSeconds = config.refreshStaleSeconds ?? 30;
 	const timeoutMillis = config.timeoutMillis ?? 5000;
+	// A stale-intent threshold at or below the token timeout would reap a slow
+	// but healthy refresh mid-flight and permanently drop the rotated token.
+	if (!(staleSeconds * 1000 > timeoutMillis))
+		throw new Error(
+			"refreshStaleSeconds must exceed timeoutMillis so a healthy refresh is never reaped mid-flight",
+		);
 	const sql = store.sql;
 	const keys = createRemoteJWKSet(new URL(config.endpoints.jwks), {
 		timeoutDuration: timeoutMillis,

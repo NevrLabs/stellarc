@@ -95,6 +95,46 @@ const quotaResetIso = (resetAt: number | undefined) => {
 	return new Date(resetAt).toISOString();
 };
 
+/** One pass of the shipped maintenance loop: audit export, approval
+ * reconciliation and recovery, connection reaping, terminal run recovery.
+ * Reaping runs unconditionally — a Gmail-only gateway has no approval host,
+ * and a lost-commit refresh must still be reaped there. Each step is caught
+ * independently so one failure never skips the rest. */
+export type MaintenanceDeps = {
+	audit: { exportOnce(): Promise<unknown> };
+	approvals?:
+		| { reconcile(): Promise<unknown>; recover(): Promise<unknown> }
+		| undefined;
+	connections?: { reap(): Promise<unknown> } | undefined;
+	store: { recover(): Promise<unknown> };
+	warn: (message: string) => void;
+};
+export const maintenanceTick = (deps: MaintenanceDeps) => async () => {
+	try {
+		await deps.audit.exportOnce();
+	} catch {
+		deps.warn("audit export pending");
+	}
+	try {
+		if (deps.approvals) {
+			await deps.approvals.reconcile();
+			await deps.approvals.recover();
+		}
+	} catch {
+		deps.warn("approval recovery pending");
+	}
+	try {
+		await deps.connections?.reap();
+	} catch {
+		deps.warn("connection reaping pending");
+	}
+	try {
+		await deps.store.recover();
+	} catch {
+		deps.warn("terminal recovery pending");
+	}
+};
+
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
 	{
@@ -546,31 +586,20 @@ export async function gatewayApp(
 				}
 			: undefined,
 	);
+	const maintenance = maintenanceTick({
+		audit,
+		approvals,
+		connections,
+		store,
+		warn: (message) => void runtime.runFork(Effect.logWarning(message)),
+	});
 	const exportLoop = runtime.runFork(
 		Effect.forever(
-			Effect.tryPromise(() => audit.exportOnce()).pipe(
-				Effect.catch(() => Effect.logWarning("audit export pending")),
-				// Approvals first: a committed enqueue run is completed, then
-				// expiry and stale dispatches are classified, then the ordinary
-				// run recovery settles whatever those chose.
-				Effect.andThen(
-					approvals
-						? Effect.tryPromise(async () => {
-								await approvals.reconcile();
-								await approvals.recover();
-								await connections?.reap();
-							}).pipe(
-								Effect.catch(() =>
-									Effect.logWarning("approval recovery pending"),
-								),
-							)
-						: Effect.void,
-				),
-				Effect.andThen(
-					Effect.tryPromise(() => store.recover()).pipe(
-						Effect.catch(() => Effect.logWarning("terminal recovery pending")),
-					),
-				),
+			// Approvals first: a committed enqueue run is completed, then
+			// expiry and stale dispatches are classified, then connection
+			// reaping (with or without an approval host), then the ordinary
+			// run recovery settles whatever those chose.
+			Effect.tryPromise(maintenance).pipe(
 				Effect.andThen(Effect.sleep("5 seconds")),
 			),
 		),
@@ -2059,7 +2088,8 @@ export async function gatewayApp(
 		store,
 		modelShares: chatShares,
 		messagesModelShares: messagesShares,
-		/** Diagnostic accessor (the check drives the reaper directly). */
+		/** Diagnostic accessor (resolveCredential/link for the fixture; the
+		 * check polls the shipped maintenance loop, never calls reap directly). */
 		connections,
 		stellarcAuth,
 		/** Diagnostic accessor (the fixture reads the counter). */

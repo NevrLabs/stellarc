@@ -867,7 +867,12 @@ export function createOperationExecutor(
 			// status, a timeout or a transport error is never retried.
 			if (response.status === 401 && p.retryOnUnauthorized === true) {
 				await response.body?.cancel().catch(() => {});
+				// The 401 is a definite refusal: nothing ran, so the window until
+				// the retry fetch leaves no effect unknown even if the refreshed
+				// credential cannot be resolved.
+				dispatchedMutation = false;
 				credential = await resolveBearer(true);
+				dispatchedMutation = requiresDecision(identity);
 				response = await send(requestHeaders(credential));
 			}
 			try {
