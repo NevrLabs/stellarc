@@ -254,6 +254,54 @@ binds the org, server connection, and checked-in definition. Changing the
 connection identity or revision requires a new grant. The caller cannot select
 an upstream credential.
 
+### Per-user OAuth upstream connections (Gmail, fixture half)
+
+One agent-owned Gmail mailbox per `(agent, provider)`, connected by an operator
+through a browser consent. Nothing here reaches Google until the live half
+(a real OAuth client and a test mailbox, an owner item) is configured.
+
+- **Config.** `GATEWAY_GMAIL_ORG`, `GATEWAY_GMAIL_CONNECTION`,
+  `GATEWAY_CONNECTION_KEY` (canonical 32-byte base64; required whenever a
+  connection binding is configured, not only for approvals),
+  `GATEWAY_GOOGLE_CLIENT_ID`, `GATEWAY_GOOGLE_CLIENT_SECRET` and
+  `GATEWAY_GOOGLE_HOSTED_DOMAINS` (comma list; empty accepts no domain).
+  `GATEWAY_GOOGLE_AUTHORIZE`/`TOKEN`/`JWKS`/`ISSUER` and `GATEWAY_GMAIL_ORIGIN`
+  default to Google and accept a loopback URL only with
+  `GATEWAY_GOOGLE_LOOPBACK=1` / `GATEWAY_GMAIL_LOOPBACK=1` (checks only).
+- **Routes** (cookie human with `manage`; the POSTs also need the exact
+  Origin): `POST /manage/connections/start {agent}` returns the Google
+  authorize URL; `GET /manage/connections/callback` consumes the consent and
+  redirects to the fixed `/#connections=<connected|refused>`;
+  `POST /manage/connections/:id/disconnect`; `GET /manage/connections` lists
+  identifiers, state and a closed fault code, never a secret column.
+- **Consent** is a row in its own table, consumed once by a single
+  `DELETE ... RETURNING`, and the callback is honoured only for the operator's
+  own session. A replayed, expired, foreign-session, wrong-PKCE or
+  non-allowlisted-domain consent stores nothing. Scopes: `openid email`,
+  `gmail.modify`, `gmail.send`; the ID token's signature, issuer, audience and
+  `hd` are verified.
+- **Tokens** live only in `gw_upstream_connection.secret_cipher`
+  (AES-256-GCM, bound to id/org/principal/provider/key version). The runtime
+  role has no `DELETE` and cannot change `org`/`principal_id`. Physical removal
+  is an owner-role SQL statement (no CLI in this slice, S6-R1-17):
+  `DELETE FROM gw_upstream_connection WHERE id = '<id>'` after a disconnect.
+  Apply the schema with `core-auth/src/migrate.ts`.
+- **Refresh.** `identity_version` moves only when the mailbox changes;
+  `secret_version` is the refresh compare-and-swap. The refresh intent is
+  committed before the token call; a rotation whose secret write is lost leaves
+  the intent stamped and the maintenance loop's reaper clears the secret and
+  marks `refresh_failed` (the former token is never replayed). One upstream
+  `401` triggers one refresh and one retry; nothing else is retried.
+- **Send** takes `{to, cc?, bcc?, subject, text}`; the gateway builds the MIME
+  with the connection's mailbox as `From` (no attachments, no HTML). The
+  approval binds `(connection id, identity_version)` through the existing
+  `binding` field and re-reads the live row inside the claim.
+- **Disconnect** is local: the row is `disabled`, its secret cleared, and its
+  pending approvals are withdrawn through the S2b cancel primitive. Nothing is
+  revoked at Google.
+- Check: `bun apps/stellarc-gateway/src/upstream-connection-check.ts` (id
+  `upstream-connection`, fresh PostgreSQL cluster).
+
 ### Code mode
 
 `/mcp` also serves `execute`, which takes `{ code }`: one JavaScript program

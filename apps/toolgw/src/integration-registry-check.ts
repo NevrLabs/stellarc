@@ -3214,7 +3214,7 @@ async function main() {
 		registryModule.integrationRegistry.map(
 			(entry: { definition: { id: string } }) => entry.definition.id,
 		),
-		["resend", "write_fixture", "vantage", "cloudflare"],
+		["resend", "write_fixture", "vantage", "cloudflare", "gmail"],
 	);
 	const registration = registryModule.integrationRegistry[0];
 	assert.equal(registration.definition.id, "resend");
@@ -3366,6 +3366,30 @@ async function main() {
 		),
 		"ask",
 		"write-method-approval-required",
+	);
+	assert(Object.isFrozen(cloudflareRegistration.definition));
+	// S6: Gmail is registered, pinned, and its operation surface is exactly
+	// the four reviewed operations (no permanent delete).
+	const gmailRegistration = registryModule.integrationRegistry[4];
+	assert.equal(
+		gmailRegistration.definition.id,
+		"gmail",
+		"gmail-digest-registered",
+	);
+	assert.match(gmailRegistration.definitionRevision, sha256Hex);
+	assert.deepEqual(
+		gmailRegistration.definition.operations.map(
+			(operation: { name: string }) => operation.name,
+		),
+		["listMessages", "send", "trash", "untrash"],
+		"gmail-operation-surface: exactly four operations, no delete",
+	);
+	assert.deepEqual(
+		gmailRegistration.definition.operations.map(
+			(operation: { effectClass: string }) => operation.effectClass,
+		),
+		["none", "irreversible", "reversible", "reversible"],
+		"gmail-effect-classes: the read is none, every write is gated",
 	);
 	assert(Object.isFrozen(cloudflareRegistration.definition));
 	assert(Object.isFrozen(cloudflareOperation));

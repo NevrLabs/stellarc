@@ -11,6 +11,7 @@ import type {
 	ParameterRule,
 } from "./integration-types";
 import { cloudflare } from "./integrations/cloudflare";
+import { gmail } from "./integrations/gmail";
 import { resend } from "./integrations/resend";
 import { vantage } from "./integrations/vantage";
 import { writeFixture } from "./integrations/write-fixture";
@@ -512,5 +513,9 @@ export const integrationRegistry = createIntegrationRegistry([
 	{
 		modulePath: "apps/toolgw/src/integrations/cloudflare.ts",
 		definition: cloudflare,
+	},
+	{
+		modulePath: "apps/toolgw/src/integrations/gmail.ts",
+		definition: gmail,
 	},
 ]);

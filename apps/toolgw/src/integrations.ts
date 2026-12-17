@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { McpSchema } from "effect/ai";
 import { Denied } from "../../../packages/core-auth/src/store";
+import { buildSendRaw, validateSend } from "./gmail-mime";
 import {
 	integrationRegistry,
 	invokeIntegrationFunction,
@@ -13,6 +14,7 @@ import type {
 	MirroredMcpOperation,
 } from "./integration-types";
 import {
+	type CredentialContext,
 	canonicalJson,
 	type OperationPlan,
 	operationPreparer,
@@ -22,6 +24,7 @@ import {
 	mirroredMcpJson,
 	mirroredMcpToolDigest,
 } from "./remote-mcp";
+import type { UpstreamConnections } from "./upstream-connections";
 
 // Checked-in, reviewed definitions are the only dispatch inputs. Discovery
 // providers may propose entries but never write or activate this registry.
@@ -213,6 +216,7 @@ export type ConfiguredIntegration =
 	| NonNullable<ReturnType<typeof configuredIntegration>>
 	| NonNullable<ReturnType<typeof configuredWriteFixture>>
 	| NonNullable<ReturnType<typeof configuredCloudflare>>
+	| NonNullable<ReturnType<typeof configuredGmail>>
 	| ConfiguredMirroredMcpIntegration;
 
 // Non-production approval fixture binding. Registered only when explicitly
@@ -473,6 +477,209 @@ export function configuredCloudflare(env: Record<string, string | undefined>) {
 		operations,
 		resolveCredential: async (credentialHandle: string) =>
 			credentialHandle === handle ? `Bearer ${token}` : "",
+	});
+}
+
+export const gmailOperationBounds = Object.freeze({
+	requestBytes: 8192,
+	responseBytes: 65536,
+	timeoutMillis: 5000,
+});
+
+// Gmail (S6): one agent-owned mailbox per caller, resolved server-side from
+// the authenticated subject. There is no static secret here: the credential
+// resolver reads the caller's own connection row, so a caller with no
+// connection (and any delegated caller) resolves to nothing and never
+// dispatches. `attach` is called once the store exists (the store needs this
+// binding's operation scopes first).
+export function configuredGmail(env: Record<string, string | undefined>) {
+	const names = [
+		"GATEWAY_GMAIL_ORG",
+		"GATEWAY_GMAIL_CONNECTION",
+		"GATEWAY_GMAIL_ORIGIN",
+	] as const;
+	if (names.every((name) => env[name] === undefined)) return undefined;
+	const [org, connection, configuredOrigin] = names.map((name) => env[name]);
+	const found = integrationRegistry.find(
+		(candidate) => candidate.definition.id === "gmail",
+	);
+	if (!found) throw new Error("invalid_config:integration_missing");
+	const registration: RegisteredIntegration = found;
+	const transport = registration.definition.transport;
+	if (transport.kind !== "api" || transport.endpoint.mode !== "fixed")
+		throw new Error("Invalid Gmail integration configuration");
+	let endpointUrl: URL | undefined;
+	try {
+		endpointUrl = new URL(configuredOrigin ?? transport.endpoint.origin);
+	} catch {
+		endpointUrl = undefined;
+	}
+	if (
+		!org ||
+		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!connection ||
+		!/^[a-z0-9-]{1,64}$/.test(connection) ||
+		!endpointUrl ||
+		endpointUrl.username ||
+		endpointUrl.password ||
+		endpointUrl.pathname !== "/" ||
+		endpointUrl.search ||
+		endpointUrl.hash
+	)
+		throw new Error("Invalid Gmail integration configuration");
+	const loopback =
+		endpointUrl.protocol === "http:" &&
+		["127.0.0.1", "[::1]"].includes(endpointUrl.hostname);
+	if (loopback && env.GATEWAY_GMAIL_LOOPBACK !== "1")
+		throw new Error("Invalid Gmail integration configuration");
+	if (!loopback && endpointUrl.origin !== transport.endpoint.origin)
+		throw new Error("Invalid Gmail integration configuration");
+	const handle = "gmail";
+	const endpoint = Object.freeze({
+		kind: "api" as const,
+		origin: endpointUrl.origin,
+		credentialHeader: "authorization" as const,
+	});
+	const binding: ConnectionBinding = Object.freeze({
+		org,
+		connectionId: connection,
+		integrationId: registration.definition.id,
+		endpoint,
+		credentialHandle: handle,
+		...(loopback ? { fixtureLoopback: true as const } : {}),
+	});
+	const bindingDigest = digestText(
+		canonicalJson([
+			binding.org,
+			binding.connectionId,
+			binding.integrationId,
+			binding.endpoint,
+			binding.credentialHandle,
+			binding.fixtureLoopback ?? false,
+		]),
+	);
+	let attached: UpstreamConnections | undefined;
+	const sendOperation = "send";
+	const operations = Object.freeze(
+		registration.definition.operations.map(
+			(definition): ConfiguredApiIntegrationOperation => {
+				if (definition.kind !== "api")
+					throw new Error("Invalid Gmail integration configuration");
+				const key = `${binding.integrationId}.${definition.name}`;
+				const operationDigest = digestText(
+					canonicalJson([
+						binding.org,
+						binding.connectionId,
+						binding.integrationId,
+						definition.name,
+						bindingDigest,
+					]),
+				);
+				const plan: OperationPlan = Object.freeze({
+					revision: registration.definitionRevision,
+					endpoint: endpoint.origin,
+					...(loopback ? { fixtureLoopback: true } : {}),
+					method: definition.method,
+					pathTemplate: definition.pathTemplate,
+					...(definition.path
+						? { path: Object.freeze({ ...definition.path }) }
+						: {}),
+					...(definition.query
+						? { query: Object.freeze({ ...definition.query }) }
+						: {}),
+					...(definition.body ? { body: definition.body } : {}),
+					credential: Object.freeze({
+						handle,
+						header: "authorization" as const,
+					}),
+					effectClass: definition.effectClass,
+					mayRequireApproval: definition.approval !== undefined,
+					retryOnUnauthorized: true,
+				});
+				return Object.freeze({
+					key,
+					integrationId: binding.integrationId,
+					operation: definition.name,
+					title: definition.title,
+					description: definition.description,
+					scope: `mcp:${registration.definitionRevision}:${operationDigest}`,
+					revision: registration.definitionRevision,
+					plan,
+					registration,
+					definition,
+					// A typed send is validated, size-bounded and header-safe before
+					// any approval or authority work.
+					...(definition.name === sendOperation
+						? {
+								validateTransportInput: (input: unknown) =>
+									validateSend((input as { body?: unknown } | null)?.body),
+							}
+						: {}),
+				}) satisfies ConfiguredApiIntegrationOperation;
+			},
+		),
+	);
+	const asWho = (ctx: CredentialContext | undefined) => {
+		if (!ctx) throw new Error("not_connected");
+		return ctx;
+	};
+	return Object.freeze({
+		org,
+		connection,
+		operations,
+		attach: (connections: UpstreamConnections) => {
+			attached = connections;
+		},
+		resolveCredential: async (
+			credentialHandle: string,
+			signal?: AbortSignal,
+			ctx?: CredentialContext,
+			options?: { refresh: true },
+		) =>
+			credentialHandle === handle && attached
+				? attached.resolveCredential(ctx, options, signal)
+				: "",
+		/** Approval binding + sender, supplied to the approved write. */
+		perUser: Object.freeze({
+			link: async (who: CredentialContext) =>
+				attached ? attached.link(who) : undefined,
+			live: async (
+				tx: Parameters<UpstreamConnections["live"]>[0],
+				who: CredentialContext,
+			) => (attached ? attached.live(tx, who) : undefined),
+		}),
+		detail: (args: unknown) => {
+			const record = (args ?? {}) as {
+				body?: Record<string, unknown>;
+				path?: { id?: unknown };
+			};
+			const shown: Record<string, string> = {};
+			const list = (name: string) => {
+				const value = record.body?.[name];
+				if (Array.isArray(value) && value.length > 0)
+					shown[name] = value.join(", ").slice(0, 600);
+			};
+			list("to");
+			list("cc");
+			list("bcc");
+			if (typeof record.path?.id === "string")
+				shown.message = record.path.id.slice(0, 128);
+			return shown;
+		},
+		wireBody: async (
+			operation: string,
+			body: string | undefined,
+			ctx?: CredentialContext,
+		) => {
+			if (!operation.endsWith(`.${sendOperation}`)) return body;
+			if (!attached || body === undefined) throw new Error("not_connected");
+			return JSON.stringify({
+				raw: buildSendRaw(
+					JSON.parse(body),
+					await attached.mailboxOf(asWho(ctx)),
+				),
+			});
+		},
 	});
 }
 
