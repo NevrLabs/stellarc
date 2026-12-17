@@ -14,18 +14,28 @@ import OtpEmail from "./templates/otp";
 import PasswordResetEmail, {
   type PasswordResetEmailProps,
 } from "./templates/password-reset";
+import { parseBoolEnv } from "./env";
 
 config();
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
-  secure: process.env.SMTP_SECURE !== "false",
+  // E4 (env-honesty): the inverted read routes through the same helper as
+  // every other boolean env read — `ture` no longer silently enables implicit
+  // TLS. Unset keeps this seam's historical default (implicit TLS on).
+  secure: parseBoolEnv("SMTP_SECURE", process.env.SMTP_SECURE) ?? true,
   port: Number(process.env.SMTP_PORT),
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASSWORD,
   },
-  requireTLS: process.env.SMTP_REQUIRE_TLS === "true",
+  // E3 (env-honesty): a typo on a REQUIRE/TLS-intent variable fails at
+  // transport construction naming the variable, never silently drops
+  // required TLS (the Paseo #13069 defect).
+  requireTLS:
+    parseBoolEnv("SMTP_REQUIRE_TLS", process.env.SMTP_REQUIRE_TLS) ?? false,
+  // Follow-up sweep (env-honesty E1): not one of this PR's three flagship
+  // sites — converts with the remaining strict-equality reads.
   ignoreTLS: process.env.SMTP_IGNORE_TLS === "true",
 });
 
