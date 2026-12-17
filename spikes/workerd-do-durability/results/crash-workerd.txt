@@ -1,0 +1,87 @@
+{"i":0,"failures":[],"ready_ms":114,"kill_after_ms":1232,"exit":{"code":null,"sig":"SIGKILL"},"acked":161,"unacked":8}
+{"i":1,"failures":[],"ready_ms":90,"dump_ms":61,"rows_do":125,"rows_d1":40,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":8,"kill_after_ms":818,"exit":{"code":null,"sig":"SIGKILL"},"acked":225,"unacked":8}
+{"i":2,"failures":[],"ready_ms":60,"dump_ms":31,"rows_do":297,"rows_d1":97,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":15,"kill_after_ms":1202,"exit":{"code":null,"sig":"SIGKILL"},"acked":405,"unacked":6}
+{"i":3,"failures":[],"ready_ms":51,"dump_ms":36,"rows_do":603,"rows_d1":198,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":23,"kill_after_ms":832,"exit":{"code":null,"sig":"SIGKILL"},"acked":329,"unacked":8}
+{"i":4,"failures":[],"ready_ms":53,"dump_ms":71,"rows_do":852,"rows_d1":280,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":30,"kill_after_ms":824,"exit":{"code":null,"sig":"SIGKILL"},"acked":292,"unacked":7}
+{"i":5,"failures":[],"ready_ms":55,"dump_ms":72,"rows_do":1072,"rows_d1":354,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":37,"kill_after_ms":64,"exit":{"code":null,"sig":"SIGKILL"},"acked":21,"unacked":7}
+{"i":6,"failures":[],"ready_ms":61,"dump_ms":74,"rows_do":1089,"rows_d1":359,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":41,"kill_after_ms":1423,"exit":{"code":null,"sig":"SIGKILL"},"acked":436,"unacked":6}
+{"i":7,"failures":[],"ready_ms":82,"dump_ms":63,"rows_do":1416,"rows_d1":468,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":52,"kill_after_ms":926,"exit":{"code":null,"sig":"SIGKILL"},"acked":239,"unacked":5}
+{"i":8,"failures":[],"ready_ms":82,"dump_ms":111,"rows_do":1595,"rows_d1":528,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":59,"kill_after_ms":1183,"exit":{"code":null,"sig":"SIGKILL"},"acked":446,"unacked":8}
+{"i":9,"failures":[],"ready_ms":54,"dump_ms":87,"rows_do":1931,"rows_d1":640,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":67,"kill_after_ms":1249,"exit":{"code":null,"sig":"SIGKILL"},"acked":453,"unacked":8}
+{"i":10,"failures":[],"ready_ms":56,"dump_ms":181,"rows_do":2274,"rows_d1":753,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":77,"kill_after_ms":299,"exit":{"code":null,"sig":"SIGKILL"},"acked":131,"unacked":8}
+{"i":11,"failures":[],"ready_ms":53,"dump_ms":99,"rows_do":2376,"rows_d1":787,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":82,"kill_after_ms":1101,"exit":{"code":null,"sig":"SIGKILL"},"acked":442,"unacked":8}
+{"i":12,"failures":[],"ready_ms":82,"dump_ms":193,"rows_do":2710,"rows_d1":897,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":90,"kill_after_ms":1251,"exit":{"code":null,"sig":"SIGKILL"},"acked":408,"unacked":8}
+{"i":13,"failures":[],"ready_ms":57,"dump_ms":162,"rows_do":3019,"rows_d1":999,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":99,"kill_after_ms":404,"exit":{"code":null,"sig":"SIGKILL"},"acked":172,"unacked":5}
+{"i":14,"failures":[],"ready_ms":54,"dump_ms":150,"rows_do":3148,"rows_d1":1042,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":105,"kill_after_ms":655,"exit":{"code":null,"sig":"SIGKILL"},"acked":199,"unacked":8}
+{"i":15,"failures":[],"ready_ms":55,"dump_ms":121,"rows_do":3301,"rows_d1":1093,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":112,"kill_after_ms":677,"exit":{"code":null,"sig":"SIGKILL"},"acked":185,"unacked":8}
+{"i":16,"failures":[],"ready_ms":59,"dump_ms":212,"rows_do":3441,"rows_d1":1140,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":119,"kill_after_ms":848,"exit":{"code":null,"sig":"SIGKILL"},"acked":204,"unacked":8}
+{"i":17,"failures":[],"ready_ms":51,"dump_ms":135,"rows_do":3595,"rows_d1":1191,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":127,"kill_after_ms":295,"exit":{"code":null,"sig":"SIGKILL"},"acked":106,"unacked":8}
+{"i":18,"failures":[],"ready_ms":54,"dump_ms":258,"rows_do":3676,"rows_d1":1218,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":132,"kill_after_ms":780,"exit":{"code":null,"sig":"SIGKILL"},"acked":169,"unacked":8}
+{"i":19,"failures":[],"ready_ms":80,"dump_ms":132,"rows_do":3804,"rows_d1":1260,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":140,"kill_after_ms":1085,"exit":{"code":null,"sig":"SIGKILL"},"acked":348,"unacked":8}
+{"i":20,"failures":[],"ready_ms":53,"dump_ms":181,"rows_do":4066,"rows_d1":1348,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":149,"kill_after_ms":628,"exit":{"code":null,"sig":"SIGKILL"},"acked":277,"unacked":8}
+{"i":21,"failures":[],"ready_ms":52,"dump_ms":164,"rows_do":4274,"rows_d1":1418,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":156,"kill_after_ms":412,"exit":{"code":null,"sig":"SIGKILL"},"acked":159,"unacked":8}
+{"i":22,"failures":[],"ready_ms":56,"dump_ms":213,"rows_do":4397,"rows_d1":1458,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":162,"kill_after_ms":1004,"exit":{"code":null,"sig":"SIGKILL"},"acked":420,"unacked":8}
+{"i":23,"failures":[],"ready_ms":55,"dump_ms":207,"rows_do":4714,"rows_d1":1563,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":171,"kill_after_ms":1023,"exit":{"code":null,"sig":"SIGKILL"},"acked":435,"unacked":8}
+{"i":24,"failures":[],"ready_ms":52,"dump_ms":209,"rows_do":5043,"rows_d1":1672,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":180,"kill_after_ms":650,"exit":{"code":null,"sig":"SIGKILL"},"acked":231,"unacked":8}
+{"i":25,"failures":[],"ready_ms":62,"dump_ms":252,"rows_do":5218,"rows_d1":1730,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":187,"kill_after_ms":1261,"exit":{"code":null,"sig":"SIGKILL"},"acked":518,"unacked":8}
+{"i":26,"failures":[],"ready_ms":51,"dump_ms":207,"rows_do":5610,"rows_d1":1859,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":197,"kill_after_ms":384,"exit":{"code":null,"sig":"SIGKILL"},"acked":143,"unacked":8}
+{"i":27,"failures":[],"ready_ms":57,"dump_ms":212,"rows_do":5719,"rows_d1":1895,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":203,"kill_after_ms":1156,"exit":{"code":null,"sig":"SIGKILL"},"acked":566,"unacked":8}
+{"i":28,"failures":[],"ready_ms":54,"dump_ms":199,"rows_do":6146,"rows_d1":2038,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":213,"kill_after_ms":963,"exit":{"code":null,"sig":"SIGKILL"},"acked":449,"unacked":8}
+{"i":29,"failures":[],"ready_ms":59,"dump_ms":244,"rows_do":6484,"rows_d1":2150,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":221,"kill_after_ms":792,"exit":{"code":null,"sig":"SIGKILL"},"acked":348,"unacked":8}
+{"i":30,"failures":[],"ready_ms":61,"dump_ms":267,"rows_do":6746,"rows_d1":2237,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":229,"kill_after_ms":1127,"exit":{"code":null,"sig":"SIGKILL"},"acked":392,"unacked":8}
+{"i":31,"failures":[],"ready_ms":64,"dump_ms":262,"rows_do":7041,"rows_d1":2335,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":239,"kill_after_ms":943,"exit":{"code":null,"sig":"SIGKILL"},"acked":413,"unacked":8}
+{"i":32,"failures":[],"ready_ms":64,"dump_ms":285,"rows_do":7354,"rows_d1":2438,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":248,"kill_after_ms":131,"exit":{"code":null,"sig":"SIGKILL"},"acked":21,"unacked":8}
+{"i":33,"failures":[],"ready_ms":55,"dump_ms":279,"rows_do":7373,"rows_d1":2443,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":253,"kill_after_ms":487,"exit":{"code":null,"sig":"SIGKILL"},"acked":124,"unacked":8}
+{"i":34,"failures":[],"ready_ms":62,"dump_ms":263,"rows_do":7466,"rows_d1":2474,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":259,"kill_after_ms":800,"exit":{"code":null,"sig":"SIGKILL"},"acked":244,"unacked":8}
+{"i":35,"failures":[],"ready_ms":50,"dump_ms":341,"rows_do":7650,"rows_d1":2535,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":267,"kill_after_ms":360,"exit":{"code":null,"sig":"SIGKILL"},"acked":132,"unacked":8}
+{"i":36,"failures":[],"ready_ms":56,"dump_ms":290,"rows_do":7750,"rows_d1":2568,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":273,"kill_after_ms":483,"exit":{"code":null,"sig":"SIGKILL"},"acked":129,"unacked":8}
+{"i":37,"failures":[],"ready_ms":57,"dump_ms":514,"rows_do":7849,"rows_d1":2602,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":280,"kill_after_ms":738,"exit":{"code":null,"sig":"SIGKILL"},"acked":186,"unacked":8}
+{"i":38,"failures":[],"ready_ms":56,"dump_ms":400,"rows_do":7990,"rows_d1":2649,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":288,"kill_after_ms":1101,"exit":{"code":null,"sig":"SIGKILL"},"acked":432,"unacked":5}
+{"i":39,"failures":[],"ready_ms":90,"dump_ms":355,"rows_do":8314,"rows_d1":2757,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":298,"kill_after_ms":916,"exit":{"code":null,"sig":"SIGKILL"},"acked":415,"unacked":8}
+{"i":40,"failures":[],"ready_ms":58,"dump_ms":340,"rows_do":8628,"rows_d1":2861,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":307,"kill_after_ms":726,"exit":{"code":null,"sig":"SIGKILL"},"acked":328,"unacked":8}
+{"i":41,"failures":[],"ready_ms":52,"dump_ms":285,"rows_do":8876,"rows_d1":2944,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":315,"kill_after_ms":134,"exit":{"code":null,"sig":"SIGKILL"},"acked":37,"unacked":7}
+{"i":42,"failures":[],"ready_ms":61,"dump_ms":450,"rows_do":8905,"rows_d1":2953,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":320,"kill_after_ms":779,"exit":{"code":null,"sig":"SIGKILL"},"acked":226,"unacked":8}
+{"i":43,"failures":[],"ready_ms":67,"dump_ms":297,"rows_do":9075,"rows_d1":3010,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":329,"kill_after_ms":825,"exit":{"code":null,"sig":"SIGKILL"},"acked":356,"unacked":8}
+{"i":44,"failures":[],"ready_ms":53,"dump_ms":420,"rows_do":9343,"rows_d1":3099,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":337,"kill_after_ms":131,"exit":{"code":null,"sig":"SIGKILL"},"acked":54,"unacked":8}
+{"i":45,"failures":[],"ready_ms":54,"dump_ms":395,"rows_do":9386,"rows_d1":3112,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":343,"kill_after_ms":270,"exit":{"code":null,"sig":"SIGKILL"},"acked":48,"unacked":2}
+{"i":46,"failures":[],"ready_ms":54,"dump_ms":403,"rows_do":9423,"rows_d1":3124,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":349,"kill_after_ms":723,"exit":{"code":null,"sig":"SIGKILL"},"acked":332,"unacked":8}
+{"i":47,"failures":[],"ready_ms":51,"dump_ms":326,"rows_do":9673,"rows_d1":3207,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":357,"kill_after_ms":679,"exit":{"code":null,"sig":"SIGKILL"},"acked":332,"unacked":6}
+{"i":48,"failures":[],"ready_ms":57,"dump_ms":498,"rows_do":9922,"rows_d1":3290,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":365,"kill_after_ms":1150,"exit":{"code":null,"sig":"SIGKILL"},"acked":321,"unacked":4}
+{"i":49,"failures":[],"ready_ms":65,"dump_ms":445,"rows_do":10164,"rows_d1":3370,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":375,"kill_after_ms":1119,"exit":{"code":null,"sig":"SIGKILL"},"acked":479,"unacked":8}
+{"i":50,"failures":[],"ready_ms":68,"dump_ms":401,"rows_do":10527,"rows_d1":3491,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":385,"kill_after_ms":57,"exit":{"code":null,"sig":"SIGKILL"},"acked":20,"unacked":8}
+{"i":51,"failures":[],"ready_ms":57,"dump_ms":396,"rows_do":10545,"rows_d1":3497,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":390,"kill_after_ms":554,"exit":{"code":null,"sig":"SIGKILL"},"acked":228,"unacked":8}
+{"i":52,"failures":[],"ready_ms":82,"dump_ms":1545,"rows_do":10717,"rows_d1":3554,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":395,"kill_after_ms":799,"exit":{"code":null,"sig":"SIGKILL"},"acked":363,"unacked":8}
+{"i":53,"failures":[],"ready_ms":60,"dump_ms":446,"rows_do":10990,"rows_d1":3645,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":404,"kill_after_ms":1449,"exit":{"code":null,"sig":"SIGKILL"},"acked":377,"unacked":7}
+{"i":54,"failures":[],"ready_ms":54,"dump_ms":415,"rows_do":11274,"rows_d1":3739,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":415,"kill_after_ms":67,"exit":{"code":null,"sig":"SIGKILL"},"acked":0,"unacked":8}
+{"i":55,"failures":[],"ready_ms":62,"dump_ms":397,"rows_do":11275,"rows_d1":3739,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":420,"kill_after_ms":1023,"exit":{"code":null,"sig":"SIGKILL"},"acked":302,"unacked":8}
+{"i":56,"failures":[],"ready_ms":57,"dump_ms":428,"rows_do":11504,"rows_d1":3815,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":429,"kill_after_ms":584,"exit":{"code":null,"sig":"SIGKILL"},"acked":185,"unacked":8}
+{"i":57,"failures":[],"ready_ms":60,"dump_ms":506,"rows_do":11644,"rows_d1":3862,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":437,"kill_after_ms":509,"exit":{"code":null,"sig":"SIGKILL"},"acked":179,"unacked":8}
+{"i":58,"failures":[],"ready_ms":53,"dump_ms":438,"rows_do":11782,"rows_d1":3907,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":444,"kill_after_ms":1004,"exit":{"code":null,"sig":"SIGKILL"},"acked":329,"unacked":8}
+{"i":59,"failures":[],"ready_ms":66,"dump_ms":494,"rows_do":12030,"rows_d1":3990,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":454,"kill_after_ms":932,"exit":{"code":null,"sig":"SIGKILL"},"acked":426,"unacked":7}
+{"i":60,"failures":[],"ready_ms":53,"dump_ms":500,"rows_do":12351,"rows_d1":4096,"lost_do":0,"lost_d1":0,"torn_do":0,"torn_d1":0,"integrity":"ok","alarm_resumed":true,"ticks":464,"exit":{"code":0,"sig":null}}
+SUMMARY {
+  "iterations_killed": 60,
+  "data_dir": "/home/rpw/ci/workerd-do-durability/.data/crash",
+  "acked_total": 16327,
+  "acked_do": 12246,
+  "acked_d1": 4081,
+  "unacked_inflight_at_kill": 450,
+  "lost_total_final": 0,
+  "max_lost_any_iteration": 0,
+  "torn_any_iteration": 0,
+  "integrity_not_ok": 0,
+  "alarm_not_resumed": [],
+  "ready_ms": {
+    "min": 50,
+    "p50": 57,
+    "max": 90
+  },
+  "max_dump_ms": 1545,
+  "final_rows": {
+    "do": 12351,
+    "d1": 4096
+  },
+  "failing_iterations": []
+}
+CRASH PASS
+crash exit=0

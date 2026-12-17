@@ -1,0 +1,36 @@
+{
+  "base": "http://127.0.0.1:18789",
+  "alarm_start": {
+    "ok": true,
+    "alarm_ms": 200
+  },
+  "acked_do": 300,
+  "acked_d1": 100,
+  "errors": 0,
+  "writes_per_s": 84,
+  "do": {
+    "rows": 300,
+    "lost": 0,
+    "torn": 0,
+    "count_matches": true,
+    "integrity": "ok"
+  },
+  "d1": {
+    "rows": 100,
+    "lost": 0,
+    "torn": 0,
+    "success": true,
+    "count_matches": true
+  },
+  "ticks_before": {
+    "n": 17,
+    "last": 1797516037384
+  },
+  "ticks_after_1500ms": {
+    "n": 25,
+    "last": 1797516038995
+  },
+  "alarm_advancing": true
+}
+PARITY PASS
+parity exit=0
