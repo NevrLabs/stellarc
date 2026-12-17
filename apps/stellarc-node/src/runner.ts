@@ -81,6 +81,50 @@ const STOP: Record<string, RunOutcome> = {
 	},
 };
 
+/** Marker fields a provider or harness uses to name a policy block
+ * explicitly (NEVR-951, after Multica #11982). Matching is exact field
+ * equality — never a substring of the message: `content_filter.go` as a
+ * filename in an error's text must not classify. `stopReason` covers the
+ * harness's refusal family surfacing on an error instead of a response. */
+const POLICY_MARKER_FIELDS = [
+	"reason",
+	"code",
+	"finish_reason",
+	"type",
+	"stopReason",
+] as const;
+
+/** Explicit marker value → terminal failure code. Both are agent-side: a
+ * policy block is never a transport fault, so it is never retried. */
+const POLICY_MARKERS: Readonly<Record<string, FailureCode>> = {
+	content_filter: "agent_error.provider_content_filter",
+	refusal: "agent_error.refusal",
+};
+
+/** Classify a drive exception (NEVR-951): a provider policy block that
+ * surfaces as a stream error — Multica #11982's shape — rather than a stop
+ * reason. Scans the error and the containers a harness nests markers in
+ * (`error`, `data`; ACP rides the marker in the JSON-RPC error's data) for
+ * an explicit marker field. Depth-bounded so a pathological error object
+ * cannot walk the world. Null means: no explicit marker → the caller keeps
+ * the retryable transport-fault classification. */
+const policyFailureCode = (node: unknown, depth = 0): FailureCode | null => {
+	if (typeof node !== "object" || node === null || depth > 3) return null;
+	const record = node as Record<string, unknown>;
+	for (const field of POLICY_MARKER_FIELDS) {
+		const value = record[field];
+		if (typeof value === "string") {
+			const code = POLICY_MARKERS[value];
+			if (code !== undefined) return code;
+		}
+	}
+	for (const key of ["error", "data"]) {
+		const found = policyFailureCode(record[key], depth + 1);
+		if (found) return found;
+	}
+	return null;
+};
+
 /** Folds ACP session/update notifications into transcript items (D22): parts
  * are transport-only, so consecutive message/thought chunks coalesce into one
  * item and flush when the stream changes kind. */
@@ -727,6 +771,22 @@ export async function runTask(
 					: typeof error === "object"
 						? JSON.stringify(error)
 						: String(error);
+			// NEVR-951: an explicit policy marker splits a terminal provider
+			// block from the retryable transport-fault default (Multica #11982:
+			// the converged field law). The failure message names what was
+			// blocked — the provider's own text — never a network suggestion.
+			const policy = policyFailureCode(error);
+			if (policy) {
+				const what =
+					policy === "agent_error.provider_content_filter"
+						? "provider content filter blocked the run"
+						: "harness refused the run";
+				return {
+					outcome: "failed",
+					failureCode: policy,
+					failureMessage: `${what}: ${message}`.slice(0, 4000),
+				};
+			}
 			return {
 				outcome: "failed",
 				failureCode: "platform.protocol_error",
