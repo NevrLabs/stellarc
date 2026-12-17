@@ -32,14 +32,51 @@ jobs:
         shell: bash
         run: |
           git fetch --quiet origin "${{ github.base_ref }}"
+          base="origin/${{ github.base_ref }}"
           # Only the UI tree is frozen; backend packages evolve (ADR 0011).
-          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui; then
+          # NEVR-832 standing exception (first trigger: NEVR-955): the ONE
+          # change admitted under apps/stellarc-ui is a pins-only targeted
+          # security fold — a single exact-pinned row in
+          # apps/stellarc-ui/package.json moved to a GHSA-verified advisory
+          # fix, plus the matching bun.lock refresh. The freeze holds for
+          # everything else: any other file under the tree, a second row,
+          # or a pin widened into a range stays red.
+          mapfile -t changed < <(git diff --name-only "$base...HEAD" -- apps/stellarc-ui)
+          if [ "${#changed[@]}" -eq 0 ]; then
             echo "T02 OK: no file under apps/stellarc-ui changed"
-          else
-            echo "::error::T02: this PR modified the frozen UI tree (apps/stellarc-ui)"
-            git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui
-            exit 1
+            exit 0
           fi
+          fail() {
+            echo "::error::T02: $1"
+            git diff --name-only "$base...HEAD" -- apps/stellarc-ui
+            exit 1
+          }
+          if [ "${#changed[@]}" -ne 1 ] || [ "${changed[0]}" != "apps/stellarc-ui/package.json" ]; then
+            fail "this PR modified the frozen UI tree (apps/stellarc-ui) beyond a pins-only security fold"
+          fi
+          pkg_diff=$(git diff "$base...HEAD" -- apps/stellarc-ui/package.json)
+          minus=$(printf '%s\n' "$pkg_diff" | grep -E '^-[^-]' || true)
+          plus=$(printf '%s\n' "$pkg_diff" | grep -E '^\+[^+]' || true)
+          if [ "$(printf '%s\n' "$minus" | grep -c .)" -ne 1 ] || [ "$(printf '%s\n' "$plus" | grep -c .)" -ne 1 ]; then
+            fail "pins-only security fold must change exactly one package.json row"
+          fi
+          exact_pin_row='^[-+][[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.+-]+)?"[[:space:]]*,?[[:space:]]*$'
+          printf '%s\n' "$minus" | grep -Eq "$exact_pin_row" || fail "folded row must be exact-pinned before the fold"
+          printf '%s\n' "$plus" | grep -Eq "$exact_pin_row" || fail "folded row must stay an exact pin after the fold"
+          row_name() { printf '%s\n' "$1" | sed -E 's/^[+-][[:space:]]*"([^"]+)"[[:space:]]*:.*$/\1/'; }
+          row_ver() { printf '%s\n' "$1" | sed -E 's/^[+-][[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"([^"]+)".*$/\1/'; }
+          if [ "$(row_name "$minus")" != "$(row_name "$plus")" ] || [ "$(row_ver "$minus")" = "$(row_ver "$plus")" ]; then
+            fail "pins-only security fold must move one row's pin to a new exact pin"
+          fi
+          pkg_name=$(row_name "$minus")
+          lock_diff=$(git diff "$base...HEAD" -- bun.lock)
+          if [ -z "$lock_diff" ]; then
+            fail "pins-only security fold must refresh bun.lock"
+          fi
+          if printf '%s\n' "$lock_diff" | grep -E '^[-+][^-+]' | grep -v -F "\"$pkg_name\"" | grep -q .; then
+            fail "bun.lock refresh carries rows outside the $pkg_name fold (no riders)"
+          fi
+          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); freeze holds for everything else"
 
   # T04 — the desktop crate must compile on every target triple we promise.
   cargo-check:
