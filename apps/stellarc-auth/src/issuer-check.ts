@@ -794,6 +794,42 @@ try {
 		[],
 		"an inner space is not removed",
 	);
+	// One snapshot for both reads: a membership revoke and a grant change
+	// committed between them never mix into authority the user did not hold
+	// at any one instant.
+	await aliceRole("viewer");
+	let between = false;
+	const snapshotApps = authApps(runtime, {
+		issuerOrigin: origin,
+		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+		afterMembershipRead: async () => {
+			between = true;
+			await aliceRole("engi neer");
+			await apps.setRoleGrants("owner-user", "acme", "viewer", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+			await apps.setCeiling("owner-user", "acme", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+		},
+	});
+	assert.deepEqual(
+		await snapshotApps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+		"one snapshot across both reads",
+	);
+	assert.ok(between, "the change landed between the reads");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+		"and was committed",
+	);
+	await apps.setRoleGrants("owner-user", "acme", "viewer", [
+		"gateway:llm:stream",
+	]);
+	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
 	await aliceRole("engineer");
 	assert.deepEqual(
 		await apps.effectivePermissions("bob", "https://gateway.test"),
@@ -1671,9 +1707,10 @@ try {
 			const users = (email: string) =>
 				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
 			try {
-				// Bad configuration is refused before anything is done: on an
-				// unmigrated database not one table appears. Org id, owner email
-				// and password, runtime role (reserved, missing or superuser).
+				// Bad configuration is refused before any table (and so any
+				// signing key) is created in public on an unmigrated database.
+				// Org id, owner email and password, runtime role (reserved,
+				// missing, or itself or through membership privileged).
 				const tables = () =>
 					rows(fresh`
 						SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`);
@@ -1681,6 +1718,18 @@ try {
 				const superuser = decodeURIComponent(new URL(ownerDsn).username);
 				// An existing role whose name is not a plain identifier.
 				await owner.unsafe(`CREATE ROLE "Quoted-Role" NOLOGIN`);
+				// One role per refused attribute, and the same through
+				// (nested) membership.
+				await owner.unsafe(`
+					CREATE ROLE s5_bypassrls NOLOGIN BYPASSRLS;
+					CREATE ROLE s5_createrole NOLOGIN CREATEROLE;
+					CREATE ROLE s5_createdb NOLOGIN CREATEDB;
+					CREATE ROLE s5_replication NOLOGIN REPLICATION;
+					CREATE ROLE s5_super_group NOLOGIN SUPERUSER;
+					CREATE ROLE s5_mid NOLOGIN IN ROLE s5_super_group;
+					CREATE ROLE s5_in_super NOLOGIN IN ROLE s5_mid;
+					CREATE ROLE s5_createdb_group NOLOGIN CREATEDB;
+					CREATE ROLE s5_in_createdb NOLOGIN IN ROLE s5_createdb_group;`);
 				for (const [email, password, org, role, refusal] of [
 					[
 						rootEmail,
@@ -1711,6 +1760,13 @@ try {
 						/STELLARC_AUTH_OWNER_EMAIL/,
 					],
 					// The browser's own email grammar refuses a label ending in `-`.
+					[
+						"a@localhost",
+						rootPassword,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
 					[
 						"r@b-.invalid",
 						rootPassword,
@@ -1789,12 +1845,34 @@ try {
 						superuser,
 						/STELLARC_AUTH_RUNTIME_ROLE/,
 					],
+					...[
+						"s5_bypassrls",
+						"s5_createrole",
+						"s5_createdb",
+						"s5_replication",
+						"s5_in_super",
+						"s5_in_createdb",
+					].map(
+						(role) =>
+							[
+								rootEmail,
+								rootPassword,
+								"platform-org",
+								role,
+								/STELLARC_AUTH_RUNTIME_ROLE/,
+							] as const,
+					),
 				] as const) {
 					const bad = await bootstrapCli(email, password, org, freshDsn, role);
-					const label = JSON.stringify({ email, password, org, role });
+					// No password in the label: it may be the fixture's own.
+					const label = JSON.stringify({ email, org, role, refusal: String(refusal) });
 					assert.notEqual(bad.code, 0, label);
 					assert.match(bad.stderr, refusal, label);
-					assert.equal(await tables(), 0, `nothing created: ${label}`);
+					assert.equal(
+						await tables(),
+						0,
+						`no tables (so no keys) created in public: ${label}`,
+					);
 				}
 				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
 				// An existing user is never adopted as the owner.
