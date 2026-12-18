@@ -95,12 +95,13 @@ Sign-in passes only `email`, `password` and the signed `oauth_query` to
 Better Auth, so the session is always the fixed 8 h one. Success answers 303
 to where the authorize request resumes (the app's callback with a code;
 provisioned apps skip consent) and sets the session cookie; Better Auth's
-JSON reply is never forwarded. A wrong, malformed or over-long (> 128) email
-or password is 401 with the page again; a missing `oauth_query` or one whose
+JSON reply is never forwarded. A wrong password, or an email that is not a
+valid address of at most 254 bytes as typed (padding is refused, case is
+not), or a password over 128 characters, is 401 with the page again; a missing `oauth_query` or one whose
 signature does not verify is 400; a banned user is 403 `sign_in_refused`,
 also when the ban has expired (lifting it is a write to `user`, which the
 runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
-against the submitted email. Before the password hash, at most 4 sign-ins
+against the lowercased email, or `email:invalid` when it is not one. Before the password hash, at most 4 sign-ins
 run at once and each email gets 10 attempts per sliding 15 minutes (at most
 10,000 emails remembered, per process); beyond either the answer is 429 with
 `Retry-After`. Password hashing (scrypt) runs in the request, outside any
@@ -138,8 +139,10 @@ origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
 pinned platform org, or on a database role that can create objects, reach the
 owner role, or rewrite the audit trail, the platform pin or signing keys.
 
-With `STELLARC_AUTH_OWNER_EMAIL` set, the migrate bootstraps the first
-platform owner, and only the first: in one transaction under a bootstrap
+Every input (org id, runtime role, owner email and password) is checked
+before anything is written. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
+sign-in accepts (same rule, stored lowercased), the migrate bootstraps the
+first platform owner, and only the first: in one transaction under a bootstrap
 lock, the platform pin, the platform org if missing, a new user, a password
 credential hashed by Better Auth (read from stdin, 12 to 128 characters,
 never from the environment) and an `owner` membership recorded as
