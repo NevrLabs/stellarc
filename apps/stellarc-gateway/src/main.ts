@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { PgClient } from "@effect/sql-pg";
 import {
 	type Context,
@@ -140,6 +141,11 @@ export const maintenanceTick = (deps: MaintenanceDeps) => async () => {
 	}
 };
 
+/** The span of the gateway request in flight. Set once per request by the
+ * handler; read where Promise code enters an Effect runtime, so every
+ * transaction a request runs is its child. Absent (CLI, maintenance loop):
+ * unchanged, a trace of its own. */
+export const requestSpan = new AsyncLocalStorage<Tracer.AnySpan>();
 export async function gatewayApp(
 	env: Record<string, string | undefined> = process.env,
 	{
@@ -412,9 +418,10 @@ export async function gatewayApp(
 		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
 		{ memoMap },
 	);
-	// Separate pool and runtime, same tracer: given the request's span, the
-	// transaction is its child rather than a trace of its own.
-	const admission: AdmissionTransaction = (work, parent) => {
+	// Separate pool and runtime, same tracer. This is where Promise code
+	// enters the admission runtime: under a gateway request the transaction
+	// is a child of that request's span rather than a trace of its own.
+	const admission: AdmissionTransaction = (work) => {
 		const transaction = Effect.flatMap(SqlClient, (sql) =>
 			sql.withTransaction(
 				Effect.contextWith((context: Context.Context<SqlClient>) => {
@@ -433,6 +440,7 @@ export async function gatewayApp(
 				}),
 			),
 		);
+		const parent = requestSpan.getStore();
 		return admissionRuntime.runPromise(
 			parent ? Effect.withParentSpan(transaction, parent) : transaction,
 		);
@@ -1139,8 +1147,12 @@ export async function gatewayApp(
 										? url.pathname
 										: "/orgs/:org/v1/chat/completions",
 					});
+					// Everything this request runs sees its span, and only its own:
+					// never one a client sent.
+					const inRequest = (work: () => Promise<Response>) => () =>
+						requestSpan.run(span, work);
 					return yield* Effect.tryPromise({
-						try: async () => {
+						try: inRequest(async () => {
 							if (
 								url.pathname.startsWith("/api/auth/") ||
 								url.pathname === "/auth/login"
@@ -1431,7 +1443,7 @@ export async function gatewayApp(
 									undefined,
 									input.action === "accept" ? "approvals:accept" : "mcp:status",
 									requestId,
-									span,
+									span.traceId,
 									undefined,
 									false,
 								);
@@ -1527,7 +1539,7 @@ export async function gatewayApp(
 									undefined,
 									"mcp:status",
 									requestId,
-									span,
+									span.traceId,
 									delegation,
 									false,
 								);
@@ -1569,7 +1581,7 @@ export async function gatewayApp(
 								});
 								const response = await mcp.handler(forwarded, {
 									requestId,
-									trace: span,
+									trace: span.traceId,
 									// An issuer identity is asked its live decision again.
 									credential: current,
 									actor: decision.principal.id,
@@ -1588,7 +1600,7 @@ export async function gatewayApp(
 												org,
 												scope,
 												requestId,
-												span,
+												span.traceId,
 												undefined,
 												false,
 											)
@@ -1608,7 +1620,7 @@ export async function gatewayApp(
 											org as string,
 											scope,
 											requestId,
-											span,
+											span.traceId,
 											delegation,
 											true,
 										);
@@ -1644,7 +1656,7 @@ export async function gatewayApp(
 									org,
 									"llm:stream",
 									requestId,
-									span,
+									span.traceId,
 									delegation,
 									false,
 									models &&
@@ -1783,7 +1795,7 @@ export async function gatewayApp(
 										llmOrg,
 										"llm:stream",
 										requestId,
-										span,
+										span.traceId,
 										delegation,
 										false,
 										messagesShares.inspect,
@@ -1836,7 +1848,7 @@ export async function gatewayApp(
 								llmOrg,
 								"llm:stream",
 								requestId,
-								span,
+								span.traceId,
 								delegation,
 								true,
 								routeShares?.reserve,
@@ -1889,7 +1901,7 @@ export async function gatewayApp(
 										llmOrg,
 										"llm:stream",
 										requestId,
-										span,
+										span.traceId,
 										delegation,
 										false,
 										routeShares
@@ -2001,7 +2013,7 @@ export async function gatewayApp(
 							}))
 								result.headers.set(key, value);
 							return result;
-						},
+						}),
 						catch: (error) => {
 							if (error instanceof Denied) return error;
 							if (abort.signal.aborted && abort.signal.reason instanceof Denied)

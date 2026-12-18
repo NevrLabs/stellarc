@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Effect } from "effect";
 import type { SqlClient } from "effect/sql/SqlClient";
-import type { AnySpan } from "effect/Tracer";
 import type { Row, Sql, TransactionSql } from "postgres";
 
 type AdmissionQuery = <Rows extends Row[] = Row[]>(
@@ -10,10 +9,8 @@ type AdmissionQuery = <Rows extends Row[] = Row[]>(
 ) => PromiseLike<Rows>;
 
 type RunSql = <A, E>(effect: Effect.Effect<A, E, SqlClient>) => Promise<A>;
-/** `parent` is the span the transaction belongs under (the request's). */
 export type AdmissionTransaction = <A>(
 	work: (tx: AdmissionQuery, runSql: RunSql) => Promise<A>,
-	parent?: AnySpan,
 ) => Promise<A>;
 type ModelShare = { share: string; connection: string; alias: string };
 type ModelPolicy = (
@@ -207,14 +204,13 @@ export function gatewayStore(
 	}
 	function admissionTransaction<A>(
 		work: (tx: AdmissionQuery, runSql: RunSql) => Promise<A>,
-		parent?: AnySpan,
 	) {
 		if (!admission) throw new Denied(503, "unavailable");
 		return withAuditGap(() =>
 			admission(async (tx, runSql) => {
 				await lock(tx);
 				return work(tx, runSql);
-			}, parent),
+			}),
 		);
 	}
 	async function principal(tx: AdmissionQuery, id: string) {
@@ -624,27 +620,21 @@ export function gatewayStore(
 			runId: expected.runId,
 		};
 	}
-	/** `span` is the request's span (its trace id is audited and admission
-	 * SQL runs under it) or, from callers without one, a bare trace id. */
 	async function authorize(
 		raw: string | VerifiedIdentity,
 		org: string | undefined,
 		action: string,
 		request: string,
-		span: string | AnySpan,
+		trace: string,
 		delegation?: string,
 		admit = true,
 		modelPolicy?: ModelPolicy,
 		countAdmission?: CountAdmission,
 	) {
-		const [trace, parent] =
-			typeof span === "string" ? [span, undefined] : [span.traceId, span];
 		const run = <A>(
 			work: (tx: AdmissionQuery, runSql?: RunSql) => Promise<A>,
 		) =>
-			admission
-				? admissionTransaction(work, parent)
-				: transaction((tx) => work(tx));
+			admission ? admissionTransaction(work) : transaction((tx) => work(tx));
 		return run(async (tx, runSql) => {
 			const authority = await authorityInTransaction(
 				tx,

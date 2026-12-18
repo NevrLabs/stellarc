@@ -13,7 +13,7 @@ import {
 import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { TelemetryTest } from "../../../packages/telemetry/src/index";
 import { configuredWriteFixture } from "../../toolgw/src/integrations";
-import { gatewayApp, maintenanceTick } from "./main";
+import { gatewayApp, maintenanceTick, requestSpan } from "./main";
 
 // Gateway observability: the maintenance tick names why audit export is
 // pending, and the root request span lives exactly as long as the request,
@@ -634,8 +634,9 @@ try {
 		if (!policy) throw new Error("share policy configured");
 		const shared = await shareApp.store.createAgent("operator", ["llm:stream"]);
 		// No gateway route issues or revokes a share today (the operator CLI
-		// does, without a tracer): a caller passes its request span, here an
-		// inbound traceparent's, and the admission SQL runs under it.
+		// does, without a tracer): called while a request is in flight, here
+		// one adopted from an inbound traceparent, the admission SQL runs
+		// under that request's span with no span passed in.
 		const callerSpan = () =>
 			Tracer.externalSpan({ traceId: hex(16), spanId: hex(8), sampled: true });
 		let share = "";
@@ -645,7 +646,9 @@ try {
 				const span = callerSpan();
 				await transactionsUnder(
 					async () => {
-						share = await policy.issue("operator", shared, 60, 1, span);
+						share = await requestSpan.run(span, () =>
+							policy.issue("operator", shared, 60, 1),
+						);
 					},
 					() => span,
 					"model-share issue",
@@ -659,7 +662,7 @@ try {
 			async () => {
 				const span = callerSpan();
 				await transactionsUnder(
-					() => policy.revoke("operator", share, span),
+					() => requestSpan.run(span, () => policy.revoke("operator", share)),
 					() => span,
 					"model-share revoke",
 					1,
