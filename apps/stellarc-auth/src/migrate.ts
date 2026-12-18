@@ -82,11 +82,17 @@ export async function migrateAuth(config: {
 	}
 	if (role) {
 		const [found] =
-			await sql`SELECT rolsuper FROM pg_roles WHERE rolname = ${role}`;
-		if (!found || found.rolsuper)
-			throw new Error(
-				"STELLARC_AUTH_RUNTIME_ROLE: not an existing non-superuser role",
-			);
+			await sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`;
+		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
+		// Neither the role nor any role it is a member of, however nested (a
+		// superuser is a member of every role), may be privileged.
+		const [privileged] = await sql`
+			SELECT 1 FROM pg_catalog.pg_roles r
+			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
+				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+					OR r.rolcreatedb OR r.rolreplication)`;
+		if (privileged)
+			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: a privileged role");
 	}
 	await sql.unsafe(authSchema);
 	const issuer = stellarcIssuer({

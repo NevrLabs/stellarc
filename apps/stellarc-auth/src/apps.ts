@@ -112,6 +112,8 @@ export function authApps(
 	deps: {
 		issuerOrigin: string;
 		hashSecret: (clientSecret: string) => Promise<string>;
+		/** Test seam: runs between the two reads of effectivePermissions. */
+		afterMembershipRead?: () => Promise<void>;
 	},
 ) {
 	const issuerOrigin = new URL(deps.issuerOrigin).origin;
@@ -382,11 +384,14 @@ export function authApps(
 			userId: string,
 			target: string,
 		): Promise<OrgPermissions[]> {
-			// Role names are split by roles(), as everywhere else.
+			// Both reads share one snapshot; role names are split by roles(),
+			// as everywhere else.
+			return sql.begin("isolation level repeatable read read only", async (tx) => {
 			const held = (
-				await sql`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
+				await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
 			).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
-			const rows = await sql`
+			await deps.afterMembershipRead?.();
+			const rows = await tx`
 				WITH held(org, role) AS (
 					SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
 				), granted AS (
@@ -404,6 +409,7 @@ export function authApps(
 				id: String(row.org),
 				permissions: row.permissions as string[],
 			}));
+			});
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is
