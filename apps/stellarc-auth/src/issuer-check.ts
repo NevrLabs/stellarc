@@ -494,6 +494,7 @@ try {
 		headers: { cookie: ownerCookie },
 	});
 	await expect(listed, 200);
+	assert.equal(listed.headers.get("referrer-policy"), "same-origin");
 	const list = (await json(listed)).apps as Record<string, unknown>[];
 	assert.equal(list.length, 1);
 	assert.equal(list[0]?.app, "gateway");
@@ -557,15 +558,17 @@ try {
 		403,
 		"a cookie-authenticated mutation without an origin header is refused",
 	);
-	assert.equal(
-		(
-			await provision(
-				{ app: "x", audience: "https://x.test" },
-				{ cookie: ownerCookie, origin: "https://foreign.invalid" },
-			)
-		).status,
-		403,
-	);
+	for (const foreign of ["https://foreign.invalid", "null"])
+		assert.equal(
+			(
+				await provision(
+					{ app: "x", audience: "https://x.test" },
+					{ cookie: ownerCookie, origin: foreign },
+				)
+			).status,
+			403,
+			`origin ${foreign}`,
+		);
 	for (const [body, reason] of [
 		[{ app: "auth", audience: "https://x.test" }, "invalid_app_id"],
 		[{ app: "platform", audience: "https://x.test" }, "invalid_app_id"],
@@ -1377,7 +1380,9 @@ try {
 	});
 	await expect(badJson, 400);
 	assert.equal((await json(badJson)).error, "invalid_json");
-	assert.equal(badJson.headers.get("referrer-policy"), "no-referrer");
+	// same-origin, not no-referrer: under no-referrer a browser sends a
+	// same-origin form post with `Origin: null`, which the exact check refuses.
+	assert.equal(badJson.headers.get("referrer-policy"), "same-origin");
 	const session = (await json(
 		await call("GET", "/api/auth/get-session", {
 			headers: { cookie: aliceCookie },
@@ -1876,6 +1881,7 @@ try {
 		assert.match(page.headers.get("content-type") ?? "", /^text\/html/);
 		// No form-action: the post-submit redirect goes to the App's callback,
 		// another origin, which a browser would block under form-action.
+		assert.equal(page.headers.get("referrer-policy"), "same-origin");
 		const csp = page.headers.get("content-security-policy") ?? "";
 		assert.match(csp, /frame-ancestors 'none'/);
 		assert.match(csp, /base-uri 'none'/);
@@ -1934,6 +1940,8 @@ try {
 			const origins: Record<string, string>[] = [
 				{},
 				{ origin: "https://foreign.invalid" },
+				// What a browser sends under `referrer-policy: no-referrer`.
+				{ origin: "null" },
 			];
 			for (const headers of origins) {
 				const r = await signIn(
