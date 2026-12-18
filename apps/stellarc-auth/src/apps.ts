@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
+import { z } from "zod";
 
 /** A refusal with its HTTP status. Thrown inside a transaction, it rolls the
  * transaction back, so a refused change leaves nothing behind. */
@@ -20,7 +21,7 @@ const APP_ID = /^(?!(?:auth|platform|system)$)[a-z][a-z0-9-]{0,62}$/;
 const PERMISSION =
 	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
 const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
-const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
 
@@ -39,7 +40,15 @@ type Tx = Sql | TransactionSql;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
 const id = () => randomBytes(16).toString("hex");
-const roles = (value: unknown) =>
+/** One sign-in email rule for the owner CLI and the sign-in page: a valid
+ * address of at most 254 bytes, as given (padding is refused, not trimmed),
+ * lowercased as Better Auth stores and looks it up. Anything else is null. */
+export const signInEmail = (value: string) =>
+	Buffer.byteLength(value) <= 254 && z.email().safeParse(value).success
+		? value.toLowerCase()
+		: null;
+/** A member's role names, as Better Auth stores them: comma-separated. */
+export const roles = (value: unknown) =>
 	String(value ?? "")
 		.split(",")
 		.map((role) => role.trim());

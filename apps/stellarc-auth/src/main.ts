@@ -2,8 +2,7 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { z } from "zod";
-import { authApps, Refused } from "./apps";
+import { authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
@@ -376,13 +375,13 @@ export async function stellarcAuthApp(
 	 * cap and the per-email window are checked before the password hash,
 	 * which runs here, in the request, outside any transaction. */
 	async function signIn(form: URLSearchParams, query: string) {
-		const email = form.get("email") ?? "";
+		const email = signInEmail(form.get("email") ?? "");
 		const password = form.get("password") ?? "";
-		if (!z.email().safeParse(email).success || password.length > 128)
+		if (!email || password.length > 128)
 			throw new Refused(401, "invalid_credentials");
 		if (signingIn >= MAX_SIGNIN_ACTIVE)
 			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
-		const wait = attempts(email.toLowerCase());
+		const wait = attempts(email);
 		if (wait)
 			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
 		signingIn++;
@@ -400,7 +399,7 @@ export async function stellarcAuthApp(
 				// runtime role cannot make: refuse it like an active ban.
 				.catch(async (error: unknown) => {
 					const [banned] = await sql`
-						SELECT 1 FROM "user" WHERE email = ${email.toLowerCase()} AND banned`;
+						SELECT 1 FROM "user" WHERE email = ${email} AND banned`;
 					if (banned) throw new Refused(403, "sign_in_refused");
 					throw error;
 				});
@@ -445,7 +444,8 @@ export async function stellarcAuthApp(
 				const form = new URLSearchParams(
 					(await bytes(request, TOKEN_BODY_LIMIT)).toString("utf8"),
 				);
-				context.subject = `email:${(form.get("email") ?? "").toLowerCase()}`;
+				// Never raw input: a NUL cannot reach a text column.
+				context.subject = `email:${signInEmail(form.get("email") ?? "") ?? "invalid"}`;
 				signInQuery = form.get("oauth_query") ?? "";
 				if (!signInQuery) throw new Refused(400, "oauth_query_required");
 				return await signIn(form, await signedQuery(signInQuery));

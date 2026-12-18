@@ -1,7 +1,7 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { authApps, authSchema, Refused } from "./apps";
+import { authApps, authSchema, ORG, Refused, roles, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 /** What the runtime role gets, by table: the least the issuer needs. Every
@@ -50,6 +50,28 @@ export async function migrateAuth(config: {
 	owner?: { email: string; password: string };
 }) {
 	const { origin, secret, sql } = config;
+	// Every input is checked before anything is written.
+	const org = config.platformOrg;
+	if (org !== undefined && !ORG.test(org))
+		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
+	const role = config.runtimeRole;
+	if (role !== undefined && !/^[a-z_][a-z0-9_]{0,62}$/.test(role))
+		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
+	let owner: { email: string; password: string } | undefined;
+	if (config.owner) {
+		if (!org)
+			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
+		const email = signInEmail(config.owner.email);
+		if (!email)
+			throw new Error("STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts");
+		// Better Auth refuses a longer password at sign-in.
+		const { password } = config.owner;
+		if (password.length < 12 || password.length > 128)
+			throw new Error(
+				"The owner password must be between 12 and 128 characters",
+			);
+		owner = { email, password };
+	}
 	await sql.unsafe(authSchema);
 	const issuer = stellarcIssuer({
 		origin,
@@ -70,16 +92,10 @@ export async function migrateAuth(config: {
 		hashSecret: (clientSecret) =>
 			Promise.resolve(hashClientSecret(secret, clientSecret)),
 	});
-	if (config.owner) {
-		if (!config.platformOrg)
-			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
-		await bootstrapOwner(issuer, sql, config.platformOrg, config.owner);
-	}
-	if (config.platformOrg) await apps.pinPlatformOrg(config.platformOrg);
-	if (config.runtimeRole) {
-		const role = config.runtimeRole;
-		if (!/^[a-z_][a-z0-9_]{0,62}$/.test(role))
-			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
+	// With an owner, the pin is taken inside the bootstrap's transaction.
+	if (owner && org) await bootstrapOwner(issuer, sql, org, owner);
+	else if (org) await apps.pinPlatformOrg(org);
+	if (role) {
 		await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
 		for (const [privilege, tables] of Object.entries(RUNTIME))
 			await sql.unsafe(
@@ -98,12 +114,10 @@ async function bootstrapOwner(
 	issuer: ReturnType<typeof stellarcIssuer>,
 	sql: Sql,
 	org: string,
+	/** Already checked: a sign-in email, lowercased, and a valid password. */
 	owner: { email: string; password: string },
 ) {
-	// Better Auth refuses a longer password at sign-in.
-	if (owner.password.length < 12 || owner.password.length > 128)
-		throw new Error("The owner password must be between 12 and 128 characters");
-	const email = owner.email.toLowerCase();
+	const { email } = owner;
 	const hash = await (await issuer.auth.$context).password.hash(owner.password);
 	await sql.begin(async (tx) => {
 		await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
@@ -118,10 +132,11 @@ async function bootstrapOwner(
 				VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
 		const [pin] = await tx`SELECT org_id FROM auth_platform`;
 		if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
-		const owners = await tx`
-			SELECT lower(u.email) AS email FROM member m JOIN "user" u ON u.id = m."userId"
-			WHERE m."organizationId" = ${org}
-				AND strpos(',' || replace(m.role, ' ', '') || ',', ',owner,') > 0`;
+		const owners = (
+			await tx`
+				SELECT lower(u.email) AS email, m.role FROM member m JOIN "user" u ON u.id = m."userId"
+				WHERE m."organizationId" = ${org}`
+		).filter((row) => roles(row.role).includes("owner"));
 		if (owners.some((row) => row.email === email)) return;
 		if (owners.length) throw new Refused(409, "platform_owner_exists");
 		const [taken] =
