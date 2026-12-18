@@ -1587,12 +1587,14 @@ try {
 	//     browser signs in with email and password on the issuer's page, and
 	//     the authorize request resumes: code, PKCE exchange, token with `sid`.
 	const rootEmail = "root@identity.invalid";
+	const ownerEmail = "Root.Owner@Identity.Invalid";
 	const rootPassword = randomBytes(18).toString("base64url");
 	const bootstrapCli = async (
 		email: string,
 		password: string,
 		org = "platform-org",
 		dsn = ownerDsn,
+		role = roleName,
 	) => {
 		const child = Bun.spawn(
 			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
@@ -1602,7 +1604,7 @@ try {
 					STELLARC_AUTH_ORIGIN: origin,
 					STELLARC_AUTH_SECRET: secret,
 					STELLARC_AUTH_PLATFORM_ORG: org,
-					STELLARC_AUTH_RUNTIME_ROLE: roleName,
+					STELLARC_AUTH_RUNTIME_ROLE: role,
 					STELLARC_AUTH_OWNER_EMAIL: email,
 				},
 				stdin: new Blob([`${password}\n`]),
@@ -1656,6 +1658,31 @@ try {
 				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
 			try {
 				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
+				// Bad configuration is refused before anything is written: an
+				// org id, owner email or runtime role the issuer would refuse.
+				const written = () =>
+					rows(fresh`
+						SELECT ((SELECT count(*) FROM "user") + (SELECT count(*) FROM member)
+							+ (SELECT count(*) FROM organization) + (SELECT count(*) FROM auth_platform)
+							+ (SELECT count(*) FROM auth_audit))::int AS n`);
+				assert.equal(await written(), 0);
+				for (const [email, org, role, refusal] of [
+					[rootEmail, "bad org!", roleName, /STELLARC_AUTH_PLATFORM_ORG/],
+					[` ${rootEmail}`, "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					["not-an-email", "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					[rootEmail, "platform-org", "Bad-Role", /STELLARC_AUTH_RUNTIME_ROLE/],
+				] as const) {
+					const bad = await bootstrapCli(
+						email,
+						rootPassword,
+						org,
+						freshDsn,
+						role,
+					);
+					assert.notEqual(bad.code, 0, `${email} ${org} ${role}`);
+					assert.match(bad.stderr, refusal);
+					assert.equal(await written(), 0, `nothing written: ${org} ${role}`);
+				}
 				// An existing user is never adopted as the owner.
 				await fresh`
 					INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
@@ -1691,7 +1718,7 @@ try {
 				await fresh.begin(async (tx) => {
 					await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
 					winner = bootstrapCli(
-						rootEmail,
+						ownerEmail,
 						rootPassword,
 						"platform-org",
 						freshDsn,
@@ -1712,9 +1739,10 @@ try {
 				assert.notEqual(raced.code, 0);
 				assert.match(raced.stderr, /platform_owner_exists/);
 				assert.equal(await users("second@identity.invalid"), 0);
+				// Stored lowercased, as Better Auth looks it up at sign-in.
 				const [user] =
-					await fresh`SELECT id FROM "user" WHERE email=${rootEmail}`;
-				assert.ok(user, "the owner user exists");
+					await fresh`SELECT id FROM "user" WHERE email=${ownerEmail.toLowerCase()}`;
+				assert.ok(user, "the owner user exists, lowercased");
 				const ownerId = String(user.id);
 				const accounts = await fresh`
 					SELECT "providerId", password FROM account WHERE "userId"=${ownerId}`;
@@ -1733,23 +1761,67 @@ try {
 					1,
 					"the pin is recorded once",
 				);
-				// The credential is one Better Auth's own sign-in accepts.
-				const freshIssuer = stellarcIssuer({
-					origin,
-					secret,
-					database: freshPool,
-					resources: [],
-					isPlatformOwner: async () => false,
-					effectivePermissions: async () => [],
+				// The owner signs in through the issuer's own page, typing the
+				// email as configured (mixed case), and the request resumes.
+				const gatewayApp = await authApps(fresh, {
+					issuerOrigin: origin,
+					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+				}).provisionApp(ownerId, "gateway", {
+					audience: "https://gateway.test",
+					redirects: [callback],
 				});
-				const signedIn = await freshIssuer.auth.api.signInEmail({
-					body: { email: rootEmail, password: rootPassword },
-					headers: new Headers(),
+				const freshRuntime = new URL(runtimeDsn);
+				freshRuntime.pathname = "/owner_bootstrap";
+				const freshApp = await stellarcAuthApp({
+					...env,
+					STELLARC_AUTH_DATABASE_URL: freshRuntime.toString(),
 				});
-				assert.equal(signedIn.user.id, ownerId);
+				try {
+					const start = new URL("/api/auth/oauth2/authorize", origin);
+					start.search = new URLSearchParams({
+						response_type: "code",
+						client_id: gatewayApp.client_id,
+						redirect_uri: callback,
+						scope: "openid",
+						state: "fresh",
+						code_challenge: createHash("sha256")
+							.update(randomBytes(32).toString("base64url"))
+							.digest("base64url"),
+						code_challenge_method: "S256",
+						resource: gatewayApp.audience,
+					}).toString();
+					const redirected = await expect(
+						await freshApp.handler(new Request(start)),
+						302,
+					);
+					const page = new URL(redirected.headers.get("location") ?? "", origin);
+					assert.equal(page.pathname, "/v1/sign-in");
+					const signedIn = await expect(
+						await freshApp.handler(
+							new Request(`${origin}/v1/sign-in`, {
+								method: "POST",
+								headers: {
+									origin,
+									"content-type": "application/x-www-form-urlencoded",
+								},
+								body: form({
+									email: ownerEmail,
+									password: rootPassword,
+									oauth_query: page.search.slice(1),
+								}),
+							}),
+						),
+						303,
+					);
+					const next = new URL(signedIn.headers.get("location") ?? "");
+					assert.equal(`${next.origin}${next.pathname}`, callback);
+					assert.ok(next.searchParams.get("code"), "a code for the owner");
+				} finally {
+					await freshApp.dispose();
+				}
 				// The same email again is a no-op: nothing added, password kept.
 				const again = await bootstrapCli(
-					rootEmail.toUpperCase(),
+					ownerEmail.toUpperCase(),
 					"another-password-0123456789",
 					"platform-org",
 					freshDsn,
@@ -1768,6 +1840,27 @@ try {
 					1,
 					"the bootstrap is recorded once",
 				);
+				// Roles are parsed one way everywhere: a tab beside `owner` is
+				// still the owner, so another email is refused and the same
+				// email is still a no-op.
+				await fresh`UPDATE member SET role=${"member,\towner"} WHERE "userId"=${ownerId}`;
+				const tabbed = await bootstrapCli(
+					"tabbed@identity.invalid",
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.notEqual(tabbed.code, 0);
+				assert.match(tabbed.stderr, /platform_owner_exists/);
+				assert.equal(await users("tabbed@identity.invalid"), 0);
+				const tabbedSame = await bootstrapCli(
+					ownerEmail,
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.equal(tabbedSame.code, 0, tabbedSame.stderr);
+				await fresh`UPDATE member SET role='owner' WHERE "userId"=${ownerId}`;
 				// Another org than the pinned one: refused before any write.
 				const otherOrg = await bootstrapCli(
 					"other@identity.invalid",
@@ -1973,9 +2066,19 @@ try {
 	);
 
 	await scenario("sign-in-malformed-input-gets-the-page", async () => {
+		const invalidSubjects = () =>
+			rows(owner`
+				SELECT count(*)::int AS n FROM auth_audit
+				WHERE kind='signin.deny' AND subject='email:invalid'`);
+		const before = await invalidSubjects();
+		// A NUL cannot reach a text column, and an address over 254 bytes is
+		// no email: both are recorded as `email:invalid`, never as given.
+		const long = `${"a".repeat(60)}@${Array.from({ length: 4 }, () => "b".repeat(60)).join(".")}.invalid`;
 		for (const [email, password] of [
 			["not-an-email", rootPassword],
 			[rootEmail, "x".repeat(129)],
+			["nul\u0000@identity.invalid", rootPassword],
+			[long, rootPassword],
 		] as const) {
 			const r = await signIn({ email, password, oauth_query: oauthQuery });
 			await expect(r, 401);
@@ -1984,6 +2087,7 @@ try {
 			assert.ok(html.includes('role="alert"'), "the page, with the alert");
 			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
 		}
+		assert.equal(await invalidSubjects(), before + 3, "email:invalid subjects");
 		assert.equal(await rootSessions(), 0);
 	});
 
