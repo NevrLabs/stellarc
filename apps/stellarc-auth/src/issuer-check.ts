@@ -1722,6 +1722,12 @@ try {
 				assert.equal(member?.role, "owner");
 				const [pin] = await fresh`SELECT org_id FROM auth_platform`;
 				assert.equal(pin?.org_id, "platform-org");
+				assert.equal(
+					await rows(fresh`
+						SELECT count(*)::int AS n FROM auth_audit WHERE kind='platform.pin'`),
+					1,
+					"the pin is recorded once",
+				);
 				// The credential is one Better Auth's own sign-in accepts.
 				const freshIssuer = stellarcIssuer({
 					origin,

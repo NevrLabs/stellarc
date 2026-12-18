@@ -1,7 +1,7 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { authApps, authSchema } from "./apps";
+import { authApps, authSchema, Refused } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 /** What the runtime role gets, by table: the least the issuer needs. Every
@@ -88,57 +88,61 @@ export async function migrateAuth(config: {
 	}
 }
 
-/** The platform org, the owner user, its password credential through Better
- * Auth's hashing path, and its `owner` membership. Each is created only if
- * missing, so a re-run repairs a partial run and never resets a password.
- * The hash runs before any write and outside any transaction. */
+/** The first platform owner, and only the first: the platform org and its
+ * pin, a new user with a password credential hashed by Better Auth, and its
+ * `owner` membership, in one transaction under a bootstrap lock. Refused
+ * (409) when another org is pinned, when the org already has an owner with
+ * another email, or when the email is an existing user; the same owner's
+ * email again changes nothing. The hash runs before the transaction. */
 async function bootstrapOwner(
 	issuer: ReturnType<typeof stellarcIssuer>,
 	sql: Sql,
 	org: string,
 	owner: { email: string; password: string },
 ) {
-	if (owner.password.length < 12)
-		throw new Error("The owner password must be at least 12 characters");
-	const context = await issuer.auth.$context;
-	const hash = await context.password.hash(owner.password);
-	const now = new Date();
-	const find = (model: string, field: string, value: string) =>
-		context.adapter.findOne<{ id: string }>({
-			model,
-			where: [{ field, value }],
-		});
-	if (!(await find("organization", "id", org)))
-		await context.adapter.create({
-			model: "organization",
-			data: { id: org, name: org, slug: org, createdAt: now },
-			forceAllowId: true,
-		});
-	const user =
-		(await context.internalAdapter.findUserByEmail(owner.email))?.user ??
-		(await context.internalAdapter.createUser(
-			{ email: owner.email, name: owner.email, emailVerified: true },
-			{ method: "admin" },
-		));
-	const accounts = await context.internalAdapter.findAccounts(user.id);
-	if (!accounts.some((account) => account.providerId === "credential"))
-		await context.internalAdapter.linkAccount({
-			userId: user.id,
-			providerId: "credential",
-			accountId: user.id,
-			password: hash,
-		});
-	const [member] = await sql`
-		SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${user.id}`;
-	if (!member)
-		await sql.begin(async (tx) => {
-			await tx`
-				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-				VALUES (${crypto.randomUUID()}, ${org}, ${user.id}, 'owner', now())`;
+	// Better Auth refuses a longer password at sign-in.
+	if (owner.password.length < 12 || owner.password.length > 128)
+		throw new Error("The owner password must be between 12 and 128 characters");
+	const email = owner.email.toLowerCase();
+	const hash = await (await issuer.auth.$context).password.hash(owner.password);
+	await sql.begin(async (tx) => {
+		await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+		// The pin first: taken here if free (the key serializes a concurrent
+		// pin), so a refusal below rolls it back with everything else.
+		const [pinned] = await tx`
+			INSERT INTO auth_platform(one, org_id) VALUES (true, ${org})
+			ON CONFLICT (one) DO NOTHING RETURNING org_id`;
+		const [pin] = await tx`SELECT org_id FROM auth_platform`;
+		if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
+		const owners = await tx`
+			SELECT lower(u.email) AS email FROM member m JOIN "user" u ON u.id = m."userId"
+			WHERE m."organizationId" = ${org}
+				AND strpos(',' || replace(m.role, ' ', '') || ',', ',owner,') > 0`;
+		if (owners.some((row) => row.email === email)) return;
+		if (owners.length) throw new Refused(409, "platform_owner_exists");
+		const [taken] = await tx`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
+		if (taken) throw new Refused(409, "user_exists");
+		const userId = crypto.randomUUID();
+		await tx`
+			INSERT INTO organization(id, name, slug, "createdAt")
+			VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
+		await tx`
+			INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+			VALUES (${userId}, ${email}, ${email}, true, now(), now())`;
+		await tx`
+			INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+			VALUES (${crypto.randomUUID()}, ${userId}, 'credential', ${userId}, ${hash}, now(), now())`;
+		await tx`
+			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+			VALUES (${crypto.randomUUID()}, ${org}, ${userId}, 'owner', now())`;
+		await tx`
+			INSERT INTO auth_audit(actor, kind, subject, detail)
+			VALUES ('owner-migration', 'owner.bootstrap', ${userId}, ${tx.json({ org } as never)})`;
+		if (pinned)
 			await tx`
 				INSERT INTO auth_audit(actor, kind, subject, detail)
-				VALUES ('owner-migration', 'owner.bootstrap', ${user.id}, ${tx.json({ org } as never)})`;
-		});
+				VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
+	});
 }
 
 if (import.meta.main) {
