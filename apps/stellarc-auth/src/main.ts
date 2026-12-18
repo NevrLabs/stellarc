@@ -114,7 +114,14 @@ const audiences = (value: unknown, audience: string) =>
  * `/v1/sign-in`; signing in there resumes it. There is no consent page. */
 export async function stellarcAuthApp(
 	env: Record<string, string | undefined> = process.env,
-	{ plugins = [] }: { plugins?: BetterAuthPlugin[] } = {},
+	{
+		plugins = [],
+		afterEligibilityRead,
+	}: {
+		plugins?: BetterAuthPlugin[];
+		/** Test seam: runs in decide() between eligibility and permissions. */
+		afterEligibilityRead?: () => Promise<void>;
+	} = {},
 ) {
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
 	const secret = required(env, "STELLARC_AUTH_SECRET");
@@ -329,27 +336,38 @@ export async function stellarcAuthApp(
 		// A user token has a user subject and is bound to a session.
 		if (typeof payload.sub !== "string" || typeof payload.sid !== "string")
 			throw new Refused(403, "user_token_required");
-		const [current] = await sql`
-			SELECT "userId", "expiresAt" FROM session WHERE id = ${payload.sid}`;
-		if (
-			!current ||
-			current.userId !== payload.sub ||
-			new Date(current.expiresAt).getTime() <= Date.now()
-		)
-			throw new Refused(403, "session_not_live");
-		const [user] = await sql`
-			SELECT banned, "banExpires" FROM "user" WHERE id = ${payload.sub}`;
-		const banned =
-			user?.banned === true &&
-			(!user.banExpires || new Date(user.banExpires).getTime() > Date.now());
-		if (!user || banned) throw new Refused(403, "user_banned");
-		const [member] = await sql`
-			SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${payload.sub}`;
-		if (!member) throw new Refused(403, "not_a_member");
-		const granted =
-			(await apps.effectivePermissions(payload.sub, caller.audience)).find(
-				(entry) => entry.id === org,
-			)?.permissions ?? [];
+		const sub = payload.sub;
+		const sid = payload.sid;
+		// Session, ban, membership and permissions: one snapshot.
+		const [current, granted] = await sql.begin(
+			"isolation level repeatable read read only",
+			async (tx) => {
+				const [current] = await tx`
+					SELECT "userId", "expiresAt" FROM session WHERE id = ${sid}`;
+				if (
+					!current ||
+					current.userId !== sub ||
+					new Date(current.expiresAt).getTime() <= Date.now()
+				)
+					throw new Refused(403, "session_not_live");
+				const [user] = await tx`
+					SELECT banned, "banExpires" FROM "user" WHERE id = ${sub}`;
+				const banned =
+					user?.banned === true &&
+					(!user.banExpires ||
+						new Date(user.banExpires).getTime() > Date.now());
+				if (!user || banned) throw new Refused(403, "user_banned");
+				const [member] = await tx`
+					SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${sub}`;
+				if (!member) throw new Refused(403, "not_a_member");
+				await afterEligibilityRead?.();
+				const granted =
+					(await apps.effectivePermissions(sub, caller.audience, tx)).find(
+						(entry) => entry.id === org,
+					)?.permissions ?? [];
+				return [current, granted] as const;
+			},
+		);
 		return {
 			subject: payload.sub,
 			org,

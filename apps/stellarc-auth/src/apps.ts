@@ -379,16 +379,17 @@ export function authApps(
 
 		/** Per org where the user is a member: the member's role grants ∩ the
 		 * app's registered catalog ∩ the org ceiling. An org left with nothing
-		 * is omitted, so an org without ceiling rows has no entry at all. */
+		 * is omitted, so an org without ceiling rows has no entry at all.
+		 * Reads in the caller's transaction when given one, else in its own
+		 * repeatable-read snapshot. */
 		async effectivePermissions(
 			userId: string,
 			target: string,
+			given?: Tx,
 		): Promise<OrgPermissions[]> {
 			// Both reads share one snapshot; role names are split by roles(),
 			// as everywhere else.
-			return sql.begin(
-				"isolation level repeatable read read only",
-				async (tx) => {
+			const read = async (tx: Tx) => {
 					const held = (
 						await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
 					).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
@@ -411,8 +412,10 @@ export function authApps(
 						id: String(row.org),
 						permissions: row.permissions as string[],
 					}));
-				},
-			);
+			};
+			return given
+				? read(given)
+				: sql.begin("isolation level repeatable read read only", read);
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is
