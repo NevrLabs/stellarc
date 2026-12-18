@@ -40,11 +40,18 @@ type Tx = Sql | TransactionSql;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
 const id = () => randomBytes(16).toString("hex");
-/** One sign-in email rule for the owner CLI and the sign-in page: a valid
- * address of at most 254 bytes, as given (padding is refused, not trimmed),
- * lowercased as Better Auth stores and looks it up. Anything else is null. */
+/** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
+ * form itself accepts. */
+const HTML_EMAIL =
+	/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+/** One sign-in email rule for the owner CLI and the sign-in page: at most
+ * 254 bytes, as given (padding is refused, not trimmed), valid both to the
+ * browser's form and to Better Auth's own check, lowercased as Better Auth
+ * stores and looks it up. Anything else is null. */
 export const signInEmail = (value: string) =>
-	Buffer.byteLength(value) <= 254 && z.email().safeParse(value).success
+	Buffer.byteLength(value) <= 254 &&
+	HTML_EMAIL.test(value) &&
+	z.email().safeParse(value).success
 		? value.toLowerCase()
 		: null;
 /** A member's role names, as Better Auth stores them: comma-separated. */
@@ -375,14 +382,17 @@ export function authApps(
 			userId: string,
 			target: string,
 		): Promise<OrgPermissions[]> {
+			// Role names are split by roles(), as everywhere else.
+			const held = (
+				await sql`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
+			).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
 			const rows = await sql`
-				WITH member_orgs AS (
-					SELECT m."organizationId" AS org, m.role FROM member m WHERE m."userId" = ${userId}
+				WITH held(org, role) AS (
+					SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
 				), granted AS (
 					SELECT g.org_id AS org, g.permission
 					FROM auth_role_grant g
-					JOIN member_orgs m ON m.org = g.org_id
-					WHERE strpos(',' || replace(m.role, ' ', '') || ',', ',' || g.role || ',') > 0
+					JOIN held h ON h.org = g.org_id AND h.role = g.role
 				)
 				SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
 				FROM granted x

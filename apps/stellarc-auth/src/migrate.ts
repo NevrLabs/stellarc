@@ -54,8 +54,15 @@ export async function migrateAuth(config: {
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
+	// A runtime role is an existing, ordinary role: never PUBLIC (which a
+	// GRANT reads even quoted), a reserved pg_ role or a superuser.
 	const role = config.runtimeRole;
-	if (role && !/^[a-z_][a-z0-9_]{0,62}$/.test(role))
+	if (
+		role &&
+		(!/^[a-z_][a-z0-9_]{0,62}$/.test(role) ||
+			role === "public" ||
+			role.startsWith("pg_"))
+	)
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
 	let owner: { email: string; password: string } | undefined;
 	if (config.owner) {
@@ -72,7 +79,17 @@ export async function migrateAuth(config: {
 			throw new Error(
 				"The owner password must be between 12 and 128 characters",
 			);
+		// A browser's password field strips line breaks: never typeable.
+		if (/[\r\n]/.test(password))
+			throw new Error("The owner password must not contain line breaks");
 		owner = { email, password };
+	}
+	if (role) {
+		const [found] = await sql`SELECT rolsuper FROM pg_roles WHERE rolname = ${role}`;
+		if (!found || found.rolsuper)
+			throw new Error(
+				"STELLARC_AUTH_RUNTIME_ROLE: not an existing non-superuser role",
+			);
 	}
 	await sql.unsafe(authSchema);
 	const issuer = stellarcIssuer({
@@ -95,8 +112,10 @@ export async function migrateAuth(config: {
 			Promise.resolve(hashClientSecret(secret, clientSecret)),
 	});
 	// With an owner, the pin is taken inside the bootstrap's transaction.
-	if (owner && org) await bootstrapOwner(issuer, sql, org, owner);
-	else if (org) await apps.pinPlatformOrg(org);
+	if (org)
+		await (owner
+			? bootstrapOwner(issuer, sql, org, owner)
+			: apps.pinPlatformOrg(org));
 	if (role) {
 		await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
 		for (const [privilege, tables] of Object.entries(RUNTIME))
