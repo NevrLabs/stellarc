@@ -93,7 +93,7 @@ Sign-in passes only `email`, `password` and the signed `oauth_query` to
 Better Auth, so the session is always the fixed 8 h one. Success answers 303
 to where the authorize request resumes (the app's callback with a code;
 provisioned apps skip consent) and sets the session cookie; Better Auth's
-reply body, which carries the session token, is never forwarded. A wrong
+JSON reply is never forwarded. A wrong
 email or password is 401 with the page again; a missing `oauth_query` or one
 whose signature does not verify is 400; a banned user is 403
 `sign_in_refused`. Every 401 and 403 is recorded as `signin.deny` against the

@@ -1583,7 +1583,11 @@ try {
 	//     the authorize request resumes: code, PKCE exchange, token with `sid`.
 	const rootEmail = "root@identity.invalid";
 	const rootPassword = randomBytes(18).toString("base64url");
-	const bootstrapCli = async (email: string, password: string) => {
+	const bootstrapCli = async (
+		email: string,
+		password: string,
+		org = "platform-org",
+	) => {
 		const child = Bun.spawn(
 			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
 			{
@@ -1591,7 +1595,7 @@ try {
 					STELLARC_AUTH_OWNER_DATABASE_URL: ownerDsn,
 					STELLARC_AUTH_ORIGIN: origin,
 					STELLARC_AUTH_SECRET: secret,
-					STELLARC_AUTH_PLATFORM_ORG: "platform-org",
+					STELLARC_AUTH_PLATFORM_ORG: org,
 					STELLARC_AUTH_RUNTIME_ROLE: roleName,
 					STELLARC_AUTH_OWNER_EMAIL: email,
 				},
@@ -1693,6 +1697,19 @@ try {
 					SELECT count(*)::int AS n FROM "user" WHERE email='short@identity.invalid'`),
 				0,
 			);
+			// An owner is the owner of the platform org, so the org is required.
+			const orgless = await bootstrapCli(
+				"orgless@identity.invalid",
+				rootPassword,
+				"",
+			);
+			assert.notEqual(orgless.code, 0);
+			assert.match(orgless.stderr, /needs STELLARC_AUTH_PLATFORM_ORG/);
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM "user" WHERE email='orgless@identity.invalid'`),
+				0,
+			);
 		},
 		60_000,
 	);
@@ -1723,7 +1740,7 @@ try {
 
 	await scenario("sign-in-wrong-password-refused-and-audited", async () => {
 		for (const [email, password] of [
-			[rootEmail, "wrong-password-0123"],
+			[rootEmail.toUpperCase(), "wrong-password-0123"],
 			["nobody@identity.invalid", rootPassword],
 		] as const) {
 			const r = await signIn({ email, password, oauth_query: oauthQuery });

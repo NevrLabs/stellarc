@@ -325,9 +325,9 @@ export async function stellarcAuthApp(
 		};
 	}
 	/** Email and password sign-in for the signed authorize request it
-	 * resumes. Only these three fields reach Better Auth, whose reply body
-	 * (it carries the session token) is never forwarded: the browser gets the
-	 * session cookie and a redirect to the authorize result. Password hashing
+	 * resumes. Only these three fields reach Better Auth, whose JSON reply is
+	 * never forwarded: the browser gets the session cookie and a redirect to
+	 * the authorize result. Password hashing
 	 * runs here, in the request, outside any transaction. */
 	async function signIn(form: URLSearchParams, query: string) {
 		// `oauth_query` is read by the provider's hook, not typed on the route.
@@ -386,7 +386,7 @@ export async function stellarcAuthApp(
 				const form = new URLSearchParams(
 					(await bytes(request, TOKEN_BODY_LIMIT)).toString("utf8"),
 				);
-				context.subject = `email:${(form.get("email") ?? "").toLowerCase().slice(0, 320)}`;
+				context.subject = `email:${(form.get("email") ?? "").toLowerCase()}`;
 				signInQuery = form.get("oauth_query") ?? "";
 				if (!signInQuery) throw new Refused(400, "oauth_query_required");
 				return await signIn(form, signInQuery);

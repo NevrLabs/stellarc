@@ -272,7 +272,7 @@ back to `/v1/sign-in`, which requires an exact `Origin`, passes only those
 three fields to Better Auth's email and password sign-in (sign-up disabled)
 and answers 303 to where `authorize` resumes, with the session cookie: the
 App's callback with a code, since provisioned Apps skip consent. Better Auth's
-reply body, which carries the session token, is never forwarded. The session
+JSON reply is never forwarded. The session
 is the fixed 8 h one. A wrong email or password is 401 with the page again, a
 missing or unverifiable signed request 400, a banned user 403; every 401 and
 403 is written to `auth_audit` as `signin.deny`. Password hashing runs in the
