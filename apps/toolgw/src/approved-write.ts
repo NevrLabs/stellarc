@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { AnySpan } from "effect/Tracer";
 import type { TransactionSql } from "postgres";
 import {
 	Denied,
@@ -190,7 +191,9 @@ export function approvedWrite(
 	async function request(
 		raw: Credential,
 		requestId: string,
-		trace: string,
+		/** The request's span (the enqueue admission runs under it) or a bare
+		 * trace id. */
+		trace: string | AnySpan,
 		input: unknown = {},
 		delegation?: string,
 	) {
@@ -265,7 +268,7 @@ export function approvedWrite(
 					delegation,
 					runId,
 					request: requestId,
-					trace,
+					trace: typeof trace === "string" ? trace : trace.traceId,
 				},
 				identity: bind(result.identity, link),
 				projection,

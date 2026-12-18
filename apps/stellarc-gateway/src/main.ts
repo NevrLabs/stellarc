@@ -1569,7 +1569,7 @@ export async function gatewayApp(
 								});
 								const response = await mcp.handler(forwarded, {
 									requestId,
-									trace: span.traceId,
+									trace: span,
 									// An issuer identity is asked its live decision again.
 									credential: current,
 									actor: decision.principal.id,

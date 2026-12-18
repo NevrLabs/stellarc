@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { getMigrations } from "better-auth/db/migration";
+import { Tracer } from "effect";
 import { Pool } from "pg";
 import postgres from "postgres";
 import { auditExporter } from "../../../packages/core-auth/src/audit";
@@ -9,7 +10,9 @@ import {
 	gatewaySchema,
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { TelemetryTest } from "../../../packages/telemetry/src/index";
+import { configuredWriteFixture } from "../../toolgw/src/integrations";
 import { gatewayApp, maintenanceTick } from "./main";
 
 // Gateway observability: the maintenance tick names why audit export is
@@ -63,6 +66,21 @@ await owner`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegati
 await owner`GRANT SELECT ON gw_installation,gw_identity_binding TO gateway_runtime`;
 await owner`GRANT SELECT,INSERT ON gw_audit TO gateway_runtime`;
 await owner`GRANT SELECT,INSERT,UPDATE,DELETE ON "user",account,session,verification TO gateway_runtime`;
+await owner.unsafe(toolApprovalSchema);
+await owner`GRANT SELECT,INSERT,UPDATE ON gw_tool_approval TO gateway_runtime`;
+await owner`CREATE TABLE IF NOT EXISTS gw_model_share (
+	id uuid PRIMARY KEY, org text NOT NULL,
+	principal text NOT NULL REFERENCES gw_principal(id),
+	connection text NOT NULL, expires_at timestamptz NOT NULL,
+	remaining integer NOT NULL CHECK (remaining >= 0),
+	revoked boolean NOT NULL DEFAULT false,
+	issued_by text NOT NULL REFERENCES gw_principal(id)
+)`;
+await owner`CREATE UNIQUE INDEX IF NOT EXISTS gw_model_share_current
+	ON gw_model_share(org,principal,connection) WHERE NOT revoked`;
+await owner.unsafe(
+	"GRANT SELECT,INSERT,UPDATE (remaining,revoked) ON gw_model_share TO gateway_runtime",
+);
 
 // ---- 1: the tick's warning names the export failure ----------------------
 // The live cause: an OTLP endpoint that answers /v1/logs with Go's plain 404.
@@ -349,6 +367,191 @@ try {
 					);
 			},
 		);
+	// ---- 3: admission SQL outside the request's own authorize calls ----------
+	// A write fixture and a model share need their own app; the stream groups
+	// above rely on the unshared fixture.
+	const writeEnv = {
+		GATEWAY_WRITE_FIXTURE_ORG: "alpha",
+		GATEWAY_WRITE_FIXTURE_CONNECTION: "observability-write-1",
+		GATEWAY_WRITE_FIXTURE_SINK: `http://127.0.0.1:${sink.port}`,
+		GATEWAY_WRITE_FIXTURE_SECRET: "fixture-write-secret",
+		GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
+	};
+	const shareTelemetry = TelemetryTest();
+	const shareApp = await gatewayApp(
+		{
+			GATEWAY_ORIGIN: origin,
+			GATEWAY_OIDC_ISSUER: issuer,
+			GATEWAY_OIDC_CLIENT: "fixture",
+			GATEWAY_OIDC_SECRET: "fixture",
+			GATEWAY_AUTH_SECRET: config.secret,
+			GATEWAY_OIDC_AUTHORIZE: config.authorizationEndpoint,
+			GATEWAY_OIDC_TOKEN: config.tokenEndpoint,
+			GATEWAY_OIDC_JWKS: config.jwksUri,
+			GATEWAY_DATABASE_URL: runtimeDsn,
+			OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${sink.port}`,
+			GATEWAY_PROVIDER_URL: providerUrl,
+			GATEWAY_PROVIDER_SECRET: "PRIVATE_LOCAL_UPSTREAM_FIXTURE",
+			GATEWAY_PROVIDER_MODEL: "glm-5.3",
+			GATEWAY_ENABLE_LIVE: "approved",
+			GATEWAY_MODEL_SHARE_ORG: "alpha",
+			GATEWAY_MODEL_SHARE_CONNECTION: "observability-share-1",
+			GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
+			...writeEnv,
+		},
+		{ telemetry: shareTelemetry.layer },
+	);
+	try {
+		const finished = () => shareTelemetry.spans.getFinishedSpans();
+		// Every sql.transaction that finished during `work` must sit directly
+		// under `root`: one that started a trace of its own fails here.
+		const transactionsUnder = async (
+			work: () => Promise<unknown>,
+			root: () => { traceId: string; spanId: string },
+			what: string,
+		) => {
+			const before = finished().length;
+			await work();
+			const { traceId, spanId } = root();
+			const transactions = finished()
+				.slice(before)
+				.filter((span) => span.name === "sql.transaction");
+			assert.ok(transactions.length > 0, `${what}: ran admission SQL`);
+			for (const span of transactions) {
+				assert.equal(
+					span.spanContext().traceId,
+					traceId,
+					`${what} sql.transaction carries the request span's traceId`,
+				);
+				assert.equal(
+					span.parentSpanContext?.spanId,
+					spanId,
+					`${what} sql.transaction's parent is the request span`,
+				);
+			}
+		};
+		await group(
+			"approved-write-enqueue-sql-transaction-is-child-of-request-span",
+			async () => {
+				const scope = configuredWriteFixture(writeEnv)?.operations[0].scope;
+				assert.ok(scope, "write fixture configured");
+				const agent = await shareApp.store.createAgent("operator", [
+					"mcp:status",
+					scope,
+				]);
+				const writer = await shareApp.store.issue("operator", agent);
+				const headers = {
+					authorization: `Bearer ${writer.raw}`,
+					"content-type": "application/json",
+					accept: "application/json, text/event-stream",
+					"mcp-protocol-version": "2025-11-25",
+				};
+				const opened = await shareApp.handler(
+					new Request(`${origin}/mcp`, {
+						method: "POST",
+						headers,
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: 1,
+							method: "initialize",
+							params: {
+								protocolVersion: "2025-11-25",
+								capabilities: {},
+								clientInfo: { name: "fixture", version: "1" },
+							},
+						}),
+					}),
+				);
+				assert.equal(opened.status, 200, "mcp session opened");
+				await opened.text();
+				const session = opened.headers.get("mcp-session-id") ?? "";
+				const traceId = hex(16);
+				let text = "";
+				await transactionsUnder(
+					async () => {
+						const called = await shareApp.handler(
+							new Request(`${origin}/mcp`, {
+								method: "POST",
+								headers: {
+									...headers,
+									"mcp-session-id": session,
+									traceparent: `00-${traceId}-${hex(8)}-01`,
+								},
+								body: JSON.stringify({
+									jsonrpc: "2.0",
+									id: 2,
+									method: "tools/call",
+									params: {
+										name: "call",
+										arguments: {
+											calls: {
+												path: "tools.write_fixture.create",
+												input: { note: "trace" },
+											},
+										},
+									},
+								}),
+							}),
+						);
+						text = await called.text();
+					},
+					() => {
+						const [root] = finished().filter(
+							(span) =>
+								span.name === "stellarc.gateway.request" &&
+								span.spanContext().traceId === traceId,
+						);
+						assert.ok(root, "request span exported");
+						return root.spanContext();
+					},
+					"approved-write enqueue",
+				);
+				assert.match(text, /approval-required/, "the write froze");
+				const [enqueued] =
+					await owner`SELECT count(*)::int AS n FROM gw_run WHERE trace=${traceId} AND action=${scope}`;
+				assert.equal(enqueued.n, 1, "the enqueue run was admitted");
+			},
+		);
+		const policy = shareApp.modelShares;
+		if (!policy) throw new Error("share policy configured");
+		const shared = await shareApp.store.createAgent("operator", ["llm:stream"]);
+		// No gateway route issues or revokes a share today (the operator CLI
+		// does, without a tracer): a caller passes its request span, here an
+		// inbound traceparent's, and the admission SQL runs under it.
+		const callerSpan = () =>
+			Tracer.externalSpan({ traceId: hex(16), spanId: hex(8), sampled: true });
+		let share = "";
+		await group(
+			"model-share-issue-sql-transaction-is-child-of-request-span",
+			async () => {
+				const span = callerSpan();
+				await transactionsUnder(
+					async () => {
+						share = await policy.issue("operator", shared, 60, 1, span);
+					},
+					() => span,
+					"model-share issue",
+				);
+				assert.ok(share, "share issued");
+			},
+		);
+		await group(
+			"model-share-revoke-sql-transaction-is-child-of-request-span",
+			async () => {
+				const span = callerSpan();
+				await transactionsUnder(
+					() => policy.revoke("operator", share, span),
+					() => span,
+					"model-share revoke",
+				);
+				const [row] =
+					await owner`SELECT revoked FROM gw_model_share WHERE id=${share}`;
+				assert.equal(row.revoked, true, "share revoked");
+			},
+		);
+	} finally {
+		await shareApp.dispose();
+	}
 	console.log(
 		JSON.stringify({
 			realOidc: false,

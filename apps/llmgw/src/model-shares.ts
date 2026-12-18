@@ -9,6 +9,7 @@ import {
 	uuid,
 } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
+import type { AnySpan } from "effect/Tracer";
 import {
 	Denied,
 	type gatewayStore,
@@ -115,11 +116,13 @@ export function modelShares(
 			);
 			return row ? { share: row.id, connection, alias } : (false as const);
 		},
+		/** `span` is the caller's request span: the admission SQL runs under it. */
 		async issue(
 			operator: string,
 			principal: string,
 			ttl: number,
 			calls: number,
+			span?: AnySpan,
 		) {
 			if (
 				!Number.isInteger(ttl) ||
@@ -167,9 +170,9 @@ export function modelShares(
 					{ share, connection, alias },
 				);
 				return share;
-			});
+			}, span);
 		},
-		async revoke(operator: string, share: string) {
+		async revoke(operator: string, share: string, span?: AnySpan) {
 			return store.admissionTransaction(async (tx, run) => {
 				const [allowed] =
 					await tx`SELECT 1 FROM gw_principal WHERE id=${operator} AND org=${org} AND kind='human' AND enabled AND permissions ? 'manage'`;
@@ -203,7 +206,7 @@ export function modelShares(
 					{ share, connection, alias },
 					true,
 				);
-			});
+			}, span);
 		},
 	};
 }
