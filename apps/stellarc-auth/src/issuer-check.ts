@@ -1679,6 +1679,8 @@ try {
 						SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`);
 				assert.equal(await tables(), 0);
 				const superuser = decodeURIComponent(new URL(ownerDsn).username);
+				// An existing role whose name is not a plain identifier.
+				await owner.unsafe(`CREATE ROLE "Quoted-Role" NOLOGIN`);
 				for (const [email, password, org, role, refusal] of [
 					[
 						rootEmail,
@@ -1750,6 +1752,13 @@ try {
 						rootPassword,
 						"platform-org",
 						"Bad-Role",
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"Quoted-Role",
 						/STELLARC_AUTH_RUNTIME_ROLE/,
 					],
 					[

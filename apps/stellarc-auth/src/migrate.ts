@@ -54,14 +54,13 @@ export async function migrateAuth(config: {
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
-	// A runtime role is an existing, ordinary role: never PUBLIC (which a
-	// GRANT reads even quoted), a reserved pg_ role or a superuser.
+	// A runtime role is an existing, ordinary role (the name is interpolated
+	// into GRANT): never a reserved pg_ role or a superuser, and never PUBLIC,
+	// which a GRANT reads even quoted and which no pg_roles row can name.
 	const role = config.runtimeRole;
 	if (
 		role &&
-		(!/^[a-z_][a-z0-9_]{0,62}$/.test(role) ||
-			role === "public" ||
-			role.startsWith("pg_"))
+		(!/^[a-z_][a-z0-9_]{0,62}$/.test(role) || role.startsWith("pg_"))
 	)
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
 	let owner: { email: string; password: string } | undefined;
