@@ -52,10 +52,10 @@ export async function migrateAuth(config: {
 	const { origin, secret, sql } = config;
 	// Every input is checked before anything is written.
 	const org = config.platformOrg;
-	if (org !== undefined && !ORG.test(org))
+	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
 	const role = config.runtimeRole;
-	if (role !== undefined && !/^[a-z_][a-z0-9_]{0,62}$/.test(role))
+	if (role && !/^[a-z_][a-z0-9_]{0,62}$/.test(role))
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
 	let owner: { email: string; password: string } | undefined;
 	if (config.owner) {
