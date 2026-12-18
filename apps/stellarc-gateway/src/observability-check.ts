@@ -12,7 +12,10 @@ import {
 } from "../../../packages/core-auth/src/store";
 import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { TelemetryTest } from "../../../packages/telemetry/src/index";
-import { configuredWriteFixture } from "../../toolgw/src/integrations";
+import {
+	configuredIntegration,
+	configuredWriteFixture,
+} from "../../toolgw/src/integrations";
 import { gatewayApp, maintenanceTick, requestSpan } from "./main";
 
 // Gateway observability: the maintenance tick names why audit export is
@@ -150,6 +153,11 @@ const app = await gatewayApp(
 const originalFetch = globalThis.fetch;
 let upstream!: ReadableStreamDefaultController<Uint8Array>;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+	if (String(input) === "https://api.resend.com/domains")
+		return Response.json({
+			object: "list",
+			data: [{ id: "domain-fixture", name: "test.invalid" }],
+		});
 	if (String(input) !== providerUrl) return originalFetch(input, init);
 	if (JSON.parse(String(init?.body)).stream !== true)
 		return Response.json({
@@ -412,6 +420,12 @@ try {
 		GATEWAY_WRITE_FIXTURE_SECRET: "fixture-write-secret",
 		GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
 	};
+	// An operation that runs inline (no approval): a read.
+	const readEnv = {
+		GATEWAY_RESEND_ORG: "alpha",
+		GATEWAY_RESEND_CONNECTION: "observability-read-1",
+		GATEWAY_RESEND_SECRET: "fixture-read-secret",
+	};
 	const shareTelemetry = TelemetryTest();
 	const shareApp = await gatewayApp(
 		{
@@ -433,6 +447,7 @@ try {
 			GATEWAY_MODEL_SHARE_CONNECTION: "observability-share-1",
 			GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
 			...writeEnv,
+			...readEnv,
 		},
 		{ telemetry: shareTelemetry.layer },
 	);
@@ -628,6 +643,33 @@ try {
 					1,
 					"the dispatch run keeps the resume's trace id",
 				);
+			},
+		);
+		// The meta `call` of an operation that runs inline: the request's
+		// admission, the run's admission, the dispatch recheck and the
+		// recheck before release. The run's finish is on the untraced pool.
+		await group(
+			"inline-call-sql-transactions-are-children-of-request-span",
+			async () => {
+				const readScope = configuredIntegration(readEnv)?.operations[0].scope;
+				assert.ok(readScope, "read integration configured");
+				const reader = await mcpCaller(["mcp:status", readScope]);
+				const traceId = hex(16);
+				let text = "";
+				await transactionsUnder(
+					async () => {
+						text = await reader.call(traceId, "call", {
+							calls: { path: "tools.resend.listDomains", input: {} },
+						});
+					},
+					requestRoot(traceId),
+					"inline call",
+					4,
+				);
+				assert.match(text, /domain-fixture/, "the read ran inline");
+				const [run] =
+					await owner`SELECT outcome FROM gw_run WHERE trace=${traceId} AND action=${readScope}`;
+				assert.equal(run?.outcome, "completed", "the inline run completed");
 			},
 		);
 		const policy = shareApp.modelShares;
