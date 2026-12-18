@@ -27,11 +27,7 @@ export class Conflict extends Schema.TaggedError<Conflict>()(
 ) {}
 
 export type AgentsError =
-	| BadRequest
-	| Unauthenticated
-	| Forbidden
-	| NotFound
-	| Conflict;
+	BadRequest | Unauthenticated | Forbidden | NotFound | Conflict;
 
 const STATUS: Record<AgentsError["_tag"], number> = {
 	BadRequest: 400,

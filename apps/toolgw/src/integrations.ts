@@ -118,8 +118,7 @@ export type ConfiguredMcpIntegrationOperation = ConfiguredOperationBase &
 	}>;
 
 export type ConfiguredIntegrationOperation =
-	| ConfiguredApiIntegrationOperation
-	| ConfiguredMcpIntegrationOperation;
+	ConfiguredApiIntegrationOperation | ConfiguredMcpIntegrationOperation;
 
 export function configuredIntegration(env: Record<string, string | undefined>) {
 	const org = env.GATEWAY_RESEND_ORG;

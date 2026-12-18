@@ -8,13 +8,7 @@ export type ViewId = "home" | "resources" | "agents";
 export type StatusId = "backlog" | "todo" | "progress" | "review" | "done";
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
 export type BoardViewId =
-	| "board"
-	| "list"
-	| "timeline"
-	| "backlog"
-	| "calendar"
-	| "agentwork"
-	| "mine";
+	"board" | "list" | "timeline" | "backlog" | "calendar" | "agentwork" | "mine";
 
 interface Org {
 	id: string;
