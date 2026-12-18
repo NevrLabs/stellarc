@@ -1,0 +1,33 @@
+== bundle
+ ⛅️ wrangler 4.175.0 (update available 4.176.0)
+───────────────────────────────────────────────
+Total Upload: 4145.51 KiB / gzip: 732.15 KiB
+Your Worker has access to the following bindings:
+Binding                                                                  Resource                  
+env.ORG (OrgDO)                                                          Durable Object            
+env.BETTER_AUTH_SECRET ("spike-only-secret-not-for-production-...")      Environment Variable      
+env.PG_URL ("postgres://spike:spike@127.0.0.1:2543...")                  Environment Variable      
+--dry-run: exiting now.
+[minified] Total Upload: 1958.11 KiB / gzip: 503.75 KiB
+dist/worker.js raw=4245000 gzip9=741903 brotli=n/a
+dist-min/worker.js raw=2005104 gzip9=511819 brotli=n/a
+limits (compressed): free 3 MiB = 3145728, paid 10 MiB = 10485760
+codegen call sites in bundle (eval/Function constructor; method defs like 'eval(ctx) {' excluded):
+  src:115637: '{\n    rule: RULE,\n    runtime_blocks_codegen: tryJson(() => new Function("return 1")()),\n    runtime_blocks_eval:'
+password KDF in bundle: node:crypto scrypt path (password.node) present=2 / @noble/hashes scrypt present=0
+top contributors (bytes of unminified bundle by package path comment):
+     786269  node_modules/zod
+     644651  node_modules/kysely
+     497330  node_modules/better-auth
+     397875  node_modules/@better-auth/oauth-provider
+     344894  node_modules/drizzle-orm
+     343809  node_modules/@better-auth/core
+     259503  node_modules/@bufbuild/cel
+     231435  node_modules/@bufbuild/protobuf
+     158679  node_modules/@marcbachmann/cel-js
+     118867  node_modules/@bufbuild/re2
+      99503  node_modules/jose
+      85286  node_modules/postgres
+      58300  node_modules/@better-auth/kysely-adapter
+      33665  node_modules/@better-auth/drizzle-adapter
+      29517  node_modules/@noble/ciphers

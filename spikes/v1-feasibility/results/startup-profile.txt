@@ -1,0 +1,25 @@
+== wrangler check startup (CPU profile of script startup)
+│ CPU Profile has been written to .data/startup.cpuprofile. Load it into the Chrome DevTools profiler (or directly in VSCode) to view a flamegraph.
+│
+│ Note that the CPU Profile was measured on your Worker running locally on your machine, which has a different CPU than when your Worker runs on Cloudflare.
+│
+│ As such, CPU Profile can be used to understand where time is spent at startup, but the overall startup time in the profile should not be expected to exactly match what your Worker's startup time will be when deploying to Cloudflare.
+profile wall span: 495.6 ms, samples: 218, sampled time: 459.1 ms
+non-idle sampled time (incl. GC): 453.1 ms
+self time by bundle package:
+bundle lines: dist/worker.js=115719  max profiled line=115646
+     252.8 ms   55.1%  startup
+      47.2 ms   10.3%  (prelude)
+      43.2 ms    9.4%  node_modules/zod
+      25.9 ms    5.7%  node_modules/@bufbuild/protobuf
+      22.4 ms    4.9%  (garbage collector)
+      11.6 ms    2.5%  node_modules/@marcbachmann/cel-js
+      11.1 ms    2.4%  src
+       9.3 ms    2.0%  node_modules/@better-auth/core
+       6.4 ms    1.4%  node_modules/drizzle-orm
+       5.0 ms    1.1%  set platform
+       4.8 ms    1.0%  (idle)
+       4.7 ms    1.0%  node_modules/better-auth
+       2.7 ms    0.6%  node_modules/postgres
+       2.2 ms    0.5%  node_modules/jose
+       1.5 ms    0.3%  node-internal:crypto_keys

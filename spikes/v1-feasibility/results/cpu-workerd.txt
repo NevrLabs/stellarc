@@ -1,0 +1,41 @@
+== workerd CPU
+run 1: startup-to-first-response CPU: baseline(empty worker)=76.6 ms  bundle=480.8 ms  delta=404.2 ms
+  pg/setup        http=200 cpu=42.6 ms
+  do sign-up      http=200 cpu=157.2 ms
+  do sign-in      http=200 cpu=117.3 ms
+  do bad-password http=401 cpu=103.9 ms
+  pg sign-up      http=200 cpu=139.4 ms
+  pg sign-in      http=200 cpu=147.6 ms
+  pg bad-password http=401 cpu=126.4 ms
+  cel only=allow http=200 cpu=8.5 ms
+  cel only=pathological_nested_comprehension http=200 cpu=2.4 ms
+  cel only=pathological_huge_ast http=200 cpu=27.7 ms
+  cel unguarded=10 http=200 cpu=45.4 ms
+  cel unguarded=20 http=200 cpu=176.7 ms
+run 2: startup-to-first-response CPU: baseline(empty worker)=49.4 ms  bundle=513.9 ms  delta=464.5 ms
+  pg/setup        http=200 cpu=50.2 ms
+  do sign-up      http=200 cpu=164.1 ms
+  do sign-in      http=200 cpu=96.2 ms
+  do bad-password http=401 cpu=91.8 ms
+  pg sign-up      http=200 cpu=143.7 ms
+  pg sign-in      http=200 cpu=112.2 ms
+  pg bad-password http=401 cpu=134.9 ms
+  cel only=allow http=200 cpu=14.0 ms
+  cel only=pathological_nested_comprehension http=200 cpu=2.5 ms
+  cel only=pathological_huge_ast http=200 cpu=12.4 ms
+  cel unguarded=10 http=200 cpu=46.1 ms
+  cel unguarded=20 http=200 cpu=213.1 ms
+run 3: startup-to-first-response CPU: baseline(empty worker)=145.7 ms  bundle=526.5 ms  delta=380.8 ms
+  pg/setup        http=200 cpu=40.3 ms
+  do sign-up      http=200 cpu=157.3 ms
+  do sign-in      http=200 cpu=103.4 ms
+  do bad-password http=401 cpu=122.9 ms
+  pg sign-up      http=200 cpu=137.7 ms
+  pg sign-in      http=200 cpu=139.5 ms
+  pg bad-password http=401 cpu=151.8 ms
+  cel only=allow http=200 cpu=6.9 ms
+  cel only=pathological_nested_comprehension http=200 cpu=3.0 ms
+  cel only=pathological_huge_ast http=200 cpu=5.0 ms
+  cel unguarded=10 http=200 cpu=74.6 ms
+  cel unguarded=20 http=200 cpu=261.5 ms
+(CPU = sum of /proc/<workerd>/task/*/schedstat on-CPU ns, whole process incl. runtime threads; HTTP client is curl)

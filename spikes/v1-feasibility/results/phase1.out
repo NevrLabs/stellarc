@@ -1,0 +1,155 @@
+== bundle
+ ⛅️ wrangler 4.175.0 (update available 4.176.0)
+───────────────────────────────────────────────
+Total Upload: 4145.51 KiB / gzip: 732.15 KiB
+Your Worker has access to the following bindings:
+Binding                                                                  Resource                  
+env.ORG (OrgDO)                                                          Durable Object            
+env.BETTER_AUTH_SECRET ("spike-only-secret-not-for-production-...")      Environment Variable      
+env.PG_URL ("postgres://spike:spike@127.0.0.1:2543...")                  Environment Variable      
+--dry-run: exiting now.
+[minified] Total Upload: 1958.11 KiB / gzip: 503.75 KiB
+dist/worker.js raw=4245000 gzip9=741903 brotli=n/a
+dist-min/worker.js raw=2005104 gzip9=511819 brotli=n/a
+limits (compressed): free 3 MiB = 3145728, paid 10 MiB = 10485760
+codegen call sites in bundle (eval/Function constructor; method defs like 'eval(ctx) {' excluded):
+  src:115637: '{\n    rule: RULE,\n    runtime_blocks_codegen: tryJson(() => new Function("return 1")()),\n    runtime_blocks_eval:'
+password KDF in bundle: node:crypto scrypt path (password.node) present=2 / @noble/hashes scrypt present=0
+top contributors (bytes of unminified bundle by package path comment):
+     786269  node_modules/zod
+     644651  node_modules/kysely
+     497330  node_modules/better-auth
+     397875  node_modules/@better-auth/oauth-provider
+     344894  node_modules/drizzle-orm
+     343809  node_modules/@better-auth/core
+     259503  node_modules/@bufbuild/cel
+     231435  node_modules/@bufbuild/protobuf
+     158679  node_modules/@marcbachmann/cel-js
+     118867  node_modules/@bufbuild/re2
+      99503  node_modules/jose
+      85286  node_modules/postgres
+      58300  node_modules/@better-auth/kysely-adapter
+      33665  node_modules/@better-auth/drizzle-adapter
+      29517  node_modules/@noble/ciphers
+== wrangler check startup (CPU profile of script startup)
+│ CPU Profile has been written to .data/startup.cpuprofile. Load it into the Chrome DevTools profiler (or directly in VSCode) to view a flamegraph.
+│
+│ Note that the CPU Profile was measured on your Worker running locally on your machine, which has a different CPU than when your Worker runs on Cloudflare.
+│
+│ As such, CPU Profile can be used to understand where time is spent at startup, but the overall startup time in the profile should not be expected to exactly match what your Worker's startup time will be when deploying to Cloudflare.
+profile wall span: 495.6 ms, samples: 218, sampled time: 459.1 ms
+non-idle sampled time (incl. GC): 453.1 ms
+self time by bundle package:
+bundle lines: dist/worker.js=115719  max profiled line=115646
+     252.8 ms   55.1%  startup
+      47.2 ms   10.3%  (prelude)
+      43.2 ms    9.4%  node_modules/zod
+      25.9 ms    5.7%  node_modules/@bufbuild/protobuf
+      22.4 ms    4.9%  (garbage collector)
+      11.6 ms    2.5%  node_modules/@marcbachmann/cel-js
+      11.1 ms    2.4%  src
+       9.3 ms    2.0%  node_modules/@better-auth/core
+       6.4 ms    1.4%  node_modules/drizzle-orm
+       5.0 ms    1.1%  set platform
+       4.8 ms    1.0%  (idle)
+       4.7 ms    1.0%  node_modules/better-auth
+       2.7 ms    0.6%  node_modules/postgres
+       2.2 ms    0.5%  node_modules/jose
+       1.5 ms    0.3%  node-internal:crypto_keys
+== postgres
+== workerd CPU
+run 1: startup-to-first-response CPU: baseline(empty worker)=76.6 ms  bundle=480.8 ms  delta=404.2 ms
+  pg/setup        http=200 cpu=42.6 ms
+  do sign-up      http=200 cpu=157.2 ms
+  do sign-in      http=200 cpu=117.3 ms
+  do bad-password http=401 cpu=103.9 ms
+  pg sign-up      http=200 cpu=139.4 ms
+  pg sign-in      http=200 cpu=147.6 ms
+  pg bad-password http=401 cpu=126.4 ms
+  cel only=allow http=200 cpu=8.5 ms
+  cel only=pathological_nested_comprehension http=200 cpu=2.4 ms
+  cel only=pathological_huge_ast http=200 cpu=27.7 ms
+  cel unguarded=10 http=200 cpu=45.4 ms
+  cel unguarded=20 http=200 cpu=176.7 ms
+run 2: startup-to-first-response CPU: baseline(empty worker)=49.4 ms  bundle=513.9 ms  delta=464.5 ms
+  pg/setup        http=200 cpu=50.2 ms
+  do sign-up      http=200 cpu=164.1 ms
+  do sign-in      http=200 cpu=96.2 ms
+  do bad-password http=401 cpu=91.8 ms
+  pg sign-up      http=200 cpu=143.7 ms
+  pg sign-in      http=200 cpu=112.2 ms
+  pg bad-password http=401 cpu=134.9 ms
+  cel only=allow http=200 cpu=14.0 ms
+  cel only=pathological_nested_comprehension http=200 cpu=2.5 ms
+  cel only=pathological_huge_ast http=200 cpu=12.4 ms
+  cel unguarded=10 http=200 cpu=46.1 ms
+  cel unguarded=20 http=200 cpu=213.1 ms
+run 3: startup-to-first-response CPU: baseline(empty worker)=145.7 ms  bundle=526.5 ms  delta=380.8 ms
+  pg/setup        http=200 cpu=40.3 ms
+  do sign-up      http=200 cpu=157.3 ms
+  do sign-in      http=200 cpu=103.4 ms
+  do bad-password http=401 cpu=122.9 ms
+  pg sign-up      http=200 cpu=137.7 ms
+  pg sign-in      http=200 cpu=139.5 ms
+  pg bad-password http=401 cpu=151.8 ms
+  cel only=allow http=200 cpu=6.9 ms
+  cel only=pathological_nested_comprehension http=200 cpu=3.0 ms
+  cel only=pathological_huge_ast http=200 cpu=5.0 ms
+  cel unguarded=10 http=200 cpu=74.6 ms
+  cel unguarded=20 http=200 cpu=261.5 ms
+(CPU = sum of /proc/<workerd>/task/*/schedstat on-CPU ns, whole process incl. runtime threads; HTTP client is curl)
+== driver on workerd
+}
+RUN PASS (22/22)
+driver exit=0
+service main: The compatibility flag nodejs_compat became the default as of 2026-08-04 so does not need to be specified anymore.
+Listening on http://127.0.0.1:18803
+2026-12-18T04:12:27.192Z WARN [Better Auth]: Invalid password
+2026-12-18T04:12:27.847Z WARN [Better Auth]: Invalid password
+== driver on wrangler dev
+}
+RUN PASS (22/22)
+driver exit=0
+== postgres readback
+                List of relations
+ Schema |          Name          | Type  | Owner 
+--------+------------------------+-------+-------
+ public | account                | table | spike
+ public | item                   | table | spike
+ public | jwks                   | table | spike
+ public | oauth_access_token     | table | spike
+ public | oauth_client           | table | spike
+ public | oauth_client_assertion | table | spike
+ public | oauth_client_resource  | table | spike
+ public | oauth_consent          | table | spike
+ public | oauth_refresh_token    | table | spike
+ public | oauth_resource         | table | spike
+ public | session                | table | spike
+ public | user                   | table | spike
+ public | verification           | table | spike
+(13 rows)
+
+                  email                   | email_verified |  created_at   
+------------------------------------------+----------------+---------------
+ wrangler-dev-pg-1797567171742@spike.test | f              | 1797567172083
+(1 row)
+
+ sessions 
+----------
+        2
+(1 row)
+
+ provider_id | hash_len 
+-------------+----------
+ credential  |      161
+(1 row)
+
+   id   | version |           body            |  updated_at   
+--------+---------+---------------------------+---------------
+ apple  |       1 | {}                        |             0
+ Banana |       1 | {}                        |             0
+ cherry |       1 | {}                        |             0
+ i1     |       2 | {"a":10,"tags":["x","y"]} | 1700000000100
+(4 rows)
+
+PHASE1-DONE
