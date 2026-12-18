@@ -1,10 +1,12 @@
 import { PgClient } from "@effect/sql-pg";
 import {
 	Effect,
+	Exit,
 	Layer,
 	ManagedRuntime,
 	Metric,
 	Redacted,
+	Scope,
 	Tracer,
 } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -112,8 +114,10 @@ export type MaintenanceDeps = {
 export const maintenanceTick = (deps: MaintenanceDeps) => async () => {
 	try {
 		await deps.audit.exportOnce();
-	} catch {
-		deps.warn("audit export pending");
+	} catch (error) {
+		deps.warn(
+			`audit export pending: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 	try {
 		if (deps.approvals) {
@@ -145,6 +149,7 @@ export async function gatewayApp(
 		requestDeadlineMs = 30000,
 		modelConfig: injectedModelConfig,
 		quotaNow,
+		telemetry: injectedTelemetry,
 	}: {
 		unsharedStreamFixture?: boolean;
 		/** Fixture-only issuer transport; production uses global fetch. */
@@ -159,6 +164,8 @@ export async function gatewayApp(
 		modelConfig?: unknown;
 		/** Check-only clock for quota reset derivation. */
 		quotaNow?: () => number;
+		/** Check-only telemetry layer (TelemetryTest); production reads the env. */
+		telemetry?: ReturnType<typeof TelemetryLive>;
 	} = {},
 ) {
 	const required = (key: string) => {
@@ -389,7 +396,7 @@ export async function gatewayApp(
 		await pool.end();
 		throw error;
 	}
-	const telemetry = TelemetryLive("stellarc-gateway");
+	const telemetry = injectedTelemetry ?? TelemetryLive("stellarc-gateway");
 	const memoMap = Effect.runSync(Layer.makeMemoMap);
 	const runtime = ManagedRuntime.make(telemetry, { memoMap });
 	const admissionRuntime = ManagedRuntime.make(
@@ -545,7 +552,11 @@ export async function gatewayApp(
 						}),
 					);
 	}
-	const audit = auditExporter(sql, required("OTEL_EXPORTER_OTLP_ENDPOINT"));
+	const audit = auditExporter(
+		sql,
+		required("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		(line) => void runtime.runFork(Effect.logError(line)),
+	);
 	const auth = gatewayAuth({
 		origin,
 		issuer,
@@ -1065,6 +1076,11 @@ export async function gatewayApp(
 			| ((outcome: "completed" | "cancelled" | "failed") => Promise<void>)
 			| undefined;
 		let cleanupModelCall: (() => void) | undefined;
+		// The root span ends with the request, not with its headers: a
+		// streamed body ends later, by completion, failure, abort or cancel.
+		const requestScope = Effect.runSync(Scope.make());
+		const endRequestSpan = (exit: Exit.Exit<unknown, unknown> = Exit.void) =>
+			Effect.runSync(Scope.close(requestScope, exit));
 		try {
 			const parent = trace(request.headers);
 			let runId: string | undefined;
@@ -1944,6 +1960,7 @@ export async function gatewayApp(
 									settled: () => {
 										cleanupCall();
 										release();
+										if (data.stream === true) endRequestSpan();
 									},
 									structuredErrors: adapterState !== undefined,
 									...(adapterState
@@ -2063,13 +2080,15 @@ export async function gatewayApp(
 						),
 					);
 				}).pipe(
-					Effect.withSpan("stellarc.gateway.request", {
+					Effect.withSpanScoped("stellarc.gateway.request", {
 						kind: "server",
 						...(parent ? { parent } : {}),
 					}),
+					Scope.provide(requestScope),
 				),
 			);
 		} catch (error) {
+			endRequestSpan(Exit.die(error));
 			return errorResponse(
 				url.pathname,
 				error instanceof Denied ? error : new Denied(503, "unavailable"),
@@ -2080,6 +2099,7 @@ export async function gatewayApp(
 			if (!transferred) {
 				cleanupModelCall?.();
 				release();
+				endRequestSpan();
 			}
 		}
 	}

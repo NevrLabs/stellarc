@@ -1,8 +1,44 @@
+import { Effect, Metric } from "effect";
 import type { Sql } from "postgres";
 import { Denied } from "./store";
 
+// Unlabelled, like the gateway's other counters; the loud line names the org.
+const rejected = Metric.counter("stellarc_gateway_audit_export_rejected_total");
+
+/** Retryable: network error, timeout, 408, 429, 5xx. Anything else is a
+ * permanent rejection. Neither moves the cursor: the batch is re-sent. */
+export class AuditExportError extends Error {
+	constructor(
+		message: string,
+		readonly retryable: boolean,
+	) {
+		super(message);
+	}
+}
+// The head of an untrusted body, on one line.
+const head = (text: string) => text.slice(0, 200).replace(/\p{Cc}/gu, " ");
+const parse = (text: string) => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+};
+
 // Construct once at the candidate process root. No ordinary logger flush is an ack.
-export function auditExporter(sql: Sql, endpoint: string) {
+export function auditExporter(
+	sql: Sql,
+	endpoint: string,
+	/** Receives the one loud line per permanent rejection. */
+	alarm: (line: string) => void,
+) {
+	// ponytail: a permanently rejected batch stays at the cursor and alarms on
+	// every pass; single-record quarantine is the follow-up slice.
+	const permanent = (message: string) => {
+		Effect.runSync(Metric.update(rejected, 1));
+		alarm(`audit export permanently rejected, cursor held: ${message}`);
+		return new AuditExportError(message, false);
+	};
 	let busy = false;
 	async function exportOnce() {
 		if (busy) return 0;
@@ -35,47 +71,62 @@ export function auditExporter(sql: Sql, endpoint: string) {
 						value: { stringValue: String(value) },
 					})),
 				}));
-				const response = await fetch(`${endpoint.replace(/\/$/, "")}/v1/logs`, {
-					method: "POST",
-					redirect: "error",
-					signal: AbortSignal.timeout(3000),
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({
-						resourceLogs: [
-							{
-								resource: {
-									attributes: [
-										{
-											key: "service.name",
-											value: { stringValue: "stellarc-gateway" },
-										},
-										{
-											key: "service.version",
-											value: {
-												stringValue:
-													process.env.SERVICE_VERSION ?? "development",
+				const where = `org=${state.org} first_seq=${events[0].seq}`;
+				let response: Response;
+				let text: string;
+				try {
+					response = await fetch(`${endpoint.replace(/\/$/, "")}/v1/logs`, {
+						method: "POST",
+						redirect: "error",
+						signal: AbortSignal.timeout(3000),
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							resourceLogs: [
+								{
+									resource: {
+										attributes: [
+											{
+												key: "service.name",
+												value: { stringValue: "stellarc-gateway" },
 											},
-										},
+											{
+												key: "service.version",
+												value: {
+													stringValue:
+														process.env.SERVICE_VERSION ?? "development",
+												},
+											},
+											{
+												key: "deployment.environment.name",
+												value: { stringValue: "development" },
+											},
+										],
+									},
+									scopeLogs: [
 										{
-											key: "deployment.environment.name",
-											value: { stringValue: "development" },
+											scope: { name: "stellarc.gateway.audit" },
+											logRecords: records,
 										},
 									],
 								},
-								scopeLogs: [
-									{
-										scope: { name: "stellarc.gateway.audit" },
-										logRecords: records,
-									},
-								],
-							},
-						],
-					}),
-				});
-				if (!response.ok) throw new Denied(503, "audit_export_failed");
-				const text = await response.text();
-				if (text.length > 8192) throw new Denied(503, "invalid_otlp_response");
-				const reply = JSON.parse(text);
+							],
+						}),
+					});
+					text = await response.text();
+				} catch (error) {
+					throw new AuditExportError(
+						`${where} failed: ${error instanceof Error ? error.message : String(error)}`,
+						true,
+					);
+				}
+				if (!response.ok) {
+					const status = response.status;
+					const message = `${where} failed: HTTP ${status}: ${head(text)}`;
+					if (status >= 400 && status < 500 && status !== 408 && status !== 429)
+						throw permanent(message);
+					throw new AuditExportError(message, true);
+				}
+				const reply = text.length > 8192 ? undefined : parse(text);
 				const partial = reply?.partialSuccess;
 				if (
 					!reply ||
@@ -95,7 +146,9 @@ export function auditExporter(sql: Sql, endpoint: string) {
 							(partial.errorMessage !== undefined &&
 								partial.errorMessage !== "")))
 				)
-					throw new Denied(503, "audit_partial_or_invalid");
+					throw permanent(
+						`${where} failed: malformed or rejecting OTLP response: ${head(text)}`,
+					);
 				const lastEvent = events.at(-1);
 				if (!lastEvent) throw new Denied(503, "audit_partial_or_invalid");
 				await sql`UPDATE gw_audit_state SET delivered=GREATEST(delivered,${lastEvent.seq}) WHERE org=${state.org}`;

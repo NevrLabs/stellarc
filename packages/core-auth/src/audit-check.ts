@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Effect, Metric } from "effect";
 import postgres from "postgres";
 import { auditExporter } from "./audit";
 import { gatewaySchema, gatewayStore } from "./store";
@@ -29,6 +30,8 @@ const batches: unknown[] = [];
 let mode: "ok" | "checkpoint" | "timeout" | "status" | "malformed" | "partial" =
 	"ok";
 let reply: unknown = {};
+let statusCode = 503;
+let statusBody = "unavailable";
 const sink = Bun.serve({
 	hostname: "127.0.0.1",
 	port: 0,
@@ -37,13 +40,26 @@ const sink = Bun.serve({
 		if (mode === "checkpoint")
 			await owner`REVOKE UPDATE ON gw_audit_state FROM gateway_runtime`;
 		if (mode === "timeout") await Bun.sleep(3300);
-		if (mode === "status") return new Response("unavailable", { status: 503 });
+		if (mode === "status")
+			return new Response(statusBody, { status: statusCode });
 		if (mode === "malformed") return new Response("not-json");
+		if (mode === "partial" && typeof reply === "string")
+			return new Response(reply);
 		return Response.json(mode === "partial" ? reply : {});
 	},
 });
 const endpoint = `http://127.0.0.1:${sink.port}`;
-const exporter = () => auditExporter(sql, endpoint);
+// Every loud permanent-rejection line the exporter emits, in order.
+const alarms: string[] = [];
+const exporter = (at = endpoint) =>
+	auditExporter(sql, at, (line) => alarms.push(line));
+// Read by name: the shipped counter is the one series with this name.
+const rejectedCount = () =>
+	Effect.runSync(
+		Metric.value(
+			Metric.counter("stellarc_gateway_audit_export_rejected_total"),
+		),
+	).count;
 const cursor = async () =>
 	(await owner`SELECT delivered::text FROM gw_audit_state WHERE org='alpha'`)[0]
 		.delivered;
@@ -79,9 +95,105 @@ try {
 		assert.equal(await cursor(), "0");
 	}
 	pass("invalid-otlp-ack-retains-cursor");
+	// Classification. Retryable (network, 408, 429, 5xx; timeout below): the
+	// error names the HTTP status and the head of the body, nothing is counted
+	// or alarmed. Permanent (any other 4xx, a malformed or rejecting OTLP
+	// reply): the same error plus one counter increment and exactly one loud
+	// line naming the org and the batch's first seq. Nothing is skipped or
+	// quarantined in either case: the cursor never moves.
+	const [pending] =
+		await owner`SELECT min(a.seq)::text AS seq FROM gw_audit a JOIN gw_audit_state s ON s.org=a.org WHERE a.org='alpha' AND a.seq>s.delivered`;
+	const firstSeq = pending.seq;
+	assert.ok(firstSeq, "fixture has a pending alpha batch");
+	const classify = async (
+		name: string,
+		permanent: boolean,
+		run: () => Promise<unknown>,
+		check: (error: Error) => void = () => {},
+	) => {
+		const counted = rejectedCount();
+		const alarmed = alarms.length;
+		await assert.rejects(run(), (error: Error) => {
+			check(error);
+			return true;
+		});
+		assert.equal(await cursor(), "0", `${name}: delivered must not advance`);
+		assert.equal(
+			rejectedCount() - counted,
+			permanent ? 1 : 0,
+			`${name}: ${permanent ? "permanent rejection counted once" : "retryable failure not counted"}`,
+		);
+		assert.equal(
+			alarms.length - alarmed,
+			permanent ? 1 : 0,
+			`${name}: ${permanent ? "exactly one loud line" : "no loud line"}`,
+		);
+		if (permanent) {
+			const line = alarms.at(-1) ?? "";
+			assert.ok(line.includes("org=alpha"), `${name}: loud line names the org`);
+			assert.ok(
+				line.includes(`first_seq=${firstSeq} `),
+				`${name}: loud line names the batch's first seq`,
+			);
+		}
+	};
+	for (const [status, permanent] of [
+		[408, false],
+		[429, false],
+		[500, false],
+		[503, false],
+		[400, true],
+		[401, true],
+		[404, true],
+		[413, true],
+	] as const) {
+		mode = "status";
+		statusCode = status;
+		statusBody = `${status} page not found ${"x".repeat(300)}`;
+		await classify(`HTTP ${status}`, permanent, exporter().exportOnce, (e) => {
+			assert.ok(
+				e.message.includes(`HTTP ${status}`),
+				`HTTP ${status}: export error carries the status`,
+			);
+			assert.ok(
+				e.message.includes(statusBody.slice(0, 200)),
+				`HTTP ${status}: export error carries the body head`,
+			);
+			assert.ok(
+				!e.message.includes(statusBody),
+				`HTTP ${status}: body in the error is bounded`,
+			);
+		});
+	}
+	await classify(
+		"network error",
+		false,
+		exporter("http://127.0.0.1:1").exportOnce,
+	);
+	mode = "malformed";
+	await classify("malformed OTLP reply", true, exporter().exportOnce);
+	mode = "partial";
+	reply = { partialSuccess: { rejectedLogRecords: 1 } };
+	await classify("rejected log records", true, exporter().exportOnce);
+	// A valid acknowledgement, only too large.
+	reply = `{}${" ".repeat(9000)}`;
+	await classify("oversized OTLP reply", true, exporter().exportOnce);
+	pass("export-failures-classified-retryable-or-permanent-cursor-held");
 	mode = "timeout";
+	const timeoutCounted = rejectedCount();
+	const timeoutAlarmed = alarms.length;
 	await assert.rejects(exporter().exportOnce());
 	assert.equal(await cursor(), "0");
+	assert.equal(
+		rejectedCount(),
+		timeoutCounted,
+		"timeout: retryable, not counted",
+	);
+	assert.equal(
+		alarms.length,
+		timeoutAlarmed,
+		"timeout: retryable, no loud line",
+	);
 	const uncertain = batches.at(-1);
 	mode = "ok";
 	assert.equal(await exporter().exportOnce(), 3);
