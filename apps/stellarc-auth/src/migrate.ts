@@ -112,6 +112,10 @@ async function bootstrapOwner(
 		const [pinned] = await tx`
 			INSERT INTO auth_platform(one, org_id) VALUES (true, ${org})
 			ON CONFLICT (one) DO NOTHING RETURNING org_id`;
+		if (pinned)
+			await tx`
+				INSERT INTO auth_audit(actor, kind, subject, detail)
+				VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
 		const [pin] = await tx`SELECT org_id FROM auth_platform`;
 		if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
 		const owners = await tx`
@@ -139,10 +143,6 @@ async function bootstrapOwner(
 		await tx`
 			INSERT INTO auth_audit(actor, kind, subject, detail)
 			VALUES ('owner-migration', 'owner.bootstrap', ${userId}, ${tx.json({ org } as never)})`;
-		if (pinned)
-			await tx`
-				INSERT INTO auth_audit(actor, kind, subject, detail)
-				VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
 	});
 }
 
