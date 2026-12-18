@@ -63,7 +63,9 @@ export async function migrateAuth(config: {
 			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
 		const email = signInEmail(config.owner.email);
 		if (!email)
-			throw new Error("STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts");
+			throw new Error(
+				"STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts",
+			);
 		// Better Auth refuses a longer password at sign-in.
 		const { password } = config.owner;
 		if (password.length < 12 || password.length > 128)
