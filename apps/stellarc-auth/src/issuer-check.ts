@@ -1832,6 +1832,90 @@ try {
 				} finally {
 					await freshApp.dispose();
 				}
+				// The production bootstrap end to end: the real entry (`bun
+				// main.ts`, loopback plain HTTP for the HTTPS origin) and raw
+				// HTTP/1.1 bytes, as a TCP forwarder delivers them.
+				const entry = Bun.spawn(
+					[process.execPath, "--no-env-file", `${import.meta.dir}/main.ts`],
+					{
+						env: {
+							...env,
+							STELLARC_AUTH_DATABASE_URL: freshRuntime.toString(),
+							STELLARC_AUTH_PORT: "0",
+						},
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const stopEntry = setTimeout(() => entry.kill(), 60_000);
+				try {
+					const reader = entry.stdout.getReader();
+					let said = "";
+					while (!/127\.0\.0\.1:\d+/.test(said)) {
+						const { value, done } = await reader.read();
+						if (done) throw new Error(`entry point exited early: ${said}`);
+						said += new TextDecoder().decode(value);
+					}
+					const entryPort = Number(/127\.0\.0\.1:(\d+)/.exec(said)?.[1]);
+					const raw = (request: string) =>
+						new Promise<{ head: string; body: string }>((ok, no) => {
+							const socket = connect(entryPort, "127.0.0.1", () =>
+								socket.write(request),
+							);
+							let text = "";
+							socket.on("data", (d) => (text += d.toString()));
+							socket.on("end", () => {
+								const at = text.indexOf("\r\n\r\n");
+								ok({ head: text.slice(0, at), body: text.slice(at + 4) });
+							});
+							socket.on("error", no);
+						});
+					const header = (head: string, name: string) =>
+						new RegExp(`^${name}: (.*)$`, "im").exec(head)?.[1]?.trim() ?? "";
+					const start = new URL("/api/auth/oauth2/authorize", origin);
+					start.search = new URLSearchParams({
+						response_type: "code",
+						client_id: gatewayApp.client_id,
+						redirect_uri: callback,
+						scope: "openid",
+						state: "entry",
+						code_challenge: createHash("sha256")
+							.update(randomBytes(32).toString("base64url"))
+							.digest("base64url"),
+						code_challenge_method: "S256",
+						resource: gatewayApp.audience,
+					}).toString();
+					const anonymous = await raw(
+						`GET ${start.pathname}${start.search} HTTP/1.1\r\nHost: auth.invalid\r\nConnection: close\r\n\r\n`,
+					);
+					assert.match(anonymous.head, /^HTTP\/1\.1 302 /);
+					const page = new URL(header(anonymous.head, "location"), origin);
+					assert.equal(page.pathname, "/v1/sign-in");
+					const post = (password: string) => {
+						const body = form({
+							email: ownerEmail,
+							password,
+							oauth_query: page.search.slice(1),
+						});
+						return raw(
+							`POST /v1/sign-in HTTP/1.1\r\nHost: auth.invalid\r\nOrigin: ${origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+						);
+					};
+					const wrong = await post("wrong-password-0123456789");
+					assert.match(wrong.head, /^HTTP\/1\.1 401 /);
+					assert.match(header(wrong.head, "content-type"), /^text\/html/);
+					assert.ok(wrong.body.includes('role="alert"'), "the page, not JSON");
+					const right = await post(rootPassword);
+					assert.match(right.head, /^HTTP\/1\.1 303 /, right.body);
+					const resumed = new URL(header(right.head, "location"));
+					assert.equal(`${resumed.origin}${resumed.pathname}`, callback);
+					assert.ok(resumed.searchParams.get("code"), "a code, via the entry");
+					assert.match(header(right.head, "set-cookie"), /stellarc-auth/);
+				} finally {
+					clearTimeout(stopEntry);
+					entry.kill("SIGTERM");
+					await entry.exited;
+				}
 				// The same email again is a no-op: nothing added, password kept.
 				const again = await bootstrapCli(
 					ownerEmail.toUpperCase(),
