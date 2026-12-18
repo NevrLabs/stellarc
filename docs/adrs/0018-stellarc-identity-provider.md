@@ -273,11 +273,17 @@ three fields to Better Auth's email and password sign-in (sign-up disabled)
 and answers 303 to where `authorize` resumes, with the session cookie: the
 App's callback with a code, since provisioned Apps skip consent. Better Auth's
 JSON reply is never forwarded. The session
-is the fixed 8 h one. A wrong email or password is 401 with the page again, a
-missing or unverifiable signed request 400, a banned user 403; every 401 and
-403 is written to `auth_audit` as `signin.deny`. Password hashing runs in the
-request, outside any transaction. Better Auth's rate limits do not apply to
-this server-side call (*Open*: abuse controls).
+is the fixed 8 h one. The page itself is served only for a request whose
+signature verifies, and its CSP omits `form-action`, since the redirect after
+the post leaves for the App's origin. A wrong, malformed or over-long email or
+password is 401 with the page again, a missing or unverifiable signed request
+400, a banned user 403, an expired ban included; every 401 and 403 is written
+to `auth_audit` as `signin.deny`. Before the password hash, at most 4
+sign-ins run at once and each email has 10 attempts per sliding 15 minutes
+(10,000 emails remembered, per process): 429 with `Retry-After` beyond
+either. Password hashing runs in the request, outside any transaction.
+Better Auth's rate limits do not apply to this server-side call; per-IP and
+cross-process limits stay open (*Open*: abuse controls).
 
 ### 11. The Gateway as the first relying party
 
@@ -461,10 +467,12 @@ Each item ends with what it blocks or gates.
   consent page (first-party Apps skip it); the page is unstyled, and its look
   is still the operator's to approve. Passkeys later. **Sign-out blocks
   step 4.**
-- **Bootstrap, the rest.** Built: the owner migrate CLI creates the platform
-  org if missing, the first owner with a password credential through Better
-  Auth's hashing path (password on stdin), and its `owner` membership,
-  audited as `owner.bootstrap`, before the pin; the runtime role reads
+- **Bootstrap, the rest.** Built: the owner migrate CLI creates the first
+  owner only, in one locked transaction: the pin, the platform org if
+  missing, a new user with a password credential through Better Auth's
+  hashing path (password on stdin), and its `owner` membership, audited as
+  `owner.bootstrap`. A second owner, another org than the pinned one and an
+  existing user are refused with nothing written; the runtime role reads
   `account` and cannot write it ([migrate.ts][auth-migrate]). No public
   registration. Open: other users and memberships, and one confidential
   client with an exact callback, then catalog, ceiling and role grants, still
@@ -737,11 +745,12 @@ the counts are each slice's own report in its PR.
 - S2 ([#419][s2]): 19 check groups; 30 cases in the Gateway issuer group.
 - S3 ([#421][s3]): 19 check groups; 314 passing check lines, 60 of them
   Gateway issuer cases.
-- Sign-in (`feat/auth-issuer-s2-signin`): the issuer check gains nine
-  collected cases: the owner CLI bootstrap, then the browser flow over the
-  issuer's handler — sign-in page, wrong password, origin and signed-request
-  refusals, closed sign-up, the 8 h session, a code exchanged for a 5 min
-  token whose `sid` is that session, PKCE and a banned user.
+- Sign-in (`feat/auth-issuer-s2-signin`): the issuer check gains eleven
+  collected cases: the first-owner-only CLI bootstrap on a fresh database,
+  then the browser flow over the issuer's handler — sign-in page, wrong
+  password, origin and signed-request refusals, malformed input, rate limits,
+  closed sign-up, the 8 h session, a code exchanged for a 5 min token whose
+  `sid` is that session, PKCE and banned users.
 
 In the Gateway's issuer fixture, issuer and Gateway share one Bun process and
 separate databases in one PostgreSQL 16 cluster (16.15 in the reported runs).

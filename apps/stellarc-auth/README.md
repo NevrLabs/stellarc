@@ -75,7 +75,7 @@ admin routes.
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
-| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query |
+| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
@@ -93,12 +93,17 @@ Sign-in passes only `email`, `password` and the signed `oauth_query` to
 Better Auth, so the session is always the fixed 8 h one. Success answers 303
 to where the authorize request resumes (the app's callback with a code;
 provisioned apps skip consent) and sets the session cookie; Better Auth's
-JSON reply is never forwarded. A wrong
-email or password is 401 with the page again; a missing `oauth_query` or one
-whose signature does not verify is 400; a banned user is 403
-`sign_in_refused`. Every 401 and 403 is recorded as `signin.deny` against the
-submitted email. Password hashing (scrypt) runs in the request, outside any
-transaction.
+JSON reply is never forwarded. A wrong, malformed or over-long (> 128) email
+or password is 401 with the page again; a missing `oauth_query` or one whose
+signature does not verify is 400; a banned user is 403 `sign_in_refused`,
+also when the ban has expired (lifting it is a write to `user`, which the
+runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
+against the submitted email. Before the password hash, at most 4 sign-ins
+run at once and each email gets 10 attempts per sliding 15 minutes (at most
+10,000 emails remembered, per process); beyond either the answer is 429 with
+`Retry-After`. Password hashing (scrypt) runs in the request, outside any
+transaction. The sign-in page's CSP omits `form-action`: the redirect after
+the post goes to the App's callback on another origin.
 
 The decisions endpoint accepts only a user token issued to the calling app's
 own client and audience, with an unexpired live session and a user who is a
@@ -132,26 +137,26 @@ pinned platform org, or on a database role that can create objects, reach the
 owner role, or rewrite the audit trail, the platform pin or signing keys.
 
 With `STELLARC_AUTH_OWNER_EMAIL` set, the migrate bootstraps the first
-platform owner: the platform org if missing, the user, a password credential
-hashed by Better Auth (the password is read from stdin, at least 12
-characters, never from the environment), and an `owner` membership recorded
-as `owner.bootstrap`. Each piece is created only if missing, so a re-run
-repairs a partial run and never resets a password. There is no public
-sign-up; every other user is created the same owner-run way. The runtime
-role reads `account` and cannot write it.
+platform owner, and only the first: in one transaction under a bootstrap
+lock, the platform pin, the platform org if missing, a new user, a password
+credential hashed by Better Auth (read from stdin, 12 to 128 characters,
+never from the environment) and an `owner` membership recorded as
+`owner.bootstrap`. It is refused with nothing written when another org is
+pinned (`platform_org_pinned`), when the org already has an owner with
+another email (`platform_owner_exists`) or when the email is an existing
+user (`user_exists`); the owner's own email again changes nothing. There is
+no public sign-up. The runtime role reads `account` and cannot write it.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
 ## Not built
 
-A consent page, sign-out, user creation over HTTP beyond the owner
-bootstrap, account recovery, MFA and passkeys. Also signing-key rotation,
-token revocation and introspection endpoints, per-client limits on sign-in,
-and client-IP detection behind a proxy (`/v1/sign-in` calls Better Auth
-server-side, so Better Auth's own rate limits do not apply to it). A user
-whose ban has expired cannot sign in either: lifting it is a write to `user`,
-which the runtime role cannot make, so the attempt fails closed (503).
+A consent page, sign-out, creating users other than the first owner,
+account recovery, MFA and passkeys. Also signing-key rotation, token
+revocation and introspection endpoints, per-IP and cross-process limits on
+sign-in, and client-IP detection behind a proxy (`/v1/sign-in` calls Better
+Auth server-side, so Better Auth's own rate limits do not apply to it).
 
 ## What the gateway needs (S2)
 
