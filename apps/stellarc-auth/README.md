@@ -87,7 +87,9 @@ admin routes.
 
 A platform owner is a member of the pinned platform org with the `owner`
 role. Mutations that use a browser session, and sign-in, also require a
-matching `Origin` header.
+matching `Origin` header; `null` or none is refused. Responses send
+`referrer-policy: same-origin`: under `no-referrer` a browser posts a
+same-origin form with `Origin: null`.
 
 Sign-in passes only `email`, `password` and the signed `oauth_query` to
 Better Auth, so the session is always the fixed 8 h one. Success answers 303
