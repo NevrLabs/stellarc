@@ -401,6 +401,73 @@ try {
 					);
 			},
 		);
+	// Two requests in flight at once: each one's transactions sit under its
+	// own span. A stream is held open while another completes, then resumed;
+	// the same fixture gives both the same number of transactions, so one
+	// request's transaction parented under the other shows as a count skew.
+	await group("overlapping-requests-keep-their-own-parent-spans", async () => {
+		const before = telemetry.spans.getFinishedSpans().length;
+		const open = async (traceId: string) => {
+			const response = await app.handler(
+				new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${key.raw}`,
+						"content-type": "application/json",
+						traceparent: `00-${traceId}-${hex(8)}-01`,
+					},
+					body: JSON.stringify({
+						stream: true,
+						model: "glm-5.3",
+						messages: [],
+					}),
+				}),
+			);
+			assert.equal(response.status, 200);
+			return { response, controller: upstream };
+		};
+		const complete = async (stream: Awaited<ReturnType<typeof open>>) => {
+			const reading = stream.response.text();
+			stream.controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+			stream.controller.close();
+			assert.match(await reading, /\[DONE\]/);
+		};
+		const first = hex(16);
+		const second = hex(16);
+		const held = await open(first);
+		await complete(await open(second));
+		await complete(held);
+		for (const traceId of [first, second])
+			await until(() => roots(traceId).length > 0, "root span export");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		const transactions = telemetry.spans
+			.getFinishedSpans()
+			.slice(before)
+			.filter((span) => span.name === "sql.transaction");
+		const counts = [first, second].map((traceId) => {
+			const own = transactions.filter(
+				(span) => span.spanContext().traceId === traceId,
+			);
+			for (const span of own)
+				assert.equal(
+					span.parentSpanContext?.spanId,
+					roots(traceId)[0].spanContext().spanId,
+					"overlapping: sql.transaction's parent is its own request span",
+				);
+			return own.length;
+		});
+		assert.equal(
+			counts[0] + counts[1],
+			transactions.length,
+			"overlapping: every sql.transaction belongs to one of the two requests",
+		);
+		assert.ok(counts[0] > 1, "overlapping: the held stream re-authorized");
+		assert.equal(
+			counts[0],
+			counts[1],
+			"overlapping: no transaction crossed to the other request",
+		);
+	});
 	// ---- 3: admission SQL outside the request's own authorize calls ----------
 	// A write fixture and a model share need their own app; the stream groups
 	// above rely on the unshared fixture.

@@ -418,6 +418,16 @@ export async function gatewayApp(
 		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
 		{ memoMap },
 	);
+	// Built now, outside any request: built lazily, the pool's long-lived
+	// fibers would start inside the first request's context and keep it.
+	try {
+		await admissionRuntime.context();
+	} catch (error) {
+		await admissionRuntime.dispose();
+		await sql.end();
+		await pool.end();
+		throw error;
+	}
 	// Separate pool and runtime, same tracer. This is where Promise code
 	// enters the admission runtime: under a gateway request the transaction
 	// is a child of that request's span rather than a trace of its own.
