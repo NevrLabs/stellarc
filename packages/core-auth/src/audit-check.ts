@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Effect, Metric } from "effect";
 import postgres from "postgres";
-import { auditExporter } from "./audit";
+import { AuditExportError, auditExporter } from "./audit";
 import { gatewaySchema, gatewayStore } from "./store";
 
 // Disposable PostgreSQL and local OTLP only. Acceptance is not Maple persistence.
@@ -114,6 +114,8 @@ try {
 		const counted = rejectedCount();
 		const alarmed = alarms.length;
 		await assert.rejects(run(), (error: Error) => {
+			assert.ok(error instanceof AuditExportError, `${name}: export error`);
+			assert.equal(error.retryable, !permanent, `${name}: retryable flag`);
 			check(error);
 			return true;
 		});
@@ -137,6 +139,16 @@ try {
 			);
 		}
 	};
+	// First, while the batch is still pending: a retryable status whose body
+	// looks like a valid acknowledgement must still hold the cursor.
+	mode = "status";
+	statusCode = 503;
+	statusBody = "{}";
+	await classify(
+		"HTTP 503 with an ack-shaped body",
+		false,
+		exporter().exportOnce,
+	);
 	for (const [status, permanent] of [
 		[408, false],
 		[429, false],

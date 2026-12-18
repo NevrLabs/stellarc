@@ -133,6 +133,19 @@ const originalFetch = globalThis.fetch;
 let upstream!: ReadableStreamDefaultController<Uint8Array>;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 	if (String(input) !== providerUrl) return originalFetch(input, init);
+	if (JSON.parse(String(init?.body)).stream !== true)
+		return Response.json({
+			object: "chat.completion",
+			id: "fixture",
+			model: "glm-5.3",
+			choices: [
+				{
+					index: 0,
+					message: { role: "assistant", content: "ok" },
+					finish_reason: "stop",
+				},
+			],
+		});
 	return new Response(
 		new ReadableStream<Uint8Array>(
 			{
@@ -184,7 +197,39 @@ try {
 			"plain response: root span exported once by the time the handler resolves",
 		);
 		assert.equal(roots(traceId)[0].parentSpanContext?.spanId, spanId);
+		assert.equal(
+			roots(traceId)[0].attributes["http.response.status_code"],
+			200,
+			"plain response: root span carries the response status",
+		);
 	});
+	// A JSON (non-streamed) completion: the provider settles before the
+	// handler returns, and the span must still end after the status is set.
+	await group(
+		"json-completion-root-span-exported-once-with-status",
+		async () => {
+			const traceId = hex(16);
+			const completion = await app.handler(
+				new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${key.raw}`,
+						"content-type": "application/json",
+						traceparent: `00-${traceId}-${hex(8)}-01`,
+					},
+					body: JSON.stringify({ model: "glm-5.3", messages: [] }),
+				}),
+			);
+			assert.equal(completion.status, 200);
+			assert.equal((await completion.json()).object, "chat.completion");
+			assert.equal(roots(traceId).length, 1, "json completion: root span once");
+			assert.equal(
+				roots(traceId)[0].attributes["http.response.status_code"],
+				200,
+				"json completion: root span carries the response status",
+			);
+		},
+	);
 	for (const mode of ["completed", "failed", "aborted", "cancelled"] as const)
 		await group(
 			`${mode}-stream-root-span-exported-once-after-body-settles`,

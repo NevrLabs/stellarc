@@ -1079,8 +1079,8 @@ export async function gatewayApp(
 		// The root span ends with the request, not with its headers: a
 		// streamed body ends later, by completion, failure, abort or cancel.
 		const requestScope = Effect.runSync(Scope.make());
-		const endRequestSpan = (exit: Exit.Exit<unknown, unknown> = Exit.void) =>
-			Effect.runSync(Scope.close(requestScope, exit));
+		const endRequestSpan = () =>
+			Effect.runSync(Scope.close(requestScope, Exit.void));
 		try {
 			const parent = trace(request.headers);
 			let runId: string | undefined;
@@ -2088,7 +2088,6 @@ export async function gatewayApp(
 				),
 			);
 		} catch (error) {
-			endRequestSpan(Exit.die(error));
 			return errorResponse(
 				url.pathname,
 				error instanceof Denied ? error : new Denied(503, "unavailable"),
