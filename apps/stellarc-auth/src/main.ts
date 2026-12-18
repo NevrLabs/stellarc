@@ -380,7 +380,8 @@ export async function stellarcAuthApp(
 		if (signingIn >= MAX_SIGNIN_ACTIVE)
 			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
 		const wait = attempts(email.toLowerCase());
-		if (wait) throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+		if (wait)
+			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
 		signingIn++;
 		let result: Response;
 		try {

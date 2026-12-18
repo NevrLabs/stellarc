@@ -120,7 +120,8 @@ async function bootstrapOwner(
 				AND strpos(',' || replace(m.role, ' ', '') || ',', ',owner,') > 0`;
 		if (owners.some((row) => row.email === email)) return;
 		if (owners.length) throw new Refused(409, "platform_owner_exists");
-		const [taken] = await tx`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
+		const [taken] =
+			await tx`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
 		if (taken) throw new Refused(409, "user_exists");
 		const userId = crypto.randomUUID();
 		await tx`
