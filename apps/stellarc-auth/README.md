@@ -35,7 +35,8 @@ and its prefix must equal the app id. `auth`, `platform` and `system` are
 reserved app ids.
 
 Effective permissions for a user, an app audience and an org are
-**role grants ∩ the app's catalog ∩ the org ceiling**.
+**role grants ∩ the app's catalog ∩ the org ceiling**, read in one
+repeatable-read snapshot.
 
 ## Tokens
 
@@ -141,8 +142,10 @@ owner role, or rewrite the audit trail, the platform pin or signing keys.
 
 Every input is checked before any table is created: the org id, the owner
 email and password (no line breaks; a browser password field strips them),
-and the runtime role, which must be an existing role that is not a
-superuser, `public` or a `pg_` role. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
+and the runtime role, which must be an existing role (NOLOGIN group roles
+included), not `public` or a `pg_` role, and neither itself nor through any
+(nested) membership a superuser or holder of BYPASSRLS, CREATEROLE, CREATEDB
+or REPLICATION. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
 sign-in accepts (same rule, stored lowercased), the migrate bootstraps the
 first platform owner, and only the first: in one transaction under a bootstrap
 lock, the platform pin, the platform org if missing, a new user, a password

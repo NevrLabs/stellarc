@@ -472,8 +472,9 @@ Each item ends with what it blocks or gates.
   missing, a new user with a password credential through Better Auth's
   hashing path (password on stdin), and its `owner` membership, audited as
   `owner.bootstrap`. All configuration is validated before any table is
-  created: the runtime role must exist and be neither a superuser, `public`
-  nor a `pg_` role; the owner email follows the sign-in page's own rule,
+  created: the runtime role must exist, not be `public` or a `pg_` role, and
+  be privileged neither itself nor through nested membership (superuser,
+  BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION); the owner email follows the sign-in page's own rule,
   stored lowercased; the password has no line breaks. A
   second owner (roles parsed as the issuer parses them), another org than the
   pinned one and an existing user are refused with nothing written; the runtime role reads
