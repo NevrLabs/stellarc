@@ -1668,8 +1668,18 @@ try {
 				assert.equal(await written(), 0);
 				for (const [email, org, role, refusal] of [
 					[rootEmail, "bad org!", roleName, /STELLARC_AUTH_PLATFORM_ORG/],
-					[` ${rootEmail}`, "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
-					["not-an-email", "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					[
+						` ${rootEmail}`,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
+					[
+						"not-an-email",
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
 					[rootEmail, "platform-org", "Bad-Role", /STELLARC_AUTH_RUNTIME_ROLE/],
 				] as const) {
 					const bad = await bootstrapCli(
@@ -1794,7 +1804,10 @@ try {
 						await freshApp.handler(new Request(start)),
 						302,
 					);
-					const page = new URL(redirected.headers.get("location") ?? "", origin);
+					const page = new URL(
+						redirected.headers.get("location") ?? "",
+						origin,
+					);
 					assert.equal(page.pathname, "/v1/sign-in");
 					const signedIn = await expect(
 						await freshApp.handler(
