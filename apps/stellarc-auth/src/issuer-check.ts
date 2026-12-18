@@ -104,6 +104,28 @@ async function expect(r: Response, status: number) {
 		});
 	return r;
 }
+/** Collected cases: one run reports every failing case, and a hang fails its
+ *  case instead of the run. The list is asserted empty after them. */
+const failures: string[] = [];
+async function scenario(name: string, run: () => Promise<void>, ms = 8_000) {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			run(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+			}),
+		]);
+		console.log(`PASS ${name}`);
+	} catch (error) {
+		failures.push(name);
+		console.log(
+			`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 async function cookie(userId: string) {
 	const api = live().auth.api as unknown as {
@@ -1169,7 +1191,6 @@ try {
 		["POST", "/api/auth/admin/set-role"],
 		["GET", "/v1/apps/gateway/secret"],
 		["POST", "/v1/unknown"],
-		["GET", "/v1/sign-in"],
 		["GET", "/"],
 	] as const) {
 		const r = await call(method, path, {
@@ -1395,6 +1416,9 @@ try {
 		() =>
 			runtime`INSERT INTO jwks(id, "publicKey", "privateKey", "createdAt") VALUES ('x', '{}', '{}', now())`,
 		() => runtime`DELETE FROM auth_app WHERE false`,
+		() => runtime`UPDATE account SET password='x' WHERE false`,
+		() =>
+			runtime`INSERT INTO account(id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('x', 'x', 'credential', 'alice', now(), now())`,
 		() => runtime`ALTER TABLE auth_audit ADD COLUMN x integer`,
 		() => runtime`CREATE TABLE shadow(i integer)`,
 	]) {
@@ -1538,7 +1562,7 @@ try {
 		assert.match(jwks, /"crv":"Ed25519"/);
 		assert.doesNotMatch(jwks, /"d":/, "no private key material");
 		assert.match(await http("evil.test", "/health"), /^HTTP\/1\.1 400 /);
-		assert.match(await http("auth.invalid", "/v1/sign-in"), /^HTTP\/1\.1 404 /);
+		assert.match(await http("auth.invalid", "/v1/unknown"), /^HTTP\/1\.1 404 /);
 		child.kill("SIGTERM");
 		assert.equal(
 			await child.exited,
@@ -1550,6 +1574,308 @@ try {
 		child.kill();
 	}
 	console.log("PASS entry-point-listens-loopback-pins-host-and-stops-clean");
+
+	// 21. The first owner comes from the owner CLI, never from sign-up; the
+	//     browser signs in with email and password on the issuer's page, and
+	//     the authorize request resumes: code, PKCE exchange, token with `sid`.
+	const rootEmail = "root@identity.invalid";
+	const rootPassword = randomBytes(18).toString("base64url");
+	const bootstrapCli = async (email: string, password: string) => {
+		const child = Bun.spawn(
+			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
+			{
+				env: {
+					STELLARC_AUTH_OWNER_DATABASE_URL: ownerDsn,
+					STELLARC_AUTH_ORIGIN: origin,
+					STELLARC_AUTH_SECRET: secret,
+					STELLARC_AUTH_PLATFORM_ORG: "platform-org",
+					STELLARC_AUTH_RUNTIME_ROLE: roleName,
+					STELLARC_AUTH_OWNER_EMAIL: email,
+				},
+				stdin: new Blob([`${password}\n`]),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [code, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stderr).text(),
+		]);
+		return { code, stderr };
+	};
+	const rows = async (query: PromiseLike<readonly Record<string, unknown>[]>) =>
+		Number((await query)[0]?.n);
+	let rootId = "";
+	const rootSessions = () =>
+		rows(owner`SELECT count(*)::int AS n FROM session WHERE "userId"=${rootId}`);
+	const signIn = (
+		fields: Record<string, string>,
+		headers: Record<string, string> = { origin },
+	) =>
+		call("POST", "/v1/sign-in", {
+			headers: {
+				"content-type": "application/x-www-form-urlencoded",
+				...headers,
+			},
+			body: form(fields),
+		});
+	const escaped = (query: string) => `value="${query.replaceAll("&", "&amp;")}"`;
+	let oauthQuery = "";
+	let verifier = "";
+	let signedInCode = "";
+	let rootCookie = "";
+	let rootSid = "";
+
+	await scenario(
+		"owner-cli-bootstraps-first-owner-with-password-credential",
+		async () => {
+			const first = await bootstrapCli(rootEmail, rootPassword);
+			assert.equal(first.code, 0, first.stderr);
+			const [user] = await owner`SELECT id FROM "user" WHERE email=${rootEmail}`;
+			assert.ok(user, "the owner user exists");
+			rootId = String(user.id);
+			const accounts = await owner`
+				SELECT "providerId", password FROM account WHERE "userId"=${rootId}`;
+			assert.equal(accounts.length, 1);
+			assert.equal(accounts[0]?.providerId, "credential");
+			const stored = String(accounts[0]?.password ?? "");
+			assert.ok(stored && !stored.includes(rootPassword), "stored hashed");
+			const [member] = await owner`
+				SELECT role FROM member WHERE "userId"=${rootId} AND "organizationId"='platform-org'`;
+			assert.equal(member?.role, "owner");
+			assert.ok(await live().apps.isPlatformOwner(rootId), "platform owner");
+			// Safe to re-run: nothing is added and the password is kept.
+			const again = await bootstrapCli(rootEmail, "another-password-0123456789");
+			assert.equal(again.code, 0, again.stderr);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM "user" WHERE email=${rootEmail}`),
+				1,
+			);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM account WHERE "userId"=${rootId}`),
+				1,
+			);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM member WHERE "userId"=${rootId}`),
+				1,
+			);
+			const [kept] = await owner`SELECT password FROM account WHERE "userId"=${rootId}`;
+			assert.equal(kept?.password, stored, "a re-run keeps the password");
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit WHERE kind='owner.bootstrap' AND subject=${rootId}`),
+				1,
+				"the bootstrap is recorded once",
+			);
+			// A short password is refused before anything is written.
+			const short = await bootstrapCli("short@identity.invalid", "too-short");
+			assert.notEqual(short.code, 0);
+			assert.match(short.stderr, /at least 12 characters/);
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM "user" WHERE email='short@identity.invalid'`),
+				0,
+			);
+		},
+		60_000,
+	);
+
+	await scenario("anonymous-authorize-serves-the-sign-in-page", async () => {
+		const start = await authorize(gateway, "");
+		assert.equal(start.target.pathname, "/v1/sign-in");
+		assert.ok(start.target.searchParams.get("sig"), "signed request");
+		assert.equal(start.target.searchParams.get("code"), null);
+		oauthQuery = start.target.search.slice(1);
+		verifier = start.verifier;
+		const page = await call("GET", `/v1/sign-in?${oauthQuery}`);
+		await expect(page, 200);
+		assert.match(page.headers.get("content-type") ?? "", /^text\/html/);
+		assert.match(
+			page.headers.get("content-security-policy") ?? "",
+			/frame-ancestors 'none'/,
+		);
+		assert.equal(page.headers.get("cache-control"), "no-store");
+		const html = await page.text();
+		assert.ok(html.includes('<form method="post" action="/v1/sign-in">'));
+		assert.ok(html.includes('type="password"'));
+		// The request rides in an escaped attribute, never as markup.
+		assert.ok(oauthQuery.includes("&"));
+		assert.ok(html.includes(escaped(oauthQuery)), "escaped oauth_query");
+		assert.ok(!html.includes('role="alert"'));
+	});
+
+	await scenario("sign-in-wrong-password-refused-and-audited", async () => {
+		for (const [email, password] of [
+			[rootEmail, "wrong-password-0123"],
+			["nobody@identity.invalid", rootPassword],
+		] as const) {
+			const r = await signIn({ email, password, oauth_query: oauthQuery });
+			await expect(r, 401);
+			assert.deepEqual(r.headers.getSetCookie(), [], "no cookie");
+			const html = await r.text();
+			assert.ok(html.includes('role="alert"'), "the page again, with an error");
+			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
+		}
+		assert.equal(await rootSessions(), 0, "no session");
+		const denied = await owner`
+			SELECT subject, detail FROM auth_audit WHERE kind='signin.deny' ORDER BY id`;
+		assert.deepEqual(
+			denied.map((row) => [row.subject, row.detail?.reason]),
+			[
+				[`email:${rootEmail}`, "invalid_credentials"],
+				["email:nobody@identity.invalid", "invalid_credentials"],
+			],
+		);
+		assert.ok(!JSON.stringify(denied).includes("wrong-password"), "no password");
+	});
+
+	await scenario("sign-in-refuses-origin-missing-or-tampered-query-and-oversize", async () => {
+		const credentials = { email: rootEmail, password: rootPassword };
+		for (const headers of [{}, { origin: "https://foreign.invalid" }]) {
+			const r = await signIn({ ...credentials, oauth_query: oauthQuery }, headers);
+			await expect(r, 403);
+			assert.equal((await json(r)).error, "origin_denied");
+		}
+		const missing = await signIn(credentials);
+		await expect(missing, 400);
+		assert.equal((await json(missing)).error, "oauth_query_required");
+		const tampered = await signIn({
+			...credentials,
+			oauth_query: oauthQuery.replace("state=fixture-state", "state=forged"),
+		});
+		await expect(tampered, 400);
+		assert.equal((await json(tampered)).error, "invalid_request");
+		const oversized = await call("POST", "/v1/sign-in", {
+			headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+			body: `oauth_query=${"a".repeat(17 * 1024)}`,
+		});
+		await expect(oversized, 413);
+		assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
+	});
+
+	await scenario("sign-up-stays-closed", async () => {
+		const fields = {
+			email: "new@identity.invalid",
+			password: "new-user-password-0123",
+			name: "New",
+		};
+		await expect(
+			await call("POST", "/api/auth/sign-up/email", { body: fields }),
+			404,
+		);
+		// Behind the allowlist, Better Auth itself refuses sign-up too.
+		await assert.rejects(
+			live().auth.api.signUpEmail({ body: fields, headers: new Headers() }),
+			/sign up is not enabled/,
+		);
+		assert.equal(
+			await rows(owner`SELECT count(*)::int AS n FROM "user" WHERE email=${fields.email}`),
+			0,
+		);
+	});
+
+	await scenario("sign-in-issues-8h-session-and-resumes-without-consent", async () => {
+		const r = await signIn({
+			email: rootEmail,
+			password: rootPassword,
+			oauth_query: oauthQuery,
+		});
+		await expect(r, 303);
+		assert.equal(await r.text(), "", "the session token stays in the cookie");
+		const next = new URL(r.headers.get("location") ?? "", origin);
+		assert.equal(`${next.origin}${next.pathname}`, callback, "no consent page");
+		assert.equal(next.searchParams.get("state"), "fixture-state");
+		assert.equal(next.searchParams.get("iss"), origin);
+		signedInCode = next.searchParams.get("code") ?? "";
+		assert.ok(signedInCode, "authorization code");
+		const set = r.headers.getSetCookie();
+		const session = set.find((c) => c.includes("session_token=")) ?? "";
+		for (const attribute of [
+			/; HttpOnly/i,
+			/; Secure/i,
+			/; SameSite=Lax/i,
+			/; Path=\//i,
+			/; Max-Age=28800/i,
+		])
+			assert.ok(attribute.test(session), `session cookie ${attribute}`);
+		rootCookie = set.map((c) => c.split(";")[0]).join("; ");
+		const sessions = await owner`
+			SELECT id, "createdAt", "expiresAt" FROM session WHERE "userId"=${rootId}`;
+		assert.equal(sessions.length, 1);
+		rootSid = String(sessions[0]?.id);
+		const lifetime =
+			new Date(sessions[0]?.expiresAt).getTime() -
+			new Date(sessions[0]?.createdAt).getTime();
+		assert.equal(Math.round(lifetime / 1000), 8 * 60 * 60, "8 h session");
+	});
+
+	await scenario("signed-in-code-exchanges-for-5-minute-token-with-sid", async () => {
+		const t = await exchange(gateway, { code: signedInCode, verifier });
+		assert.equal(t.refresh_token, undefined);
+		const access = await claims(String(t.access_token));
+		assert.equal(access.sub, rootId);
+		assert.equal(access.sid, rootSid);
+		assert.equal(access.azp, gateway.client_id);
+		assert.equal((access.exp as number) - (access.iat as number), 300);
+		const me = (await json(
+			await call("GET", "/api/auth/get-session", { headers: { cookie: rootCookie } }),
+		)) as unknown as { user?: { id: string }; session?: { id: string } };
+		assert.equal(me.user?.id, rootId);
+		assert.equal(me.session?.id, rootSid);
+		const d = await decision(await machine(gateway), String(t.access_token), "platform-org");
+		await expect(d, 200);
+		const answer = await json(d);
+		assert.deepEqual(
+			{ subject: answer.subject, org: answer.org, permissions: answer.permissions },
+			{ subject: rootId, org: "platform-org", permissions: [] },
+		);
+	});
+
+	await scenario("signed-in-session-pkce-required-and-verifier-bound", async () => {
+		// The session alone authorizes the next request; no second sign-in.
+		const again = await code(gateway, rootCookie);
+		const wrong = await exchange(
+			gateway,
+			{ code: again.code, verifier: randomBytes(32).toString("base64url") },
+			400,
+		);
+		assert.equal(wrong.error, "invalid_grant");
+		const url = new URL("/api/auth/oauth2/authorize", origin);
+		url.search = new URLSearchParams({
+			response_type: "code",
+			client_id: gateway.client_id,
+			redirect_uri: callback,
+			scope: "openid",
+			state: "no-pkce",
+			resource: gateway.audience,
+		}).toString();
+		const bare = await call("GET", `${url.pathname}${url.search}`, {
+			headers: { cookie: rootCookie },
+		});
+		await expect(bare, 302);
+		const target = new URL(bare.headers.get("location") ?? "", origin);
+		assert.equal(target.searchParams.get("error"), "invalid_request");
+		assert.equal(target.searchParams.get("code"), null);
+	});
+
+	await scenario("banned-user-cannot-sign-in", async () => {
+		const before = await rootSessions();
+		await owner`UPDATE "user" SET banned=true WHERE id=${rootId}`;
+		try {
+			const r = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(r, 403);
+			assert.equal((await json(r)).error, "sign_in_refused");
+			assert.equal(await rootSessions(), before, "no new session");
+		} finally {
+			await owner`UPDATE "user" SET banned=false WHERE id=${rootId}`;
+		}
+	});
+	assert.deepEqual(failures, [], "browser sign-in cases");
+	console.log("PASS browser-sign-in-bootstrap-and-authorization-code-flow");
 } finally {
 	await started?.dispose();
 	await owner.end();
