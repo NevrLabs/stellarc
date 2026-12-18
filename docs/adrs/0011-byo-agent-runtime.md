@@ -117,6 +117,12 @@ free text; the push event is the authenticated fact.
   gets requeued).
 - Live: `bun tools/smoke-real-harness.ts hermes` drove a real `hermes acp`
   agent to `completed` and recorded its transcript and native session id.
+- Conformance (NEVR-1198 trial, 2026-12-18 — recorded, never a gate): the ACP
+  org's `acp-tck` v1 suite driven against the in-repo reference agent —
+  [`docs/conformance/acp-tck.md`](../conformance/acp-tck.md). Every exercised
+  MANDATORY row passes (40/40; the one skip is `$/cancel_request`, a method
+  the runner never sends); the fixture's fidelity gaps, the pinned
+  per-requirement baseline, and the regression law live there.
 
 ## Next
 
