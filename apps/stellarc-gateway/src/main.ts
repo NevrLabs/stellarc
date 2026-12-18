@@ -1,5 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import {
+	type Context,
 	Effect,
 	Exit,
 	Layer,
@@ -411,27 +412,31 @@ export async function gatewayApp(
 		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
 		{ memoMap },
 	);
-	const admission: AdmissionTransaction = (work) =>
-		admissionRuntime.runPromise(
-			Effect.flatMap(SqlClient, (sql) =>
-				sql.withTransaction(
-					Effect.contextWith((context) => {
-						const run = Effect.runPromiseWith(context);
-						return Effect.tryPromise({
-							try: () =>
-								work(
-									<Rows extends Row[]>(
-										parts: TemplateStringsArray,
-										...params: (string | null)[]
-									) => run(sql(parts, ...params)) as Promise<Rows>,
-									run,
-								),
-							catch: (error) => error,
-						});
-					}),
-				),
+	// Separate pool and runtime, same tracer: given the request's span, the
+	// transaction is its child rather than a trace of its own.
+	const admission: AdmissionTransaction = (work, parent) => {
+		const transaction = Effect.flatMap(SqlClient, (sql) =>
+			sql.withTransaction(
+				Effect.contextWith((context: Context.Context<SqlClient>) => {
+					const run = Effect.runPromiseWith(context);
+					return Effect.tryPromise({
+						try: () =>
+							work(
+								<Rows extends Row[]>(
+									parts: TemplateStringsArray,
+									...params: (string | null)[]
+								) => run(sql(parts, ...params)) as Promise<Rows>,
+								run,
+							),
+						catch: (error) => error,
+					});
+				}),
 			),
 		);
+		return admissionRuntime.runPromise(
+			parent ? Effect.withParentSpan(transaction, parent) : transaction,
+		);
+	};
 	const scopesByOrg = new Map<string, Set<string>>();
 	for (const entry of integrations) {
 		const scopes = scopesByOrg.get(entry.org) ?? new Set<string>();
@@ -1426,7 +1431,7 @@ export async function gatewayApp(
 									undefined,
 									input.action === "accept" ? "approvals:accept" : "mcp:status",
 									requestId,
-									span.traceId,
+									span,
 									undefined,
 									false,
 								);
@@ -1522,7 +1527,7 @@ export async function gatewayApp(
 									undefined,
 									"mcp:status",
 									requestId,
-									span.traceId,
+									span,
 									delegation,
 									false,
 								);
@@ -1583,7 +1588,7 @@ export async function gatewayApp(
 												org,
 												scope,
 												requestId,
-												span.traceId,
+												span,
 												undefined,
 												false,
 											)
@@ -1603,7 +1608,7 @@ export async function gatewayApp(
 											org as string,
 											scope,
 											requestId,
-											span.traceId,
+											span,
 											delegation,
 											true,
 										);
@@ -1639,7 +1644,7 @@ export async function gatewayApp(
 									org,
 									"llm:stream",
 									requestId,
-									span.traceId,
+									span,
 									delegation,
 									false,
 									models &&
@@ -1778,7 +1783,7 @@ export async function gatewayApp(
 										llmOrg,
 										"llm:stream",
 										requestId,
-										span.traceId,
+										span,
 										delegation,
 										false,
 										messagesShares.inspect,
@@ -1831,7 +1836,7 @@ export async function gatewayApp(
 								llmOrg,
 								"llm:stream",
 								requestId,
-								span.traceId,
+								span,
 								delegation,
 								true,
 								routeShares?.reserve,
@@ -1884,7 +1889,7 @@ export async function gatewayApp(
 										llmOrg,
 										"llm:stream",
 										requestId,
-										span.traceId,
+										span,
 										delegation,
 										false,
 										routeShares
