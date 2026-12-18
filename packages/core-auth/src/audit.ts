@@ -40,7 +40,7 @@ async function bodyHead(response: Response, limit: number) {
 	} finally {
 		void reader.cancel().catch(() => {});
 	}
-	return Buffer.concat(chunks).subarray(0, limit + 1);
+	return Buffer.concat(chunks, Math.min(size, limit + 1));
 }
 const parse = (text: string) => {
 	try {

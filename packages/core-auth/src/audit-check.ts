@@ -117,7 +117,7 @@ try {
 	pass("invalid-otlp-ack-retains-cursor");
 	// Classification. Retryable (network, 408, 429, 5xx; timeout below): the
 	// error names the HTTP status and the head of the body, nothing is counted
-	// or alarmed. Permanent (any other 4xx, a malformed or rejecting OTLP
+	// or alarmed. Permanent (3xx, any other 4xx, a malformed or rejecting OTLP
 	// reply): the same error plus one counter increment and exactly one loud
 	// line naming the org and the batch's first seq. Nothing is skipped or
 	// quarantined in either case: the cursor never moves.
