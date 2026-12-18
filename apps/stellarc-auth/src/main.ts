@@ -16,7 +16,10 @@ const MAX_SIGNIN_ACTIVE = 4;
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const SECURITY = {
 	"cache-control": "no-store",
-	"referrer-policy": "no-referrer",
+	// Not no-referrer: under it a browser posts a same-origin form with
+	// `Origin: null`, which sameOrigin() refuses. same-origin still sends
+	// nothing cross-origin, so URLs carrying requests and codes stay here.
+	"referrer-policy": "same-origin",
 	"x-content-type-options": "nosniff",
 	"content-security-policy":
 		"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
