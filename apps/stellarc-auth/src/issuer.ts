@@ -19,8 +19,9 @@ const SECURITY = {
 	"x-content-type-options": "nosniff",
 };
 /** The only paths that reach Better Auth. Everything else is 404: no
- * sign-up, sign-in, session JWT (`/token`), client or resource CRUD, dynamic
- * client registration, organization or admin routes. */
+ * sign-up, Better Auth's own sign-in (the issuer's page is `/v1/sign-in`),
+ * session JWT (`/token`), client or resource CRUD, dynamic client
+ * registration, organization or admin routes. */
 const AUTH_ROUTES: Record<string, readonly string[]> = {
 	"/.well-known/oauth-authorization-server": ["GET", "HEAD"],
 	"/.well-known/openid-configuration": ["GET", "HEAD"],
@@ -60,7 +61,9 @@ export function stellarcIssuer(config: {
 		basePath: BASE,
 		secret: config.secret,
 		database: config.database,
-		emailAndPassword: { enabled: false },
+		// Sign-in only, through `/v1/sign-in`. Users come from the owner
+		// bootstrap; sign-up is refused here as well as by the allowlist.
+		emailAndPassword: { enabled: true, disableSignUp: true },
 		account: { accountLinking: { enabled: false } },
 		session: {
 			expiresIn: SESSION_SECONDS,
@@ -88,7 +91,8 @@ export function stellarcIssuer(config: {
 			}),
 			organization({ allowUserToCreateOrganization: false }),
 			oauthProvider({
-				// S1 ships no pages: both are 404 until a sign-in UI exists.
+				// The issuer's sign-in page. Consent stays 404: provisioned
+				// apps are first-party and skip it.
 				loginPage: "/v1/sign-in",
 				consentPage: "/v1/consent",
 				scopes: [...SCOPES],

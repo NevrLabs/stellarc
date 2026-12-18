@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
+import { z } from "zod";
 
 /** A refusal with its HTTP status. Thrown inside a transaction, it rolls the
  * transaction back, so a refused change leaves nothing behind. */
@@ -20,7 +21,7 @@ const APP_ID = /^(?!(?:auth|platform|system)$)[a-z][a-z0-9-]{0,62}$/;
 const PERMISSION =
 	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
 const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
-const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
 
@@ -39,7 +40,22 @@ type Tx = Sql | TransactionSql;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
 const id = () => randomBytes(16).toString("hex");
-const roles = (value: unknown) =>
+/** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
+ * form itself accepts. */
+const HTML_EMAIL =
+	/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+/** One sign-in email rule for the owner CLI and the sign-in page: at most
+ * 254 bytes, as given (padding is refused, not trimmed), valid both to the
+ * browser's form and to Better Auth's own check, lowercased as Better Auth
+ * stores and looks it up. Anything else is null. */
+export const signInEmail = (value: string) =>
+	Buffer.byteLength(value) <= 254 &&
+	HTML_EMAIL.test(value) &&
+	z.email().safeParse(value).success
+		? value.toLowerCase()
+		: null;
+/** A member's role names, as Better Auth stores them: comma-separated. */
+export const roles = (value: unknown) =>
 	String(value ?? "")
 		.split(",")
 		.map((role) => role.trim());
@@ -96,6 +112,8 @@ export function authApps(
 	deps: {
 		issuerOrigin: string;
 		hashSecret: (clientSecret: string) => Promise<string>;
+		/** Test seam: runs between the two reads of effectivePermissions. */
+		afterMembershipRead?: () => Promise<void>;
 	},
 ) {
 	const issuerOrigin = new URL(deps.issuerOrigin).origin;
@@ -361,19 +379,28 @@ export function authApps(
 
 		/** Per org where the user is a member: the member's role grants ∩ the
 		 * app's registered catalog ∩ the org ceiling. An org left with nothing
-		 * is omitted, so an org without ceiling rows has no entry at all. */
+		 * is omitted, so an org without ceiling rows has no entry at all.
+		 * Reads in the caller's transaction when given one, else in its own
+		 * repeatable-read snapshot. */
 		async effectivePermissions(
 			userId: string,
 			target: string,
+			given?: Tx,
 		): Promise<OrgPermissions[]> {
-			const rows = await sql`
-				WITH member_orgs AS (
-					SELECT m."organizationId" AS org, m.role FROM member m WHERE m."userId" = ${userId}
+			// Both reads share one snapshot; role names are split by roles(),
+			// as everywhere else.
+			const read = async (tx: Tx) => {
+				const held = (
+					await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
+				).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
+				await deps.afterMembershipRead?.();
+				const rows = await tx`
+				WITH held(org, role) AS (
+					SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
 				), granted AS (
 					SELECT g.org_id AS org, g.permission
 					FROM auth_role_grant g
-					JOIN member_orgs m ON m.org = g.org_id
-					WHERE strpos(',' || replace(m.role, ' ', '') || ',', ',' || g.role || ',') > 0
+					JOIN held h ON h.org = g.org_id AND h.role = g.role
 				)
 				SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
 				FROM granted x
@@ -381,10 +408,14 @@ export function authApps(
 				WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
 					AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
 				GROUP BY x.org ORDER BY x.org`;
-			return rows.map((row) => ({
-				id: String(row.org),
-				permissions: row.permissions as string[],
-			}));
+				return rows.map((row) => ({
+					id: String(row.org),
+					permissions: row.permissions as string[],
+				}));
+			};
+			return given
+				? read(given)
+				: sql.begin("isolation level repeatable read read only", read);
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is

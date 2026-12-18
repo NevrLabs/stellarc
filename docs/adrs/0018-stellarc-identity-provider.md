@@ -253,19 +253,37 @@ machine token here carries no org and authenticates the App to the issuer only.
 Nothing here hands a token to a third-party frame.
 
 **The issuer's HTTP surface is an allowlist** ([issuer.ts][issuer]): `/health`,
-the `/v1` routes, and a fixed list of Better Auth routes: OIDC and OAuth
-authorization-server metadata, JWKS, `authorize`, `token`, `userinfo` and
-`get-session`. Everything else under Better Auth, sign-up and sign-in included,
-is 404. On every route the request URL's origin must equal the configured
-origin. `/v1` bodies are JSON of at most 64 KiB, read in 10 s. At most 64
-requests may be in flight across the service. The token form is capped at
-16 KiB and read in 10 s.
+the `/v1` routes (the sign-in page `/v1/sign-in` among them), and a fixed list
+of Better Auth routes: OIDC and OAuth authorization-server metadata, JWKS,
+`authorize`, `token`, `userinfo` and `get-session`. Everything else under
+Better Auth, sign-up, its own sign-in route and sign-out included, is 404. On
+every route the request URL's origin must equal the configured origin. `/v1`
+bodies are JSON of at most 64 KiB, read in 10 s. At most 64 requests may be in
+flight across the service. The token and sign-in forms are capped at 16 KiB
+and read in 10 s.
 
 The browser guards are route-specific. The `/v1` session routes refuse a
 cross-site request and a banned user, and their mutations require an exact
 `Origin` header. `authorize` and `get-session` are forwarded to Better Auth,
-with Better Auth's own checks. No sign-in page exists, so today no human
-reaches these routes by signing in.
+with Better Auth's own checks. **Sign-in** ([main.ts][auth-main]): an
+unauthenticated `authorize` redirects to `/v1/sign-in` with its request
+signed by Better Auth. The page posts email, password and that signed request
+back to `/v1/sign-in`, which requires an exact `Origin`, passes only those
+three fields to Better Auth's email and password sign-in (sign-up disabled)
+and answers 303 to where `authorize` resumes, with the session cookie: the
+App's callback with a code, since provisioned Apps skip consent. Better Auth's
+JSON reply is never forwarded. The session
+is the fixed 8 h one. The page itself is served only for a request whose
+signature verifies, and its CSP omits `form-action`, since the redirect after
+the post leaves for the App's origin. A wrong, malformed or over-long email or
+password is 401 with the page again, a missing or unverifiable signed request
+400, a banned user 403, an expired ban included; every 401 and 403 is written
+to `auth_audit` as `signin.deny`. Before the password hash, at most 4
+sign-ins run at once and each email has 10 attempts per sliding 15 minutes
+(10,000 emails remembered, per process): 429 with `Retry-After` beyond
+either. Password hashing runs in the request, outside any transaction.
+Better Auth's rate limits do not apply to this server-side call; per-IP and
+cross-process limits stay open (*Open*: abuse controls).
 
 ### 11. The Gateway as the first relying party
 
@@ -391,7 +409,7 @@ flowchart LR
     registry[App registry: audience, client, catalog, ceiling, roles]
     issue[Token issuance]
     decision[Live decision]
-    signin[Sign-in page, not built]
+    signin[Sign-in page]
   end
   subgraph gw[App: Stellarc Gateway]
     admission[Admission and rechecks]
@@ -401,7 +419,7 @@ flowchart LR
   registry -->|orgs snapshot| issue
   registry -->|permissions now| decision
   browser -->|session cookie, authorize| issue
-  browser -.->|signs in| signin
+  browser -->|email and password| signin
   browser -->|legacy Zitadel login| console
   harness -->|user token or static credential| admission
   admission -->|JWKS, machine token, decision| auth
@@ -416,7 +434,7 @@ in at the issuer or a daemon receiving a token. Dotted lines are targets.
 
 | Boundary | What crosses it | Checked by | In source today |
 |---|---|---|---|
-| Browser → issuer | Session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. On the `/v1` session routes also a cross-site refusal, a banned-user refusal and an exact `Origin` for mutations. `authorize` and `get-session`: Better Auth's own checks. | Built. No sign-in page exists, so no human reaches these routes by signing in. |
+| Browser → issuer | Sign-in form; session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. Sign-in: exact `Origin`, a signed authorize request, three fields only. On the `/v1` session routes also a cross-site refusal, a banned-user refusal and an exact `Origin` for mutations. `authorize` and `get-session`: Better Auth's own checks. | Built, fixture-only: email and password sign-in, no sign-out. |
 | App → issuer, machine | Client-credentials token | Issuer: signature, `sub` is the calling client, no `sid`, the App's own audience | Built |
 | App → issuer, decision | The user's token and an org | Issuer: same client and audience, live session row, not banned, member, permissions now | Built |
 | Harness or SDK → Gateway | User token on model and MCP routes, or a static credential | Gateway: signature, issuer, audience, both client claims, `sid`, `jti`, expiry; then the live decision | Built, opt-in |
@@ -442,23 +460,30 @@ in at the issuer or a daemon receiving a token. Dotted lines are targets.
 
 Each item ends with what it blocks or gates.
 
-- **Sign-in and consent pages.** `authorize` redirects an unauthenticated
-  browser to `/v1/sign-in`, which is 404. A page is a visible UI change: it
-  needs a mockup and the operator's OK before any code, and the sign-in method
-  is part of that approval. Email and password are off today. Proposed default
-  for a closed pilot: email and password on the issuer's own page; passkeys
-  later. **Blocks step 4.**
-- **Bootstrap.** Nothing creates a user, an org, a membership or a role grant
-  over HTTP or by command. Pinning needs an org that already exists,
-  provisioning needs a platform-owner membership, and the fixture supplies the
-  App and its grants. Proposed: one owner-run, auditable command, in this
-  order: schema; the org, users with password credentials through Better
-  Auth's hashing path, and the first owner; the platform pin; one confidential
-  client with an exact callback; then catalog, ceiling and role grants. The
-  client secret goes to the server-side client directly, never to a terminal
-  or a browser. Today's runtime role has no access to the `account` table,
-  which password sign-in needs; the command must grant exactly that
-  ([migrate.ts][auth-migrate]). No public registration. **Blocks step 4.**
+- **Sign-out, consent and the page's approval.** Built: the sign-in page,
+  email and password on the issuer's own origin (*§10*), with the full
+  authorization code + PKCE flow proven in the fixture. Open: sign-out is not
+  mounted (the fixture still ends a session by deleting its row); there is no
+  consent page (first-party Apps skip it); the page is unstyled, and its look
+  is still the operator's to approve. Passkeys later. **Sign-out blocks
+  step 4.**
+- **Bootstrap, the rest.** Built: the owner migrate CLI creates the first
+  owner only, in one locked transaction: the pin, the platform org if
+  missing, a new user with a password credential through Better Auth's
+  hashing path (password on stdin), and its `owner` membership, audited as
+  `owner.bootstrap`. All configuration is validated before any table is
+  created: the runtime role must exist, not be `public` or a `pg_` role, and
+  be privileged neither itself nor through nested membership (superuser,
+  BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION); the owner email follows the sign-in page's own rule,
+  stored lowercased; the password has no line breaks. A
+  second owner (roles parsed as the issuer parses them), another org than the
+  pinned one and an existing user are refused with nothing written; the runtime role reads
+  `account` and cannot write it ([migrate.ts][auth-migrate]). No public
+  registration. Open: other users and memberships, and one confidential
+  client with an exact callback, then catalog, ceiling and role grants, still
+  come from the fixture and store calls; the client secret must go to the
+  server-side client directly, never to a terminal or a browser.
+  **Blocks step 4.**
 - **Agents and delegation at the token layer** ([#314][delegate]). Not built
   ([gap table][gap]). The authority contract comes before a wire protocol:
   - An agent acts only if it is independently authenticated and holds an
@@ -612,8 +637,9 @@ Each item ends with what it blocks or gates.
 2. **The Gateway accepts issuer tokens** beside its static credentials. Built:
    [#419][s2].
 3. **Hardening and live rechecks.** Built: [#421][s3].
-4. **One human, end to end, on disposable stores.** After the sign-in page is
-   approved and the bootstrap command exists. In a real browser, same-origin:
+4. **One human, end to end, on disposable stores.** The sign-in page and the
+   owner bootstrap exist (fixture-only); still needed: sign-out, the rest of
+   the bootstrap and the page's approval. In a real browser, same-origin:
    sign in at the issuer (authorization code + PKCE), then sign out, and the
    session ends. With the token, one Gateway operation that audits every
    call: the MCP tool `stellarc_status` (`stellarc.status` in code mode),
@@ -724,6 +750,12 @@ the counts are each slice's own report in its PR.
 - S2 ([#419][s2]): 19 check groups; 30 cases in the Gateway issuer group.
 - S3 ([#421][s3]): 19 check groups; 314 passing check lines, 60 of them
   Gateway issuer cases.
+- Sign-in (`feat/auth-issuer-s2-signin`): the issuer check gains eleven
+  collected cases: the first-owner-only CLI bootstrap on a fresh database,
+  then the browser flow over the issuer's handler — sign-in page, wrong
+  password, origin and signed-request refusals, malformed input, rate limits,
+  closed sign-up, the 8 h session, a code exchanged for a 5 min token whose
+  `sid` is that session, PKCE and banned users.
 
 In the Gateway's issuer fixture, issuer and Gateway share one Bun process and
 separate databases in one PostgreSQL 16 cluster (16.15 in the reported runs).
@@ -741,7 +773,8 @@ Majors, the second and third one each (a late reply accepted after a cut, then
 permit custody through response cleanup), and the fourth cleared it.
 
 Not verified: the issuer and the Gateway talking over a real socket or TLS,
-behavior under load, a production-sized migration, a human signing in, and
+behavior under load, a production-sized migration, a human signing in in a
+real browser (the fixture posts the form through the issuer's handler), and
 anything deployed.
 
 ## Review

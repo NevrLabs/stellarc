@@ -104,6 +104,31 @@ async function expect(r: Response, status: number) {
 		});
 	return r;
 }
+/** Collected cases: one run reports every failing case, and a hang fails its
+ *  case instead of the run. The list is asserted empty after them. */
+const failures: string[] = [];
+async function scenario(name: string, run: () => Promise<void>, ms = 8_000) {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			run(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`timed out after ${ms} ms`)),
+					ms,
+				);
+			}),
+		]);
+		console.log(`PASS ${name}`);
+	} catch (error) {
+		failures.push(name);
+		console.log(
+			`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 async function cookie(userId: string) {
 	const api = live().auth.api as unknown as {
@@ -469,6 +494,7 @@ try {
 		headers: { cookie: ownerCookie },
 	});
 	await expect(listed, 200);
+	assert.equal(listed.headers.get("referrer-policy"), "same-origin");
 	const list = (await json(listed)).apps as Record<string, unknown>[];
 	assert.equal(list.length, 1);
 	assert.equal(list[0]?.app, "gateway");
@@ -532,15 +558,17 @@ try {
 		403,
 		"a cookie-authenticated mutation without an origin header is refused",
 	);
-	assert.equal(
-		(
-			await provision(
-				{ app: "x", audience: "https://x.test" },
-				{ cookie: ownerCookie, origin: "https://foreign.invalid" },
-			)
-		).status,
-		403,
-	);
+	for (const foreign of ["https://foreign.invalid", "null"])
+		assert.equal(
+			(
+				await provision(
+					{ app: "x", audience: "https://x.test" },
+					{ cookie: ownerCookie, origin: foreign },
+				)
+			).status,
+			403,
+			`origin ${foreign}`,
+		);
 	for (const [body, reason] of [
 		[{ app: "auth", audience: "https://x.test" }, "invalid_app_id"],
 		[{ app: "platform", audience: "https://x.test" }, "invalid_app_id"],
@@ -752,6 +780,56 @@ try {
 		await apps.effectivePermissions("alice", "https://gateway.test"),
 		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
 	);
+	// Role names are tokenized as everywhere else: comma-separated, each
+	// trimmed of whitespace (tabs too); an inner space is part of the name.
+	await aliceRole("\tviewer\t");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+		"a tab-padded role",
+	);
+	await aliceRole("engi neer");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+		"an inner space is not removed",
+	);
+	// One snapshot for both reads: a membership revoke and a grant change
+	// committed between them never mix into authority the user did not hold
+	// at any one instant.
+	await aliceRole("viewer");
+	let between = false;
+	const snapshotApps = authApps(runtime, {
+		issuerOrigin: origin,
+		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+		afterMembershipRead: async () => {
+			between = true;
+			await aliceRole("engi neer");
+			await apps.setRoleGrants("owner-user", "acme", "viewer", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+			await apps.setCeiling("owner-user", "acme", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+		},
+	});
+	assert.deepEqual(
+		await snapshotApps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+		"one snapshot across both reads",
+	);
+	assert.ok(between, "the change landed between the reads");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+		"and was committed",
+	);
+	await apps.setRoleGrants("owner-user", "acme", "viewer", [
+		"gateway:llm:stream",
+	]);
+	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
 	await aliceRole("engineer");
 	assert.deepEqual(
 		await apps.effectivePermissions("bob", "https://gateway.test"),
@@ -921,6 +999,47 @@ try {
 		(await json(await decision(gatewayToken, aliceToken, "acme"))).permissions,
 		["gateway:llm:stream"],
 	);
+	// A decision reads session, ban, membership and permissions in one
+	// snapshot: a ban and a widened ceiling committed after the eligibility
+	// reads give the pre-change answer, never "not banned" with the new grant.
+	let raced = false;
+	const racing = await stellarcAuthApp(env, {
+		plugins: [fixture],
+		afterEligibilityRead: async () => {
+			raced = true;
+			await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
+			await apps.setCeiling("owner-user", "acme", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+		},
+	});
+	try {
+		const snapshot = await racing.handler(
+			new Request(`${origin}/v1/decisions/authorization`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${gatewayToken}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({ token: aliceToken, org: "acme" }),
+			}),
+		);
+		await expect(snapshot, 200);
+		assert.ok(raced, "the change landed after the eligibility reads");
+		assert.deepEqual(
+			(await json(snapshot)).permissions,
+			["gateway:llm:stream"],
+			"one snapshot for the whole decision",
+		);
+		const after = await decision(gatewayToken, aliceToken, "acme");
+		await expect(after, 403);
+		assert.equal((await json(after)).error, "user_banned", "and committed");
+	} finally {
+		await racing.dispose();
+		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
+		await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	}
 	// The decision expires with the session, and an expired session ends
 	// authority exactly like a deleted one.
 	const soon = new Date(Date.now() + 60_000);
@@ -1169,7 +1288,6 @@ try {
 		["POST", "/api/auth/admin/set-role"],
 		["GET", "/v1/apps/gateway/secret"],
 		["POST", "/v1/unknown"],
-		["GET", "/v1/sign-in"],
 		["GET", "/"],
 	] as const) {
 		const r = await call(method, path, {
@@ -1353,7 +1471,9 @@ try {
 	});
 	await expect(badJson, 400);
 	assert.equal((await json(badJson)).error, "invalid_json");
-	assert.equal(badJson.headers.get("referrer-policy"), "no-referrer");
+	// same-origin, not no-referrer: under no-referrer a browser sends a
+	// same-origin form post with `Origin: null`, which the exact check refuses.
+	assert.equal(badJson.headers.get("referrer-policy"), "same-origin");
 	const session = (await json(
 		await call("GET", "/api/auth/get-session", {
 			headers: { cookie: aliceCookie },
@@ -1395,6 +1515,9 @@ try {
 		() =>
 			runtime`INSERT INTO jwks(id, "publicKey", "privateKey", "createdAt") VALUES ('x', '{}', '{}', now())`,
 		() => runtime`DELETE FROM auth_app WHERE false`,
+		() => runtime`UPDATE account SET password='x' WHERE false`,
+		() =>
+			runtime`INSERT INTO account(id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('x', 'x', 'credential', 'alice', now(), now())`,
 		() => runtime`ALTER TABLE auth_audit ADD COLUMN x integer`,
 		() => runtime`CREATE TABLE shadow(i integer)`,
 	]) {
@@ -1538,7 +1661,7 @@ try {
 		assert.match(jwks, /"crv":"Ed25519"/);
 		assert.doesNotMatch(jwks, /"d":/, "no private key material");
 		assert.match(await http("evil.test", "/health"), /^HTTP\/1\.1 400 /);
-		assert.match(await http("auth.invalid", "/v1/sign-in"), /^HTTP\/1\.1 404 /);
+		assert.match(await http("auth.invalid", "/v1/unknown"), /^HTTP\/1\.1 404 /);
 		child.kill("SIGTERM");
 		assert.equal(
 			await child.exited,
@@ -1550,6 +1673,954 @@ try {
 		child.kill();
 	}
 	console.log("PASS entry-point-listens-loopback-pins-host-and-stops-clean");
+
+	// 21. The first owner comes from the owner CLI, never from sign-up; the
+	//     browser signs in with email and password on the issuer's page, and
+	//     the authorize request resumes: code, PKCE exchange, token with `sid`.
+	const rootEmail = "root@identity.invalid";
+	const ownerEmail = "Root.Owner@Identity.Invalid";
+	const rootPassword = randomBytes(18).toString("base64url");
+	const bootstrapCli = async (
+		email: string,
+		password: string,
+		org = "platform-org",
+		dsn = ownerDsn,
+		role = roleName,
+	) => {
+		const child = Bun.spawn(
+			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
+			{
+				env: {
+					STELLARC_AUTH_OWNER_DATABASE_URL: dsn,
+					STELLARC_AUTH_ORIGIN: origin,
+					STELLARC_AUTH_SECRET: secret,
+					STELLARC_AUTH_PLATFORM_ORG: org,
+					STELLARC_AUTH_RUNTIME_ROLE: role,
+					STELLARC_AUTH_OWNER_EMAIL: email,
+				},
+				stdin: new Blob([`${password}\n`]),
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [code, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stderr).text(),
+		]);
+		return { code, stderr };
+	};
+	const rows = async (query: PromiseLike<readonly Record<string, unknown>[]>) =>
+		Number((await query)[0]?.n);
+	let rootId = "";
+	const rootSessions = () =>
+		rows(
+			owner`SELECT count(*)::int AS n FROM session WHERE "userId"=${rootId}`,
+		);
+	const signIn = (
+		fields: Record<string, string>,
+		headers: Record<string, string> = { origin },
+	) =>
+		call("POST", "/v1/sign-in", {
+			headers: {
+				"content-type": "application/x-www-form-urlencoded",
+				...headers,
+			},
+			body: form(fields),
+		});
+	const escaped = (query: string) =>
+		`value="${query.replaceAll("&", "&#38;")}"`;
+	let oauthQuery = "";
+	let verifier = "";
+	let signedInCode = "";
+	let rootCookie = "";
+	let rootSid = "";
+
+	await scenario(
+		"owner-cli-bootstraps-first-owner-only",
+		async () => {
+			// A fresh installation: the CLI makes the first owner.
+			await owner.unsafe("CREATE DATABASE owner_bootstrap");
+			const freshUrl = new URL(ownerDsn);
+			freshUrl.pathname = "/owner_bootstrap";
+			const freshDsn = freshUrl.toString();
+			const fresh = postgres(freshDsn, { max: 2, onnotice: () => {} });
+			const freshPool = new Pool({ connectionString: freshDsn, max: 1 });
+			const users = (email: string) =>
+				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
+			try {
+				// Bad configuration is refused before any table (and so any
+				// signing key) is created in public on an unmigrated database.
+				// Org id, owner email and password, runtime role (reserved,
+				// missing, or itself or through membership privileged).
+				const tables = () =>
+					rows(fresh`
+						SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`);
+				assert.equal(await tables(), 0);
+				const superuser = decodeURIComponent(new URL(ownerDsn).username);
+				// An existing role whose name is not a plain identifier.
+				await owner.unsafe(`CREATE ROLE "Quoted-Role" NOLOGIN`);
+				// One role per refused attribute, and the same through
+				// (nested) membership.
+				await owner.unsafe(`
+					CREATE ROLE s5_bypassrls NOLOGIN BYPASSRLS;
+					CREATE ROLE s5_createrole NOLOGIN CREATEROLE;
+					CREATE ROLE s5_createdb NOLOGIN CREATEDB;
+					CREATE ROLE s5_replication NOLOGIN REPLICATION;
+					CREATE ROLE s5_super_group NOLOGIN SUPERUSER;
+					CREATE ROLE s5_mid NOLOGIN IN ROLE s5_super_group;
+					CREATE ROLE s5_in_super NOLOGIN IN ROLE s5_mid;
+					CREATE ROLE s5_createdb_group NOLOGIN CREATEDB;
+					CREATE ROLE s5_in_createdb NOLOGIN IN ROLE s5_createdb_group;`);
+				for (const [email, password, org, role, refusal] of [
+					[
+						rootEmail,
+						rootPassword,
+						"bad org!",
+						roleName,
+						/STELLARC_AUTH_PLATFORM_ORG/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"",
+						roleName,
+						/needs STELLARC_AUTH_PLATFORM_ORG/,
+					],
+					[
+						` ${rootEmail}`,
+						rootPassword,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
+					[
+						"not-an-email",
+						rootPassword,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
+					// The browser's own email grammar refuses a label ending in `-`.
+					[
+						"a@localhost",
+						rootPassword,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
+					[
+						"r@b-.invalid",
+						rootPassword,
+						"platform-org",
+						roleName,
+						/STELLARC_AUTH_OWNER_EMAIL/,
+					],
+					[
+						rootEmail,
+						"too-short",
+						"platform-org",
+						roleName,
+						/between 12 and 128 characters/,
+					],
+					[
+						rootEmail,
+						"x".repeat(129),
+						"platform-org",
+						roleName,
+						/between 12 and 128 characters/,
+					],
+					// A browser password field strips line breaks: never typeable.
+					[
+						rootEmail,
+						"line-break\nin-password",
+						"platform-org",
+						roleName,
+						/line breaks/,
+					],
+					[
+						rootEmail,
+						"carriage-return\rin-password",
+						"platform-org",
+						roleName,
+						/line breaks/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"Bad-Role",
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"Quoted-Role",
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"public",
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"pg_monitor",
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						"no_such_role",
+						/STELLARC_AUTH_RUNTIME_ROLE: no such role/,
+					],
+					[
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						superuser,
+						/STELLARC_AUTH_RUNTIME_ROLE/,
+					],
+					...[
+						"s5_bypassrls",
+						"s5_createrole",
+						"s5_createdb",
+						"s5_replication",
+						"s5_in_super",
+						"s5_in_createdb",
+					].map(
+						(role) =>
+							[
+								rootEmail,
+								rootPassword,
+								"platform-org",
+								role,
+								/STELLARC_AUTH_RUNTIME_ROLE/,
+							] as const,
+					),
+				] as const) {
+					const bad = await bootstrapCli(email, password, org, freshDsn, role);
+					// No password in the label: it may be the fixture's own.
+					const label = JSON.stringify({
+						email,
+						org,
+						role,
+						refusal: String(refusal),
+					});
+					assert.notEqual(bad.code, 0, label);
+					// The thrown message itself, not the source context Bun
+					// prints around the failing line.
+					assert.match(
+						bad.stderr,
+						new RegExp(`^error: .*${refusal.source}`, "m"),
+						label,
+					);
+					assert.equal(
+						await tables(),
+						0,
+						`no tables (so no keys) created in public: ${label}`,
+					);
+				}
+				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
+				// An existing user is never adopted as the owner.
+				await fresh`
+					INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+					VALUES ('taken', 'Taken', 'taken@identity.invalid', true, now(), now())`;
+				const taken = await bootstrapCli(
+					"taken@identity.invalid",
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.notEqual(taken.code, 0);
+				assert.match(taken.stderr, /user_exists/);
+				assert.equal(
+					await rows(fresh`SELECT count(*)::int AS n FROM member`),
+					0,
+				);
+				// Two bootstraps at once are serialized by the bootstrap lock:
+				// the first takes the org, the second finds an owner and stops.
+				const waiting = () =>
+					rows(fresh`
+						SELECT count(*)::int AS n FROM pg_locks
+						WHERE locktype='advisory' AND NOT granted`);
+				const waitFor = async (n: number, children: Promise<unknown>[]) => {
+					let exited = false;
+					for (const child of children) void child.then(() => (exited = true));
+					while ((await waiting()) < n) {
+						if (exited) throw new Error("a bootstrap ran without the lock");
+						await Bun.sleep(50);
+					}
+				};
+				let winner: ReturnType<typeof bootstrapCli> | undefined;
+				let loser: ReturnType<typeof bootstrapCli> | undefined;
+				await fresh.begin(async (tx) => {
+					await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+					winner = bootstrapCli(
+						ownerEmail,
+						rootPassword,
+						"platform-org",
+						freshDsn,
+					);
+					await waitFor(1, [winner]);
+					loser = bootstrapCli(
+						"second@identity.invalid",
+						rootPassword,
+						"platform-org",
+						freshDsn,
+					);
+					await waitFor(2, [winner, loser]);
+				});
+				assert.ok(winner && loser);
+				const first = await winner;
+				assert.equal(first.code, 0, first.stderr);
+				const raced = await loser;
+				assert.notEqual(raced.code, 0);
+				assert.match(raced.stderr, /platform_owner_exists/);
+				assert.equal(await users("second@identity.invalid"), 0);
+				// Stored lowercased, as Better Auth looks it up at sign-in.
+				const [user] =
+					await fresh`SELECT id FROM "user" WHERE email=${ownerEmail.toLowerCase()}`;
+				assert.ok(user, "the owner user exists, lowercased");
+				const ownerId = String(user.id);
+				const accounts = await fresh`
+					SELECT "providerId", password FROM account WHERE "userId"=${ownerId}`;
+				assert.equal(accounts.length, 1);
+				assert.equal(accounts[0]?.providerId, "credential");
+				const stored = String(accounts[0]?.password ?? "");
+				assert.ok(stored && !stored.includes(rootPassword), "stored hashed");
+				const [member] = await fresh`
+					SELECT role FROM member WHERE "userId"=${ownerId} AND "organizationId"='platform-org'`;
+				assert.equal(member?.role, "owner");
+				const [pin] = await fresh`SELECT org_id FROM auth_platform`;
+				assert.equal(pin?.org_id, "platform-org");
+				assert.equal(
+					await rows(fresh`
+						SELECT count(*)::int AS n FROM auth_audit WHERE kind='platform.pin'`),
+					1,
+					"the pin is recorded once",
+				);
+				// The owner signs in through the issuer's own page, typing the
+				// email as configured (mixed case), and the request resumes.
+				const gatewayApp = await authApps(fresh, {
+					issuerOrigin: origin,
+					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+				}).provisionApp(ownerId, "gateway", {
+					audience: "https://gateway.test",
+					redirects: [callback],
+				});
+				const freshRuntime = new URL(runtimeDsn);
+				freshRuntime.pathname = "/owner_bootstrap";
+				const freshApp = await stellarcAuthApp({
+					...env,
+					STELLARC_AUTH_DATABASE_URL: freshRuntime.toString(),
+				});
+				try {
+					const start = new URL("/api/auth/oauth2/authorize", origin);
+					start.search = new URLSearchParams({
+						response_type: "code",
+						client_id: gatewayApp.client_id,
+						redirect_uri: callback,
+						scope: "openid",
+						state: "fresh",
+						code_challenge: createHash("sha256")
+							.update(randomBytes(32).toString("base64url"))
+							.digest("base64url"),
+						code_challenge_method: "S256",
+						resource: gatewayApp.audience,
+					}).toString();
+					const redirected = await expect(
+						await freshApp.handler(new Request(start)),
+						302,
+					);
+					const page = new URL(
+						redirected.headers.get("location") ?? "",
+						origin,
+					);
+					assert.equal(page.pathname, "/v1/sign-in");
+					const signedIn = await expect(
+						await freshApp.handler(
+							new Request(`${origin}/v1/sign-in`, {
+								method: "POST",
+								headers: {
+									origin,
+									"content-type": "application/x-www-form-urlencoded",
+								},
+								body: form({
+									email: ownerEmail,
+									password: rootPassword,
+									oauth_query: page.search.slice(1),
+								}),
+							}),
+						),
+						303,
+					);
+					const next = new URL(signedIn.headers.get("location") ?? "");
+					assert.equal(`${next.origin}${next.pathname}`, callback);
+					assert.ok(next.searchParams.get("code"), "a code for the owner");
+				} finally {
+					await freshApp.dispose();
+				}
+				// The production bootstrap end to end: the real entry (`bun
+				// main.ts`, loopback plain HTTP for the HTTPS origin) and raw
+				// HTTP/1.1 bytes, as a TCP forwarder delivers them.
+				const entry = Bun.spawn(
+					[process.execPath, "--no-env-file", `${import.meta.dir}/main.ts`],
+					{
+						env: {
+							...env,
+							STELLARC_AUTH_DATABASE_URL: freshRuntime.toString(),
+							STELLARC_AUTH_PORT: "0",
+						},
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const stopEntry = setTimeout(() => entry.kill(), 60_000);
+				try {
+					const reader = entry.stdout.getReader();
+					let said = "";
+					while (!/127\.0\.0\.1:\d+/.test(said)) {
+						const { value, done } = await reader.read();
+						if (done) throw new Error(`entry point exited early: ${said}`);
+						said += new TextDecoder().decode(value);
+					}
+					const entryPort = Number(/127\.0\.0\.1:(\d+)/.exec(said)?.[1]);
+					const raw = (request: string) =>
+						new Promise<{ head: string; body: string }>((ok, no) => {
+							const socket = connect(entryPort, "127.0.0.1", () =>
+								socket.write(request),
+							);
+							let text = "";
+							socket.on("data", (d) => (text += d.toString()));
+							socket.on("end", () => {
+								const at = text.indexOf("\r\n\r\n");
+								ok({ head: text.slice(0, at), body: text.slice(at + 4) });
+							});
+							socket.on("error", no);
+						});
+					const header = (head: string, name: string) =>
+						new RegExp(`^${name}: (.*)$`, "im").exec(head)?.[1]?.trim() ?? "";
+					const start = new URL("/api/auth/oauth2/authorize", origin);
+					start.search = new URLSearchParams({
+						response_type: "code",
+						client_id: gatewayApp.client_id,
+						redirect_uri: callback,
+						scope: "openid",
+						state: "entry",
+						code_challenge: createHash("sha256")
+							.update(randomBytes(32).toString("base64url"))
+							.digest("base64url"),
+						code_challenge_method: "S256",
+						resource: gatewayApp.audience,
+					}).toString();
+					const anonymous = await raw(
+						`GET ${start.pathname}${start.search} HTTP/1.1\r\nHost: auth.invalid\r\nConnection: close\r\n\r\n`,
+					);
+					assert.match(anonymous.head, /^HTTP\/1\.1 302 /);
+					const page = new URL(header(anonymous.head, "location"), origin);
+					assert.equal(page.pathname, "/v1/sign-in");
+					const post = (password: string) => {
+						const body = form({
+							email: ownerEmail,
+							password,
+							oauth_query: page.search.slice(1),
+						});
+						return raw(
+							`POST /v1/sign-in HTTP/1.1\r\nHost: auth.invalid\r\nOrigin: ${origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+						);
+					};
+					const wrong = await post("wrong-password-0123456789");
+					assert.match(wrong.head, /^HTTP\/1\.1 401 /);
+					assert.match(header(wrong.head, "content-type"), /^text\/html/);
+					assert.ok(wrong.body.includes('role="alert"'), "the page, not JSON");
+					const right = await post(rootPassword);
+					assert.match(right.head, /^HTTP\/1\.1 303 /, right.body);
+					const resumed = new URL(header(right.head, "location"));
+					assert.equal(`${resumed.origin}${resumed.pathname}`, callback);
+					assert.ok(resumed.searchParams.get("code"), "a code, via the entry");
+					assert.match(header(right.head, "set-cookie"), /stellarc-auth/);
+				} finally {
+					clearTimeout(stopEntry);
+					entry.kill("SIGTERM");
+					await entry.exited;
+				}
+				// The same email again is a no-op: nothing added, password kept.
+				const again = await bootstrapCli(
+					ownerEmail.toUpperCase(),
+					"another-password-0123456789",
+					"platform-org",
+					freshDsn,
+				);
+				assert.equal(again.code, 0, again.stderr);
+				const [kept] =
+					await fresh`SELECT password FROM account WHERE "userId"=${ownerId}`;
+				assert.equal(kept?.password, stored, "a re-run keeps the password");
+				assert.equal(
+					await rows(fresh`SELECT count(*)::int AS n FROM member`),
+					1,
+				);
+				assert.equal(
+					await rows(fresh`
+						SELECT count(*)::int AS n FROM auth_audit WHERE kind='owner.bootstrap'`),
+					1,
+					"the bootstrap is recorded once",
+				);
+				// Roles are parsed one way everywhere: a tab beside `owner` is
+				// still the owner, so another email is refused and the same
+				// email is still a no-op.
+				await fresh`UPDATE member SET role=${"member,\towner"} WHERE "userId"=${ownerId}`;
+				const tabbed = await bootstrapCli(
+					"tabbed@identity.invalid",
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.notEqual(tabbed.code, 0);
+				assert.match(tabbed.stderr, /platform_owner_exists/);
+				assert.equal(await users("tabbed@identity.invalid"), 0);
+				const tabbedSame = await bootstrapCli(
+					ownerEmail,
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.equal(tabbedSame.code, 0, tabbedSame.stderr);
+				await fresh`UPDATE member SET role='owner' WHERE "userId"=${ownerId}`;
+				// Another org than the pinned one: refused before any write.
+				const otherOrg = await bootstrapCli(
+					"other@identity.invalid",
+					rootPassword,
+					"other-org",
+					freshDsn,
+				);
+				assert.notEqual(otherOrg.code, 0);
+				assert.match(otherOrg.stderr, /platform_org_pinned/);
+				assert.equal(await users("other@identity.invalid"), 0);
+				assert.equal(
+					await rows(
+						fresh`SELECT count(*)::int AS n FROM organization WHERE id='other-org'`,
+					),
+					0,
+				);
+			} finally {
+				await fresh.end();
+				await freshPool.end();
+			}
+			// This installation already has its owner (`owner-user`): another
+			// email is refused, the owner's own email is a no-op.
+			const memberships = () =>
+				rows(owner`SELECT count(*)::int AS n FROM member`);
+			const before = await memberships();
+			const refused = await bootstrapCli(rootEmail, rootPassword);
+			assert.notEqual(refused.code, 0);
+			assert.match(refused.stderr, /platform_owner_exists/);
+			assert.equal(
+				await rows(
+					owner`SELECT count(*)::int AS n FROM "user" WHERE email=${rootEmail}`,
+				),
+				0,
+			);
+			const same = await bootstrapCli("owner@identity.invalid", rootPassword);
+			assert.equal(same.code, 0, same.stderr);
+			assert.equal(
+				await rows(
+					owner`SELECT count(*)::int AS n FROM account WHERE "userId"='owner-user'`,
+				),
+				0,
+				"a no-op adds no credential",
+			);
+			assert.equal(await memberships(), before);
+		},
+		120_000,
+	);
+
+	// The browser user: a platform-org member with a password credential,
+	// written by the owner role's adapter like the other fixture users.
+	rootId = "root";
+	{
+		const context = await bootstrap.auth.$context;
+		await create(bootstrap, "user", {
+			id: rootId,
+			name: "Root",
+			email: rootEmail,
+			emailVerified: true,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		await create(bootstrap, "member", {
+			organizationId: "platform-org",
+			userId: rootId,
+			role: "member",
+			createdAt: new Date(),
+		});
+		await context.internalAdapter.linkAccount({
+			userId: rootId,
+			providerId: "credential",
+			accountId: rootId,
+			password: await context.password.hash(rootPassword),
+		});
+	}
+
+	await scenario("anonymous-authorize-serves-the-sign-in-page", async () => {
+		const start = await authorize(gateway, "");
+		assert.equal(start.target.pathname, "/v1/sign-in");
+		assert.ok(start.target.searchParams.get("sig"), "signed request");
+		assert.equal(start.target.searchParams.get("code"), null);
+		oauthQuery = start.target.search.slice(1);
+		verifier = start.verifier;
+		const page = await call("GET", `/v1/sign-in?${oauthQuery}`);
+		await expect(page, 200);
+		assert.match(page.headers.get("content-type") ?? "", /^text\/html/);
+		// No form-action: the post-submit redirect goes to the App's callback,
+		// another origin, which a browser would block under form-action.
+		assert.equal(page.headers.get("referrer-policy"), "same-origin");
+		const csp = page.headers.get("content-security-policy") ?? "";
+		assert.match(csp, /frame-ancestors 'none'/);
+		assert.match(csp, /base-uri 'none'/);
+		assert.doesNotMatch(csp, /form-action/);
+		assert.equal(page.headers.get("cache-control"), "no-store");
+		const html = await page.text();
+		assert.ok(html.includes('<form method="post" action="/v1/sign-in">'));
+		assert.ok(html.includes('type="password"'));
+		// The request rides in an escaped attribute, never as markup.
+		assert.ok(oauthQuery.includes("&"));
+		assert.ok(html.includes(escaped(oauthQuery)), "escaped oauth_query");
+		assert.ok(!html.includes('role="alert"'));
+		// The page is served only for a request the issuer signed.
+		for (const query of [
+			"",
+			oauthQuery.replace("state=fixture-state", "state=forged"),
+		]) {
+			const refused = await call("GET", `/v1/sign-in?${query}`);
+			await expect(refused, 400);
+			assert.equal((await json(refused)).error, "invalid_request");
+		}
+	});
+
+	await scenario("sign-in-wrong-password-refused-and-audited", async () => {
+		for (const [email, password] of [
+			[rootEmail.toUpperCase(), "wrong-password-0123"],
+			["nobody@identity.invalid", rootPassword],
+		] as const) {
+			const r = await signIn({ email, password, oauth_query: oauthQuery });
+			await expect(r, 401);
+			assert.deepEqual(r.headers.getSetCookie(), [], "no cookie");
+			const html = await r.text();
+			assert.ok(html.includes('role="alert"'), "the page again, with an error");
+			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
+		}
+		assert.equal(await rootSessions(), 0, "no session");
+		const denied = await owner`
+			SELECT subject, detail FROM auth_audit WHERE kind='signin.deny' ORDER BY id`;
+		assert.deepEqual(
+			denied.map((row) => [row.subject, row.detail?.reason]),
+			[
+				[`email:${rootEmail}`, "invalid_credentials"],
+				["email:nobody@identity.invalid", "invalid_credentials"],
+			],
+		);
+		assert.ok(
+			!JSON.stringify(denied).includes("wrong-password"),
+			"no password",
+		);
+	});
+
+	await scenario(
+		"sign-in-refuses-origin-missing-or-tampered-query-and-oversize",
+		async () => {
+			const credentials = { email: rootEmail, password: rootPassword };
+			const origins: Record<string, string>[] = [
+				{},
+				{ origin: "https://foreign.invalid" },
+				// What a browser sends under `referrer-policy: no-referrer`.
+				{ origin: "null" },
+			];
+			for (const headers of origins) {
+				const r = await signIn(
+					{ ...credentials, oauth_query: oauthQuery },
+					headers,
+				);
+				await expect(r, 403);
+				assert.equal((await json(r)).error, "origin_denied");
+			}
+			const missing = await signIn(credentials);
+			await expect(missing, 400);
+			assert.equal((await json(missing)).error, "oauth_query_required");
+			const tampered = await signIn({
+				...credentials,
+				oauth_query: oauthQuery.replace("state=fixture-state", "state=forged"),
+			});
+			await expect(tampered, 400);
+			assert.equal((await json(tampered)).error, "invalid_request");
+			const oversized = await call("POST", "/v1/sign-in", {
+				headers: {
+					origin,
+					"content-type": "application/x-www-form-urlencoded",
+				},
+				body: `oauth_query=${"a".repeat(17 * 1024)}`,
+			});
+			await expect(oversized, 413);
+			assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
+		},
+	);
+
+	await scenario("sign-in-malformed-input-gets-the-page", async () => {
+		const invalidSubjects = () =>
+			rows(owner`
+				SELECT count(*)::int AS n FROM auth_audit
+				WHERE kind='signin.deny' AND subject='email:invalid'`);
+		const before = await invalidSubjects();
+		// A NUL cannot reach a text column, and an address over 254 bytes is
+		// no email: both are recorded as `email:invalid`, never as given.
+		const long = `${"a".repeat(60)}@${Array.from({ length: 4 }, () => "b".repeat(60)).join(".")}.invalid`;
+		for (const [email, password] of [
+			["not-an-email", rootPassword],
+			[rootEmail, "x".repeat(129)],
+			["nul\u0000@identity.invalid", rootPassword],
+			[long, rootPassword],
+			// Not an email to the browser's form: never one here either.
+			["r@b-.invalid", rootPassword],
+			// Nor one Better Auth's own check refuses (no top-level domain).
+			["a@localhost", rootPassword],
+		] as const) {
+			const r = await signIn({ email, password, oauth_query: oauthQuery });
+			await expect(r, 401);
+			assert.match(r.headers.get("content-type") ?? "", /^text\/html/);
+			const html = await r.text();
+			assert.ok(html.includes('role="alert"'), "the page, with the alert");
+			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
+		}
+		assert.equal(await invalidSubjects(), before + 5, "email:invalid subjects");
+		assert.equal(await rootSessions(), 0);
+	});
+
+	await scenario(
+		"sign-in-rate-limited-per-email-and-concurrency-capped",
+		async () => {
+			// At most four sign-ins hash a password at once; the rest are 429.
+			const burst = await Promise.all(
+				Array.from({ length: 8 }, (_, i) =>
+					signIn({
+						email: `burst-${i}@identity.invalid`,
+						password: rootPassword,
+						oauth_query: oauthQuery,
+					}),
+				),
+			);
+			assert.deepEqual(
+				burst.map((r) => r.status).sort(),
+				[401, 401, 401, 401, 429, 429, 429, 429],
+			);
+			for (const r of burst.filter((r) => r.status === 429))
+				assert.equal(r.headers.get("retry-after"), "1");
+			// Ten attempts per email in the window, counted case-insensitively.
+			for (let i = 0; i < 10; i++)
+				await expect(
+					await signIn({
+						email: "flood@identity.invalid",
+						password: rootPassword,
+						oauth_query: oauthQuery,
+					}),
+					401,
+				);
+			const limited = await signIn({
+				email: "FLOOD@identity.invalid",
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(limited, 429);
+			assert.equal((await json(limited)).error, "sign_in_rate_limited");
+			const retry = Number(limited.headers.get("retry-after"));
+			assert.ok(retry > 0 && retry <= 15 * 60, `retry-after ${retry}`);
+			// The window is bounded: 10,000 other emails evict the oldest.
+			// (Imported here so a missing export fails this case, not the run.)
+			const { signInWindow } = await import("./main");
+			const hit = signInWindow();
+			for (let i = 0; i < 10; i++) assert.equal(hit("victim", 0), 0);
+			assert.ok(hit("victim", 0) > 0, "the victim is limited");
+			for (let i = 0; i < 10_000; i++) hit(`other-${i}`, 0);
+			assert.equal(hit("victim", 0), 0, "evicted, so the map stays bounded");
+			// The window slides: an attempt older than 15 minutes is forgotten.
+			const slide = signInWindow();
+			for (let i = 0; i < 10; i++) slide("k", i * 1000);
+			assert.ok(slide("k", 15 * 60 * 1000) > 0);
+			assert.equal(slide("k", 15 * 60 * 1000 + 1), 0);
+		},
+		30_000,
+	);
+
+	await scenario("sign-up-stays-closed", async () => {
+		const fields = {
+			email: "new@identity.invalid",
+			password: "new-user-password-0123",
+			name: "New",
+		};
+		await expect(
+			await call("POST", "/api/auth/sign-up/email", { body: fields }),
+			404,
+		);
+		// Behind the allowlist, Better Auth itself refuses sign-up too.
+		await assert.rejects(
+			live().auth.api.signUpEmail({ body: fields, headers: new Headers() }),
+			/sign up is not enabled/,
+		);
+		assert.equal(
+			await rows(
+				owner`SELECT count(*)::int AS n FROM "user" WHERE email=${fields.email}`,
+			),
+			0,
+		);
+	});
+
+	await scenario(
+		"sign-in-issues-8h-session-and-resumes-without-consent",
+		async () => {
+			const r = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(r, 303);
+			assert.equal(await r.text(), "", "the session token stays in the cookie");
+			const next = new URL(r.headers.get("location") ?? "", origin);
+			assert.equal(
+				`${next.origin}${next.pathname}`,
+				callback,
+				"no consent page",
+			);
+			assert.equal(next.searchParams.get("state"), "fixture-state");
+			assert.equal(next.searchParams.get("iss"), origin);
+			signedInCode = next.searchParams.get("code") ?? "";
+			assert.ok(signedInCode, "authorization code");
+			const set = r.headers.getSetCookie();
+			const session = set.find((c) => c.includes("session_token=")) ?? "";
+			for (const attribute of [
+				/; HttpOnly/i,
+				/; Secure/i,
+				/; SameSite=Lax/i,
+				/; Path=\//i,
+				/; Max-Age=28800/i,
+			])
+				assert.ok(attribute.test(session), `session cookie ${attribute}`);
+			rootCookie = set.map((c) => c.split(";")[0]).join("; ");
+			const sessions = await owner`
+			SELECT id, "createdAt", "expiresAt" FROM session WHERE "userId"=${rootId}`;
+			assert.equal(sessions.length, 1);
+			rootSid = String(sessions[0]?.id);
+			const lifetime =
+				new Date(sessions[0]?.expiresAt).getTime() -
+				new Date(sessions[0]?.createdAt).getTime();
+			assert.equal(Math.round(lifetime / 1000), 8 * 60 * 60, "8 h session");
+		},
+	);
+
+	await scenario(
+		"signed-in-code-exchanges-for-5-minute-token-with-sid",
+		async () => {
+			const t = await exchange(gateway, { code: signedInCode, verifier });
+			assert.equal(t.refresh_token, undefined);
+			const access = await claims(String(t.access_token));
+			assert.equal(access.sub, rootId);
+			assert.equal(access.sid, rootSid);
+			assert.equal(access.azp, gateway.client_id);
+			assert.equal((access.exp as number) - (access.iat as number), 300);
+			const me = (await json(
+				await call("GET", "/api/auth/get-session", {
+					headers: { cookie: rootCookie },
+				}),
+			)) as unknown as { user?: { id: string }; session?: { id: string } };
+			assert.equal(me.user?.id, rootId);
+			assert.equal(me.session?.id, rootSid);
+			const d = await decision(
+				await machine(gateway),
+				String(t.access_token),
+				"platform-org",
+			);
+			await expect(d, 200);
+			const answer = await json(d);
+			assert.deepEqual(
+				{
+					subject: answer.subject,
+					org: answer.org,
+					permissions: answer.permissions,
+				},
+				{ subject: rootId, org: "platform-org", permissions: [] },
+			);
+		},
+	);
+
+	await scenario(
+		"signed-in-session-pkce-required-and-verifier-bound",
+		async () => {
+			// The session alone authorizes the next request; no second sign-in.
+			const again = await code(gateway, rootCookie);
+			const wrong = await exchange(
+				gateway,
+				{ code: again.code, verifier: randomBytes(32).toString("base64url") },
+				400,
+			);
+			assert.equal(wrong.error, "invalid_grant");
+			const url = new URL("/api/auth/oauth2/authorize", origin);
+			url.search = new URLSearchParams({
+				response_type: "code",
+				client_id: gateway.client_id,
+				redirect_uri: callback,
+				scope: "openid",
+				state: "no-pkce",
+				resource: gateway.audience,
+			}).toString();
+			const bare = await call("GET", `${url.pathname}${url.search}`, {
+				headers: { cookie: rootCookie },
+			});
+			await expect(bare, 302);
+			const target = new URL(bare.headers.get("location") ?? "", origin);
+			assert.equal(target.searchParams.get("error"), "invalid_request");
+			assert.equal(target.searchParams.get("code"), null);
+		},
+	);
+
+	await scenario("banned-user-cannot-sign-in", async () => {
+		const before = await rootSessions();
+		await owner`UPDATE "user" SET banned=true WHERE id=${rootId}`;
+		try {
+			const r = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(r, 403);
+			assert.equal((await json(r)).error, "sign_in_refused");
+			assert.equal(await rootSessions(), before, "no new session");
+			// An expired ban is lifted by a write to `user`, which the runtime
+			// role cannot make: refused like an active ban, and audited.
+			await owner`UPDATE "user" SET "banExpires"=${new Date(Date.now() - 60_000)} WHERE id=${rootId}`;
+			const expired = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(expired, 403);
+			assert.equal((await json(expired)).error, "sign_in_refused");
+			assert.equal(await rootSessions(), before, "still no new session");
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='signin.deny' AND subject=${`email:${rootEmail}`} AND detail->>'reason'='sign_in_refused'`),
+				2,
+				"both bans are recorded",
+			);
+		} finally {
+			await owner`UPDATE "user" SET banned=false, "banExpires"=NULL WHERE id=${rootId}`;
+		}
+	});
+	assert.deepEqual(failures, [], "browser sign-in cases");
+	console.log("PASS browser-sign-in-bootstrap-and-authorization-code-flow");
 } finally {
 	await started?.dispose();
 	await owner.end();

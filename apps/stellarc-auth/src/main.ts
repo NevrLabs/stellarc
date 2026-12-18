@@ -1,18 +1,24 @@
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { authApps, Refused } from "./apps";
+import { authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
-/** The token endpoint takes a short form; Better Auth reads it unbounded. */
+/** The token and sign-in forms are short; Better Auth reads them unbounded. */
 const TOKEN_BODY_LIMIT = 16 * 1024;
 const MAX_ACTIVE = 64;
+/** Sign-ins hashing a password at once: scrypt must not starve the rest. */
+const MAX_SIGNIN_ACTIVE = 4;
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const SECURITY = {
 	"cache-control": "no-store",
-	"referrer-policy": "no-referrer",
+	// Not no-referrer: under it a browser posts a same-origin form with
+	// `Origin: null`, which sameOrigin() refuses. same-origin still sends
+	// nothing cross-origin, so URLs carrying requests and codes stay here.
+	"referrer-policy": "same-origin",
 	"x-content-type-options": "nosniff",
 	"content-security-policy":
 		"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -39,6 +45,62 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
 }
 
+const escapeHtml = (text: string) =>
+	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** The sign-in page. `query` is the signed authorize request it resumes. */
+const signInPage = (query: string, status = 200) =>
+	new Response(
+		`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Stellarc</title></head>
+<body><main>
+<h1>Sign in to Stellarc</h1>
+${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
+<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
+<p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
+<p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
+<p><button type="submit">Sign in</button></p>
+</form>
+</main></body>
+</html>
+`,
+		{
+			status,
+			headers: {
+				...SECURITY,
+				// No form-action: the post-submit redirect goes to the App's
+				// callback on another origin, which form-action would block.
+				"content-security-policy":
+					"default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+				"content-type": "text/html; charset=utf-8",
+			},
+		},
+	);
+
+/** Sign-in attempts per key: at most `limit` in `windowMs`. Returns 0 and
+ * records the attempt, or the seconds until one is allowed.
+ * ponytail: per-process memory only; per-IP limiting comes when the trusted
+ * ingress IP is wired. */
+export function signInWindow(
+	limit = 10,
+	windowMs = 15 * 60_000,
+	maxKeys = 10_000,
+) {
+	const attempts = new Map<string, number[]>();
+	return (key: string, now = Date.now()) => {
+		const recent = (attempts.get(key) ?? []).filter(
+			(at) => at >= now - windowMs,
+		);
+		attempts.set(key, recent);
+		if (recent.length >= limit)
+			return Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+		recent.push(now);
+		if (attempts.size > maxKeys)
+			attempts.delete(attempts.keys().next().value as string);
+		return 0;
+	};
+}
+
 const required = (env: Record<string, string | undefined>, key: string) => {
 	const value = env[key];
 	if (typeof value !== "string" || !value) throw new Error(`Missing ${key}`);
@@ -47,12 +109,19 @@ const required = (env: Record<string, string | undefined>, key: string) => {
 const audiences = (value: unknown, audience: string) =>
 	value === audience || (Array.isArray(value) && value.includes(audience));
 
-/** Stellarc's issuer: the App registry and its HTTP surface. S1 is
- * fixture-only: there is no sign-in or consent page, so an unauthenticated
- * authorize request is redirected to `/v1/sign-in`, which answers 404. */
+/** Stellarc's issuer: the App registry and its HTTP surface. An
+ * unauthenticated authorize request is redirected to the sign-in page at
+ * `/v1/sign-in`; signing in there resumes it. There is no consent page. */
 export async function stellarcAuthApp(
 	env: Record<string, string | undefined> = process.env,
-	{ plugins = [] }: { plugins?: BetterAuthPlugin[] } = {},
+	{
+		plugins = [],
+		afterEligibilityRead,
+	}: {
+		plugins?: BetterAuthPlugin[];
+		/** Test seam: runs in decide() between eligibility and permissions. */
+		afterEligibilityRead?: () => Promise<void>;
+	} = {},
 ) {
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
 	const secret = required(env, "STELLARC_AUTH_SECRET");
@@ -267,27 +336,38 @@ export async function stellarcAuthApp(
 		// A user token has a user subject and is bound to a session.
 		if (typeof payload.sub !== "string" || typeof payload.sid !== "string")
 			throw new Refused(403, "user_token_required");
-		const [current] = await sql`
-			SELECT "userId", "expiresAt" FROM session WHERE id = ${payload.sid}`;
-		if (
-			!current ||
-			current.userId !== payload.sub ||
-			new Date(current.expiresAt).getTime() <= Date.now()
-		)
-			throw new Refused(403, "session_not_live");
-		const [user] = await sql`
-			SELECT banned, "banExpires" FROM "user" WHERE id = ${payload.sub}`;
-		const banned =
-			user?.banned === true &&
-			(!user.banExpires || new Date(user.banExpires).getTime() > Date.now());
-		if (!user || banned) throw new Refused(403, "user_banned");
-		const [member] = await sql`
-			SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${payload.sub}`;
-		if (!member) throw new Refused(403, "not_a_member");
-		const granted =
-			(await apps.effectivePermissions(payload.sub, caller.audience)).find(
-				(entry) => entry.id === org,
-			)?.permissions ?? [];
+		const sub = payload.sub;
+		const sid = payload.sid;
+		// Session, ban, membership and permissions: one snapshot.
+		const [current, granted] = await sql.begin(
+			"isolation level repeatable read read only",
+			async (tx) => {
+				const [current] = await tx`
+					SELECT "userId", "expiresAt" FROM session WHERE id = ${sid}`;
+				if (
+					!current ||
+					current.userId !== sub ||
+					new Date(current.expiresAt).getTime() <= Date.now()
+				)
+					throw new Refused(403, "session_not_live");
+				const [user] = await tx`
+					SELECT banned, "banExpires" FROM "user" WHERE id = ${sub}`;
+				const banned =
+					user?.banned === true &&
+					(!user.banExpires ||
+						new Date(user.banExpires).getTime() > Date.now());
+				if (!user || banned) throw new Refused(403, "user_banned");
+				const [member] = await tx`
+					SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${sub}`;
+				if (!member) throw new Refused(403, "not_a_member");
+				await afterEligibilityRead?.();
+				const granted =
+					(await apps.effectivePermissions(sub, caller.audience, tx)).find(
+						(entry) => entry.id === org,
+					)?.permissions ?? [];
+				return [current, granted] as const;
+			},
+		);
 		return {
 			subject: payload.sub,
 			org,
@@ -297,6 +377,68 @@ export async function stellarcAuthApp(
 				Math.floor(new Date(current.expiresAt).getTime() / 1000),
 			),
 		};
+	}
+	/** The signed authorize request the sign-in page resumes, or 400. */
+	async function signedQuery(query: string) {
+		if (!(await verifyOAuthQueryParams(query, secret)))
+			throw new Refused(400, "invalid_request");
+		return query;
+	}
+	let signingIn = 0;
+	const attempts = signInWindow();
+	/** Email and password sign-in for the signed authorize request it
+	 * resumes. Only these three fields reach Better Auth, whose JSON reply is
+	 * never forwarded: the browser gets the session cookie and a redirect to
+	 * the authorize result. Malformed input never reaches it; the concurrency
+	 * cap and the per-email window are checked before the password hash,
+	 * which runs here, in the request, outside any transaction. */
+	async function signIn(form: URLSearchParams, query: string) {
+		const email = signInEmail(form.get("email") ?? "");
+		const password = form.get("password") ?? "";
+		if (!email || password.length > 128)
+			throw new Refused(401, "invalid_credentials");
+		if (signingIn >= MAX_SIGNIN_ACTIVE)
+			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
+		const wait = attempts(email);
+		if (wait)
+			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+		signingIn++;
+		let result: Response;
+		try {
+			// `oauth_query` is read by the provider's hook, not typed on the route.
+			const body = { email, password, oauth_query: query };
+			result = await issuer.auth.api
+				.signInEmail({
+					body,
+					headers: new Headers({ accept: "application/json" }),
+					asResponse: true,
+				})
+				// An expired ban is lifted by a write to `user`, which the
+				// runtime role cannot make: refuse it like an active ban.
+				.catch(async (error: unknown) => {
+					const [banned] = await sql`
+						SELECT 1 FROM "user" WHERE email = ${email} AND banned`;
+					if (banned) throw new Refused(403, "sign_in_refused");
+					throw error;
+				});
+		} finally {
+			signingIn--;
+		}
+		if (result.status === 401) throw new Refused(401, "invalid_credentials");
+		if (result.status === 403) throw new Refused(403, "sign_in_refused");
+		const next = (result.ok ? await result.json() : null) as {
+			redirect?: unknown;
+			url?: unknown;
+		} | null;
+		if (next?.redirect !== true || typeof next.url !== "string")
+			throw new Error("Sign-in did not resume the authorize request");
+		const response = new Response(null, {
+			status: 303,
+			headers: { ...SECURITY, location: next.url },
+		});
+		for (const cookie of result.headers.getSetCookie())
+			response.headers.append("set-cookie", cookie);
+		return response;
 	}
 	/** Management and machine routes. A refusal is recorded against what was
 	 * known of the caller when it happened; the record is its own transaction. */
@@ -308,7 +450,24 @@ export async function stellarcAuthApp(
 		)?.[1];
 		const org = /^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/ceiling$/.exec(path)?.[1];
 		const context = { kind: "", actor: "anonymous", subject: path, org: "" };
+		let signInQuery = "";
 		try {
+			if (path === "/v1/sign-in" && method === "GET")
+				return signInPage(
+					await signedQuery(new URL(request.url).search.slice(1)),
+				);
+			if (path === "/v1/sign-in" && method === "POST") {
+				context.kind = "signin.deny";
+				sameOrigin(request);
+				const form = new URLSearchParams(
+					(await bytes(request, TOKEN_BODY_LIMIT)).toString("utf8"),
+				);
+				// Never raw input: a NUL cannot reach a text column.
+				context.subject = `email:${signInEmail(form.get("email") ?? "") ?? "invalid"}`;
+				signInQuery = form.get("oauth_query") ?? "";
+				if (!signInQuery) throw new Refused(400, "oauth_query_required");
+				return await signIn(form, await signedQuery(signInQuery));
+			}
 			if (path === "/v1/apps" && method === "POST") {
 				context.kind = "manage.deny";
 				sameOrigin(request);
@@ -374,7 +533,13 @@ export async function stellarcAuthApp(
 				} catch {
 					throw new Refused(503, "audit_unavailable");
 				}
-			return refuse(error);
+			// A wrong password gets the page again, still resuming the request.
+			if (error.reason === "invalid_credentials")
+				return signInPage(signInQuery, 401);
+			const refusal = refuse(error);
+			if (error.status === 429)
+				refusal.headers.set("retry-after", String(error.detail?.retry_after));
+			return refusal;
 		}
 	}
 
