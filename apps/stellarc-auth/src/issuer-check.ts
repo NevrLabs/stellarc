@@ -1836,7 +1836,7 @@ try {
 						rootPassword,
 						"platform-org",
 						"no_such_role",
-						/STELLARC_AUTH_RUNTIME_ROLE/,
+						/STELLARC_AUTH_RUNTIME_ROLE: no such role/,
 					],
 					[
 						rootEmail,
@@ -1872,7 +1872,13 @@ try {
 						refusal: String(refusal),
 					});
 					assert.notEqual(bad.code, 0, label);
-					assert.match(bad.stderr, refusal, label);
+					// The thrown message itself, not the source context Bun
+					// prints around the failing line.
+					assert.match(
+						bad.stderr,
+						new RegExp(`^error: .*${refusal.source}`, "m"),
+						label,
+					);
 					assert.equal(
 						await tables(),
 						0,
