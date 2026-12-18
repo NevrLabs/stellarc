@@ -1587,12 +1587,13 @@ try {
 		email: string,
 		password: string,
 		org = "platform-org",
+		dsn = ownerDsn,
 	) => {
 		const child = Bun.spawn(
 			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
 			{
 				env: {
-					STELLARC_AUTH_OWNER_DATABASE_URL: ownerDsn,
+					STELLARC_AUTH_OWNER_DATABASE_URL: dsn,
 					STELLARC_AUTH_ORIGIN: origin,
 					STELLARC_AUTH_SECRET: secret,
 					STELLARC_AUTH_PLATFORM_ORG: org,
@@ -1637,82 +1638,225 @@ try {
 	let rootSid = "";
 
 	await scenario(
-		"owner-cli-bootstraps-first-owner-with-password-credential",
+		"owner-cli-bootstraps-first-owner-only",
 		async () => {
-			const first = await bootstrapCli(rootEmail, rootPassword);
-			assert.equal(first.code, 0, first.stderr);
-			const [user] =
-				await owner`SELECT id FROM "user" WHERE email=${rootEmail}`;
-			assert.ok(user, "the owner user exists");
-			rootId = String(user.id);
-			const accounts = await owner`
-				SELECT "providerId", password FROM account WHERE "userId"=${rootId}`;
-			assert.equal(accounts.length, 1);
-			assert.equal(accounts[0]?.providerId, "credential");
-			const stored = String(accounts[0]?.password ?? "");
-			assert.ok(stored && !stored.includes(rootPassword), "stored hashed");
-			const [member] = await owner`
-				SELECT role FROM member WHERE "userId"=${rootId} AND "organizationId"='platform-org'`;
-			assert.equal(member?.role, "owner");
-			assert.ok(await live().apps.isPlatformOwner(rootId), "platform owner");
-			// Safe to re-run: nothing is added and the password is kept.
-			const again = await bootstrapCli(
-				rootEmail,
-				"another-password-0123456789",
-			);
-			assert.equal(again.code, 0, again.stderr);
+			// A fresh installation: the CLI makes the first owner.
+			await owner.unsafe("CREATE DATABASE owner_bootstrap");
+			const freshUrl = new URL(ownerDsn);
+			freshUrl.pathname = "/owner_bootstrap";
+			const freshDsn = freshUrl.toString();
+			const fresh = postgres(freshDsn, { max: 2, onnotice: () => {} });
+			const freshPool = new Pool({ connectionString: freshDsn, max: 1 });
+			const users = (email: string) =>
+				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
+			try {
+				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
+				// An existing user is never adopted as the owner.
+				await fresh`
+					INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+					VALUES ('taken', 'Taken', 'taken@identity.invalid', true, now(), now())`;
+				const taken = await bootstrapCli(
+					"taken@identity.invalid",
+					rootPassword,
+					"platform-org",
+					freshDsn,
+				);
+				assert.notEqual(taken.code, 0);
+				assert.match(taken.stderr, /user_exists/);
+				assert.equal(
+					await rows(fresh`SELECT count(*)::int AS n FROM member`),
+					0,
+				);
+				// Two bootstraps at once are serialized by the bootstrap lock:
+				// the first takes the org, the second finds an owner and stops.
+				const waiting = () =>
+					rows(fresh`
+						SELECT count(*)::int AS n FROM pg_locks
+						WHERE locktype='advisory' AND NOT granted`);
+				const waitFor = async (n: number, children: Promise<unknown>[]) => {
+					let exited = false;
+					for (const child of children) void child.then(() => (exited = true));
+					while ((await waiting()) < n) {
+						if (exited) throw new Error("a bootstrap ran without the lock");
+						await Bun.sleep(50);
+					}
+				};
+				let winner: ReturnType<typeof bootstrapCli> | undefined;
+				let loser: ReturnType<typeof bootstrapCli> | undefined;
+				await fresh.begin(async (tx) => {
+					await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+					winner = bootstrapCli(
+						rootEmail,
+						rootPassword,
+						"platform-org",
+						freshDsn,
+					);
+					await waitFor(1, [winner]);
+					loser = bootstrapCli(
+						"second@identity.invalid",
+						rootPassword,
+						"platform-org",
+						freshDsn,
+					);
+					await waitFor(2, [winner, loser]);
+				});
+				assert.ok(winner && loser);
+				const first = await winner;
+				assert.equal(first.code, 0, first.stderr);
+				const raced = await loser;
+				assert.notEqual(raced.code, 0);
+				assert.match(raced.stderr, /platform_owner_exists/);
+				assert.equal(await users("second@identity.invalid"), 0);
+				const [user] =
+					await fresh`SELECT id FROM "user" WHERE email=${rootEmail}`;
+				assert.ok(user, "the owner user exists");
+				const ownerId = String(user.id);
+				const accounts = await fresh`
+					SELECT "providerId", password FROM account WHERE "userId"=${ownerId}`;
+				assert.equal(accounts.length, 1);
+				assert.equal(accounts[0]?.providerId, "credential");
+				const stored = String(accounts[0]?.password ?? "");
+				assert.ok(stored && !stored.includes(rootPassword), "stored hashed");
+				const [member] = await fresh`
+					SELECT role FROM member WHERE "userId"=${ownerId} AND "organizationId"='platform-org'`;
+				assert.equal(member?.role, "owner");
+				const [pin] = await fresh`SELECT org_id FROM auth_platform`;
+				assert.equal(pin?.org_id, "platform-org");
+				// The credential is one Better Auth's own sign-in accepts.
+				const freshIssuer = stellarcIssuer({
+					origin,
+					secret,
+					database: freshPool,
+					resources: [],
+					isPlatformOwner: async () => false,
+					effectivePermissions: async () => [],
+				});
+				const signedIn = await freshIssuer.auth.api.signInEmail({
+					body: { email: rootEmail, password: rootPassword },
+					headers: new Headers(),
+				});
+				assert.equal(signedIn.user.id, ownerId);
+				// The same email again is a no-op: nothing added, password kept.
+				const again = await bootstrapCli(
+					rootEmail.toUpperCase(),
+					"another-password-0123456789",
+					"platform-org",
+					freshDsn,
+				);
+				assert.equal(again.code, 0, again.stderr);
+				const [kept] =
+					await fresh`SELECT password FROM account WHERE "userId"=${ownerId}`;
+				assert.equal(kept?.password, stored, "a re-run keeps the password");
+				assert.equal(
+					await rows(fresh`SELECT count(*)::int AS n FROM member`),
+					1,
+				);
+				assert.equal(
+					await rows(fresh`
+						SELECT count(*)::int AS n FROM auth_audit WHERE kind='owner.bootstrap'`),
+					1,
+					"the bootstrap is recorded once",
+				);
+				// Another org than the pinned one: refused before any write.
+				const otherOrg = await bootstrapCli(
+					"other@identity.invalid",
+					rootPassword,
+					"other-org",
+					freshDsn,
+				);
+				assert.notEqual(otherOrg.code, 0);
+				assert.match(otherOrg.stderr, /platform_org_pinned/);
+				assert.equal(await users("other@identity.invalid"), 0);
+				assert.equal(
+					await rows(
+						fresh`SELECT count(*)::int AS n FROM organization WHERE id='other-org'`,
+					),
+					0,
+				);
+				// Passwords outside 12..128 characters are refused before any
+				// write: Better Auth refuses longer ones at sign-in.
+				for (const [email, password] of [
+					["short@identity.invalid", "too-short"],
+					["long@identity.invalid", "x".repeat(129)],
+				] as const) {
+					const refused = await bootstrapCli(
+						email,
+						password,
+						"platform-org",
+						freshDsn,
+					);
+					assert.notEqual(refused.code, 0);
+					assert.match(refused.stderr, /between 12 and 128 characters/);
+					assert.equal(await users(email), 0);
+				}
+				// An owner is the owner of the platform org, so the org is required.
+				const orgless = await bootstrapCli(
+					"orgless@identity.invalid",
+					rootPassword,
+					"",
+					freshDsn,
+				);
+				assert.notEqual(orgless.code, 0);
+				assert.match(orgless.stderr, /needs STELLARC_AUTH_PLATFORM_ORG/);
+				assert.equal(await users("orgless@identity.invalid"), 0);
+			} finally {
+				await fresh.end();
+				await freshPool.end();
+			}
+			// This installation already has its owner (`owner-user`): another
+			// email is refused, the owner's own email is a no-op.
+			const memberships = () =>
+				rows(owner`SELECT count(*)::int AS n FROM member`);
+			const before = await memberships();
+			const refused = await bootstrapCli(rootEmail, rootPassword);
+			assert.notEqual(refused.code, 0);
+			assert.match(refused.stderr, /platform_owner_exists/);
 			assert.equal(
 				await rows(
 					owner`SELECT count(*)::int AS n FROM "user" WHERE email=${rootEmail}`,
 				),
-				1,
-			);
-			assert.equal(
-				await rows(
-					owner`SELECT count(*)::int AS n FROM account WHERE "userId"=${rootId}`,
-				),
-				1,
-			);
-			assert.equal(
-				await rows(
-					owner`SELECT count(*)::int AS n FROM member WHERE "userId"=${rootId}`,
-				),
-				1,
-			);
-			const [kept] =
-				await owner`SELECT password FROM account WHERE "userId"=${rootId}`;
-			assert.equal(kept?.password, stored, "a re-run keeps the password");
-			assert.equal(
-				await rows(owner`
-					SELECT count(*)::int AS n FROM auth_audit WHERE kind='owner.bootstrap' AND subject=${rootId}`),
-				1,
-				"the bootstrap is recorded once",
-			);
-			// A short password is refused before anything is written.
-			const short = await bootstrapCli("short@identity.invalid", "too-short");
-			assert.notEqual(short.code, 0);
-			assert.match(short.stderr, /at least 12 characters/);
-			assert.equal(
-				await rows(owner`
-					SELECT count(*)::int AS n FROM "user" WHERE email='short@identity.invalid'`),
 				0,
 			);
-			// An owner is the owner of the platform org, so the org is required.
-			const orgless = await bootstrapCli(
-				"orgless@identity.invalid",
-				rootPassword,
-				"",
-			);
-			assert.notEqual(orgless.code, 0);
-			assert.match(orgless.stderr, /needs STELLARC_AUTH_PLATFORM_ORG/);
+			const same = await bootstrapCli("owner@identity.invalid", rootPassword);
+			assert.equal(same.code, 0, same.stderr);
 			assert.equal(
-				await rows(owner`
-					SELECT count(*)::int AS n FROM "user" WHERE email='orgless@identity.invalid'`),
+				await rows(
+					owner`SELECT count(*)::int AS n FROM account WHERE "userId"='owner-user'`,
+				),
 				0,
+				"a no-op adds no credential",
 			);
+			assert.equal(await memberships(), before);
 		},
-		60_000,
+		120_000,
 	);
+
+	// The browser user: a platform-org member with a password credential,
+	// written by the owner role's adapter like the other fixture users.
+	rootId = "root";
+	{
+		const context = await bootstrap.auth.$context;
+		await create(bootstrap, "user", {
+			id: rootId,
+			name: "Root",
+			email: rootEmail,
+			emailVerified: true,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		await create(bootstrap, "member", {
+			organizationId: "platform-org",
+			userId: rootId,
+			role: "member",
+			createdAt: new Date(),
+		});
+		await context.internalAdapter.linkAccount({
+			userId: rootId,
+			providerId: "credential",
+			accountId: rootId,
+			password: await context.password.hash(rootPassword),
+		});
+	}
 
 	await scenario("anonymous-authorize-serves-the-sign-in-page", async () => {
 		const start = await authorize(gateway, "");
@@ -1724,10 +1868,12 @@ try {
 		const page = await call("GET", `/v1/sign-in?${oauthQuery}`);
 		await expect(page, 200);
 		assert.match(page.headers.get("content-type") ?? "", /^text\/html/);
-		assert.match(
-			page.headers.get("content-security-policy") ?? "",
-			/frame-ancestors 'none'/,
-		);
+		// No form-action: the post-submit redirect goes to the App's callback,
+		// another origin, which a browser would block under form-action.
+		const csp = page.headers.get("content-security-policy") ?? "";
+		assert.match(csp, /frame-ancestors 'none'/);
+		assert.match(csp, /base-uri 'none'/);
+		assert.doesNotMatch(csp, /form-action/);
 		assert.equal(page.headers.get("cache-control"), "no-store");
 		const html = await page.text();
 		assert.ok(html.includes('<form method="post" action="/v1/sign-in">'));
@@ -1736,6 +1882,15 @@ try {
 		assert.ok(oauthQuery.includes("&"));
 		assert.ok(html.includes(escaped(oauthQuery)), "escaped oauth_query");
 		assert.ok(!html.includes('role="alert"'));
+		// The page is served only for a request the issuer signed.
+		for (const query of [
+			"",
+			oauthQuery.replace("state=fixture-state", "state=forged"),
+		]) {
+			const refused = await call("GET", `/v1/sign-in?${query}`);
+			await expect(refused, 400);
+			assert.equal((await json(refused)).error, "invalid_request");
+		}
 	});
 
 	await scenario("sign-in-wrong-password-refused-and-audited", async () => {
@@ -1801,6 +1956,76 @@ try {
 			await expect(oversized, 413);
 			assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
 		},
+	);
+
+	await scenario("sign-in-malformed-input-gets-the-page", async () => {
+		for (const [email, password] of [
+			["not-an-email", rootPassword],
+			[rootEmail, "x".repeat(129)],
+		] as const) {
+			const r = await signIn({ email, password, oauth_query: oauthQuery });
+			await expect(r, 401);
+			assert.match(r.headers.get("content-type") ?? "", /^text\/html/);
+			const html = await r.text();
+			assert.ok(html.includes('role="alert"'), "the page, with the alert");
+			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
+		}
+		assert.equal(await rootSessions(), 0);
+	});
+
+	await scenario(
+		"sign-in-rate-limited-per-email-and-concurrency-capped",
+		async () => {
+			// At most four sign-ins hash a password at once; the rest are 429.
+			const burst = await Promise.all(
+				Array.from({ length: 8 }, (_, i) =>
+					signIn({
+						email: `burst-${i}@identity.invalid`,
+						password: rootPassword,
+						oauth_query: oauthQuery,
+					}),
+				),
+			);
+			assert.deepEqual(
+				burst.map((r) => r.status).sort(),
+				[401, 401, 401, 401, 429, 429, 429, 429],
+			);
+			for (const r of burst.filter((r) => r.status === 429))
+				assert.equal(r.headers.get("retry-after"), "1");
+			// Ten attempts per email in the window, counted case-insensitively.
+			for (let i = 0; i < 10; i++)
+				await expect(
+					await signIn({
+						email: "flood@identity.invalid",
+						password: rootPassword,
+						oauth_query: oauthQuery,
+					}),
+					401,
+				);
+			const limited = await signIn({
+				email: "FLOOD@identity.invalid",
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(limited, 429);
+			assert.equal((await json(limited)).error, "sign_in_rate_limited");
+			const retry = Number(limited.headers.get("retry-after"));
+			assert.ok(retry > 0 && retry <= 15 * 60, `retry-after ${retry}`);
+			// The window is bounded: 10,000 other emails evict the oldest.
+			// (Imported here so a missing export fails this case, not the run.)
+			const { signInWindow } = await import("./main");
+			const hit = signInWindow();
+			for (let i = 0; i < 10; i++) assert.equal(hit("victim", 0), 0);
+			assert.ok(hit("victim", 0) > 0, "the victim is limited");
+			for (let i = 0; i < 10_000; i++) hit(`other-${i}`, 0);
+			assert.equal(hit("victim", 0), 0, "evicted, so the map stays bounded");
+			// The window slides: an attempt older than 15 minutes is forgotten.
+			const slide = signInWindow();
+			for (let i = 0; i < 10; i++) slide("k", i * 1000);
+			assert.ok(slide("k", 15 * 60 * 1000) > 0);
+			assert.equal(slide("k", 15 * 60 * 1000 + 1), 0);
+		},
+		30_000,
 	);
 
 	await scenario("sign-up-stays-closed", async () => {
@@ -1946,15 +2171,23 @@ try {
 			assert.equal((await json(r)).error, "sign_in_refused");
 			assert.equal(await rootSessions(), before, "no new session");
 			// An expired ban is lifted by a write to `user`, which the runtime
-			// role cannot make: the attempt fails closed.
+			// role cannot make: refused like an active ban, and audited.
 			await owner`UPDATE "user" SET "banExpires"=${new Date(Date.now() - 60_000)} WHERE id=${rootId}`;
 			const expired = await signIn({
 				email: rootEmail,
 				password: rootPassword,
 				oauth_query: oauthQuery,
 			});
-			await expect(expired, 503);
+			await expect(expired, 403);
+			assert.equal((await json(expired)).error, "sign_in_refused");
 			assert.equal(await rootSessions(), before, "still no new session");
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='signin.deny' AND subject=${`email:${rootEmail}`} AND detail->>'reason'='sign_in_refused'`),
+				2,
+				"both bans are recorded",
+			);
 		} finally {
 			await owner`UPDATE "user" SET banned=false, "banExpires"=NULL WHERE id=${rootId}`;
 		}
