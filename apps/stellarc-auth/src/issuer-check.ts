@@ -2247,6 +2247,8 @@ try {
 			[long, rootPassword],
 			// Not an email to the browser's form: never one here either.
 			["r@b-.invalid", rootPassword],
+			// Nor one Better Auth's own check refuses (no top-level domain).
+			["a@localhost", rootPassword],
 		] as const) {
 			const r = await signIn({ email, password, oauth_query: oauthQuery });
 			await expect(r, 401);
@@ -2255,7 +2257,7 @@ try {
 			assert.ok(html.includes('role="alert"'), "the page, with the alert");
 			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
 		}
-		assert.equal(await invalidSubjects(), before + 4, "email:invalid subjects");
+		assert.equal(await invalidSubjects(), before + 5, "email:invalid subjects");
 		assert.equal(await rootSessions(), 0);
 	});
 
