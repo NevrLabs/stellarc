@@ -386,12 +386,14 @@ export function authApps(
 		): Promise<OrgPermissions[]> {
 			// Both reads share one snapshot; role names are split by roles(),
 			// as everywhere else.
-			return sql.begin("isolation level repeatable read read only", async (tx) => {
-			const held = (
-				await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
-			).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
-			await deps.afterMembershipRead?.();
-			const rows = await tx`
+			return sql.begin(
+				"isolation level repeatable read read only",
+				async (tx) => {
+					const held = (
+						await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
+					).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
+					await deps.afterMembershipRead?.();
+					const rows = await tx`
 				WITH held(org, role) AS (
 					SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
 				), granted AS (
@@ -405,11 +407,12 @@ export function authApps(
 				WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
 					AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
 				GROUP BY x.org ORDER BY x.org`;
-			return rows.map((row) => ({
-				id: String(row.org),
-				permissions: row.permissions as string[],
-			}));
-			});
+					return rows.map((row) => ({
+						id: String(row.org),
+						permissions: row.permissions as string[],
+					}));
+				},
+			);
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is
