@@ -1928,8 +1928,18 @@ try {
 			await expect(r, 403);
 			assert.equal((await json(r)).error, "sign_in_refused");
 			assert.equal(await rootSessions(), before, "no new session");
+			// An expired ban is lifted by a write to `user`, which the runtime
+			// role cannot make: the attempt fails closed.
+			await owner`UPDATE "user" SET "banExpires"=${new Date(Date.now() - 60_000)} WHERE id=${rootId}`;
+			const expired = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(expired, 503);
+			assert.equal(await rootSessions(), before, "still no new session");
 		} finally {
-			await owner`UPDATE "user" SET banned=false WHERE id=${rootId}`;
+			await owner`UPDATE "user" SET banned=false, "banExpires"=NULL WHERE id=${rootId}`;
 		}
 	});
 	assert.deepEqual(failures, [], "browser sign-in cases");

@@ -1,21 +1,22 @@
-# Stellarc Auth (issuer, slice S1)
+# Stellarc Auth (issuer)
 
 Stellarc's own identity provider: a Better Auth issuer with a data-driven App
 registry. Each app has an audience, a confidential OAuth client and a
 permission catalog; access tokens carry per-org permissions, and a decisions
 endpoint answers authorization live.
 
-**S1 is fixture-only.** There is no sign-in or consent page and nothing is
-deployed. The gateway's existing Zitadel-client login (`packages/core-auth`)
-is unchanged: S1 does not touch it, and issuing a token never activates an
-app in the kernel registry (`packages/apps`).
+**Fixture-only.** The sign-in slice adds the sign-in page (email and password) and the
+owner bootstrap; there is still no consent page and nothing is deployed. The
+gateway's existing Zitadel-client login (`packages/core-auth`) is unchanged,
+and issuing a token never activates an app in the kernel registry
+(`packages/apps`).
 
 | File | Role |
 |---|---|
-| `src/issuer.ts` | Better Auth with `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
+| `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
 | `src/apps.ts` | The App registry tables and its store |
-| `src/migrate.ts` | Owner-only migrate: tables, Better Auth schema, first signing key, platform pin, runtime grants |
-| `src/main.ts` | Composition root: startup refusals, runtime privilege check, `/v1` routes |
+| `src/migrate.ts` | Owner-only migrate: tables, Better Auth schema, first signing key, first platform owner, platform pin, runtime grants |
+| `src/main.ts` | Composition root: startup refusals, runtime privilege check, the sign-in page, `/v1` routes |
 | `src/issuer-check.ts` | The fixture check, on a disposable PostgreSQL cluster |
 
 ## Registry
@@ -63,16 +64,19 @@ are shown once, at provisioning, and stored HMAC-keyed.
 
 ## Routes
 
-Everything not listed here is 404, including Better Auth's sign-up, sign-in,
-session JWT, client and resource management, dynamic client registration,
-organization and admin routes.
+Everything not listed here is 404, including Better Auth's sign-up, its own
+sign-in route (`/api/auth/sign-in/email`), sign-out, session JWT, client and
+resource management, dynamic client registration, consent, organization and
+admin routes.
 
 | Route | Caller |
 |---|---|
 | `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session |
-| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one: 404 in S1) |
+| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
+| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query |
+| `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
@@ -82,8 +86,19 @@ organization and admin routes.
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` → `{ subject, org, permissions, expires_at }` |
 
 A platform owner is a member of the pinned platform org with the `owner`
-role. Mutations that use a browser session also require a matching `Origin`
-header.
+role. Mutations that use a browser session, and sign-in, also require a
+matching `Origin` header.
+
+Sign-in passes only `email`, `password` and the signed `oauth_query` to
+Better Auth, so the session is always the fixed 8 h one. Success answers 303
+to where the authorize request resumes (the app's callback with a code;
+provisioned apps skip consent) and sets the session cookie; Better Auth's
+reply body, which carries the session token, is never forwarded. A wrong
+email or password is 401 with the page again; a missing `oauth_query` or one
+whose signature does not verify is 400; a banned user is 403
+`sign_in_refused`. Every 401 and 403 is recorded as `signin.deny` against the
+submitted email. Password hashing (scrypt) runs in the request, outside any
+transaction.
 
 The decisions endpoint accepts only a user token issued to the calling app's
 own client and audience, with an unexpired live session and a user who is a
@@ -103,7 +118,8 @@ expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
 ```
 STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_ORIGIN=https://auth.example \
 STELLARC_AUTH_SECRET=<32+ chars> STELLARC_AUTH_PLATFORM_ORG=<org id> \
-STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/migrate.ts
+STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime \
+STELLARC_AUTH_OWNER_EMAIL=owner@example.com bun src/migrate.ts < password-file
 
 STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
 STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
@@ -115,17 +131,27 @@ origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
 pinned platform org, or on a database role that can create objects, reach the
 owner role, or rewrite the audit trail, the platform pin or signing keys.
 
-Role grants have no HTTP route in S1: `authApps(sql).setRoleGrants(actor, org,
+With `STELLARC_AUTH_OWNER_EMAIL` set, the migrate bootstraps the first
+platform owner: the platform org if missing, the user, a password credential
+hashed by Better Auth (the password is read from stdin, at least 12
+characters, never from the environment), and an `owner` membership recorded
+as `owner.bootstrap`. Each piece is created only if missing, so a re-run
+repairs a partial run and never resets a password. There is no public
+sign-up; every other user is created the same owner-run way. The runtime
+role reads `account` and cannot write it.
+
+Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
-## Not in S1
+## Not built
 
-Sign-in and consent pages, and with them every way to create or authenticate
-a user over HTTP (the fixture creates users through Better Auth's internal
-adapter; a production bootstrap is S2 work). Also signing-key rotation, token
-revocation and introspection endpoints, and client-IP detection behind a
-proxy (Better Auth's rate limits key on the peer address unless
-`advanced.ipAddress.ipAddressHeaders` names the ingress header).
+A consent page, sign-out, user creation over HTTP beyond the owner
+bootstrap, account recovery, MFA and passkeys. Also signing-key rotation,
+token revocation and introspection endpoints, per-client limits on sign-in,
+and client-IP detection behind a proxy (`/v1/sign-in` calls Better Auth
+server-side, so Better Auth's own rate limits do not apply to it). A user
+whose ban has expired cannot sign in either: lifting it is a write to `user`,
+which the runtime role cannot make, so the attempt fails closed (503).
 
 ## What the gateway needs (S2)
 
