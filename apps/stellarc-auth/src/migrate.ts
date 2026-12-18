@@ -85,7 +85,8 @@ export async function migrateAuth(config: {
 		owner = { email, password };
 	}
 	if (role) {
-		const [found] = await sql`SELECT rolsuper FROM pg_roles WHERE rolname = ${role}`;
+		const [found] =
+			await sql`SELECT rolsuper FROM pg_roles WHERE rolname = ${role}`;
 		if (!found || found.rolsuper)
 			throw new Error(
 				"STELLARC_AUTH_RUNTIME_ROLE: not an existing non-superuser role",
