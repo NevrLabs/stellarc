@@ -203,6 +203,42 @@ try {
 			"plain response: root span carries the response status",
 		);
 	});
+	// Admission SQL runs on its own pool and runtime, but its transaction is a
+	// child of the request span, not a trace of its own.
+	await group(
+		"admission-sql-transaction-is-child-of-request-span",
+		async () => {
+			const traceId = hex(16);
+			const models = await app.handler(
+				new Request(`${origin}/v1/models`, {
+					headers: {
+						authorization: `Bearer ${key.raw}`,
+						traceparent: `00-${traceId}-${hex(8)}-01`,
+					},
+				}),
+			);
+			assert.equal(models.status, 200);
+			const [root] = roots(traceId);
+			assert.ok(root, "request span exported");
+			const transactions = telemetry.spans
+				.getFinishedSpans()
+				.filter(
+					(span) =>
+						span.name === "sql.transaction" &&
+						span.spanContext().traceId === traceId,
+				);
+			assert.ok(
+				transactions.length > 0,
+				"admission sql.transaction carries the request span's traceId",
+			);
+			for (const span of transactions)
+				assert.equal(
+					span.parentSpanContext?.spanId,
+					root.spanContext().spanId,
+					"admission sql.transaction's parent is the request span",
+				);
+		},
+	);
 	// A JSON (non-streamed) completion: the provider settles before the
 	// handler returns, and the span must still end after the status is set.
 	await group(
@@ -296,6 +332,11 @@ try {
 					`${mode}: root span exported exactly once`,
 				);
 				assert.equal(roots(traceId)[0].parentSpanContext?.spanId, spanId);
+				assert.equal(
+					roots(traceId)[0].attributes["http.response.status_code"],
+					200,
+					`${mode}: streamed root span carries the response status`,
+				);
 				// Evidence only: which other finished spans share the request's trace.
 				if (mode === "completed")
 					console.log(

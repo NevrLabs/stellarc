@@ -27,11 +27,18 @@ const sql = postgres(runtimeDsn, {
 });
 const store = gatewayStore(sql);
 const batches: unknown[] = [];
-let mode: "ok" | "checkpoint" | "timeout" | "status" | "malformed" | "partial" =
-	"ok";
+let mode:
+	| "ok"
+	| "checkpoint"
+	| "timeout"
+	| "status"
+	| "endless"
+	| "malformed"
+	| "partial" = "ok";
 let reply: unknown = {};
 let statusCode = 503;
-let statusBody = "unavailable";
+let statusBody: string | null = "unavailable";
+let statusLocation: string | undefined;
 const sink = Bun.serve({
 	hostname: "127.0.0.1",
 	port: 0,
@@ -41,7 +48,20 @@ const sink = Bun.serve({
 			await owner`REVOKE UPDATE ON gw_audit_state FROM gateway_runtime`;
 		if (mode === "timeout") await Bun.sleep(3300);
 		if (mode === "status")
-			return new Response(statusBody, { status: statusCode });
+			return new Response(statusBody, {
+				status: statusCode,
+				headers: statusLocation ? { location: statusLocation } : {},
+			});
+		// An error body that never ends: only a bounded head can be read.
+		if (mode === "endless")
+			return new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("x".repeat(16384)));
+					},
+				}),
+				{ status: 400 },
+			);
 		if (mode === "malformed") return new Response("not-json");
 		if (mode === "partial" && typeof reply === "string")
 			return new Response(reply);
@@ -165,22 +185,76 @@ try {
 	] as const) {
 		mode = "status";
 		statusCode = status;
-		statusBody = `${status} page not found ${"x".repeat(300)}`;
+		const body = `${status} page not found ${"x".repeat(300)}`;
+		statusBody = body;
 		await classify(`HTTP ${status}`, permanent, exporter().exportOnce, (e) => {
 			assert.ok(
 				e.message.includes(`HTTP ${status}`),
 				`HTTP ${status}: export error carries the status`,
 			);
 			assert.ok(
-				e.message.includes(statusBody.slice(0, 200)),
+				e.message.includes(body.slice(0, 200)),
 				`HTTP ${status}: export error carries the body head`,
 			);
 			assert.ok(
-				!e.message.includes(statusBody),
+				!e.message.includes(body),
 				`HTTP ${status}: body in the error is bounded`,
 			);
 		});
 	}
+	// Every 3xx is permanent (the collector endpoint is misconfigured), with
+	// or without a Location, and the error names the status. A redirect is
+	// never followed: the sink sees exactly the one POST.
+	for (const [status, location] of [
+		[300, undefined],
+		[302, undefined],
+		[304, undefined],
+		[302, `${endpoint}/v1/logs-moved`],
+		[307, `${endpoint}/v1/logs-moved`],
+	] as const) {
+		const name = `HTTP ${status}${location ? " with Location" : ""}`;
+		mode = "status";
+		statusCode = status;
+		statusLocation = location;
+		statusBody = status === 304 ? null : `${status} moved`;
+		const posted = batches.length;
+		await classify(name, true, exporter().exportOnce, (e) =>
+			assert.ok(
+				e.message.includes(`HTTP ${status}`),
+				`${name}: export error carries the status: ${e.message}`,
+			),
+		);
+		assert.equal(batches.length - posted, 1, `${name}: redirect not followed`);
+	}
+	statusLocation = undefined;
+	// Only a bounded head of the body is read: an error body that never ends
+	// is still classified by its status, long before the request timeout.
+	mode = "endless";
+	await classify(
+		"HTTP 400 with an endless body",
+		true,
+		exporter().exportOnce,
+		(e) =>
+			assert.ok(
+				e.message.includes("HTTP 400"),
+				`endless body: export error carries the status: ${e.message}`,
+			),
+	);
+	// The head is at most 200 UTF-8 bytes, cut on a code-point boundary:
+	// 1 + 66 x 3 = 199 bytes; a 67th "€" would need 202.
+	mode = "status";
+	statusCode = 400;
+	statusBody = `a${"€".repeat(100)}`;
+	await classify(
+		"HTTP 400 with a multibyte body",
+		true,
+		exporter().exportOnce,
+		(e) =>
+			assert.ok(
+				e.message.endsWith(`HTTP 400: a${"€".repeat(66)}`),
+				`multibyte body: head is 200 UTF-8 bytes on a code point: ${e.message}`,
+			),
+	);
 	await classify(
 		"network error",
 		false,
@@ -196,20 +270,7 @@ try {
 	await classify("oversized OTLP reply", true, exporter().exportOnce);
 	pass("export-failures-classified-retryable-or-permanent-cursor-held");
 	mode = "timeout";
-	const timeoutCounted = rejectedCount();
-	const timeoutAlarmed = alarms.length;
-	await assert.rejects(exporter().exportOnce());
-	assert.equal(await cursor(), "0");
-	assert.equal(
-		rejectedCount(),
-		timeoutCounted,
-		"timeout: retryable, not counted",
-	);
-	assert.equal(
-		alarms.length,
-		timeoutAlarmed,
-		"timeout: retryable, no loud line",
-	);
+	await classify("timeout", false, exporter().exportOnce);
 	const uncertain = batches.at(-1);
 	mode = "ok";
 	assert.equal(await exporter().exportOnce(), 3);

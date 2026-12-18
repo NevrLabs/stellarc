@@ -5,8 +5,10 @@ import { Denied } from "./store";
 // Unlabelled, like the gateway's other counters; the loud line names the org.
 const rejected = Metric.counter("stellarc_gateway_audit_export_rejected_total");
 
-/** Retryable: network error, timeout, 408, 429, 5xx. Anything else is a
- * permanent rejection. Neither moves the cursor: the batch is re-sent. */
+/** Retryable: network error, timeout, 408, 429, 5xx. Anything else, every
+ * 3xx included (a misconfigured collector endpoint; redirects are never
+ * followed), is a permanent rejection. Neither moves the cursor: the batch
+ * is re-sent. */
 export class AuditExportError extends Error {
 	constructor(
 		message: string,
@@ -15,8 +17,31 @@ export class AuditExportError extends Error {
 		super(message);
 	}
 }
-// The head of an untrusted body, on one line.
-const head = (text: string) => text.slice(0, 200).replace(/\p{Cc}/gu, " ");
+// The head of an untrusted body, on one line: at most 200 UTF-8 bytes, cut
+// on a code-point boundary (encodeInto never writes a partial code point).
+const head = (text: string) =>
+	text
+		.slice(0, new TextEncoder().encodeInto(text, new Uint8Array(200)).read)
+		.replace(/\p{Cc}/gu, " ");
+// At most `limit` bytes of an untrusted body, plus one byte more when it is
+// longer, so an oversized body is detected without reading the rest of it.
+async function bodyHead(response: Response, limit: number) {
+	const reader = response.body?.getReader();
+	if (!reader) return new Uint8Array();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	try {
+		while (size <= limit) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			chunks.push(value);
+			size += value.byteLength;
+		}
+	} finally {
+		void reader.cancel().catch(() => {});
+	}
+	return Buffer.concat(chunks).subarray(0, limit + 1);
+}
 const parse = (text: string) => {
 	try {
 		return JSON.parse(text);
@@ -73,11 +98,12 @@ export function auditExporter(
 				}));
 				const where = `org=${state.org} first_seq=${events[0].seq}`;
 				let response: Response;
-				let text: string;
+				let body: Uint8Array;
 				try {
 					response = await fetch(`${endpoint.replace(/\/$/, "")}/v1/logs`, {
 						method: "POST",
-						redirect: "error",
+						// Never followed: a 3xx is answered below, with its status.
+						redirect: "manual",
 						signal: AbortSignal.timeout(3000),
 						headers: { "content-type": "application/json" },
 						body: JSON.stringify({
@@ -112,21 +138,22 @@ export function auditExporter(
 							],
 						}),
 					});
-					text = await response.text();
+					body = await bodyHead(response, 8192);
 				} catch (error) {
 					throw new AuditExportError(
 						`${where} failed: ${error instanceof Error ? error.message : String(error)}`,
 						true,
 					);
 				}
+				const text = new TextDecoder().decode(body);
 				if (!response.ok) {
 					const status = response.status;
 					const message = `${where} failed: HTTP ${status}: ${head(text)}`;
-					if (status >= 400 && status < 500 && status !== 408 && status !== 429)
+					if (status < 500 && status !== 408 && status !== 429)
 						throw permanent(message);
 					throw new AuditExportError(message, true);
 				}
-				const reply = text.length > 8192 ? undefined : parse(text);
+				const reply = body.byteLength > 8192 ? undefined : parse(text);
 				const partial = reply?.partialSuccess;
 				if (
 					!reply ||
