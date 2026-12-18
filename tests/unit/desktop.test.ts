@@ -223,8 +223,70 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 	).toBe(true);
 	expect(row.from, "security fold must move the pin").not.toBe(row.to);
 
-	// The lock refresh rides the fold and nothing else (no riders: the
-	// one-pass refresh law belongs to PR #391, not this fold).
+	// The lock refresh rides the fold and nothing else — with exactly ONE
+	// standing rider admission (NEVR-1208, the 1.10 double-trigger fold):
+	// the vehicle carries a pins-only @base-ui/react 1.9.0→1.10.0 bump in
+	// apps/web/package.json. apps/web is not the frozen tree — it evolves
+	// under its own gates; T02 sees the rider only through the shared
+	// bun.lock refresh. The one-pass refresh law belongs to PR #391, not
+	// this vehicle: every other rider stays red.
+	const RIDER = {
+		name: "@base-ui/react",
+		from: "1.9.0",
+		to: "1.10.0",
+	} as const;
+	const webBaseShow = spawnSync(
+		"git",
+		["show", `${baseCommit}:apps/web/package.json`],
+		{ cwd: ROOT, encoding: "utf8" },
+	);
+	expect(webBaseShow.status, webBaseShow.stderr).toBe(0);
+	const webBasePkg: Record<string, unknown> = JSON.parse(webBaseShow.stdout);
+	const webHeadPkg: Record<string, unknown> = JSON.parse(
+		readFileSync(join(ROOT, "apps/web/package.json"), "utf8"),
+	);
+	const webMoved: Array<{
+		section: string;
+		name: string;
+		from: unknown;
+		to: unknown;
+	}> = [];
+	for (const section of [
+		"dependencies",
+		"devDependencies",
+		"optionalDependencies",
+		"peerDependencies",
+		"overrides",
+		"resolutions",
+	]) {
+		const baseRows = (webBasePkg[section] ?? {}) as Record<string, unknown>;
+		const headRows = (webHeadPkg[section] ?? {}) as Record<string, unknown>;
+		for (const name of new Set([
+			...Object.keys(baseRows),
+			...Object.keys(headRows),
+		])) {
+			if (baseRows[name] !== headRows[name]) {
+				webMoved.push({
+					section,
+					name,
+					from: baseRows[name],
+					to: headRows[name],
+				});
+			}
+		}
+	}
+	// The rider is present iff apps/web moved exactly its one row. Once
+	// the rider merges, later folds diff against a base that already
+	// carries it and webMoved is empty — the admission goes quiet.
+	const riderPresent =
+		webMoved.length === 1 &&
+		webMoved[0].name === RIDER.name &&
+		webMoved[0].from === RIDER.from &&
+		webMoved[0].to === RIDER.to;
+	expect(
+		webMoved.length === 0 || riderPresent,
+		`apps/web moved rows beyond the ${RIDER.name} rider (NEVR-1208): ${JSON.stringify(webMoved)}`,
+	).toBe(true);
 	const lockDiff = spawnSync("git", ["diff", baseCommit, "--", "bun.lock"], {
 		cwd: ROOT,
 		encoding: "utf8",
@@ -237,10 +299,20 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 		lockLines.length,
 		"security fold must refresh bun.lock",
 	).toBeGreaterThan(0);
+	// A lock row is admitted iff it carries the folded row's name, or the
+	// rider is present and the row carries the @stellarc/web @base-ui/react
+	// scope (the package entries and their @base-ui/utils child) or the
+	// rider's two exact workspaces pins. apps/stellarc-ui's own @base-ui
+	// row is frozen at 1.8.0: any manifest move there reddens the
+	// single-row fold checks above before this admission is reached.
+	const riderLockRow = (line: string): boolean =>
+		line.includes(`"@stellarc/web/${RIDER.name}`) ||
+		line.includes(`"${RIDER.name}": "${RIDER.from}"`) ||
+		line.includes(`"${RIDER.name}": "${RIDER.to}"`);
 	for (const line of lockLines) {
 		expect(
-			line.includes(`"${row.name}"`),
-			`bun.lock moved a row outside the ${row.name} fold: ${line.trim()}`,
+			line.includes(`"${row.name}"`) || (riderPresent && riderLockRow(line)),
+			`bun.lock moved a row outside the ${row.name} fold and the ${RIDER.name} rider: ${line.trim()}`,
 		).toBe(true);
 	}
 });

@@ -69,14 +69,37 @@ jobs:
             fail "pins-only security fold must move one row's pin to a new exact pin"
           fi
           pkg_name=$(row_name "$minus")
+          # NEVR-1208 rider admission (the 1.10 double-trigger fold): the
+          # vehicle's ONE rider beyond the security fold — a pins-only
+          # @base-ui/react 1.9.0→1.10.0 bump in apps/web/package.json.
+          # apps/web is not the frozen tree (ADR 0011); this gate sees the
+          # rider only through the shared bun.lock refresh. Once the rider
+          # merges the admission goes quiet; every other rider stays red.
+          web_pkg_diff=$(git diff "$base...HEAD" -- apps/web/package.json)
+          web_rider_ok=0
+          if [ -n "$web_pkg_diff" ]; then
+            web_minus=$(printf '%s\n' "$web_pkg_diff" | grep -E '^-[^-]' || true)
+            web_plus=$(printf '%s\n' "$web_pkg_diff" | grep -E '^\+[^+]' || true)
+            if [ "$(printf '%s\n' "$web_minus" | grep -c .)" -eq 1 ] && [ "$(printf '%s\n' "$web_plus" | grep -c .)" -eq 1 ] \
+              && printf '%s\n' "$web_minus" | grep -Eq '^-[[:space:]]*"@base-ui/react":[[:space:]]*"1\.9\.0",?$' \
+              && printf '%s\n' "$web_plus" | grep -Eq '^\+[[:space:]]*"@base-ui/react":[[:space:]]*"1\.10\.0",?$'; then
+              web_rider_ok=1
+            else
+              fail "apps/web moved rows beyond the NEVR-1208 @base-ui/react rider"
+            fi
+          fi
           lock_diff=$(git diff "$base...HEAD" -- bun.lock)
           if [ -z "$lock_diff" ]; then
             fail "pins-only security fold must refresh bun.lock"
           fi
-          if printf '%s\n' "$lock_diff" | grep -E '^[-+][^-+]' | grep -v -F "\"$pkg_name\"" | grep -q .; then
-            fail "bun.lock refresh carries rows outside the $pkg_name fold (no riders)"
+          lock_bad=$(printf '%s\n' "$lock_diff" | grep -E '^[-+][^-+]' | grep -v -F "\"$pkg_name\"" || true)
+          if [ "$web_rider_ok" -eq 1 ]; then
+            lock_bad=$(printf '%s\n' "$lock_bad" | grep -v -F '"@stellarc/web/@base-ui/react' | grep -Ev '"@base-ui/react": "1\.(9|10)\.0"' || true)
           fi
-          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); freeze holds for everything else"
+          if [ -n "$lock_bad" ]; then
+            fail "bun.lock refresh carries rows outside the $pkg_name fold and the NEVR-1208 @base-ui/react rider (no other riders)"
+          fi
+          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); NEVR-1208 @base-ui/react rider admitted; freeze holds for everything else"
 
   # T04 — the desktop crate must compile on every target triple we promise.
   cargo-check:
