@@ -55,6 +55,7 @@ try {
 	const accepted = await auditExporter(
 		sql,
 		process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+		(line) => void runtime.runFork(Effect.logError(line)),
 	).exportOnce();
 	const rows =
 		await sql`SELECT id,kind,trace FROM gw_audit WHERE request=${request}`;
