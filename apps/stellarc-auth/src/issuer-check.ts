@@ -1865,7 +1865,12 @@ try {
 				] as const) {
 					const bad = await bootstrapCli(email, password, org, freshDsn, role);
 					// No password in the label: it may be the fixture's own.
-					const label = JSON.stringify({ email, org, role, refusal: String(refusal) });
+					const label = JSON.stringify({
+						email,
+						org,
+						role,
+						refusal: String(refusal),
+					});
 					assert.notEqual(bad.code, 0, label);
 					assert.match(bad.stderr, refusal, label);
 					assert.equal(
