@@ -1,0 +1,18 @@
+{
+  "name": "v1-feasibility-spike",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "dependencies": {
+    "@better-auth/oauth-provider": "1.7.30",
+    "@bufbuild/cel": "0.6.2",
+    "@marcbachmann/cel-js": "8.0.0",
+    "better-auth": "1.7.30",
+    "drizzle-orm": "0.45.4",
+    "postgres": "3.4.11"
+  },
+  "devDependencies": {
+    "workerd": "1.20261210.1",
+    "wrangler": "4.175.0"
+  }
+}

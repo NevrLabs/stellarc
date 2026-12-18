@@ -1,0 +1,16 @@
+{
+  // Local `wrangler dev` + `wrangler deploy --dry-run` (bundle size) only. Nothing is deployed.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stellarc-spike-v1-feasibility",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    // Spike fixtures: local-only secret and the fxbuilder docker Postgres. On Cloudflare the
+    // URL would be env.HYPERDRIVE.connectionString instead.
+    "BETTER_AUTH_SECRET": "spike-only-secret-not-for-production-0123456789",
+    "PG_URL": "postgres://spike:spike@127.0.0.1:25432/spike"
+  },
+  "durable_objects": { "bindings": [{ "name": "ORG", "class_name": "OrgDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OrgDO"] }]
+}

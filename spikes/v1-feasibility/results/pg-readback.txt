@@ -1,0 +1,42 @@
+== postgres readback
+                List of relations
+ Schema |          Name          | Type  | Owner 
+--------+------------------------+-------+-------
+ public | account                | table | spike
+ public | item                   | table | spike
+ public | jwks                   | table | spike
+ public | oauth_access_token     | table | spike
+ public | oauth_client           | table | spike
+ public | oauth_client_assertion | table | spike
+ public | oauth_client_resource  | table | spike
+ public | oauth_consent          | table | spike
+ public | oauth_refresh_token    | table | spike
+ public | oauth_resource         | table | spike
+ public | session                | table | spike
+ public | user                   | table | spike
+ public | verification           | table | spike
+(13 rows)
+
+                  email                   | email_verified |  created_at   
+------------------------------------------+----------------+---------------
+ wrangler-dev-pg-1797567171742@spike.test | f              | 1797567172083
+(1 row)
+
+ sessions 
+----------
+        2
+(1 row)
+
+ provider_id | hash_len 
+-------------+----------
+ credential  |      161
+(1 row)
+
+   id   | version |           body            |  updated_at   
+--------+---------+---------------------------+---------------
+ apple  |       1 | {}                        |             0
+ Banana |       1 | {}                        |             0
+ cherry |       1 | {}                        |             0
+ i1     |       2 | {"a":10,"tags":["x","y"]} | 1700000000100
+(4 rows)
+
