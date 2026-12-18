@@ -113,12 +113,16 @@ try {
 	) => {
 		const counted = rejectedCount();
 		const alarmed = alarms.length;
-		await assert.rejects(run(), (error: Error) => {
-			assert.ok(error instanceof AuditExportError, `${name}: export error`);
-			assert.equal(error.retryable, !permanent, `${name}: retryable flag`);
-			check(error);
-			return true;
-		});
+		await assert.rejects(
+			run(),
+			(error: Error) => {
+				assert.ok(error instanceof AuditExportError, `${name}: export error`);
+				assert.equal(error.retryable, !permanent, `${name}: retryable flag`);
+				check(error);
+				return true;
+			},
+			`${name}: export error`,
+		);
 		assert.equal(await cursor(), "0", `${name}: delivered must not advance`);
 		assert.equal(
 			rejectedCount() - counted,
