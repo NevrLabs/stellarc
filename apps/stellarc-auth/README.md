@@ -36,7 +36,8 @@ reserved app ids.
 
 Effective permissions for a user, an app audience and an org are
 **role grants ∩ the app's catalog ∩ the org ceiling**, read in one
-repeatable-read snapshot.
+repeatable-read snapshot. A live decision reads the session, the ban, the
+membership and those permissions in one snapshot too.
 
 ## Tokens
 
