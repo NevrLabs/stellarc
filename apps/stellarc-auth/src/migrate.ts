@@ -58,10 +58,7 @@ export async function migrateAuth(config: {
 	// into GRANT): never a reserved pg_ role or a superuser, and never PUBLIC,
 	// which a GRANT reads even quoted and which no pg_roles row can name.
 	const role = config.runtimeRole;
-	if (
-		role &&
-		(!/^[a-z_][a-z0-9_]{0,62}$/.test(role) || role.startsWith("pg_"))
-	)
+	if (role && (!/^[a-z_][a-z0-9_]{0,62}$/.test(role) || role.startsWith("pg_")))
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
 	let owner: { email: string; password: string } | undefined;
 	if (config.owner) {
