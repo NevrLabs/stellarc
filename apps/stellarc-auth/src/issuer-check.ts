@@ -780,6 +780,20 @@ try {
 		await apps.effectivePermissions("alice", "https://gateway.test"),
 		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
 	);
+	// Role names are tokenized as everywhere else: comma-separated, each
+	// trimmed of whitespace (tabs too); an inner space is part of the name.
+	await aliceRole("\tviewer\t");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
+		"a tab-padded role",
+	);
+	await aliceRole("engi neer");
+	assert.deepEqual(
+		await apps.effectivePermissions("alice", "https://gateway.test"),
+		[],
+		"an inner space is not removed",
+	);
 	await aliceRole("engineer");
 	assert.deepEqual(
 		await apps.effectivePermissions("bob", "https://gateway.test"),
@@ -1657,42 +1671,39 @@ try {
 			const users = (email: string) =>
 				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
 			try {
-				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
-				// Bad configuration is refused before anything is written: an
-				// org id, owner email or runtime role the issuer would refuse.
-				const written = () =>
+				// Bad configuration is refused before anything is done: on an
+				// unmigrated database not one table appears. Org id, owner email
+				// and password, runtime role (reserved, missing or superuser).
+				const tables = () =>
 					rows(fresh`
-						SELECT ((SELECT count(*) FROM "user") + (SELECT count(*) FROM member)
-							+ (SELECT count(*) FROM organization) + (SELECT count(*) FROM auth_platform)
-							+ (SELECT count(*) FROM auth_audit))::int AS n`);
-				assert.equal(await written(), 0);
-				for (const [email, org, role, refusal] of [
-					[rootEmail, "bad org!", roleName, /STELLARC_AUTH_PLATFORM_ORG/],
-					[
-						` ${rootEmail}`,
-						"platform-org",
-						roleName,
-						/STELLARC_AUTH_OWNER_EMAIL/,
-					],
-					[
-						"not-an-email",
-						"platform-org",
-						roleName,
-						/STELLARC_AUTH_OWNER_EMAIL/,
-					],
-					[rootEmail, "platform-org", "Bad-Role", /STELLARC_AUTH_RUNTIME_ROLE/],
+						SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'`);
+				assert.equal(await tables(), 0);
+				const superuser = decodeURIComponent(new URL(ownerDsn).username);
+				for (const [email, password, org, role, refusal] of [
+					[rootEmail, rootPassword, "bad org!", roleName, /STELLARC_AUTH_PLATFORM_ORG/],
+					[rootEmail, rootPassword, "", roleName, /needs STELLARC_AUTH_PLATFORM_ORG/],
+					[` ${rootEmail}`, rootPassword, "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					["not-an-email", rootPassword, "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					// The browser's own email grammar refuses a label ending in `-`.
+					["r@b-.invalid", rootPassword, "platform-org", roleName, /STELLARC_AUTH_OWNER_EMAIL/],
+					[rootEmail, "too-short", "platform-org", roleName, /between 12 and 128 characters/],
+					[rootEmail, "x".repeat(129), "platform-org", roleName, /between 12 and 128 characters/],
+					// A browser password field strips line breaks: never typeable.
+					[rootEmail, "line-break\nin-password", "platform-org", roleName, /line breaks/],
+					[rootEmail, "carriage-return\rin-password", "platform-org", roleName, /line breaks/],
+					[rootEmail, rootPassword, "platform-org", "Bad-Role", /STELLARC_AUTH_RUNTIME_ROLE/],
+					[rootEmail, rootPassword, "platform-org", "public", /STELLARC_AUTH_RUNTIME_ROLE/],
+					[rootEmail, rootPassword, "platform-org", "pg_monitor", /STELLARC_AUTH_RUNTIME_ROLE/],
+					[rootEmail, rootPassword, "platform-org", "no_such_role", /STELLARC_AUTH_RUNTIME_ROLE/],
+					[rootEmail, rootPassword, "platform-org", superuser, /STELLARC_AUTH_RUNTIME_ROLE/],
 				] as const) {
-					const bad = await bootstrapCli(
-						email,
-						rootPassword,
-						org,
-						freshDsn,
-						role,
-					);
-					assert.notEqual(bad.code, 0, `${email} ${org} ${role}`);
-					assert.match(bad.stderr, refusal);
-					assert.equal(await written(), 0, `nothing written: ${org} ${role}`);
+					const bad = await bootstrapCli(email, password, org, freshDsn, role);
+					const label = JSON.stringify({ email, password, org, role });
+					assert.notEqual(bad.code, 0, label);
+					assert.match(bad.stderr, refusal, label);
+					assert.equal(await tables(), 0, `nothing created: ${label}`);
 				}
+				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
 				// An existing user is never adopted as the owner.
 				await fresh`
 					INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
@@ -1974,32 +1985,6 @@ try {
 					),
 					0,
 				);
-				// Passwords outside 12..128 characters are refused before any
-				// write: Better Auth refuses longer ones at sign-in.
-				for (const [email, password] of [
-					["short@identity.invalid", "too-short"],
-					["long@identity.invalid", "x".repeat(129)],
-				] as const) {
-					const refused = await bootstrapCli(
-						email,
-						password,
-						"platform-org",
-						freshDsn,
-					);
-					assert.notEqual(refused.code, 0);
-					assert.match(refused.stderr, /between 12 and 128 characters/);
-					assert.equal(await users(email), 0);
-				}
-				// An owner is the owner of the platform org, so the org is required.
-				const orgless = await bootstrapCli(
-					"orgless@identity.invalid",
-					rootPassword,
-					"",
-					freshDsn,
-				);
-				assert.notEqual(orgless.code, 0);
-				assert.match(orgless.stderr, /needs STELLARC_AUTH_PLATFORM_ORG/);
-				assert.equal(await users("orgless@identity.invalid"), 0);
 			} finally {
 				await fresh.end();
 				await freshPool.end();
@@ -2176,6 +2161,8 @@ try {
 			[rootEmail, "x".repeat(129)],
 			["nul\u0000@identity.invalid", rootPassword],
 			[long, rootPassword],
+			// Not an email to the browser's form: never one here either.
+			["r@b-.invalid", rootPassword],
 		] as const) {
 			const r = await signIn({ email, password, oauth_query: oauthQuery });
 			await expect(r, 401);
@@ -2184,7 +2171,7 @@ try {
 			assert.ok(html.includes('role="alert"'), "the page, with the alert");
 			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
 		}
-		assert.equal(await invalidSubjects(), before + 3, "email:invalid subjects");
+		assert.equal(await invalidSubjects(), before + 4, "email:invalid subjects");
 		assert.equal(await rootSessions(), 0);
 	});
 
