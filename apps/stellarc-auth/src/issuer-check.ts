@@ -999,6 +999,47 @@ try {
 		(await json(await decision(gatewayToken, aliceToken, "acme"))).permissions,
 		["gateway:llm:stream"],
 	);
+	// A decision reads session, ban, membership and permissions in one
+	// snapshot: a ban and a widened ceiling committed after the eligibility
+	// reads give the pre-change answer, never "not banned" with the new grant.
+	let raced = false;
+	const racing = await stellarcAuthApp(env, {
+		plugins: [fixture],
+		afterEligibilityRead: async () => {
+			raced = true;
+			await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
+			await apps.setCeiling("owner-user", "acme", [
+				"gateway:llm:stream",
+				"gateway:mcp:status",
+			]);
+		},
+	});
+	try {
+		const snapshot = await racing.handler(
+			new Request(`${origin}/v1/decisions/authorization`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${gatewayToken}`,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({ token: aliceToken, org: "acme" }),
+			}),
+		);
+		await expect(snapshot, 200);
+		assert.ok(raced, "the change landed after the eligibility reads");
+		assert.deepEqual(
+			(await json(snapshot)).permissions,
+			["gateway:llm:stream"],
+			"one snapshot for the whole decision",
+		);
+		const after = await decision(gatewayToken, aliceToken, "acme");
+		await expect(after, 403);
+		assert.equal((await json(after)).error, "user_banned", "and committed");
+	} finally {
+		await racing.dispose();
+		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
+		await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	}
 	// The decision expires with the session, and an expired session ends
 	// authority exactly like a deleted one.
 	const soon = new Date(Date.now() + 60_000);
