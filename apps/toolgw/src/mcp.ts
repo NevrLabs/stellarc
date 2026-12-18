@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import type { AnySpan } from "effect/Tracer";
 import {
 	Denied,
 	type VerifiedIdentity,
@@ -53,9 +52,7 @@ type Invocation = {
 	/** The caller's credential as it stands now (an issuer identity is asked
 	 * its live decision again). */
 	credential: () => Promise<string | VerifiedIdentity>;
-	/** The request's span (approval enqueue admission runs under it) or a
-	 * bare trace id. */
-	trace: string | AnySpan;
+	trace: string;
 	authorize: (scope?: string) => Promise<{ runId?: string }>;
 	recheck: (scope: string) => Promise<void>;
 	canReadOperation: (scope: string) => boolean;
@@ -481,10 +478,7 @@ export function mcpGateway(
 			if (!write || !request.canReadOperation(write.scope)) return unavailable;
 			return write.outcomeOf(await request.credential(), id, {
 				signal: request.signal,
-				trace:
-					typeof request.trace === "string"
-						? request.trace
-						: request.trace.traceId,
+				trace: request.trace,
 				recheck: () => request.credential(),
 			});
 		}),

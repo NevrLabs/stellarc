@@ -12,8 +12,11 @@ import {
 } from "../../../packages/core-auth/src/store";
 import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { TelemetryTest } from "../../../packages/telemetry/src/index";
-import { configuredWriteFixture } from "../../toolgw/src/integrations";
-import { gatewayApp, maintenanceTick } from "./main";
+import {
+	configuredIntegration,
+	configuredWriteFixture,
+} from "../../toolgw/src/integrations";
+import { gatewayApp, maintenanceTick, requestSpan } from "./main";
 
 // Gateway observability: the maintenance tick names why audit export is
 // pending, and the root request span lives exactly as long as the request,
@@ -150,6 +153,11 @@ const app = await gatewayApp(
 const originalFetch = globalThis.fetch;
 let upstream!: ReadableStreamDefaultController<Uint8Array>;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+	if (String(input) === "https://api.resend.com/domains")
+		return Response.json({
+			object: "list",
+			data: [{ id: "domain-fixture", name: "test.invalid" }],
+		});
 	if (String(input) !== providerUrl) return originalFetch(input, init);
 	if (JSON.parse(String(init?.body)).stream !== true)
 		return Response.json({
@@ -291,6 +299,12 @@ try {
 				const traceId = hex(16);
 				const spanId = hex(8);
 				const client = new AbortController();
+				const before = telemetry.spans.getFinishedSpans().length;
+				const transactions = () =>
+					telemetry.spans
+						.getFinishedSpans()
+						.slice(before)
+						.filter((span) => span.name === "sql.transaction");
 				const response = await app.handler(
 					new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
 						method: "POST",
@@ -310,6 +324,7 @@ try {
 				assert.equal(response.status, 200);
 				const run = response.headers.get("x-stellarc-run-id");
 				assert.ok(run, `${mode}: admitted run`);
+				const atHeaders = transactions().length;
 				// Headers are out, the body is still open: the request is not over.
 				assert.equal(
 					roots(traceId).length,
@@ -355,6 +370,25 @@ try {
 					200,
 					`${mode}: streamed root span carries the response status`,
 				);
+				// The body re-authorizes after the headers are out, from the
+				// stream's own reads: those transactions are the request's too.
+				if (mode === "completed" || mode === "failed")
+					assert.ok(
+						transactions().length > atHeaders,
+						`${mode}: the streamed body re-authorized`,
+					);
+				for (const span of transactions()) {
+					assert.equal(
+						span.spanContext().traceId,
+						traceId,
+						`${mode}: streamed sql.transaction carries the request span's traceId`,
+					);
+					assert.equal(
+						span.parentSpanContext?.spanId,
+						roots(traceId)[0].spanContext().spanId,
+						`${mode}: streamed sql.transaction's parent is the request span`,
+					);
+				}
 				// Evidence only: which other finished spans share the request's trace.
 				if (mode === "completed")
 					console.log(
@@ -367,15 +401,97 @@ try {
 					);
 			},
 		);
+	// Two requests in flight at once: each one's transactions sit under its
+	// own span. A stream is held open while another completes, then resumed;
+	// the same fixture gives both the same number of transactions, so one
+	// request's transaction parented under the other shows as a count skew.
+	await group("overlapping-requests-keep-their-own-parent-spans", async () => {
+		const before = telemetry.spans.getFinishedSpans().length;
+		const open = async (traceId: string) => {
+			const response = await app.handler(
+				new Request(`${origin}/orgs/alpha/v1/chat/completions`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${key.raw}`,
+						"content-type": "application/json",
+						traceparent: `00-${traceId}-${hex(8)}-01`,
+					},
+					body: JSON.stringify({
+						stream: true,
+						model: "glm-5.3",
+						messages: [],
+					}),
+				}),
+			);
+			assert.equal(response.status, 200);
+			return { response, controller: upstream };
+		};
+		const complete = async (stream: Awaited<ReturnType<typeof open>>) => {
+			const reading = stream.response.text();
+			stream.controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+			stream.controller.close();
+			assert.match(await reading, /\[DONE\]/);
+		};
+		const first = hex(16);
+		const second = hex(16);
+		const held = await open(first);
+		await complete(await open(second));
+		await complete(held);
+		for (const traceId of [first, second])
+			await until(() => roots(traceId).length > 0, "root span export");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		const transactions = telemetry.spans
+			.getFinishedSpans()
+			.slice(before)
+			.filter((span) => span.name === "sql.transaction");
+		const counts = [first, second].map((traceId) => {
+			const own = transactions.filter(
+				(span) => span.spanContext().traceId === traceId,
+			);
+			for (const span of own)
+				assert.equal(
+					span.parentSpanContext?.spanId,
+					roots(traceId)[0].spanContext().spanId,
+					"overlapping: sql.transaction's parent is its own request span",
+				);
+			return own.length;
+		});
+		assert.equal(
+			counts[0] + counts[1],
+			transactions.length,
+			"overlapping: every sql.transaction belongs to one of the two requests",
+		);
+		assert.ok(counts[0] > 1, "overlapping: the held stream re-authorized");
+		assert.equal(
+			counts[0],
+			counts[1],
+			"overlapping: no transaction crossed to the other request",
+		);
+	});
 	// ---- 3: admission SQL outside the request's own authorize calls ----------
 	// A write fixture and a model share need their own app; the stream groups
 	// above rely on the unshared fixture.
+	const writes: string[] = [];
+	const writeSink = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			writes.push(await request.text());
+			return Response.json({ accepted: true });
+		},
+	});
 	const writeEnv = {
 		GATEWAY_WRITE_FIXTURE_ORG: "alpha",
 		GATEWAY_WRITE_FIXTURE_CONNECTION: "observability-write-1",
-		GATEWAY_WRITE_FIXTURE_SINK: `http://127.0.0.1:${sink.port}`,
+		GATEWAY_WRITE_FIXTURE_SINK: `http://127.0.0.1:${writeSink.port}`,
 		GATEWAY_WRITE_FIXTURE_SECRET: "fixture-write-secret",
 		GATEWAY_WRITE_FIXTURE_LOOPBACK: "1",
+	};
+	// An operation that runs inline (no approval): a read.
+	const readEnv = {
+		GATEWAY_RESEND_ORG: "alpha",
+		GATEWAY_RESEND_CONNECTION: "observability-read-1",
+		GATEWAY_RESEND_SECRET: "fixture-read-secret",
 	};
 	const shareTelemetry = TelemetryTest();
 	const shareApp = await gatewayApp(
@@ -398,17 +514,20 @@ try {
 			GATEWAY_MODEL_SHARE_CONNECTION: "observability-share-1",
 			GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
 			...writeEnv,
+			...readEnv,
 		},
 		{ telemetry: shareTelemetry.layer },
 	);
 	try {
 		const finished = () => shareTelemetry.spans.getFinishedSpans();
 		// Every sql.transaction that finished during `work` must sit directly
-		// under `root`: one that started a trace of its own fails here.
+		// under `root`: one that started a trace of its own fails here. The
+		// count is exact, so a lost transaction cannot hide behind a sibling.
 		const transactionsUnder = async (
 			work: () => Promise<unknown>,
 			root: () => { traceId: string; spanId: string },
 			what: string,
+			count: number,
 		) => {
 			const before = finished().length;
 			await work();
@@ -416,7 +535,11 @@ try {
 			const transactions = finished()
 				.slice(before)
 				.filter((span) => span.name === "sql.transaction");
-			assert.ok(transactions.length > 0, `${what}: ran admission SQL`);
+			assert.equal(
+				transactions.length,
+				count,
+				`${what}: ran ${count} admission transactions`,
+			);
 			for (const span of transactions) {
 				assert.equal(
 					span.spanContext().traceId,
@@ -430,81 +553,88 @@ try {
 				);
 			}
 		};
+		const scope = configuredWriteFixture(writeEnv)?.operations[0].scope;
+		if (!scope) throw new Error("write fixture configured");
+		// The request span of one finished gateway request, by its trace id.
+		const requestRoot = (traceId: string) => () => {
+			const [root] = finished().filter(
+				(span) =>
+					span.name === "stellarc.gateway.request" &&
+					span.spanContext().traceId === traceId,
+			);
+			assert.ok(root, "request span exported");
+			return root.spanContext();
+		};
+		// An MCP session for `actions`; each tool call is one gateway request
+		// under the given trace id.
+		const mcpCaller = async (actions: string[]) => {
+			const agent = await shareApp.store.createAgent("operator", actions);
+			const key = (await shareApp.store.issue("operator", agent)).raw;
+			const headers = {
+				authorization: `Bearer ${key}`,
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": "2025-11-25",
+			};
+			const opened = await shareApp.handler(
+				new Request(`${origin}/mcp`, {
+					method: "POST",
+					headers,
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						method: "initialize",
+						params: {
+							protocolVersion: "2025-11-25",
+							capabilities: {},
+							clientInfo: { name: "fixture", version: "1" },
+						},
+					}),
+				}),
+			);
+			assert.equal(opened.status, 200, "mcp session opened");
+			await opened.text();
+			const session = opened.headers.get("mcp-session-id") ?? "";
+			let id = 1;
+			const call = async (traceId: string, name: string, args: unknown) =>
+				(
+					await shareApp.handler(
+						new Request(`${origin}/mcp`, {
+							method: "POST",
+							headers: {
+								...headers,
+								"mcp-session-id": session,
+								traceparent: `00-${traceId}-${hex(8)}-01`,
+							},
+							body: JSON.stringify({
+								jsonrpc: "2.0",
+								id: ++id,
+								method: "tools/call",
+								params: { name, arguments: args },
+							}),
+						}),
+					)
+				).text();
+			return { key, call };
+		};
+		const write = {
+			calls: { path: "tools.write_fixture.create", input: { note: "trace" } },
+		};
 		await group(
 			"approved-write-enqueue-sql-transaction-is-child-of-request-span",
 			async () => {
-				const scope = configuredWriteFixture(writeEnv)?.operations[0].scope;
-				assert.ok(scope, "write fixture configured");
-				const agent = await shareApp.store.createAgent("operator", [
-					"mcp:status",
-					scope,
-				]);
-				const writer = await shareApp.store.issue("operator", agent);
-				const headers = {
-					authorization: `Bearer ${writer.raw}`,
-					"content-type": "application/json",
-					accept: "application/json, text/event-stream",
-					"mcp-protocol-version": "2025-11-25",
-				};
-				const opened = await shareApp.handler(
-					new Request(`${origin}/mcp`, {
-						method: "POST",
-						headers,
-						body: JSON.stringify({
-							jsonrpc: "2.0",
-							id: 1,
-							method: "initialize",
-							params: {
-								protocolVersion: "2025-11-25",
-								capabilities: {},
-								clientInfo: { name: "fixture", version: "1" },
-							},
-						}),
-					}),
-				);
-				assert.equal(opened.status, 200, "mcp session opened");
-				await opened.text();
-				const session = opened.headers.get("mcp-session-id") ?? "";
+				const writer = await mcpCaller(["mcp:status", scope]);
 				const traceId = hex(16);
 				let text = "";
+				// The `mcp:status` admission and the enqueue run: two, so the
+				// enqueue cannot be missing behind the status admission.
 				await transactionsUnder(
 					async () => {
-						const called = await shareApp.handler(
-							new Request(`${origin}/mcp`, {
-								method: "POST",
-								headers: {
-									...headers,
-									"mcp-session-id": session,
-									traceparent: `00-${traceId}-${hex(8)}-01`,
-								},
-								body: JSON.stringify({
-									jsonrpc: "2.0",
-									id: 2,
-									method: "tools/call",
-									params: {
-										name: "call",
-										arguments: {
-											calls: {
-												path: "tools.write_fixture.create",
-												input: { note: "trace" },
-											},
-										},
-									},
-								}),
-							}),
-						);
-						text = await called.text();
+						text = await writer.call(traceId, "call", write);
 					},
-					() => {
-						const [root] = finished().filter(
-							(span) =>
-								span.name === "stellarc.gateway.request" &&
-								span.spanContext().traceId === traceId,
-						);
-						assert.ok(root, "request span exported");
-						return root.spanContext();
-					},
+					requestRoot(traceId),
 					"approved-write enqueue",
+					2,
 				);
 				assert.match(text, /approval-required/, "the write froze");
 				const [enqueued] =
@@ -512,12 +642,110 @@ try {
 				assert.equal(enqueued.n, 1, "the enqueue run was admitted");
 			},
 		);
+		// One write end to end: frozen, accepted by its own agent on the
+		// machine route, then dispatched through `resume`. Every admission
+		// transaction of each request sits under that request's span, the
+		// resume's dispatch identity check included.
+		await group(
+			"approved-write-accept-and-dispatch-sql-transactions-are-children-of-their-request-spans",
+			async () => {
+				const writer = await mcpCaller([
+					"mcp:status",
+					scope,
+					"approvals:accept",
+				]);
+				const calledTrace = hex(16);
+				let text = "";
+				await transactionsUnder(
+					async () => {
+						text = await writer.call(calledTrace, "call", write);
+					},
+					requestRoot(calledTrace),
+					"tools/call enqueue",
+					2,
+				);
+				const id = /requestId\\?":\\?"([0-9a-f-]{36})/.exec(text)?.[1];
+				assert.ok(id, "approval-required carries a requestId");
+				const decidedTrace = hex(16);
+				await transactionsUnder(
+					async () => {
+						const decided = await shareApp.handler(
+							new Request(`${origin}/v1/approvals/${id}/decide`, {
+								method: "POST",
+								headers: {
+									authorization: `Bearer ${writer.key}`,
+									"content-type": "application/json",
+									traceparent: `00-${decidedTrace}-${hex(8)}-01`,
+								},
+								body: JSON.stringify({ action: "accept" }),
+							}),
+						);
+						assert.equal(
+							decided.status,
+							200,
+							"the agent accepted its own write",
+						);
+						await decided.text();
+					},
+					requestRoot(decidedTrace),
+					"machine accept",
+					1,
+				);
+				const resumedTrace = hex(16);
+				// The `mcp:status` admission and the dispatch's identity check.
+				await transactionsUnder(
+					async () => {
+						text = await writer.call(resumedTrace, "resume", { requestId: id });
+					},
+					requestRoot(resumedTrace),
+					"resume dispatch",
+					2,
+				);
+				assert.match(text, /completed/, "the accepted write executed");
+				assert.equal(writes.length, 1, "exactly one send");
+				const [dispatched] =
+					await owner`SELECT count(*)::int AS n FROM gw_run WHERE trace=${resumedTrace} AND action=${scope}`;
+				assert.equal(
+					dispatched.n,
+					1,
+					"the dispatch run keeps the resume's trace id",
+				);
+			},
+		);
+		// The meta `call` of an operation that runs inline: the request's
+		// admission, the run's admission, the dispatch recheck and the
+		// recheck before release. The run's finish is on the untraced pool.
+		await group(
+			"inline-call-sql-transactions-are-children-of-request-span",
+			async () => {
+				const readScope = configuredIntegration(readEnv)?.operations[0].scope;
+				assert.ok(readScope, "read integration configured");
+				const reader = await mcpCaller(["mcp:status", readScope]);
+				const traceId = hex(16);
+				let text = "";
+				await transactionsUnder(
+					async () => {
+						text = await reader.call(traceId, "call", {
+							calls: { path: "tools.resend.listDomains", input: {} },
+						});
+					},
+					requestRoot(traceId),
+					"inline call",
+					4,
+				);
+				assert.match(text, /domain-fixture/, "the read ran inline");
+				const [run] =
+					await owner`SELECT outcome FROM gw_run WHERE trace=${traceId} AND action=${readScope}`;
+				assert.equal(run?.outcome, "completed", "the inline run completed");
+			},
+		);
 		const policy = shareApp.modelShares;
 		if (!policy) throw new Error("share policy configured");
 		const shared = await shareApp.store.createAgent("operator", ["llm:stream"]);
 		// No gateway route issues or revokes a share today (the operator CLI
-		// does, without a tracer): a caller passes its request span, here an
-		// inbound traceparent's, and the admission SQL runs under it.
+		// does, without a tracer): called while a request is in flight, here
+		// one adopted from an inbound traceparent, the admission SQL runs
+		// under that request's span with no span passed in.
 		const callerSpan = () =>
 			Tracer.externalSpan({ traceId: hex(16), spanId: hex(8), sampled: true });
 		let share = "";
@@ -527,10 +755,13 @@ try {
 				const span = callerSpan();
 				await transactionsUnder(
 					async () => {
-						share = await policy.issue("operator", shared, 60, 1, span);
+						share = await requestSpan.run(span, () =>
+							policy.issue("operator", shared, 60, 1),
+						);
 					},
 					() => span,
 					"model-share issue",
+					1,
 				);
 				assert.ok(share, "share issued");
 			},
@@ -540,9 +771,10 @@ try {
 			async () => {
 				const span = callerSpan();
 				await transactionsUnder(
-					() => policy.revoke("operator", share, span),
+					() => requestSpan.run(span, () => policy.revoke("operator", share)),
 					() => span,
 					"model-share revoke",
+					1,
 				);
 				const [row] =
 					await owner`SELECT revoked FROM gw_model_share WHERE id=${share}`;
@@ -551,6 +783,7 @@ try {
 		);
 	} finally {
 		await shareApp.dispose();
+		writeSink.stop(true);
 	}
 	console.log(
 		JSON.stringify({
