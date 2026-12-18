@@ -471,8 +471,10 @@ Each item ends with what it blocks or gates.
   owner only, in one locked transaction: the pin, the platform org if
   missing, a new user with a password credential through Better Auth's
   hashing path (password on stdin), and its `owner` membership, audited as
-  `owner.bootstrap`. All configuration is validated before any write, and
-  the owner email by the sign-in page's own rule, stored lowercased. A
+  `owner.bootstrap`. All configuration is validated before any table is
+  created: the runtime role must exist and be neither a superuser, `public`
+  nor a `pg_` role; the owner email follows the sign-in page's own rule,
+  stored lowercased; the password has no line breaks. A
   second owner (roles parsed as the issuer parses them), another org than the
   pinned one and an existing user are refused with nothing written; the runtime role reads
   `account` and cannot write it ([migrate.ts][auth-migrate]). No public
