@@ -113,7 +113,10 @@ async function scenario(name: string, run: () => Promise<void>, ms = 8_000) {
 		await Promise.race([
 			run(),
 			new Promise<never>((_, reject) => {
-				timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+				timer = setTimeout(
+					() => reject(new Error(`timed out after ${ms} ms`)),
+					ms,
+				);
 			}),
 		]);
 		console.log(`PASS ${name}`);
@@ -1607,7 +1610,9 @@ try {
 		Number((await query)[0]?.n);
 	let rootId = "";
 	const rootSessions = () =>
-		rows(owner`SELECT count(*)::int AS n FROM session WHERE "userId"=${rootId}`);
+		rows(
+			owner`SELECT count(*)::int AS n FROM session WHERE "userId"=${rootId}`,
+		);
 	const signIn = (
 		fields: Record<string, string>,
 		headers: Record<string, string> = { origin },
@@ -1619,7 +1624,8 @@ try {
 			},
 			body: form(fields),
 		});
-	const escaped = (query: string) => `value="${query.replaceAll("&", "&amp;")}"`;
+	const escaped = (query: string) =>
+		`value="${query.replaceAll("&", "&#38;")}"`;
 	let oauthQuery = "";
 	let verifier = "";
 	let signedInCode = "";
@@ -1631,7 +1637,8 @@ try {
 		async () => {
 			const first = await bootstrapCli(rootEmail, rootPassword);
 			assert.equal(first.code, 0, first.stderr);
-			const [user] = await owner`SELECT id FROM "user" WHERE email=${rootEmail}`;
+			const [user] =
+				await owner`SELECT id FROM "user" WHERE email=${rootEmail}`;
 			assert.ok(user, "the owner user exists");
 			rootId = String(user.id);
 			const accounts = await owner`
@@ -1645,21 +1652,31 @@ try {
 			assert.equal(member?.role, "owner");
 			assert.ok(await live().apps.isPlatformOwner(rootId), "platform owner");
 			// Safe to re-run: nothing is added and the password is kept.
-			const again = await bootstrapCli(rootEmail, "another-password-0123456789");
+			const again = await bootstrapCli(
+				rootEmail,
+				"another-password-0123456789",
+			);
 			assert.equal(again.code, 0, again.stderr);
 			assert.equal(
-				await rows(owner`SELECT count(*)::int AS n FROM "user" WHERE email=${rootEmail}`),
+				await rows(
+					owner`SELECT count(*)::int AS n FROM "user" WHERE email=${rootEmail}`,
+				),
 				1,
 			);
 			assert.equal(
-				await rows(owner`SELECT count(*)::int AS n FROM account WHERE "userId"=${rootId}`),
+				await rows(
+					owner`SELECT count(*)::int AS n FROM account WHERE "userId"=${rootId}`,
+				),
 				1,
 			);
 			assert.equal(
-				await rows(owner`SELECT count(*)::int AS n FROM member WHERE "userId"=${rootId}`),
+				await rows(
+					owner`SELECT count(*)::int AS n FROM member WHERE "userId"=${rootId}`,
+				),
 				1,
 			);
-			const [kept] = await owner`SELECT password FROM account WHERE "userId"=${rootId}`;
+			const [kept] =
+				await owner`SELECT password FROM account WHERE "userId"=${rootId}`;
 			assert.equal(kept?.password, stored, "a re-run keeps the password");
 			assert.equal(
 				await rows(owner`
@@ -1726,32 +1743,48 @@ try {
 				["email:nobody@identity.invalid", "invalid_credentials"],
 			],
 		);
-		assert.ok(!JSON.stringify(denied).includes("wrong-password"), "no password");
+		assert.ok(
+			!JSON.stringify(denied).includes("wrong-password"),
+			"no password",
+		);
 	});
 
-	await scenario("sign-in-refuses-origin-missing-or-tampered-query-and-oversize", async () => {
-		const credentials = { email: rootEmail, password: rootPassword };
-		for (const headers of [{}, { origin: "https://foreign.invalid" }]) {
-			const r = await signIn({ ...credentials, oauth_query: oauthQuery }, headers);
-			await expect(r, 403);
-			assert.equal((await json(r)).error, "origin_denied");
-		}
-		const missing = await signIn(credentials);
-		await expect(missing, 400);
-		assert.equal((await json(missing)).error, "oauth_query_required");
-		const tampered = await signIn({
-			...credentials,
-			oauth_query: oauthQuery.replace("state=fixture-state", "state=forged"),
-		});
-		await expect(tampered, 400);
-		assert.equal((await json(tampered)).error, "invalid_request");
-		const oversized = await call("POST", "/v1/sign-in", {
-			headers: { origin, "content-type": "application/x-www-form-urlencoded" },
-			body: `oauth_query=${"a".repeat(17 * 1024)}`,
-		});
-		await expect(oversized, 413);
-		assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
-	});
+	await scenario(
+		"sign-in-refuses-origin-missing-or-tampered-query-and-oversize",
+		async () => {
+			const credentials = { email: rootEmail, password: rootPassword };
+			const origins: Record<string, string>[] = [
+				{},
+				{ origin: "https://foreign.invalid" },
+			];
+			for (const headers of origins) {
+				const r = await signIn(
+					{ ...credentials, oauth_query: oauthQuery },
+					headers,
+				);
+				await expect(r, 403);
+				assert.equal((await json(r)).error, "origin_denied");
+			}
+			const missing = await signIn(credentials);
+			await expect(missing, 400);
+			assert.equal((await json(missing)).error, "oauth_query_required");
+			const tampered = await signIn({
+				...credentials,
+				oauth_query: oauthQuery.replace("state=fixture-state", "state=forged"),
+			});
+			await expect(tampered, 400);
+			assert.equal((await json(tampered)).error, "invalid_request");
+			const oversized = await call("POST", "/v1/sign-in", {
+				headers: {
+					origin,
+					"content-type": "application/x-www-form-urlencoded",
+				},
+				body: `oauth_query=${"a".repeat(17 * 1024)}`,
+			});
+			await expect(oversized, 413);
+			assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
+		},
+	);
 
 	await scenario("sign-up-stays-closed", async () => {
 		const fields = {
@@ -1769,94 +1802,119 @@ try {
 			/sign up is not enabled/,
 		);
 		assert.equal(
-			await rows(owner`SELECT count(*)::int AS n FROM "user" WHERE email=${fields.email}`),
+			await rows(
+				owner`SELECT count(*)::int AS n FROM "user" WHERE email=${fields.email}`,
+			),
 			0,
 		);
 	});
 
-	await scenario("sign-in-issues-8h-session-and-resumes-without-consent", async () => {
-		const r = await signIn({
-			email: rootEmail,
-			password: rootPassword,
-			oauth_query: oauthQuery,
-		});
-		await expect(r, 303);
-		assert.equal(await r.text(), "", "the session token stays in the cookie");
-		const next = new URL(r.headers.get("location") ?? "", origin);
-		assert.equal(`${next.origin}${next.pathname}`, callback, "no consent page");
-		assert.equal(next.searchParams.get("state"), "fixture-state");
-		assert.equal(next.searchParams.get("iss"), origin);
-		signedInCode = next.searchParams.get("code") ?? "";
-		assert.ok(signedInCode, "authorization code");
-		const set = r.headers.getSetCookie();
-		const session = set.find((c) => c.includes("session_token=")) ?? "";
-		for (const attribute of [
-			/; HttpOnly/i,
-			/; Secure/i,
-			/; SameSite=Lax/i,
-			/; Path=\//i,
-			/; Max-Age=28800/i,
-		])
-			assert.ok(attribute.test(session), `session cookie ${attribute}`);
-		rootCookie = set.map((c) => c.split(";")[0]).join("; ");
-		const sessions = await owner`
+	await scenario(
+		"sign-in-issues-8h-session-and-resumes-without-consent",
+		async () => {
+			const r = await signIn({
+				email: rootEmail,
+				password: rootPassword,
+				oauth_query: oauthQuery,
+			});
+			await expect(r, 303);
+			assert.equal(await r.text(), "", "the session token stays in the cookie");
+			const next = new URL(r.headers.get("location") ?? "", origin);
+			assert.equal(
+				`${next.origin}${next.pathname}`,
+				callback,
+				"no consent page",
+			);
+			assert.equal(next.searchParams.get("state"), "fixture-state");
+			assert.equal(next.searchParams.get("iss"), origin);
+			signedInCode = next.searchParams.get("code") ?? "";
+			assert.ok(signedInCode, "authorization code");
+			const set = r.headers.getSetCookie();
+			const session = set.find((c) => c.includes("session_token=")) ?? "";
+			for (const attribute of [
+				/; HttpOnly/i,
+				/; Secure/i,
+				/; SameSite=Lax/i,
+				/; Path=\//i,
+				/; Max-Age=28800/i,
+			])
+				assert.ok(attribute.test(session), `session cookie ${attribute}`);
+			rootCookie = set.map((c) => c.split(";")[0]).join("; ");
+			const sessions = await owner`
 			SELECT id, "createdAt", "expiresAt" FROM session WHERE "userId"=${rootId}`;
-		assert.equal(sessions.length, 1);
-		rootSid = String(sessions[0]?.id);
-		const lifetime =
-			new Date(sessions[0]?.expiresAt).getTime() -
-			new Date(sessions[0]?.createdAt).getTime();
-		assert.equal(Math.round(lifetime / 1000), 8 * 60 * 60, "8 h session");
-	});
+			assert.equal(sessions.length, 1);
+			rootSid = String(sessions[0]?.id);
+			const lifetime =
+				new Date(sessions[0]?.expiresAt).getTime() -
+				new Date(sessions[0]?.createdAt).getTime();
+			assert.equal(Math.round(lifetime / 1000), 8 * 60 * 60, "8 h session");
+		},
+	);
 
-	await scenario("signed-in-code-exchanges-for-5-minute-token-with-sid", async () => {
-		const t = await exchange(gateway, { code: signedInCode, verifier });
-		assert.equal(t.refresh_token, undefined);
-		const access = await claims(String(t.access_token));
-		assert.equal(access.sub, rootId);
-		assert.equal(access.sid, rootSid);
-		assert.equal(access.azp, gateway.client_id);
-		assert.equal((access.exp as number) - (access.iat as number), 300);
-		const me = (await json(
-			await call("GET", "/api/auth/get-session", { headers: { cookie: rootCookie } }),
-		)) as unknown as { user?: { id: string }; session?: { id: string } };
-		assert.equal(me.user?.id, rootId);
-		assert.equal(me.session?.id, rootSid);
-		const d = await decision(await machine(gateway), String(t.access_token), "platform-org");
-		await expect(d, 200);
-		const answer = await json(d);
-		assert.deepEqual(
-			{ subject: answer.subject, org: answer.org, permissions: answer.permissions },
-			{ subject: rootId, org: "platform-org", permissions: [] },
-		);
-	});
+	await scenario(
+		"signed-in-code-exchanges-for-5-minute-token-with-sid",
+		async () => {
+			const t = await exchange(gateway, { code: signedInCode, verifier });
+			assert.equal(t.refresh_token, undefined);
+			const access = await claims(String(t.access_token));
+			assert.equal(access.sub, rootId);
+			assert.equal(access.sid, rootSid);
+			assert.equal(access.azp, gateway.client_id);
+			assert.equal((access.exp as number) - (access.iat as number), 300);
+			const me = (await json(
+				await call("GET", "/api/auth/get-session", {
+					headers: { cookie: rootCookie },
+				}),
+			)) as unknown as { user?: { id: string }; session?: { id: string } };
+			assert.equal(me.user?.id, rootId);
+			assert.equal(me.session?.id, rootSid);
+			const d = await decision(
+				await machine(gateway),
+				String(t.access_token),
+				"platform-org",
+			);
+			await expect(d, 200);
+			const answer = await json(d);
+			assert.deepEqual(
+				{
+					subject: answer.subject,
+					org: answer.org,
+					permissions: answer.permissions,
+				},
+				{ subject: rootId, org: "platform-org", permissions: [] },
+			);
+		},
+	);
 
-	await scenario("signed-in-session-pkce-required-and-verifier-bound", async () => {
-		// The session alone authorizes the next request; no second sign-in.
-		const again = await code(gateway, rootCookie);
-		const wrong = await exchange(
-			gateway,
-			{ code: again.code, verifier: randomBytes(32).toString("base64url") },
-			400,
-		);
-		assert.equal(wrong.error, "invalid_grant");
-		const url = new URL("/api/auth/oauth2/authorize", origin);
-		url.search = new URLSearchParams({
-			response_type: "code",
-			client_id: gateway.client_id,
-			redirect_uri: callback,
-			scope: "openid",
-			state: "no-pkce",
-			resource: gateway.audience,
-		}).toString();
-		const bare = await call("GET", `${url.pathname}${url.search}`, {
-			headers: { cookie: rootCookie },
-		});
-		await expect(bare, 302);
-		const target = new URL(bare.headers.get("location") ?? "", origin);
-		assert.equal(target.searchParams.get("error"), "invalid_request");
-		assert.equal(target.searchParams.get("code"), null);
-	});
+	await scenario(
+		"signed-in-session-pkce-required-and-verifier-bound",
+		async () => {
+			// The session alone authorizes the next request; no second sign-in.
+			const again = await code(gateway, rootCookie);
+			const wrong = await exchange(
+				gateway,
+				{ code: again.code, verifier: randomBytes(32).toString("base64url") },
+				400,
+			);
+			assert.equal(wrong.error, "invalid_grant");
+			const url = new URL("/api/auth/oauth2/authorize", origin);
+			url.search = new URLSearchParams({
+				response_type: "code",
+				client_id: gateway.client_id,
+				redirect_uri: callback,
+				scope: "openid",
+				state: "no-pkce",
+				resource: gateway.audience,
+			}).toString();
+			const bare = await call("GET", `${url.pathname}${url.search}`, {
+				headers: { cookie: rootCookie },
+			});
+			await expect(bare, 302);
+			const target = new URL(bare.headers.get("location") ?? "", origin);
+			assert.equal(target.searchParams.get("error"), "invalid_request");
+			assert.equal(target.searchParams.get("code"), null);
+		},
+	);
 
 	await scenario("banned-user-cannot-sign-in", async () => {
 		const before = await rootSessions();

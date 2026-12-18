@@ -1,3 +1,4 @@
+import { isAPIError } from "better-auth/api";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
@@ -6,7 +7,7 @@ import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
-/** The token endpoint takes a short form; Better Auth reads it unbounded. */
+/** The token and sign-in forms are short; Better Auth reads them unbounded. */
 const TOKEN_BODY_LIMIT = 16 * 1024;
 const MAX_ACTIVE = 64;
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
@@ -39,6 +40,31 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
 }
 
+const escapeHtml = (text: string) =>
+	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** The sign-in page. `query` is the signed authorize request it resumes. */
+const signInPage = (query: string, status = 200) =>
+	new Response(
+		`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Stellarc</title></head>
+<body><main>
+<h1>Sign in to Stellarc</h1>
+${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
+<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
+<p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
+<p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
+<p><button type="submit">Sign in</button></p>
+</form>
+</main></body>
+</html>
+`,
+		{
+			status,
+			headers: { ...SECURITY, "content-type": "text/html; charset=utf-8" },
+		},
+	);
+
 const required = (env: Record<string, string | undefined>, key: string) => {
 	const value = env[key];
 	if (typeof value !== "string" || !value) throw new Error(`Missing ${key}`);
@@ -47,9 +73,9 @@ const required = (env: Record<string, string | undefined>, key: string) => {
 const audiences = (value: unknown, audience: string) =>
 	value === audience || (Array.isArray(value) && value.includes(audience));
 
-/** Stellarc's issuer: the App registry and its HTTP surface. S1 is
- * fixture-only: there is no sign-in or consent page, so an unauthenticated
- * authorize request is redirected to `/v1/sign-in`, which answers 404. */
+/** Stellarc's issuer: the App registry and its HTTP surface. An
+ * unauthenticated authorize request is redirected to the sign-in page at
+ * `/v1/sign-in`; signing in there resumes it. There is no consent page. */
 export async function stellarcAuthApp(
 	env: Record<string, string | undefined> = process.env,
 	{ plugins = [] }: { plugins?: BetterAuthPlugin[] } = {},
@@ -298,6 +324,48 @@ export async function stellarcAuthApp(
 			),
 		};
 	}
+	/** Email and password sign-in for the signed authorize request it
+	 * resumes. Only these three fields reach Better Auth, whose reply body
+	 * (it carries the session token) is never forwarded: the browser gets the
+	 * session cookie and a redirect to the authorize result. Password hashing
+	 * runs here, in the request, outside any transaction. */
+	async function signIn(form: URLSearchParams, query: string) {
+		// `oauth_query` is read by the provider's hook, not typed on the route.
+		const body = {
+			email: form.get("email") ?? "",
+			password: form.get("password") ?? "",
+			oauth_query: query,
+		};
+		const result = await issuer.auth.api
+			.signInEmail({
+				body,
+				headers: new Headers({ accept: "application/json" }),
+				asResponse: true,
+			})
+			// The provider's hook throws on a bad `oauth_query` instead of
+			// answering: map it like any other Better Auth refusal.
+			.catch((error: unknown) => {
+				if (isAPIError(error))
+					return new Response(null, { status: error.statusCode });
+				throw error;
+			});
+		if (result.status === 401) throw new Refused(401, "invalid_credentials");
+		if (result.status === 403) throw new Refused(403, "sign_in_refused");
+		if (result.status === 400) throw new Refused(400, "invalid_request");
+		const next = (result.ok ? await result.json() : null) as {
+			redirect?: unknown;
+			url?: unknown;
+		} | null;
+		if (next?.redirect !== true || typeof next.url !== "string")
+			throw new Error("Sign-in did not resume the authorize request");
+		const response = new Response(null, {
+			status: 303,
+			headers: { ...SECURITY, location: next.url },
+		});
+		for (const cookie of result.headers.getSetCookie())
+			response.headers.append("set-cookie", cookie);
+		return response;
+	}
 	/** Management and machine routes. A refusal is recorded against what was
 	 * known of the caller when it happened; the record is its own transaction. */
 	async function v1(request: Request): Promise<Response> {
@@ -308,7 +376,21 @@ export async function stellarcAuthApp(
 		)?.[1];
 		const org = /^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/ceiling$/.exec(path)?.[1];
 		const context = { kind: "", actor: "anonymous", subject: path, org: "" };
+		let signInQuery = "";
 		try {
+			if (path === "/v1/sign-in" && method === "GET")
+				return signInPage(new URL(request.url).search.slice(1));
+			if (path === "/v1/sign-in" && method === "POST") {
+				context.kind = "signin.deny";
+				sameOrigin(request);
+				const form = new URLSearchParams(
+					(await bytes(request, TOKEN_BODY_LIMIT)).toString("utf8"),
+				);
+				context.subject = `email:${(form.get("email") ?? "").toLowerCase().slice(0, 320)}`;
+				signInQuery = form.get("oauth_query") ?? "";
+				if (!signInQuery) throw new Refused(400, "oauth_query_required");
+				return await signIn(form, signInQuery);
+			}
 			if (path === "/v1/apps" && method === "POST") {
 				context.kind = "manage.deny";
 				sameOrigin(request);
@@ -374,6 +456,9 @@ export async function stellarcAuthApp(
 				} catch {
 					throw new Refused(503, "audit_unavailable");
 				}
+			// A wrong password gets the page again, still resuming the request.
+			if (error.reason === "invalid_credentials")
+				return signInPage(signInQuery, 401);
 			return refuse(error);
 		}
 	}

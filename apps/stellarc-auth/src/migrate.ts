@@ -6,7 +6,7 @@ import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 /** What the runtime role gets, by table: the least the issuer needs. Every
  * other table is unreadable to it. The audit trail is insert-only; the
- * platform pin and the signing keys are read-only. */
+ * platform pin, the signing keys and password credentials are read-only. */
 const RUNTIME = {
 	"SELECT,INSERT,UPDATE,DELETE": [
 		"session",
@@ -26,6 +26,7 @@ const RUNTIME = {
 	],
 	SELECT: [
 		'"user"',
+		"account",
 		"organization",
 		"member",
 		'"oauthConsent"',
@@ -35,8 +36,9 @@ const RUNTIME = {
 } as const;
 
 /** Owner-only. Creates the registry tables, runs the Better Auth migrations,
- * provisions the first signing key (the runtime role cannot), pins the
- * platform org and grants the runtime role. Safe to re-run. */
+ * provisions the first signing key (the runtime role cannot), bootstraps the
+ * first platform owner, pins the platform org and grants the runtime role.
+ * Safe to re-run. */
 export async function migrateAuth(config: {
 	origin: string;
 	secret: string;
@@ -44,6 +46,8 @@ export async function migrateAuth(config: {
 	sql: Sql;
 	runtimeRole?: string;
 	platformOrg?: string;
+	/** The first platform owner, with an email and password credential. */
+	owner?: { email: string; password: string };
 }) {
 	const { origin, secret, sql } = config;
 	await sql.unsafe(authSchema);
@@ -66,6 +70,11 @@ export async function migrateAuth(config: {
 		hashSecret: (clientSecret) =>
 			Promise.resolve(hashClientSecret(secret, clientSecret)),
 	});
+	if (config.owner) {
+		if (!config.platformOrg)
+			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
+		await bootstrapOwner(issuer, sql, config.platformOrg, config.owner);
+	}
 	if (config.platformOrg) await apps.pinPlatformOrg(config.platformOrg);
 	if (config.runtimeRole) {
 		const role = config.runtimeRole;
@@ -77,6 +86,59 @@ export async function migrateAuth(config: {
 				`GRANT ${privilege} ON ${tables.join(", ")} TO "${role}"`,
 			);
 	}
+}
+
+/** The platform org, the owner user, its password credential through Better
+ * Auth's hashing path, and its `owner` membership. Each is created only if
+ * missing, so a re-run repairs a partial run and never resets a password.
+ * The hash runs before any write and outside any transaction. */
+async function bootstrapOwner(
+	issuer: ReturnType<typeof stellarcIssuer>,
+	sql: Sql,
+	org: string,
+	owner: { email: string; password: string },
+) {
+	if (owner.password.length < 12)
+		throw new Error("The owner password must be at least 12 characters");
+	const context = await issuer.auth.$context;
+	const hash = await context.password.hash(owner.password);
+	const now = new Date();
+	const find = (model: string, field: string, value: string) =>
+		context.adapter.findOne<{ id: string }>({
+			model,
+			where: [{ field, value }],
+		});
+	if (!(await find("organization", "id", org)))
+		await context.adapter.create({
+			model: "organization",
+			data: { id: org, name: org, slug: org, createdAt: now },
+			forceAllowId: true,
+		});
+	const user =
+		(await context.internalAdapter.findUserByEmail(owner.email))?.user ??
+		(await context.internalAdapter.createUser(
+			{ email: owner.email, name: owner.email, emailVerified: true },
+			{ method: "admin" },
+		));
+	const accounts = await context.internalAdapter.findAccounts(user.id);
+	if (!accounts.some((account) => account.providerId === "credential"))
+		await context.internalAdapter.linkAccount({
+			userId: user.id,
+			providerId: "credential",
+			accountId: user.id,
+			password: hash,
+		});
+	const [member] = await sql`
+		SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${user.id}`;
+	if (!member)
+		await sql.begin(async (tx) => {
+			await tx`
+				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+				VALUES (${crypto.randomUUID()}, ${org}, ${user.id}, 'owner', now())`;
+			await tx`
+				INSERT INTO auth_audit(actor, kind, subject, detail)
+				VALUES ('owner-migration', 'owner.bootstrap', ${user.id}, ${tx.json({ org } as never)})`;
+		});
 }
 
 if (import.meta.main) {
@@ -97,6 +159,13 @@ if (import.meta.main) {
 			sql,
 			runtimeRole: process.env.STELLARC_AUTH_RUNTIME_ROLE,
 			platformOrg: process.env.STELLARC_AUTH_PLATFORM_ORG,
+			// The password comes on stdin, never from the environment or argv.
+			owner: process.env.STELLARC_AUTH_OWNER_EMAIL
+				? {
+						email: process.env.STELLARC_AUTH_OWNER_EMAIL,
+						password: (await Bun.stdin.text()).replace(/\r?\n$/, ""),
+					}
+				: undefined,
 		});
 		console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 	} finally {
