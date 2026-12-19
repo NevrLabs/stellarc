@@ -201,7 +201,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			ok: true,
 		});
 		expect(await plane.call("claim", { waitMs: 0 })).toBeNull();
-		expect(plane.call("bogus", {})).rejects.toThrow("plane 404");
+		await expect(plane.call("bogus", {})).rejects.toThrow("plane 404");
 	});
 
 	test("executeClaimed drives start/items/finish and reports completion", async () => {
