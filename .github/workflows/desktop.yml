@@ -69,37 +69,65 @@ jobs:
             fail "pins-only security fold must move one row's pin to a new exact pin"
           fi
           pkg_name=$(row_name "$minus")
-          # NEVR-1208 rider admission (the 1.10 double-trigger fold): the
-          # vehicle's ONE rider beyond the security fold — a pins-only
-          # @base-ui/react 1.9.0→1.10.0 bump in apps/web/package.json.
-          # apps/web is not the frozen tree (ADR 0011); this gate sees the
-          # rider only through the shared bun.lock refresh. Once the rider
-          # merges the admission goes quiet; every other rider stays red.
-          web_pkg_diff=$(git diff "$base...HEAD" -- apps/web/package.json)
-          web_rider_ok=0
-          if [ -n "$web_pkg_diff" ]; then
-            web_minus=$(printf '%s\n' "$web_pkg_diff" | grep -E '^-[^-]' || true)
-            web_plus=$(printf '%s\n' "$web_pkg_diff" | grep -E '^\+[^+]' || true)
-            if [ "$(printf '%s\n' "$web_minus" | grep -c .)" -eq 1 ] && [ "$(printf '%s\n' "$web_plus" | grep -c .)" -eq 1 ] \
-              && printf '%s\n' "$web_minus" | grep -Eq '^-[[:space:]]*"@base-ui/react":[[:space:]]*"1\.9\.0",?$' \
-              && printf '%s\n' "$web_plus" | grep -Eq '^\+[[:space:]]*"@base-ui/react":[[:space:]]*"1\.10\.0",?$'; then
-              web_rider_ok=1
-            else
-              fail "apps/web moved rows beyond the NEVR-1208 @base-ui/react rider"
-            fi
-          fi
+          # Rider registry (NEVR-1225): the vehicle's rider set lives in
+          # .forge/rider-registry.tsv — the manifest rows each rider may
+          # move plus the bun.lock substrings its refresh carries. A
+          # rider's gate amendment admits the registry as of its landing —
+          # the vehicle's rider SET, re-derived at every landing, never
+          # the rider's own enumeration alone — so the next rider landing
+          # on this vehicle extends the registry instead of colliding with
+          # a single-occupant allow-list. apps/web is not the frozen tree
+          # (ADR 0011); the gates see the riders through their manifest
+          # rows and the shared bun.lock refresh, and every unregistered
+          # rider stays red.
+          registry=.forge/rider-registry.tsv
+          riders=$(awk -F'\t' '$1 == "manifest" || $1 == "lock" {print $2}' "$registry" | sort -u | paste -sd, -)
+          # Name<TAB>version pairs from a manifest diff row; rows that do not
+          # carry a "name": "version" shape pass through untouched and fail
+          # the allow-list lookup below (unregistered move).
+          row_nv_re='^[+-][[:space:]]*"([^"]+)"[[:space:]]*:[[:space:]]*"([^"]+)".*$'
+          for mf in $(awk -F'\t' '$1 == "manifest" {print $3}' "$registry" | sort -u); do
+            mf_diff=$(git diff "$base...HEAD" -- "$mf")
+            [ -n "$mf_diff" ] || continue
+            declare -A from_count=() to_count=() allowed_from=() allowed_to=()
+            while IFS=$'\t' read -r n v; do
+              [ -n "$n" ] || continue
+              from_count["$n=$v"]=$((${from_count["$n=$v"]:-0} + 1))
+            done < <(printf '%s\n' "$mf_diff" | grep -E '^-[^-]' | sed -E "s/$row_nv_re/\\1\\t\\2/")
+            while IFS=$'\t' read -r n v; do
+              [ -n "$n" ] || continue
+              to_count["$n=$v"]=$((${to_count["$n=$v"]:-0} + 1))
+            done < <(printf '%s\n' "$mf_diff" | grep -E '^\+[^+]' | sed -E "s/$row_nv_re/\\1\\t\\2/")
+            while IFS=$'\t' read -r kind rider rmf n from to; do
+              [ "$kind" = manifest ] && [ "$rmf" = "$mf" ] || continue
+              allowed_from["$n=$from"]=1
+              allowed_to["$n=$to"]=1
+              f=${from_count["$n=$from"]:-0}
+              t=${to_count["$n=$to"]:-0}
+              if { [ "$f" -ne 0 ] || [ "$t" -ne 0 ]; } && [ "$f" -ne "$t" ]; then
+                fail "$mf moved $n $from→$to without its matching pin on both sides ($f removed / $t added) — rows beyond the registered riders ($riders)"
+              fi
+            done < "$registry"
+            for key in "${!from_count[@]}"; do
+              [ -n "${allowed_from[$key]:-}" ] || fail "$mf removed a row beyond the registered riders ($riders): $key"
+            done
+            for key in "${!to_count[@]}"; do
+              [ -n "${allowed_to[$key]:-}" ] || fail "$mf added a row beyond the registered riders ($riders): $key"
+            done
+          done
           lock_diff=$(git diff "$base...HEAD" -- bun.lock)
           if [ -z "$lock_diff" ]; then
             fail "pins-only security fold must refresh bun.lock"
           fi
           lock_bad=$(printf '%s\n' "$lock_diff" | grep -E '^[-+][^-+]' | grep -v -F "\"$pkg_name\"" || true)
-          if [ "$web_rider_ok" -eq 1 ]; then
-            lock_bad=$(printf '%s\n' "$lock_bad" | grep -v -F '"@stellarc/web/@base-ui/react' | grep -Ev '"@base-ui/react": "1\.(9|10)\.0"' || true)
-          fi
+          while IFS=$'\t' read -r kind rider pattern; do
+            [ "$kind" = lock ] && [ -n "$pattern" ] || continue
+            lock_bad=$(printf '%s\n' "$lock_bad" | grep -v -F -- "$pattern" || true)
+          done < "$registry"
           if [ -n "$lock_bad" ]; then
-            fail "bun.lock refresh carries rows outside the $pkg_name fold and the NEVR-1208 @base-ui/react rider (no other riders)"
+            fail "bun.lock refresh carries rows outside the $pkg_name fold and the registered riders ($riders) — a new rider on this vehicle extends .forge/rider-registry.tsv, nothing else"
           fi
-          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); NEVR-1208 @base-ui/react rider admitted; freeze holds for everything else"
+          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); registered riders admitted ($riders); freeze holds for everything else"
 
   # T04 — the desktop crate must compile on every target triple we promise.
   cargo-check:

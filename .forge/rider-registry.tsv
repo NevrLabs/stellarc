@@ -1,0 +1,43 @@
+# rider-registry.tsv - the fold vehicle's rider set (single source for both
+# T02 admission surfaces: the ui-purity job in .github/workflows/desktop.yml
+# and the T02 test in tests/unit/desktop.test.ts).
+#
+# The law (NEVR-1225): a rider's gate amendment admits the vehicle's rider
+# SET as of its landing - re-derived at every landing, never the rider's own
+# enumeration alone. The next rider landing on the vehicle extends THIS
+# registry (its manifest rows and its lock-row admissions); the gate logic
+# derives its allow-list from here and never names a rider by hand.
+#
+# manifest rows - kind, rider, manifest, name, from-pin, to-pin:
+#   while the fold is in flight, every row a listed manifest moves must
+#   match one of these triples exactly (name + from-pin + to-pin; pins,
+#   never ranges). Absent rows are fine - once the vehicle merges, later
+#   folds diff against a base that already carries the riders and the
+#   admission goes quiet.
+# lock rows - kind, rider, substring:
+#   a changed bun.lock row is admitted when it carries the substring (the
+#   rider's own rows plus the transitives its refresh carries); every other
+#   lock row stays red.
+#
+# Vehicle: PR #528 (NEVR-1177 effect/v4 security fold; the #391 one-vehicle
+# ruling). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
+# NEVR-1218 (better-auth 1.7.31 family + the @aws-sdk pair).
+manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
+manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
+manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
+manifest	NEVR-1218	packages/contracts/package.json	better-auth	1.7.30	1.7.31
+manifest	NEVR-1218	package.json	@aws-sdk/client-s3	3.1193.0	3.1194.0
+manifest	NEVR-1218	package.json	@aws-sdk/s3-request-presigner	3.1193.0	3.1194.0
+manifest	NEVR-1218	package.json	@better-auth/api-key	1.7.30	1.7.31
+manifest	NEVR-1218	package.json	@better-auth/core	1.7.30	1.7.31
+manifest	NEVR-1218	package.json	@better-auth/drizzle-adapter	1.7.30	1.7.31
+manifest	NEVR-1218	package.json	@better-auth/oauth-provider	1.7.30	1.7.31
+manifest	NEVR-1218	package.json	@better-auth/utils	0.5.1	0.5.3
+manifest	NEVR-1218	package.json	better-auth	1.7.30	1.7.31
+lock	NEVR-1208	"@stellarc/web/@base-ui/react
+lock	NEVR-1208	"@base-ui/react": "1.9.0"
+lock	NEVR-1208	"@base-ui/react": "1.10.0"
+lock	NEVR-1218	"better-auth"
+lock	NEVR-1218	"@better-auth/
+lock	NEVR-1218	"@aws-sdk/client-s3"
+lock	NEVR-1218	"@aws-sdk/s3-request-presigner"
