@@ -45,6 +45,52 @@ function readTauriConf(): TauriConf {
 	) as TauriConf;
 }
 
+/**
+ * Rows a manifest moved between the base commit and the working tree,
+ * across every dependency section — shared by the T02 fold check and the
+ * rider-registry check so both read the same shape (NEVR-1225).
+ */
+function movedManifestRows(
+	baseCommit: string,
+	manifest: string,
+): Array<{ section: string; name: string; from: unknown; to: unknown }> {
+	const baseShow = spawnSync("git", ["show", `${baseCommit}:${manifest}`], {
+		cwd: ROOT,
+		encoding: "utf8",
+	});
+	expect(baseShow.status, baseShow.stderr).toBe(0);
+	const basePkg: Record<string, unknown> = JSON.parse(baseShow.stdout);
+	const headPkg: Record<string, unknown> = JSON.parse(
+		readFileSync(join(ROOT, manifest), "utf8"),
+	);
+	const moved: Array<{
+		section: string;
+		name: string;
+		from: unknown;
+		to: unknown;
+	}> = [];
+	for (const section of [
+		"dependencies",
+		"devDependencies",
+		"optionalDependencies",
+		"peerDependencies",
+		"overrides",
+		"resolutions",
+	]) {
+		const baseRows = (basePkg[section] ?? {}) as Record<string, unknown>;
+		const headRows = (headPkg[section] ?? {}) as Record<string, unknown>;
+		for (const name of new Set([
+			...Object.keys(baseRows),
+			...Object.keys(headRows),
+		])) {
+			if (baseRows[name] !== headRows[name]) {
+				moved.push({ section, name, from: baseRows[name], to: headRows[name] });
+			}
+		}
+	}
+	return moved;
+}
+
 test("T01 desktop shell config is exact: identifier, bundle targets, icons, frontendDist, pinned Tauri CLI", () => {
 	const conf = readTauriConf();
 	expect(conf.identifier).toBe("dev.stellarc.desktop");
@@ -92,7 +138,7 @@ test("T01b desktop:build pre-bakes the tauri config before the CLI parses -c (re
 	expect(script).toContain("-c target/tauri.conf.build.json");
 });
 
-test("T02 desktop slice leaves the frozen UI tree untouched", () => {
+test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pins-only security fold", () => {
 	// Judge the frozen tree against the PR's BASE branch head, not the
 	// dev fork point (NEVR-247): GitHub sets GITHUB_BASE_REF on
 	// pull_request runs (the foundation CI job), push runs target dev,
@@ -155,7 +201,176 @@ test("T02 desktop slice leaves the frozen UI tree untouched", () => {
 	const changed = result.stdout
 		.split("\n")
 		.filter((line) => line.trim().length > 0);
-	expect(changed, "frozen UI tree modified by the desktop slice").toEqual([]);
+	if (changed.length === 0) return; // freeze fully intact — the standing rule.
+
+	// NEVR-832 standing exception (first trigger: NEVR-955). The freeze
+	// admits EXACTLY one shape: a pins-only targeted security fold — a
+	// single exact-pinned dependency row in apps/stellarc-ui/package.json
+	// moved to a GHSA-verified advisory fix, plus the matching bun.lock
+	// refresh. The freeze holds for everything else: any other file under
+	// the tree, a second row, a widened range instead of an exact pin, or
+	// any code change stays red.
+	const baseCommit = mb.stdout.trim();
+	expect(
+		changed,
+		"frozen UI tree modified beyond a pins-only security fold",
+	).toEqual(["apps/stellarc-ui/package.json"]);
+
+	const basePkgShow = spawnSync(
+		"git",
+		["show", `${baseCommit}:apps/stellarc-ui/package.json`],
+		{ cwd: ROOT, encoding: "utf8" },
+	);
+	expect(basePkgShow.status, basePkgShow.stderr).toBe(0);
+	const basePkg: Record<string, unknown> = JSON.parse(basePkgShow.stdout);
+	const headPkg: Record<string, unknown> = JSON.parse(
+		readFileSync(join(ROOT, "apps/stellarc-ui/package.json"), "utf8"),
+	);
+	const moved: Array<{
+		section: string;
+		name: string;
+		from: unknown;
+		to: unknown;
+	}> = [];
+	for (const section of [
+		"dependencies",
+		"devDependencies",
+		"optionalDependencies",
+		"peerDependencies",
+		"overrides",
+		"resolutions",
+	]) {
+		const baseRows = (basePkg[section] ?? {}) as Record<string, unknown>;
+		const headRows = (headPkg[section] ?? {}) as Record<string, unknown>;
+		for (const name of new Set([
+			...Object.keys(baseRows),
+			...Object.keys(headRows),
+		])) {
+			if (baseRows[name] !== headRows[name]) {
+				moved.push({ section, name, from: baseRows[name], to: headRows[name] });
+			}
+		}
+	}
+	expect(
+		moved,
+		"security fold must move exactly one dependency row",
+	).toHaveLength(1);
+	const row = moved[0];
+	// Exact pin on both sides: a fold may not widen a pin into a range.
+	const isExactPin = (spec: unknown): spec is string =>
+		typeof spec === "string" && /^\d+\.\d+\.\d+(-[0-9A-Za-z.+-]+)?$/.test(spec);
+	expect(
+		isExactPin(row.from),
+		`${row.name} was not exact-pinned before the fold: ${String(row.from)}`,
+	).toBe(true);
+	expect(
+		isExactPin(row.to),
+		`${row.name} must stay an exact pin after the fold: ${String(row.to)}`,
+	).toBe(true);
+	expect(row.from, "security fold must move the pin").not.toBe(row.to);
+
+	// The rider registry (NEVR-1225): the vehicle's rider set lives in
+	// .forge/rider-registry.tsv — the manifest rows each rider may move
+	// plus the bun.lock substrings its refresh carries. A rider's gate
+	// amendment admits the registry as of its landing — the vehicle's
+	// rider SET, re-derived at every landing, never the rider's own
+	// enumeration alone — so the next rider landing on this vehicle
+	// extends the registry instead of colliding with a single-occupant
+	// allow-list. The one-pass refresh law belongs to PR #391, not this
+	// vehicle: every unregistered rider stays red.
+	const registryRows = readFileSync(
+		join(ROOT, ".forge/rider-registry.tsv"),
+		"utf8",
+	)
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0 && !line.startsWith("#"))
+		.map((line) => line.split("	"));
+	const riderManifests = registryRows
+		.filter((cols) => cols[0] === "manifest")
+		.map((cols) => ({
+			rider: cols[1],
+			manifest: cols[2],
+			name: cols[3],
+			from: cols[4],
+			to: cols[5],
+		}));
+	const riderLocks = registryRows
+		.filter((cols) => cols[0] === "lock")
+		.map((cols) => ({ rider: cols[1], pattern: cols[2] }));
+	const riders = [...new Set(registryRows.map((cols) => cols[1]))].join(", ");
+	expect(
+		riderManifests.length,
+		"rider registry carries the vehicle's manifest rows",
+	).toBeGreaterThan(0);
+	expect(
+		riderLocks.length,
+		"rider registry carries the vehicle's lock admissions",
+	).toBeGreaterThan(0);
+	// The registry itself stays pins-only: every admission is an exact-pin
+	// move, never a range.
+	for (const r of riderManifests) {
+		expect(
+			isExactPin(r.from),
+			`registry row ${r.rider}/${r.name} must pin the FROM side exactly`,
+		).toBe(true);
+		expect(
+			isExactPin(r.to),
+			`registry row ${r.rider}/${r.name} must pin the TO side exactly`,
+		).toBe(true);
+		expect(
+			r.from,
+			`registry row ${r.rider}/${r.name} must move the pin`,
+		).not.toBe(r.to);
+	}
+	// A rider manifest may move ONLY its registered rows. A manifest with no
+	// moved rows is fine — once the vehicle merges, later folds diff
+	// against a base that already carries the riders and the admission
+	// goes quiet.
+	for (const mf of new Set(riderManifests.map((r) => r.manifest))) {
+		const mfMoved = movedManifestRows(baseCommit, mf);
+		for (const m of mfMoved) {
+			const registered = riderManifests.some(
+				(r) =>
+					r.manifest === mf &&
+					r.name === m.name &&
+					r.from === String(m.from) &&
+					r.to === String(m.to),
+			);
+			expect(
+				registered,
+				`${mf} moved a row beyond the registered riders (${riders}): ${JSON.stringify(m)}`,
+			).toBe(true);
+		}
+	}
+	const lockDiff = spawnSync("git", ["diff", baseCommit, "--", "bun.lock"], {
+		cwd: ROOT,
+		encoding: "utf8",
+	});
+	expect(lockDiff.status, lockDiff.stderr).toBe(0);
+	const lockLines = lockDiff.stdout
+		.split("\n")
+		.filter((line) => /^[-+][^-+]/.test(line));
+	expect(
+		lockLines.length,
+		"security fold must refresh bun.lock",
+	).toBeGreaterThan(0);
+	// A lock row is admitted iff it carries the folded row's name, or one of
+	// the registered riders' lock patterns — the rider's own rows plus the
+	// transitives its refresh carries (NEVR-1208's @stellarc/web
+	// @base-ui/react scope with its @base-ui/utils child; NEVR-1218's
+	// @better-auth family and @aws-sdk pair).
+	// apps/stellarc-ui's own @base-ui row is frozen at 1.8.0: any manifest
+	// move there reddens the single-row fold checks above before this
+	// admission is reached.
+	const riderLockRow = (line: string): boolean =>
+		riderLocks.some((r) => line.includes(r.pattern));
+	for (const line of lockLines) {
+		expect(
+			line.includes(`"${row.name}"`) || riderLockRow(line),
+			`bun.lock moved a row outside the ${row.name} fold and the registered riders (${riders}): ${line.trim()}`,
+		).toBe(true);
+	}
 });
 
 function makeDesktopSandbox(): string {

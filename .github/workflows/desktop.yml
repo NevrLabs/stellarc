@@ -32,14 +32,102 @@ jobs:
         shell: bash
         run: |
           git fetch --quiet origin "${{ github.base_ref }}"
+          base="origin/${{ github.base_ref }}"
           # Only the UI tree is frozen; backend packages evolve (ADR 0011).
-          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui; then
+          # NEVR-832 standing exception (first trigger: NEVR-955): the ONE
+          # change admitted under apps/stellarc-ui is a pins-only targeted
+          # security fold — a single exact-pinned row in
+          # apps/stellarc-ui/package.json moved to a GHSA-verified advisory
+          # fix, plus the matching bun.lock refresh. The freeze holds for
+          # everything else: any other file under the tree, a second row,
+          # or a pin widened into a range stays red.
+          mapfile -t changed < <(git diff --name-only "$base...HEAD" -- apps/stellarc-ui)
+          if [ "${#changed[@]}" -eq 0 ]; then
             echo "T02 OK: no file under apps/stellarc-ui changed"
-          else
-            echo "::error::T02: this PR modified the frozen UI tree (apps/stellarc-ui)"
-            git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui
-            exit 1
+            exit 0
           fi
+          fail() {
+            echo "::error::T02: $1"
+            git diff --name-only "$base...HEAD" -- apps/stellarc-ui
+            exit 1
+          }
+          if [ "${#changed[@]}" -ne 1 ] || [ "${changed[0]}" != "apps/stellarc-ui/package.json" ]; then
+            fail "this PR modified the frozen UI tree (apps/stellarc-ui) beyond a pins-only security fold"
+          fi
+          pkg_diff=$(git diff "$base...HEAD" -- apps/stellarc-ui/package.json)
+          minus=$(printf '%s\n' "$pkg_diff" | grep -E '^-[^-]' || true)
+          plus=$(printf '%s\n' "$pkg_diff" | grep -E '^\+[^+]' || true)
+          if [ "$(printf '%s\n' "$minus" | grep -c .)" -ne 1 ] || [ "$(printf '%s\n' "$plus" | grep -c .)" -ne 1 ]; then
+            fail "pins-only security fold must change exactly one package.json row"
+          fi
+          exact_pin_row='^[-+][[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.+-]+)?"[[:space:]]*,?[[:space:]]*$'
+          printf '%s\n' "$minus" | grep -Eq "$exact_pin_row" || fail "folded row must be exact-pinned before the fold"
+          printf '%s\n' "$plus" | grep -Eq "$exact_pin_row" || fail "folded row must stay an exact pin after the fold"
+          row_name() { printf '%s\n' "$1" | sed -E 's/^[+-][[:space:]]*"([^"]+)"[[:space:]]*:.*$/\1/'; }
+          row_ver() { printf '%s\n' "$1" | sed -E 's/^[+-][[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"([^"]+)".*$/\1/'; }
+          if [ "$(row_name "$minus")" != "$(row_name "$plus")" ] || [ "$(row_ver "$minus")" = "$(row_ver "$plus")" ]; then
+            fail "pins-only security fold must move one row's pin to a new exact pin"
+          fi
+          pkg_name=$(row_name "$minus")
+          # Rider registry (NEVR-1225): the vehicle's rider set lives in
+          # .forge/rider-registry.tsv — the manifest rows each rider may
+          # move plus the bun.lock substrings its refresh carries. A
+          # rider's gate amendment admits the registry as of its landing —
+          # the vehicle's rider SET, re-derived at every landing, never
+          # the rider's own enumeration alone — so the next rider landing
+          # on this vehicle extends the registry instead of colliding with
+          # a single-occupant allow-list. apps/web is not the frozen tree
+          # (ADR 0011); the gates see the riders through their manifest
+          # rows and the shared bun.lock refresh, and every unregistered
+          # rider stays red.
+          registry=.forge/rider-registry.tsv
+          riders=$(awk -F'\t' '$1 == "manifest" || $1 == "lock" {print $2}' "$registry" | sort -u | paste -sd, -)
+          # Name<TAB>version pairs from a manifest diff row; rows that do not
+          # carry a "name": "version" shape pass through untouched and fail
+          # the allow-list lookup below (unregistered move).
+          row_nv_re='^[+-][[:space:]]*"([^"]+)"[[:space:]]*:[[:space:]]*"([^"]+)".*$'
+          for mf in $(awk -F'\t' '$1 == "manifest" {print $3}' "$registry" | sort -u); do
+            mf_diff=$(git diff "$base...HEAD" -- "$mf")
+            [ -n "$mf_diff" ] || continue
+            declare -A from_count=() to_count=() allowed_from=() allowed_to=()
+            while IFS=$'\t' read -r n v; do
+              [ -n "$n" ] || continue
+              from_count["$n=$v"]=$((${from_count["$n=$v"]:-0} + 1))
+            done < <(printf '%s\n' "$mf_diff" | grep -E '^-[^-]' | sed -E "s/$row_nv_re/\\1\\t\\2/")
+            while IFS=$'\t' read -r n v; do
+              [ -n "$n" ] || continue
+              to_count["$n=$v"]=$((${to_count["$n=$v"]:-0} + 1))
+            done < <(printf '%s\n' "$mf_diff" | grep -E '^\+[^+]' | sed -E "s/$row_nv_re/\\1\\t\\2/")
+            while IFS=$'\t' read -r kind rider rmf n from to; do
+              [ "$kind" = manifest ] && [ "$rmf" = "$mf" ] || continue
+              allowed_from["$n=$from"]=1
+              allowed_to["$n=$to"]=1
+              f=${from_count["$n=$from"]:-0}
+              t=${to_count["$n=$to"]:-0}
+              if { [ "$f" -ne 0 ] || [ "$t" -ne 0 ]; } && [ "$f" -ne "$t" ]; then
+                fail "$mf moved $n $from→$to without its matching pin on both sides ($f removed / $t added) — rows beyond the registered riders ($riders)"
+              fi
+            done < "$registry"
+            for key in "${!from_count[@]}"; do
+              [ -n "${allowed_from[$key]:-}" ] || fail "$mf removed a row beyond the registered riders ($riders): $key"
+            done
+            for key in "${!to_count[@]}"; do
+              [ -n "${allowed_to[$key]:-}" ] || fail "$mf added a row beyond the registered riders ($riders): $key"
+            done
+          done
+          lock_diff=$(git diff "$base...HEAD" -- bun.lock)
+          if [ -z "$lock_diff" ]; then
+            fail "pins-only security fold must refresh bun.lock"
+          fi
+          lock_bad=$(printf '%s\n' "$lock_diff" | grep -E '^[-+][^-+]' | grep -v -F "\"$pkg_name\"" || true)
+          while IFS=$'\t' read -r kind rider pattern; do
+            [ "$kind" = lock ] && [ -n "$pattern" ] || continue
+            lock_bad=$(printf '%s\n' "$lock_bad" | grep -v -F -- "$pattern" || true)
+          done < "$registry"
+          if [ -n "$lock_bad" ]; then
+            fail "bun.lock refresh carries rows outside the $pkg_name fold and the registered riders ($riders) — a new rider on this vehicle extends .forge/rider-registry.tsv, nothing else"
+          fi
+          echo "T02 OK: pins-only targeted security fold ($pkg_name) admitted (NEVR-832 standing exception); registered riders admitted ($riders); freeze holds for everything else"
 
   # T04 — the desktop crate must compile on every target triple we promise.
   cargo-check:
