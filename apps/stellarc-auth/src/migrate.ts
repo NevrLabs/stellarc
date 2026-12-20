@@ -23,7 +23,10 @@ const RUNTIME = {
 		'"oauthResource"',
 		'"oauthClientResource"',
 		"auth_audit",
+		"auth_agent",
 	],
+	// An agent is never deleted, renamed or moved: only disabled.
+	"UPDATE (status, disabled_by, disabled_at)": ["auth_agent"],
 	SELECT: [
 		'"user"',
 		"account",

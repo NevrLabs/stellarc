@@ -2621,6 +2621,473 @@ try {
 	});
 	assert.deepEqual(failures, [], "browser sign-in cases");
 	console.log("PASS browser-sign-in-bootstrap-and-authorization-code-flow");
+
+	// 22. Agent identities: org-scoped, managed by the platform owner only,
+	//     never a human (no user, login, secret or grant), disabled for good.
+	const agentOwner = await cookie("owner-user");
+	const agentBob = await cookie("bob");
+	const agentAlice = await cookie("alice");
+	const agentPath = (org: string, agentId = "", action = "") =>
+		`/v1/orgs/${org}/agents${agentId ? `/${agentId}` : ""}${action ? `/${action}` : ""}`;
+	const createAgent = (
+		org: string,
+		body: unknown,
+		headers: Record<string, string>,
+	) => call("POST", agentPath(org), { headers, body });
+	const resolveAgent = (org: string, agentId: string, session: string) =>
+		call("GET", agentPath(org, agentId), { headers: { cookie: session } });
+	const disableAgent = (
+		org: string,
+		agentId: string,
+		headers: Record<string, string>,
+	) => call("POST", agentPath(org, agentId, "disable"), { headers });
+	const agentRow = async (agentId: string) =>
+		(
+			await owner`SELECT org_id, name, status, created_by, disabled_by FROM auth_agent WHERE id=${agentId}`
+		)[0];
+	const agentAudits = (kind: string, agentId: string) =>
+		rows(owner`
+			SELECT count(*)::int AS n FROM auth_audit
+			WHERE kind=${kind} AND actor='owner-user' AND subject=${`agent:${agentId}`}`);
+	const reason = async (r: Response) => (await json(r)).error;
+	let builderId = "";
+
+	await scenario(
+		"agent-create-persists-org-scoped-identity-with-actor-audit",
+		async () => {
+			const before = await rows(
+				owner`SELECT count(*)::int AS n FROM auth_audit WHERE kind='agent.create'`,
+			);
+			const r = await createAgent(
+				"acme",
+				{ name: "builder" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(r, 201);
+			const created = await json(r);
+			builderId = String(created.id);
+			assert.match(builderId, /^agent_[0-9a-f]{32}$/, "agent id shape");
+			assert.deepEqual(
+				Object.keys(created).sort(),
+				[
+					"created_at",
+					"created_by",
+					"disabled_at",
+					"disabled_by",
+					"id",
+					"name",
+					"org",
+					"status",
+				],
+				"agent fields: no secret, token or credential",
+			);
+			assert.equal(created.org, "acme", "agent org");
+			assert.equal(created.status, "active", "new agent is active");
+			assert.equal(created.created_by, "owner-user", "created_by is the actor");
+			assert.deepEqual(
+				{ ...(await agentRow(builderId)) },
+				{
+					org_id: "acme",
+					name: "builder",
+					status: "active",
+					created_by: "owner-user",
+					disabled_by: null,
+				},
+				"agent row persisted",
+			);
+			assert.equal(
+				await agentAudits("agent.create", builderId),
+				1,
+				"agent.create audit row attributed to the owner",
+			);
+			assert.equal(
+				await rows(
+					owner`SELECT count(*)::int AS n FROM auth_audit WHERE kind='agent.create'`,
+				),
+				before + 1,
+				"exactly one agent.create row for one create",
+			);
+			// Resolved from the database by a later request.
+			const resolved = await resolveAgent("acme", builderId, agentOwner);
+			await expect(resolved, 200);
+			assert.deepEqual(await json(resolved), created, "resolve reads it back");
+		},
+	);
+
+	await scenario(
+		"agent-name-unique-per-org-and-validated-before-write",
+		async () => {
+			const dup = await createAgent(
+				"acme",
+				{ name: "builder" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(dup, 409);
+			assert.equal(await reason(dup), "agent_exists", "duplicate name refused");
+			// The name is unique per org, not globally.
+			const elsewhere = await createAgent(
+				"platform-org",
+				{ name: "builder" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(elsewhere, 201);
+			assert.notEqual((await json(elsewhere)).id, builderId, "a distinct id");
+			// Two creates racing for one name: exactly one lands.
+			const raced = await Promise.all([
+				createAgent("acme", { name: "racer" }, as({ cookie: agentOwner })),
+				createAgent("acme", { name: "racer" }, as({ cookie: agentOwner })),
+			]);
+			assert.deepEqual(
+				raced.map((r) => r.status).sort(),
+				[201, 409],
+				"one racing create lands",
+			);
+			assert.equal(
+				await rows(
+					owner`SELECT count(*)::int AS n FROM auth_agent WHERE org_id='acme' AND name='racer'`,
+				),
+				1,
+				"one racer row",
+			);
+			const count = () =>
+				rows(owner`SELECT count(*)::int AS n FROM auth_agent`);
+			const stored = await count();
+			// Never email-shaped: an agent name cannot be a sign-in.
+			for (const name of [
+				"Builder",
+				"alice@identity.invalid",
+				"",
+				"a".repeat(64),
+				42,
+			]) {
+				const bad = await createAgent(
+					"acme",
+					{ name },
+					as({ cookie: agentOwner }),
+				);
+				await expect(bad, 400);
+				assert.equal(
+					await reason(bad),
+					"invalid_agent_name",
+					`invalid agent name ${JSON.stringify(name)} refused`,
+				);
+			}
+			const unknown = await createAgent(
+				"no-such-org",
+				{ name: "ghost" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(unknown, 404);
+			assert.equal(await reason(unknown), "unknown_org", "unknown org refused");
+			assert.equal(await count(), stored, "refused creates write nothing");
+		},
+	);
+
+	await scenario(
+		"agent-management-refuses-non-owner-anonymous-and-foreign-origin",
+		async () => {
+			const stored = await rows(
+				owner`SELECT count(*)::int AS n FROM auth_agent`,
+			);
+			for (const [who, session] of [
+				["bob", agentBob],
+				["alice", agentAlice],
+			] as const) {
+				const denials = () =>
+					rows(owner`
+						SELECT count(*)::int AS n FROM auth_audit
+						WHERE kind='manage.deny' AND actor=${who} AND detail->>'org'='acme'
+							AND detail->>'reason'='platform_owner_required'`);
+				const denied = await denials();
+				const create = await createAgent(
+					"acme",
+					{ name: `by-${who}` },
+					as({ cookie: session }),
+				);
+				await expect(create, 403);
+				assert.equal(
+					await reason(create),
+					"platform_owner_required",
+					`non-owner ${who} create refused`,
+				);
+				const resolve = await resolveAgent("acme", builderId, session);
+				await expect(resolve, 403);
+				assert.equal(
+					await reason(resolve),
+					"platform_owner_required",
+					`non-owner ${who} resolve refused`,
+				);
+				const disable = await disableAgent(
+					"acme",
+					builderId,
+					as({ cookie: session }),
+				);
+				await expect(disable, 403);
+				assert.equal(
+					await reason(disable),
+					"platform_owner_required",
+					`non-owner ${who} disable refused`,
+				);
+				assert.equal(
+					(await denials()) - denied,
+					3,
+					`non-owner ${who} denials recorded against the actor`,
+				);
+			}
+			const anonymous = await createAgent("acme", { name: "anon" }, as({}));
+			await expect(anonymous, 401);
+			assert.equal(
+				await reason(anonymous),
+				"sign_in_required",
+				"anonymous create refused",
+			);
+			const anonymousResolve = await call("GET", agentPath("acme", builderId));
+			await expect(anonymousResolve, 401);
+			for (const headers of [
+				{ cookie: agentOwner },
+				{ cookie: agentOwner, origin: "https://foreign.invalid" },
+			] as Record<string, string>[]) {
+				const create = await createAgent("acme", { name: "csrf" }, headers);
+				await expect(create, 403);
+				assert.equal(
+					await reason(create),
+					"origin_denied",
+					"create without the exact origin refused",
+				);
+				const disable = await disableAgent("acme", builderId, headers);
+				await expect(disable, 403);
+				assert.equal(
+					await reason(disable),
+					"origin_denied",
+					"disable without the exact origin refused",
+				);
+			}
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM auth_agent`),
+				stored,
+				"refused management writes nothing",
+			);
+			assert.equal(
+				(await agentRow(builderId))?.status,
+				"active",
+				"refused disable leaves the agent active",
+			);
+		},
+	);
+
+	await scenario("agent-is-never-a-human-login-secret-or-grant", async () => {
+		// Not a user, a credential, a session or a member: no login and no
+		// role, so no permission through any app.
+		for (const table of ["user", "account", "session", "member"]) {
+			const column = table === "user" ? "id" : "userId";
+			assert.equal(
+				await rows(
+					owner.unsafe(
+						`SELECT count(*)::int AS n FROM "${table}" WHERE "${column}" = $1`,
+						[builderId],
+					),
+				),
+				0,
+				`agent has no ${table} row`,
+			);
+		}
+		assert.deepEqual(
+			await live().apps.effectivePermissions(builderId, gateway.audience),
+			[],
+			"a new agent holds no permission",
+		);
+		// A human's id or name is no agent: no collision either way.
+		const users = await rows(owner`SELECT count(*)::int AS n FROM "user"`);
+		const named = await createAgent(
+			"acme",
+			{ name: "alice" },
+			as({ cookie: agentOwner }),
+		);
+		await expect(named, 201);
+		assert.notEqual(
+			(await json(named)).id,
+			"alice",
+			"agent id is not a user id",
+		);
+		assert.equal(
+			await rows(owner`SELECT count(*)::int AS n FROM "user"`),
+			users,
+			"creating an agent creates no user",
+		);
+		const human = await resolveAgent("acme", "alice", agentOwner);
+		await expect(human, 404);
+		assert.equal(
+			await reason(human),
+			"unknown_agent",
+			"a human id does not resolve as an agent",
+		);
+		const columns = (
+			await owner`
+				SELECT column_name FROM information_schema.columns
+				WHERE table_name='auth_agent' ORDER BY column_name`
+		).map((c) => c.column_name);
+		assert.deepEqual(
+			columns,
+			[
+				"created_at",
+				"created_by",
+				"disabled_at",
+				"disabled_by",
+				"id",
+				"name",
+				"org_id",
+				"status",
+			],
+			"no standing secret is stored for an agent",
+		);
+	});
+
+	await scenario("agent-cross-org-resolve-and-disable-refused", async () => {
+		const resolve = await resolveAgent("platform-org", builderId, agentOwner);
+		await expect(resolve, 404);
+		assert.equal(
+			await reason(resolve),
+			"unknown_agent",
+			"another org's agent does not resolve",
+		);
+		const disable = await disableAgent(
+			"platform-org",
+			builderId,
+			as({ cookie: agentOwner }),
+		);
+		await expect(disable, 404);
+		assert.equal(
+			await reason(disable),
+			"unknown_agent",
+			"another org's agent cannot be disabled",
+		);
+		assert.equal(
+			(await agentRow(builderId))?.status,
+			"active",
+			"cross-org disable leaves the agent active",
+		);
+	});
+
+	await scenario(
+		"agent-disable-persists-denies-resolve-and-audits-actor",
+		async () => {
+			const r = await disableAgent(
+				"acme",
+				builderId,
+				as({ cookie: agentOwner }),
+			);
+			await expect(r, 200);
+			const disabled = await json(r);
+			assert.equal(disabled.status, "disabled", "disable answers disabled");
+			assert.equal(
+				disabled.disabled_by,
+				"owner-user",
+				"disabled_by is the actor",
+			);
+			assert.equal(typeof disabled.disabled_at, "string", "disabled_at set");
+			assert.equal(
+				(await agentRow(builderId))?.status,
+				"disabled",
+				"disabled state persisted",
+			);
+			assert.equal(
+				await agentAudits("agent.disable", builderId),
+				1,
+				"agent.disable audit row attributed to the owner",
+			);
+			const resolve = await resolveAgent("acme", builderId, agentOwner);
+			await expect(resolve, 403);
+			assert.equal(
+				await reason(resolve),
+				"agent_disabled",
+				"a disabled agent does not resolve",
+			);
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='manage.deny' AND actor='owner-user' AND subject=${`agent:${builderId}`}
+						AND detail->>'reason'='agent_disabled'`),
+				1,
+				"the disabled-agent denial is recorded",
+			);
+			const again = await disableAgent(
+				"acme",
+				builderId,
+				as({ cookie: agentOwner }),
+			);
+			await expect(again, 409);
+			assert.equal(
+				await reason(again),
+				"agent_disabled",
+				"a disabled agent is not disabled twice",
+			);
+			assert.equal(
+				await agentAudits("agent.disable", builderId),
+				1,
+				"one agent.disable row after a refused second disable",
+			);
+			// Disabled is final: the name stays taken in its org.
+			const reuse = await createAgent(
+				"acme",
+				{ name: "builder" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(reuse, 409);
+			assert.equal(
+				await reason(reuse),
+				"agent_exists",
+				"a disabled agent's name is not reissued",
+			);
+		},
+	);
+
+	await scenario("agent-change-and-audit-commit-together", async () => {
+		await owner.unsafe(`REVOKE INSERT ON auth_audit FROM "${roleName}"`);
+		try {
+			const r = await createAgent(
+				"acme",
+				{ name: "unaudited" },
+				as({ cookie: agentOwner }),
+			);
+			await expect(r, 503);
+			assert.equal(
+				await rows(
+					owner`SELECT count(*)::int AS n FROM auth_agent WHERE name='unaudited'`,
+				),
+				0,
+				"an unrecorded create does not land",
+			);
+		} finally {
+			await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+		}
+	});
+
+	await scenario(
+		"agent-runtime-role-cannot-delete-or-rewrite-identity",
+		async () => {
+			for (const [label, statement] of [
+				["delete", () => runtime`DELETE FROM auth_agent WHERE false`],
+				["truncate", () => runtime`TRUNCATE auth_agent`],
+				["rename", () => runtime`UPDATE auth_agent SET name='x' WHERE false`],
+				[
+					"move org",
+					() => runtime`UPDATE auth_agent SET org_id='x' WHERE false`,
+				],
+				[
+					"rewrite creator",
+					() => runtime`UPDATE auth_agent SET created_by='x' WHERE false`,
+				],
+			] as const) {
+				const code = await statement().then(
+					() => "allowed",
+					(e: { code?: string }) => e?.code,
+				);
+				assert.equal(code, "42501", `runtime role cannot ${label} an agent`);
+			}
+		},
+	);
+	assert.deepEqual(failures, [], "agent identity cases");
+	console.log("PASS agent-identity-lifecycle");
 } finally {
 	await started?.dispose();
 	await owner.end();

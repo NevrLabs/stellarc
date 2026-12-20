@@ -449,6 +449,10 @@ export async function stellarcAuthApp(
 			path,
 		)?.[1];
 		const org = /^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/ceiling$/.exec(path)?.[1];
+		const agents =
+			/^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/agents(?:\/([A-Za-z0-9_-]{1,64})(\/disable)?)?$/.exec(
+				path,
+			);
 		const context = { kind: "", actor: "anonymous", subject: path, org: "" };
 		let signInQuery = "";
 		try {
@@ -516,6 +520,30 @@ export async function stellarcAuthApp(
 				context.actor = userId;
 				const data = await body(request);
 				return json(await apps.setCeiling(userId, org, data.permissions));
+			}
+			if (agents) {
+				const [, agentOrg, agentId, disable] = agents;
+				context.kind = "manage.deny";
+				context.org = agentOrg;
+				if (agentId) context.subject = `agent:${agentId}`;
+				if (!agentId && method === "POST") {
+					sameOrigin(request);
+					const userId = await session(request);
+					context.actor = userId;
+					const data = await body(request);
+					return json(await apps.createAgent(userId, agentOrg, data.name), 201);
+				}
+				if (agentId && !disable && method === "GET") {
+					const userId = await session(request);
+					context.actor = userId;
+					return json(await apps.resolveAgent(userId, agentOrg, agentId));
+				}
+				if (agentId && disable && method === "POST") {
+					sameOrigin(request);
+					const userId = await session(request);
+					context.actor = userId;
+					return json(await apps.disableAgent(userId, agentOrg, agentId));
+				}
 			}
 			if (path === "/v1/decisions/authorization" && method === "POST") {
 				context.kind = "decision.deny";
