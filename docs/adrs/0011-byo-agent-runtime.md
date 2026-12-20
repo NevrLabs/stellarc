@@ -125,3 +125,173 @@ free text; the push event is the authenticated fact.
 2. UI: an agents and runtimes page, plus a task transcript viewer.
 3. Multi-turn: follow-up prompts on the same native session.
 4. Workdir and repo isolation: a git worktree per task off a bare-repo cache.
+
+## Amendment (2026-12-20, NEVR-1249): tool-surface conformance — every agent-facing tool declares a typed output schema, and a conformance suite proves it
+
+Appended, never rewriting anything above. Adopted from the 2026-12-20
+competitors scout (NEVR-1245, PR #555, dev `051dfeb6`) — its Proposal 3,
+adopted with four precisions at triage (NEVR-1246). Everything above
+stands exactly as written: D22 transport-only ("Tool calls and results
+map 1:1. Anything unrecognised becomes `harness_meta` and is never
+dropped"), the `toolCall.name` honesty law (a harness that omits it
+always parks, fail-closed), and the node's `STELLARC_*` credentials
+never reaching the harness or its MCP descendants. This section takes
+the tool surface one level down: from how tool calls travel to what a
+tool's result *is*.
+
+### The seam at pin time (effect/v4 `4a76c462`, re-verified at execution)
+
+The agent plane greps clean: `outputSchema|inputSchema|tools/call`
+returns **0 hits** across `packages/agents/src`, `apps/stellarc-node/src`
+and `apps/stellarc-api/src`. The tool surface itself, however, already
+exists — the scout's "zero seam / tool count is zero" premise is retired
+at filing, and the pin is more urgent for it:
+
+- `apps/toolgw` is gateway-internal (README.md: "Tool gateway sources:
+  operation grants, approvals, integration catalog — gateway-internal,
+  built via `apps/stellarc-gateway`"); it is a source directory of the
+  gateway, not a deployable of its own.
+- `IntegrationOperationBase` declares typed I/O — `readonly inputSchema:
+  z.ZodType; readonly outputSchema: z.ZodType`
+  (`apps/toolgw/src/integration-types.ts`, lines 33-34).
+- Outputs are runtime-parsed against the declaration:
+  `operation.definition.outputSchema.safeParse(transformed)`
+  (`apps/toolgw/src/integrations.ts`, line 1086).
+- `MirroredMcpOperation` mirrors upstream MCP tools by `upstreamTool`
+  and digest (`apps/toolgw/src/integration-types.ts`, lines 56-60).
+- The gateway already proxies MCP tools/call replies carrying
+  `structuredContent` (`apps/stellarc-gateway/src/http-check.ts`).
+- The live integration registry (gmail, resend, cloudflare, vantage)
+  already implements the declaration and runtime-parse halves of laws 1
+  and 2; the wire-level and drift-class halves are unpinned.
+
+The conformance suite does not "start correct while the tool count is
+zero" — it starts against that live registry, at exactly the stage
+Paseo says the drift class is born: schemas declared, outputs parsed,
+no law and no suite proving the wire. The registry is small enough to
+verify exhaustively now, **before any ToolGW/ModelGW split** — the
+boundary #554 names verbatim (merged 2026-12-20T18:59:57Z at effect/v4
+`4a76c462`: "before any ToolGW/ModelGW split") while scoping the auth
+lane's per-run grant work; ADR 0015's gateway topology already places
+the Tool gateway as a subsystem of Stellarc Gateway, and the split —
+`apps/toolgw`/`apps/llmgw` extracted into their own deployables — has
+not happened. This amendment names the toolgw registry as its first
+regulated surface.
+
+### The laws
+
+1. **Every Stellarc-exposed agent tool declares a typed output schema.**
+   A tool without one is `Promise<unknown>` to every typed caller; the
+   declaration is part of the tool's definition, not a doc-page
+   artifact. The toolgw registry's `IntegrationOperationBase.outputSchema`
+   is the first instance of the pattern, not an exemption. Paseo
+   precedent: #14141 (outputSchema + error-semantics bridge, +576/−147,
+   merged 2026-12-20T03:53:23Z); #14180 (typed `outputSchema` for all
+   23 `browser_*` tools, +829/−531, merged 2026-12-20T11:47:49Z) —
+   "All 23 `browser_*` tools previously omitted `outputSchema`, so Pi
+   codemode rendered every call as `Promise<unknown>`".
+
+2. **A conformance suite validates every declared schema against the
+   tool's real outputs, at the wire's own schema levels** — runtime
+   type (Zod/Effect), wire JSON (draft-2020-12,
+   `additionalProperties: false`), and MCP `structuredContent`. Drift
+   is a tested bug class, not a review hope: Paseo found three drifts
+   on `main` with zero failing user symptoms — only typed callers
+   could see them. Paseo precedent: #14163 (+905/−13, merged
+   2026-12-20T10:28:29Z) adds "the Zod + AJV + MCP v1/v2 conformance
+   suite for the 48 non-browser built-in tools"; #14180 extends it to
+   all 71 built-in tools; #14195 (+689/−94, merged
+   2026-12-20T13:44:35Z) makes it live.
+
+3. **The three drift classes are named in the suite.** (a) Envelope
+   fields injected at runtime but absent from the schema — Paseo's
+   fleet tools "inject `serverId` into `structuredContent` inside the
+   `hostTools` wrapper, but omitted `serverId` from `outputSchema`,
+   failing draft-2020-12 AJV `additionalProperties: false` validation".
+   (b) Fields hidden behind `.passthrough()` — "`list_providers`
+   returns `status` and optional `error` from `toProviderSummary`, but
+   `ProviderSummarySchema` omitted both fields, hiding them from typed
+   callers behind `.passthrough()`". (c) Own-property `undefined`→`null`
+   divergence from `JSON.stringify` semantics — "`ensureValidJson`
+   turned own-property `undefined` values on objects into `null`
+   (unlike `JSON.stringify`, which omits them)". All three under
+   "**Three real runtime-vs-schema drifts existed on `main`**"
+   (#14163).
+
+4. **Tool descriptions are tested against the real parameter mapping —
+   by destination, not field name.** A description that names a field
+   the target endpoint receives elsewhere is a bug with a test: before
+   the fix, an agent following Paseo's `list_profiles` description
+   "sends top-level `model` / `modeId`, the call is rejected, and it
+   retries until it guesses the right shape". Skill docs and
+   descriptions share one mapping source. Paseo precedent: #14218
+   (+21/−12, merged 2026-12-20T18:42:43Z) — "The description and the
+   skill's mapping cannot drift apart again (the existing test now
+   checks the destinations, not only the field names)."
+
+5. **Payload-class outputs get a typed projection, never a wire-format
+   dump.** Image-class results are typed image objects for in-process
+   callers and stay base64-free on the wire, in text blocks, and in
+   storage. Paseo precedent: #14192 (+315/−7, merged
+   2026-12-20T12:38:55Z) — `browser_screenshot` projects as
+   `shot.image` for in-process typed callers while "MCP callers, LLM
+   text blocks, and persisted Paseo timelines remain free of raw
+   base64".
+
+6. **The suite runs live.** Unit conformance covers each tool in
+   isolation; one repeatable E2E drives a real harness, a real
+   gateway and a real MCP client through the whole stack. Paseo
+   precedent: #14195 — real daemon, real `pi` process, real
+   Streamable HTTP MCP clients.
+
+### Pre-registered regression plays (the NEVR-1067/NEVR-1169 convention: no tests land with this doc; each play is red-when-broken at implementation time)
+
+*Regression play (pre-registered):* `drift-envelope: a runtime-injected
+envelope field absent from the declared schema fails the suite` — for
+every toolgw registry operation, call it through the gateway's real MCP
+tools/call path and assert the reply's `structuredContent` validates
+against the operation's declared `outputSchema` compiled to
+draft-2020-12 JSON Schema with `additionalProperties: false`; then
+inject an envelope field at a layer the registry's own definition
+cannot see (the way Paseo's fleet tools injected `serverId` inside the
+`hostTools` wrapper) and assert the suite goes red. Red when a
+runtime-injected envelope field validates clean — the Paseo #14163
+fleet-`serverId` pre-fix shape.
+
+*Regression play (pre-registered):* `drift-passthrough: a returned
+field the schema omits is a failure, not a tolerance` — for every
+registry operation, capture the transformed response upstream of the
+`outputSchema.safeParse` at `apps/toolgw/src/integrations.ts` line 1086,
+diff its own enumerable keys against the declared schema's known keys,
+and assert zero runtime-only fields (the `list_providers`
+`status`/`error` shape); then delete one optional field's declaration
+and assert the check fails rather than silently tolerating the extra
+key. Red when a `.passthrough()`-tolerated field survives the suite —
+the Paseo #14163 `list_providers` pre-fix shape.
+
+*Regression play (pre-registered):* `drift-undefined: an own-property
+undefined value never lands on the wire as null` —
+for every registry operation whose output crosses a JSON-serialising
+transform, feed a response carrying an own-property `undefined` value
+and assert the wire JSON omits the key (`JSON.stringify` semantics)
+while the declared optional schema still accepts the result; then run
+a Paseo-shaped normaliser (own-property `undefined`→`null`) through
+the same path and assert the suite goes red. Red when own-property
+`undefined` lands on the wire as `null` — the Paseo #14163
+`ensureValidJson` pre-fix shape.
+
+### Provenance
+
+Paseo [pi-browser 0..4] — #14141 (+576/−147, merged
+2026-12-20T03:53:23Z), #14163 (+905/−13, 2026-12-20T10:28:29Z), #14180
+(+829/−531, 2026-12-20T11:47:49Z), #14192 (+315/−7,
+2026-12-20T12:38:55Z), #14195 (+689/−94, 2026-12-20T13:44:35Z), all
+merged 2026-12-20, bodies read by the scout, numbers and titles
+re-pulled exact at triage; #14218 (+21/−12, merged
+2026-12-20T18:42:43Z) closes the description half. Conformance-suite
+scope at Paseo: 71 built-in tools — 48 non-browser (#14163) + 23
+`browser_*` (#14180). Sources: scout report
+`2026-12-20-competitors.md` on `dev` (`051dfeb6`, PR #555);
+triage NEVR-1246; boundary quote from #554 (merged
+2026-12-20T18:59:57Z, effect/v4 `4a76c462`): "before any
+ToolGW/ModelGW split".
