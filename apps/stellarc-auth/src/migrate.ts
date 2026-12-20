@@ -27,6 +27,8 @@ const RUNTIME = {
 	],
 	// An agent is never deleted, renamed or moved: only disabled.
 	"UPDATE (status, disabled_by, disabled_at)": ["auth_agent"],
+	// An agent's role names are replaced whole, never rewritten in place.
+	"SELECT,INSERT,DELETE": ["auth_agent_role"],
 	SELECT: [
 		'"user"',
 		"account",
