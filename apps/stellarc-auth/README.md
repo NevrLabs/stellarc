@@ -28,7 +28,8 @@ and issuing a token never activates an app in the kernel registry
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, every deny |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create and disable, every deny |
+| `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 
 A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
 and its prefix must equal the app id. `auth`, `platform` and `system` are
@@ -86,6 +87,9 @@ admin routes.
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` → `{ subject, org, permissions, expires_at }` |
+| `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
+| `GET /v1/orgs/:org/agents/:id` | platform owner: the agent if it is active in that org |
+| `POST /v1/orgs/:org/agents/:id/disable` | platform owner: the agent, now disabled |
 
 A platform owner is a member of the pinned platform org with the `owner`
 role. Mutations that use a browser session, and sign-in, also require a
@@ -122,6 +126,33 @@ An app can request only its own audience; another app's audience is
 
 `/v1` bodies are JSON of at most 64 KiB, read under a 10 s deadline (408 on
 expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
+
+## Agents
+
+An agent is an identity Auth owns in one org, not a user: it has no `user`
+row, no password or other credential, no session and no membership, so it
+can never sign in and holds no permission through any app. Creating one
+grants nothing. Its name (`[a-z][a-z0-9-]{0,62}`, never email-shaped) is
+unique in its org for good; another org may reuse it.
+
+Only the platform owner manages agents, with the browser session and exact
+`Origin` every other management mutation needs. Create and disable write the
+agent and an `agent.create` / `agent.disable` audit row (actor = the owner,
+subject `agent:<id>`) in one transaction. Resolving answers the agent only
+when it is active and in the org named in the path: an agent of another org
+or an unknown id is 404 `unknown_agent`, a disabled one 403 `agent_disabled`.
+Disabling is final (a second disable is 409 `agent_disabled`; there is no
+enable route), and the runtime role can change only `status`, `disabled_by` and
+`disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
+is recorded as `manage.deny` with the org.
+
+Next, bounded per-run delegation needs, in order: a role model for agents
+(an agent's grants in its org, still intersected with the app catalog and the
+org ceiling), then a run grant that the Agent Harness asks for on behalf of
+a live user decision: one agent, one org, one run, permissions ⊆ the
+delegating user's live decision ∩ the agent's grants, a short expiry and an
+audit row naming both. Gateways would then resolve that grant through a
+decision endpoint, never a standing agent secret.
 
 ## Running
 
@@ -160,6 +191,9 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
+
+An issuer migrated before agents existed needs the owner migration again
+(it adds `auth_agent` and its grants) before the agent routes answer.
 
 ## Not built
 

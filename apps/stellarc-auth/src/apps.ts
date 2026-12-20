@@ -21,6 +21,9 @@ const APP_ID = /^(?!(?:auth|platform|system)$)[a-z][a-z0-9-]{0,62}$/;
 const PERMISSION =
 	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
 const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
+/** An agent's name within its org. Never email-shaped, so it can never be a
+ * sign-in; never the agent's id, which is `agent_<32 hex>`. */
+const AGENT_NAME = /^[a-z][a-z0-9-]{0,62}$/;
 export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
@@ -32,10 +35,22 @@ CREATE TABLE IF NOT EXISTS auth_org_ceiling(org_id text NOT NULL, permission tex
 CREATE TABLE IF NOT EXISTS auth_role_grant(org_id text NOT NULL, role text NOT NULL, permission text NOT NULL, PRIMARY KEY (org_id, role, permission));
 CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), org_id text UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS auth_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, kind text NOT NULL, subject text NOT NULL, detail jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS auth_agent(id text PRIMARY KEY CHECK (id ~ '^agent_[0-9a-f]{32}$'), org_id text NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), disabled_by text, disabled_at timestamptz, CHECK ((status = 'disabled') = (disabled_by IS NOT NULL AND disabled_at IS NOT NULL)), UNIQUE (org_id, name));
 `;
 
 export type OrgPermissions = { id: string; permissions: string[] };
 type Tx = Sql | TransactionSql;
+/** An agent identity as answered: no secret, token or credential. */
+const agentOut = (row: Record<string, unknown>) => ({
+	id: String(row.id),
+	org: String(row.org_id),
+	name: String(row.name),
+	status: String(row.status),
+	created_by: String(row.created_by),
+	created_at: row.created_at,
+	disabled_by: row.disabled_by ?? null,
+	disabled_at: row.disabled_at ?? null,
+});
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	!!value && typeof value === "object" && !Array.isArray(value);
@@ -416,6 +431,66 @@ export function authApps(
 			return given
 				? read(given)
 				: sql.begin("isolation level repeatable read read only", read);
+		},
+
+		/** Platform owner only. A new agent identity in an org: no user, no
+		 * credential, no membership, so no grant. The name is unique in its
+		 * org for good, disabled agents included. */
+		async createAgent(actor: unknown, org: unknown, name: unknown) {
+			if (typeof name !== "string" || !AGENT_NAME.test(name))
+				throw new Refused(400, "invalid_agent_name");
+			try {
+				return await sql.begin(async (tx) => {
+					const owner = await requirePlatformOwner(tx, actor);
+					const orgId = await existingOrg(tx, org);
+					const [row] = await tx`
+						INSERT INTO auth_agent(id, org_id, name, created_by)
+						VALUES (${`agent_${id()}`}, ${orgId}, ${name}, ${owner}) RETURNING *`;
+					await audit(tx, owner, "agent.create", `agent:${row.id}`, {
+						org: orgId,
+						name,
+					});
+					return agentOut(row);
+				});
+			} catch (error) {
+				if ((error as { code?: string }).code !== "23505") throw error;
+				throw new Refused(409, "agent_exists");
+			}
+		},
+
+		/** Platform owner only. The agent in this org, if it is active: an
+		 * agent of another org is unknown here, a disabled one is refused. */
+		resolveAgent(actor: unknown, org: string, agentId: string) {
+			return sql.begin(
+				"isolation level repeatable read read only",
+				async (tx) => {
+					await requirePlatformOwner(tx, actor);
+					const [row] = await tx`
+						SELECT * FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
+					if (!row) throw new Refused(404, "unknown_agent");
+					if (row.status !== "active") throw new Refused(403, "agent_disabled");
+					return agentOut(row);
+				},
+			);
+		},
+
+		/** Platform owner only. Disabling is final: there is no enable. */
+		disableAgent(actor: unknown, org: string, agentId: string) {
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				const [row] = await tx`
+					UPDATE auth_agent SET status = 'disabled', disabled_by = ${owner}, disabled_at = clock_timestamp()
+					WHERE id = ${agentId} AND org_id = ${org} AND status = 'active' RETURNING *`;
+				if (!row) {
+					const [found] = await tx`
+						SELECT 1 FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
+					throw found
+						? new Refused(409, "agent_disabled")
+						: new Refused(404, "unknown_agent");
+				}
+				await audit(tx, owner, "agent.disable", `agent:${row.id}`, { org });
+				return agentOut(row);
+			});
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is
