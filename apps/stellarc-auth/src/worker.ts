@@ -39,19 +39,7 @@ const init = (raw: AppEnv) => {
 
 export default {
 	async fetch(request: Request, env: AppEnv): Promise<Response> {
-		// TEMP boot diagnostics — surface the memoized boot rejection as the
-		// response body until staging boots clean; then revert this hunk.
-		let booted: Awaited<ReturnType<typeof init>>;
-		try {
-			booted = await init(env);
-		} catch (e) {
-			const err = e as Error;
-			return new Response(`boot failed: ${err.message}\n${err.stack ?? ""}`, {
-				status: 503,
-				headers: { "content-type": "text/plain" },
-			});
-		}
-		const { handler, configured } = booted;
+		const { handler, configured } = await init(env);
 		// wrangler dev rewrites Host to localhost; production keeps the pin.
 		const unpin = env["STELLARC_AUTH_DEV_UNPIN_HOST"] === "1";
 		if (!unpin && request.headers.get("host") !== configured.host)
