@@ -29,6 +29,7 @@
 			"name": "stellarc-gateway-staging",
 			"vars": {
 				"GATEWAY_ORIGIN": "https://stellarc.nevr.cloud",
+				"GATEWAY_OIDC_ISSUER": "https://stellarc-auth.nevr.cloud",
 				"GATEWAY_ISSUER_ORIGIN": "https://stellarc-auth.nevr.cloud"
 			},
 			"hyperdrive": [
