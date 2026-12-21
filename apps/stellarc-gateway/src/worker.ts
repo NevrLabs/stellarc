@@ -40,8 +40,8 @@ const init = (raw: AppEnv) => {
 
 export default {
 	async fetch(request: Request, env: AppEnv): Promise<Response> {
-		// TEMP boot diagnostics — surface the memoized boot rejection as the
-		// response body until production boots clean; then revert this hunk.
+		// TEMP diagnostics — surface boot AND handler rejections as response
+		// bodies until production is clean; then revert this hunk.
 		let booted: Awaited<ReturnType<typeof init>>;
 		try {
 			booted = await init(env);
@@ -58,8 +58,16 @@ export default {
 		if (!unpin && request.headers.get("host") !== configured.host)
 			return new Response("wrong host", { status: 400 });
 		const url = new URL(request.url);
-		return handler(
-			new Request(configured.origin + url.pathname + url.search, request),
-		);
+		try {
+			return await handler(
+				new Request(configured.origin + url.pathname + url.search, request),
+			);
+		} catch (e) {
+			const err = e as Error;
+			return new Response(`handler failed: ${err.message}\n${err.stack ?? ""}`, {
+				status: 503,
+				headers: { "content-type": "text/plain" },
+			});
+		}
 	},
 };
