@@ -32,8 +32,10 @@
 				"GATEWAY_OIDC_ISSUER": "https://stellarc-auth.nevr.cloud",
 				"GATEWAY_ISSUER_ORIGIN": "https://stellarc-auth.nevr.cloud"
 			},
+			// gateway-staging config: origin DSN is the gateway runtime role —
+			// assertRuntimeDatabase rejects any other role as unsafe.
 			"hyperdrive": [
-				{ "binding": "HYPERDRIVE", "id": "a0e4ab94fcac47e18f492373079ea8be" }
+				{ "binding": "HYPERDRIVE", "id": "37370e7a02a64668a3a6b32ea52fae8e" }
 			],
 			"routes": [
 				{ "pattern": "stellarc.nevr.cloud/*", "zone_name": "nevr.cloud" }
