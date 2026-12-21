@@ -2,7 +2,7 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { authApps, Refused, signInEmail } from "./apps";
+import { agentFinalBody, authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
@@ -43,6 +43,48 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 		FROM pg_roles r WHERE r.rolname = current_user`;
 	if (!role || role.unsafe)
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
+	// Agents: disable is final and its metadata paired at the database, and
+	// the runtime role holds exactly the agent privileges the issuer uses.
+	// A database the agent migration has not reached is not ready either.
+	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
+	const [agents] = await sql`
+		SELECT CASE WHEN to_regclass('auth_agent') IS NULL OR to_regclass('auth_agent_role') IS NULL THEN false ELSE
+			has_table_privilege('auth_agent', 'SELECT')
+			AND has_table_privilege('auth_agent', 'INSERT')
+			AND has_column_privilege('auth_agent', 'status', 'UPDATE')
+			AND has_column_privilege('auth_agent', 'disabled_by', 'UPDATE')
+			AND has_column_privilege('auth_agent', 'disabled_at', 'UPDATE')
+			AND NOT has_table_privilege('auth_agent', 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+			AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('auth_agent') AND a.attnum > 0 AND NOT a.attisdropped AND a.attname NOT IN ('status', 'disabled_by', 'disabled_at') AND has_column_privilege('auth_agent', a.attnum, 'UPDATE'))
+			AND has_table_privilege('auth_agent_role', 'SELECT')
+			AND has_table_privilege('auth_agent_role', 'INSERT')
+			AND has_table_privilege('auth_agent_role', 'DELETE')
+			AND NOT has_table_privilege('auth_agent_role', 'TRUNCATE,REFERENCES,TRIGGER')
+			AND NOT has_any_column_privilege('auth_agent_role', 'UPDATE')
+			AND current_setting('session_replication_role') = 'origin'
+			AND NOT has_parameter_privilege('session_replication_role', 'SET')
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_class c WHERE c.oid IN (to_regclass('auth_agent'), to_regclass('auth_agent_role'))
+				AND (has_any_column_privilege(c.oid, 'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
+					OR has_table_privilege(c.oid, 'DELETE WITH GRANT OPTION'))
+			)
+			AND EXISTS (
+				SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+				WHERE t.tgrelid = to_regclass('auth_agent') AND t.tgname = 'auth_agent_final'
+					AND t.tgenabled = 'A' AND t.tgfoid = to_regprocedure('auth_agent_final()')
+					AND t.tgtype = 19 AND t.tgattr = ''::int2vector AND t.tgqual IS NULL
+					AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prosrc = ${agentFinalBody}
+			)
+			AND EXISTS (
+				SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('auth_agent')
+					AND c.conname = 'auth_agent_disabled_paired' AND c.convalidated AND c.contype = 'c'
+					AND pg_get_expr(c.conbin, c.conrelid) = $expr$(((status = 'disabled'::text) = (disabled_by IS NOT NULL)) AND ((status = 'disabled'::text) = (disabled_at IS NOT NULL)))$expr$
+			)
+		END AS ready`;
+	if (!agents?.ready)
+		throw new Error(
+			"Unsafe or incomplete stellarc-auth agent privileges: run the owner migration",
+		);
 }
 
 const escapeHtml = (text: string) =>
@@ -450,7 +492,7 @@ export async function stellarcAuthApp(
 		)?.[1];
 		const org = /^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/ceiling$/.exec(path)?.[1];
 		const agents =
-			/^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/agents(?:\/([A-Za-z0-9_-]{1,64})(\/disable)?)?$/.exec(
+			/^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/agents(?:\/([A-Za-z0-9_-]{1,64})(?:\/(disable|roles|permissions))?)?$/.exec(
 				path,
 			);
 		const context = { kind: "", actor: "anonymous", subject: path, org: "" };
@@ -522,7 +564,7 @@ export async function stellarcAuthApp(
 				return json(await apps.setCeiling(userId, org, data.permissions));
 			}
 			if (agents) {
-				const [, agentOrg, agentId, disable] = agents;
+				const [, agentOrg, agentId, action] = agents;
 				context.kind = "manage.deny";
 				context.org = agentOrg;
 				if (agentId) context.subject = `agent:${agentId}`;
@@ -533,16 +575,37 @@ export async function stellarcAuthApp(
 					const data = await body(request);
 					return json(await apps.createAgent(userId, agentOrg, data.name), 201);
 				}
-				if (agentId && !disable && method === "GET") {
+				if (agentId && !action && method === "GET") {
 					const userId = await session(request);
 					context.actor = userId;
 					return json(await apps.resolveAgent(userId, agentOrg, agentId));
 				}
-				if (agentId && disable && method === "POST") {
+				if (agentId && action === "disable" && method === "POST") {
 					sameOrigin(request);
 					const userId = await session(request);
 					context.actor = userId;
 					return json(await apps.disableAgent(userId, agentOrg, agentId));
+				}
+				if (agentId && action === "roles" && method === "PUT") {
+					sameOrigin(request);
+					const userId = await session(request);
+					context.actor = userId;
+					const data = await body(request);
+					return json(
+						await apps.setAgentRoles(userId, agentOrg, agentId, data.roles),
+					);
+				}
+				if (agentId && action === "permissions" && method === "GET") {
+					const userId = await session(request);
+					context.actor = userId;
+					return json(
+						await apps.agentPermissions(
+							userId,
+							agentOrg,
+							agentId,
+							new URL(request.url).searchParams.get("audience"),
+						),
+					);
 				}
 			}
 			if (path === "/v1/decisions/authorization" && method === "POST") {

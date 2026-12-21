@@ -28,6 +28,14 @@ export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
 
+export const agentFinalBody = `
+BEGIN
+	IF OLD.status = 'disabled' THEN
+		RAISE EXCEPTION 'agent % is disabled for good', OLD.id USING ERRCODE = 'restrict_violation';
+	END IF;
+	RETURN NEW;
+END `;
+
 export const authSchema = `
 CREATE TABLE IF NOT EXISTS auth_app(app text PRIMARY KEY, audience text UNIQUE NOT NULL, client_id text UNIQUE NOT NULL, manifest jsonb, version integer NOT NULL DEFAULT 0 CHECK (version >= 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
 CREATE TABLE IF NOT EXISTS auth_permission(app text NOT NULL REFERENCES auth_app(app) ON DELETE CASCADE, permission text NOT NULL, PRIMARY KEY (app, permission));
@@ -36,6 +44,12 @@ CREATE TABLE IF NOT EXISTS auth_role_grant(org_id text NOT NULL, role text NOT N
 CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), org_id text UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS auth_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, kind text NOT NULL, subject text NOT NULL, detail jsonb NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS auth_agent(id text PRIMARY KEY CHECK (id ~ '^agent_[0-9a-f]{32}$'), org_id text NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), disabled_by text, disabled_at timestamptz, CHECK ((status = 'disabled') = (disabled_by IS NOT NULL AND disabled_at IS NOT NULL)), UNIQUE (org_id, name));
+CREATE TABLE IF NOT EXISTS auth_agent_role(agent_id text NOT NULL REFERENCES auth_agent(id), role text NOT NULL CHECK (role ~ '^[a-z][a-z0-9_-]{0,63}$' AND role <> 'owner'), PRIMARY KEY (agent_id, role));
+ALTER TABLE auth_agent DROP CONSTRAINT IF EXISTS auth_agent_disabled_paired,
+	ADD CONSTRAINT auth_agent_disabled_paired CHECK ((status = 'disabled') = (disabled_by IS NOT NULL) AND (status = 'disabled') = (disabled_at IS NOT NULL));
+CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$${agentFinalBody}$$;
+CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_final();
+ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
 `;
 
 export type OrgPermissions = { id: string; permissions: string[] };
@@ -164,6 +178,32 @@ export function authApps(
 		const [row] = await tx`SELECT 1 FROM organization WHERE id = ${org}`;
 		if (!row) throw new Refused(404, "unknown_org");
 		return org;
+	}
+	/** Held (org, role) pairs → per org: role grants ∩ the app's catalog ∩
+	 * the org ceiling, in the caller's snapshot. Humans and agents alike. */
+	async function granted(
+		tx: Tx,
+		held: string[][],
+		target: string,
+	): Promise<OrgPermissions[]> {
+		const rows = await tx`
+			WITH held(org, role) AS (
+				SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
+			), granted AS (
+				SELECT g.org_id AS org, g.permission
+				FROM auth_role_grant g
+				JOIN held h ON h.org = g.org_id AND h.role = g.role
+			)
+			SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
+			FROM granted x
+			JOIN auth_app a ON a.audience = ${target}
+			WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
+				AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
+			GROUP BY x.org ORDER BY x.org`;
+		return rows.map((row) => ({
+			id: String(row.org),
+			permissions: row.permissions as string[],
+		}));
 	}
 
 	return {
@@ -409,24 +449,7 @@ export function authApps(
 					await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
 				).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
 				await deps.afterMembershipRead?.();
-				const rows = await tx`
-				WITH held(org, role) AS (
-					SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
-				), granted AS (
-					SELECT g.org_id AS org, g.permission
-					FROM auth_role_grant g
-					JOIN held h ON h.org = g.org_id AND h.role = g.role
-				)
-				SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
-				FROM granted x
-				JOIN auth_app a ON a.audience = ${target}
-				WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
-					AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
-				GROUP BY x.org ORDER BY x.org`;
-				return rows.map((row) => ({
-					id: String(row.org),
-					permissions: row.permissions as string[],
-				}));
+				return granted(tx, held, target);
 			};
 			return given
 				? read(given)
@@ -491,6 +514,83 @@ export function authApps(
 				await audit(tx, owner, "agent.disable", `agent:${row.id}`, { org });
 				return agentOut(row);
 			});
+		},
+
+		/** Platform owner only. Replaces the agent's role names in its org;
+		 * the agent row is locked first, so a change and a disable serialize
+		 * and a disabled agent's roles stay as they were. `owner` is a human
+		 * role and never an agent's. */
+		setAgentRoles(actor: unknown, org: string, agentId: string, list: unknown) {
+			if (
+				!Array.isArray(list) ||
+				list.length > MAX_LIST ||
+				list.some(
+					(r) => typeof r !== "string" || !ROLE.test(r) || r === "owner",
+				)
+			)
+				throw new Refused(400, "invalid_role");
+			const next = [...new Set(list as string[])].sort();
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				const [agent] = await tx`
+					SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org} FOR UPDATE`;
+				if (!agent) throw new Refused(404, "unknown_agent");
+				if (agent.status !== "active") throw new Refused(409, "agent_disabled");
+				const previous = (
+					await tx`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`
+				)
+					.map((r) => String(r.role))
+					.sort();
+				for (const role of next)
+					await tx`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
+				await audit(tx, owner, "agent.roles", `agent:${agentId}`, {
+					org,
+					roles: next,
+					previous,
+				});
+				return { id: agentId, org, roles: next };
+			});
+		},
+
+		/** Platform owner only. What an active agent may do through one app,
+		 * right now: its role grants ∩ the app's catalog ∩ the org ceiling.
+		 * The owner, the agent's status, its roles and the grants are read in
+		 * one repeatable-read snapshot; another org's agent is unknown here
+		 * and a disabled one is refused. */
+		agentPermissions(
+			actor: unknown,
+			org: string,
+			agentId: string,
+			requested: unknown,
+		) {
+			const target = audience(requested);
+			return sql.begin(
+				"isolation level repeatable read read only",
+				async (tx) => {
+					await requirePlatformOwner(tx, actor);
+					const [agent] = await tx`
+						SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
+					if (!agent) throw new Refused(404, "unknown_agent");
+					if (agent.status !== "active")
+						throw new Refused(403, "agent_disabled");
+					const held = (
+						await tx`SELECT role FROM auth_agent_role WHERE agent_id = ${agentId} ORDER BY role`
+					).map((r) => String(r.role));
+					await deps.afterMembershipRead?.();
+					const [entry] = await granted(
+						tx,
+						held.map((role) => [org, role]),
+						target,
+					);
+					return {
+						id: agentId,
+						org,
+						audience: target,
+						roles: held,
+						permissions: entry?.permissions ?? [],
+					};
+				},
+			);
 		},
 
 		/** A refusal that is itself the event: its own transaction, so it is

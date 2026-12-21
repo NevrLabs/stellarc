@@ -27,6 +27,8 @@ const RUNTIME = {
 	],
 	// An agent is never deleted, renamed or moved: only disabled.
 	"UPDATE (status, disabled_by, disabled_at)": ["auth_agent"],
+	// An agent's role names are replaced whole, never rewritten in place.
+	"SELECT,INSERT,DELETE": ["auth_agent_role"],
 	SELECT: [
 		'"user"',
 		"account",
@@ -93,7 +95,8 @@ export async function migrateAuth(config: {
 			SELECT 1 FROM pg_catalog.pg_roles r
 			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
 				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
-					OR r.rolcreatedb OR r.rolreplication)`;
+					OR r.rolcreatedb OR r.rolreplication
+					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`;
 		if (privileged)
 			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: a privileged role");
 	}

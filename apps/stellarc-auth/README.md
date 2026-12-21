@@ -28,8 +28,9 @@ and issuing a token never activates an app in the kernel registry
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create and disable, every deny |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, every deny |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
+| `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
 A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
 and its prefix must equal the app id. `auth`, `platform` and `system` are
@@ -90,6 +91,8 @@ admin routes.
 | `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
 | `GET /v1/orgs/:org/agents/:id` | platform owner: the agent if it is active in that org |
 | `POST /v1/orgs/:org/agents/:id/disable` | platform owner: the agent, now disabled |
+| `PUT /v1/orgs/:org/agents/:id/roles` | platform owner: `{ roles }` replaces the agent's role names → `{ id, org, roles }` |
+| `GET /v1/orgs/:org/agents/:id/permissions?audience=<app audience>` | platform owner: `{ id, org, audience, roles, permissions }` for an active agent |
 
 A platform owner is a member of the pinned platform org with the `owner`
 role. Mutations that use a browser session, and sign-in, also require a
@@ -146,13 +149,49 @@ enable route), and the runtime role can change only `status`, `disabled_by` and
 `disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
 is recorded as `manage.deny` with the org.
 
-Next, bounded per-run delegation needs, in order: a role model for agents
-(an agent's grants in its org, still intersected with the app catalog and the
-org ceiling), then a run grant that the Agent Harness asks for on behalf of
-a live user decision: one agent, one org, one run, permissions ⊆ the
-delegating user's live decision ∩ the agent's grants, a short expiry and an
-audit row naming both. Gateways would then resolve that grant through a
-decision endpoint, never a standing agent secret.
+The database enforces the same, for the runtime role too: a trigger refuses
+any change to a disabled agent (`restrict_violation`, so no reactivation and
+no rewritten `disabled_by` / `disabled_at`), and the
+`auth_agent_disabled_paired` check requires each of `disabled_by` and
+`disabled_at` to be set exactly when the agent is disabled. Concurrent
+disables serialize on the row: one succeeds, the other is 409, and one
+`agent.disable` row is written.
+
+### Agent roles
+
+An agent holds role names in its org, set only by the platform owner with
+`PUT /v1/orgs/:org/agents/:id/roles` (session and exact `Origin`). The list
+replaces the agent's roles (`[]` revokes them all) and is recorded as
+`agent.roles` with the new and previous roles, in the same transaction.
+Role names follow the role grant rule; `owner` is a human role and is
+refused, by the route and by the table. The agent row is locked first, so a
+role change behind a concurrent disable sees it: a disabled agent's roles are
+frozen (409 `agent_disabled`). Another org's agent is 404 `unknown_agent`.
+
+What an agent may do through one app is its **role grants ∩ the app's
+catalog ∩ the org ceiling**, from `auth_role_grant` (the same role grants
+members use), computed at each call: a role, grant or ceiling change applies
+to the next resolution. The owner check, the agent's status, its roles and
+the grants are read in one repeatable-read snapshot. A disabled agent is 403
+`agent_disabled`; every 401 and 403 is recorded as `manage.deny`. Agent roles never reach the
+human path: an agent is no member, so `effectivePermissions` and the
+decisions endpoint never see them, and no agent is ever the platform owner.
+Nothing here issues a token or delegates: an agent still holds no credential.
+
+The runtime role gets `SELECT, INSERT, DELETE` on `auth_agent_role` (no
+`UPDATE`). The issuer refuses to start unless the runtime role holds exactly
+the agent privileges above (no `DELETE`, `TRUNCATE`, `TRIGGER` or other
+column `UPDATE` on `auth_agent`; no `UPDATE` or `TRUNCATE` on
+`auth_agent_role`), with no column references or grant options. Startup checks
+that the trigger fires ALWAYS on every update, its function body matches,
+and the paired constraint has the expected validated expression. The runtime
+must use origin mode and cannot have SET on `session_replication_role`.
+
+Next, bounded per-run delegation needs a run grant that the Agent Harness
+asks for on behalf of a live user decision: one agent, one org, one run,
+permissions ⊆ the delegating user's live decision ∩ the agent's grants, a
+short expiry and an audit row naming both. Gateways would then resolve that
+grant through a decision endpoint, never a standing agent secret.
 
 ## Running
 
@@ -192,8 +231,13 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
-An issuer migrated before agents existed needs the owner migration again
-(it adds `auth_agent` and its grants) before the agent routes answer.
+An issuer migrated before agents existed, or before agent roles, needs the
+owner migration again before it starts: it adds `auth_agent`,
+`auth_agent_role`, the final-disable trigger, the paired-metadata check and
+their grants, and re-running it changes nothing. The migration is one
+transaction for the schema: if a stored agent already has only one of
+`disabled_by` / `disabled_at` set, it refuses with nothing changed, and the
+operator repairs that row first.
 
 ## Not built
 
