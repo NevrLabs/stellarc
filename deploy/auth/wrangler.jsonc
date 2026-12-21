@@ -1,7 +1,9 @@
 // stellarc-auth worker: the issuer (Better Auth + OAuth provider + owner
 // apps API). Production serves auth.stellarc.app; staging serves
-// auth.stellarc.nevr.cloud. Secrets are set with wrangler secret put per
-// env — never committed here. See deploy/README.md.
+// stellarc-auth.nevr.cloud (one level under the zone: Universal SSL only
+// covers *.nevr.cloud, so auth.stellarc.nevr.cloud cannot get TLS without
+// Advanced Certificate Manager). Secrets are set with wrangler secret put
+// per env — never committed here. See deploy/README.md.
 {
 	"$schema": "../../node_modules/wrangler/config-schema.json",
 	"name": "stellarc-auth",
@@ -15,17 +17,23 @@
 	"hyperdrive": [
 		{ "binding": "HYPERDRIVE", "id": "5f20160d8cb9471b80340fefe14d60ea" }
 	],
+	"vars": {
+		"STELLARC_AUTH_ORIGIN": "https://auth.stellarc.app"
+	},
 	"routes": [
-		{ "pattern": "auth.stellarc.app", "zone_name": "stellarc.app" }
+		{ "pattern": "auth.stellarc.app/*", "zone_name": "stellarc.app" }
 	],
 	"env": {
 		"staging": {
 			"name": "stellarc-auth-staging",
+			"vars": {
+				"STELLARC_AUTH_ORIGIN": "https://stellarc-auth.nevr.cloud"
+			},
 			"hyperdrive": [
 				{ "binding": "HYPERDRIVE", "id": "37370e7a02a64668a3a6b32ea52fae8e" }
 			],
 			"routes": [
-				{ "pattern": "auth.stellarc.nevr.cloud", "zone_name": "nevr.cloud" }
+				{ "pattern": "stellarc-auth.nevr.cloud/*", "zone_name": "nevr.cloud" }
 			]
 		}
 	}
