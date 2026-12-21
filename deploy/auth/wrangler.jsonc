@@ -29,8 +29,10 @@
 			"vars": {
 				"STELLARC_AUTH_ORIGIN": "https://stellarc-auth.nevr.cloud"
 			},
+			// auth-staging config: origin DSN is the auth runtime role — the
+			// gateway-staging config's role fails assertAuthRuntimeDatabase.
 			"hyperdrive": [
-				{ "binding": "HYPERDRIVE", "id": "37370e7a02a64668a3a6b32ea52fae8e" }
+				{ "binding": "HYPERDRIVE", "id": "a0e4ab94fcac47e18f492373079ea8be" }
 			],
 			"routes": [
 				{ "pattern": "stellarc-auth.nevr.cloud/*", "zone_name": "nevr.cloud" }
