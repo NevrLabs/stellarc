@@ -18,7 +18,13 @@
 	],
 	"vars": {
 		"GATEWAY_ORIGIN": "https://stellarc.app",
-		"GATEWAY_ISSUER_ORIGIN": "https://auth.stellarc.app"
+		"GATEWAY_OIDC_ISSUER": "https://auth.stellarc.app",
+		"GATEWAY_OIDC_CLIENT": "_XVDcl-WzNvwsJJK1RouEw",
+		"GATEWAY_ISSUER_ORIGIN": "https://auth.stellarc.app",
+		"GATEWAY_OIDC_AUTHORIZE": "https://auth.stellarc.app/api/auth/oauth2/authorize",
+		"GATEWAY_OIDC_TOKEN": "https://auth.stellarc.app/api/auth/oauth2/token",
+		"GATEWAY_OIDC_JWKS": "https://auth.stellarc.app/api/auth/jwks",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://maple-ingest.entelechia.cloud"
 	},
 	"routes": [
 		{ "pattern": "stellarc.app/*", "zone_name": "stellarc.app" },
