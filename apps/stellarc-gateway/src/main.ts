@@ -578,10 +578,19 @@ export async function gatewayApp(
 						}),
 					);
 	}
+	// OTel standard "k=v,k=v" pair list; values here are safe token chars
+	// (no percent-encoding round trip needed for the keys we set).
+	const otlpHeaders = Object.fromEntries(
+		(env.OTEL_EXPORTER_OTLP_HEADERS ?? "")
+			.split(",")
+			.map((pair) => pair.split("=", 2))
+			.filter((kv) => kv.length === 2 && kv[0] && kv[1]),
+	);
 	const audit = auditExporter(
 		sql,
 		required("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		(line) => void runtime.runFork(Effect.logError(line)),
+		Object.keys(otlpHeaders).length ? otlpHeaders : undefined,
 	);
 	const auth = gatewayAuth({
 		origin,
