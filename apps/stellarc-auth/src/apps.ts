@@ -28,6 +28,14 @@ export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
 
+export const agentFinalBody = `
+BEGIN
+	IF OLD.status = 'disabled' THEN
+		RAISE EXCEPTION 'agent % is disabled for good', OLD.id USING ERRCODE = 'restrict_violation';
+	END IF;
+	RETURN NEW;
+END `;
+
 export const authSchema = `
 CREATE TABLE IF NOT EXISTS auth_app(app text PRIMARY KEY, audience text UNIQUE NOT NULL, client_id text UNIQUE NOT NULL, manifest jsonb, version integer NOT NULL DEFAULT 0 CHECK (version >= 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
 CREATE TABLE IF NOT EXISTS auth_permission(app text NOT NULL REFERENCES auth_app(app) ON DELETE CASCADE, permission text NOT NULL, PRIMARY KEY (app, permission));
@@ -37,19 +45,11 @@ CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), or
 CREATE TABLE IF NOT EXISTS auth_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, kind text NOT NULL, subject text NOT NULL, detail jsonb NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS auth_agent(id text PRIMARY KEY CHECK (id ~ '^agent_[0-9a-f]{32}$'), org_id text NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), disabled_by text, disabled_at timestamptz, CHECK ((status = 'disabled') = (disabled_by IS NOT NULL AND disabled_at IS NOT NULL)), UNIQUE (org_id, name));
 CREATE TABLE IF NOT EXISTS auth_agent_role(agent_id text NOT NULL REFERENCES auth_agent(id), role text NOT NULL CHECK (role ~ '^[a-z][a-z0-9_-]{0,63}$' AND role <> 'owner'), PRIMARY KEY (agent_id, role));
-DO $$ BEGIN
-	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'auth_agent'::regclass AND conname = 'auth_agent_disabled_paired') THEN
-		ALTER TABLE auth_agent ADD CONSTRAINT auth_agent_disabled_paired CHECK ((status = 'disabled') = (disabled_by IS NOT NULL) AND (status = 'disabled') = (disabled_at IS NOT NULL));
-	END IF;
-END $$;
-CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-	IF OLD.status = 'disabled' THEN
-		RAISE EXCEPTION 'agent % is disabled for good', OLD.id USING ERRCODE = 'restrict_violation';
-	END IF;
-	RETURN NEW;
-END $$;
+ALTER TABLE auth_agent DROP CONSTRAINT IF EXISTS auth_agent_disabled_paired,
+	ADD CONSTRAINT auth_agent_disabled_paired CHECK ((status = 'disabled') = (disabled_by IS NOT NULL) AND (status = 'disabled') = (disabled_at IS NOT NULL));
+CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$${agentFinalBody}$$;
 CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_final();
+ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
 `;
 
 export type OrgPermissions = { id: string; permissions: string[] };

@@ -182,7 +182,10 @@ The runtime role gets `SELECT, INSERT, DELETE` on `auth_agent_role` (no
 `UPDATE`). The issuer refuses to start unless the runtime role holds exactly
 the agent privileges above (no `DELETE`, `TRUNCATE`, `TRIGGER` or other
 column `UPDATE` on `auth_agent`; no `UPDATE` or `TRUNCATE` on
-`auth_agent_role`), the trigger is enabled and the check is validated.
+`auth_agent_role`), with no column references or grant options. Startup checks
+that the trigger fires ALWAYS on every update, its function body matches,
+and the paired constraint has the expected validated expression. The runtime
+must use origin mode and cannot have SET on `session_replication_role`.
 
 Next, bounded per-run delegation needs a run grant that the Agent Harness
 asks for on behalf of a live user decision: one agent, one org, one run,

@@ -2,7 +2,7 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { authApps, Refused, signInEmail } from "./apps";
+import { agentFinalBody, authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
@@ -46,6 +46,7 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 	// Agents: disable is final and its metadata paired at the database, and
 	// the runtime role holds exactly the agent privileges the issuer uses.
 	// A database the agent migration has not reached is not ready either.
+	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
 	const [agents] = await sql`
 		SELECT CASE WHEN to_regclass('auth_agent') IS NULL OR to_regclass('auth_agent_role') IS NULL THEN false ELSE
 			has_table_privilege('auth_agent', 'SELECT')
@@ -60,8 +61,25 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 			AND has_table_privilege('auth_agent_role', 'DELETE')
 			AND NOT has_table_privilege('auth_agent_role', 'TRUNCATE,REFERENCES,TRIGGER')
 			AND NOT has_any_column_privilege('auth_agent_role', 'UPDATE')
-			AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass('auth_agent') AND t.tgname = 'auth_agent_final' AND t.tgenabled IN ('O', 'A') AND t.tgfoid = to_regprocedure('auth_agent_final()'))
-			AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('auth_agent') AND c.conname = 'auth_agent_disabled_paired' AND c.convalidated)
+			AND current_setting('session_replication_role') = 'origin'
+			AND NOT has_parameter_privilege('session_replication_role', 'SET')
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_class c WHERE c.oid IN (to_regclass('auth_agent'), to_regclass('auth_agent_role'))
+				AND (has_any_column_privilege(c.oid, 'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
+					OR has_table_privilege(c.oid, 'DELETE WITH GRANT OPTION'))
+			)
+			AND EXISTS (
+				SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+				WHERE t.tgrelid = to_regclass('auth_agent') AND t.tgname = 'auth_agent_final'
+					AND t.tgenabled = 'A' AND t.tgfoid = to_regprocedure('auth_agent_final()')
+					AND t.tgtype = 19 AND t.tgattr = ''::int2vector AND t.tgqual IS NULL
+					AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prosrc = ${agentFinalBody}
+			)
+			AND EXISTS (
+				SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('auth_agent')
+					AND c.conname = 'auth_agent_disabled_paired' AND c.convalidated AND c.contype = 'c'
+					AND pg_get_expr(c.conbin, c.conrelid) = $expr$(((status = 'disabled'::text) = (disabled_by IS NOT NULL)) AND ((status = 'disabled'::text) = (disabled_at IS NOT NULL)))$expr$
+			)
 		END AS ready`;
 	if (!agents?.ready)
 		throw new Error(

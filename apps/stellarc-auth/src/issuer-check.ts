@@ -3772,6 +3772,41 @@ try {
 		},
 	);
 
+	async function replicationGuard(db: typeof runtime, id: string) {
+		await owner.unsafe(
+			`GRANT SET ON PARAMETER session_replication_role TO "${roleName}"`,
+		);
+		try {
+			assert.match(
+				await readiness(db),
+				/agent privileges/,
+				"refuse replication SET privilege",
+			);
+			assert.equal(
+				await sqlState(() =>
+					db.begin(async (tx) => {
+						await tx`SET LOCAL session_replication_role = replica`;
+						await tx`UPDATE auth_agent SET status='active', disabled_by=NULL, disabled_at=NULL WHERE id=${id}`;
+					}),
+				),
+				"23001",
+				"terminal disable survives replica mode",
+			);
+			await assert.rejects(
+				migrate(),
+				/privileged role/,
+				"migration refuses replication SET privilege",
+			);
+		} finally {
+			await owner.unsafe(
+				`REVOKE SET ON PARAMETER session_replication_role FROM "${roleName}"`,
+			);
+		}
+	}
+	await scenario("agent-replication-guard", () =>
+		replicationGuard(runtime, runnerId),
+	);
+
 	await scenario(
 		"agent-readiness-refuses-missing-or-excess-agent-privileges",
 		async () => {
@@ -3795,6 +3830,20 @@ try {
 				"a migrated database is ready",
 			);
 			const r = `"${roleName}"`;
+			await owner.unsafe(
+				`ALTER ROLE ${r} SET session_replication_role = replica`,
+			);
+			const replica = postgres(runtimeDsn, { max: 1 });
+			try {
+				assert.match(
+					await readiness(replica),
+					/agent privileges/,
+					"refuse a replica session even without SET",
+				);
+			} finally {
+				await replica.end();
+				await owner.unsafe(`ALTER ROLE ${r} RESET session_replication_role`);
+			}
 			for (const [label, change, undo] of [
 				[
 					"DELETE on auth_agent",
@@ -3832,9 +3881,59 @@ try {
 					`REVOKE UPDATE (role) ON auth_agent_role FROM ${r}`,
 				],
 				[
+					"ordinary trigger",
+					"ALTER TABLE auth_agent ENABLE TRIGGER auth_agent_final",
+					"",
+				],
+				[
+					"conditional trigger",
+					"CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW WHEN (false) EXECUTE FUNCTION auth_agent_final(); ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final",
+					"",
+				],
+				[
+					"ineffective function",
+					"CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
+					"",
+				],
+				[
+					"ineffective constraint",
+					"ALTER TABLE auth_agent DROP CONSTRAINT auth_agent_disabled_paired, ADD CONSTRAINT auth_agent_disabled_paired CHECK (true)",
+					"",
+				],
+				[
+					"REFERENCES (id) on auth_agent",
+					`GRANT REFERENCES (id) ON auth_agent TO ${r}`,
+					`REVOKE REFERENCES (id) ON auth_agent FROM ${r}`,
+				],
+				[
+					"SELECT (id) WITH GRANT OPTION on auth_agent",
+					`GRANT SELECT (id) ON auth_agent TO ${r} WITH GRANT OPTION`,
+					`REVOKE GRANT OPTION FOR SELECT (id) ON auth_agent FROM ${r}`,
+				],
+				[
+					"INSERT WITH GRANT OPTION on auth_agent",
+					`GRANT INSERT ON auth_agent TO ${r} WITH GRANT OPTION`,
+					`REVOKE GRANT OPTION FOR INSERT ON auth_agent FROM ${r}`,
+				],
+				[
+					"REFERENCES (role) on auth_agent_role",
+					`GRANT REFERENCES (role) ON auth_agent_role TO ${r}`,
+					`REVOKE REFERENCES (role) ON auth_agent_role FROM ${r}`,
+				],
+				[
+					"SELECT (role) WITH GRANT OPTION on auth_agent_role",
+					`GRANT SELECT (role) ON auth_agent_role TO ${r} WITH GRANT OPTION`,
+					`REVOKE GRANT OPTION FOR SELECT (role) ON auth_agent_role FROM ${r}`,
+				],
+				[
+					"INSERT WITH GRANT OPTION on auth_agent_role",
+					`GRANT INSERT ON auth_agent_role TO ${r} WITH GRANT OPTION`,
+					`REVOKE GRANT OPTION FOR INSERT ON auth_agent_role FROM ${r}`,
+				],
+				[
 					"the final-disable trigger switched off",
 					"ALTER TABLE auth_agent DISABLE TRIGGER auth_agent_final",
-					"ALTER TABLE auth_agent ENABLE TRIGGER auth_agent_final",
+					"ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final",
 				],
 				[
 					"the paired-metadata constraint missing",
@@ -3879,7 +3978,7 @@ try {
 				);
 			} finally {
 				await owner.unsafe(
-					"ALTER TABLE auth_agent ENABLE TRIGGER auth_agent_final",
+					"ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final",
 				);
 			}
 			// Idempotent on this database: the same grants, one of each guard.
@@ -3911,13 +4010,12 @@ try {
 	await scenario(
 		"agent-schema-upgrades-a-554-database-in-place",
 		async () => {
-			const name = "agent_upgrade";
+			const name = `agent_upgrade_${crypto.randomUUID().replaceAll("-", "")}`;
 			const at = (dsn: string) => {
 				const url = new URL(dsn);
 				url.pathname = `/${name}`;
 				return url.toString();
 			};
-			await owner.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
 			await owner.unsafe(`CREATE DATABASE ${name}`);
 			const owner2 = postgres(at(ownerDsn), { max: 2, onnotice: () => {} });
 			const runtime2 = postgres(at(runtimeDsn), { max: 2, onnotice: () => {} });
@@ -3963,6 +4061,7 @@ try {
 				// The operator repairs the row; the upgrade then lands, and again.
 				await owner2`UPDATE auth_agent SET disabled_by=NULL WHERE id=${split}`;
 				await upgrade();
+				await replicationGuard(runtime2, gone);
 				const granted = await agentGrants(owner2);
 				await upgrade();
 				assert.deepEqual(
