@@ -22,7 +22,8 @@
 # Vehicle: PR #528 (NEVR-1177 effect/v4 security fold; the #391 one-vehicle
 # ruling). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
 # NEVR-1218 (better-auth 1.7.31 family + the @aws-sdk pair),
-# NEVR-1239 (knip 6.57.0 KNIP_VERSION lockstep + nodemailer 10.6.8).
+# NEVR-1239 (knip 6.57.0 KNIP_VERSION lockstep + nodemailer 10.6.8),
+# NEVR-1252 (@tanstack/react-hotkeys 1.1.0 + hono-openapi 1.6.1).
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -47,3 +48,8 @@ manifest	NEVR-1239	package.json	nodemailer	10.6.7	10.6.8
 lock	NEVR-1239	"knip"
 lock	NEVR-1239	"nodemailer"
 lock	NEVR-1239	"globster"
+manifest	NEVR-1252	apps/web/package.json	@tanstack/react-hotkeys	1.0.1	1.1.0
+manifest	NEVR-1252	package.json	hono-openapi	1.6.0	1.6.1
+lock	NEVR-1252	"@tanstack/react-hotkeys"
+lock	NEVR-1252	"@tanstack/hotkeys"
+lock	NEVR-1252	"hono-openapi"
