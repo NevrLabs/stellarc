@@ -697,7 +697,7 @@ export async function stellarcAuthApp(
 	};
 }
 
-if (import.meta.main) {
+if (import.meta.main && typeof Bun !== "undefined") {
 	const app = await stellarcAuthApp();
 	const configured = new URL(required(process.env, "STELLARC_AUTH_ORIGIN"));
 	// Only the loopback ingress may translate HTTP transport to the pinned

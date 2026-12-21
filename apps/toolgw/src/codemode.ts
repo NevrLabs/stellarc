@@ -67,7 +67,11 @@ export const codeLimits = Object.freeze({
 	valueBytes: 65_536,
 	logBytes: 16_384,
 });
-const engine = newQuickJSWASMModuleFromVariant(variant);
+// Lazy: the QuickJS WASM module instantiates asynchronously, which the
+// workerd runtime forbids at global scope (and which is pointless before
+// the first code-mode call). Memoized on first use.
+let enginePromise: ReturnType<typeof newQuickJSWASMModuleFromVariant> | undefined;
+const getEngine = () => (enginePromise ??= newQuickJSWASMModuleFromVariant(variant));
 const bytes = (text: string) => Buffer.byteLength(text);
 
 // Runs before user code; private bindings stay inside the IIFE closure.
@@ -160,7 +164,7 @@ async function runProgram(
 	if (typeof code !== "string" || code.length > codeLimits.sourceChars)
 		return fail("source_too_large");
 	const byPath = new Map(tools.map((t) => [t.path, t]));
-	const runtime = (await engine).newRuntime();
+	const runtime = (await getEngine()).newRuntime();
 	const abort = new AbortController();
 	const stop = () => abort.abort();
 	parent.addEventListener("abort", stop, { once: true });

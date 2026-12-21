@@ -13,6 +13,9 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 
+import consoleCss from "./console.css" with { type: "text" };
+import consoleHtml from "./console.html" with { type: "text" };
+import consoleJs from "./console.js" with { type: "text" };
 import { Pool } from "pg";
 import postgres, { type Row } from "postgres";
 import { auditExporter } from "../../../packages/core-auth/src/audit";
@@ -1043,17 +1046,17 @@ export async function gatewayApp(
 		}
 		if (url.pathname === "/" && request.method === "GET")
 			return new Response(
-				await Bun.file(new URL("./console.html", import.meta.url)).text(),
+				consoleHtml,
 				{ headers: { ...headers, "content-type": "text/html; charset=utf-8" } },
 			);
 		if (url.pathname === "/console.js" && request.method === "GET")
 			return new Response(
-				await Bun.file(new URL("./console.js", import.meta.url)).text(),
+				consoleJs,
 				{ headers: { ...headers, "content-type": "text/javascript" } },
 			);
 		if (url.pathname === "/console.css" && request.method === "GET")
 			return new Response(
-				await Bun.file(new URL("./console.css", import.meta.url)).text(),
+				consoleCss,
 				{ headers: { ...headers, "content-type": "text/css" } },
 			);
 		if (stopping || active >= 8) {
@@ -2163,7 +2166,7 @@ export async function gatewayApp(
 		},
 	};
 }
-if (import.meta.main) {
+if (import.meta.main && typeof Bun !== "undefined") {
 	const app = await gatewayApp();
 	const gatewayOrigin = process.env.GATEWAY_ORIGIN;
 	if (typeof gatewayOrigin !== "string")

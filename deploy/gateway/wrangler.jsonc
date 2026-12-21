@@ -1,0 +1,34 @@
+// stellarc-gateway worker: toolgw (MCP + approvals) + llmgw (model shares,
+// streaming chat). Production serves stellarc.app; staging serves
+// stellarc.nevr.cloud. The OAuth callback lands here
+// (<gateway origin>/oauth/callback). Secrets via wrangler secret put —
+// never committed. See deploy/README.md.
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "stellarc-gateway",
+	"main": "../../apps/stellarc-gateway/src/worker.ts",
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": { "enabled": true, "head_sampling_rate": 1 },
+	"workers_dev": false,
+	// Production: created with
+	//   wrangler hyperdrive create stellarc-gateway-pg --connection-string "$GW_PG_URL"
+	"hyperdrive": [
+		{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID" }
+	],
+	"routes": [
+		{ "pattern": "stellarc.app", "zone_name": "stellarc.app" },
+		{ "pattern": "www.stellarc.app", "zone_name": "stellarc.app" }
+	],
+	"env": {
+		"staging": {
+			"name": "stellarc-gateway-staging",
+			"hyperdrive": [
+				{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_STAGING_HYPERDRIVE_ID" }
+			],
+			"routes": [
+				{ "pattern": "stellarc.nevr.cloud", "zone_name": "nevr.cloud" }
+			]
+		}
+	}
+}

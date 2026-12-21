@@ -1,0 +1,6 @@
+# copy to .dev.vars for wrangler dev (never committed)
+STELLARC_AUTH_ORIGIN=https://auth.stellarc.app
+STELLARC_AUTH_DATABASE_URL=postgres://<runtime-role>:<password>@127.0.0.1:5432/stellarc_auth
+STELLARC_AUTH_SECRET=<32+ chars>
+STELLARC_AUTH_PLATFORM_ORG=acme
+STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime
