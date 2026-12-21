@@ -1,0 +1,272 @@
+// Imported only by issuer-check. No issuer route, production DDL or configuration.
+import { createPublicKey, verify } from "node:crypto";
+import type { JWTPayload } from "jose";
+import type { Sql, TransactionSql } from "postgres";
+import { z } from "zod";
+import { type authApps, Refused, readActiveAgent, roles } from "./apps";
+
+const jwt = z.string().min(1).max(4096);
+const command = z.discriminatedUnion("action", [
+	z.strictObject({
+		action: z.literal("issue"),
+		id: z.uuid(),
+		machine: jwt,
+		user: jwt,
+	}),
+	z.strictObject({
+		action: z.literal("consume"),
+		id: z.uuid(),
+		machine: jwt,
+		proof: z.string().max(128),
+		operation: z.string(),
+	}),
+	z.strictObject({ action: z.literal("revoke"), id: z.uuid(), token: jwt }),
+]);
+
+function requireGrant(ok: unknown, reason: string): asserts ok {
+	if (!ok) throw new Refused(403, reason);
+}
+
+async function session(tx: TransactionSql, sub: string, sid: string) {
+	const [live] =
+		await tx`SELECT s."expiresAt" AS until FROM session s JOIN "user" u ON u.id=s."userId"
+ WHERE s.id=${sid} AND u.id=${sub} AND s."expiresAt">clock_timestamp() AND u.banned IS NOT TRUE`;
+	requireGrant(live, "session");
+	return new Date(live.until).getTime();
+}
+
+export function fixtureRunGrants(
+	sql: Sql,
+	apps: ReturnType<typeof authApps>,
+	verifyAccessToken: (token: string) => Promise<JWTPayload>,
+	options: {
+		fixture: true;
+		origin: string;
+		afterEligibility?: () => Promise<void>;
+	},
+) {
+	requireGrant(options.fixture === true, "fixture_only");
+	async function token(value: string) {
+		const claims = await verifyAccessToken(value).catch(() => null);
+		requireGrant(
+			claims &&
+				typeof claims.exp === "number" &&
+				typeof claims.jti === "string" &&
+				claims.jti,
+			"token",
+		);
+		return claims;
+	}
+	function binding(c: JWTPayload, client: string, audience: string) {
+		const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
+		requireGrant(
+			c.azp === client &&
+				c.client_id === client &&
+				aud.includes(audience) &&
+				aud.every(
+					(a) =>
+						a === audience ||
+						a === `${options.origin}/api/auth/oauth2/userinfo`,
+				),
+			"binding",
+		);
+	}
+	return async (value: z.input<typeof command>) => {
+		let actor = "unverified";
+		let subject = "unknown";
+		const detail: Record<string, unknown> = {};
+		try {
+			const parsed = command.safeParse(value);
+			requireGrant(parsed.success, "command");
+			const input = parsed.data;
+			detail.action = input.action;
+			detail.id = input.id;
+			const caller = await token(
+				input.action === "revoke" ? input.token : input.machine,
+			);
+			const user = input.action === "issue" ? await token(input.user) : null;
+			const target = input.action === "consume";
+			const revoke = input.action === "revoke";
+			return await sql.begin("isolation level repeatable read", async (tx) => {
+				// Updating the same row fences all contenders, including two issuers.
+				// A stale waiter gets 40001; never retry an uncertain spend.
+				const key =
+					input.action === "issue"
+						? tx`assignment=${input.id}`
+						: target
+							? tx`locator=${input.id}`
+							: tx`(assignment=${input.id} OR locator=${input.id})`;
+				const [r] = await tx`SELECT * FROM fixture_run WHERE ${key} FOR UPDATE`;
+				requireGrant(r, "unknown");
+				const {
+					assignment,
+					locator,
+					agent,
+					org,
+					sponsor,
+					run,
+					attempt,
+					runtime,
+					source,
+					source_aud,
+					target: gateway,
+					target_aud,
+					operation,
+				} = r;
+				subject = `user:${sponsor}`;
+				Object.assign(detail, {
+					assignment,
+					locator,
+					agent,
+					org,
+					run,
+					attempt,
+					runtime,
+					source,
+					gateway,
+					operation,
+				});
+				const client = target ? gateway : source;
+				binding(caller, client, target ? target_aud : source_aud);
+				if (!revoke || caller.sid === undefined) {
+					requireGrant(
+						caller.sub === client &&
+							caller.sid === undefined &&
+							caller.scope === "apps:register",
+						"machine",
+					);
+					actor = `client:${client}`;
+				}
+				const [registered] =
+					await tx`SELECT count(DISTINCT a.app)::int AS n FROM auth_app a
+ JOIN "oauthClient" c ON c."clientId"=a.client_id AND c.disabled=false
+ JOIN "oauthResource" o ON o.identifier=a.audience AND o.disabled=false
+ JOIN "oauthClientResource" l ON l."clientId"=a.client_id AND l."resourceId"=a.audience
+ WHERE (a.app,a.client_id,a.audience) = ('harness',${source},${source_aud})
+ OR (NOT ${revoke} AND (a.app,a.client_id,a.audience) = ('gateway',${gateway},${target_aud}))`;
+				requireGrant(registered.n === (revoke ? 1 : 2), "registration");
+				if (!revoke || caller.sid === undefined) {
+					const [allowed] =
+						await tx`SELECT 1 FROM fixture_pair WHERE source=${source} AND target=${gateway}`;
+					requireGrant(allowed, "pair");
+				}
+				requireGrant(
+					r.state === (input.action === "issue" ? "pending" : "issued") ||
+						(revoke && r.state === "pending"),
+					"terminal",
+				);
+				let deadline = Number(caller.exp) * 1000;
+				if (revoke && caller.sid !== undefined) {
+					requireGrant(
+						typeof caller.sub === "string" &&
+							typeof caller.sid === "string" &&
+							caller.scope === "openid",
+						"user",
+					);
+					deadline = Math.min(
+						deadline,
+						await session(tx, caller.sub, caller.sid),
+					);
+					actor = `user:${caller.sub}`;
+					if (caller.sub !== sponsor) {
+						const [member] =
+							await tx`SELECT m.role FROM member m JOIN auth_platform p ON p.org_id=m."organizationId" WHERE m."userId"=${caller.sub}`;
+						requireGrant(
+							member && roles(member.role).includes("owner"),
+							"revoker",
+						);
+					}
+				}
+				let sid = r.sid;
+				let expires = r.expires as Date | null;
+				let id = locator as string | null;
+				if (!revoke) {
+					if (user) {
+						binding(user, source, source_aud);
+						requireGrant(
+							typeof user.sid === "string" && user.scope === "openid",
+							"user",
+						);
+						requireGrant(user.sub === sponsor, "sponsor");
+						sid = user.sid;
+					}
+					if (input.action === "consume") {
+						requireGrant(input.operation === operation, "operation");
+						const key = createPublicKey({
+							format: "jwk",
+							key: { kty: "OKP", crv: "Ed25519", x: r.public_key },
+						});
+						const message = JSON.stringify([
+							"fixture/status/v1",
+							locator,
+							assignment,
+							run,
+							attempt,
+							runtime,
+							agent,
+							org,
+							sponsor,
+							gateway,
+							target_aud,
+							operation,
+						]);
+						requireGrant(
+							verify(
+								null,
+								Buffer.from(message),
+								key,
+								Buffer.from(input.proof, "base64url"),
+							),
+							"proof",
+						);
+						actor = `agent:${agent}`;
+					}
+					const until = await session(tx, sponsor, sid);
+					await options.afterEligibility?.();
+					const has = async (aud: string, permission: string) =>
+						(await apps.effectivePermissions(sponsor, aud, tx)).some(
+							(x) => x.id === org && x.permissions.includes(permission),
+						);
+					requireGrant(
+						await has(source_aud, "harness:gateway:delegate"),
+						"delegate",
+					);
+					requireGrant(await has(target_aud, operation), "human");
+					const active = await readActiveAgent(tx, org, agent, target_aud);
+					requireGrant(active.permissions.includes(operation), "agent");
+					const limit = Math.min(
+						+r.lease,
+						until,
+						user ? Number(user.exp) * 1000 : +r.expires,
+					);
+					if (user) {
+						expires = new Date(Math.min(limit, Date.now() + 30_000));
+						id = crypto.randomUUID();
+						detail.locator = id;
+					}
+					deadline = Math.min(deadline, limit, Number(expires));
+				}
+				const state = revoke ? "revoked" : target ? "spent" : "issued";
+				const [changed] =
+					await tx`UPDATE fixture_run SET state=${state}, locator=${id}, expires=${expires}, sid=${sid}
+ WHERE assignment=${assignment} AND clock_timestamp()<${new Date(deadline)} RETURNING state`;
+				requireGrant(changed, "expired");
+				await tx`INSERT INTO auth_audit(actor,kind,subject,detail) VALUES (${actor},${`run.${input.action}`},${subject},${tx.json(detail as never)})`;
+				requireGrant(Date.now() < deadline, "expired");
+				return { id: id ?? assignment, expires: expires ?? new Date(0) };
+			});
+		} catch (e) {
+			const error =
+				e instanceof Refused
+					? e
+					: (e as { code?: string })?.code === "40001"
+						? new Refused(409, "conflict")
+						: new Refused(503, "unavailable");
+			await apps.record("run.deny", actor, subject, {
+				...detail,
+				reason: error.reason,
+			});
+			throw error;
+		}
+	};
+}

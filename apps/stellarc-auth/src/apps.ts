@@ -136,6 +136,64 @@ function redirect(value: unknown): string {
 	return value;
 }
 
+/** Held (org, role) pairs → per org: role grants ∩ the app's catalog ∩
+ * the org ceiling, in the caller's snapshot. Humans and agents alike. */
+async function granted(
+	tx: Tx,
+	held: string[][],
+	target: string,
+): Promise<OrgPermissions[]> {
+	const rows = await tx`
+		WITH held(org, role) AS (
+			SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
+		), granted AS (
+			SELECT g.org_id AS org, g.permission
+			FROM auth_role_grant g
+			JOIN held h ON h.org = g.org_id AND h.role = g.role
+		)
+		SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
+		FROM granted x
+		JOIN auth_app a ON a.audience = ${target}
+		WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
+			AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
+		GROUP BY x.org ORDER BY x.org`;
+	return rows.map((row) => ({
+		id: String(row.org),
+		permissions: row.permissions as string[],
+	}));
+}
+
+/** Internal reader, not an authorization boundary. Caller must authorize the
+ * lookup and pass its own snapshot. */
+export async function readActiveAgent(
+	tx: TransactionSql,
+	org: string,
+	agentId: string,
+	target: string,
+	afterMembershipRead?: () => Promise<void>,
+) {
+	const [agent] = await tx`
+		SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
+	if (!agent) throw new Refused(404, "unknown_agent");
+	if (agent.status !== "active") throw new Refused(403, "agent_disabled");
+	const held = (
+		await tx`SELECT role FROM auth_agent_role WHERE agent_id = ${agentId} ORDER BY role`
+	).map((r) => String(r.role));
+	await afterMembershipRead?.();
+	const [entry] = await granted(
+		tx,
+		held.map((role) => [org, role]),
+		target,
+	);
+	return {
+		id: agentId,
+		org,
+		audience: target,
+		roles: held,
+		permissions: entry?.permissions ?? [],
+	};
+}
+
 export function authApps(
 	sql: Sql,
 	deps: {
@@ -178,32 +236,6 @@ export function authApps(
 		const [row] = await tx`SELECT 1 FROM organization WHERE id = ${org}`;
 		if (!row) throw new Refused(404, "unknown_org");
 		return org;
-	}
-	/** Held (org, role) pairs → per org: role grants ∩ the app's catalog ∩
-	 * the org ceiling, in the caller's snapshot. Humans and agents alike. */
-	async function granted(
-		tx: Tx,
-		held: string[][],
-		target: string,
-	): Promise<OrgPermissions[]> {
-		const rows = await tx`
-			WITH held(org, role) AS (
-				SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
-			), granted AS (
-				SELECT g.org_id AS org, g.permission
-				FROM auth_role_grant g
-				JOIN held h ON h.org = g.org_id AND h.role = g.role
-			)
-			SELECT x.org, array_agg(DISTINCT x.permission ORDER BY x.permission) AS permissions
-			FROM granted x
-			JOIN auth_app a ON a.audience = ${target}
-			WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
-				AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
-			GROUP BY x.org ORDER BY x.org`;
-		return rows.map((row) => ({
-			id: String(row.org),
-			permissions: row.permissions as string[],
-		}));
 	}
 
 	return {
@@ -568,27 +600,13 @@ export function authApps(
 				"isolation level repeatable read read only",
 				async (tx) => {
 					await requirePlatformOwner(tx, actor);
-					const [agent] = await tx`
-						SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
-					if (!agent) throw new Refused(404, "unknown_agent");
-					if (agent.status !== "active")
-						throw new Refused(403, "agent_disabled");
-					const held = (
-						await tx`SELECT role FROM auth_agent_role WHERE agent_id = ${agentId} ORDER BY role`
-					).map((r) => String(r.role));
-					await deps.afterMembershipRead?.();
-					const [entry] = await granted(
+					return readActiveAgent(
 						tx,
-						held.map((role) => [org, role]),
-						target,
-					);
-					return {
-						id: agentId,
 						org,
-						audience: target,
-						roles: held,
-						permissions: entry?.permissions ?? [],
-					};
+						agentId,
+						target,
+						deps.afterMembershipRead,
+					);
 				},
 			);
 		},
