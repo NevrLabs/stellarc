@@ -31,7 +31,11 @@
 				"GATEWAY_ORIGIN": "https://stellarc.nevr.cloud",
 				"GATEWAY_OIDC_ISSUER": "https://stellarc-auth.nevr.cloud",
 				"GATEWAY_OIDC_CLIENT": "4XFOt2Jr_PRyps6Bk7Zzmw",
-				"GATEWAY_ISSUER_ORIGIN": "https://stellarc-auth.nevr.cloud"
+				"GATEWAY_ISSUER_ORIGIN": "https://stellarc-auth.nevr.cloud",
+				"GATEWAY_OIDC_AUTHORIZE": "https://stellarc-auth.nevr.cloud/api/auth/oauth2/authorize",
+				"GATEWAY_OIDC_TOKEN": "https://stellarc-auth.nevr.cloud/api/auth/oauth2/token",
+				"GATEWAY_OIDC_JWKS": "https://stellarc-auth.nevr.cloud/api/auth/jwks",
+				"OTEL_EXPORTER_OTLP_ENDPOINT": "http://192.168.5.110/v1"
 			},
 			// gateway-staging config: origin DSN is the gateway runtime role —
 			// assertRuntimeDatabase rejects any other role as unsafe.
