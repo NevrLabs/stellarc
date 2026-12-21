@@ -13,7 +13,7 @@
 	// Production: created with
 	//   wrangler hyperdrive create stellarc-auth-pg --connection-string "$AUTH_PG_URL"
 	"hyperdrive": [
-		{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID" }
+		{ "binding": "HYPERDRIVE", "id": "5f20160d8cb9471b80340fefe14d60ea" }
 	],
 	"routes": [
 		{ "pattern": "auth.stellarc.app", "zone_name": "stellarc.app" }
@@ -22,7 +22,7 @@
 		"staging": {
 			"name": "stellarc-auth-staging",
 			"hyperdrive": [
-				{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_STAGING_HYPERDRIVE_ID" }
+				{ "binding": "HYPERDRIVE", "id": "37370e7a02a64668a3a6b32ea52fae8e" }
 			],
 			"routes": [
 				{ "pattern": "auth.stellarc.nevr.cloud", "zone_name": "nevr.cloud" }
