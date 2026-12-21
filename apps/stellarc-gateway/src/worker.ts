@@ -40,34 +40,14 @@ const init = (raw: AppEnv) => {
 
 export default {
 	async fetch(request: Request, env: AppEnv): Promise<Response> {
-		// TEMP diagnostics — surface boot AND handler rejections as response
-		// bodies until production is clean; then revert this hunk.
-		let booted: Awaited<ReturnType<typeof init>>;
-		try {
-			booted = await init(env);
-		} catch (e) {
-			const err = e as Error;
-			return new Response(`boot failed: ${err.message}\n${err.stack ?? ""}`, {
-				status: 503,
-				headers: { "content-type": "text/plain" },
-			});
-		}
-		const { handler, configured } = booted;
+		const { handler, configured } = await init(env);
 		// wrangler dev rewrites Host to localhost; production keeps the pin.
 		const unpin = env["GATEWAY_DEV_UNPIN_HOST"] === "1";
 		if (!unpin && request.headers.get("host") !== configured.host)
 			return new Response("wrong host", { status: 400 });
 		const url = new URL(request.url);
-		try {
-			return await handler(
-				new Request(configured.origin + url.pathname + url.search, request),
-			);
-		} catch (e) {
-			const err = e as Error;
-			return new Response(`handler failed: ${err.message}\n${err.stack ?? ""}`, {
-				status: 503,
-				headers: { "content-type": "text/plain" },
-			});
-		}
+		return handler(
+			new Request(configured.origin + url.pathname + url.search, request),
+		);
 	},
 };
