@@ -2,7 +2,7 @@ name: deploy
 
 on:
   push:
-    branches: [effect/v4, feat/deploy-workerd]
+    branches: [main, effect/v4, feat/deploy-workerd]
   workflow_dispatch:
     inputs:
       environment:
@@ -29,21 +29,20 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      # deploy/ configs: top-level = production, env.staging = staging
-      # (top-level worker names stellarc-gateway / stellarc-auth carry the
-      # production routes and prod Hyperdrive ids; env.staging deploys
-      # -staging workers on the nevr.cloud routes).
-      - name: Deploy ${{ matrix.app }} (staging)
-        if: github.ref != 'refs/heads/effect/v4' || inputs.environment == 'staging'
+      # deploy/ configs: top-level = production (stellarc.app), env.staging =
+      # preview (nevr.cloud). Production fires on main pushes and manual
+      # dispatch with environment=production; everything else is staging.
+      - name: Deploy ${{ matrix.app }} (production)
+        if: github.ref == 'refs/heads/main' || inputs.environment == 'production'
         working-directory: deploy/${{ matrix.app }}
-        run: bunx wrangler deploy --env staging
+        run: bunx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Deploy ${{ matrix.app }} (production)
-        if: github.ref == 'refs/heads/effect/v4' && inputs.environment != 'staging'
+      - name: Deploy ${{ matrix.app }} (staging)
+        if: github.ref != 'refs/heads/main' && inputs.environment != 'production'
         working-directory: deploy/${{ matrix.app }}
-        run: bunx wrangler deploy
+        run: bunx wrangler deploy --env staging
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
