@@ -187,11 +187,39 @@ that the trigger fires ALWAYS on every update, its function body matches,
 and the paired constraint has the expected validated expression. The runtime
 must use origin mode and cannot have SET on `session_replication_role`.
 
-Next, bounded per-run delegation needs a run grant that the Agent Harness
-asks for on behalf of a live user decision: one agent, one org, one run,
-permissions ⊆ the delegating user's live decision ∩ the agent's grants, a
-short expiry and an audit row naming both. Gateways would then resolve that
-grant through a decision endpoint, never a standing agent secret.
+### One-shot status grant (disposable issuer check only)
+
+Only `issuer-check.ts` creates the two fixture tables and opts into
+`run-grant-fixture.ts`. There is no route, environment switch, production
+migration, Gateway admission, delegated token or second budget. Run it with
+`bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer` on a test host.
+
+The database owner supplies a permitted client pair and one assignment per
+run attempt: sponsor, org, agent, runtime and unique ephemeral Ed25519 key,
+lease, Harness and Gateway clients and audiences, and `gateway:mcp:status`.
+Harness presents its machine and sponsor access tokens to Auth only. Issue
+and consume require the live pair, registered clients and resource links,
+`harness:gateway:delegate` for the sponsor and the operation for both the
+sponsor and active agent. `apps:register` identifies the machine scope; it
+confers no delegation. Every decision takes a fresh repeatable-read snapshot.
+Policy changes affect the next snapshot, not calls already in flight.
+
+The locator is not authority. Consume requires the target machine and a
+signature over the grant, assignment, run, attempt, runtime, identities,
+target and operation. The window ends at the earliest of 30 seconds, the
+original user token, session and lease. A live sponsor, platform owner or
+permitted Harness can cancel by assignment or grant. A row lock serializes
+changes; spent and revoked are final. A simultaneous loser may get a conflict;
+retry a cancellation against fresh state. Never refund a lost spend reply.
+This proves one committed authorization, not exactly-once execution.
+
+The runtime has read-only assignment bindings and pair policy; a trigger
+limits state transitions. As with issuer policy writes, Auth code is trusted
+to authenticate callers and audit changes; the SQL role alone is not a
+security boundary against a compromised issuer. Denials are recorded after
+rollback; an audit outage fails closed. Before real use, establish trusted
+assignment and runtime identity, key custody, end-of-run cancellation,
+issuer pinning and Gateway enforcement separately (ADR 0018).
 
 ## Running
 
