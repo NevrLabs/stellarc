@@ -1,77 +1,94 @@
-# Stellarc
+# Stellarc — `dev` (v2 rewrite)
 
-> Rust-native control plane for AI coding agents.
+**This branch is a full reset.** It shares history with nothing on `main`.
+`main` is Stellarc v1 (Rust cockpit + arclet); it stays as reference and keeps
+running. `dev` is where v2 is built from the ground up; the Effect v4 lineage
+(`effect/v4`) carries the server and app rewrite (ADR 0012 → ADR 0014).
 
-**Status:** v0, pre-release. Single-binary control plane + React UI.
+## Setup
 
-Stellarc unifies AI coding agent sessions from every host and channel into one
-searchable, resumable interface. It is **agent-agnostic**: agents are discovered
-per node behind an adapter seam, so Hermes, Claude Code, Codex, Cursor, and
-others are all first-class — no agent is privileged in the architecture.
+`bun install --frozen-lockfile`. Local integration tests require PostgreSQL
+15 binaries at `/usr/lib/postgresql/15/bin` (override with `PG_BIN`). The harness
+creates isolated temporary clusters; do not supply a production database.
 
-## Architecture (at a glance)
+Gates: `bun run lint && bun run typecheck && bun test && bun run build`.
+CI runs that lane plus the four-viewport Playwright smoke (`bun run e2e`) and
+the additive gates — `ui-knip`, `ui-typecheck-budget`, `ui-design-contracts`,
+`scope-audit`, `design-doc-lint` — in `.github/workflows/ci.yml`.
 
-```text
-React UI (ui/)
-  -> axis    — the control plane: event log, projections, REST + WS API, auth
-  -> orbit   — the per-host node daemon: holds agent runtimes, PTYs, jobs
-  -> agents  — hermes / claude-code / codex / ... behind one adapter interface
-```
+## What this branch is
 
-One binary, dispatched by role:
+The Stellarc v2 foundation — control plane, gateway, identity, the BYO-agent
+node, and the UIs — built on Effect v4. The first slice was the
+work-management surface of the Kaneo fork rebuilt underneath a frozen UI
+(ADR 0007, ADR 0008); Stellarc is now its own app with a new UI and a one-shot
+Kaneo data import (ADR 0014). The product thesis lives in `docs/ROADMAP.md`.
 
-| Role | What it is | Runs |
-|---|---|---|
-| **axis** | central control plane; owns the event log and the API | one per install |
-| **orbit** | node daemon; spawns and supervises agent runtimes | one per host |
+| Package | What |
+|---|---|
+| `apps/stellarc-api` | Effect control plane: HTTP API, event log, embedded sync engine (ADR 0007) |
+| `apps/stellarc-worker` | Effect outbox consumer: notifications, search projection, integrations |
+| `apps/stellarc-ui` | **Frozen** Kaneo-fork UI mirror (Vite SPA, ADR 0008): provenance surface, not a development target |
+| `apps/web` | New Stellarc UI: TanStack Router + TanStack DB, Tailwind v4 (ADR 0014) |
+| `apps/stellarc-node` | BYO-agent node: runs on the agent owner's machine, drives ACP harnesses (ADR 0011) |
+| `apps/stellarc-gateway` | Stellarc Gateway deployable (ADR 0015): builds the `apps/llmgw` and `apps/toolgw` sources into one server |
+| `apps/stellarc-auth` | Stellarc identity provider: Better Auth issuer, App registry (ADR 0018) |
+| `apps/llmgw` | LLM gateway sources: model routing, provider adapters — gateway-internal, built via `apps/stellarc-gateway` |
+| `apps/toolgw` | Tool gateway sources: operation grants, approvals, integration catalog — gateway-internal, built via `apps/stellarc-gateway` |
+| `desktop/` | Tauri 2 shell around the frozen UI (`desktop:build` / `desktop:check`) |
 
-Axis and orbit speak a versioned frame protocol (`crates/proto`) over iroh, so
-nodes need no inbound ports or public address.
+Not in this branch yet: arclet, tunnel. They arrive as later stages of the
+rewrite per `docs/v2-charter.md` and ADR 0015.
 
-See `docs/architecture/architecture.md` for the full model and `docs/adrs/` for
-decisions.
+## What it is not
 
-## Workspace
+- Not a port of Kaneo. No Kaneo code is carried over; behaviour was informed by
+  the fork, the code is new. See `LICENSING.md` → Provenance.
+- Not a redesign of the frozen fork surface: `apps/stellarc-ui` stays
+  pixel-frozen. New design work happens in `apps/web` against the canonical
+  tokens (`DESIGN.md`, `docs/design/`) per ADR 0014.
+- Not Kaneo's feature set. Only what the surface actually renders is
+  implemented; upstream-Kaneo features the fork never surfaced are dropped.
 
-```text
-crates/axis/     control plane: event log, views, search, REST/WS API, auth
-crates/orbit/    node daemon: agent runtimes, PTY, jobs, host observation
-crates/proto/    axis <-> orbit frame protocol (versioned, forward-tolerant)
-crates/stellarc/ the binary: role dispatch (axis | orbit)
-adapters/        per-agent adapters (ACP; claude-agent-acp today)
-ui/              Vite + React + TypeScript client
-docs/            architecture, ADRs, plans, reviews
-```
+## Doctrine that governs this branch
 
-## Toolchain
+Read in order:
 
-Rust for the backend, Bun for the UI.
+1. `docs/v2-charter.md` — D1–D19, the ratified rewrite doctrine
+2. `docs/adrs/0001-rewrite-charter-doctrine.md`, `docs/adrs/0002-topology-and-stack.md`, `docs/adrs/0003-canonical-transcript-schema.md`, `docs/adrs/0004-tunnel.md`, `docs/adrs/0005-template-system.md`, `docs/adrs/0006-primitives-inventory.md` — founding ADRs (inert CP, Bun/TS + Effect-as-library, transcript schema, tunnel, templates, primitives)
+3. `docs/adrs/0007-embedded-sync-engine.md` — **decision B**: Electric-protocol shape server over our event log, in-process
+4. `docs/adrs/0008-frontend-stack.md` — Vite SPA, TanStack Router + DB, Base UI/shadcn, Tailwind v4
+5. `docs/adrs/0009-development-workflow.md` — forge: triage → spec → implement → adversarial review → merge gate; four Playwright projects
+6. `docs/adrs/0010-opentelemetry-native.md` — **OTel-native**: Effect spans/metrics/logs via `@effect/opentelemetry`, OTLP export, span assertions in tests
+7. `docs/adrs/0011-byo-agent-runtime.md` — **BYO agents**: agents plugin + `stellarc-node`, ACP as the only adapter contract
+8. `docs/adrs/0012-effect-strangler-kaneo.md` — Effect-native Kaneo backend, strangler migration (superseded by ADR 0014)
+9. `docs/adrs/0014-stellarc-app-tanstack-db.md` — Stellarc as its own app: new `apps/web`, TanStack DB, Kaneo as a one-shot import
+10. `docs/adrs/0015-apps-clients-and-arclet.md` — a foundation of apps: stellarc server + daemon, the Gateway, arclet separate
+11. `docs/adrs/0016-drizzle-and-managed-app-schema.md` — Drizzle for new Stellarc-owned persistence, Effect schemas at wire boundaries
+12. `docs/adrs/0018-stellarc-identity-provider.md` — Stellarc's own issuer, apps as relying parties
+13. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
+14. `docs/primitives-v1.md` — structural entities vs resource kinds
+15. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
+16. `LICENSING.md` — FSL core / Apache client split
 
-```bash
-make verify        # all gates: Rust (test/clippy/fmt) + UI (typecheck/build/e2e)
-make verify-rust   # cargo test --workspace && clippy -D warnings && fmt --check
-make verify-ui     # cd ui && typecheck + build + Maestro web e2e
-make test          # cargo test --workspace (fast inner loop)
-make run           # serve the API locally
-```
+## Working rules
 
-`make verify` must be green before a PR.
+- One ticket → one PR. Tickets live in the Multica project (the system of
+  record); the retired forge lane's state and roster are preserved under
+  `.forge/` and `tools/forge/` (ADR 0009).
+- TDD with negative controls: a test that cannot fail does not count.
+- Every mutation goes through the API and appends to the event log. Direct SQL
+  writes are doctrine-illegal (D12) — the sync engine depends on it.
+- Verify the shipped artefact: served bundle hash, real keyboard, measured DOM.
+- Design changes are out of scope for the frozen surface (`apps/stellarc-ui`).
+  If a pixel must move there, it is a bug in the freeze, not a feature.
 
-## Why a single binary
+## Agent-facing prose
 
-Two roles, one artifact: the version that speaks the protocol is the same
-version on both ends, so an upgrade can't desynchronize axis from its nodes.
-Role is chosen at startup, not at build time.
-
-## License
-
-Licensed under either of
-
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in the work by you shall be dual licensed as above, without any
-additional terms or conditions.
+The meta-law this repo runs on: **agent-facing prose is either enforced by a
+check or irreducible — a rule that restates code is a defect.** Every
+rule-shaped statement in this README, `docs/adrs/`, `docs/design/`, and
+`docs/effect-v4/` is classified in
+`docs/design/prose-enforcement-audit.md`; the checks that own the checkable
+rules live in `tests/bun/` and run in CI. Effect v4 guidance for implementers
+starts at `docs/effect-v4/EFFECT-AGENTS.md`.

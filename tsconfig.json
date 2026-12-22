@@ -1,0 +1,39 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "Bundler",
+		"strict": true,
+		"noEmit": true,
+		"skipLibCheck": true,
+		"types": [
+			"bun"
+		],
+		"allowImportingTsExtensions": true,
+		"paths": {
+			"@kaneo/permissions": [
+				"./packages/contracts/src/legacy/permissions/index.ts"
+			],
+			"@kaneo/email": [
+				"./packages/kaneo-email/src/index.tsx"
+			]
+		},
+		"jsx": "react-jsx"
+	},
+	"include": [
+		"apps/**/*.ts",
+		"packages/**/*.ts",
+		"tests/**/*.ts",
+		"tools/scope-audit/**/*.ts",
+		"vitest*.ts"
+	],
+	"exclude": [
+		"tests/bun/web-apps.test.ts",
+		"apps/stellarc-ui/**",
+		"apps/web/**",
+		"packages/contracts/src/legacy/**",
+		"node_modules",
+		"packages/kaneo-legacy/**",
+		"packages/kaneo-email/**"
+	]
+}

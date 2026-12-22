@@ -1,0 +1,50 @@
+{
+	"name": "@stellarc/web",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"scripts": {
+		"dev": "bun --bun vite",
+		"build": "bun --bun vite build",
+		"preview": "bun --bun vite preview",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"e2e": "playwright test --config playwright.config.ts",
+		"lint:design": "oxlint --config .oxlintrc.json --quiet src",
+		"check": "bunx biome check . && bun run lint:design && bun run typecheck",
+		"ui:add": "sh -c 'bunx --bun shadcn@4.24.1 add \"$@\" && bunx biome check --write src/components/ui' --"
+	},
+	"dependencies": {
+		"@base-ui/react": "1.9.0",
+		"@fontsource-variable/geist": "5.3.1",
+		"@fontsource-variable/geist-mono": "5.3.1",
+		"@tanstack/react-db": "1.0.0-rc.1.10",
+		"@tanstack/react-router": "1.171.0",
+		"@tanstack/react-start": "1.170.1",
+		"@tanstack/react-store": "0.11.4",
+		"@tanstack/store": "0.11.3",
+		"@tauri-apps/api": "2.13.0",
+		"@ui-sdk/core": "0.1.0-beta.26",
+		"@ui-sdk/react": "0.1.0-beta.26",
+		"class-variance-authority": "0.7.1",
+		"cn": "0.5.2",
+		"lucide-react": "1.94.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"tw-animate-css": "1.5.0"
+	},
+	"devDependencies": {
+		"@axe-core/playwright": "4.14.1",
+		"@playwright/test": "1.66.1",
+		"@shadcn/lint": "0.2.5",
+		"@tailwindcss/vite": "4.3.5",
+		"@tanstack/react-hotkeys": "1.0.1",
+		"@types/react": "19.3.4",
+		"@types/react-dom": "19.3.0",
+		"@vitejs/plugin-react": "6.3.1",
+		"oxlint": "1.98.0",
+		"tailwindcss": "4.3.5",
+		"typescript": "7.1.2",
+		"vite": "8.4.4"
+	},
+	"optionalDependencies": {}
+}

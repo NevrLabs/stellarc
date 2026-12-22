@@ -1,0 +1,50 @@
+{
+	"$schema": "https://turbo.build/schema.json",
+	"globalEnv": [
+		"AUTH_PG_CHECK",
+		"BETTER_AUTH_URL",
+		"CORS_ORIGINS",
+		"DEPLOYMENT_ENVIRONMENT",
+		"GATEWAY_BOOTSTRAP_SUBJECT",
+		"GATEWAY_MODEL_CONFIG_PATH",
+		"GATEWAY_OWNER_DATABASE_URL",
+		"GATEWAY_RUNTIME_ROLE",
+		"GITHUB_BASE_REF",
+		"GITHUB_REF_NAME",
+		"KANEO_API_URL",
+		"KANEO_CLIENT_URL",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"PG_BIN",
+		"SERVICE_VERSION",
+		"SPIKE_LIVE_TELEMETRY",
+		"SPIKE_OIDC_CLIENT",
+		"SPIKE_OIDC_RECEIPT",
+		"SPIKE_OIDC_SUBJECT",
+		"SPIKE_OWNER_DSN",
+		"SPIKE_RUNTIME_DSN",
+		"STELLARC_AUTH_OWNER_EMAIL",
+		"STELLARC_AUTH_PLATFORM_ORG",
+		"STELLARC_AUTH_PORT",
+		"STELLARC_AUTH_RUNTIME_ROLE",
+		"STELLARC_NODE_TOKEN",
+		"STELLARC_OPERATOR_TOKEN",
+		"WORKER_HOLD"
+	],
+	"tasks": {
+		"build": {
+			"dependsOn": ["^build"],
+			"outputs": ["dist/**"]
+		},
+		"@stellarc/gateway#build": {
+			"dependsOn": ["^build"],
+			"inputs": [
+				"$TURBO_DEFAULT$",
+				"$TURBO_ROOT$/packages/core-auth/src/**",
+				"$TURBO_ROOT$/apps/toolgw/src/**",
+				"$TURBO_ROOT$/apps/llmgw/src/**",
+				"$TURBO_ROOT$/packages/telemetry/src/**"
+			],
+			"outputs": ["dist/**"]
+		}
+	}
+}

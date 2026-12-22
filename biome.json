@@ -1,0 +1,171 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"vcs": {
+		"enabled": false,
+		"clientKind": "git",
+		"useIgnoreFile": false
+	},
+	"files": {
+		"ignoreUnknown": false,
+		"includes": [
+			"**",
+			"!**/coverage",
+			"!docs/effect-v4",
+			"!docs/design/shell",
+			"!**/tsconfig*.json",
+			"!**/routeTree.gen.ts",
+			"!**/dist",
+			"!**/dist.*",
+			"!**/cache",
+			"!**/*.css",
+			"!**/*.md",
+			"!**/*.svg",
+			"!**/*.html",
+			"!**/package.json",
+			"!**/.turbo",
+			"!**/.source",
+			"!**/.next",
+			"!**/out",
+			"!**/.cache",
+			"!**/.claude",
+			"!**/test-results",
+			"!e2e/.report",
+			"!e2e/.artifacts",
+			"!**/e2e/.artifacts",
+			"!e2e/.auth",
+			"!e2e/__screenshots__",
+			"!**/openapi.json",
+			"!tools/spikes/auth-llmgw/audit-retention-*",
+			"!tools/spikes/auth-llmgw/split-checks.json",
+			"!docs/spikes/auth-llmgw-receipts",
+			"!i18n",
+			"!.forge",
+			"!tools/forge/__pycache__",
+			"!packages/kaneo-legacy",
+			"!packages/kaneo-email"
+		]
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended",
+			"correctness": {
+				"noComponentHookFactories": "off"
+			},
+			"style": {
+				"noParameterAssign": "error",
+				"useAsConstAssertion": "error",
+				"useDefaultParameterLast": "error",
+				"useEnumInitializers": "error",
+				"useSelfClosingElements": "error",
+				"useSingleVarDeclarator": "error",
+				"noUnusedTemplateLiteral": "error",
+				"useNumberNamespace": "error",
+				"noInferrableTypes": "error",
+				"noUselessElse": "error"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["apps/web/src/components/ui/**"],
+			"linter": {
+				"rules": {
+					"a11y": {
+						"useKeyWithClickEvents": "off",
+						"useSemanticElements": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["apps/stellarc-ui/**"],
+			"linter": {
+				"rules": {
+					"complexity": { "useMathMinMax": "off" },
+					"performance": { "useDomNodeTextContent": "off" }
+				}
+			}
+		},
+		{
+			"includes": [
+				"apps/stellarc-api/**",
+				"apps/stellarc-worker/**",
+				"packages/**"
+			],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noConsole": "error"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"packages/core-auth/src/*-check.ts",
+				"packages/core-auth/src/migrate.ts"
+			],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noConsole": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["apps/stellarc-ui/**", "tests/**"],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noConsole": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["apps/stellarc-ui/**", "packages/contracts/src/legacy/**"],
+			"javascript": {
+				"formatter": {
+					"quoteStyle": "double",
+					"indentStyle": "space"
+				}
+			},
+			"linter": {
+				"rules": {
+					"a11y": {
+						"preset": "none"
+					},
+					"correctness": {
+						"noUnusedVariables": "off",
+						"noUnusedImports": "off",
+						"noUnusedFunctionParameters": "off",
+						"useExhaustiveDependencies": "off"
+					},
+					"style": {
+						"noNonNullAssertion": "off",
+						"useTemplate": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["apps/stellarc-ui/**"],
+			"formatter": {
+				"enabled": false
+			}
+		}
+	]
+}

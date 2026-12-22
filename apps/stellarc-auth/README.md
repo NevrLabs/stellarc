@@ -1,0 +1,294 @@
+# Stellarc Auth (issuer)
+
+Stellarc's own identity provider: a Better Auth issuer with a data-driven App
+registry. Each app has an audience, a confidential OAuth client and a
+permission catalog; access tokens carry per-org permissions, and a decisions
+endpoint answers authorization live.
+
+**Fixture-only.** The sign-in slice adds the sign-in page (email and password) and the
+owner bootstrap; there is still no consent page and nothing is deployed. The
+gateway's existing Zitadel-client login (`packages/core-auth`) is unchanged,
+and issuing a token never activates an app in the kernel registry
+(`packages/apps`).
+
+| File | Role |
+|---|---|
+| `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
+| `src/apps.ts` | The App registry tables and its store |
+| `src/migrate.ts` | Owner-only migrate: tables, Better Auth schema, first signing key, first platform owner, platform pin, runtime grants |
+| `src/main.ts` | Composition root: startup refusals, runtime privilege check, the sign-in page, `/v1` routes |
+| `src/issuer-check.ts` | The fixture check, on a disposable PostgreSQL cluster |
+
+## Registry
+
+| Table | Holds |
+|---|---|
+| `auth_app` | One row per app: id, audience, OAuth client id, manifest, version |
+| `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row |
+| `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
+| `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
+| `auth_platform` | The platform org pin, written once |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, every deny |
+| `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
+| `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
+
+A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
+and its prefix must equal the app id. `auth`, `platform` and `system` are
+reserved app ids.
+
+Effective permissions for a user, an app audience and an org are
+**role grants ∩ the app's catalog ∩ the org ceiling**, read in one
+repeatable-read snapshot. A live decision reads the session, the ban, the
+membership and those permissions in one snapshot too.
+
+## Tokens
+
+| Token | Subject | Lifetime |
+|---|---|---|
+| Browser session | user | 8 h, fixed; reads never extend it |
+| Access token (authorization code) | user, with `sid` | 5 min |
+| Access token (client credentials) | the client itself, no `sid` | 5 min |
+| ID token | user | 5 min |
+
+There are no refresh tokens: `offline_access` is not offered, so every user
+grant ends with its session (sign-out or 8 h). A client signs the user in
+again after that.
+
+An access token is a JWT signed with EdDSA and published at
+`GET /api/auth/jwks`. Besides the standard claims it carries:
+
+- `aud`: the app's audience. With the `openid` scope it is an array that also
+  contains `<origin>/api/auth/oauth2/userinfo`.
+- `azp` and `client_id`: the app's OAuth client.
+- `orgs`: `[{ id, permissions }]` for orgs where the user has at least one
+  effective permission. A user without membership gets `[]`.
+
+ID token and userinfo carry identity only, never permissions. Client secrets
+are shown once, at provisioning, and stored HMAC-keyed.
+
+## Routes
+
+Everything not listed here is 404, including Better Auth's sign-up, its own
+sign-in route (`/api/auth/sign-in/email`), sign-out, session JWT, client and
+resource management, dynamic client registration, consent, organization and
+admin routes.
+
+| Route | Caller |
+|---|---|
+| `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
+| `GET /api/auth/jwks` | public |
+| `GET /api/auth/get-session` | browser session |
+| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
+| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
+| `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
+| `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
+| `GET /api/auth/oauth2/userinfo` | user access token |
+| `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
+| `GET /v1/apps` | platform owner |
+| `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
+| `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
+| `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` → `{ subject, org, permissions, expires_at }` |
+| `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
+| `GET /v1/orgs/:org/agents/:id` | platform owner: the agent if it is active in that org |
+| `POST /v1/orgs/:org/agents/:id/disable` | platform owner: the agent, now disabled |
+| `PUT /v1/orgs/:org/agents/:id/roles` | platform owner: `{ roles }` replaces the agent's role names → `{ id, org, roles }` |
+| `GET /v1/orgs/:org/agents/:id/permissions?audience=<app audience>` | platform owner: `{ id, org, audience, roles, permissions }` for an active agent |
+
+A platform owner is a member of the pinned platform org with the `owner`
+role. Mutations that use a browser session, and sign-in, also require a
+matching `Origin` header; `null` or none is refused. Responses send
+`referrer-policy: same-origin`: under `no-referrer` a browser posts a
+same-origin form with `Origin: null`.
+
+Sign-in passes only `email`, `password` and the signed `oauth_query` to
+Better Auth, so the session is always the fixed 8 h one. Success answers 303
+to where the authorize request resumes (the app's callback with a code;
+provisioned apps skip consent) and sets the session cookie; Better Auth's
+JSON reply is never forwarded. A wrong password, or an email that is not a
+valid address of at most 254 bytes as typed (the HTML `type=email` grammar
+and Better Auth's own check; padding is refused, case is not), or a password over 128 characters, is 401 with the page again; a missing `oauth_query` or one whose
+signature does not verify is 400; a banned user is 403 `sign_in_refused`,
+also when the ban has expired (lifting it is a write to `user`, which the
+runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
+against the lowercased email, or `email:invalid` when it is not one. Before the password hash, at most 4 sign-ins
+run at once and each email gets 10 attempts per sliding 15 minutes (at most
+10,000 emails remembered, per process); beyond either the answer is 429 with
+`Retry-After`. Password hashing (scrypt) runs in the request, outside any
+transaction. The sign-in page's CSP omits `form-action`: the redirect after
+the post goes to the App's callback on another origin.
+
+The decisions endpoint accepts only a user token issued to the calling app's
+own client and audience, with an unexpired live session and a user who is a
+member of the org and not banned. Permissions are computed at call time, so a
+ceiling or role change applies to the next call. Anything else is 401 or 403,
+and every refusal is recorded.
+
+Provisioned apps are first-party: the signed-in user is not asked to consent.
+An app can request only its own audience; another app's audience is
+`invalid_target`.
+
+`/v1` bodies are JSON of at most 64 KiB, read under a 10 s deadline (408 on
+expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
+
+## Agents
+
+An agent is an identity Auth owns in one org, not a user: it has no `user`
+row, no password or other credential, no session and no membership, so it
+can never sign in and holds no permission through any app. Creating one
+grants nothing. Its name (`[a-z][a-z0-9-]{0,62}`, never email-shaped) is
+unique in its org for good; another org may reuse it.
+
+Only the platform owner manages agents, with the browser session and exact
+`Origin` every other management mutation needs. Create and disable write the
+agent and an `agent.create` / `agent.disable` audit row (actor = the owner,
+subject `agent:<id>`) in one transaction. Resolving answers the agent only
+when it is active and in the org named in the path: an agent of another org
+or an unknown id is 404 `unknown_agent`, a disabled one 403 `agent_disabled`.
+Disabling is final (a second disable is 409 `agent_disabled`; there is no
+enable route), and the runtime role can change only `status`, `disabled_by` and
+`disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
+is recorded as `manage.deny` with the org.
+
+The database enforces the same, for the runtime role too: a trigger refuses
+any change to a disabled agent (`restrict_violation`, so no reactivation and
+no rewritten `disabled_by` / `disabled_at`), and the
+`auth_agent_disabled_paired` check requires each of `disabled_by` and
+`disabled_at` to be set exactly when the agent is disabled. Concurrent
+disables serialize on the row: one succeeds, the other is 409, and one
+`agent.disable` row is written.
+
+### Agent roles
+
+An agent holds role names in its org, set only by the platform owner with
+`PUT /v1/orgs/:org/agents/:id/roles` (session and exact `Origin`). The list
+replaces the agent's roles (`[]` revokes them all) and is recorded as
+`agent.roles` with the new and previous roles, in the same transaction.
+Role names follow the role grant rule; `owner` is a human role and is
+refused, by the route and by the table. The agent row is locked first, so a
+role change behind a concurrent disable sees it: a disabled agent's roles are
+frozen (409 `agent_disabled`). Another org's agent is 404 `unknown_agent`.
+
+What an agent may do through one app is its **role grants ∩ the app's
+catalog ∩ the org ceiling**, from `auth_role_grant` (the same role grants
+members use), computed at each call: a role, grant or ceiling change applies
+to the next resolution. The owner check, the agent's status, its roles and
+the grants are read in one repeatable-read snapshot. A disabled agent is 403
+`agent_disabled`; every 401 and 403 is recorded as `manage.deny`. Agent roles never reach the
+human path: an agent is no member, so `effectivePermissions` and the
+decisions endpoint never see them, and no agent is ever the platform owner.
+Nothing here issues a token or delegates: an agent still holds no credential.
+
+The runtime role gets `SELECT, INSERT, DELETE` on `auth_agent_role` (no
+`UPDATE`). The issuer refuses to start unless the runtime role holds exactly
+the agent privileges above (no `DELETE`, `TRUNCATE`, `TRIGGER` or other
+column `UPDATE` on `auth_agent`; no `UPDATE` or `TRUNCATE` on
+`auth_agent_role`), with no column references or grant options. Startup checks
+that the trigger fires ALWAYS on every update, its function body matches,
+and the paired constraint has the expected validated expression. The runtime
+must use origin mode and cannot have SET on `session_replication_role`.
+
+### One-shot status grant (disposable issuer check only)
+
+Only `issuer-check.ts` creates the two fixture tables and opts into
+`run-grant-fixture.ts`. There is no route, environment switch, production
+migration, Gateway admission, delegated token or second budget. Run it with
+`bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer` on a test host.
+
+The database owner supplies a permitted client pair and one assignment per
+run attempt: sponsor, org, agent, runtime and unique ephemeral Ed25519 key,
+lease, Harness and Gateway clients and audiences, and `gateway:mcp:status`.
+Harness presents its machine and sponsor access tokens to Auth only. Issue
+and consume require the live pair, registered clients and resource links,
+`harness:gateway:delegate` for the sponsor and the operation for both the
+sponsor and active agent. `apps:register` identifies the machine scope; it
+confers no delegation. Every decision takes a fresh repeatable-read snapshot.
+Policy changes affect the next snapshot, not calls already in flight.
+
+The locator is not authority. Consume requires the target machine and a
+signature over the grant, assignment, run, attempt, runtime, identities,
+target and operation. The window ends at the earliest of 30 seconds, the
+original user token, session and lease. A live sponsor, platform owner or
+permitted Harness can cancel by assignment or grant. A row lock serializes
+changes; spent and revoked are final. A simultaneous loser may get a conflict;
+retry a cancellation against fresh state. Never refund a lost spend reply.
+This proves one committed authorization, not exactly-once execution.
+
+The runtime has read-only assignment bindings and pair policy; a trigger
+limits state transitions. As with issuer policy writes, Auth code is trusted
+to authenticate callers and audit changes; the SQL role alone is not a
+security boundary against a compromised issuer. Denials are recorded after
+rollback; an audit outage fails closed. Before real use, establish trusted
+assignment and runtime identity, key custody, end-of-run cancellation,
+issuer pinning and Gateway enforcement separately (ADR 0018).
+
+## Running
+
+```
+STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_ORIGIN=https://auth.example \
+STELLARC_AUTH_SECRET=<32+ chars> STELLARC_AUTH_PLATFORM_ORG=<org id> \
+STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime \
+STELLARC_AUTH_OWNER_EMAIL=owner@example.com bun src/migrate.ts < password-file
+
+STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
+STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
+```
+
+The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
+ingress that forwards to the pinned origin. It refuses to start with an http
+origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
+pinned platform org, or on a database role that can create objects, reach the
+owner role, or rewrite the audit trail, the platform pin or signing keys.
+
+Every input is checked before any table is created: the org id, the owner
+email and password (no line breaks; a browser password field strips them),
+and the runtime role, which must be an existing role (NOLOGIN group roles
+included), not `public` or a `pg_` role, and neither itself nor through any
+(nested) membership a superuser or holder of BYPASSRLS, CREATEROLE, CREATEDB
+or REPLICATION. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
+sign-in accepts (same rule, stored lowercased), the migrate bootstraps the
+first platform owner, and only the first: in one transaction under a bootstrap
+lock, the platform pin, the platform org if missing, a new user, a password
+credential hashed by Better Auth (read from stdin, 12 to 128 characters,
+never from the environment) and an `owner` membership recorded as
+`owner.bootstrap`. It is refused with nothing written when another org is
+pinned (`platform_org_pinned`), when the org already has an owner with
+another email (`platform_owner_exists`) or when the email is an existing
+user (`user_exists`); the owner's own email again changes nothing. There is
+no public sign-up. The runtime role reads `account` and cannot write it.
+
+Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
+role, permissions)` is the platform-owner store call.
+
+An issuer migrated before agents existed, or before agent roles, needs the
+owner migration again before it starts: it adds `auth_agent`,
+`auth_agent_role`, the final-disable trigger, the paired-metadata check and
+their grants, and re-running it changes nothing. The migration is one
+transaction for the schema: if a stored agent already has only one of
+`disabled_by` / `disabled_at` set, it refuses with nothing changed, and the
+operator repairs that row first.
+
+## Not built
+
+A consent page, sign-out, creating users other than the first owner,
+account recovery, MFA and passkeys. Also signing-key rotation, token
+revocation and introspection endpoints, per-IP and cross-process limits on
+sign-in, and client-IP detection behind a proxy (`/v1/sign-in` calls Better
+Auth server-side, so Better Auth's own rate limits do not apply to it).
+
+## What the gateway needs (S2)
+
+1. Verify the bearer against `GET <origin>/api/auth/jwks`: issuer is the
+   auth origin, algorithm EdDSA, `aud` includes the gateway's audience, `azp`
+   is the client id returned at provisioning.
+2. Map it to a principal: `sub` is the user, `sid` the session, and `orgs`
+   is a snapshot that may be stale.
+3. For each call, `POST /v1/decisions/authorization` with the gateway's own
+   client credentials token, the user's token and the org; require the
+   action's permission in the returned list.
+
+The bearer alone is not authorization. A verified token only says the issuer
+signed it; it stays valid until `exp` (up to 5 minutes) after its session
+ends or its user is banned, and its `orgs` is as old as the token. The
+decision is what ends authority at once: it checks the session, the ban, the
+membership and the permissions in force at call time, and `expires_at` bounds
+how long the answer may be cached.

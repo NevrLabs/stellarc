@@ -1,0 +1,405 @@
+{
+ "ticket": "STL-27",
+ "stages": [
+  {
+   "stage": "triage",
+   "status": "pass",
+   "at": "2026-09-10T13:29:04+00:00",
+   "agent": "38a790e8-c567-4c86-b734-c315434cbfe7"
+  },
+  {
+   "stage": "spec",
+   "status": "pass",
+   "at": "2026-09-10T13:55:15+00:00",
+   "agent": "d80da31a-1dcd-4f06-8223-241f5dc3276a",
+   "artifact": ".forge/STL-27.spec.md"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-11T22:22:27+00:00",
+   "cycle": 1,
+   "model": "hermes:accept_edits/ocg/deepseek-v4-pro",
+   "branch": "forge/stl-27-c1",
+   "pid": 1280256,
+   "agent": "fa2629d5-af5d-4929-84c0-fd51dd231249",
+   "head": "48d7fbbf",
+   "reason": "orphan running: watcher pid 1280256 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "at": "2026-09-11T23:19:28+00:00",
+   "agent": "fa2629d5-af5d-4929-84c0-fd51dd231249",
+   "cycle": 1,
+   "pr": 33,
+   "pr_url": "https://github.com/NevrLabs/stellarc/pull/33",
+   "branch": "forge/stl-27-c1"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-12T00:37:59+00:00",
+   "cycle": 1,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "pid": 1316283,
+   "reason": "orphan running: watcher pid 1316283 dead, agent gone; reconciled by driver \u2192 rework"
+  },
+  {
+   "stage": "spec",
+   "status": "pass",
+   "at": "2026-09-12T01:16:56+00:00",
+   "note": "re-armed for rework"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-12T04:41:46+00:00",
+   "cycle": 2,
+   "model": "hermes:accept_edits/glm/glm-5.3-flash",
+   "branch": "forge/stl-27-c2",
+   "pid": 1378095,
+   "agent": "5e652255-943c-4368-a516-07e1c49f14ac",
+   "head": "",
+   "reason": "orphan running: watcher pid 1378095 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "fail",
+   "at": "2026-09-13T15:42:01+00:00",
+   "cycle": 3,
+   "model": "hermes:accept_edits/ocg/glm-5.3",
+   "branch": "forge/stl-27-c1",
+   "continues": 2,
+   "pid": 1667905,
+   "agent": "e781f5bf-224e-4407-8311-579e567042ee",
+   "reason": "lane exceeded 16200s; stopped by driver sweep"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-13T20:58:55+00:00",
+   "cycle": 4,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "branch": "forge/stl-27-c4",
+   "pid": 1729763,
+   "agent": "77216eb9-ebf2-4aac-9ea0-cfb718096800",
+   "head": "d5b2fb39",
+   "reason": "orphan running: watcher pid 1729763 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "at": "2026-09-13T22:35:26+00:00",
+   "agent": "77216eb9-ebf2-4aac-9ea0-cfb718096800",
+   "cycle": 4,
+   "pr": 36,
+   "pr_url": "https://github.com/NevrLabs/stellarc/pull/36",
+   "branch": "forge/stl-27-c4"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-13T22:57:20+00:00",
+   "cycle": 4,
+   "model": "hermes:accept_edits/ocg/deepseek-v4-pro",
+   "pid": 1760959,
+   "reason": "orphan running: watcher pid 1760959 dead, agent gone; reconciled by driver \u2192 rework"
+  },
+  {
+   "stage": "spec",
+   "status": "pass",
+   "at": "2026-09-13T23:03:37+00:00",
+   "note": "re-armed for rework"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-14T02:57:11+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-14T02:57:12+00:00",
+   "cycle": 5,
+   "model": "hermes:accept_edits/glm/glm-5.3-flash",
+   "branch": "forge/stl-27-c5",
+   "pid": 1828875,
+   "agent": "7ab537e4-afc5-4417-ab02-812cc4482b9c",
+   "head": "0994c3bf",
+   "reason": "orphan running: watcher pid 1828875 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "at": "2026-09-14T03:57:01+00:00",
+   "agent": "7ab537e4-afc5-4417-ab02-812cc4482b9c",
+   "cycle": 5,
+   "pr": 38,
+   "pr_url": "https://github.com/NevrLabs/stellarc/pull/38",
+   "branch": "forge/stl-27-c5"
+  },
+  {
+   "stage": "review",
+   "status": "blocked",
+   "at": "2026-09-15T05:39:35+00:00",
+   "cycle": 5,
+   "model": "hermes:accept_edits/ocg/deepseek-v4-pro",
+   "pid": 2235117,
+   "reason": "orphan running: watcher pid 2235117 dead, agent gone; reconciled by driver \u2192 fail [infra: reviewer model ocg/deepseek weekly-quota 429, zero model calls; preflight-blocked reclass]"
+  },
+  {
+   "stage": "review",
+   "status": "blocked",
+   "at": "2026-09-15T05:49:42+00:00",
+   "agent": "94d93c29-4ca7-4258-a47c-5342a9fb8d2f",
+   "reason": "no review file [infra: reviewer model ocg/deepseek weekly-quota 429, zero model calls; preflight-blocked reclass]"
+  },
+  {
+   "stage": "review",
+   "status": "blocked",
+   "at": "2026-09-15T05:54:43+00:00",
+   "cycle": 5,
+   "model": "hermes:accept_edits/ocg/deepseek-v4-pro",
+   "pid": 2238118,
+   "reason": "orphan running: watcher pid 2238118 dead, agent gone; reconciled by driver \u2192 fail [infra: reviewer model ocg/deepseek weekly-quota 429, zero model calls; preflight-blocked reclass]"
+  },
+  {
+   "stage": "review",
+   "status": "blocked",
+   "at": "2026-09-15T06:04:50+00:00",
+   "agent": "3ae3849f-8307-4d71-ab2e-7794d9342b26",
+   "reason": "no review file [infra: reviewer model ocg/deepseek weekly-quota 429, zero model calls; preflight-blocked reclass]"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "cycle": 5,
+   "branch": "forge/stl-27",
+   "pr": 59,
+   "head": "0994c3bf",
+   "reason": "consolidated: 3 branches \u2192 forge/stl-27; superseded PRs [38, 36, 33] \u2014 prior cycle had PASSed implement; routed to review"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-16T14:06:50+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-16T14:06:53+00:00",
+   "note": "same-family reviewer hermes:accept_edits/glm/glm-5.3 used: cross-family roster quota-dead"
+  },
+  {
+   "stage": "review",
+   "status": "fail",
+   "at": "2026-09-16T14:06:54+00:00",
+   "cycle": 5,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "pid": 323684,
+   "reason": "orphan running: watcher pid 323684 dead, agent gone; reconciled by driver \u2192 fail"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-16T15:38:52+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-16T15:38:56+00:00",
+   "note": "same-family reviewer hermes:accept_edits/glm/glm-5.3 used: cross-family roster quota-dead"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-16T15:38:57+00:00",
+   "cycle": 5,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "pid": 367899,
+   "reason": "orphan running: watcher pid 367899 dead, agent gone; reconciled by driver \u2192 rework"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-16T16:33:10+00:00",
+   "agent": "118b02c0-8e6c-44c7-9fdd-eb7d8ee4b009",
+   "cycle": 5,
+   "artifact": ".forge/STL-27.review-5.md"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-17T17:31:28+00:00",
+   "cycle": 6,
+   "model": "hermes:accept_edits/glm/glm-5.3-flash",
+   "branch": "forge/stl-27",
+   "pr": 59,
+   "pid": 1013892,
+   "agent": "a5a2746c-79e3-445e-8abc-7ee080823ff0",
+   "head": "2928158c",
+   "reason": "orphan running: watcher pid 1013892 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-17T23:06:09+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/glm-5.3: HTTP 503: {\"error\":{\"message\":\"[opencode-go/glm-5.3] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\\":\\\"Week"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-17T23:06:10+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-17T23:06:59+00:00",
+   "cycle": 7,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "branch": "forge/stl-27",
+   "continues": 6,
+   "pid": 1243139,
+   "agent": "cc62b28e-c45b-4771-b1ea-29409835a3be",
+   "head": "7a4ddc46",
+   "reason": "orphan running: watcher pid 1243139 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "at": "2026-09-17T23:53:05+00:00",
+   "agent": "cc62b28e-c45b-4771-b1ea-29409835a3be",
+   "cycle": 7,
+   "pr": 59,
+   "pr_url": "https://github.com/NevrLabs/stellarc/pull/59",
+   "branch": "forge/stl-27"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-17T23:55:35+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-17T23:55:37+00:00",
+   "note": "same-family reviewer hermes:accept_edits/glm/glm-5.3 used: cross-family roster quota-dead"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-17T23:55:38+00:00",
+   "cycle": 7,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "pid": 1274145,
+   "reason": "orphan running: watcher pid 1274145 dead, agent gone; reconciled by driver \u2192 rework"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "at": "2026-09-18T00:31:33+00:00",
+   "agent": "8bee1c75-658e-4f3a-a427-199e479c93cf",
+   "cycle": 7,
+   "artifact": ".forge/STL-27.review-7.md"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-18T00:32:47+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-18T00:32:48+00:00",
+   "note": "preflight skip hermes:accept_edits/glm/glm-5.3: HTTP 503: {\"error\":{\"message\":\"[glm/glm-5.3] [429]: {\\\"error\\\":{\\\"code\\\":\\\"1302\\\",\\\"message\\\":\\\"Rate limit reached for requests\\\"}} (reset a"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-18T00:32:48+00:00",
+   "note": "preflight skip hermes:accept_edits/glm/glm-5.3-flash: HTTP 503: {\"error\":{\"message\":\"[glm/glm-5.3-flash] [429]: {\\\"error\\\":{\\\"code\\\":\\\"1302\\\",\\\"message\\\":\\\"Rate limit reached for requests\\\"}} (r"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-18T00:32:48+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/glm-5.3: HTTP 503: {\"error\":{\"message\":\"[opencode-go/glm-5.3] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\\":\\\"Week"
+  },
+  {
+   "stage": "implement",
+   "status": "blocked",
+   "at": "2026-09-18T00:32:48+00:00",
+   "cycle": 8,
+   "reason": "every roster model failed preflight (quota/upstream); nothing dispatched \u2014 retry next tick"
+  },
+  {
+   "stage": "implement",
+   "status": "note",
+   "at": "2026-09-18T00:35:14+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "implement",
+   "status": "partial",
+   "at": "2026-09-18T00:35:16+00:00",
+   "cycle": 8,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "branch": "forge/stl-27",
+   "pr": 59,
+   "pid": 1298341,
+   "agent": "1c436168-3424-4ea6-b020-94daf39d879e",
+   "head": "21155939",
+   "reason": "orphan running: watcher pid 1298341 dead, agent idle; reconciled by driver \u2192 partial"
+  },
+  {
+   "stage": "implement",
+   "status": "pass",
+   "at": "2026-09-18T02:03:58+00:00",
+   "agent": "1c436168-3424-4ea6-b020-94daf39d879e",
+   "cycle": 8,
+   "pr": 59,
+   "pr_url": "https://github.com/NevrLabs/stellarc/pull/59",
+   "branch": "forge/stl-27"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-18T02:06:29+00:00",
+   "note": "preflight skip hermes:accept_edits/ocg/deepseek-v4-pro: HTTP 503: {\"error\":{\"message\":\"[opencode-go/deepseek-v4-pro] [429]: {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"GoUsageLimitError\\\",\\\"message\\"
+  },
+  {
+   "stage": "review",
+   "status": "note",
+   "at": "2026-09-18T02:06:32+00:00",
+   "note": "same-family reviewer hermes:accept_edits/glm/glm-5.3 used: cross-family roster quota-dead"
+  },
+  {
+   "stage": "review",
+   "status": "fail",
+   "at": "2026-09-18T02:06:33+00:00",
+   "cycle": 8,
+   "model": "hermes:accept_edits/glm/glm-5.3",
+   "pid": 1355628,
+   "reason": "orphan running: watcher pid 1355628 dead, agent gone; reconciled by driver \u2192 fail"
+  },
+  {
+   "stage": "review",
+   "status": "rework",
+   "cycle": 7,
+   "reason": "reconciled from STL-27.review-7.md (reviewer wrote under a different cycle number)"
+  },
+  {
+   "stage": "spec",
+   "status": "pass",
+   "note": "re-armed after rework"
+  }
+ ],
+ "cycle": 8
+}

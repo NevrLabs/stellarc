@@ -1,0 +1,413 @@
+# Isolated Stellarc gateway candidate
+
+**v84 development candidate deployed; replacement cutover remains gated.**
+Current source is newer than the deployed artifact and is not runtime-accepted.
+This Effect/Bun process is Stellarc Gateway. The model gateway (`apps/llmgw`)
+and the tool gateway (`apps/toolgw`) are its subsystems, and it consumes
+`packages/core-auth`. It is not an addition to the running Kaneo API. No legacy auth/domain entrypoint is imported. Rust arclet is
+unchanged.
+
+## Client paths
+
+| Path | Org comes from |
+|---|---|
+| `POST /orgs/<org>/v1/chat/completions` | the path, checked against the credential |
+| `POST /v1/chat/completions` | the credential |
+| `POST /v1/messages` | the credential |
+| `POST /v1/messages/count_tokens` | the credential |
+| `GET /v1/models` | the credential |
+
+The `/v1` paths are for clients that only accept a base URL
+(`<origin>/v1`). They need a credential granted `llm:stream`; a caller-supplied
+org header is ignored, except that an issuer token's `x-stellarc-org` selects
+its org (see below). `POST /v1/messages` accepts the same credential either
+as `Authorization: Bearer <token>` or `x-api-key: <token>`; if both are present
+they must match. With `stream:true` it passes native Anthropic Messages events
+through the same admission, recheck, terminal and abort lifecycle as Chat. With
+`stream` false or omitted it bounds, parses and validates the upstream JSON
+message before completing its run; the client-visible `model` is always the
+configured alias. `POST /v1/messages/count_tokens` uses the same credential
+forms, body limit and fixed upstream header set, but admits no run and debits
+no call. Every admitted count writes one durable `call.count` audit row in the
+same authorization transaction before the upstream send; if that audit cannot
+be written, nothing is sent. Count admissions are limited to 30 per credentialed
+actor per 60 seconds in the org (delegated calls bind the actor, not the
+delegated subject); an excess call is a 429 `count_rate_limited` Anthropic
+`rate_limit_error` with `retry-after` and sends nothing. Only the first excess
+call per actor per window writes `call.deny`; repeats are not audited.
+It requires the same eligible Messages share as a call (current and with calls
+remaining): counting spends nothing but still uses the shared upstream, so an
+exhausted share cannot count without limit. Revoked, expired, exhausted,
+foreign and ungranted shares are denied with no upstream send. It returns
+exactly `{ "input_tokens": n }`. On `/v1/messages`, provider failures
+before headers keep their own status (for example 502 for a wrong upstream
+content type or an oversized upstream body) rather than a generic 503. No caller
+authentication, beta, session or organisation header is forwarded upstream.
+`GET /v1/models` admits no run; when model shares are configured it lists only
+the aliases the caller may use: those covered by a share issued to the caller,
+or, for an issuer-token user, by any current share in the org.
+
+## Stellarc-auth issuer tokens
+
+The gateway can accept user access tokens issued by `stellarc-auth` alongside
+its existing static credentials. Four variables switch it on, all-or-nothing:
+
+- `GATEWAY_STELLARC_AUTH_ORIGIN` — the issuer origin. HTTPS only, unless
+  `GATEWAY_STELLARC_AUTH_LOOPBACK_DEV` allows loopback (below).
+- `GATEWAY_STELLARC_AUTH_AUDIENCE` — the gateway audience provisioned in the
+  issuer's app registry.
+- `GATEWAY_STELLARC_AUTH_CLIENT_ID` and `GATEWAY_STELLARC_AUTH_CLIENT_SECRET` —
+  the confidential client returned at provisioning. The secret must not contain
+  CR or LF.
+
+One optional variable sits beside them and is not one of the four:
+`GATEWAY_STELLARC_AUTH_LOOPBACK_DEV=1` lets the origin be `http:` on
+`127.0.0.1`, `localhost` or `[::1]`, for local development only. It is off
+unless set, switches nothing on by itself, and must not be set in a deployment.
+
+With none of the four set, behaviour is unchanged: a JWT-shaped bearer
+is only an invalid credential. With some but not all set, startup is refused.
+The existing 43-character static credentials keep working in either mode.
+
+When configured, a bearer of the base64url shape `xxx.yyy.zzz` is treated as an
+issuer token on every credentialed route. `/v1/messages` and
+`/v1/messages/count_tokens` accept the same token in `x-api-key`; if Bearer and
+`x-api-key` are both present they must still match. The gateway verifies the
+token against `<origin>/api/auth/jwks` with EdDSA, exact issuer, zero clock
+tolerance, an audience containing the gateway audience, `azp` and `client_id`
+equal to the configured client, and string `sub`, `sid` and `jti` claims. A
+token without `sid` (including a machine token), an opaque/resource-less token,
+or a token for another audience or client is refused as `issuer_token_invalid`.
+
+Org selection is independent of authorization. `x-stellarc-org` selects the
+org and must match `^[A-Za-z0-9_-]{1,64}$`, the issuer's own rule; anything
+else is 400 `invalid_org` before any issuer call. Without the header, the
+token's `orgs` snapshot must contain exactly one entry or the call is refused
+with 403 `org_required`. The claim is never authority. The gateway asks
+`POST <origin>/v1/decisions/authorization` with its own client-credentials
+token on every admission a cached answer does not cover, caches the machine
+token until 30 seconds before expiry, and caches a decision per `(jti, org)`
+for at most the earlier of `expires_at` and 60 seconds. Grants and refusals
+share one bound of 1024 entries; the oldest entry is evicted.
+
+Every issuer call must finish, body included, within 3 seconds, follows no
+redirect and may be at most 64 KiB; a larger reply is 503, and so is a JWKS
+document that is not a key set. One admission has 4 seconds in total across
+all of its calls, the retry below included, and nothing is sent once that
+budget is spent. The token and decision calls also end when the request
+itself ends. (The JWKS fetch is shared by every caller waiting on it, so one
+request ending does not abort it; the bounds above cover it.) At most 4
+admissions wait on the issuer at once, half of the 8 request slots; a fifth
+is refused at once with 503 `issuer_unavailable`, so a stalled issuer always
+leaves slots for static credentials. The cap and the breaker are taken only
+where a request would wait on the issuer. Requests that ask the same
+`(jti, org)` while its decision is still being fetched share that one call
+and its one place at the cap, and a request that ends stops waiting at once.
+(There is no per-subject limit yet: one subject can hold all four places
+with distinct tokens or orgs.)
+
+The breaker counts one verdict per issuer wait, never per leg. A failure is
+a wait that ended without a decision for an issuer-side reason: a timeout, a
+transport error, a 408, 429 or 5xx reply, an unreadable or incoherent reply,
+a token endpoint error, or a machine token the decision endpoint keeps
+refusing. A decision, grant or the user's own refusal, starts the count
+again; a JWKS reply alone does not, and a request whose caller left counts
+nothing. After 3 consecutive failures the breaker opens: for 5 seconds every
+request that would ask the issuer is refused with 503 `issuer_unavailable`
+without any issuer call, then one request is let through; its result closes
+the breaker or opens it again. A decision that lands while it is open, from
+a call that began earlier, closes it at once. A request answered from a fresh
+decision cache entry, grant or refusal, is served while the breaker is open,
+and so is every recheck of a held stream whose decision is still cached. A
+request whose client disconnects while the issuer is being asked is 408
+`request_deadline` and writes no audit row (nothing ran); it is counted in
+the unlabelled `stellarc_gateway_issuer_request_aborts_total` metric. The
+30-second request deadline and server shutdown end such a request the same
+way and are not counted.
+
+The decision's `subject` and `org` must equal the token's `sub` and the
+requested org. Everything else fails closed, and only the user's own refusal
+is ever remembered. A decision whose `error` is one of the user's reasons
+(`invalid_token`, `token_client_mismatch`, `user_token_required`,
+`session_not_live`, `user_banned`, `not_a_member`) denies the call with 403
+`issuer_decision_denied` and is remembered for the same key for 10 seconds, so
+a valid token that may not act costs one issuer call per window, not one per
+request. A decision 401 for any other reason (`client_credentials_token_required`,
+or one this gateway does not know) is about the gateway's own machine token:
+it is asked once more with a fresh one, and if that is refused too the call is
+503 `issuer_unavailable`. A decision 408, 429 or 5xx, any other decision
+refusal, a transport failure and a failure of the gateway's own client (a
+token endpoint error or malformed reply) are 503 `issuer_unavailable`, never
+the caller's 403, and none of them is remembered. Token claims are never a
+fallback.
+
+An admitted issuer user is upserted as a human `gw_principal` named
+`sa_<hash(org, sub)>` with `origin='stellarc-auth'`, inside the admission lock,
+after all network I/O. Only this upsert writes that origin; it is the durable
+marker that an `sa_` id alone was not. The first admission writes a
+`principal.create` audit row. Only `gateway:` permissions from the live
+decision are copied, with the prefix stripped; `gateway:manage` is dropped even
+if granted. Permissions are rewritten on every admission, so a revocation lands
+on the next call and writes a `principal.sync` audit row; a principal an
+operator disabled stays disabled (403 `principal_inactive`). Only a row that is
+this human (same id, subject, org and kind) and carries the origin is reused.
+Any other row holding that id (another subject, org or kind, or one without
+the marker) is never touched, and the call is refused with 403
+`issuer_principal_conflict`. Every issuer refusal is recorded as an anonymous
+`call.deny` whose payload carries its `reason`. An issuer-token user may use
+any current model share in the org, not only one issued to them; each such call
+is charged to that share and its id is in `call.admit`. That org-wide share
+use needs both `kind='human'` and the origin: every other actor stays
+principal-scoped and must be an agent to use a share at all.
+
+Every authorization after the admission sees the credential as it stands, not
+as it stood when the request began. A static credential is read again from the
+store each time. An issuer identity is asked its live decision again first,
+outside the admission lock and within the bounds above (the decision cache of
+at most 60 seconds, the cap and the breaker); the answer is what the locked
+check sees. This covers the run admission and the count_tokens authorization,
+which ask again after the request body has been read, each tool call's
+authorization and every recheck of a held stream or tool call, and the
+recheck a held approved write makes before taking its lock. A decision
+refused or unavailable by then withholds what was held, exactly as a revoked
+static credential does. A revocation therefore lands on the first recheck
+after the decision cache expires, with no wait for the 5-minute token. The
+re-ask verifies the token again with zero clock tolerance: a held stream or
+tool call that outlives the access token's `exp` is withheld with
+`issuer_token_invalid`, whatever the decision cache holds.
+
+The Messages route is absent unless configured independently with
+`GATEWAY_MESSAGES_PROVIDER_URL`, `GATEWAY_MESSAGES_PROVIDER_MODEL` and
+`GATEWAY_MESSAGES_PROVIDER_SECRET`; `GATEWAY_MESSAGES_MODEL_ALIAS` is optional
+and defaults to the upstream model. Any one of these variables requires the
+complete set, `GATEWAY_ENABLE_LIVE=approved`, and the existing
+`GATEWAY_MODEL_SHARE_ORG`/`GATEWAY_MODEL_SHARE_CONNECTION` pair. The
+`message_start` model is always replaced with the client alias, whatever the
+upstream spells it. The 30 s request deadline answers 408 `request_deadline`
+(`timeout_error` on Messages) before headers and one native timeout error frame
+after them; the run is recorded as cancelled. A Messages-only configuration leaves Chat in local-fixture
+mode (no inference, no spend).
+
+### Server-owned provider adapters
+
+`GATEWAY_MODEL_CONFIG_PATH` selects the checked-in provider-adapter mode. The
+file is server-owned JSON with `connections`, `routes` and `groups`; callers
+cannot choose an endpoint, upstream model, credential, or provider. S1 mounts
+only direct Chat routes backed by the checked-in `glm-chat` adapter; group
+fallback and non-Chat adapter wires remain disabled. Adapter mode requires
+`GATEWAY_ENABLE_LIVE=approved`, does no provider I/O at startup, and is
+exclusive with the legacy `GATEWAY_PROVIDER_URL` and
+`GATEWAY_MESSAGES_PROVIDER_URL` route slots: setting both modes is a startup
+failure.
+
+A connection binds an org, connection name, checked-in adapter id, and a
+credential reference such as `{ "kind": "api-key", "secretRef":
+"GATEWAY_GLM_SECRET" }`. The referenced environment variable holds the secret;
+the config file never does. Adapter Chat responses use OpenAI structured
+errors, keep the gateway-generated `x-request-id`, admit the 32 MiB governed
+model body budget, and always rewrite upstream model spellings to the client
+alias. Owner operators issue or revoke disposable shares offline with:
+
+```sh
+GATEWAY_OWNER_DATABASE_URL=... \
+GATEWAY_MODEL_CONFIG_PATH=... \
+bun apps/llmgw/src/model-share-cli.ts issue <alias> <operator> <principal> <ttl-seconds> <calls>
+GATEWAY_OWNER_DATABASE_URL=... \
+GATEWAY_MODEL_CONFIG_PATH=... \
+bun apps/llmgw/src/model-share-cli.ts revoke <alias> <operator> <share>
+```
+
+The CLI performs the same audited `modelShares.issue`/`revoke` transaction as
+the serving path. It is not a public management API and does not authorize a
+live or paid canary by itself.
+
+The model-sharing candidate requires both `GATEWAY_MODEL_SHARE_ORG` and
+`GATEWAY_MODEL_SHARE_CONNECTION` alongside the approved configured provider
+route. In that mode only same-org agents with a current share can see or call
+that model, plus issuer-token users, who may use any current share in the org.
+Set `GATEWAY_MODEL_ALIAS` to retain a client-facing name (for
+example `glm`) while `GATEWAY_PROVIDER_MODEL` names the upstream model (for
+example `glm-5.3`). Without an explicit alias, both names are the same. The
+alias is part of the grant binding; changing it requires a new share. A share
+limits admitted calls, not tokens or spend. Use a new connection ID if the
+upstream project changes, even if the secret handle stays
+the same. Share issue/revoke are owner-only internal operations; no public
+management API or live provider rollout is enabled by the fixture proof.
+
+## Tool registry
+
+`/mcp` lists five meta-tools: `skills`, `search`, `describe`, `call` and
+`execute`. Operations are never direct tools: find them with `search`, read
+their full signature with `describe`, and run them with `call` (one
+`{path, input}` or an array, run in order) or from `execute`. Results are
+text JSON plus the same value as `structuredContent`. `tools.stellarc.status`
+is the host diagnostic, authorized by `mcp:status`; the configured pinned read
+is `tools.resend.listDomains`. A caller without the exact operation grant sees
+neither, and `describe`/`call` treat a hidden path like an unknown one.
+Operations that need approval return `ApprovalNotEnabled` and never run.
+`DELETE /mcp` ends a bound
+MCP session under the same credential, session binding and denial audit rules
+as `POST /mcp`; other HTTP methods on `/mcp` are refused with 405. Set
+`GATEWAY_RESEND_ORG`, `GATEWAY_RESEND_CONNECTION`, and `GATEWAY_RESEND_SECRET`
+together. Grant the exact operation scope as well as `mcp:status`; the scope
+binds the org, server connection, and checked-in definition. Changing the
+connection identity or revision requires a new grant. The caller cannot select
+an upstream credential.
+
+### Per-user OAuth upstream connections (Gmail, fixture half)
+
+One agent-owned Gmail mailbox per `(agent, provider)`, connected by an operator
+through a browser consent. Nothing here reaches Google until the live half
+(a real OAuth client and a test mailbox, an owner item) is configured.
+
+- **Config.** `GATEWAY_GMAIL_ORG`, `GATEWAY_GMAIL_CONNECTION`,
+  `GATEWAY_CONNECTION_KEY` (canonical 32-byte base64; required whenever a
+  connection binding is configured, not only for approvals),
+  `GATEWAY_GOOGLE_CLIENT_ID`, `GATEWAY_GOOGLE_CLIENT_SECRET` and
+  `GATEWAY_GOOGLE_HOSTED_DOMAINS` (comma list; empty accepts no domain).
+  `GATEWAY_GOOGLE_AUTHORIZE`/`TOKEN`/`JWKS`/`ISSUER` and `GATEWAY_GMAIL_ORIGIN`
+  default to Google and accept a loopback URL only with
+  `GATEWAY_GOOGLE_LOOPBACK=1` / `GATEWAY_GMAIL_LOOPBACK=1` (checks only).
+- **Routes** (cookie human with `manage`; the POSTs also need the exact
+  Origin): `POST /manage/connections/start {agent}` returns the Google
+  authorize URL; `GET /manage/connections/callback` consumes the consent and
+  redirects to the fixed `/#connections=<connected|refused>`;
+  `POST /manage/connections/:id/disconnect`; `GET /manage/connections` lists
+  identifiers, state and a closed fault code, never a secret column.
+- **Consent** is a row in its own table, consumed once by a single
+  `DELETE ... RETURNING`, and the callback is honoured only for the operator's
+  own session. A replayed, expired, foreign-session, wrong-PKCE or
+  non-allowlisted-domain consent stores nothing. Scopes: `openid email`,
+  `gmail.modify`, `gmail.send`; the ID token's signature, issuer, audience and
+  `hd` are verified.
+- **Tokens** live only in `gw_upstream_connection.secret_cipher`
+  (AES-256-GCM, bound to id/org/principal/provider/key version). The runtime
+  role has no `DELETE` and cannot change `org`/`principal_id`. Physical removal
+  is an owner-role SQL statement (no CLI in this slice, S6-R1-17):
+  `DELETE FROM gw_upstream_connection WHERE id = '<id>'` after a disconnect.
+  Apply the schema with `core-auth/src/migrate.ts`.
+- **Refresh.** `identity_version` moves only when the mailbox changes;
+  `secret_version` is the refresh compare-and-swap. The refresh intent is
+  committed before the token call; a rotation whose secret write is lost leaves
+  the intent stamped and the maintenance loop's reaper clears the secret and
+  marks `refresh_failed` (the former token is never replayed). One upstream
+  `401` triggers one refresh and one retry; nothing else is retried.
+- **Send** takes `{to, cc?, bcc?, subject, text}`; the gateway builds the MIME
+  with the connection's mailbox as `From` (no attachments, no HTML). The
+  approval binds `(connection id, identity_version)` through the existing
+  `binding` field and re-reads the live row inside the claim.
+- **Disconnect** is local: the row is `disabled`, its secret cleared, and its
+  pending approvals are withdrawn through the S2b cancel primitive. Nothing is
+  revoked at Google.
+- Check: `bun apps/stellarc-gateway/src/upstream-connection-check.ts` (id
+  `upstream-connection`, fresh PostgreSQL cluster).
+
+### Code mode
+
+`/mcp` also serves `execute`, which takes `{ code }`: one JavaScript program
+over the tools the caller is granted, with Executor-compatible discovery
+(`tools.search`, `tools.search.describe`) and the
+`{ status, execution: { ok, value, error, logs, toolCalls } }` result envelope.
+Tools sit under `tools.stellarc.status` and, when granted,
+`tools.resend.listDomains`. New operations are reached through `call` and code
+mode, never as one more top-level MCP tool.
+
+A program is a function body: statements, `return` and top-level `await`. A
+bare function expression such as `async () => { ... }` (the Executor v1
+convention) is refused with `program_is_a_function` instead of silently
+returning `null`.
+
+The program runs in a fresh QuickJS (WASM) runtime with no `fetch`, `process`,
+timers or imports; a host tool call is its only way out. Each call is admitted,
+run-recorded, rechecked and settled exactly as the direct MCP tool, and
+ungranted tools are absent from the program. Before the result is returned, every
+scope read during the program is rechecked, so a revocation during the program
+withholds the whole result. Limits: 20 tool calls, at most 4 in flight (each
+holds an admitted run against the gateway-wide run ceiling), 10 s wall, 100 ms
+per synchronous slice, 32 MiB memory, 64 KiB per value and 16 KiB of logs. The
+pinned QuickJS raises the slice interrupt as an uncatchable error, so a program
+cannot swallow it and spin; `codemode-check.ts` pins that behaviour and must
+pass on any QuickJS upgrade. Tool errors reach the program only as
+`Tool denied or unavailable`. Earlier calls stay in effect after a failure;
+never re-run a failed program blindly.
+A program that calls no tool writes no run or audit row, as with `tools/list`;
+only spans and HTTP logs record it.
+Approval-gated writes are not exposed to code mode yet.
+
+`bun apps/toolgw/src/integration-catalog.ts` from the repository root reads the
+public `integrations.sh` Resend surface and prints a candidate for human review.
+It does not download the linked spec, install tools, or grant access. Installed
+definitions are checked in separately; serving never depends on the catalog.
+
+## Runnable checks
+
+Use the repository-pinned Bun and dependencies. Run compilation and tests on
+the build host, never on Terminus. The PG checks require a **fresh disposable
+PostgreSQL cluster/role namespace per script** (they create a login role):
+`SPIKE_OWNER_DSN` is its owner connection,
+and `SPIKE_RUNTIME_DSN` connects as the `gateway_runtime` role that the script
+creates. Never supply an existing application database. Do not print either
+connection string.
+
+From this package:
+
+- `bun run test`: actual pinned Better Auth endpoints with signed local IdP.
+- `bun run test:store`: restricted PG role, credentials/delegations, audit and
+  deterministic concurrent revoke/admit lock barriers.
+- `bun run test:http`: real sockets, fixture streaming and Effect MCP protocols,
+  session binding, exact origin, unknown-tool denial and denial audit.
+- `bun run test:audit`: local OTLP receiver, malformed/partial acknowledgements,
+  uncertain replay, checkpoint failure and bounded capacity decisions.
+- `bun run test:stream`: intercepted local upstream; revoke during a pending
+  read must stop output. This does not call a real inference provider.
+
+A named check is not a passing receipt. Consult the source-hashed receipts in
+`../../docs/spikes/auth-llmgw-receipts/` and the active delivery ledger at
+`../../docs/spikes/stellarc-gateway-delivery.md` for actual outcomes.
+
+## Terminal outcome when a stream is cancelled
+
+If recording the terminal outcome still fails after three attempts while a
+stream is being cancelled, the request path does not report it. The run is not
+lost: the 5-second recovery loop finishes it, with the outcome already chosen if
+that much was stored, or as `interrupted` once the two-minute grace has passed.
+It logs `terminal recovery pending` for as long as that keeps failing. A
+terminal write still in flight at shutdown is awaited and, if it fails, logged
+as `shutdown terminal audit unavailable`.
+
+## Activation boundary
+
+From this package, `bun ../../packages/core-auth/src/migrate.ts` is the
+owner-only CLI; runtime never migrates or bootstraps. It requires
+`GATEWAY_OWNER_DATABASE_URL`, `GATEWAY_BOOTSTRAP_SUBJECT`, exact
+`GATEWAY_RUNTIME_ROLE=stellarc_gateway_runtime`, and the configured origin/OIDC/auth
+variables read by the CLI. Do not rerun it against an existing deployment merely
+because its source path moved. Prepare a separate candidate database and roles,
+loopback listener, environment file and
+service unit. Verify runtime cannot access the frozen application database,
+change schema or mutate/delete audit evidence before activation. A migration
+success message alone does not establish these privileges.
+The CLI builds `gw_audit_count_meter` with `CREATE INDEX CONCURRENTLY` (keep
+DDL like it out of `gatewaySchema`). Before the metered runtime serves, confirm
+`SELECT indisvalid FROM pg_index WHERE indexrelid='gw_audit_count_meter'::regclass`
+is true; build it in a quiet window or with a session `lock_timeout`.
+The migration also adds `gw_principal.origin` in place (`ALTER TABLE ...
+ADD COLUMN IF NOT EXISTS`); rows that predate the column become `local`, so
+an issuer principal written by an earlier build is refused with
+`issuer_principal_conflict` until an operator marks it `stellarc-auth` or
+removes it. **Run the migration before any new pod serves.** A pod of the
+earlier build that admits an issuer user in between writes that principal
+without the marker, and every later build refuses it as above. The schema
+runs in one transaction with a 2-second `lock_timeout`: the origin ALTER
+re-locks `gw_principal`, which every admission reads, so rather than queue
+behind a long-held lock the migration fails at once, changes nothing, and is
+rerun in a quiet window. The database also refuses an issuer principal that
+is not human (`gw_principal_issuer_human`: `origin = 'stellarc-auth'` requires
+`kind = 'human'`).
+
+The provider defaults to **LOCAL FIXTURE ONLY**. No paid/subscription canary is
+authorized. External MCP proxying, trusted run attribution, public human login,
+Maple candidate persistence and full-repository release gates remain separate
+acceptance requirements. Do not remove Cloudflare Access or replace routing
+until the candidate's current-auth denial behavior and exact rollback are
+verified. Never borrow another app's OIDC client or upstream credentials.
