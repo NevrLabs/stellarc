@@ -23,13 +23,22 @@
 # ruling). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
 # NEVR-1218 (better-auth 1.7.31 family + the @aws-sdk pair),
 # NEVR-1239 (knip 6.57.0 KNIP_VERSION lockstep + nodemailer 10.6.8),
-# NEVR-1252 (@tanstack/react-hotkeys 1.1.0 + hono-openapi 1.6.1).
+# NEVR-1252 (@tanstack/react-hotkeys 1.1.0 + hono-openapi 1.6.1),
+# NEVR-1269 (the 12-22 set: hono-openapi 1.7.0 + @hono/standard-validator
+# 0.4.3 + @sentry/node 11.29.0 + nodemailer 10.6.10 + vite 8.4.5 + oxlint
+# 1.99.0 + oxc-parser 0.164.0 + the @aws-sdk pair 3.1195.0).
+#
+# Re-derived at the NEVR-1269 landing: the superseded triples (NEVR-1218's
+# @aws-sdk pair 3.1193.0→3.1194.0, NEVR-1239's nodemailer 10.6.7→10.6.8,
+# NEVR-1252's hono-openapi 1.6.0→1.6.1) are removed. A triple whose from
+# side appears in the base-diff without its to side trips the ui-purity
+# count check once a later rider moves the same name on the unmerged
+# vehicle; each name is now admitted by this rider's base-diff triple —
+# the rider SET as of this landing, re-derived at every landing.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	packages/contracts/package.json	better-auth	1.7.30	1.7.31
-manifest	NEVR-1218	package.json	@aws-sdk/client-s3	3.1193.0	3.1194.0
-manifest	NEVR-1218	package.json	@aws-sdk/s3-request-presigner	3.1193.0	3.1194.0
 manifest	NEVR-1218	package.json	@better-auth/api-key	1.7.30	1.7.31
 manifest	NEVR-1218	package.json	@better-auth/core	1.7.30	1.7.31
 manifest	NEVR-1218	package.json	@better-auth/drizzle-adapter	1.7.30	1.7.31
@@ -44,12 +53,33 @@ lock	NEVR-1218	"@better-auth/
 lock	NEVR-1218	"@aws-sdk/client-s3"
 lock	NEVR-1218	"@aws-sdk/s3-request-presigner"
 manifest	NEVR-1239	package.json	knip	6.56.2	6.57.0
-manifest	NEVR-1239	package.json	nodemailer	10.6.7	10.6.8
 lock	NEVR-1239	"knip"
 lock	NEVR-1239	"nodemailer"
 lock	NEVR-1239	"globster"
 manifest	NEVR-1252	apps/web/package.json	@tanstack/react-hotkeys	1.0.1	1.1.0
-manifest	NEVR-1252	package.json	hono-openapi	1.6.0	1.6.1
 lock	NEVR-1252	"@tanstack/react-hotkeys"
 lock	NEVR-1252	"@tanstack/hotkeys"
 lock	NEVR-1252	"hono-openapi"
+manifest	NEVR-1269	package.json	hono-openapi	1.6.0	1.7.0
+manifest	NEVR-1269	package.json	@hono/standard-validator	0.4.2	0.4.3
+manifest	NEVR-1269	package.json	@sentry/node	11.28.0	11.29.0
+manifest	NEVR-1269	package.json	nodemailer	10.6.7	10.6.10
+manifest	NEVR-1269	package.json	oxc-parser	0.163.0	0.164.0
+manifest	NEVR-1269	package.json	@aws-sdk/client-s3	3.1193.0	3.1195.0
+manifest	NEVR-1269	package.json	@aws-sdk/s3-request-presigner	3.1193.0	3.1195.0
+manifest	NEVR-1269	apps/web/package.json	vite	8.4.4	8.4.5
+manifest	NEVR-1269	apps/web/package.json	oxlint	1.98.0	1.99.0
+lock	NEVR-1269	"hono-openapi
+lock	NEVR-1269	"@hono/standard-validator
+lock	NEVR-1269	"@standard-community/standard-openapi
+lock	NEVR-1269	"@sentry/
+lock	NEVR-1269	"nodemailer
+lock	NEVR-1269	"vite
+lock	NEVR-1269	"oxlint
+lock	NEVR-1269	"@oxlint/
+lock	NEVR-1269	"oxc-parser
+lock	NEVR-1269	"@oxc-project/
+lock	NEVR-1269	"@aws-sdk/client-s3"
+lock	NEVR-1269	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1269	"@oxc-parser/
+lock	NEVR-1269	"@rolldown/
