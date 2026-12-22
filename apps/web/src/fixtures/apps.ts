@@ -37,6 +37,8 @@ interface Artifact {
 
 export interface App {
 	id: string;
+	/** The organization that uses it. Nothing of it exists in any other. */
+	orgId: string;
 	name: string;
 	icon: string;
 	about: string;
@@ -55,6 +57,7 @@ export const siteOf = (app: App): Site | undefined =>
 export const apps: App[] = [
 	{
 		id: "app-standup",
+		orgId: "nevr",
 		name: "Standup",
 		icon: "users",
 		about: "What Engineering is working on, for the daily call.",
@@ -82,6 +85,7 @@ export const apps: App[] = [
 	},
 	{
 		id: "app-strata",
+		orgId: "nevr",
 		name: "Strata",
 		icon: "book",
 		about: "The company wiki.",
@@ -113,6 +117,7 @@ export const apps: App[] = [
 	},
 	{
 		id: "app-grafana",
+		orgId: "nevr",
 		name: "Grafana",
 		icon: "bar-chart-3",
 		about: "Dashboards and logs for what we run.",
@@ -138,5 +143,31 @@ export const apps: App[] = [
 		},
 		resourceIds: [],
 		uses: [],
+	},
+	{
+		id: "app-photos",
+		orgId: "home",
+		name: "Photos",
+		icon: "layers",
+		about: "Family albums.",
+		ownerId: "raisal",
+		updated: "3w",
+		screen: {
+			url: "https://photos.example.com",
+			redirects: ["https://photos.example.com/auth/login"],
+			clientId: "9e47a2d05b8c4f1fa6d0337e",
+			openTo: ["raisal"],
+			permissions: [
+				{ id: "photos:album:view", label: "View albums", roles: ["Members"] },
+			],
+		},
+		resourceIds: [],
+		uses: [
+			{
+				tool: "chat.post",
+				why: "Says when an album is shared",
+				granted: true,
+			},
+		],
 	},
 ];

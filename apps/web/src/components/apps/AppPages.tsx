@@ -43,6 +43,7 @@ export function AppGallery() {
 				<NewApp />
 			</div>
 			<div className="vp">
+				{!apps.length && <p className="none">No apps yet</p>}
 				<div className="appgrid">
 					{apps.map((app) => (
 						<a

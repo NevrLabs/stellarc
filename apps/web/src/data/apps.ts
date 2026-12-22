@@ -19,21 +19,28 @@ import { orgStore } from "@/state/org";
 export const SCREENS: Record<string, string> = { "art-standup": standup };
 
 type Args = Record<string, unknown>;
-const TOOLS = new Map<string, (args: Args) => unknown>([
+const STATUSES: unknown[] = ["backlog", "todo", "progress", "review", "done"];
+
+/** An app only ever sees and changes tickets on the boards it works on. */
+const ticketsOf = (app: App) =>
+	ticketsCollection.toArray.filter((t) => app.resourceIds.includes(t.boardId));
+
+const TOOLS = new Map<string, (args: Args, app: App) => unknown>([
 	[
 		"tickets.list",
-		() =>
-			ticketsCollection.toArray
-				.filter((t) => t.boardId === "board-eng")
-				.map(({ key, title, status, who }) => ({ key, title, status, who })),
+		(_, app) =>
+			ticketsOf(app).map(({ key, title, status, who }) => ({
+				key,
+				title,
+				status,
+				who,
+			})),
 	],
 	[
 		"tickets.move",
-		({ key, status }) => {
-			const ticket =
-				typeof key === "string" ? ticketsCollection.get(key) : undefined;
-			const known = ["backlog", "todo", "progress", "review", "done"];
-			if (!ticket || !known.includes(String(status))) {
+		({ key, status }, app) => {
+			const ticket = ticketsOf(app).find((t) => t.key === key);
+			if (!ticket || !STATUSES.includes(status)) {
 				throw new Error("No such ticket or status");
 			}
 			ticketsCollection.update(ticket.key, (t) => {
@@ -53,9 +60,17 @@ interface Call {
 /** Newest first. */
 export const callsStore = new Store<Call[]>([]);
 
+const currentOrg = () => orgsCollection.get(orgStore.state);
+
+/** The app, if the organization you are in has it. */
+const appHere = (id: string) => {
+	const app = appsCollection.get(id);
+	return app?.orgId === orgStore.state ? app : undefined;
+};
+
 export function callTool(appId: string, tool: string, args: Args) {
-	const app = appsCollection.get(appId);
-	const granted = app?.uses.some((u) => u.tool === tool && u.granted) === true;
+	const app = appHere(appId);
+	const granted = app?.uses.some((u) => u.tool === tool && u.granted);
 	const record = (outcome: Call["outcome"]) =>
 		callsStore.setState((calls) =>
 			[
@@ -69,14 +84,14 @@ export function callTool(appId: string, tool: string, args: Args) {
 				...calls,
 			].slice(0, 50),
 		);
-	if (!granted) {
+	if (!app || !granted) {
 		record("Refused");
 		throw new Error(`${app?.name ?? "This app"} isn't allowed to use ${tool}`);
 	}
 	try {
 		const run = TOOLS.get(tool);
 		if (!run) throw new Error(`${tool} is not connected yet`);
-		const result = run(args);
+		const result = run(args, app);
 		record("Allowed");
 		return result;
 	} catch (e) {
@@ -89,10 +104,8 @@ export function callTool(appId: string, tool: string, args: Args) {
 export const canManage = (app: App, org?: { role: string }) =>
 	!siteOf(app) || org?.role === "admin";
 
-const currentOrg = () => orgsCollection.get(orgStore.state);
-
 export function setGranted(appId: string, tool: string, granted: boolean) {
-	const target = appsCollection.get(appId);
+	const target = appHere(appId);
 	if (!target || !canManage(target, currentOrg())) return;
 	appsCollection.update(appId, (app) => {
 		for (const use of app.uses) if (use.tool === tool) use.granted = granted;
@@ -129,8 +142,17 @@ export function registerApp(input: {
 			return { error: "Addresses must start with https://" };
 		}
 	}
+	// The same rules as redirect() in apps/stellarc-auth/src/apps.ts.
+	const { username, password, hash } = new URL(input.redirect);
+	if (username || password || hash || input.redirect.length > 512) {
+		return {
+			error:
+				"The redirect address can't have a sign-in name, a password or a # part, or be longer than 512 characters",
+		};
+	}
 	const app: App = {
 		id: `app-${id}`,
+		orgId: org.id,
 		name: input.name.trim(),
 		icon: "globe",
 		about: new URL(input.url).host,

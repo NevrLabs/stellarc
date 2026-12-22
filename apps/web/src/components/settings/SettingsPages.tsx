@@ -8,22 +8,20 @@ import {
 import { CopyButton } from "@/components/shell/CopyButton";
 import { useSetupAddress } from "@/data/queries";
 import { me } from "@/fixtures/data";
-import { useSession } from "@/lib/auth";
 import { prefsStore, RAIL, setPrefs } from "@/state/prefs";
 import { setTheme, themeStore } from "@/state/theme";
 
 function Profile() {
-	const user = useSession().data?.user ?? me;
 	const theme = useStore(themeStore, (s) => s.theme);
 	const rail = useStore(prefsStore, (s) => s.rail);
 	return (
 		<SettingsPage title="Profile">
 			<SettingsGroup title="Account">
 				<SettingsRow title="Name">
-					<span className="dim">{user.name}</span>
+					<span className="dim">{me.name}</span>
 				</SettingsRow>
 				<SettingsRow title="Email">
-					<span className="dim">{user.email}</span>
+					<span className="dim">{me.email}</span>
 				</SettingsRow>
 			</SettingsGroup>
 			<SettingsGroup title="Appearance" note="Saved on this device.">

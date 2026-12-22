@@ -93,10 +93,12 @@ export function useSessions() {
 	}).data;
 }
 
-/** Apps people made. */
+/** The apps of the organization you are in. */
 export function useApps() {
+	const orgId = useStore(orgStore);
 	return useLiveQuery({
-		query: (q) => q.from({ app: appsCollection }),
+		query: (q) =>
+			q.from({ app: appsCollection }).where(({ app }) => eq(app.orgId, orgId)),
 	}).data;
 }
 

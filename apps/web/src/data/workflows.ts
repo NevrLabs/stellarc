@@ -13,6 +13,12 @@ export function statusOf(run: Run): ItemStatus {
 	return order.find((status) => all.includes(status)) ?? "ok";
 }
 
+/** Runs that wait for a person come first; the order is otherwise kept. */
+export const waitingFirst = (runs: Run[]) => [
+	...runs.filter((r) => statusOf(r) === "warn"),
+	...runs.filter((r) => statusOf(r) !== "warn"),
+];
+
 /** Queues a run by hand. It has your access, not the workflow owner's. */
 export function startRun(
 	workflowId: string,
@@ -59,10 +65,13 @@ export function setTriggerOn(workflowId: string, on: boolean) {
 
 /** Sizes in the graph, in px. The same numbers are in app.css under .graph. */
 const NODE = { w: 168, h: 48, gapX: 44, gapY: 12 };
+/** Space between lines that run below the steps. */
+const LANE = 12;
 
 /**
  * Where each step is drawn. A step's column is one past the last step it waits
- * for, and columns are centred, so lines only need the counts.
+ * for, and columns are centred, so lines only need the counts. A line that
+ * skips a column runs below the steps, so it never hides behind one.
  */
 export function layout(steps: Step[]) {
 	const depth = new Map(steps.map((s) => [s.id, 0]));
@@ -84,19 +93,31 @@ export function layout(steps: Step[]) {
 			column.map((s, j) => {
 				const top = (height - tall(column.length)) / 2;
 				const y = top + j * (NODE.h + NODE.gapY) + NODE.h / 2;
-				return [s.id, { x: i * (NODE.w + NODE.gapX), y }] as const;
+				return [s.id, { i, x: i * (NODE.w + NODE.gapX), y }] as const;
 			}),
 		),
 	);
+	let lanes = 0;
 	const lines = steps.flatMap((s) =>
 		s.after.flatMap((from) => {
 			const [a, b] = [at.get(from), at.get(s.id)];
 			if (!a || !b) return [];
-			const [x1, mid] = [a.x + NODE.w, b.x - NODE.gapX / 2];
-			const path = `M${x1} ${a.y}H${mid - NODE.gapX / 2}C${mid} ${a.y} ${mid} ${b.y} ${b.x} ${b.y}`;
+			const half = NODE.gapX / 2;
+			const [start, end] = [a.x + NODE.w, b.x];
+			let path = `M${start} ${a.y}`;
+			let y = a.y;
+			if (b.i - a.i !== 1) {
+				y = height + ++lanes * LANE;
+				path += `C${start + half} ${a.y} ${start + half} ${y} ${start + NODE.gapX} ${y}H${end - NODE.gapX}`;
+			}
+			path += `C${end - half} ${y} ${end - half} ${b.y} ${end} ${b.y}`;
 			return [{ from, to: s.id, path }];
 		}),
 	);
-	const width = columns.length * (NODE.w + NODE.gapX) - NODE.gapX;
-	return { columns, lines, width, height };
+	return {
+		columns,
+		lines,
+		width: Math.max(0, columns.length * (NODE.w + NODE.gapX) - NODE.gapX),
+		height: height + lanes * LANE,
+	};
 }

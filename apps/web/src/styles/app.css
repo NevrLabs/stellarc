@@ -680,7 +680,7 @@
 		--spacing-row: 28px;
 		grid-area: 1 / 2;
 		/* Dragged wide, it still leaves room for the page in a small window. */
-		width: min(var(--side), max(240px, 22vw));
+		width: min(var(--side), max(240px, 22vw)); /* and in Resizer.tsx */
 		display: grid;
 		grid-template-rows: 46px minmax(0, 1fr) auto;
 		min-height: 0;
@@ -1233,6 +1233,25 @@
 	.runrow > .st {
 		justify-self: center;
 	}
+	/* Short on room (the drawer is open): the name keeps its space, and the
+	 * details stay readable to screen readers. */
+	.vp:has(:is(.wfrow, .runrow)) {
+		container: rows / inline-size;
+	}
+	@container rows (max-width: 730px) {
+		:is(.wfrow, .runrow) {
+			position: relative;
+			grid-template-columns: 16px minmax(0, 1fr) auto 36px;
+		}
+		.wfrow > :is(.trig, .dim),
+		.runrow > :is(.dim.t, .num:not(:last-child)) {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
 	/* In a card, the rows run to its edges. */
 	.set-card > .runrow {
 		margin: 0 -16px;
@@ -1281,18 +1300,25 @@
 		background: var(--chrome);
 	}
 	.graph-in {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 44px;
+		display: grid;
 		width: max-content;
 		margin: 0 auto;
 		padding: 28px;
 	}
+	/* The lines and the steps share one place; lines may run on below. */
+	.graph-in > svg,
+	.graph-cols {
+		grid-area: 1 / 1;
+	}
 	.graph-in > svg {
-		position: absolute;
-		top: 28px;
-		left: 28px;
+		overflow: visible;
+	}
+	.graph-cols {
+		position: relative;
+		align-self: start;
+		display: flex;
+		align-items: center;
+		gap: 44px;
 	}
 	.graph-in > svg path {
 		fill: none;

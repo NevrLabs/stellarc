@@ -902,6 +902,23 @@ test("the rail and sidebar are resized by dragging, keys or a double-click", asy
 	await drag(page.getByRole("separator", { name: "Resize sidebar" }), 400);
 	const side = page.getByRole("complementary", { name: "Resources sidebar" });
 	await expect.poll(async () => (await side.boundingBox())?.width).toBe(312);
+	// In a small window the edge says and moves what you see, and the width you
+	// chose comes back with the room.
+	const sideEdge = page.getByRole("separator", { name: "Resize sidebar" });
+	const sideWidth = async () => (await side.boundingBox())?.width;
+	await page.setViewportSize({ width: 900, height: 800 });
+	await expect(sideEdge).toHaveAttribute("aria-valuenow", "240");
+	await expect(sideEdge).toHaveAttribute("aria-valuemax", "240");
+	await sideEdge.focus();
+	await page.keyboard.press("ArrowRight");
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expect.poll(sideWidth).toBe(312);
+	await page.setViewportSize({ width: 900, height: 800 });
+	await expect(sideEdge).toHaveAttribute("aria-valuenow", "240");
+	await page.keyboard.press("ArrowLeft");
+	await expect.poll(sideWidth).toBe(232);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await drag(sideEdge, 400);
 	// At its widest, with a wide sidebar and the drawer open, nothing is cut off.
 	await drag(edge, 200);
 	await page.goto("/resources?item=board-eng&peek=NEVR-229");
@@ -968,6 +985,8 @@ test("an app with its own site: opens there, managed like any other", async ({
 	await expect(form.getByRole("alert")).toContainText("another name");
 	await fill("Build Board", "http://builds.example.com");
 	await expect(form.getByRole("alert")).toContainText("https://");
+	await fill("Build Board", "https://builds.example.com/#x");
+	await expect(form.getByRole("alert")).toContainText("a # part");
 	await fill("Build Board", "https://builds.example.com");
 	await expect(page).toHaveURL(/item=app-build-board/);
 	await expect(settings).toContainText("Nobody yet");
@@ -996,7 +1015,7 @@ test("settings: theme and app names", async ({ page }) => {
 	);
 });
 
-test("anyone can make an app; only an admin adds or changes an outside one", async ({
+test("anyone can ask for an app; only an admin adds or changes an outside one", async ({
 	page,
 }) => {
 	await page.goto("/apps");
@@ -1004,22 +1023,16 @@ test("anyone can make an app; only an admin adds or changes an outside one", asy
 	await page.getByRole("button", { name: "Nevr Labs, stellarc.app" }).click();
 	await page.getByRole("menuitem", { name: "Homelab" }).click();
 	const gallery = page.getByTestId("app-gallery");
-	await gallery.locator('[data-key="app-strata"]').click();
+	await gallery.locator('[data-key="app-photos"]').click();
 	await expect(page.getByText("Only an organization admin")).toBeVisible();
 	await expect(page.getByRole("switch")).toBeDisabled();
-	// One made from an artifact is not the admin's business.
-	await page.getByTestId("rail-app-standup").click();
-	const views = page.getByRole("navigation", { name: "App views" });
-	await views.getByRole("link", { name: "Settings" }).click();
-	await expect(page.getByRole("switch").first()).toBeEnabled();
-	await expect(page.getByTestId("settings-page")).not.toContainText("role");
 
 	await page.getByTestId("rail-apps").click();
 	await page.getByRole("button", { name: "New app" }).click();
 	const outside = page.getByRole("menuitem", { name: /Add an outside app/ });
 	await expect(outside).toBeDisabled();
 	await expect(outside).toContainText("Admins only");
-	await page.getByRole("menuitem", { name: "Make one with an agent" }).click();
+	await page.getByRole("menuitem", { name: "Ask an agent for one" }).click();
 	const message = page.getByRole("textbox", { name: "Message" });
 	await expect(message).toBeFocused();
 	await page.keyboard.type("tracks leave");
@@ -1041,7 +1054,7 @@ test("workflows: answer a waiting run, start one, switch a trigger", async ({
 	await expect(page).toHaveURL(/item=run-release-42/);
 	const run = page.getByTestId("run-page");
 	const step = (name: string) =>
-		run.getByTestId("settings-row").filter({ hasText: name });
+		run.getByTestId("settings-row").filter({ hasText: new RegExp(`^${name}`) });
 	await expect(step("Approve release")).toContainText("Needs you");
 	await run.getByRole("button", { name: "Approve" }).click();
 	await expect(step("Approve release")).toContainText("You approved it");
@@ -1075,4 +1088,74 @@ test("workflows: answer a waiting run, start one, switch a trigger", async ({
 			.locator(".work > .vp")
 			.evaluate((el) => el.scrollWidth - el.clientWidth),
 	).toBe(0);
+});
+
+test("another organization has none of this one's apps", async ({
+	page,
+	baseURL,
+}) => {
+	const outside: string[] = [];
+	page.on("request", (r) => {
+		const { protocol, host } = new URL(r.url());
+		if (protocol.startsWith("http") && host !== new URL(baseURL ?? "").host) {
+			outside.push(r.url());
+		}
+	});
+	await page.goto("/apps?item=app-standup");
+	await hydrated(page);
+	await expect(page.locator("iframe")).toHaveCount(1);
+	const switchTo = async (from: RegExp, to: string) => {
+		await page.getByRole("button", { name: from }).click();
+		await page.getByRole("menuitem", { name: to }).click();
+	};
+	await switchTo(/^Nevr Labs, /, "Noovoleum");
+	await expect(page.locator("iframe")).toHaveCount(0);
+	await expect(page.getByTestId("not-found")).toContainText("App not found");
+	await expect(page.getByTestId("rail-app-standup")).toHaveCount(0);
+	await page.getByRole("link", { name: "Go to Apps" }).click();
+	await expect(page.getByTestId("app-gallery")).toContainText("No apps yet");
+	await switchTo(/^Noovoleum, /, "Nevr Labs");
+	await expect(page.getByTestId("rail-app-standup")).toBeVisible();
+
+	// Sample data only: no sign-in, and nothing leaves the page.
+	await page.getByTestId("avatar-initials").click();
+	await expect(page.getByRole("menuitem", { name: /mode$/ })).toBeVisible();
+	await expect(page.getByRole("menuitem", { name: /Sign/ })).toHaveCount(0);
+	expect(outside).toEqual([]);
+});
+
+test("workflows: dead links say so, steps say what they wait for, rows fit", async ({
+	page,
+}) => {
+	await page.goto("/workflows?item=run-release-999");
+	await hydrated(page);
+	await expect(page.getByTestId("not-found")).toContainText("Run not found");
+	await page.getByRole("link", { name: "Go to Workflows" }).click();
+	await page.locator('[data-key="wf-review"]').click();
+	await expect(
+		page.getByTestId("settings-row").filter({ hasText: "tickets.comment" }),
+	).toContainText("Waits for Run the checks, Review");
+
+	for (const [item, row] of [
+		["all", ".wfrow"],
+		["runs", ".runrow"],
+		["wf-release", ".runrow"],
+	]) {
+		await page.goto(`/workflows?item=${item}&peek=NEVR-229`);
+		await hydrated(page);
+		for (const width of [1081, 1281, 1440]) {
+			await page.setViewportSize({ width, height: 800 });
+			const rows = await page.locator(row).evaluateAll((els) =>
+				els.map((el) => ({
+					over: el.scrollWidth - el.clientWidth,
+					name: el.querySelector(".t")?.clientWidth ?? 0,
+				})),
+			);
+			expect(rows.length).toBeGreaterThan(0);
+			for (const { over, name } of rows) {
+				expect(over, `${item} at ${width}`).toBeLessThanOrEqual(0);
+				expect(name, `${item} at ${width}`).toBeGreaterThan(110);
+			}
+		}
+	}
 });

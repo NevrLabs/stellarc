@@ -108,7 +108,7 @@ function RegisterApp({
 	);
 }
 
-/** Anyone can have an app made; only an admin can bring one in from outside. */
+/** Anyone can ask for an app; only an admin can bring one in from outside. */
 export function NewApp() {
 	const [adding, setAdding] = useState(false);
 	const admin = useCurrentOrg()?.role === "admin";
@@ -127,7 +127,7 @@ export function NewApp() {
 			>
 				<MenuItem onClick={() => draft("Make an app that ")}>
 					<Ico n="sparkles" sm />
-					Make one with an agent
+					Ask an agent for one
 				</MenuItem>
 				<MenuItem
 					onClick={() => setAdding(true)}

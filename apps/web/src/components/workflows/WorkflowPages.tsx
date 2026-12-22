@@ -12,7 +12,13 @@ import { Ico } from "@/components/ui/icon";
 import { Switch } from "@/components/ui/switch";
 import { STEP_ICON, WorkflowGraph } from "@/components/workflows/WorkflowGraph";
 import { useOwners, useRuns, useWorkflows } from "@/data/queries";
-import { answerStep, setTriggerOn, startRun, statusOf } from "@/data/workflows";
+import {
+	answerStep,
+	setTriggerOn,
+	startRun,
+	statusOf,
+	waitingFirst,
+} from "@/data/workflows";
 import { type ItemStatus, me } from "@/fixtures/data";
 import type { Run, Step, Workflow } from "@/fixtures/workflows";
 import { useKept } from "@/state/tabs";
@@ -145,7 +151,9 @@ export function RunList() {
 	const runs = useRuns() ?? [];
 	const workflows = useWorkflows() ?? [];
 	const [filter, setFilter] = useKept<RunFilter>(`${useTabId()}/runs`, "all");
-	const shown = runs.filter((r) => filter === "all" || statusOf(r) === filter);
+	const shown = waitingFirst(runs).filter(
+		(r) => filter === "all" || statusOf(r) === filter,
+	);
 	return (
 		<main className="work">
 			<div className="toolbar">
@@ -205,6 +213,16 @@ function StepRows({ steps, run }: { steps: Step[]; run?: Run }) {
 								>
 									{s.does}
 								</span>
+								{s.after.length > 0 && (
+									<span className="sr-only">
+										. Waits for{" "}
+										{steps
+											.filter((before) => s.after.includes(before.id))
+											.map((before) => before.name)
+											.join(", ")}
+										.
+									</span>
+								)}
 								{at?.note && (
 									<span className={`said ${TONE[at.status] ?? ""}`}>
 										{at.note}
@@ -233,7 +251,9 @@ function StepRows({ steps, run }: { steps: Step[]; run?: Run }) {
 export function WorkflowPage({ workflow }: { workflow: Workflow }) {
 	const { id, name, about, trigger, on, steps, version } = workflow;
 	const owner = useOwners()?.find((o) => o.id === workflow.ownerId);
-	const runs = (useRuns() ?? []).filter((r) => r.workflowId === id);
+	const runs = waitingFirst(
+		(useRuns() ?? []).filter((r) => r.workflowId === id),
+	);
 	const open = useOpen();
 	const go = useGo();
 	const run = () => {

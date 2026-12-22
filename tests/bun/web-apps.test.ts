@@ -4,12 +4,23 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { APPS, appAt } from "../../apps/web/src/apps";
-import { layout } from "../../apps/web/src/data/workflows";
+import { callTool, canManage, setGranted } from "../../apps/web/src/data/apps";
+import {
+	appsCollection,
+	orgsCollection,
+	ticketsCollection,
+} from "../../apps/web/src/data/collections";
+import {
+	layout,
+	statusOf,
+	waitingFirst,
+} from "../../apps/web/src/data/workflows";
 import { apps, siteOf } from "../../apps/web/src/fixtures/apps";
 import { fixtures } from "../../apps/web/src/fixtures/data";
 import { agents, sessions } from "../../apps/web/src/fixtures/sessions";
 import { runs, workflows } from "../../apps/web/src/fixtures/workflows";
 import { ICONS } from "../../apps/web/src/lib/icons";
+import { orgStore } from "../../apps/web/src/state/org";
 import {
 	fitPane,
 	moveItem,
@@ -101,6 +112,7 @@ test("ids are unique and every link in the sample data leads somewhere", () => {
 test("apps have an owner, and only name permissions of their own", () => {
 	for (const app of apps) {
 		expect(owners.map((o) => o.id)).toContain(app.ownerId);
+		expect(fixtures.orgs.map((o) => o.id)).toContain(app.orgId);
 		expect(ICONS[app.icon]).toBeDefined();
 		const own = new RegExp(`^${app.id.replace("app-", "")}:[a-z-]+:[a-z-]+$`);
 		// Only an outside app has permissions; one made here borrows yours.
@@ -237,7 +249,16 @@ test("workflows: steps are drawn after what they wait for, loops included", () =
 			.flat()
 			.sort(),
 	).toEqual(["a", "b"]);
-	expect(names([])).toEqual([]);
+	expect(layout([])).toMatchObject({ columns: [], width: 0 });
+	// A line past a step goes below it, not behind it.
+	const skip = layout([step("a"), step("b", "a"), step("c", "b", "a")]);
+	const path = (from: string, to: string) =>
+		skip.lines.find((l) => l.from === from && l.to === to)?.path;
+	expect(path("a", "b")).toBe("M168 24C190 24 190 24 212 24");
+	expect(path("a", "c")).toBe(
+		"M168 24C190 24 190 60 212 60H380C402 60 402 24 424 24",
+	);
+	expect(skip.height).toBe(60);
 
 	for (const run of runs) {
 		const flow = workflows.find((w) => w.id === run.workflowId);
@@ -250,4 +271,56 @@ test("workflows: steps are drawn after what they wait for, loops included", () =
 			expect(agents.some((a) => a.id === agentId)).toBe(kind === "agent");
 		}
 	}
+});
+
+test("an app reaches its own boards, in its own organization, and no further", async () => {
+	await Promise.all([
+		appsCollection.preload(),
+		orgsCollection.preload(),
+		ticketsCollection.preload(),
+	]);
+	const move = (key: string, status: unknown) =>
+		callTool("app-standup", "tickets.move", { key, status });
+	const statusNow = (key: string) => ticketsCollection.get(key)?.status;
+	const mine = tickets.find((t) => t.boardId === "board-eng");
+	const other = tickets.find((t) => t.boardId !== "board-eng");
+	if (!mine || !other) throw new Error("sample tickets are missing");
+
+	const seen = callTool("app-standup", "tickets.list", {}) as { key: string }[];
+	expect(seen.map((t) => t.key).sort()).toEqual(
+		tickets
+			.filter((t) => t.boardId === "board-eng")
+			.map((t) => t.key)
+			.sort(),
+	);
+	expect(() => move(other.key, "done")).toThrow("No such ticket");
+	expect(statusNow(other.key)).toBe(other.status);
+	// A list with a good status in it is not a status.
+	expect(() => move(mine.key, ["done"])).toThrow("No such ticket or status");
+	expect(statusNow(mine.key)).toBe(mine.status);
+	move(mine.key, "done");
+	expect(statusNow(mine.key)).toBe("done");
+
+	orgStore.setState(() => "home");
+	expect(() => move(mine.key, "todo")).toThrow("isn't allowed");
+	setGranted("app-standup", "tickets.move", false);
+	// A member can't change an outside app there either.
+	setGranted("app-photos", "chat.post", false);
+	const granted = (id: string, tool: string) =>
+		appsCollection.get(id)?.uses.find((u) => u.tool === tool)?.granted;
+	expect(granted("app-standup", "tickets.move")).toBe(true);
+	expect(granted("app-photos", "chat.post")).toBe(true);
+	orgStore.setState(() => "nevr");
+
+	const [made] = apps.filter((a) => !siteOf(a));
+	const [outside] = apps.filter(siteOf);
+	expect(canManage(made, { role: "member" })).toBe(true);
+	expect(canManage(outside, { role: "member" })).toBe(false);
+});
+
+test("runs waiting for you come first, the rest stay in order", () => {
+	const waiting = runs.find((r) => statusOf(r) === "warn");
+	const rest = runs.filter((r) => r !== waiting);
+	if (!waiting) throw new Error("no sample run is waiting");
+	expect(waitingFirst([...rest, waiting])).toEqual([waiting, ...rest]);
 });

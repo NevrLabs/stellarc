@@ -4,7 +4,7 @@ import { appAt } from "@/apps";
 import { ObjectList } from "@/components/objects/ObjectList";
 import { EntityPage, PeekDrawer } from "@/components/objects/Preview";
 import { AppsRail } from "@/components/shell/AppsRail";
-import { parseUrl, urlOf, useGo } from "@/components/shell/nav";
+import { parseUrl, urlOf, useGo, useOpen } from "@/components/shell/nav";
 import { Resizer } from "@/components/shell/Resizer";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { ThemeSync } from "@/components/shell/ThemeSync";
@@ -96,6 +96,30 @@ export function PendingPage({ item: id }: { item: string }) {
 					</EmptyMedia>
 					<EmptyTitle>{title}</EmptyTitle>
 					<EmptyDescription>Not connected to live data yet.</EmptyDescription>
+				</EmptyHeader>
+			</Empty>
+		</main>
+	);
+}
+
+/** For an address that leads to nothing, like a deleted app. */
+export function NotFound({ what }: { what: string }) {
+	const app = appAt(useRouterState({ select: (s) => s.location }).pathname);
+	const open = useOpen();
+	return (
+		<main className="work" data-testid="not-found">
+			<div className="toolbar">
+				<div className="crumbs">
+					<b>{app.label}</b>
+				</div>
+			</div>
+			<Empty>
+				<EmptyHeader>
+					<EmptyTitle>{what} not found</EmptyTitle>
+					<EmptyDescription>
+						It may be gone, or belong to another organization.{" "}
+						<a {...open({ view: app.id })}>Go to {app.label}</a>
+					</EmptyDescription>
 				</EmptyHeader>
 			</Empty>
 		</main>

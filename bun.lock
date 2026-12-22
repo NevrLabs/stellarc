@@ -234,7 +234,6 @@
         "@tauri-apps/api": "2.13.0",
         "@ui-sdk/core": "0.1.0-beta.26",
         "@ui-sdk/react": "0.1.0-beta.26",
-        "better-auth": "1.7.30",
         "class-variance-authority": "0.7.1",
         "cn": "0.5.2",
         "lucide-react": "1.94.0",

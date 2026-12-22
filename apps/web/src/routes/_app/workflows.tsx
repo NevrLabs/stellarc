@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { NotFound } from "@/components/shell/AppShell";
 import {
 	RunList,
 	RunPage,
@@ -21,7 +22,10 @@ function WorkflowsPage() {
 		(w) => w.id === (run?.workflowId ?? item),
 	);
 	if (item === "runs") return <RunList />;
-	if (!workflow) return <WorkflowList />;
+	if (!item || item === "all") return <WorkflowList />;
+	if (!workflow) {
+		return <NotFound what={item.startsWith("run-") ? "Run" : "Workflow"} />;
+	}
 	return run ? (
 		<RunPage run={run} workflow={workflow} />
 	) : (

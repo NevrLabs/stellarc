@@ -27,20 +27,22 @@ export function WorkflowGraph({ steps, run }: { steps: Step[]; run?: Run }) {
 						/>
 					))}
 				</svg>
-				{columns.map((column) => (
-					<div className="graph-col" key={column[0].id}>
-						{column.map((s) => {
-							const status = run?.steps[s.id]?.status;
-							return (
-								<div className="node" data-status={status} key={s.id}>
-									<Ico n={STEP_ICON[s.kind]} sm />
-									<span>{s.name}</span>
-									{status && <span className={`st ${status}`} />}
-								</div>
-							);
-						})}
-					</div>
-				))}
+				<div className="graph-cols">
+					{columns.map((column) => (
+						<div className="graph-col" key={column[0].id}>
+							{column.map((s) => {
+								const status = run?.steps[s.id]?.status;
+								return (
+									<div className="node" data-status={status} key={s.id}>
+										<Ico n={STEP_ICON[s.kind]} sm />
+										<span>{s.name}</span>
+										{status && <span className={`st ${status}`} />}
+									</div>
+								);
+							})}
+						</div>
+					))}
+				</div>
 			</div>
 		</div>
 	);
