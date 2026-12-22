@@ -13,6 +13,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The frozen-UI guard (tests/unit/desktop.test.ts) needs the commit
+          # this branch shares with its base; deepening a shallow checkout does
+          # not reliably reach it.
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
