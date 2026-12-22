@@ -1,3 +1,5 @@
+/// <reference types="bun" />
+// Type-checked by apps/web, whose settings the code it imports needs.
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";

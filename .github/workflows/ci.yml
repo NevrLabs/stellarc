@@ -30,6 +30,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
+      - run: bun run --cwd apps/web typecheck
       - name: Unit and real PostgreSQL integration bridge
         run: bun test
       - run: bun run build
