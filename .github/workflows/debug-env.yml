@@ -1,0 +1,23 @@
+name: debug-env
+on:
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: "Worker name"
+        type: choice
+        options: [stellarc-gateway, stellarc-auth, stellarc-gateway-staging]
+        default: stellarc-gateway
+
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read deployed bindings
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          curl -s -m 30 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/${{ inputs.worker }}/settings" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | head -c 3000
+          echo
