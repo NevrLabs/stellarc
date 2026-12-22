@@ -3,40 +3,73 @@
  * NEVR-434 swaps apps/web/src/data/collections.ts from localOnly fixtures to
  * real TanStack DB collections; these shapes are the contract.
  */
+import type { AppId } from "../apps";
 
-export type ViewId = "home" | "resources" | "agents";
+export type ViewId = AppId;
 export type StatusId = "backlog" | "todo" | "progress" | "review" | "done";
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
 export type BoardViewId =
 	"board" | "list" | "timeline" | "backlog" | "calendar" | "agentwork" | "mine";
 
+/** You sign in to a server with an account; the account belongs to orgs. */
 interface Org {
 	id: string;
 	name: string;
 	initials: string;
+	server: string;
+	account: string;
+	/** What the account is in this organization. */
+	role: "admin" | "member";
 }
 
-export interface Ref {
+interface Ref {
 	view: ViewId;
 	item: string;
 	bview?: BoardViewId;
 }
 
-interface SidebarItem {
+/**
+ * Everything is owned by a person, a team or the organization. Agents never
+ * own anything: an agent acts as one of these, and what it makes belongs to
+ * that owner.
+ */
+export type OwnerKind = "individual" | "team" | "org";
+
+export interface Owner {
+	id: string;
+	kind: OwnerKind;
+	name: string;
+}
+
+/** One board, repo, machine, … `type` is the sidebar item that lists it. */
+interface OwnedObject {
+	id: string;
+	type: string;
+	label: string;
+	ownerId: string;
+	sub: string;
+	updated: string;
+	status?: ItemStatus;
+	/** The environment it runs on or is stored in. */
+	on?: string;
+}
+
+export type ItemStatus = "ok" | "warn" | "err" | "run" | "idle";
+
+export interface SidebarItem {
 	id: string;
 	label: string;
 	icon?: string;
-	sub?: string;
 	count?: number;
-	status?: "ok" | "warn" | "err" | "run" | "idle";
 	ref?: Ref;
+	/** Has a page, but is reached from somewhere other than the list. */
+	unlisted?: boolean;
 }
 
 interface SidebarSection {
 	id: string;
 	view: ViewId;
 	label: string | null;
-	icon?: string;
 	order: number;
 	items: SidebarItem[];
 }
@@ -54,7 +87,10 @@ interface InboxItem {
 	id: string;
 	who: string;
 	agent: boolean;
+	/** Who an agent acted as. */
+	actsAs?: string;
 	what: string;
+	/** Id of the thing it is about. */
 	ref: string;
 	when: string;
 	unread: boolean;
@@ -67,23 +103,21 @@ export interface Ticket {
 	pri: Priority;
 	who: string | null;
 	agent: boolean;
+	/** Who the assigned agent acts as. */
+	actsAs?: string;
 	live?: string;
 	tag: string;
 	start?: string;
 	due?: string;
 	boardId: string;
+	/** `[[id]]` links to anything in the app. */
+	body?: string;
 }
 
 interface Status {
 	id: StatusId;
 	label: string;
 	order: number;
-}
-
-interface Board {
-	id: string;
-	label: string;
-	count: number;
 }
 
 interface BoardView {
@@ -94,35 +128,44 @@ interface BoardView {
 	desc?: string;
 }
 
-interface ViewMeta {
-	id: ViewId;
-	label: string;
-	icon: string;
-	flagged?: boolean;
-}
-
 const data = {
 	orgs: [
-		{ id: "nevr", name: "Nevr Labs", initials: "NL" },
-		{ id: "noov", name: "Noovoleum", initials: "NV" },
+		{
+			id: "nevr",
+			name: "Nevr Labs",
+			initials: "NL",
+			server: "stellarc.app",
+			account: "raisal@nevrlabs.dev",
+			role: "admin",
+		},
+		{
+			id: "home",
+			name: "Homelab",
+			initials: "HL",
+			server: "stellarc.app",
+			account: "raisal@nevrlabs.dev",
+			role: "member",
+		},
+		{
+			id: "noov",
+			name: "Noovoleum",
+			initials: "NV",
+			server: "stellarc.noovoleum.example",
+			account: "raisal@noovoleum.example",
+			role: "member",
+		},
 	] as Org[],
 
 	me: { name: "Raisal W", initials: "RW", email: "raisal@nevrlabs.dev" },
-
-	views: [
-		{ id: "home", label: "Home", icon: "inbox" },
-		{ id: "resources", label: "Resources", icon: "layers" },
-		{ id: "agents", label: "Agents", icon: "bot", flagged: true },
-	] as ViewMeta[],
 
 	recent: [
 		{
 			id: "r1",
 			label: "Preserve partial transcript",
 			kind: "session",
-			icon: "message-square-text",
+			icon: "square-terminal",
 			when: "now",
-			ref: { view: "agents", item: "s-229" },
+			ref: { view: "home", item: "s-229" },
 		},
 		{
 			id: "r2",
@@ -138,15 +181,15 @@ const data = {
 			kind: "machine",
 			icon: "server",
 			when: "12m",
-			ref: { view: "resources", item: "m-talos" },
+			ref: { view: "environments", item: "m-talos" },
 		},
 		{
 			id: "r4",
 			label: "Deps to latest",
 			kind: "session",
-			icon: "message-square-text",
+			icon: "square-terminal",
 			when: "1h",
-			ref: { view: "agents", item: "s-419" },
+			ref: { view: "home", item: "s-419" },
 		},
 		{
 			id: "r5",
@@ -161,19 +204,21 @@ const data = {
 	inbox: [
 		{
 			id: "i1",
-			who: "Stellarc Reviewer",
+			who: "Reviewer",
 			agent: true,
-			what: "requested changes on",
-			ref: "NEVR-12 Agents directory",
+			actsAs: "team-design",
+			what: "couldn't finish",
+			ref: "s-12",
 			when: "12m",
 			unread: true,
 		},
 		{
 			id: "i2",
-			who: "Stellarc Builder",
+			who: "Builder",
 			agent: true,
+			actsAs: "team-eng",
 			what: "opened PR #163 for",
-			ref: "NEVR-229 Runner hardening",
+			ref: "NEVR-229",
 			when: "40m",
 			unread: true,
 		},
@@ -181,8 +226,9 @@ const data = {
 			id: "i3",
 			who: "Talos",
 			agent: true,
-			what: "triaged scout report",
-			ref: "Competitors 2026-11-01",
+			actsAs: "nevr",
+			what: "triaged",
+			ref: "s-scout",
 			when: "2h",
 			unread: true,
 		},
@@ -191,26 +237,388 @@ const data = {
 			who: "Faris",
 			agent: false,
 			what: "commented on",
-			ref: "NEVR-150 a11y floor",
+			ref: "NEVR-150",
 			when: "yesterday",
 			unread: false,
 		},
 		{
 			id: "i5",
-			who: "Stellarc Scout",
+			who: "Scout",
 			agent: true,
+			actsAs: "nevr",
 			what: "filed",
-			ref: "Libraries 2026-11-01",
+			ref: "art-report",
 			when: "yesterday",
 			unread: false,
 		},
 	] as InboxItem[],
 
-	boards: [
-		{ id: "board-eng", label: "Engineering", count: 10 },
-		{ id: "board-design", label: "Design", count: 5 },
-		{ id: "board-triage", label: "Triage", count: 9 },
-	] as Board[],
+	owners: [
+		{ id: "raisal", kind: "individual", name: "Raisal W" },
+		{ id: "team-eng", kind: "team", name: "Engineering" },
+		{ id: "team-design", kind: "team", name: "Design" },
+		{ id: "nevr", kind: "org", name: "Nevr Labs" },
+	] as Owner[],
+
+	objects: [
+		{
+			id: "board-eng",
+			type: "boards",
+			label: "Engineering",
+			ownerId: "team-eng",
+			sub: "13 tickets",
+			updated: "2m",
+		},
+		{
+			id: "board-design",
+			type: "boards",
+			label: "Design",
+			ownerId: "team-design",
+			sub: "2 tickets",
+			updated: "3h",
+		},
+		{
+			id: "board-triage",
+			type: "boards",
+			label: "Triage",
+			ownerId: "nevr",
+			sub: "1 ticket",
+			updated: "1d",
+		},
+		{
+			id: "board-raisal",
+			type: "boards",
+			label: "Personal",
+			ownerId: "raisal",
+			sub: "No tickets",
+			updated: "4d",
+		},
+		{
+			id: "repo-stellarc",
+			type: "repos",
+			label: "stellarc",
+			ownerId: "team-eng",
+			sub: "GitHub, private",
+			updated: "8m",
+		},
+		{
+			id: "repo-arclet",
+			type: "repos",
+			label: "arclet",
+			ownerId: "team-eng",
+			sub: "GitHub, private",
+			updated: "1h",
+		},
+		{
+			id: "repo-brand",
+			type: "repos",
+			label: "brand-assets",
+			ownerId: "team-design",
+			sub: "GitHub, private",
+			updated: "6d",
+		},
+		{
+			id: "repo-dotfiles",
+			type: "repos",
+			label: "dotfiles",
+			ownerId: "raisal",
+			sub: "GitHub, private",
+			updated: "2w",
+		},
+		{
+			id: "bucket-runs",
+			type: "buckets",
+			label: "run-artifacts",
+			ownerId: "team-eng",
+			sub: "18.2 GB",
+			updated: "1m",
+			on: "st-r2",
+		},
+		{
+			id: "bucket-design",
+			type: "buckets",
+			label: "design-exports",
+			ownerId: "team-design",
+			sub: "3.1 GB",
+			updated: "2d",
+			on: "st-r2",
+		},
+		{
+			id: "bucket-backups",
+			type: "buckets",
+			label: "backups",
+			ownerId: "nevr",
+			sub: "412 GB",
+			updated: "5h",
+			on: "st-r2",
+		},
+		{
+			id: "db-stellarc",
+			type: "databases",
+			label: "stellarc",
+			ownerId: "team-eng",
+			sub: "PostgreSQL 18",
+			updated: "1m",
+			on: "dbh-pg",
+		},
+		{
+			id: "db-analytics",
+			type: "databases",
+			label: "analytics",
+			ownerId: "nevr",
+			sub: "ClickHouse",
+			updated: "12m",
+			on: "dbh-ch",
+		},
+		{
+			id: "db-scratch",
+			type: "databases",
+			label: "scratch",
+			ownerId: "raisal",
+			sub: "PostgreSQL 18",
+			updated: "3d",
+			on: "dbh-pg",
+		},
+		{
+			id: "doc-contracts",
+			type: "docs",
+			label: "Agent view contracts",
+			ownerId: "team-eng",
+			sub: "14 links",
+			updated: "2h",
+		},
+		{
+			id: "doc-release",
+			type: "docs",
+			label: "Release checklist",
+			ownerId: "team-eng",
+			sub: "6 links",
+			updated: "1d",
+		},
+		{
+			id: "doc-onboarding",
+			type: "docs",
+			label: "Onboarding",
+			ownerId: "nevr",
+			sub: "22 links",
+			updated: "5d",
+		},
+		{
+			id: "doc-daily",
+			type: "docs",
+			label: "Daily notes",
+			ownerId: "raisal",
+			sub: "3 links",
+			updated: "30m",
+		},
+		{
+			id: "art-roadmap",
+			type: "artifacts",
+			label: "2027 roadmap.xlsx",
+			ownerId: "nevr",
+			sub: "84 KB",
+			updated: "1d",
+		},
+		{
+			id: "art-shell",
+			type: "artifacts",
+			label: "Shell layout.excalidraw",
+			ownerId: "team-design",
+			sub: "212 KB",
+			updated: "4h",
+		},
+		{
+			id: "art-report",
+			type: "artifacts",
+			label: "Run report.html",
+			ownerId: "team-eng",
+			sub: "46 KB",
+			updated: "18m",
+		},
+		{
+			id: "art-standup",
+			type: "artifacts",
+			label: "standup.html",
+			ownerId: "team-eng",
+			sub: "3 KB",
+			updated: "1d",
+		},
+		{
+			id: "art-vendor",
+			type: "artifacts",
+			label: "Vendor agreement.docx",
+			ownerId: "nevr",
+			sub: "128 KB",
+			updated: "1w",
+		},
+		{
+			id: "drive-company",
+			type: "drive",
+			label: "Company files",
+			ownerId: "nevr",
+			sub: "Google Drive, synced",
+			updated: "6m",
+		},
+		{
+			id: "drive-lab",
+			type: "drive",
+			label: "Lab NAS",
+			ownerId: "team-eng",
+			sub: "SMB, synced",
+			updated: "20m",
+			on: "st-nas",
+		},
+		{
+			id: "drive-raisal",
+			type: "drive",
+			label: "My OneDrive",
+			ownerId: "raisal",
+			sub: "OneDrive, paused",
+			updated: "2d",
+		},
+		{
+			id: "tool-github",
+			type: "tools",
+			label: "GitHub",
+			ownerId: "nevr",
+			sub: "38 tools",
+			updated: "1h",
+		},
+		{
+			id: "tool-kaneo",
+			type: "tools",
+			label: "Kaneo",
+			ownerId: "team-eng",
+			sub: "45 tools",
+			updated: "1d",
+		},
+		{
+			id: "tool-calendar",
+			type: "tools",
+			label: "Calendar",
+			ownerId: "raisal",
+			sub: "9 tools",
+			updated: "3d",
+		},
+		{
+			id: "model-opus",
+			type: "models",
+			label: "Claude Opus",
+			ownerId: "nevr",
+			sub: "Anthropic",
+			updated: "1h",
+		},
+		{
+			id: "model-glm",
+			type: "models",
+			label: "GLM 5.3",
+			ownerId: "team-eng",
+			sub: "OpenAI-compatible",
+			updated: "2d",
+		},
+		{
+			id: "model-deepseek",
+			type: "models",
+			label: "DeepSeek v4",
+			ownerId: "team-eng",
+			sub: "OpenAI-compatible",
+			updated: "2d",
+		},
+		{
+			id: "m-talos",
+			type: "machines",
+			label: "talos-tower",
+			ownerId: "nevr",
+			sub: "Linux, online",
+			updated: "now",
+			status: "ok",
+		},
+		{
+			id: "m-farm",
+			type: "machines",
+			label: "build-farm-01",
+			ownerId: "team-eng",
+			sub: "Linux, degraded",
+			updated: "now",
+			status: "warn",
+		},
+		{
+			id: "m-zephyr",
+			type: "machines",
+			label: "zephyr-m16",
+			ownerId: "raisal",
+			sub: "Linux, online",
+			updated: "now",
+			status: "ok",
+		},
+		{
+			id: "st-r2",
+			type: "storage",
+			label: "Cloudflare R2",
+			ownerId: "nevr",
+			sub: "3 buckets, healthy",
+			updated: "5m",
+			status: "ok",
+		},
+		{
+			id: "st-nas",
+			type: "storage",
+			label: "Lab NAS",
+			ownerId: "team-eng",
+			sub: "1 drive, healthy",
+			updated: "20m",
+			status: "ok",
+			on: "m-talos",
+		},
+		{
+			id: "dbh-pg",
+			type: "db-servers",
+			label: "PostgreSQL primary",
+			ownerId: "nevr",
+			sub: "2 databases, healthy",
+			updated: "1m",
+			status: "ok",
+			on: "m-talos",
+		},
+		{
+			id: "dbh-ch",
+			type: "db-servers",
+			label: "ClickHouse",
+			ownerId: "team-eng",
+			sub: "1 database, healthy",
+			updated: "12m",
+			status: "ok",
+			on: "m-farm",
+		},
+		{
+			id: "dep-web",
+			type: "deployments",
+			label: "stellarc-web",
+			ownerId: "team-eng",
+			sub: "Production, live",
+			updated: "2d",
+			status: "ok",
+		},
+		{
+			id: "dep-gateway",
+			type: "deployments",
+			label: "stellarc-gateway",
+			ownerId: "team-eng",
+			sub: "Production, live",
+			updated: "5d",
+			status: "ok",
+		},
+		{
+			id: "dep-docs",
+			type: "deployments",
+			label: "docs-site",
+			ownerId: "team-design",
+			sub: "Preview, failed",
+			updated: "3h",
+			status: "err",
+			on: "m-farm",
+		},
+	] as OwnedObject[],
 
 	statuses: [
 		{ id: "backlog", label: "Backlog", order: 0 },
@@ -235,10 +643,10 @@ const data = {
 		},
 		{
 			id: "mine",
-			label: "Mine this week",
+			label: "Mine",
 			icon: "user",
 			custom: true,
-			desc: "Assigned to me, due within 7 days",
+			desc: "Assigned to me",
 		},
 	] as BoardView[],
 
@@ -250,11 +658,12 @@ const data = {
 			pri: "urgent",
 			who: "Builder",
 			agent: true,
-			live: "6m, step 2",
+			actsAs: "team-eng",
 			tag: "Effect",
 			start: "2026-11-02",
 			due: "2026-11-06",
 			boardId: "board-eng",
+			body: "Bring the agent features from dev onto effect/v4 in [[repo-stellarc]]. Needs one migration on [[db-stellarc]].",
 		},
 		{
 			key: "NEVR-229",
@@ -263,11 +672,13 @@ const data = {
 			pri: "high",
 			who: "Builder",
 			agent: true,
+			actsAs: "team-eng",
 			live: "18m, step 6",
 			tag: "Runner",
 			start: "2026-10-30",
 			due: "2026-11-04",
 			boardId: "board-eng",
+			body: "When a run is interrupted (stopped, cancelled or out of budget), the runner must write the buffered transcript before it reports the attempt as cancelled. The rules are in [[doc-contracts]]. Runs are stored in [[db-stellarc]].",
 		},
 		{
 			key: "NEVR-223",
@@ -276,10 +687,12 @@ const data = {
 			pri: "high",
 			who: "Reviewer",
 			agent: true,
+			actsAs: "team-design",
 			tag: "UI",
 			start: "2026-10-27",
 			due: "2026-11-03",
 			boardId: "board-eng",
+			body: "Show a session's transcript with our own components, following [[doc-contracts]]. Layout sketch: [[art-shell]].",
 		},
 		{
 			key: "NEVR-179",
@@ -288,6 +701,7 @@ const data = {
 			pri: "medium",
 			who: "Reviewer",
 			agent: true,
+			actsAs: "team-eng",
 			tag: "Agents",
 			start: "2026-10-26",
 			due: "2026-11-05",
@@ -304,6 +718,7 @@ const data = {
 			start: "2026-11-03",
 			due: "2026-11-13",
 			boardId: "board-eng",
+			body: "The apps rail, the desktop tabs and the Recent list. Sketch: [[art-shell]].",
 		},
 		{
 			key: "NEVR-150",
@@ -340,6 +755,7 @@ const data = {
 			start: "2026-11-10",
 			due: "2026-11-13",
 			boardId: "board-eng",
+			body: "Check the desktop build from [[repo-stellarc]] against Tauri 2.12 on [[m-zephyr]].",
 		},
 		{
 			key: "NEVR-415",
@@ -435,13 +851,15 @@ const data = {
 			label: null,
 			order: 0,
 			items: [
+				{ id: "new", label: "New session", icon: "square-pen", unlisted: true },
 				{ id: "inbox", label: "Inbox", icon: "inbox", count: 3 },
-				{ id: "mine", label: "My tickets", icon: "circle-dot", count: 12 },
+				{ id: "search", label: "Search", icon: "search", unlisted: true },
+				{ id: "mine", label: "My tickets", icon: "circle-dot", unlisted: true },
 			],
 		},
 		{
-			id: "h-favs",
-			view: "home",
+			id: "r-favs",
+			view: "resources",
 			label: "Favorites",
 			order: 1,
 			items: [
@@ -452,142 +870,133 @@ const data = {
 					ref: { view: "resources", item: "board-eng", bview: "agentwork" },
 				},
 				{
-					id: "fav-v4",
-					label: "Effect v4 port",
-					icon: "folder-kanban",
-					ref: { view: "resources", item: "p-effect" },
+					id: "fav-contracts",
+					label: "Agent view contracts",
+					icon: "file-text",
+					ref: { view: "resources", item: "doc-contracts" },
 				},
 			],
 		},
-		// Resources
+		// Resources and Environments: each item lists the objects of that type.
 		{
-			id: "r-boards",
+			id: "r-main",
 			view: "resources",
-			label: "Boards",
-			icon: "kanban-square",
+			label: null,
 			order: 0,
 			items: [
-				{ id: "board-eng", label: "Engineering", count: 10 },
-				{ id: "board-design", label: "Design", count: 5 },
-				{ id: "board-triage", label: "Triage", count: 9 },
+				{ id: "overview", label: "Overview", icon: "layout-grid" },
+				{ id: "boards", label: "Boards", icon: "kanban-square" },
+				{ id: "repos", label: "Repos", icon: "book" },
+				{ id: "buckets", label: "Buckets", icon: "package" },
+				{ id: "databases", label: "Databases", icon: "database" },
+				{ id: "docs", label: "Docs", icon: "file-text" },
+				{ id: "artifacts", label: "Artifacts", icon: "files" },
+				{ id: "drive", label: "Drive", icon: "cloud" },
 			],
 		},
 		{
-			id: "r-projects",
-			view: "resources",
-			label: "Projects",
-			icon: "folder-kanban",
+			id: "w-main",
+			view: "workflows",
+			label: null,
+			order: 0,
+			items: [
+				{ id: "all", label: "All workflows", icon: "workflow" },
+				{ id: "runs", label: "Runs", icon: "history" },
+			],
+		},
+		{
+			id: "e-gateways",
+			view: "environments",
+			label: "Gateways",
+			order: 0,
+			items: [
+				{ id: "tools", label: "Tools", icon: "wrench" },
+				{ id: "models", label: "Models", icon: "sparkles" },
+			],
+		},
+		{
+			id: "e-infra",
+			view: "environments",
+			label: "Infrastructure",
 			order: 1,
 			items: [
-				{ id: "p-v2", label: "Stellarc v2" },
-				{ id: "p-effect", label: "Effect v4 port" },
-				{ id: "p-desktop", label: "Desktop + mobile" },
+				{ id: "machines", label: "Machines", icon: "server" },
+				{ id: "storage", label: "Storage backends", icon: "hard-drive" },
+				{ id: "db-servers", label: "Database backends", icon: "database-zap" },
 			],
 		},
 		{
-			id: "r-repos",
-			view: "resources",
-			label: "Repos",
-			icon: "git-branch",
+			id: "e-delivery",
+			view: "environments",
+			label: "Delivery",
 			order: 2,
-			items: [{ id: "r-stellarc", label: "NevrLabs/stellarc" }],
+			items: [{ id: "deployments", label: "Deployments", icon: "rocket" }],
 		},
+		// Apps: no sidebar, so an app gets the whole page.
 		{
-			id: "r-machines",
-			view: "resources",
-			label: "Machines",
-			icon: "server",
-			order: 3,
+			id: "a-main",
+			view: "apps",
+			label: null,
+			order: 0,
+			items: [{ id: "all", label: "Apps", icon: "blocks" }],
+		},
+		// Chat
+		{
+			id: "c-channels",
+			view: "chat",
+			label: "Channels",
+			order: 0,
 			items: [
-				{ id: "m-talos", label: "talos-tower", status: "ok" },
-				{ id: "m-zephyr", label: "zephyr-m16", status: "ok" },
-				{ id: "m-farm", label: "build-farm-01", status: "warn" },
+				{ id: "c-general", label: "general", icon: "hash" },
+				{ id: "c-engineering", label: "engineering", icon: "hash" },
+				{ id: "c-design", label: "design", icon: "hash" },
 			],
 		},
 		{
-			id: "r-agents",
-			view: "resources",
-			label: "Agents",
-			icon: "bot",
-			order: 4,
-			items: [
-				{ id: "a-builder", label: "Builder", status: "run" },
-				{ id: "a-reviewer", label: "Reviewer", status: "idle" },
-				{ id: "a-scout", label: "Scout", status: "idle" },
-			],
-		},
-		// Agents (behind the agents flag)
-		{
-			id: "a-live",
-			view: "agents",
-			label: "Live sessions",
+			id: "c-direct",
+			view: "chat",
+			label: "Direct messages",
 			order: 1,
 			items: [
-				{
-					id: "s-229",
-					label: "Preserve partial transcript",
-					sub: "Builder on NEVR-229",
-					status: "run",
-				},
-				{
-					id: "s-421",
-					label: "Port agent features to v4",
-					sub: "Builder on NEVR-421",
-					status: "run",
-				},
+				{ id: "c-faris", label: "Faris", icon: "user" },
+				{ id: "c-builder", label: "Builder", icon: "bot" },
+			],
+		},
+		// Settings
+		{
+			id: "set-account",
+			view: "settings",
+			label: "Account",
+			order: 0,
+			items: [{ id: "profile", label: "Profile", icon: "user" }],
+		},
+		{
+			id: "set-org",
+			view: "settings",
+			label: "Organization",
+			order: 1,
+			items: [
+				{ id: "organization", label: "General", icon: "building" },
+				{ id: "agents", label: "Agents", icon: "bot" },
+				{ id: "members", label: "Members", icon: "users" },
+				{ id: "teams", label: "Teams", icon: "users-round" },
 			],
 		},
 		{
-			id: "a-recent",
-			view: "agents",
-			label: "Recent sessions",
+			id: "set-auth",
+			view: "settings",
+			label: "Auth",
 			order: 2,
 			items: [
+				{ id: "sign-in", label: "Sign-in", icon: "shield" },
 				{
-					id: "s-419",
-					label: "Deps to latest",
-					sub: "Builder, 41m",
-					status: "ok",
+					id: "auth-apps",
+					label: "Apps",
+					icon: "blocks",
+					ref: { view: "apps", item: "all" },
 				},
-				{
-					id: "s-scout",
-					label: "Competitor radar",
-					sub: "Scout, 22m",
-					status: "ok",
-				},
-				{
-					id: "s-12",
-					label: "Agents directory review",
-					sub: "Reviewer, failed",
-					status: "err",
-				},
-			],
-		},
-		{
-			id: "a-bots",
-			view: "agents",
-			label: "Agents and bots",
-			order: 3,
-			items: [
-				{
-					id: "a-builder",
-					label: "Builder",
-					sub: "hermes, glm-5.3",
-					status: "run",
-				},
-				{
-					id: "a-reviewer",
-					label: "Reviewer",
-					sub: "hermes, deepseek-v4",
-					status: "idle",
-				},
-				{
-					id: "a-scout",
-					label: "Scout",
-					sub: "hermes, glm-5.3",
-					status: "idle",
-				},
-				{ id: "a-talos", label: "Talos", sub: "hermes, opus", status: "idle" },
+				{ id: "credentials", label: "Credentials", icon: "key-round" },
+				{ id: "delegations", label: "Delegations", icon: "git-branch" },
 			],
 		},
 	] as SidebarSection[],

@@ -4,22 +4,26 @@ export type Theme = "dark" | "light";
 
 const THEME_KEY = "stellarc.theme";
 
-function initialTheme(): Theme {
-	try {
-		const saved = globalThis.localStorage?.getItem(THEME_KEY);
-		if (saved === "dark" || saved === "light") return saved;
-	} catch {
-		// localStorage unavailable — default below.
-	}
-	return "dark";
+// Always starts dark, matching the prerendered document; the saved choice is
+// loaded after hydration (ThemeSync), or React would reject the markup (#418).
+export const themeStore = new Store<{ theme: Theme }>({ theme: "dark" });
+
+export function setTheme(theme: Theme) {
+	themeStore.setState((s) => ({ ...s, theme }));
+	applyTheme(theme);
 }
 
-export const themeStore = new Store<{ theme: Theme }>({
-	theme: initialTheme(),
-});
+export function loadSavedTheme() {
+	try {
+		const saved = globalThis.localStorage?.getItem(THEME_KEY);
+		if (saved === "dark" || saved === "light") setTheme(saved);
+	} catch {
+		// localStorage unavailable — stay on the default.
+	}
+}
 
 /** Apply the current theme to <html data-theme> and persist it. */
-export function applyTheme(theme: Theme) {
+function applyTheme(theme: Theme) {
 	const root = globalThis.document?.documentElement;
 	if (root) root.dataset.theme = theme;
 	try {
@@ -30,7 +34,5 @@ export function applyTheme(theme: Theme) {
 }
 
 export function toggleTheme() {
-	const next: Theme = themeStore.state.theme === "dark" ? "light" : "dark";
-	themeStore.setState((s) => ({ ...s, theme: next }));
-	applyTheme(next);
+	setTheme(themeStore.state.theme === "dark" ? "light" : "dark");
 }

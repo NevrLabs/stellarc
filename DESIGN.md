@@ -4,19 +4,18 @@ name: Stellarc
 description: Linear-meets-terminal operator cockpit for an AI agent fleet. Graphite dark / Paper light, Geist everywhere, every colour a token.
 colors:
   primary: "#9BA2FF"
-  chrome: "#0B0B0D"
-  side: "#111113"
-  view: "#151517"
-  raised: "#1B1B1E"
-  card: "#1C1C20"
-  hover: "#202024"
-  active: "#27272C"
-  line: "#232327"
-  card-line: "#2A2A2F"
-  line-strong: "#36363C"
-  text: "#EDEDEF"
-  dim: "#A6A6AE"
-  faint: "#82828B"
+  chrome: "#030303"
+  view: "#0A0A0A"
+  raised: "#151515"
+  card: "#0F0F0F"
+  hover: "#171717"
+  active: "#212121"
+  line: "#1C1C1C"
+  card-line: "#262626"
+  line-strong: "#333333"
+  text: "#F0F0F0"
+  dim: "#A1A1A1"
+  faint: "#8A8A8A"
   accent: "#9BA2FF"
   accent-wash: "rgba(139, 147, 255, 0.14)"
   accent-line: "rgba(155, 162, 255, 0.38)"
@@ -25,21 +24,20 @@ colors:
   err: "#F0645F"
   run: "#9BA2FF"
   urgent: "#F0645F"
-  btn-pri: "#EDEDEF"
-  btn-pri-ink: "#0B0B0D"
-  paper-chrome: "#EBEBE8"
-  paper-side: "#F3F3F0"
-  paper-view: "#FBFBFA"
+  btn-pri: "#F0F0F0"
+  btn-pri-ink: "#030303"
+  paper-chrome: "#F1F1EE"
+  paper-view: "#FDFDFC"
   paper-raised: "#FFFFFF"
   paper-card: "#FFFFFF"
-  paper-hover: "#E6E6E2"
+  paper-hover: "#E9E9E5"
   paper-active: "#DEDED9"
   paper-line: "#DFDFD9"
   paper-card-line: "#E2E2DC"
   paper-line-strong: "#C6C6BF"
   paper-text: "#1B1C1F"
   paper-dim: "#55575F"
-  paper-faint: "#73757D"
+  paper-faint: "#64666E"
   paper-accent: "#3A5BD9"
   paper-accent-wash: "rgba(58, 91, 217, 0.10)"
   paper-accent-line: "rgba(58, 91, 217, 0.40)"
@@ -67,7 +65,7 @@ typography:
     fontWeight: 600
   body:
     fontFamily: Geist
-    fontSize: 13.5px
+    fontSize: 13px
     fontWeight: 400
     lineHeight: 1.55
   label:
@@ -149,22 +147,32 @@ components:
     textColor: "{colors.text}"
     height: 42px
   tab-active:
-    backgroundColor: "{colors.side}"
+    backgroundColor: "{colors.active}"
     textColor: "{colors.text}"
-    height: 34px
-    width: 200px
+    rounded: "{rounded.md}"
+    height: 30px
   sidebar-row:
     backgroundColor: "transparent"
     textColor: "{colors.dim}"
-    height: 30px
+    height: 28px
+  sidebar-icon:
+    backgroundColor: "{colors.chrome}"
+    textColor: "{colors.faint}"
+    size: 14px
   sidebar-row-active:
     backgroundColor: "{colors.active}"
     textColor: "{colors.text}"
-  search-field:
-    backgroundColor: "{colors.raised}"
-    textColor: "{colors.faint}"
+  rail-button:
+    backgroundColor: "{colors.chrome}"
+    textColor: "{colors.dim}"
+    rounded: "{rounded.md}"
     height: 30px
-    width: 232px
+    width: 30px
+  rail-badge:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.chrome}"
+    rounded: "{rounded.full}"
+    height: 14px
   tooltip:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.text}"
@@ -245,16 +253,22 @@ components:
     backgroundColor: "{colors.paper-chrome}"
     textColor: "{colors.paper-text}"
   tab-active-paper:
-    backgroundColor: "{colors.paper-side}"
+    backgroundColor: "{colors.paper-active}"
     textColor: "{colors.paper-text}"
   sidebar-row-paper:
     textColor: "{colors.paper-dim}"
+  sidebar-icon-paper:
+    backgroundColor: "{colors.paper-chrome}"
+    textColor: "{colors.paper-faint}"
   sidebar-row-active-paper:
     backgroundColor: "{colors.paper-active}"
     textColor: "{colors.paper-text}"
-  search-field-paper:
-    backgroundColor: "{colors.paper-raised}"
-    textColor: "{colors.paper-faint}"
+  rail-button-paper:
+    backgroundColor: "{colors.paper-chrome}"
+    textColor: "{colors.paper-dim}"
+  rail-badge-paper:
+    backgroundColor: "{colors.paper-accent}"
+    textColor: "{colors.paper-chrome}"
   tooltip-paper:
     backgroundColor: "{colors.paper-raised}"
     textColor: "{colors.paper-text}"
@@ -293,13 +307,16 @@ reads as brand.
 This file is the day-one spec for `apps/web` (the ADR 0014 frontend). It is
 derived from the approved mockup shell, `docs/design/shell/shell.css`; the
 shipped token layer is `apps/web/src/styles/app.css` (Tailwind v4 `@theme
-inline`, so utilities like `bg-side`/`text-dim` resolve to the live vars and
+inline`, so utilities like `bg-view`/`text-dim` resolve to the live vars and
 flip with the theme). The retired `apps/stellarc-ui` system documented in
 `docs/design/DESIGN_SYSTEM.md` (IBM Plex, silver accent) does **not** apply to
 new work. Typography for a CJK locale is intentionally unspecified until one
 ships (NEVR-404 is parked).
 
 ## Colors
+
+Graphite is a neutral near-black: panels are told apart by their hairlines more
+than by their fill, as in Cloudflare's dashboard.
 
 Every colour is a token; components never use raw hex. Reference tokens as
 `var(--name)` in CSS or Tailwind utilities generated from them. The values
@@ -310,29 +327,28 @@ below are the **Graphite (dark)** theme — the `paper-*` tokens carry the Paper
 
 | Token | Graphite | Paper | Usage |
 |-------|----------|-------|-------|
-| `--chrome` | `#0B0B0D` | `#EBEBE8` | App frame: header, rail |
-| `--side` | `#111113` | `#F3F3F0` | Sidebar, active tab |
-| `--view` | `#151517` | `#FBFBFA` | Workspace canvas |
-| `--raised` | `#1B1B1E` | `#FFFFFF` | Inputs, search, secondary buttons |
-| `--card` | `#1C1C20` | `#FFFFFF` | Cards, tool panels |
-| `--hover` | `#202024` | `#E6E6E2` | Row / control hover |
-| `--active` | `#27272C` | `#DEDED9` | Pressed, selected, avatar fill |
+| `--chrome` | `#030303` | `#F1F1EE` | Frame: rail, sidebar, window bar |
+| `--view` | `#0A0A0A` | `#FDFDFC` | Page and preview drawer |
+| `--raised` | `#151515` | `#FFFFFF` | Inputs, secondary buttons |
+| `--card` | `#0F0F0F` | `#FFFFFF` | Cards, tool panels |
+| `--hover` | `#171717` | `#E9E9E5` | Row / control hover |
+| `--active` | `#212121` | `#DEDED9` | Pressed, selected, avatar fill |
 
 ### Lines
 
 | Token | Graphite | Paper | Usage |
 |-------|----------|-------|-------|
-| `--line` | `#232327` | `#DFDFD9` | Default hairline dividers |
-| `--card-line` | `#2A2A2F` | `#E2E2DC` | Card edges |
-| `--line-strong` | `#36363C` | `#C6C6BF` | Emphasized borders, tab dividers, dashed empties |
+| `--line` | `#1C1C1C` | `#DFDFD9` | Default hairline dividers |
+| `--card-line` | `#262626` | `#E2E2DC` | Card edges |
+| `--line-strong` | `#333333` | `#C6C6BF` | Emphasized borders, dashed empties |
 
 ### Text
 
 | Token | Graphite | Paper | Usage |
 |-------|----------|-------|-------|
-| `--text` | `#EDEDEF` | `#1B1C1F` | Primary: headings, body, values |
-| `--dim` | `#A6A6AE` | `#55575F` | Secondary: meta, labels, idle controls |
-| `--faint` | `#82828B` | `#73757D` | Tertiary: icons, counts, timestamps |
+| `--text` | `#F0F0F0` | `#1B1C1F` | Primary: headings, body, values |
+| `--dim` | `#A1A1A1` | `#55575F` | Secondary: meta, labels, idle controls |
+| `--faint` | `#8A8A8A` | `#64666E` | Tertiary: icons, counts, timestamps |
 
 ### Accent and status
 
@@ -347,32 +363,108 @@ below are the **Graphite (dark)** theme — the `paper-*` tokens carry the Paper
 | `--run` | `#9BA2FF` | `#3A5BD9` | Running state (accent by design) |
 | `--urgent` | `#F0645F` | `#C8372F` | Urgent priority |
 
-Buttons carry their own ink pair: `--btn-pri` / `--btn-pri-ink` (`#EDEDEF` on
-`#0B0B0D` in Graphite; `#1B1C1F` on `#FFFFFF` in Paper) — the primary button is
+Buttons carry their own ink pair: `--btn-pri` / `--btn-pri-ink` (`#F0F0F0` on
+`#030303` in Graphite; `#1B1C1F` on `#FFFFFF` in Paper) — the primary button is
 an inverted ink slab, not an accent fill.
 
 ## Typography
 
 **Geist** for all UI text, **Geist Mono** for data, timestamps, counts, and
 keycaps — nothing else, no system-ui fallbacks beyond the stack's own. The
-scale is dense: 13.5px body, 12–14px chrome, mono micro-data at 11–11.5px
+scale is dense: 13px body, 12–14px chrome, mono micro-data at 11–11.5px
 (`.mono` drops 0.92em inside Geist context). Hierarchy is carried by size +
 weight, not color. Tabular numerals (`font-variant-numeric: tabular-nums`) on
 every time, count, and date column.
 
 ## Layout
 
-The shell is a fixed header over a three-column body: 52px icon rail, 252px
-sidebar, flexible workspace; the tab strip is the only element that absorbs
-pressure (`flex: 1 1 0; min-width: 0`). Header height is 42px (`--hdr`), list
-rows 30px (`--row`), board columns `minmax(264px, 1fr)`. Corner radii: 6px
+The shell is an apps rail, a sidebar and a flexible page. The rail and sidebar
+are one frame (`--chrome`); the page and the preview drawer are lighter panels
+(`--view`) set 6px into it, with a hairline edge and 10px corners. The rail reads
+top to bottom: account switcher (server, then account, then organization), Home,
+search, inbox, the other built-in apps from `apps/web/src/apps.ts`, then the apps
+the organization added. Ask, Settings and you stay at the bottom while the apps
+scroll.
+
+**Widths** are the user's. Drag the edge of the rail or sidebar, use the arrow
+keys on it, or double-click to reset (`Resizer.tsx`, limits in `PANES`). The rail
+has three sizes and nothing between them (`RAIL`): 52px icons, 88px with labels
+below, 200px like a sidebar with labels beside. Below 1200px it is always 52px.
+The sidebar starts at 240px.
+
+**Sidebar** sizes follow Linear: 28px rows, 13px text, 12px group headers, 20px
+between groups. Home lists only Inbox above the sessions. The view menu and New
+session sit beside the title; less used pages are icons at the bottom.
+
+**Session rows** are data (`apps/web/src/state/prefs.ts`): each view has a grouping
+and says which items go on the top, middle and bottom lines. To show something
+new, add it to `ROW_ITEMS` and `SessionRow`; never build a second kind of row.
+
+**Apps** share one list, one rail and one settings page, and come in two kinds.
+Anyone can make an app from an artifact. It gets the whole page and no sidebar, and
+draws itself in a sandboxed frame with our colours and font, under a bar that is
+always ours. It has no access of its own: who can open it follows the artifact, and
+its tools and resources work only for people who can already use them. Never give it
+roles or permissions. An organization admin can add an outside app, which signs
+people in with Stellarc Auth. It opens on its own site, is marked with an arrow in
+the rail, and does have roles, permissions and a list of who can open it. Show
+others the action as "Admins only" instead of hiding it.
+
+**Workflows** are steps drawn left to right in the order they can run, always with
+the same steps as a list below, which carries the detail and is what a screen
+reader gets. A run is the same page coloured by how it went. Runs waiting for a
+person come first. A run always says whose access it has: the owner's when a
+trigger started it, your own when you did.
+
+**Settings** of any kind use `components/settings/Settings.tsx`: a centred 640px
+column of titled groups, each a card of rows. The row names the setting in plain
+words, puts the technical id below it in mono, and has its value or control on
+the right. A setting that is on or off is a switch, never a button.
+
+**Home** is where you work with agents: a session list (by default
+waiting on you first), a 736px conversation lane, the composer below it and the session's
+details on the right when there is room. A command waiting for approval is shown
+in full. **Ask** is a small popup for a question about the page you are on. It
+opens over the sidebar so the page stays in view, stays open while you work, and
+what you ask is a normal session that continues in Home. Once sent, it stays about the page it was
+sent from. An agent is always named with who it acts as, "Builder as
+Engineering", wherever it appears.
+
+**Looking at things** works the same everywhere. Hover a link for a card, click
+it for the preview drawer, open its own page from there or with a new-tab click.
+The drawer is a fourth column (400px; below 1080px it takes the page's place) and
+is part of the address as `?peek=<id>`, so it can be shared and Back closes it.
+Boards open directly, since they are places to work in. `[[id]]` in any text is
+such a link. Everything with an id comes from one index,
+`apps/web/src/data/entities.tsx`; add a new kind there and links, cards, drawer,
+pages, tabs and search all follow. Lists stay flat: the sidebar names types, the
+page lists objects, the drawer holds the detail.
+
+**Browser:** no window bar and no tabs, because the browser has both. Everything that
+opens a page is a real link, so Ctrl/Cmd+click, middle click and the context menu
+use the browser's own tabs.
+
+**Desktop:** a window bar sits above everything, rail included, with the tabs and
+the window buttons. The window buttons always stay in it, in a corner of their
+own (`--win`). Tabs can be hidden: the bar shrinks to 30px and the tabs become
+3px lines on its bottom edge, which grow up into tabs on hover. The page never
+moves and is never covered. A tab works like a browser tab: links open
+in place, Ctrl/Cmd+click or middle click opens another, and a page that is
+already open comes forward. Back and Forward return to the tab that showed the
+page. Each tab keeps its own searches, filters,
+drafts and scroll position (`useKept` in `apps/web/src/state/tabs.ts`), and a
+preview opens and closes in its own tab. Tabs that don't fit move whole
+into the "more" menu, never cut mid-word.
+
+Window bar height is 42px (`--hdr`), list
+rows 30px (`--row`, 28px in the sidebar), board columns `minmax(264px, 1fr)`. Corner radii: 6px
 small (chips, kbd, inner controls), 8px default (buttons, cards, inputs), 12px
 large (columns, panels), 999px pills. Density lives in these four constants;
 never re-space a view by hand.
 
 ## Elevation & Depth
 
-Depth is mostly flat — surface layering (`--chrome` → `--side`/`--view` →
+Depth is mostly flat — surface layering (`--chrome` → `--view` →
 `--raised`/`--card`) plus hairline borders. Exactly one shadow ladder:
 Graphite `--shadow: 0 12px 32px rgba(0,0,0,.5)` for floating chrome, cards
 flat (`--card-shadow: none`); Paper softens to `rgba(30,30,25,.16)` with a
@@ -391,9 +483,13 @@ system.
 ## Components
 
 Components compose from token classes ported in `apps/web/src/styles/app.css`
-(`.btn`, `.card`, `.chip`, `.av`, `.st`, …) and owned React primitives in
-`apps/web/src/components/ui` (Button variants `default`/`ghost`/`primary`,
-sizes `md`/`sm`). Owned components own their spacing and shape — consumers may
+(`.card`, `.chip`, `.av`, `.st`, …) and owned React primitives in
+`apps/web/src/components/ui`. Those come from the shadcn registry
+(`bun run ui:add <name>`, style `base-mira`) and keep stock class names, which
+`app.css` maps onto the tokens above. Base UI owns every overlay (dialog, menu,
+tooltip, popover, select); UI SDK owns the command list. UI SDK overlays open in
+the browser top layer and cover Base UI popups, so lint blocks them, along with
+Radix and cmdk. Owned components own their spacing and shape — consumers may
 pass layout classes (margin, width) but never restyle internals; a new size or
 variant belongs in the component file, not at the call site. Buttons: primary
 is the inverted ink slab, secondary is raised-with-border, ghost is dim text
@@ -401,6 +497,10 @@ that gains `--hover` on hover. Cards pair `--card` with `--card-line`, brighten
 the border to `--line-strong` on hover, and take `--accent-line` + wash when
 live. Status reads through 8px dots on `--ok`/`--warn`/`--err`/`--run` plus a
 text label — color never carries meaning alone.
+
+Every object shows its owner: a person, a team or the organization, each with
+its own icon. Agents never appear as owners. A run names both the agent and the
+owner it acts as.
 
 The front-matter `components:` map documents both themes. Each entry is the
 Graphite (dark) definition; its `-paper` twin carries only the colors that

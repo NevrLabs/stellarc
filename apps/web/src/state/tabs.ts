@@ -1,11 +1,11 @@
 /*
  * Header tabs — local UI state in a TanStack Store (ADR 0014: no zustand).
- * A tab is just a URL; the router owns the current location, the store owns
- * the tab strip. Tab titles/icons are derived from the URL at render time.
+ * A tab is an id and the URL it shows. Each browser history entry records its
+ * tab (components/shell/nav.ts), so Back and Forward know which tab to return
+ * to. Titles and icons are derived at render time.
  */
+import { useStore } from "@tanstack/react-store";
 import { Store } from "@tanstack/store";
-
-import type { BoardViewId, ViewId } from "@/fixtures/data";
 
 export interface Tab {
 	id: number;
@@ -17,78 +17,99 @@ export interface TabsState {
 	activeId: number;
 }
 
-let nextId = 1;
-const tab = (url: string): Tab => ({ id: nextId++, url });
+const KEY = "stellarc.tabs";
 
-/** Canonical URL for a view/item/board-view target (mockup's `{view, item, bview}`). */
-function targetUrl(view: ViewId, item?: string, bview?: BoardViewId): string {
-	const params = new URLSearchParams();
-	if (item) params.set("item", item);
-	if (bview && bview !== "board") params.set("view", bview);
-	const qs = params.toString();
-	return `/${view}${qs ? `?${qs}` : ""}`;
-}
+// Time-based, so an old history entry never matches a newer tab after a reload.
+let nextId = Date.now();
+export const newTabId = () => nextId++;
 
-// Seed like the mockup defaults: Engineering board, session, inbox, machine.
-const initialTabs = [
-	tab(targetUrl("resources", "board-eng", "board")),
-	tab(targetUrl("agents", "s-229")),
-	tab(targetUrl("home", "inbox")),
-	tab(targetUrl("resources", "m-talos")),
-];
+// Empty until the first sync, so the prerendered page and hydration agree.
+export const tabsStore = new Store<TabsState>({ tabs: [], activeId: 0 });
 
-export const tabsStore = new Store<TabsState>({
-	tabs: initialTabs,
-	activeId: initialTabs[0].id,
-});
-
-export function selectTab(id: number) {
-	tabsStore.setState((s) =>
-		s.tabs.some((t) => t.id === id) ? { ...s, activeId: id } : s,
+function isTabsState(v: TabsState | null): v is TabsState {
+	return (
+		Array.isArray(v?.tabs) &&
+		v.tabs.every(
+			(t) =>
+				Number.isSafeInteger(t?.id) &&
+				t.id > 0 &&
+				typeof t.url === "string" &&
+				t.url.startsWith("/"),
+		) &&
+		new Set(v.tabs.map((t) => t.id)).size === v.tabs.length &&
+		v.tabs.some((t) => t.id === v.activeId)
 	);
 }
 
-export function openTab(url: string) {
-	tabsStore.setState((s) => {
-		const t = tab(url);
-		return { tabs: [...s.tabs, t], activeId: t.id };
+/** Reload keeps the tabs; each browser window has its own set. */
+export function restoreTabs() {
+	try {
+		const saved = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
+		if (isTabsState(saved)) tabsStore.setState(() => saved);
+	} catch {
+		// Storage blocked or unreadable — start with the current page only.
+	}
+	tabsStore.subscribe(() => {
+		try {
+			sessionStorage.setItem(KEY, JSON.stringify(tabsStore.state));
+		} catch {
+			// Tabs still work, they just won't survive a reload.
+		}
 	});
 }
 
-export function closeTab(id: number) {
-	tabsStore.setState((s) => {
-		if (s.tabs.length <= 1) return s;
-		const idx = s.tabs.findIndex((t) => t.id === id);
-		if (idx === -1) return s;
-		const tabs = s.tabs.filter((t) => t.id !== id);
-		const activeId =
-			s.activeId === id ? tabs[Math.min(idx, tabs.length - 1)].id : s.activeId;
-		return { tabs, activeId };
-	});
-}
-
-export function cycleTab(delta: 1 | -1) {
-	tabsStore.setState((s) => {
-		const idx = s.tabs.findIndex((t) => t.id === s.activeId);
-		const next = (idx + delta + s.tabs.length) % s.tabs.length;
-		return { ...s, activeId: s.tabs[next].id };
-	});
-}
+const withoutPeek = (url: string) => url.replace(/&peek=[^&]*$/, "");
 
 /**
- * Router → store sync: ensure some tab matches the current location. Called on
- * every location change; keeps direct loads, back/forward and links coherent.
+ * Where a page opens by default: the active tab, unless another tab already
+ * shows it. That one comes forward as it is, preview drawer included.
  */
-export function syncTabsWithURL(url: string) {
-	tabsStore.setState((s) => {
-		if (s.tabs.some((t) => t.url === url)) {
-			// Prefer the active tab when it already matches.
-			const active = s.tabs.find((t) => t.id === s.activeId);
-			if (active?.url === url) return s;
-			const match = s.tabs.find((t) => t.url === url);
-			return match ? { ...s, activeId: match.id } : s;
-		}
-		const t = tab(url);
-		return { tabs: [...s.tabs, t], activeId: t.id };
-	});
+export function tabFor(url: string): Tab {
+	const { tabs, activeId } = tabsStore.state;
+	const showing = tabs.filter((t) => withoutPeek(t.url) === withoutPeek(url));
+	if (showing.length && !showing.some((t) => t.id === activeId)) {
+		return showing[0];
+	}
+	return { id: activeId || newTabId(), url };
+}
+
+export const keptStore = new Store<Record<string, unknown>>({});
+
+/**
+ * State that outlives its component: drafts, searches, filters. Start the key
+ * with `<tab id>/` for state that belongs to one tab and goes when it closes.
+ */
+export function useKept<T>(key: string, initial: T) {
+	const value = useStore(keptStore, (s) => s[key]) as T | undefined;
+	const set = (next: T) => keptStore.setState((s) => ({ ...s, [key]: next }));
+	return [value ?? initial, set] as const;
+}
+
+/** Bring a tab forward on a page; an id that isn't open is added. */
+export function showInTab(id: number, url: string) {
+	tabsStore.setState(({ tabs }) => ({
+		activeId: id,
+		tabs: tabs.some((t) => t.id === id)
+			? tabs.map((t) => (t.id === id ? { id, url } : t))
+			: [...tabs, { id, url }],
+	}));
+}
+
+/** Returns the neighbour to show when the active tab was the one closed. */
+export function closeTab(id: number): Tab | undefined {
+	const { tabs, activeId } = tabsStore.state;
+	const idx = tabs.findIndex((t) => t.id === id);
+	if (idx === -1 || tabs.length === 1) return;
+	const rest = tabs.filter((t) => t.id !== id);
+	const next = rest[Math.min(idx, rest.length - 1)];
+	tabsStore.setState(() => ({
+		tabs: rest,
+		activeId: id === activeId ? next.id : activeId,
+	}));
+	keptStore.setState((s) =>
+		Object.fromEntries(
+			Object.entries(s).filter(([key]) => !key.startsWith(`${id}/`)),
+		),
+	);
+	return id === activeId ? next : undefined;
 }

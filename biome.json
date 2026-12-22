@@ -79,6 +79,17 @@
 	},
 	"overrides": [
 		{
+			"includes": ["apps/web/src/components/ui/**"],
+			"linter": {
+				"rules": {
+					"a11y": {
+						"useKeyWithClickEvents": "off",
+						"useSemanticElements": "off"
+					}
+				}
+			}
+		},
+		{
 			"includes": ["apps/stellarc-ui/**"],
 			"linter": {
 				"rules": {

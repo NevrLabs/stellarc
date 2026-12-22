@@ -25,7 +25,8 @@ export default defineConfig({
 	webServer: {
 		// Tests run against the built static shell (vite preview), proving the
 		// ADR 0014 §4 requirement: `bun run build` output serves as-is.
-		command: "bun run build && bunx vite preview --port 5180 --strictPort",
+		command:
+			"bun run build && bunx --bun vite preview --port 5180 --strictPort",
 		url: "http://localhost:5180",
 		reuseExistingServer: true,
 		timeout: 240000,

@@ -4,23 +4,39 @@
  * the fixtures — that is the seam NEVR-434 re-points at the real API.
  */
 import { eq, useLiveQuery } from "@tanstack/react-db";
+import { useStore } from "@tanstack/react-store";
 
 import {
-	boardsCollection,
+	appsCollection,
 	boardViewsCollection,
 	inboxCollection,
+	objectsCollection,
 	orgsCollection,
+	ownersCollection,
+	runsCollection,
 	sectionsCollection,
+	sessionsCollection,
 	statusesCollection,
 	ticketsCollection,
+	workflowsCollection,
 } from "@/data/collections";
 import type { ViewId } from "@/fixtures/data";
+import { orgStore } from "@/state/org";
 
 export function useOrgs() {
 	return useLiveQuery({
 		query: (q) => q.from({ org: orgsCollection }),
 	}).data;
 }
+
+export function useCurrentOrg() {
+	const id = useStore(orgStore);
+	return useOrgs()?.find((o) => o.id === id);
+}
+
+/** What an app that supports OpenID Connect needs to find this server. */
+export const useSetupAddress = () =>
+	`https://${useCurrentOrg()?.server}/.well-known/openid-configuration`;
 
 export function useSidebarSections(view: ViewId) {
 	return useLiveQuery({
@@ -39,23 +55,68 @@ export function useInbox() {
 	}).data;
 }
 
-export function useBoards() {
+export function useOwners() {
 	return useLiveQuery({
-		query: (q) =>
-			q
-				.from({ board: boardsCollection })
-				.orderBy(({ board }) => board.id, "asc"),
+		query: (q) => q.from({ owner: ownersCollection }),
 	}).data;
 }
 
-export function useBoard(id: string | undefined) {
+export function useObjects() {
 	return useLiveQuery({
-		query: (q) => {
-			if (!id) return undefined;
-			return q
-				.from({ board: boardsCollection })
-				.where(({ board }) => eq(board.id, id));
-		},
+		query: (q) => q.from({ object: objectsCollection }),
+	}).data;
+}
+
+export function useSections() {
+	return useLiveQuery({
+		query: (q) => q.from({ section: sectionsCollection }),
+	}).data;
+}
+
+/** The sidebar item behind an `?item=` id, if it is one. */
+export function useSidebarItem() {
+	const sections = useSections();
+	return (view: ViewId, id: string) =>
+		sections
+			?.filter((s) => s.view === view)
+			.flatMap((s) => s.items)
+			.find((it) => it.id === id);
+}
+
+/** Newest first. */
+export function useSessions() {
+	return useLiveQuery({
+		query: (q) =>
+			q
+				.from({ session: sessionsCollection })
+				.orderBy(({ session }) => session.at, "desc"),
+	}).data;
+}
+
+/** Apps people made. */
+export function useApps() {
+	return useLiveQuery({
+		query: (q) => q.from({ app: appsCollection }),
+	}).data;
+}
+
+export function useWorkflows() {
+	return useLiveQuery({
+		query: (q) => q.from({ workflow: workflowsCollection }),
+	}).data;
+}
+
+/** Newest first. */
+export function useRuns() {
+	return useLiveQuery({
+		query: (q) =>
+			q.from({ run: runsCollection }).orderBy(({ run }) => run.at, "desc"),
+	}).data;
+}
+
+export function useTickets() {
+	return useLiveQuery({
+		query: (q) => q.from({ ticket: ticketsCollection }),
 	}).data;
 }
 

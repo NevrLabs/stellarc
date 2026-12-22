@@ -1,106 +1,113 @@
-import { useLiveQuery } from "@tanstack/react-db";
-import { useHotkeys } from "@tanstack/react-hotkeys";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect } from "react";
-import { Header } from "@/components/shell/Header";
-import { useGo } from "@/components/shell/nav";
-import { Rail } from "@/components/shell/Rail";
+import { Fragment, useEffect, useSyncExternalStore } from "react";
+import { appAt } from "@/apps";
+import { ObjectList } from "@/components/objects/ObjectList";
+import { EntityPage, PeekDrawer } from "@/components/objects/Preview";
+import { AppsRail } from "@/components/shell/AppsRail";
+import { parseUrl, urlOf, useGo } from "@/components/shell/nav";
+import { Resizer } from "@/components/shell/Resizer";
 import { Sidebar } from "@/components/shell/Sidebar";
-import { parseUrl, Tabs } from "@/components/shell/Tabs";
 import { ThemeSync } from "@/components/shell/ThemeSync";
-import { Ico } from "@/components/ui/icon";
-import { boardsCollection } from "@/data/collections";
-import type { ViewId } from "@/fixtures/data";
+import { WindowBar } from "@/components/shell/WindowBar";
 import {
-	closeTab,
-	cycleTab,
-	openTab,
-	syncTabsWithURL,
-	tabsStore,
-} from "@/state/tabs";
+	Empty,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyMedia,
+	EmptyTitle,
+} from "@/components/ui/empty";
+import { Ico } from "@/components/ui/icon";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { EntitiesProvider, useEntities } from "@/data/entities";
+import { useSidebarItem } from "@/data/queries";
+import type { ViewId } from "@/fixtures/data";
+import { isDesktop } from "@/lib/desktop";
+import { restoreTabs, showInTab, tabFor, tabsStore } from "@/state/tabs";
+
+const noChanges = () => () => {};
 
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const location = useRouterState({ select: (s) => s.location });
 	const go = useGo();
-	const path = location.pathname.replace(/^\//, "") as ViewId;
-	const activeView: ViewId =
-		path === "resources" || path === "agents" ? path : "home";
-	const activeItem = (location.search as { item?: string }).item;
+	const desktop = useSyncExternalStore(
+		noChanges,
+		() => isDesktop,
+		() => false,
+	);
+	const { href } = location;
+	const { tab } = location.state;
+	const at = parseUrl(href);
 
-	// Router → tabs: keep the strip coherent with the current location.
+	// The strip follows the location: Back, Forward, reload, typed addresses.
+	// An entry the shell didn't write yet is stamped with its tab and full URL.
 	useEffect(() => {
-		syncTabsWithURL(location.href);
-	}, [location.href]);
-
-	// Tab → router: follow the active tab when the store changes (tab click,
-	// Ctrl+T/W, close). store.subscribe keeps this off the render path.
-	useEffect(() => {
-		const subscription = tabsStore.subscribe(() => {
-			const { tabs, activeId } = tabsStore.state;
-			const active = tabs.find((t) => t.id === activeId);
-			if (active && active.url !== location.href) go(parseUrl(active.url));
-		});
-		return () => subscription.unsubscribe();
-	}, [location.href, go]);
-
-	// Tab shortcuts (mockup keyboard model), via TanStack Hotkeys.
-	useHotkeys([
-		{ hotkey: "Mod+T", callback: () => openTab("/?item=inbox") },
-		{ hotkey: "Mod+W", callback: () => closeTab(tabsStore.state.activeId) },
-		{ hotkey: "Mod+Tab", callback: () => cycleTab(1) },
-		{ hotkey: "Mod+Shift+Tab", callback: () => cycleTab(-1) },
-	]);
+		if (!isDesktop) return;
+		if (!tabsStore.state.tabs.length) restoreTabs();
+		const target = parseUrl(href);
+		const url = urlOf(target);
+		const id = tab ?? tabFor(url).id;
+		if (id === tab && url === href) showInTab(id, url);
+		else go(target, { tab: id, replace: true });
+	}, [href, tab, go]);
 
 	return (
-		<div id="app">
-			<ThemeSync />
-			<Header tabs={<Tabs />} />
-			<div className="body">
-				<Rail activeView={activeView} />
-				<Sidebar view={activeView} activeItem={activeItem} />
-				{children}
-			</div>
-		</div>
+		<TooltipProvider>
+			<EntitiesProvider>
+				<div id="app">
+					<ThemeSync />
+					{desktop && <WindowBar />}
+					<div className="body">
+						<AppsRail at={at} />
+						<Resizer pane="rail" />
+						{at.view !== "apps" && (
+							<>
+								<Sidebar view={at.view} activeItem={at.item} />
+								<Resizer pane="side" />
+							</>
+						)}
+						{/* Each tab gets its own page; what it should remember is in useKept. */}
+						<Fragment key={tab}>{children}</Fragment>
+						<PeekDrawer />
+					</div>
+				</div>
+			</EntitiesProvider>
+		</TooltipProvider>
 	);
 }
 
-/** Fallback pad for items not designed in this pass (mirrors the mockup). */
-export function PadPage({
-	title,
-	section,
-}: {
-	title: string;
-	section?: string | null;
-}) {
+/** Page for an item whose data source is not wired up yet. */
+export function PendingPage({ item: id }: { item: string }) {
+	const app = appAt(useRouterState({ select: (s) => s.location }).pathname);
+	const item = useSidebarItem()(app.id, id);
+	const title = item?.label ?? id;
 	return (
 		<main className="work">
 			<div className="toolbar">
 				<div className="crumbs">
-					{section && (
-						<>
-							<span>{section}</span>
-							<Ico n="chevron-right" sm />
-						</>
-					)}
+					<span>{app.label}</span>
+					<Ico n="chevron-right" sm />
 					<b>{title}</b>
 				</div>
-				<span className="sp" />
 			</div>
-			<div className="vp">
-				<div className="pad">
-					<h1 className="pg">{title}</h1>
-					<p className="sub">
-						{section ?? ""} overview. Not designed in this pass.
-					</p>
-				</div>
-			</div>
+			<Empty>
+				<EmptyHeader>
+					<EmptyMedia variant="icon">
+						<Ico n={item?.icon ?? app.icon} />
+					</EmptyMedia>
+					<EmptyTitle>{title}</EmptyTitle>
+					<EmptyDescription>Not connected to live data yet.</EmptyDescription>
+				</EmptyHeader>
+			</Empty>
 		</main>
 	);
 }
 
-/** Engineering is the canonical demo board in the fixtures. */
-export function useFirstBoardId(): string | undefined {
-	return useLiveQuery({
-		query: (q) => q.from({ board: boardsCollection }),
-	}).data?.[0]?.id;
+/** A type lists its objects; anything with an id has its own page. */
+export function ObjectPage({ view, item }: { view: ViewId; item: string }) {
+	const entity = useEntities().get(item);
+	return entity ? (
+		<EntityPage entity={entity} />
+	) : (
+		<ObjectList key={item} view={view} type={item} />
+	);
 }

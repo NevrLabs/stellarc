@@ -10,7 +10,10 @@ import {
 	localOnlyCollectionOptions,
 } from "@tanstack/react-db";
 
+import { apps } from "@/fixtures/apps";
 import { fixtures } from "@/fixtures/data";
+import { sessions } from "@/fixtures/sessions";
+import { runs, workflows } from "@/fixtures/workflows";
 
 export const orgsCollection = createCollection(
 	localOnlyCollectionOptions({
@@ -40,10 +43,17 @@ export const inboxCollection = createCollection(
 	}),
 );
 
-export const boardsCollection = createCollection(
+export const ownersCollection = createCollection(
 	localOnlyCollectionOptions({
-		getKey: (board) => board.id,
-		initialData: fixtures.boards,
+		getKey: (owner) => owner.id,
+		initialData: fixtures.owners,
+	}),
+);
+
+export const objectsCollection = createCollection(
+	localOnlyCollectionOptions({
+		getKey: (object) => object.id,
+		initialData: fixtures.objects,
 	}),
 );
 
@@ -65,5 +75,33 @@ export const ticketsCollection = createCollection(
 	localOnlyCollectionOptions({
 		getKey: (ticket) => ticket.key,
 		initialData: fixtures.tickets,
+	}),
+);
+
+export const sessionsCollection = createCollection(
+	localOnlyCollectionOptions({
+		getKey: (session) => session.id,
+		initialData: sessions,
+	}),
+);
+
+export const appsCollection = createCollection(
+	localOnlyCollectionOptions({
+		getKey: (app) => app.id,
+		initialData: apps,
+	}),
+);
+
+export const workflowsCollection = createCollection(
+	localOnlyCollectionOptions({
+		getKey: (workflow) => workflow.id,
+		initialData: workflows,
+	}),
+);
+
+export const runsCollection = createCollection(
+	localOnlyCollectionOptions({
+		getKey: (run) => run.id,
+		initialData: runs,
 	}),
 );

@@ -99,12 +99,12 @@ test("NEVR-586 wiring: exact-pinned knip, root-scoped gate, no per-symbol ignore
 		workspaces["."]?.entry,
 		"root workspace entry must stay the tests/bun consumer graph",
 	).toEqual(["tests/bun/**/*.test.ts"]);
-	// apps/web carries no suppression of any kind: the trial's findings were
-	// resolved by deletion, never by an ignore list.
+	// apps/web carries no ignore list. The shadcn component library is an
+	// entry, since the CLI writes every part of a component, used or not.
 	expect(
 		workspaces["apps/web"],
-		"apps/web workspace section must stay empty (no ignores, no excludes)",
-	).toEqual({});
+		"apps/web may declare the component library and nothing else",
+	).toEqual({ entry: ["src/components/ui/*.tsx"] });
 });
 
 test("NEVR-586 baseline: the scoped pass exits 0 on the clean tree", () => {

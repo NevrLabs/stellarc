@@ -48,6 +48,17 @@ test("home / first-run has zero serious/critical axe violations", async ({
 	expect(gated, "serious/critical axe violations on /").toEqual([]);
 });
 
+test("command palette has zero serious/critical axe violations", async ({
+	page,
+}) => {
+	await page.goto("/environments?item=tools");
+	await hydrated(page);
+	await page.getByTestId("search").click();
+	await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+	const gated = await analyzeAtFloor(page);
+	expect(gated, "serious/critical axe violations in the palette").toEqual([]);
+});
+
 test("board surface has zero serious/critical axe violations", async ({
 	page,
 }) => {
@@ -58,4 +69,40 @@ test("board surface has zero serious/critical axe violations", async ({
 		gated,
 		"serious/critical axe violations on /resources?item=board-eng",
 	).toEqual([]);
+});
+
+for (const url of [
+	"/?item=search",
+	"/?item=s-229",
+	"/?item=s-421&peek=NEVR-421",
+	"/resources?item=board-eng&peek=NEVR-229",
+	"/resources?item=overview",
+	"/environments?item=machines",
+	"/apps",
+	"/workflows",
+	"/workflows?item=runs",
+	"/workflows?item=wf-release",
+	"/workflows?item=run-release-42",
+	"/apps?item=app-standup",
+	"/apps?item=app-standup&view=settings",
+	"/apps?item=app-strata",
+	"/settings",
+	"/settings?item=sign-in",
+]) {
+	test(`${url} has zero serious/critical axe violations`, async ({ page }) => {
+		await page.goto(url);
+		await hydrated(page);
+		expect(await analyzeAtFloor(page)).toEqual([]);
+	});
+}
+
+test("the session view editor has zero serious/critical axe violations", async ({
+	page,
+}) => {
+	await page.goto("/");
+	await hydrated(page);
+	await page.getByRole("button", { name: /^Session view/ }).click();
+	await page.getByRole("menuitem", { name: "Customize this view" }).click();
+	await expect(page.getByTestId("view-editor")).toBeVisible();
+	expect(await analyzeAtFloor(page)).toEqual([]);
 });
