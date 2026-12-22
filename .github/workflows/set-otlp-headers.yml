@@ -1,0 +1,29 @@
+name: set-otlp-headers
+on:
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: "Worker name"
+        type: choice
+        options: [stellarc-gateway, stellarc-gateway-staging]
+        default: stellarc-gateway
+
+jobs:
+  set-headers:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Attach OTLP export auth headers
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS_PROD }}
+        run: |
+          jq -n --arg h "$OTEL_EXPORTER_OTLP_HEADERS" \
+            '{name: "OTEL_EXPORTER_OTLP_HEADERS", text: $h, type: "secret_text"}' > /tmp/body.json
+          curl -s -m 30 -X PUT \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/${{ inputs.worker }}/secrets" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "content-type: application/json" \
+            --data @/tmp/body.json
+          echo
