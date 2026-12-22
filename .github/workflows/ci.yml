@@ -3,7 +3,7 @@ name: Foundation
 on:
   pull_request:
   push:
-    branches: [dev]
+    branches: [dev, main]
 
 permissions:
   contents: read
@@ -305,6 +305,6 @@ jobs:
         uses: dgesteves/onsystem@8f84b7aad1bcf6caa12012e6beb35e87eb55d85a # v0.12.1
         with:
           working-directory: apps/web
-          # Non-blocking trial posture: report every finding (warnings
-          # included) while continue-on-error keeps the PR mergeable.
-          fail-on: warning
+          # Non-blocking trial posture: every finding is reported on the PR, but
+          # none turns the job red. A red check nobody acts on hides real ones.
+          fail-on: none

@@ -152,8 +152,8 @@ test("NEVR-455 CI: onsystem diff job non-blocking, SHA-pinned, diff-gated to app
 	expect(action?.with?.["working-directory"], "scoped to apps/web").toBe(
 		"apps/web",
 	);
-	expect(action?.with?.["fail-on"], "report warnings while non-blocking").toBe(
-		"warning",
+	expect(action?.with?.["fail-on"], "report, never red, while on trial").toBe(
+		"none",
 	);
 	const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout"));
 	// The action diffs against event.pull_request.base.sha itself; the job
