@@ -12,25 +12,18 @@ jobs:
   tail:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
       - name: Tail while poking the worker
-        working-directory: deploy/${{ inputs.worker == 'stellarc-auth' && 'auth' || 'gateway' }}
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          bunx wrangler tail "${{ inputs.worker }}" --format json > /tmp/tail.log 2>&1 &
+          npx -y wrangler@latest tail "${{ inputs.worker }}" --format json > /tmp/tail.log 2>&1 &
           TAIL_PID=$!
-          sleep 12
-          # poke every public path of the target origin
+          sleep 15
           if [ "${{ inputs.worker }}" = "stellarc-auth" ]; then BASE=https://auth.stellarc.app; else BASE=https://stellarc.app; fi
-          for p in /mcp / /manage/status; do curl -s -m 15 -o /dev/null "$BASE$p" || true; sleep 1; done
-          sleep 6
-          kill $TAIL_PID || true
+          for p in /mcp / /manage/status /console.css; do curl -s -m 15 -o /dev/null "$BASE$p" || true; sleep 1; done
+          sleep 8
+          kill $TAIL_PID 2>/dev/null || true
           echo "----- tail output -----"
-          cat /tmp/tail.log | head -100
+          cat /tmp/tail.log | head -60
