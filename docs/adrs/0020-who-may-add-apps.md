@@ -1,14 +1,17 @@
 # ADR 0020: Two kinds of app — artifact apps borrow the viewer's access, outside apps are org-owned sign-in clients
 
-Status: **proposed** (2026-12-23). No code until the security review in *Review*
-is closed and the operator has accepted this document.
+Status: **accepted** by the operator (2026-12-23). Each item under *Open* still
+blocks the slice it names.
 
-Operator direction, 2026-12-22:
+Operator direction, 2026-12-22 (1 and 2) and 2026-12-23 (3 and 4):
 
 1. Anyone can make an app from an artifact. It has no permissions of its own;
    its tools and resources work only for people who can already use them.
 2. Only an organization admin can add or change an outside app, one that has
    its own site and signs people in with Stellarc Auth.
+3. People are asked before an artifact app opens, and again after each update (§3).
+4. In an emergency, a platform owner and the organization's own admins can each
+   stop an app (§9).
 
 `apps/web` illustrates both rules on sample data. It checks an app's tool
 switches, its boards and the admin role, all in the browser, which protects
@@ -64,6 +67,7 @@ How this relates to earlier decisions:
 | Secret | None | A client secret, shown once |
 | Record lives in | Kernel | Issuer |
 | Switched off by | Its owner or an org admin | An org admin |
+| Blocked by (§9) | A platform owner | A platform owner |
 
 One place owns each record, so no two stores can disagree about whether an app
 is on. The app list in the UI reads both.
@@ -362,6 +366,26 @@ Tools switches the UI shows for outside apps have no server path: that is ADR
 0015's backend token, which this ADR does not build. The UI must hide them until
 then.
 
+### 9. Stopping an app in an emergency
+
+Two switches, because one would let the wrong person undo it:
+
+| | Off | Blocked |
+|---|---|---|
+| Who sets it | An org admin (for an artifact app, its owner too) | A platform owner |
+| Who lifts it | The same people | A platform owner only |
+| Reason | Optional | Required, and shown to the org's admins |
+
+An app runs only if it is on **and** not blocked. Both stop the same things, at the
+same points: for an outside app, everything in §5's "Off means off"; for an
+artifact app, opening it and every call.
+
+If one switch did both jobs, an admin running a phishing app could turn it back on.
+
+Blocking is the only thing a platform owner can do to an org's app. It does not
+let them change the app, its secret, its open list or its roles, or see its calls.
+Both switches need a person's own session, refuse agents, and write an audit row.
+
 ## Boundaries
 
 ```mermaid
@@ -413,7 +437,7 @@ flowchart LR
 | One open app uses another's agreement | Each port is tied to one app and version | §2 |
 | An app is shown under another org | Every record has an org, checked on every call | §2 |
 | An org claims another org's address or name | Issuer assigns id and audience; they never change | §5 |
-| An org admin collects sign-ins with a look-alike app | Members only; consent names the org and the exact address, and asks again if either changes. An emergency stop is open. | §6 |
+| An org admin collects sign-ins with a look-alike app | Members only; consent names the org and the exact address, and asks again if either changes. A platform owner can block it, and its admins cannot lift that. | §6, §9 |
 | An app learns which other orgs a person is in | Decisions about any other org are refused first | §6 |
 | A removed person keeps using an app | Checked at all four points. A session the app keeps itself is out of reach, and the page says so. | §5, §6 |
 | A stolen app secret | Replacing it ends every token made with it; until then it can clutter the permission list, never remove or grant | §5, §7 |
@@ -443,13 +467,10 @@ flowchart LR
 
 ## Open
 
-- **The agreement page goes beyond rule 1 as the operator gave it.** It is this
-  document's proposal, for the operator to accept or refuse. **Blocks slice 1.**
 - **How does the kernel know who a person is?** It has no sign-in through the
   issuer, and its own membership table comes from Kaneo and is not connected to
-  the issuer's. It needs to
-  become one of the issuer's Apps, with one org id across both. Slice 1 can use a
-  stand-in on its disposable database. **Blocks real data.**
+  the issuer's. It needs to become one of the issuer's Apps, with one org id across
+  both. Slice 1 can use a stand-in on its disposable database. **Blocks real data.**
 - **Who may read an artifact?** No artifact access rules exist in the code.
   **Blocks slice 1.**
 - **Who can make someone an org admin?** The issuer has no route that changes
@@ -474,9 +495,6 @@ flowchart LR
 - **Scheduled work.** An artifact app runs only while someone has it open. A
   workflow that runs without a viewer needs ADR 0018's delegation first.
 - **Sharing an artifact app with another org**: not possible, by design, for now.
-- **An emergency stop.** If an org's app is used for phishing, only that org's
-  admins can switch it off. Whether a platform owner should be able to block an
-  app, without being able to change it, is the operator's call. **Blocks slice 4.**
 
 ## Sequence
 
@@ -485,7 +503,8 @@ that fails when the check is removed.
 
 1. **Artifact app records and the call check**, on a disposable database, with
    two tools: list tickets and move a ticket. Includes publishing, the agreement
-   page, withdrawing, the org-wide switch and the "through Standup" mark. Proves
+   page, withdrawing, the org-wide switch, the platform block and the "through
+   Standup" mark. Proves
    refusals: a viewer without access; an unlisted tool or board; a move to an
    unlisted board; a ticket that moved in between; an old version; no agreement; an
    agreement to a version that was replaced while the page was open; a board the
@@ -498,14 +517,14 @@ that fails when the check is removed.
    app. Proves: an old list removes nothing; a permission removed and added again
    gives nobody access.
 4. **Org-owned outside apps at the issuer, with consent**, as one slice: owner org,
-   assigned id and audience, open list with roles, secret, off switch, consent
-   page. Needs ADR 0018's sign-out. Until all of it is there, the issuer refuses to
+   assigned id and audience, open list with roles, secret, off switch, platform
+   block, consent page. Needs ADR 0018's sign-out. Until all of it is there, the issuer refuses to
    create one. The runtime role loses its table-wide update on `auth_app`, gets
    only the columns this needs, and the startup check covers it. Proves refusals: a member, an agent, another
    org's admin, a platform owner who is not an admin there, an admin removed during
    the change; a person who is removed, banned or signed out, at each of the four
    points in §6 and with both kinds of token; a decision about another org; a grant
-   on another app's permission; `admin` in an app not being an org admin; a machine
+   on another app's permission; an org admin lifting a platform block; `admin` in an app not being an org admin; a machine
    token from before the secret was replaced. Also: no failed sign-in leaves the
    issuer, and a changed name or address asks for consent again.
 5. **`apps/web` moves its app pages from sample data** to slices 1 and 4, and loses
@@ -529,7 +548,7 @@ review. All 9 findings were applied; three were later overtaken by R2:
 
 | Finding | Severity | Applied as |
 |---|---|---|
-| M1 a platform owner could change an org's app, against rule 2 | Must | Removed; an emergency stop is listed as open |
+| M1 a platform owner could change an org's app, against rule 2 | Must | Removed. The emergency block (§9) was added later and changes nothing else |
 | M2 "leaves the live decision alone" was not true | Must | The change to ADR 0018 §10 is named, for org-owned apps only |
 | M3 the Chromium test was called proof | Must | Its actual coverage is stated; no client is qualified yet |
 | S1 the prototype does not check the viewer's access | Should | Said in the opening |
