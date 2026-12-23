@@ -10,9 +10,11 @@ Operator direction, 2026-12-22:
 2. Only an organization admin can add or change an outside app, one that has
    its own site and signs people in with Stellarc Auth.
 
-`apps/web` already shows both rules on sample data. They are enforced in the
-browser only, which protects nothing. This ADR says what the server must do
-before real data is connected.
+`apps/web` illustrates both rules on sample data. It checks an app's tool
+switches, its boards and the admin role, all in the browser, which protects
+nothing. It does not check the viewer's own access to a tool, and nobody can
+publish an artifact app yet: "Ask an agent for one" only starts a message. This
+ADR says what the server must do before real data is connected.
 
 How this relates to earlier decisions:
 
@@ -23,11 +25,19 @@ How this relates to earlier decisions:
 - **Amends ADR 0015 §6.** An artifact app is a third form next to "in the
   server" and "as its own service": a screen with no server code at all. It
   gets no token, so the frame-token rules do not apply to it.
-- **Amends [ADR 0018][adr0018] §9.** "Only the platform owner creates a client"
-  and "Set role grants: a platform owner" gain one exception each, for apps an
-  organization owns. Dynamic client registration stays off.
-- **Leaves alone** the live decision, token lifetimes and the Gateway contract
-  of ADR 0018 §10 and §11.
+- **Amends [ADR 0018][adr0018] §9**, in three places:
+  - "Only the platform owner creates a client" and "Set role grants: a platform
+    owner" do not apply to apps an organization owns. Its admins do both (§5,
+    §7). Dynamic client registration stays off.
+  - The catalog protocol changes for every App (§7).
+  - Its bootstrap rule that a client secret never goes to a browser stays for
+    platform Apps. An outside app's secret is shown to the admin who asked for
+    it (§5).
+- **Amends ADR 0018 §10, for org-owned apps only** (§6). The live decision also
+  refuses a person who is not on the app's open list, where today any member
+  gets an answer, if an empty one. The token's `orgs` names the owner org only.
+- **Leaves alone** token lifetimes, the shape of a decision's answer, platform
+  Apps' decisions, and the Gateway contract of §11.
 
 ## Terms
 
@@ -37,8 +47,8 @@ How this relates to earlier decisions:
 | **outside app** | An App in ADR 0018's sense (a relying party), owned by one organization instead of the platform. |
 | **viewer** | The signed-in person who has an app open. |
 | **org admin** | A member whose `member.role` in that org contains `admin` or `owner`, read in the same transaction as the change. |
-| **read tool** | A tool operation with effect class `none` (`apps/toolgw/src/openapi-operation.ts`) **and** which sends its arguments to no third party. The gateway records the first; the second is new. |
-| **write tool** | Everything else, including an operation with no known effect class. |
+| **read tool** | A tool operation reviewed and marked as changing nothing **and** sending nothing to a third party. |
+| **write tool** | Every other operation. An unmarked one is a write tool. |
 
 ## Decisions
 
@@ -77,8 +87,13 @@ Resources come from the server's own lookup of the arguments, never from a list
 the frame sends. A tool that cannot say which resource it touches cannot be
 used by an artifact app.
 
-Approvals still apply. A tool operation that asks for approval today asks for it
-here too, and the app cannot answer.
+The read or write mark is new. It is set per operation in the integration
+catalog and is not derived from what the gateway records today: its effect class
+is optional in places, has a fallback, and says nothing about third parties
+(`apps/toolgw/src/openapi-operation.ts`).
+
+It is also separate from approvals, which still apply. An operation that asks for
+approval today asks for it here too, and the app cannot answer.
 
 The call is logged with the viewer as actor and the app and version as the way
 it was made. The server cannot prove a call came from the frame and not from the
@@ -121,12 +136,15 @@ shell page whose `frame-src 'none'` stops the frame from loading another address
 The server version keeps all of it. It needs no apps domain, because the frame
 has no origin.
 
-The following must be tested in every client before real data. The first two are
-proven in Chromium only, by `apps/web/e2e/shell.spec.ts`; the rest are not
-tested at all.
+Every client, Chromium included, must pass all of the following before real data.
+None is met yet. The prototype's test (`apps/web/e2e/shell.spec.ts`, Chromium
+only) covers part of the first two: single attempts to read the page, storage and
+cookies, to `fetch`, to navigate the window, and to navigate the frame once,
+watched for half a second.
 
-- The frame cannot reach the page, storage, cookies or `fetch`.
-- The frame cannot navigate itself or the window to carry data out.
+- The frame cannot reach the page, storage, cookies or the network.
+- The frame cannot carry data out by navigating itself or the window, by any
+  means: script, a link, a form or a refresh header.
 - WebRTC, DNS prefetch and preconnect cannot carry data out.
 - Safari, Firefox and the Tauri webviews behave the same. The desktop app's own
   content policy may also block the frame's inline script. If it does, the
@@ -140,8 +158,9 @@ If a client fails any of these, artifact apps are off in that client.
 `auth_app` gains an owner organization. Empty means the platform, which is every
 App that exists today.
 
-- **Add or change.** An org admin of the owner org, or a platform owner. Agents
-  cannot, even with an admin role: this is a human decision.
+- **Add or change.** An org admin of the owner org, and nobody else: not a
+  platform owner who is not also an admin there, and not an agent, even with an
+  admin role. This is a human decision.
 - **Id.** The issuer generates it. A chosen id would let one org take a name such
   as `billing` for the whole installation. The display name is free text and is
   never used for a decision.
@@ -149,13 +168,17 @@ App that exists today.
   admin cannot type one. Otherwise org A could register org B's address, and an
   API that checks only the audience would accept tokens issued to org A's client.
 - **Redirects.** Today's rules (exact, `https`, at most 16). Admin only.
-- **Secret.** Shown once and stored as a keyed hash, as today. An admin can issue
-  a second one and then withdraw the first, so a leak can be fixed without an
-  outage. Apps that cannot keep a secret (single-page and mobile) are refused for
+- **Secret.** Stored as a keyed hash, as today, and shown once: in the browser of
+  the signed-in admin who created or replaced it, in a response that is never
+  cached or logged. The admin has to carry it to the app, which Stellarc does not
+  run. An admin can issue a second one and then withdraw the first, so a leak can
+  be fixed without an outage. At most two exist at a time. Apps that cannot keep a secret (single-page and mobile) are refused for
   now.
 - **Off means off.** Switching an app off refuses new sign-ins and live decisions
   at once. Tokens already issued still verify for up to 5 minutes, which is ADR
   0018's rule and applies to any app that does not ask for a live decision.
+- **No deletion.** Switching off is the only end an app has for now. Its id and
+  audience are never reused.
 
 ### 6. Who can open an outside app
 
@@ -191,6 +214,16 @@ today. Three rules change, for every App:
 | Any deploy can win. An old version can read the current number and overwrite a newer list, and `If-Match: *` skips the check. | The app sends its own release number, which must be higher than the stored one. The same number with the same content does nothing; with other content it is refused. `*` is accepted only for the first list. |
 | A confirmed removal keeps the role grants, so adding the permission back silently restores access. | A confirmed removal also deletes the grants and ceiling rows that name it, in the same transaction, with an audit row. Rolling an app back therefore never brings access back. |
 | The app confirms its own removals. | For an org-owned app, an org admin confirms. Until then the old list stays in force. |
+
+The release number belongs to the app. The issuer's own version and `If-Match`
+stay, and still stop two writers from overwriting each other.
+
+Moving over: every existing App starts at release 0, so its first list with a
+number is accepted. From that release on, a list without a number is refused. No
+issuer is deployed, so there are no outside clients to wait for. If an app sends
+a number that is far too high by mistake, whoever manages the app (an org admin,
+or a platform owner for a platform App) can set the stored number back. That is
+audited and changes no permission.
 
 A new permission gives nobody anything until an admin grants it to a role. So an
 app sending its list is not "changing the app" in the sense of rule 2.
@@ -233,7 +266,7 @@ flowchart LR
 
 | Boundary | What crosses it | Checked by | Built |
 |---|---|---|---|
-| Frame → shell | Tool name and arguments, untrusted | Shell accepts one port per load; the server decides | Prototype |
+| Frame → shell | Tool name and arguments, untrusted | The server decides. The prototype opens one channel per mounted frame and never replaces it; the real one closes it and opens a new one on reload (ADR 0015 §6). | Prototype |
 | Shell → kernel | Viewer's session, app, version, call | Kernel, rules 1 to 5 | No |
 | Kernel → tool gateway | The call as the viewer | Tool gateway, its own grants and approvals | No |
 | Org admin → issuer | App settings | Issuer: admin of the owner org, same transaction | No |
@@ -278,6 +311,9 @@ flowchart LR
 - **Scheduled work.** An artifact app runs only while someone has it open. A
   workflow that runs without a viewer needs ADR 0018's delegation first.
 - **Sharing an artifact app with another org**: not possible, by design, for now.
+- **An emergency stop.** If an org's app is used for phishing, only that org's
+  admins can switch it off. Whether a platform owner should be able to block an
+  app, without being able to change it, is the operator's call. **Blocks slice 4.**
 
 ## Sequence
 
@@ -285,23 +321,43 @@ Each slice is reviewed separately. A slice that says "refuses" ships with a test
 that fails when the check is removed.
 
 1. **Artifact app records and the call check**, on a disposable database, with
-   two tools: list tickets and move a ticket. Proves: a viewer without access is
-   refused; an unlisted tool or board is refused; an old version is refused; a
-   write without agreement is refused.
+   two tools: list tickets and move a ticket. Includes publishing a version, the
+   read or write mark, the agreement and its question in the shell. Proves: a
+   viewer without access is refused; an unlisted tool or board is refused; an old
+   version is refused; a write without agreement is refused; an unmarked tool
+   counts as a write.
 2. **The frame in every client**, against the list in §4.
 3. **Org-owned outside apps at the issuer**: owner org, assigned id and audience,
-   open list, second secret, off switch. Proves: a member, an agent and another
-   org's admin are refused; a removed person loses access at the next decision.
+   open list, role grants, second secret, off switch. `apps/web`'s form and
+   settings pages move from sample data to this API, and lose the Tools switches
+   (§8). Proves: a member, an agent, another org's admin and a platform owner who
+   is not an admin there are refused; a removed person loses access at the next
+   decision.
 4. **The consent page.** Needs ADR 0018's sign-out.
-5. **Catalog rules** of §7. Proves: an old release is refused; a permission
-   removed and added again gives nobody access.
+5. **Catalog rules** of §7, including the move to release numbers. Proves: an old
+   release is refused; a permission removed and added again gives nobody access.
 
 Real data is connected to an app only after slices 1 and 2. An outside app gets a
 real user only after slices 3 to 5 and ADR 0018's own gates.
 
 ## Review
 
-Not reviewed yet.
+R1: independent read-only review of `e2d084e8`, 2026-12-23. Verdict: changes
+required, 3 must, 5 should, 1 nit. It checked the document against itself, the
+earlier ADRs and the source. It states that it is **not** an adversarial security
+review, so that gate is still open. All 9 findings are applied:
+
+| Finding | Severity | Applied as |
+|---|---|---|
+| M1 a platform owner could change an org's app, against rule 2 | Must | Removed; an emergency stop is listed as open |
+| M2 "leaves the live decision alone" was not true | Must | The change to ADR 0018 §10 is named, for org-owned apps only |
+| M3 the Chromium test was called proof | Must | Its actual coverage is stated; no client is qualified yet |
+| S1 the prototype does not check the viewer's access | Should | Said in the opening |
+| S2 read and write are not the gateway's effect class | Should | A new, separate mark; unmarked means write |
+| S3 no way to move existing Apps to release numbers | Should | §7: start at 0, recovery, what stays |
+| S4 "shown once" did not say to whom | Should | §5, and the ADR 0018 rule it departs from |
+| S5 slices left work without an owner | Should | Sequence; deletion is not supported |
+| N1 bridge lifecycle | Nit | Boundaries table |
 
 [adr0015]: 0015-apps-clients-and-arclet.md
 [adr0018]: 0018-stellarc-identity-provider.md
