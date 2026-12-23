@@ -1667,6 +1667,9 @@ try {
 
 	// 20. The entry point itself: `bun src/main.ts` listens on loopback only,
 	//     answers the pinned Host, and stops cleanly on SIGTERM.
+	const others = (
+		await owner`SELECT pid FROM pg_stat_activity WHERE usename=${roleName}`
+	).map((row) => Number(row.pid));
 	const child = Bun.spawn([process.execPath, `${import.meta.dir}/main.ts`], {
 		env: { ...env, STELLARC_AUTH_PORT: "0" },
 		stdout: "pipe",
@@ -1709,6 +1712,18 @@ try {
 		assert.doesNotMatch(jwks, /"d":/, "no private key material");
 		assert.match(await http("evil.test", "/health"), /^HTTP\/1\.1 400 /);
 		assert.match(await http("auth.invalid", "/v1/unknown"), /^HTTP\/1\.1 404 /);
+		// The database closing its idle connections, as in a restart, does not
+		// stop the issuer: it opens new ones.
+		const closed = await owner`
+			SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+			WHERE usename=${roleName} AND NOT (pid = ANY(${others}))`;
+		assert.ok(closed.length > 0);
+		await Bun.sleep(200);
+		assert.equal(child.exitCode, null, "still running");
+		assert.match(
+			await http("auth.invalid", "/api/auth/jwks"),
+			/^HTTP\/1\.1 200 /,
+		);
 		child.kill("SIGTERM");
 		assert.equal(
 			await child.exited,
@@ -2688,6 +2703,14 @@ try {
 				createdAt: new Date(),
 				updatedAt: new Date(),
 			});
+		// Its own sign-in budget: ten attempts per email.
+		const passwords = await bootstrap.auth.$context;
+		await passwords.internalAdapter.linkAccount({
+			userId: "kim",
+			providerId: "credential",
+			accountId: "kim",
+			password: await passwords.password.hash(rootPassword),
+		});
 		await create(bootstrap, "organization", {
 			id: "harbor",
 			name: "Harbor",
@@ -2727,14 +2750,14 @@ try {
 				headers: { authorization: `Bearer ${caller}` },
 				body,
 			});
-		const put = (
+		const patch = (
 			path: string,
 			body: unknown,
 			headers: Record<string, string> = as({ cookie: owner1 }),
-		) => call("PUT", path, { headers, body });
+		) => call("PATCH", path, { headers, body });
 		const appSettings = async (app: string, change = {}) =>
 			expect(
-				await put(`/v1/apps/${app}/settings`, {
+				await patch(`/v1/apps/${app}/settings`, {
 					app_sessions: true,
 					sign_out: "all",
 					access_token_seconds: 300,
@@ -2826,15 +2849,15 @@ try {
 					["/v1/apps/kernel/settings", app],
 				] as const) {
 					assert.equal(
-						await why(await put(path, body, as({ cookie: sam })), 403),
+						await why(await patch(path, body, as({ cookie: sam })), 403),
 						"platform_owner_required",
 					);
 					assert.equal(
-						await why(await put(path, body, { cookie: owner1 }), 403),
+						await why(await patch(path, body, { cookie: owner1 }), 403),
 						"origin_denied",
 					);
 					assert.equal(
-						await why(await put(path, body, as({})), 401),
+						await why(await patch(path, body, as({})), 401),
 						"sign_in_required",
 					);
 				}
@@ -2853,43 +2876,62 @@ try {
 					{ session_seconds: 2_592_001 },
 					{ session_seconds: 600.5 },
 					{ session_seconds: "600" },
-					{ session_seconds: undefined },
+					{ session_seconds: null },
 					{ stay_signed_in_seconds: 28_799 },
 					{ stay_signed_in_seconds: 7_776_001 },
-					{ stay_signed_in_seconds: undefined },
+					{ session_minutes: 5 },
 				])
 					assert.equal(
-						await why(await put("/v1/settings", { ...good, ...change }), 400),
+						await why(await patch("/v1/settings", { ...good, ...change }), 400),
 						"invalid_settings",
 						JSON.stringify(change),
 					);
 				for (const change of [
 					{ app_sessions: "true" },
-					{ app_sessions: undefined },
+					{ app_sessions: null },
 					{ sign_out: "none" },
-					{ sign_out: undefined },
+					{ audience: "https://other.test" },
 					{ access_token_seconds: 59 },
 					{ access_token_seconds: 3601 },
 					{ access_token_seconds: null },
 				])
 					assert.equal(
 						await why(
-							await put("/v1/apps/kernel/settings", { ...app, ...change }),
+							await patch("/v1/apps/kernel/settings", { ...app, ...change }),
 							400,
 						),
 						"invalid_settings",
 						JSON.stringify(change),
 					);
 				assert.equal(
-					await why(await put("/v1/apps/nobody/settings", app), 404),
+					await why(await patch("/v1/apps/nobody/settings", app), 404),
 					"unknown_app",
 				);
-				await appSettings("kernel");
-				const [audited] = await owner`
-				SELECT actor, subject, detail FROM auth_audit WHERE kind='app.settings'`;
+				// Not even told what is wrong with it, and recorded.
+				assert.equal(
+					await why(
+						await patch("/v1/settings", { x: 1 }, as({ cookie: sam })),
+						403,
+					),
+					"platform_owner_required",
+				);
+				// Only what is given changes: two owners' forms do not undo
+				// each other.
+				for (const change of [
+					{ app_sessions: true },
+					{ access_token_seconds: 600 },
+					{ access_token_seconds: 300 },
+				])
+					await expect(await patch("/v1/apps/kernel/settings", change), 200);
+				const audited = await owner`
+					SELECT actor, subject, detail FROM auth_audit WHERE kind='app.settings' ORDER BY id`;
 				assert.deepEqual(
-					{ ...audited },
-					{ actor: "owner-user", subject: "kernel", detail: app },
+					{ ...audited[1] },
+					{
+						actor: "owner-user",
+						subject: "kernel",
+						detail: { ...app, access_token_seconds: 600, previous: app },
+					},
 				);
 				const listed = (await json(
 					await call("GET", "/v1/apps", { headers: { cookie: owner1 } }),
@@ -3195,22 +3237,30 @@ try {
 					keys.push(
 						String((await json(await expect(await attempt(i), 201))).session),
 					);
-				// Four more that all wait for the session's row, then race: they
-				// are counted one by one, so one fits and the next is over.
+				// Two more, each sent once the one before waits for the
+				// session's row, then let go together: they are counted one by
+				// one, so one fits and the next is over.
 				const sid = String((await claims(real)).sid);
-				let late: Promise<Response>[] = [];
+				const late: Promise<Response>[] = [];
 				await owner.begin(async (tx) => {
-					await tx`SELECT 1 FROM session WHERE id=${sid} FOR UPDATE`;
-					late = [9, 10, 11, 12].map(attempt);
-					for (let n = 0; n < 4; await Bun.sleep(10))
-						n = Number(
+					// Lets a foreign key's own lock through, so only the
+					// explicit one waits.
+					await tx`SELECT 1 FROM session WHERE id=${sid} FOR NO KEY UPDATE`;
+					// Not joined to pg_stat_activity: a transaction sees that
+					// as it was at first read, without newer connections.
+					const waiting = async () =>
+						Number(
 							(
-								await tx`
-								SELECT count(*)::int AS n FROM pg_locks l
-								JOIN pg_stat_activity a USING (pid)
-								WHERE a.usename=${roleName} AND NOT l.granted`
+								await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`
 							)[0]?.n,
 						);
+					for (const jti of [9, 10]) {
+						late.push(attempt(jti));
+						// Bounded by the issuer's own two-second lock timeout.
+						for (let i = 0; i < 100 && (await waiting()) < late.length; i++)
+							await Bun.sleep(5);
+					}
+					assert.equal(await waiting(), 2, "both wait for the row");
 				});
 				const outcomes: string[] = [];
 				for (const r of await Promise.all(late)) {
@@ -3218,12 +3268,7 @@ try {
 					if (r.status === 201) keys.push(String(answer.session));
 					outcomes.push(r.status === 201 ? "opened" : String(answer.error));
 				}
-				assert.deepEqual(outcomes.sort(), [
-					"opened",
-					"session_limit",
-					"session_not_live",
-					"session_not_live",
-				]);
+				assert.deepEqual(outcomes.sort(), ["opened", "session_limit"]);
 				assert.equal(
 					await signedIn(browser),
 					false,
@@ -3237,6 +3282,32 @@ try {
 			},
 		);
 
+		await scenario("an-app-only-app-cannot-end-the-whole-session", async () => {
+			const browser = await cookie("sam");
+			const real = await userToken(kernel, browser);
+			const sibling = await open(gateway, await userToken(gateway, browser));
+			await appSettings("kernel", { sign_out: "app" });
+			try {
+				const keys: string[] = [];
+				for (let i = 0; i < 12; i++)
+					keys.push(
+						(await open(kernel, await mint(real, { jti: `app-only-${i}` })))
+							.session,
+					);
+				// The two oldest are gone, and say so truthfully.
+				for (const [i, key] of keys.entries())
+					if (i < 2)
+						assert.deepEqual(await json(await end(kernel, key)), {
+							ended: "already",
+						});
+					else await expect(await by(kernel, key), 200);
+				assert.equal(await signedIn(browser), true);
+				await expect(await by(gateway, sibling.session, "acme"), 200);
+			} finally {
+				await appSettings("kernel");
+			}
+		});
+
 		await scenario(
 			"sign-in-length-and-stay-signed-in-are-settings",
 			async () => {
@@ -3244,10 +3315,10 @@ try {
 					const start = await authorize(gateway, "");
 					const query = start.target.search.slice(1);
 					const page = await (await call("GET", `/v1/sign-in?${query}`)).text();
-					await owner`DELETE FROM session WHERE "userId"=${rootId}`;
+					await owner`DELETE FROM session WHERE "userId"='kim'`;
 					const r = await expect(
 						await signIn({
-							email: rootEmail,
+							email: "kim@identity.invalid",
 							password: rootPassword,
 							oauth_query: query,
 							...extra,
@@ -3258,7 +3329,7 @@ try {
 						.getSetCookie()
 						.find((c) => c.includes("session_token="));
 					const [row] = await owner`
-					SELECT round(extract(epoch FROM "expiresAt" - "createdAt"))::int AS n FROM session WHERE "userId"=${rootId}`;
+					SELECT round(extract(epoch FROM "expiresAt" - "createdAt"))::int AS n FROM session WHERE "userId"='kim'`;
 					return {
 						box: /name="stay"[^\n]*/.exec(page)?.[0] ?? "",
 						cookie: Number(/; Max-Age=(\d+)/i.exec(set ?? "")?.[1]),
@@ -3279,7 +3350,7 @@ try {
 				const unchanged = await ends();
 				try {
 					await expect(
-						await put("/v1/settings", {
+						await patch("/v1/settings", {
 							session_seconds: 600,
 							stay_signed_in_seconds: 2_592_000,
 						}),
@@ -3290,6 +3361,21 @@ try {
 					assert.deepEqual([plain.cookie, plain.row], [600, 600]);
 					const stay = await attempt({ stay: "1" });
 					assert.deepEqual([stay.cookie, stay.row], [2_592_000, 2_592_000]);
+					// At the same moment, each gets the length it asked for.
+					const query = (await authorize(gateway, "")).target.search.slice(1);
+					const together = await Promise.all(
+						["", "1", "", "1"].map(async (stay) => {
+							const r = await signIn({
+								email: "kim@identity.invalid",
+								password: rootPassword,
+								oauth_query: query,
+								stay,
+							});
+							const set = (await expect(r, 303)).headers.getSetCookie();
+							return Number(/; Max-Age=(\d+)/i.exec(set.join())?.[1]);
+						}),
+					);
+					assert.deepEqual(together, [600, 2_592_000, 600, 2_592_000]);
 					assert.deepEqual(
 						await ends(),
 						unchanged,
@@ -3297,7 +3383,7 @@ try {
 					);
 					assert.equal(await signedIn(earlier), true);
 				} finally {
-					await put("/v1/settings", {
+					await patch("/v1/settings", {
 						session_seconds: 28_800,
 						stay_signed_in_seconds: null,
 					});
@@ -3331,11 +3417,60 @@ try {
 			);
 		});
 
+		await scenario("every-access-token-is-for-exactly-one-app", async () => {
+			const browser = await cookie("sam");
+			const userinfo = `${origin}/api/auth/oauth2/userinfo`;
+			for (const resource of [undefined, userinfo]) {
+				const verifier = randomBytes(32).toString("base64url");
+				const url = new URL("/api/auth/oauth2/authorize", origin);
+				url.search = new URLSearchParams({
+					response_type: "code",
+					client_id: kernel.client_id,
+					redirect_uri: callback,
+					scope: "openid email",
+					state: "no-app",
+					code_challenge: createHash("sha256")
+						.update(verifier)
+						.digest("base64url"),
+					code_challenge_method: "S256",
+					...(resource ? { resource } : {}),
+				}).toString();
+				const r = await expect(
+					await call("GET", `${url.pathname}${url.search}`, {
+						headers: { cookie: browser },
+					}),
+					302,
+				);
+				const location = new URL(r.headers.get("location") ?? "", origin);
+				const refused = await token(
+					kernel,
+					{
+						grant_type: "authorization_code",
+						code: location.searchParams.get("code") ?? "",
+						code_verifier: verifier,
+						redirect_uri: callback,
+						...(resource ? { resource } : {}),
+					},
+					400,
+				);
+				assert.equal(refused.error, "invalid_target", String(resource));
+				assert.equal(refused.access_token, undefined);
+			}
+			assert.equal(
+				(await token(kernel, { grant_type: "client_credentials" }, 400)).error,
+				"invalid_target",
+			);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM "oauthAccessToken"`),
+				0,
+			);
+		});
+
 		await scenario(
 			"the-session-cookie-is-this-host-and-same-origin-only",
 			async () => {
 				const r = await signIn({
-					email: rootEmail,
+					email: "kim@identity.invalid",
 					password: rootPassword,
 					oauth_query: (await authorize(gateway, "")).target.search.slice(1),
 				});
@@ -3348,9 +3483,11 @@ try {
 					assert.doesNotMatch(line, /; Domain=/i);
 				}
 				// What another host under the same domain could plant is not read.
-				const planted = owner1.replaceAll("__Host-", "__Secure-");
-				assert.notEqual(planted, owner1);
-				assert.equal(await signedIn(planted), false);
+				for (const prefix of ["__Secure-", ""]) {
+					const planted = owner1.replaceAll("__Host-", prefix);
+					assert.notEqual(planted, owner1);
+					assert.equal(await signedIn(planted), false);
+				}
 				assert.equal(await signedIn(owner1), true);
 				for (const site of ["same-site", "cross-site", "none", ""])
 					for (const path of [
@@ -3405,15 +3542,35 @@ try {
 					assert.equal(await sqlState(statement), "42501");
 				const refusesToStart = () =>
 					assert.rejects(build(), /session privileges/);
-				await owner.unsafe(
-					`GRANT UPDATE (sign_out) ON auth_app_session TO "${roleName}"`,
-				);
-				try {
-					await refusesToStart();
-				} finally {
-					await owner.unsafe(
-						`REVOKE UPDATE (sign_out) ON auth_app_session FROM "${roleName}"`,
-					);
+				const role = `"${roleName}"`;
+				for (const [weaken, restore] of [
+					[
+						`GRANT UPDATE (sign_out) ON auth_app_session TO ${role}`,
+						`REVOKE UPDATE (sign_out) ON auth_app_session FROM ${role}`,
+					],
+					[
+						`GRANT DELETE ON auth_app_session_token TO ${role}`,
+						`REVOKE DELETE ON auth_app_session_token FROM ${role}`,
+					],
+					[
+						`REVOKE UPDATE ON auth_settings FROM ${role}`,
+						`GRANT UPDATE ON auth_settings TO ${role}`,
+					],
+					[
+						`GRANT UPDATE (disabled) ON "oauthResource" TO ${role}`,
+						`REVOKE UPDATE (disabled) ON "oauthResource" FROM ${role}`,
+					],
+					[
+						`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL`,
+						`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" SET NOT NULL`,
+					],
+				] as const) {
+					await owner.unsafe(weaken);
+					try {
+						await assert.rejects(build(), /session privileges/, weaken);
+					} finally {
+						await owner.unsafe(restore);
+					}
 				}
 				await owner`ALTER TABLE auth_app_session DROP CONSTRAINT auth_app_session_session_id_fkey`;
 				try {
@@ -3430,7 +3587,7 @@ try {
 				const survivor = await cookie("sam");
 				await owner`DROP TABLE auth_app_session, auth_app_session_token, auth_settings`;
 				await owner`ALTER TABLE auth_app DROP COLUMN app_sessions, DROP COLUMN sign_out`;
-				await owner`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL, ALTER COLUMN "accessTokenTtl" DROP DEFAULT`;
+				await owner`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL, ALTER COLUMN "accessTokenTtl" DROP DEFAULT, DROP CONSTRAINT auth_token_lifetime`;
 				await owner`UPDATE "oauthResource" SET "accessTokenTtl"=NULL`;
 				await refusesToStart();
 				await migrate();
@@ -4841,6 +4998,8 @@ try {
 			const owner2 = postgres(at(ownerDsn), { max: 2, onnotice: () => {} });
 			const runtime2 = postgres(at(runtimeDsn), { max: 2, onnotice: () => {} });
 			const pool2 = new Pool({ connectionString: at(ownerDsn), max: 2 });
+			// The forced drop below can reach a connection still closing.
+			pool2.on("error", () => {});
 			try {
 				// The table and runtime grants exactly as #554 shipped them.
 				await owner2.unsafe(`

@@ -1,13 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
-import { DEFAULTS, Refused } from "./apps";
+import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS, Refused } from "./apps";
 
 /** App sessions one App may hold on one browser session. */
 const MAX_PER_SESSION = 10;
 
 /** Owner migration, after Better Auth's own tables exist. A row goes away in
- * only two ways: with its browser session (the cascade), or by its own "this
- * app only" sign-out. Ending an unknown key relies on that (ADR 0021 §4).
+ * only two ways: with its browser session (the cascade), or alone if it is a
+ * "this app only" one. Ending an unknown key relies on that (ADR 0021 §4).
  * A used token id is kept as long as the session it could open.
  *
  * Every audience has its own token lifetime: without one, the provider's
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS auth_app_session_token(jti text PRIMARY KEY, session_
 CREATE INDEX IF NOT EXISTS auth_app_session_token_by_session ON auth_app_session_token(session_id);
 UPDATE "oauthResource" SET "accessTokenTtl" = ${DEFAULTS.accessToken} WHERE "accessTokenTtl" IS NULL;
 ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" SET DEFAULT ${DEFAULTS.accessToken}, ALTER COLUMN "accessTokenTtl" SET NOT NULL;
+ALTER TABLE "oauthResource" DROP CONSTRAINT IF EXISTS auth_token_lifetime, ADD CONSTRAINT auth_token_lifetime CHECK ("accessTokenTtl" BETWEEN 60 AND ${MAX_ACCESS_TOKEN_SECONDS});
 `;
 
 /** A session key as sent, or a refusal. Only its hash is ever stored. */
@@ -48,15 +49,19 @@ export async function liveSession(
 	return Math.floor(ends / 1000);
 }
 
-/** Whose app session a key is. It must be the calling App's. */
+/** Whose app session a key is. It must be the calling App's, and the App
+ * must still be allowed to hold any, in the caller's snapshot. */
 export async function appSession(
 	tx: TransactionSql,
 	clientId: string,
 	keyHash: string,
 ) {
 	const [row] = await tx`
-		SELECT client_id, session_id, user_id FROM auth_app_session WHERE key_hash = ${keyHash}`;
-	if (!row) throw new Refused(403, "session_not_live");
+		SELECT a.app_sessions, s.client_id, s.session_id, s.user_id
+		FROM auth_app a LEFT JOIN auth_app_session s ON s.key_hash = ${keyHash}
+		WHERE a.client_id = ${clientId}`;
+	if (!row?.app_sessions) throw new Refused(403, "app_sessions_off");
+	if (!row.session_id) throw new Refused(403, "session_not_live");
 	if (row.client_id !== clientId)
 		throw new Refused(403, "session_client_mismatch");
 	return { sid: String(row.session_id), sub: String(row.user_id) };
@@ -93,12 +98,22 @@ export function appSessions(sql: Sql) {
 				const [held] = await tx`
 					SELECT count(*)::int AS n FROM auth_app_session
 					WHERE session_id = ${token.sid} AND client_id = ${clientId}`;
-				// Never only the oldest key: it would be unknown while its
-				// session lives, and signing out would then claim too much.
 				if (held.n >= MAX_PER_SESSION) {
-					await tx`DELETE FROM session WHERE id = ${token.sid}`;
-					await audit(tx, clientId, "session.limit", token.sub, {});
-					return null;
+					// The oldest "this app only" key may go: signing it out
+					// claims no more than that. Without one, the whole session
+					// ends: a dropped "all" key would be unknown while its
+					// session lives, and signing out would claim too much.
+					const [dropped] = await tx`
+						DELETE FROM auth_app_session WHERE key_hash = (
+							SELECT key_hash FROM auth_app_session
+							WHERE session_id = ${token.sid} AND client_id = ${clientId} AND sign_out = 'app'
+							ORDER BY created_at LIMIT 1
+						) RETURNING 1`;
+					if (!dropped) await tx`DELETE FROM session WHERE id = ${token.sid}`;
+					await audit(tx, clientId, "session.limit", token.sub, {
+						ended: dropped ? "app" : "all",
+					});
+					if (!dropped) return null;
 				}
 				await tx`
 					INSERT INTO auth_app_session(key_hash, client_id, session_id, user_id, sign_out)

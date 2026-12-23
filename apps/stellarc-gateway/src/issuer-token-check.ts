@@ -1328,11 +1328,13 @@ try {
 				"other-app-audience-and-client",
 				() => userToken(consoleClient, "alice"),
 			]);
-			// A resource-less opaque token.
-			refusals.push([
-				"resource-less-opaque-token",
-				() => userToken(gateway, "alice", { resource: null }),
-			]);
+			// An opaque token. The issuer makes none: a request that names no
+			// app is refused there.
+			await assert.rejects(
+				userToken(gateway, "alice", { resource: null }),
+				/invalid_target/,
+			);
+			refusals.push(["opaque-token", () => randomBytes(24).toString("hex")]);
 			for (const [name, mint] of refusals) {
 				const bad = await mint();
 				const sentBefore = countSends();

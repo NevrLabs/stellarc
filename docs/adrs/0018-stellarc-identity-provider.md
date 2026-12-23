@@ -189,7 +189,7 @@ Rules ([apps.ts][apps], [README][auth-readme]):
 | Token | Subject | Lifetime |
 |---|---|---|
 | Browser session | the user | 8 h by default ([ADR 0021](0021-browser-sign-in.md) §6); reads never extend it |
-| User access token (authorization code + PKCE) | the user, with `sid` | 5 min |
+| User access token (authorization code + PKCE) | the user, with `sid` | 5 min by default, 1 to 60 per App (ADR 0021 §6) |
 | Machine access token (client credentials) | the App's client; no `sid` | 5 min |
 | ID token | the user | 5 min |
 

@@ -10,7 +10,7 @@ import {
 	sessionKey,
 } from "./app-sessions";
 import { agentFinalBody, authApps, Refused, signInEmail } from "./apps";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { hashClientSecret, SESSION_COOKIE, stellarcIssuer } from "./issuer";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
@@ -99,16 +99,31 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 			has_table_privilege('auth_app_session', 'SELECT')
 			AND has_table_privilege('auth_app_session', 'INSERT')
 			AND has_table_privilege('auth_app_session', 'DELETE')
-			AND NOT has_any_column_privilege('auth_app_session', 'UPDATE')
+			AND NOT has_any_column_privilege('auth_app_session', 'UPDATE,REFERENCES')
 			AND NOT has_table_privilege('auth_app_session', 'TRUNCATE,TRIGGER')
+			AND has_table_privilege('auth_app_session_token', 'SELECT')
 			AND has_table_privilege('auth_app_session_token', 'INSERT')
-			AND NOT has_any_column_privilege('auth_app_session_token', 'UPDATE')
+			AND NOT has_any_column_privilege('auth_app_session_token', 'UPDATE,REFERENCES')
 			AND NOT has_table_privilege('auth_app_session_token', 'DELETE,TRUNCATE,TRIGGER')
-			AND NOT has_table_privilege('auth_settings', 'INSERT,DELETE,TRUNCATE,TRIGGER')
-			AND 2 = (
-				SELECT count(*) FROM pg_constraint c
-				WHERE c.conrelid IN (to_regclass('auth_app_session'), to_regclass('auth_app_session_token'))
-					AND c.confrelid = to_regclass('session') AND c.contype = 'f' AND c.confdeltype = 'c' AND c.convalidated
+			AND has_table_privilege('auth_settings', 'SELECT')
+			AND has_table_privilege('auth_settings', 'UPDATE')
+			AND NOT has_table_privilege('auth_settings', 'INSERT,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+			AND NOT EXISTS (
+				SELECT 1 FROM unnest(ARRAY[to_regclass('auth_app_session'), to_regclass('auth_app_session_token')]) t(of)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM pg_constraint c
+					WHERE c.conrelid = t.of AND c.confrelid = to_regclass('session') AND c.contype = 'f' AND c.confdeltype = 'c' AND c.convalidated
+				)
+			)
+			-- An audience's token lifetime: always set, in range, and all the
+			-- runtime may change about an audience.
+			AND (SELECT a.attnotnull FROM pg_attribute a WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attname = 'accessTokenTtl')
+			AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('"oauthResource"') AND c.conname = 'auth_token_lifetime' AND c.convalidated)
+			AND NOT has_table_privilege('"oauthResource"', 'DELETE,TRUNCATE,TRIGGER')
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_attribute a
+				WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attnum > 0 AND NOT a.attisdropped
+					AND a.attname NOT IN ('accessTokenTtl', 'updatedAt') AND has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
 			)
 		END AS ready`;
 	if (!sessions?.ready)
@@ -119,13 +134,17 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 
 const escapeHtml = (text: string) =>
 	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** In the largest unit that says it exactly. */
 const duration = (seconds: number) => {
-	const [n, unit] =
-		seconds >= 86_400
-			? [Math.floor(seconds / 86_400), "day"]
-			: seconds >= 3600
-				? [Math.floor(seconds / 3600), "hour"]
-				: [Math.floor(seconds / 60), "minute"];
+	const [size, unit] = (
+		[
+			[86_400, "day"],
+			[3600, "hour"],
+			[60, "minute"],
+			[1, "second"],
+		] as const
+	).find(([size]) => seconds % size === 0) ?? [1, "second"];
+	const n = seconds / size;
 	return `${n} ${unit}${n === 1 ? "" : "s"}`;
 };
 /** The sign-in page. `query` is the signed authorize request it resumes;
@@ -235,6 +254,11 @@ export async function stellarcAuthApp(
 		connectionTimeoutMillis: 3000,
 		idleTimeoutMillis: 10000,
 	});
+	// Without a listener, a connection the database closes while idle (a
+	// restart does) ends the process. The pool replaces it.
+	pool.on("error", (error) =>
+		console.error("Idle database connection lost:", error.message),
+	);
 	const sessions = appSessions(sql);
 	/** This sign-in's "Stay signed in", and the length it was given. */
 	const signingInAs = new AsyncLocalStorage<{
@@ -401,7 +425,6 @@ export async function stellarcAuthApp(
 			clientId,
 			app: app.app,
 			audience: app.audience,
-			appSessions: app.appSessions,
 			scopes: typeof payload.scope === "string" ? payload.scope.split(" ") : [],
 		};
 	}
@@ -432,11 +455,6 @@ export async function stellarcAuthApp(
 			exp: Number(payload.exp),
 		};
 	}
-	/** The hash of a session key, from an app that may hold them. */
-	function heldKey(caller: Caller, value: unknown) {
-		if (!caller.appSessions) throw new Refused(403, "app_sessions_off");
-		return sessionKey(value);
-	}
 	/** Live authorization for a person in an org, by the user token or the
 	 * session key the calling app holds: a live session, a user who is a
 	 * member of the org and not banned, and the permissions in force now. */
@@ -449,8 +467,7 @@ export async function stellarcAuthApp(
 		context.org = org;
 		if (data.session !== undefined && data.token !== undefined)
 			throw new Refused(400, "token_or_session");
-		const key =
-			data.session === undefined ? null : heldKey(caller, data.session);
+		const key = data.session === undefined ? null : sessionKey(data.session);
 		const token = key ? null : await userToken(caller, data.token, context);
 		if (!org) throw new Refused(400, "invalid_org");
 		// Session, ban, membership and permissions: one snapshot.
@@ -484,7 +501,7 @@ export async function stellarcAuthApp(
 	async function orgs(request: Request, context: Context) {
 		const caller = await machine(request);
 		context.actor = `client:${caller.clientId}`;
-		const key = heldKey(caller, (await body(request)).session);
+		const key = sessionKey((await body(request)).session);
 		return sql.begin(
 			"isolation level repeatable read read only",
 			async (tx) => {
@@ -568,13 +585,18 @@ export async function stellarcAuthApp(
 			status: 303,
 			headers: { ...SECURITY, location: next.url },
 		});
-		// Better Auth always writes its one configured length; the cookie
-		// must end with the session row.
-		for (const cookie of result.headers.getSetCookie())
-			response.headers.append(
-				"set-cookie",
-				cookie.replace(/; Max-Age=\d+/i, `; Max-Age=${chosen.seconds}`),
-			);
+		// Better Auth always writes its one configured length; the session
+		// cookie must end with the session row.
+		let dated = false;
+		for (const cookie of result.headers.getSetCookie()) {
+			const mine = cookie.startsWith(`${SESSION_COOKIE}=`);
+			const line = mine
+				? cookie.replace(/; Max-Age=\d+/i, `; Max-Age=${chosen.seconds}`)
+				: cookie;
+			dated ||= mine && chosen.seconds > 0 && /; Max-Age=/i.test(cookie);
+			response.headers.append("set-cookie", line);
+		}
+		if (!dated) throw new Error("Sign-in set no session cookie to date");
 		return response;
 	}
 	/** Management and machine routes. A refusal is recorded against what was
@@ -641,7 +663,7 @@ export async function stellarcAuthApp(
 				await apps.requirePlatformOwner(userId);
 				return json(await apps.settings());
 			}
-			if ((path === "/v1/settings" || settings) && method === "PUT") {
+			if ((path === "/v1/settings" || settings) && method === "PATCH") {
 				context.kind = "manage.deny";
 				sameOrigin(request);
 				const userId = await session(request);
@@ -657,7 +679,6 @@ export async function stellarcAuthApp(
 				context.kind = "session.deny";
 				const caller = await machine(request);
 				context.actor = `client:${caller.clientId}`;
-				if (!caller.appSessions) throw new Refused(403, "app_sessions_off");
 				const { token } = await body(request);
 				return json(
 					await sessions.open(

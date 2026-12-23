@@ -357,6 +357,11 @@ export async function gatewayApp(
 		connectionTimeoutMillis: 3000,
 		idleTimeoutMillis: 10000,
 	});
+	// Without a listener, a connection the database closes while idle (a
+	// restart does) ends the process. The pool replaces it.
+	pool.on("error", (error) =>
+		console.error("Idle database connection lost:", error.message),
+	);
 	const sql = postgres(required("GATEWAY_DATABASE_URL"), {
 		max: 4,
 		connect_timeout: 3,

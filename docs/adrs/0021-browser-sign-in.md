@@ -86,10 +86,11 @@ person, who must match the session's. The database deletes it with the session
 delete rows, not change them. The row also records what signing out ends, as set
 when it was opened.
 
-An App has at most ten per session. Opening one more ends the whole session, and the
-person signs in again with their password. Dropping only the oldest would leave a key
-that is unknown while its session lives on, and sign-out relies on that never
-happening (§4).
+An App has at most ten per session. One more drops the App's oldest "this app only"
+key: all that key could claim is that this App is signed out, which is then true. If
+it has none, the whole session ends and the person signs in again with their
+password. Dropping an "every app" key alone would leave it unknown while its session
+lives on, and sign-out relies on that never happening (§4).
 
 The server refuses an answer about anyone but the person in the cookie, and reuses
 one for at most 60 seconds after it arrives, as today, matched by key and org. An
@@ -146,8 +147,8 @@ The cookie carries the same choice, signed, so the page can say which it was.
 
 - **An unknown key is answered "already ended"**, and a banned person can still sign
   out. So a second try after a lost answer succeeds. The answer is true because a row
-  goes away in only two ways: with its session, or by "this app only", which the
-  cookie then says. Another App's key is refused, not answered "already ended".
+  goes away in only two ways: with its session, or alone when it is "this app only",
+  which the cookie then says. Another App's key is refused, not answered "already ended".
 - **When it is confirmed**, the server clears the cookie and refuses that key from
   then on, also for answers still on their way.
 - **When it is not**, the cookie stays, because it is needed to try again, and the
@@ -212,6 +213,10 @@ per app; Zitadel sets token lifetimes for the whole installation.
   their outside apps (ADR 0020 §5). Every change is audited.
 - A change counts for new sign-ins and new tokens. It does not change one that
   exists, nor what signing out of it ends.
+- A change replaces only the fields it names, so two owners do not undo each other.
+- Every access token is for exactly one App. One that names none would get no App's
+  lifetime and would outlive signing out, so it is refused. Outside apps built on
+  standard libraries often name none; slice 5 then fills in the app's own.
 - The session row decides when a sign-in ends. The cookies only follow it.
 - **No setting turns off a check.** Whatever the lifetimes, a banned or removed person
   loses live decisions within about a minute. A longer sign-in does mean that a copied
@@ -303,6 +308,10 @@ flowchart LR
   cookie, so choosing another server opens that address. **Blocks nothing.**
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
+- **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
+  deleted; `authorize` can be loaded as a picture or in a frame by another host under
+  the same domain; the runtime role may change every column of `auth_app`, not only
+  the ones it needs. **Blocks deployment.**
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a
   record of who read what, and a narrower database role. **Block real data.**
 
@@ -321,7 +330,8 @@ removed.
    range or from someone who is not a platform owner. Proves: a key works after the
    token it came from has expired, and stops when the session is deleted by any
    route; ending twice succeeds twice; an eleventh app session ends the
-   session, so no key is unknown while its session lives; "this app only" leaves the
+   session, so no key is unknown while its session lives, but never for an App that may
+   only sign out itself; "this app only" leaves the
    session and the other apps working; a changed length counts for the next sign-in,
    in the row and in the cookie; the cookie as sent starts with `__Host-`; the
    runtime role has no more rights than it needs.

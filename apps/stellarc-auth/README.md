@@ -57,8 +57,9 @@ membership and those permissions in one snapshot too.
 
 There are no refresh tokens: `offline_access` is not offered, so every user
 grant ends with its session (sign-out or its set length). A client signs the
-user in again after that. A token requested without naming an app lasts an
-hour: it reads name and email at userinfo and is refused everywhere else.
+user in again after that. Every access token is for exactly one app: a request
+that names none, or only userinfo, is `invalid_target`. The provider would make
+one that outlives sign-out.
 
 An access token is a JWT signed with EdDSA and published at
 `GET /api/auth/jwks`. Besides the standard claims it carries:
@@ -92,8 +93,8 @@ admin routes.
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
 | `GET /v1/apps` | platform owner |
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
-| `GET /v1/settings`, `PUT /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
-| `PUT /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
+| `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
+| `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at }` |
 | `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at }` |
@@ -160,13 +161,16 @@ its own browser sessions should be able to make them last.
   session and every app session with it; `app` deletes only this one.
 - Ending an unknown key answers `already`, so a retry after a lost reply
   succeeds. That is true only because a row never goes away alone, except by its
-  own `app` sign-out: an eleventh app session for one app on one browser session
-  ends the browser session instead of dropping the oldest key.
+  own `app` sign-out or, over ten app sessions for one app on one browser
+  session, as the oldest `app` one. With only `all` ones the browser session ends
+  instead, so an `app` app can never sign anyone out of the others.
 - Ending works for a banned user and with `app_sessions` off.
 - Open, end and the limit are audited as `session.open`, `session.end` and
   `session.limit` in the same transaction, refusals as `session.deny`.
 
-Settings count for the next sign-in, token or app session, not for existing ones.
+A settings change replaces only the fields it names, so a stale form cannot undo
+another owner's change; the audit row keeps the previous values. Settings count
+for the next sign-in, token or app session, not for existing ones.
 Turning `app_sessions` off is the exception: it stops the app's keys at once.
 
 ## Agents
