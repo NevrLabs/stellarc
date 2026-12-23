@@ -242,8 +242,9 @@ A token still verifies until `exp` after its session ends. A fresh answer
 stays usable while the issuer is down, within the same bound; the proposed
 issuer pin (*Open*) adds a second cap on that reuse. The Gateway's
 admission lock makes its own write atomic; it does not make a decision atomic
-with later changes at the issuer. There is no sign-out route; the fixture ends
-a session by deleting its row.
+with later changes at the issuer. An App signs a person out with
+`POST /v1/sessions/end` ([ADR 0021](0021-browser-sign-in.md) §4); there is no
+sign-out route for a browser at the issuer.
 
 These are analogues of ADR 0015's frame and backend tokens (§6), not an
 implementation. A frame token names one org and is logged as the App acting for
@@ -262,10 +263,10 @@ bodies are JSON of at most 64 KiB, read in 10 s. At most 64 requests may be in
 flight across the service. The token and sign-in forms are capped at 16 KiB
 and read in 10 s.
 
-The browser guards are route-specific. The `/v1` session routes refuse a
-cross-site request and a banned user, and their mutations require an exact
-`Origin` header. `authorize` and `get-session` are forwarded to Better Auth,
-with Better Auth's own checks. **Sign-in** ([main.ts][auth-main]): an
+The browser guards are route-specific. The `/v1` session routes and
+`get-session` require `Sec-Fetch-Site: same-origin`. The `/v1` ones also refuse
+a banned user, and their mutations require an exact `Origin` header. `authorize`
+is forwarded to Better Auth, with Better Auth's own checks. **Sign-in** ([main.ts][auth-main]): an
 unauthenticated `authorize` redirects to `/v1/sign-in` with its request
 signed by Better Auth. The page posts email, password and that signed request
 back to `/v1/sign-in`, which requires an exact `Origin`, passes only those
@@ -435,9 +436,9 @@ in at the issuer or a daemon receiving a token. Dotted lines are targets.
 
 | Boundary | What crosses it | Checked by | In source today |
 |---|---|---|---|
-| Browser → issuer | Sign-in form; session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. Sign-in: exact `Origin`, a signed authorize request, three fields only. On the `/v1` session routes also a cross-site refusal, a banned-user refusal and an exact `Origin` for mutations. `authorize` and `get-session`: Better Auth's own checks. | Built, fixture-only: email and password sign-in, no sign-out. |
+| Browser → issuer | Sign-in form; session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. Sign-in: exact `Origin`, a signed authorize request, three fields only. `/v1` session routes and `get-session`: `Sec-Fetch-Site: same-origin`. On the `/v1` ones also a banned-user refusal and an exact `Origin` for mutations. `authorize`: Better Auth's own checks. | Built, fixture-only: email and password sign-in. Sign-out goes through an App (ADR 0021 §4). |
 | App → issuer, machine | Client-credentials token | Issuer: signature, `sub` is the calling client, no `sid`, the App's own audience | Built |
-| App → issuer, decision | The user's token and an org | Issuer: same client and audience, live session row, not banned, member, permissions now | Built |
+| App → issuer, decision | The user's token or a session key, and an org | Issuer: same client (and audience, for a token), live session row, not banned, member, permissions now | Built |
 | Harness or SDK → Gateway | User token on model and MCP routes, or a static credential | Gateway: signature, issuer, audience, both client claims, `sid`, `jti`, expiry; then the live decision | Built, opt-in |
 | Gateway → issuer | JWKS, token and decision calls | Gateway: 3 s and 64 KiB per call, 4 s per admission, four waiting permits, breaker | Built |
 | Issuer → kernel | Nothing | none | By design: issuing a token does not activate an App |
@@ -450,7 +451,7 @@ in at the issuer or a daemon receiving a token. Dotted lines are targets.
 |---|---|
 | An external identity provider as the authority (Zitadel, WorkOS, Authentik, Clerk) | Operator: Stellarc is its own identity provider. An upstream provider authenticates only. |
 | A standalone auth product or repository | Operator: a core function of Stellarc, not a separate product or repo. |
-| Authority read from token claims | A token outlives its session by up to 5 minutes and its `orgs` is a snapshot. The live decision is the authority. |
+| Authority read from token claims | A token outlives its session by up to its App's token lifetime (5 minutes by default, an hour at most) and its `orgs` is a snapshot. The live decision is the authority. |
 | Refresh tokens for v1 | Every user grant ends with its 8-hour session. Revisit when a client must run longer without a sign-in. |
 | Consent for provisioned Apps | First-party Apps are provisioned by the platform owner. Consent returns with third-party Apps (ADR 0015 step 5). |
 | Dynamic client registration | Only the platform owner may create a client. |
@@ -463,9 +464,9 @@ Each item ends with what it blocks or gates.
 
 - **Sign-out, consent and the page's approval.** Built: the sign-in page,
   email and password on the issuer's own origin (*§10*), with the full
-  authorization code + PKCE flow proven in the fixture. Open: sign-out is not
-  mounted (the fixture still ends a session by deleting its row); there is no
-  consent page (first-party Apps skip it); the page is unstyled, and its look
+  authorization code + PKCE flow proven in the fixture. An App can sign a
+  person out ([ADR 0021](0021-browser-sign-in.md) §4). Open: no App does yet;
+  there is no consent page (first-party Apps skip it); the page is unstyled, and its look
   is still the operator's to approve. Passkeys later. **Sign-out blocks
   step 4.**
 - **Bootstrap, the rest.** Built: the owner migrate CLI creates the first
@@ -644,8 +645,8 @@ Each item ends with what it blocks or gates.
    [#419][s2].
 3. **Hardening and live rechecks.** Built: [#421][s3].
 4. **One human, end to end, on disposable stores.** The sign-in page and the
-   owner bootstrap exist (fixture-only); still needed: sign-out, the rest of
-   the bootstrap and the page's approval. In a real browser, same-origin:
+   owner bootstrap exist (fixture-only); still needed: an App that signs
+   out (ADR 0021 slice 2), the rest of the bootstrap and the page's approval. In a real browser, same-origin:
    sign in at the issuer (authorization code + PKCE), then sign out, and the
    session ends. With the token, one Gateway operation that audits every
    call: the MCP tool `stellarc_status` (`stellarc.status` in code mode),
@@ -757,8 +758,8 @@ Each item ends with what it blocks or gates.
   - [#315][t315], token contents against live checks: partly decided. What a
     token carries, what is checked live, when a change takes effect, and no
     refresh tokens (§10, §11). Not addressed: the mapping from charter
-    capabilities to permission names, where tool-approval flows plug in, and
-    sign-out beyond deleting the session row.
+    capabilities to permission names, and where tool-approval flows plug in.
+    Sign-out: ADR 0021 §4.
   - [#316][t316], relying-party integration: answered for first-party Apps
     only (§9 to §11): admin-created clients, OIDC and OAuth authorization-server
     metadata, JWKS. Not decided: third-party Apps, MCP servers as protected

@@ -3042,7 +3042,7 @@ try {
 			async () => {
 				const browser = await cookie("sam");
 				const real = await userToken(kernel, browser);
-				const exp = Math.floor(Date.now() / 1000) + 2;
+				const exp = Math.floor(Date.now() / 1000) + 4;
 				const bearer = await mint(real, { exp, jti: "short-lived" });
 				const { session, expires_at } = await open(kernel, bearer);
 				await Bun.sleep(exp * 1000 - Date.now() + 50);
@@ -3066,6 +3066,15 @@ try {
 						400,
 					),
 					"token_or_session",
+				);
+				assert.equal(
+					await why(
+						await post(caller, "/v1/decisions/authorization", {
+							org: "harbor",
+						}),
+						401,
+					),
+					"invalid_token",
 				);
 				assert.equal(
 					await why(await by(kernel, session, "a b"), 400),
@@ -3207,6 +3216,15 @@ try {
 				);
 				assert.equal(await signedIn(elsewhere), true, "another browser stays");
 				await expect(await by(kernel, other.session), 200);
+				// Two at once, as a retry beside a slow answer: one ends it.
+				const both = await Promise.all(
+					[1, 2].map(async () => json(await end(kernel, other.session))),
+				);
+				assert.deepEqual(both.map((answer) => answer.ended).sort(), [
+					"all",
+					"already",
+				]);
+				assert.equal(await signedIn(elsewhere), false);
 			},
 		);
 
@@ -3285,6 +3303,12 @@ try {
 					outcomes.push(r.status === 201 ? "opened" : String(answer.error));
 				}
 				assert.deepEqual(outcomes.sort(), ["opened", "session_limit"]);
+				const [limit] =
+					await owner`SELECT subject, detail FROM auth_audit WHERE kind='session.limit' ORDER BY id DESC LIMIT 1`;
+				assert.deepEqual(
+					{ ...limit },
+					{ subject: "user:sam", detail: { ended: "all" } },
+				);
 				assert.equal(
 					await signedIn(browser),
 					false,
@@ -3397,6 +3421,22 @@ try {
 							stay_signed_in_seconds: 2_592_000,
 						}),
 						200,
+					);
+					const [changed] =
+						await owner`SELECT actor, detail FROM auth_audit WHERE kind='platform.settings' ORDER BY id DESC LIMIT 1`;
+					assert.deepEqual(
+						{ ...changed },
+						{
+							actor: "owner-user",
+							detail: {
+								session_seconds: 600,
+								stay_signed_in_seconds: 2_592_000,
+								previous: {
+									session_seconds: 28_800,
+									stay_signed_in_seconds: null,
+								},
+							},
+						},
 					);
 					const plain = await attempt();
 					assert.match(plain.box, /Stay signed in for 30 days/);
@@ -4194,7 +4234,6 @@ try {
 				SELECT detail FROM auth_audit WHERE kind='agent.roles' AND subject=${`agent:${agentId}`}
 				ORDER BY id DESC LIMIT 1`
 		)[0]?.detail;
-	/** A statement's SQLSTATE, or "allowed". */
 	/** Runtime-role backends of this database waiting on a lock. */
 	const lockWaiters = async (n: number) => {
 		let seen = 0;

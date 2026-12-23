@@ -32,7 +32,7 @@ and issuing a token never activates an app in the kernel registry
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, every deny |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, every deny |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
@@ -134,8 +134,8 @@ run at once and each email gets 10 attempts per sliding 15 minutes (at most
 transaction. The sign-in page's CSP omits `form-action`: the redirect after
 the post goes to the App's callback on another origin.
 
-The decisions endpoint accepts only a user token issued to the calling app's
-own client and audience, with an unexpired live session and a user who is a
+The decisions endpoint accepts a session key of the calling app (*App sessions*)
+or a user token issued to its own client and audience, with an unexpired live session and a user who is a
 member of the org and not banned. Permissions are computed at call time, so a
 ceiling or role change applies to the next call. Anything else is 401 or 403,
 and every refusal is recorded.
@@ -301,7 +301,8 @@ user (`user_exists`); the owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
 An issuer migrated before app sessions existed needs the owner migration again
-too. The session cookie has a new name, so everyone signs in once more.
+too, with the issuer stopped: it locks a table every sign-in reads. That part is
+a transaction of its own, after the schema one below; if it fails, run it again. The session cookie has a new name, so everyone signs in once more.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
@@ -335,7 +336,7 @@ Auth server-side, so Better Auth's own rate limits do not apply to it).
    action's permission in the returned list.
 
 The bearer alone is not authorization. A verified token only says the issuer
-signed it; it stays valid until `exp` (up to 5 minutes) after its session
+signed it; it stays valid until `exp` (5 minutes by default, an hour at most) after its session
 ends or its user is banned, and its `orgs` is as old as the token. The
 decision is what ends authority at once: it checks the session, the ban, the
 membership and the permissions in force at call time, and `expires_at` bounds

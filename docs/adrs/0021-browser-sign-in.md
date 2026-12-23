@@ -11,7 +11,7 @@ sign out, and what has to be limited first.
 
 How this relates to earlier decisions:
 
-- **Amends ADR 0018** §8 (three new tables), §10 (app sessions, three new routes, a
+- **Amends ADR 0018** §8 (three new tables: app sessions, used token ids, settings), §10 (app sessions, three new routes, a
   decision by session key, and lifetimes that are settings instead of fixed) and
   §12 (the boundaries below). Stellarc Auth's own
   cookie and browser checks get stricter (§3).
@@ -89,8 +89,9 @@ when it was opened.
 An App has at most ten per session. One more drops the App's oldest "this app only"
 key: all that key could claim is that this App is signed out, which is then true. If
 it has none, the whole session ends and the person signs in again with their
-password; an App since limited to "this app only" is refused instead. Dropping an "every app" key alone would leave it unknown while its session
-lives on, and sign-out relies on that never happening (§4).
+password; an App since limited to "this app only" is refused instead. Dropping an
+"every app" key alone would leave it unknown while its session lives on, and
+sign-out relies on that never happening (§4).
 
 The server refuses an answer about anyone but the person in the cookie, and reuses
 one for at most 60 seconds after it arrives, as today, matched by key and org. An
@@ -120,9 +121,9 @@ the first outside app, ships the refusal and its test.
   request with the cookie never carries CORS headers.
 - Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in, and a proxy
   in front must pass it on.
-- **At Stellarc Auth**, the session cookie also becomes `__Host-`, and its signed-in
-  `/v1` routes and `get-session` require `same-origin`; the `/v1` ones refuse only
-  `cross-site` today. Otherwise another host under the same domain could plant its
+- **At Stellarc Auth**, the session cookie is also `__Host-`, and its signed-in `/v1`
+  routes and `get-session` require `same-origin`; before slice 1 the `/v1` ones
+  refused only `cross-site`. Otherwise another host under the same domain could plant its
   own cookie there and sign the person in as someone else. Better Auth puts
   `__Secure-` in front of cookie names by default, which would undo this, so the
   test reads the cookie as sent. The new name signs out anyone signed in there.
