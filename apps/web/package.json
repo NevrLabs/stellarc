@@ -14,7 +14,7 @@
 		"ui:add": "sh -c 'bunx --bun shadcn@4.24.1 add \"$@\" && bunx biome check --write src/components/ui' --"
 	},
 	"dependencies": {
-		"@base-ui/react": "1.9.0",
+		"@base-ui/react": "1.10.0",
 		"@fontsource-variable/geist": "5.3.1",
 		"@fontsource-variable/geist-mono": "5.3.1",
 		"@tanstack/react-db": "1.0.0-rc.1.10",
@@ -37,7 +37,7 @@
 		"@playwright/test": "1.66.1",
 		"@shadcn/lint": "0.2.5",
 		"@tailwindcss/vite": "4.3.5",
-		"@tanstack/react-hotkeys": "1.0.1",
+		"@tanstack/react-hotkeys": "1.1.0",
 		"@types/react": "19.3.4",
 		"@types/react-dom": "19.3.0",
 		"@vitejs/plugin-react": "6.3.1",

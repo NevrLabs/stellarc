@@ -42,7 +42,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - name: Compute pin deltas (advisory — always exit 0)
         run: bun scripts/pins-current.ts
       - name: Post or update the PR comment (advisory — never fails)
