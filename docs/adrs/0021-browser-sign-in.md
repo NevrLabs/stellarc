@@ -9,11 +9,16 @@ sign out, and what has to be limited first.
 
 How this relates to earlier decisions:
 
-- **Amends ADR 0018 §10.** Stellarc Auth gains app sessions and three routes for them
-  (§2, §4), and its own cookie and browser checks get stricter (§3).
+- **Amends ADR 0018** §8 (one new table), §10 (app sessions, three new routes, a
+  decision by session key) and §12 (the boundaries below). Stellarc Auth's own
+  cookie and browser checks get stricter (§3).
 - **Answers** the sign-out part of ADR 0018's *Open*, step 8's "before browsers use
   it", and the session half of "how does the kernel know who a person is" in
-  [ADR 0020][adr0020].
+  [ADR 0020][adr0020]. ADR 0018 step 4 can sign out through the server: it is the
+  same session, so the Gateway's next live decision refuses it too.
+- **Adds to ADR 0020 slice 4** one refusal and its test (§2).
+- **Does not change [ADR 0015][adr0015].** App addresses under the apps domain and
+  clients that send a bearer token are outside these rules (§1, §3).
 - **Leaves alone** the 8-hour session, token lifetimes, "no refresh tokens", the
   decision by user token that the Gateway uses, and ADR 0020's rule that publishing,
   handing over and switching off always ask for a new answer.
@@ -32,65 +37,85 @@ How this relates to earlier decisions:
 ### 1. The browser gets a session key and never a token
 
 The web app and the server's API share one origin, set in the server's
-configuration (`KERNEL_ORIGIN`). A request for any other host is refused, and
-redirects are built from that setting, never from the request.
+configuration (`KERNEL_ORIGIN`, HTTPS). These routes refuse a request for any other
+host, and redirects are built from that setting, never from the request or a
+forwarding header. ADR 0015's app addresses, once they exist, are routed apart and
+never see this cookie.
 
 - `GET /auth/sign-in` sends the browser to Stellarc Auth with `state` and PKCE
   (`S256`). Each attempt has its own 10-minute cookie, so two tabs can sign in at
-  once; at most four are kept.
+  once; at most four are kept, and the oldest is removed first.
 - `GET /auth/callback` needs the cookie of its own attempt and uses it up. It
   exchanges the code, opens an app session (§2) with the access token, and throws
   the token away. An error shows a fixed page, never text from the address.
 - The page to return to starts with one `/`, has no backslash or control
-  character, is at most 1,024 characters, is not under `/auth/`, and still has the
-  server's origin once parsed as a URL. Anything else becomes `/`. It is checked
-  when stored and when used.
+  character, is at most 1,024 characters, is not under `/auth` or `/api`, and still
+  has the server's origin once parsed as a URL. Anything else becomes `/`. It is
+  checked when stored and when used.
 
 The cookie `__Host-stellarc` holds the session key and the person's id, signed by
 the server. The signature gives no access: it lets the server refuse made-up
 cookies without asking Stellarc Auth. Both kinds of cookie are `__Host-`,
-`HttpOnly`, `Secure` and `SameSite=Lax`, and each has its own signing key and
-carries its own end time. The server stores nothing.
+`HttpOnly`, `Secure` and `SameSite=Lax`, and carry a version and their own end time.
+They are signed with HMAC-SHA256, each kind with its own key derived (HKDF) from
+the server's client secret, so replacing that secret ends every sign-in here. The
+server stores nothing on disk.
 
 ### 2. Stellarc Auth answers for an app session
 
-All three routes need the App's machine token, are for platform Apps only, take at
-most 64 KiB, and write every refusal to `auth_audit`.
+These four routes need the App's machine token, take at most 64 KiB, and audit
+every 401 and 403 like the other `/v1` routes. The session key must belong to the
+calling App.
+
+A platform owner turns them on per App, and only the server has them at first. The
+Gateway does not: people's tools carry its 5-minute tokens, and it must not be able
+to turn one into 8 hours.
 
 | Route | What it does |
 |---|---|
-| `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. Returns a new session key, the person's id and when the session ends. |
-| `POST /v1/decisions/authorization` | Takes `session` instead of `token`; both or neither is refused. The key must belong to the calling App. Session, ban, membership and permissions are read in one snapshot, as today. |
-| `POST /v1/decisions/orgs` | Takes `session`. Returns the person's name and email, and the id and name of each org where they hold a permission in this App. The same snapshot and checks. |
+| `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. A token works here once. Returns a new session key, the person's id and when the session ends. |
+| `POST /v1/decisions/authorization` | Takes `session` instead of `token`; both or neither is refused. Session, ban, membership and permissions are read in one snapshot, as today. `expires_at` is the session's end. |
+| `POST /v1/decisions/orgs` | Takes `session`. Returns the person's id, name and email, and the id and name of each org where they hold a permission in this App. The same snapshot and checks. |
+| `POST /v1/sessions/end` | Takes `session`. Ends it (§4). |
 
-An app session is a row with the key's hash, the App's client and the session. It is
-deleted with the session. An App has at most ten per session; the oldest goes first.
+An app session is a row with the key's hash, the App's client, the session and the
+person, who must match the session's. The database deletes it with the session
+(`ON DELETE CASCADE`), whichever way that goes. The runtime role may add, read and
+delete rows, not change them. An App has at most ten per session; the oldest goes
+first.
 
-The server reuses an answer for at most 60 seconds, as today, matched by key and
-org. `GET /auth/session` gives the page its person and orgs, and only takes the
-cookie.
+The server refuses an answer about anyone but the person in the cookie, and reuses
+one for at most 60 seconds, as today, matched by key and org. All its calls to
+Stellarc Auth keep today's bounds: 3 seconds, 64 KiB, no redirects. `GET
+/auth/session` gives the page its person and orgs, and only takes the cookie.
 
 Outside apps must not learn a person's other orgs. ADR 0020 slice 4, which creates
 the first outside app, ships the refusal and its test.
 
 ### 3. When a cookie counts
 
-| Routes | Rule |
+| Request | Rule |
 |---|---|
 | The web app's own files | No cookie is read, so links, bookmarks and reloads work |
-| `/auth/sign-in`, `/auth/callback` | Reachable from anywhere. They read only the attempt's cookie. |
-| Everything else that takes the cookie | `Sec-Fetch-Site: same-origin`, reads included. Missing or different is refused. |
-| Of those, anything that changes something | Also the exact `Origin`. No `GET` changes anything. |
+| `/auth/sign-in` | A page load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`), started from this origin or typed in. The web app opens it itself. |
+| `/auth/callback` | A page load, from anywhere. Reads only the attempt's cookie. |
+| Any other request that carries the session cookie | `Sec-Fetch-Site: same-origin`, reads included. Missing or different is refused. |
+| Of those, one that changes something | Also the exact `Origin`. No `GET` changes anything. |
+| A request with a bearer token and no cookie | None of the above; ADR 0018 step 8 as today |
 
+- Without the page-load rule, any site could load `/auth/sign-in` as a picture
+  hundreds of times and push the session cookie out of the browser.
 - A request with both the cookie and an `Authorization` header is refused.
-- The old Kaneo routes under `/api` never accept this cookie, and no route that
-  does sends CORS headers.
+- The old Kaneo routes under `/api` never accept this cookie, and an answer to a
+  request with the cookie never carries CORS headers.
 - Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in, and a proxy
   in front must pass it on.
 - **At Stellarc Auth**, the session cookie also becomes `__Host-`, and its signed-in
-  `/v1` routes require `same-origin`, where they refuse only `cross-site` today.
-  Otherwise another host under the same domain could plant its own cookie there
-  and sign the person in as someone else.
+  `/v1` routes and `get-session` require `same-origin`; the `/v1` ones refuse only
+  `cross-site` today. Otherwise another host under the same domain could plant its
+  own cookie there and sign the person in as someone else. Better Auth puts
+  `__Secure-` in front of cookie names by default, which would undo this, so the
+  test reads the cookie as sent. The new name signs out anyone signed in there.
 
 Answers under `/auth` and all org data are `no-store`; `/auth` also sends
 `Referrer-Policy: no-referrer`. The web app's pages cannot be framed and run only
@@ -100,15 +125,22 @@ session keys never go into logs or traces.
 
 ### 4. Signing out
 
-`POST /auth/sign-out` asks Stellarc Auth to end the session: `POST /v1/sessions/end`
-with the machine token and the session key. It deletes the session, and every app
-session with it, and is audited.
+`POST /auth/sign-out` first drops the server's saved answers and waiting live reads
+for the key, and the web app clears what it shows and stores. Then the server asks
+Stellarc Auth to end the session: `POST /v1/sessions/end` deletes the session, and
+every app session with it, and is audited.
 
+- **An unknown key is answered "already ended"**, and a banned person can still sign
+  out. So a second try after a lost answer succeeds.
 - **When it is confirmed**, the server clears the cookie and refuses that key from
-  then on, also for answers still on their way and live reads still waiting.
-- **When it is not**, the cookie stays and the page says "You are still signed in.
-  Try again." Clearing it would only look like signing out: the next "Sign in"
-  would let the same person straight back in without a password.
+  then on, also for answers still on their way.
+- **When it is not**, the cookie stays, because it is needed to try again, and the
+  page says "You may still be signed in. Try again, or clear this site's data and
+  Stellarc Auth's on a shared computer." Clearing the cookie would only look like
+  signing out: the next "Sign in" would let the same person straight back in
+  without a password.
+
+This call does not wait in the queue of §5.
 
 What it ends, and the page says so:
 
@@ -117,9 +149,8 @@ What it ends, and the page says so:
 - not the person's other browsers, not a session an outside app keeps for itself,
   and not the separate Gateway console and Kaneo logins.
 
-The web app then clears what it stored for the person, tells its other tabs to do
-the same, and closes open app frames. It does this too when the signed-in person
-changes. To switch account, sign out first.
+The web app tells its other tabs to clear too, and closes open app frames. It does
+the same when the signed-in person changes. To switch account, sign out first.
 
 A person who is removed or banned loses access within 60 seconds, as today.
 
@@ -127,13 +158,14 @@ A person who is removed or banned loses access within 60 seconds, as today.
 
 | What | Today | Starting limit | Over the limit |
 |---|---|---|---|
-| Questions waiting on Stellarc Auth | 4 per server, no queue | 8 at once, 64 queued; 2 per person, queued ones included | 503 |
+| Questions waiting on Stellarc Auth | 4 per server, no queue | 8 at once, 64 queued; 2 per person, queued ones, `/auth/session` and bearer tokens included | 503 |
 | Sign-ins being completed | — | 4 at once, apart from the row above | 503, try again |
-| Snapshots in memory | Unlimited, 5 minutes each | 4 per person, 64 MB in all | The oldest is dropped; that client starts over |
+| Snapshots in memory | Unlimited, 5 minutes each | 4 per person, 64 MB in all, what each one remembers of sent rows included | The oldest is dropped; that client starts over |
 | Live reads | Unlimited, each asking the database 10 times a second | 6 per person | 429 |
 
-- Waiting in the queue is not Stellarc Auth failing, so it does not count towards
-  the circuit breaker. While the breaker is open nothing is queued.
+- Waiting in the queue is not Stellarc Auth failing, and neither is a refused code,
+  so they do not count towards the circuit breaker. While the breaker is open
+  nothing is queued.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
   signed in. Limits per address belong to the proxy in front.
 - Live reads in an org share one wake-up signal, never rows. Each waiting request
@@ -190,7 +222,9 @@ flowchart LR
 | A copied cookie | Works until the session ends, at most 8 hours; signing out ends it within 60 seconds. Not tied to a device. | §1, §4 |
 | A made-up cookie | Refused by its signature, without asking Stellarc Auth | §1 |
 | A session key found in a log or a database copy | The database has only hashes; a key needs that App's machine token | §2 |
-| A leaked client secret | It can sign a cookie, not guess a key. With a copied cookie it can ask what the server could. Replace the secret. | §1, §2 |
+| A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into up to 8 hours of answers. It can also sign made-up cookies that get past the limits, and change the App's permission list. Replace the secret and the client together, as ADR 0020 §5 does. | §1, §2 |
+| Another App's tokens, such as those in people's tools, become long sessions | App sessions are on only for the server | §2 |
+| A site loads the sign-in address over and over | Only page loads started from this origin or typed in | §3 |
 | Another site, or another host under the same domain, sends a request | Refused unless `same-origin`, at both servers | §3 |
 | Another host under the same domain plants a cookie | `__Host-` cookies cannot be set for a whole domain. Such a host can still fill the browser's cookie store and sign people out. | §3 |
 | An attacker signs the victim in as the attacker | `state` belongs to the browser that started, and PKCE to its cookie | §1 |
@@ -227,18 +261,21 @@ Each slice is reviewed separately, once for consistency and once for ways around
 it. A slice that says "refuses" ships with a test that fails when the check is
 removed.
 
-1. **Stellarc Auth:** app sessions, the four routes of §2 and §4, and the stricter
-   cookie and browser check of §3. Refuses: an expired user token, a machine token
-   or another App's token when opening; another App's key; both or neither; a
+1. **Stellarc Auth:** app sessions, the four routes of §2, and the stricter
+   cookie and browser check of §3. Refuses: an App without app sessions turned on; an
+   expired or already used user token, a machine token or another App's token when
+   opening; another App's key; both or neither; a
    signed-out, expired or banned person; someone who is not a member; a request from
    another host under the same domain. Proves: a key works after the token it came
-   from has expired, and stops when the session is deleted by any route; the runtime
-   role has no more rights than it needs.
+   from has expired, and stops when the session is deleted by any route; ending twice
+   succeeds twice; the cookie as sent starts with `__Host-`; the runtime role has no
+   more rights than it needs.
 2. **The server:** sign-in, callback, cookie and sign-out, and the one existing data
    route accepts the cookie. Refuses: a wrong, reused or missing `state`; a changed
-   cookie, or one kind used as the other; every other `Sec-Fetch-Site`; a wrong
-   `Origin` or host; cookie and header together; each bad return page in §1. Proves:
-   two tabs sign in at once; sign-out beats an answer still on its way and a waiting
+   cookie, or one kind used as the other; every other `Sec-Fetch-Site`; the sign-in
+   address as a picture or from another site; a wrong `Origin` or host; cookie and header together; each bad return page in §1. Proves:
+   two tabs sign in at once; a bearer token
+   still works without browser headers; no code or key reaches a trace; sign-out beats an answer still on its way and a waiting
    live read; an unconfirmed sign-out says so and can be tried again.
 3. **The limits of §5**, with measured numbers. Proves: strangers cannot block people
    already signed in; one person cannot fill the queue or the memory; a full queue
@@ -248,5 +285,6 @@ removed.
    same browser included. The rest of the web app stays on sample data until its
    routes exist.
 
+[adr0015]: 0015-apps-clients-and-arclet.md
 [adr0018]: 0018-stellarc-identity-provider.md
 [adr0020]: 0020-who-may-add-apps.md
