@@ -1,8 +1,9 @@
 # ADR 0021: Signing in from a browser — Stellarc Auth keeps the session, the browser keeps a key to it
 
 Status: **accepted** on the operator's direction (2026-12-23): sign-in works like
-Authentik and Zitadel, and is configurable (§6). Slice 1, the Stellarc Auth part, is
-built as a fixture; nothing is deployed.
+Authentik and Zitadel, and is configurable (§6). Slices 1 and 2, Stellarc Auth and
+the server, are built and proven on disposable data; nothing is deployed. The
+limits of §5 (slice 3) come before anyone uses it.
 
 [ADR 0018][adr0018] step 8 lets the kernel accept a Stellarc Auth user token. That
 token lasts 5 minutes and there are no refresh tokens, so a browser would be
@@ -119,8 +120,9 @@ the first outside app, ships the refusal and its test.
 - A request with both the cookie and an `Authorization` header is refused.
 - The old Kaneo routes under `/api` never accept this cookie, and an answer to a
   request with the cookie never carries CORS headers.
-- Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in, and a proxy
-  in front must pass it on.
+- Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in. A proxy in
+  front must pass it on, and the `Host` the browser sent: the cookie counts only at
+  the server's own address.
 - **At Stellarc Auth**, the session cookie is also `__Host-`, and its signed-in `/v1`
   routes and `get-session` require `same-origin`; before slice 1 the `/v1` ones
   refused only `cross-site`. Otherwise another host under the same domain could plant its
@@ -151,7 +153,9 @@ The cookie carries the same choice, signed, so the page can say which it was.
   goes away in only two ways: with its session, or alone when it is "this app only",
   which the cookie then says. Another App's key is refused, not answered "already ended".
 - **When it is confirmed**, the server clears the cookie and refuses that key from
-  then on, also for answers still on their way.
+  then on, also for answers still on their way. Another tab may have had another key
+  of the same sign-in, so unless it was "this app only" the server also asks again
+  before it answers anything for that person.
 - **When it is not**, the cookie stays, because it is needed to try again, and the
   page says "You may still be signed in. Try again, or clear this site's data and
   Stellarc Auth's on a shared computer." Clearing the cookie would only look like
@@ -169,6 +173,12 @@ What it ends, and the page says so:
 
 With "this app only", the page says "You are still signed in to Stellarc Auth",
 because the next "Sign in" needs no password.
+
+The browser has one session cookie, so with "this app only" a second tab that signs
+in while a sign-out is under way can lose its new cookie to the late answer, or have
+its new key ended by a retry meant for the old one. The key left behind works until
+the browser's sign-in at Stellarc Auth ends. The web app (slice 4) therefore offers no
+sign-in, in any tab, while a sign-out is unanswered or unconfirmed.
 
 The web app tells its other tabs to clear too, and closes open app frames. It does
 the same when the signed-in person changes. To switch account, sign out first.

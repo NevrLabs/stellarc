@@ -1048,6 +1048,11 @@ test.each([
 	["without an issuer", {}, 403],
 	// Read as a sign-in token, which it is not: the issuer's check is mounted.
 	["with an issuer", kernelIssuer, 401],
+	[
+		"with browser sign-in",
+		{ ...kernelIssuer, KERNEL_ORIGIN: "https://kernel.invalid" },
+		401,
+	],
 ] as const)(
 	"T18 production API %s is fail-closed and never mounts fixture routes",
 	async (_name, issuer, refusedAs) => {
@@ -1100,6 +1105,23 @@ test.each([
 				);
 				expect(response.status).toBe(status);
 			}
+			// The sign-in routes exist only where browsers can sign in, and
+			// answer only at that address.
+			const signIn = (host: string) =>
+				fetch(`http://localhost:${port}/auth/sign-in`, {
+					redirect: "manual",
+					headers: {
+						host,
+						"sec-fetch-site": "none",
+						"sec-fetch-mode": "navigate",
+						"sec-fetch-dest": "document",
+					},
+				});
+			const browsers = "KERNEL_ORIGIN" in issuer;
+			expect((await signIn("kernel.invalid")).status).toBe(
+				browsers ? 303 : 404,
+			);
+			expect((await signIn("other.invalid")).status).toBe(browsers ? 421 : 404);
 			// The app registry is mounted behind operator auth (ADR 0015 step 1).
 			expect(
 				(await fetch(`http://localhost:${port}/orgs/prod/v1/apps`)).status,
@@ -1115,22 +1137,92 @@ test.each([
 	},
 );
 
-test("T18 production API refuses to start with half an issuer configuration", async () => {
-	const { KERNEL_STELLARC_AUTH_CLIENT_SECRET: _, ...partial } = kernelIssuer;
+test("T18 production API lets no other origin read an answer to the browser session cookie", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await db.sql`CREATE DATABASE kaneo`;
+	const url = (name: string) =>
+		`postgresql://stellarc_owner@localhost/${name}?host=${encodeURIComponent(db.sql.options.host[0])}`;
+	const portProbe = Bun.serve({ port: 0, fetch: () => new Response() });
+	const port = portProbe.port;
+	portProbe.stop(true);
+	const origin = "https://other.invalid";
 	const child = Bun.spawn([process.execPath, "apps/stellarc-api/src/main.ts"], {
 		env: {
 			...process.env,
-			...partial,
-			DATABASE_URL: "postgres://localhost:1/unused",
+			PORT: String(port),
+			DATABASE_URL: url("postgres"),
+			KANEO_DATABASE_URL: url("kaneo"),
+			AUTH_SECRET: "cors-test-secret-0123456789abcdefgh",
+			CORS_ORIGINS: origin,
 		},
-		stdout: "pipe",
-		stderr: "pipe",
+		stdout: "ignore",
+		stderr: "ignore",
 	});
-	expect(await child.exited).toBe(1);
-	expect(await new Response(child.stderr).text()).toContain(
-		"Invalid stellarc-auth issuer configuration",
-	);
-});
+	try {
+		const ask = (path: string, cookie: string) =>
+			fetch(`http://localhost:${port}${path}`, { headers: { origin, cookie } });
+		await expect
+			.poll(
+				() =>
+					ask("/api/health", "a=b").then(
+						(r) => r.status,
+						() => 0,
+					),
+				{ timeout: 60000, interval: 250 },
+			)
+			.toBe(200);
+		// One route of the old tree, one of the native handlers.
+		for (const path of ["/api/health", "/api/mcp"])
+			for (const [cookie, allowed] of [
+				["a=b", origin],
+				["a=b; __Host-stellarc=x", null],
+			] as const) {
+				const { headers } = await ask(path, cookie);
+				expect(headers.get("access-control-allow-origin")).toBe(allowed);
+				expect(headers.get("access-control-allow-credentials")).toBe(
+					allowed && "true",
+				);
+			}
+	} finally {
+		child.kill("SIGKILL");
+		await child.exited;
+	}
+}, 90000);
+
+const { KERNEL_STELLARC_AUTH_CLIENT_SECRET: _, ...partial } = kernelIssuer;
+test.each([
+	["half an issuer", partial, "Invalid stellarc-auth issuer configuration"],
+	[
+		"a browser origin and no issuer",
+		{ KERNEL_ORIGIN: "https://kernel.invalid" },
+		"KERNEL_ORIGIN needs KERNEL_STELLARC_AUTH_*",
+	],
+	[
+		"a browser origin without https",
+		{ ...kernelIssuer, KERNEL_ORIGIN: "http://kernel.invalid" },
+		"KERNEL_ORIGIN must be an exact https origin",
+	],
+] as const)(
+	"T18 production API refuses to start with %s",
+	async (_name, env, why) => {
+		const child = Bun.spawn(
+			[process.execPath, "apps/stellarc-api/src/main.ts"],
+			{
+				env: {
+					...process.env,
+					...env,
+					DATABASE_URL: "postgres://localhost:1/unused",
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		expect(await child.exited).toBe(1);
+		expect(await new Response(child.stderr).text()).toContain(why);
+	},
+);
 
 test("T12 an expired snapshot is dropped when the next one is taken", async () => {
 	const { disposablePostgres } = await import("../helpers/postgres");

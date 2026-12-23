@@ -40,6 +40,7 @@ import {
 	type KaneoDomainService,
 	kaneoDatabaseUrl,
 } from "./kaneo";
+import { browserOrigin, browserSignIn, withoutCors } from "./sign-in";
 
 /** Stellarc-owned tables live in their own schema so they can share a
  * database with the lifted Kaneo domain (whose `user`/`session` tables
@@ -98,7 +99,8 @@ const withoutSocketParam = (url: string) => {
 
 /** With the four `KERNEL_STELLARC_AUTH_*` variables the kernel takes Stellarc
  * Auth's tokens; with none it refuses every domain request; with some it does
- * not start. */
+ * not start. With `KERNEL_ORIGIN` too, people can sign in from a browser at
+ * that address. */
 const AuthzConfigured = Layer.unwrap(
 	Effect.try({
 		try: () => {
@@ -107,7 +109,17 @@ const AuthzConfigured = Layer.unwrap(
 				"KERNEL_STELLARC_AUTH",
 				KERNEL_APP,
 			);
-			return config ? authzIssuer(issuerTokens(config)) : AuthzLive;
+			const origin = browserOrigin(process.env.KERNEL_ORIGIN);
+			if (!config) {
+				if (origin)
+					throw new Error("KERNEL_ORIGIN needs KERNEL_STELLARC_AUTH_*");
+				return AuthzLive;
+			}
+			const issuer = issuerTokens(config);
+			return authzIssuer(
+				issuer,
+				origin ? browserSignIn(origin, config, issuer) : undefined,
+			);
 		},
 		catch: (cause) =>
 			cause instanceof Error ? cause : new Error(String(cause)),
@@ -265,6 +277,8 @@ export const api = Effect.gen(function* () {
 					if (agents.matches(request)) return agents.handler(request);
 					if (apps.matches(request)) return apps.handler(request);
 					const path = new URL(request.url).pathname;
+					if (authz.signIn && /^\/auth(\/|$)/.test(path))
+						return authz.signIn(request);
 					// Only Kaneo's own surface (/api/*) is routed to the domain;
 					// everything else stays with the fail-closed foundation API.
 					if (!kaneoEnabled || !KANEO_PATH.test(path))
@@ -275,9 +289,12 @@ export const api = Effect.gen(function* () {
 							{ message: "Starting" },
 							{ status: 503, headers: { "retry-after": "2" } },
 						);
-					if (domain.native && isNative(request))
-						return withCors(request, domain.native.handler(request));
-					return serveKaneo(request, server);
+					return withoutCors(
+						request,
+						domain.native && isNative(request)
+							? withCors(request, domain.native.handler(request))
+							: serveKaneo(request, server),
+					);
 				},
 			}),
 		),

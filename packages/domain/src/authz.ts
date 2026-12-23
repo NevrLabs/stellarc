@@ -1,9 +1,16 @@
 import { Context, Layer } from "effect";
-import type { issuerTokens } from "../../core-auth/src/issuer-tokens";
+import type {
+	BrowserSession,
+	issuerTokens,
+} from "../../core-auth/src/issuer-tokens";
 
 export type AuthzRefusal = "unauthenticated" | "forbidden" | "unavailable";
-/** `principal` is the person the issuer vouched for: its `sub`. */
-export type AuthzResult = "ok" | AuthzRefusal | { readonly principal: string };
+/** `principal` is the person the issuer vouched for: its `sub`. `ended` aborts
+ * when a browser signs out, so that a waiting read stops. */
+export type AuthzResult =
+	| "ok"
+	| AuthzRefusal
+	| { readonly principal: string; readonly ended?: AbortSignal };
 export class Authz extends Context.Service<
 	Authz,
 	{
@@ -12,6 +19,8 @@ export class Authz extends Context.Service<
 			headers: Readonly<Record<string, string>>,
 			signal?: AbortSignal,
 		) => AuthzResult | Promise<AuthzResult>;
+		/** The `/auth` routes, when browsers can sign in here. */
+		readonly signIn?: (request: Request) => Promise<Response>;
 	}
 >()("stellarc/Authz") {}
 
@@ -34,13 +43,29 @@ const SHAPE_READ = "shape:read";
  * no mapping. Every call asks for the live decision (see `issuerTokens` for how
  * long an answer is reused), and nothing is stored about the person. */
 export const authzIssuer = (
-	issuer: Pick<ReturnType<typeof issuerTokens>, "admit">,
+	issuer: Pick<
+		ReturnType<typeof issuerTokens>,
+		"admit" | "admitSession" | "ending"
+	>,
+	browser?: {
+		readonly held: (
+			headers: Readonly<Record<string, string>>,
+		) => BrowserSession | AuthzRefusal | undefined;
+		readonly handle: (request: Request) => Promise<Response>;
+	},
 ) =>
 	Layer.succeed(Authz, {
+		signIn: browser?.handle,
 		authorize: async (org, headers, signal) => {
+			const session = browser?.held(headers);
+			if (typeof session === "string") return session;
 			const token = /^Bearer +(\S+)$/i.exec(headers.authorization ?? "")?.[1];
-			if (!token) return "unauthenticated";
-			const person = await issuer.admit(token, org, signal);
+			if (!session && !token) return "unauthenticated";
+			// Taken before asking, so no sign-out falls in between.
+			const ended = session && issuer.ending(session.key);
+			const person = session
+				? await issuer.admitSession(session, org, signal)
+				: await issuer.admit(token ?? "", org, signal);
 			if (person.failure)
 				return person.failure.status === 401
 					? "unauthenticated"
@@ -48,7 +73,7 @@ export const authzIssuer = (
 						? "unavailable"
 						: "forbidden";
 			return person.permissions.includes(SHAPE_READ)
-				? { principal: person.subject }
+				? { principal: person.subject, ...(ended ? { ended } : {}) }
 				: "forbidden";
 		},
 	});
