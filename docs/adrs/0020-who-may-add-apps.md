@@ -285,7 +285,7 @@ looks at the ban and the session.
 |---|---|
 | Before a code is issued, on every path that issues one | Signing in resumes a request, and a repeat visit skips the consent page. |
 | When the code is exchanged | The person may have been removed since. |
-| Userinfo | The token still verifies for up to 5 minutes. |
+| Userinfo | The token still verifies until it expires: 5 minutes by default, an hour at most. |
 | Live decision | The same. |
 
 This holds for every kind of token. A sign-in that names no audience gets an

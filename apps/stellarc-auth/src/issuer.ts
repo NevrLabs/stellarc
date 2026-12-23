@@ -1,16 +1,20 @@
 import { createHmac } from "node:crypto";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
-import type { OrgPermissions } from "./apps";
+import {
+	DEFAULTS,
+	MAX_ACCESS_TOKEN_SECONDS,
+	type OrgPermissions,
+} from "./apps";
 
-/** Lifetimes in seconds. Fixed: nothing slides. */
-export const SESSION_SECONDS = 8 * 60 * 60;
-export const ACCESS_TOKEN_SECONDS = 300;
 /** User-delegated scopes first, then the one machine scope. */
 export const SCOPES = ["openid", "profile", "email", "apps:register"] as const;
+const COOKIES = "__Host-stellarc-auth";
+export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
 const SIGNING_ALG = "EdDSA" as const;
 const SECURITY = {
@@ -51,9 +55,17 @@ export function stellarcIssuer(config: {
 		userId: string,
 		audience: string,
 	) => Promise<OrgPermissions[]>;
+	/** How long the session being created lasts. Using it never extends it. */
+	sessionSeconds?: () => Promise<number>;
 	plugins?: BetterAuthPlugin[];
 }) {
 	const origin = config.origin;
+	/** Every access token is for exactly one app. */
+	const noApp = () =>
+		new APIError("BAD_REQUEST", {
+			error: "invalid_target",
+			error_description: "name one app's audience as the resource",
+		});
 	const privileged = async ({ user }: { user?: { id: string } | null }) =>
 		!!user && (await config.isPlatformOwner(user.id));
 	const auth = betterAuth({
@@ -66,14 +78,34 @@ export function stellarcIssuer(config: {
 		emailAndPassword: { enabled: true, disableSignUp: true },
 		account: { accountLinking: { enabled: false } },
 		session: {
-			expiresIn: SESSION_SECONDS,
+			expiresIn: DEFAULTS.session,
 			disableSessionRefresh: true,
 			cookieCache: { enabled: false },
 		},
+		databaseHooks: {
+			session: {
+				create: {
+					before: async (session) => {
+						const seconds =
+							(await config.sessionSeconds?.()) ?? DEFAULTS.session;
+						return {
+							data: {
+								...session,
+								expiresAt: new Date(Date.now() + seconds * 1000),
+							},
+						};
+					},
+				},
+			},
+		},
 		trustedOrigins: [origin],
 		advanced: {
-			useSecureCookies: true,
-			cookiePrefix: "stellarc-auth",
+			// `__Host-`: no other host under the same domain can plant this
+			// cookie. Better Auth would put `__Secure-` in front of it, which
+			// browsers do not protect that way, so Secure is set by hand.
+			useSecureCookies: false,
+			cookiePrefix: COOKIES,
+			defaultCookieAttributes: { secure: true },
 			disableCSRFCheck: false,
 			disableOriginCheck: false,
 		},
@@ -100,9 +132,12 @@ export function stellarcIssuer(config: {
 				enforcePerClientResources: true,
 				allowDynamicClientRegistration: false,
 				allowUnauthenticatedClientRegistration: false,
-				accessTokenExpiresIn: ACCESS_TOKEN_SECONDS,
-				m2mAccessTokenExpiresIn: ACCESS_TOKEN_SECONDS,
-				idTokenExpiresIn: ACCESS_TOKEN_SECONDS,
+				// The provider takes the shorter of this and the audience's own
+				// lifetime, which every app has. A user token for no app would
+				// get this one, so none is issued.
+				accessTokenExpiresIn: MAX_ACCESS_TOKEN_SECONDS,
+				m2mAccessTokenExpiresIn: DEFAULTS.accessToken,
+				idTokenExpiresIn: DEFAULTS.accessToken,
 				clientPrivileges: privileged,
 				resourcePrivileges: privileged,
 				storeClientSecret: {
@@ -112,10 +147,20 @@ export function stellarcIssuer(config: {
 				// Permissions only, for the token's single app audience. Machine
 				// tokens carry no user and so no permissions. ID token and
 				// userinfo stay the provider's standard identity claims.
-				customAccessTokenClaims: async ({ user, resources }) =>
-					user && resources?.length === 1
-						? { orgs: await config.effectivePermissions(user.id, resources[0]) }
-						: {},
+				customAccessTokenClaims: async ({ user, resources }) => {
+					if (!user) return {};
+					// Userinfo is the issuer's own, not an app.
+					const [app, ...more] = (resources ?? []).filter(
+						(resource) => !resource.startsWith(`${origin}/`),
+					);
+					if (!app || more.length) throw noApp();
+					return { orgs: await config.effectivePermissions(user.id, app) };
+				},
+				// The provider makes an opaque token when no app is named. One
+				// for a user would outlive signing out.
+				generateOpaqueAccessToken: () => {
+					throw noApp();
+				},
 			}),
 			...(config.plugins ?? []),
 		],
@@ -127,6 +172,14 @@ export function stellarcIssuer(config: {
 			return new Response("wrong origin", { status: 400, headers: SECURITY });
 		if (!AUTH_ROUTES[url.pathname]?.includes(request.method))
 			return new Response("not found", { status: 404, headers: SECURITY });
+		if (
+			url.pathname === `${BASE}/get-session` &&
+			request.headers.get("sec-fetch-site") !== "same-origin"
+		)
+			return new Response("not same-origin", {
+				status: 403,
+				headers: SECURITY,
+			});
 		const response = await auth.handler(request);
 		const secured = new Response(response.body, response);
 		for (const [key, value] of Object.entries(SECURITY))
