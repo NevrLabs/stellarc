@@ -1137,6 +1137,60 @@ test.each([
 	},
 );
 
+test("T18 production API lets no other origin read an answer to the browser session cookie", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await db.sql`CREATE DATABASE kaneo`;
+	const url = (name: string) =>
+		`postgresql://stellarc_owner@localhost/${name}?host=${encodeURIComponent(db.sql.options.host[0])}`;
+	const portProbe = Bun.serve({ port: 0, fetch: () => new Response() });
+	const port = portProbe.port;
+	portProbe.stop(true);
+	const origin = "https://other.invalid";
+	const child = Bun.spawn([process.execPath, "apps/stellarc-api/src/main.ts"], {
+		env: {
+			...process.env,
+			PORT: String(port),
+			DATABASE_URL: url("postgres"),
+			KANEO_DATABASE_URL: url("kaneo"),
+			AUTH_SECRET: "cors-test-secret-0123456789abcdefgh",
+			CORS_ORIGINS: origin,
+		},
+		stdout: "ignore",
+		stderr: "ignore",
+	});
+	try {
+		const ask = (path: string, cookie: string) =>
+			fetch(`http://localhost:${port}${path}`, { headers: { origin, cookie } });
+		await expect
+			.poll(
+				() =>
+					ask("/api/health", "a=b").then(
+						(r) => r.status,
+						() => 0,
+					),
+				{ timeout: 60000, interval: 250 },
+			)
+			.toBe(200);
+		// One route of the old tree, one of the native handlers.
+		for (const path of ["/api/health", "/api/mcp"])
+			for (const [cookie, allowed] of [
+				["a=b", origin],
+				["a=b; __Host-stellarc=x", null],
+			] as const) {
+				const { headers } = await ask(path, cookie);
+				expect(headers.get("access-control-allow-origin")).toBe(allowed);
+				expect(headers.get("access-control-allow-credentials")).toBe(
+					allowed && "true",
+				);
+			}
+	} finally {
+		child.kill("SIGKILL");
+		await child.exited;
+	}
+}, 90000);
+
 const { KERNEL_STELLARC_AUTH_CLIENT_SECRET: _, ...partial } = kernelIssuer;
 test.each([
 	["half an issuer", partial, "Invalid stellarc-auth issuer configuration"],

@@ -120,8 +120,9 @@ the first outside app, ships the refusal and its test.
 - A request with both the cookie and an `Authorization` header is refused.
 - The old Kaneo routes under `/api` never accept this cookie, and an answer to a
   request with the cookie never carries CORS headers.
-- Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in, and a proxy
-  in front must pass it on.
+- Browsers without `Sec-Fetch-Site` (Safari before 16.4) cannot sign in. A proxy in
+  front must pass it on, and the `Host` the browser sent: the cookie counts only at
+  the server's own address.
 - **At Stellarc Auth**, the session cookie is also `__Host-`, and its signed-in `/v1`
   routes and `get-session` require `same-origin`; before slice 1 the `/v1` ones
   refused only `cross-site`. Otherwise another host under the same domain could plant its

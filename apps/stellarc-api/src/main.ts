@@ -289,12 +289,12 @@ export const api = Effect.gen(function* () {
 							{ message: "Starting" },
 							{ status: 503, headers: { "retry-after": "2" } },
 						);
-					if (domain.native && isNative(request))
-						return withoutCors(
-							request,
-							withCors(request, domain.native.handler(request)),
-						);
-					return withoutCors(request, serveKaneo(request, server));
+					return withoutCors(
+						request,
+						domain.native && isNative(request)
+							? withCors(request, domain.native.handler(request))
+							: serveKaneo(request, server),
+					);
 				},
 			}),
 		),
