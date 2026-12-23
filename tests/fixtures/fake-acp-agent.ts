@@ -118,6 +118,26 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 		});
 	if (verb === "crash") process.exit(3);
 	if (verb === "refuse") return { stopReason: "refusal" };
+	if (verb === "filter") {
+		// NEVR-951: a provider policy block surfacing as a JSON-RPC ERROR,
+		// not a stop reason — the exact shape Multica #11982 fixed. The
+		// marker rides the error's data as an explicit field; the message
+		// text alone is irrelevant.
+		throw new acp.RequestError(
+			-32000,
+			"prompt rejected by the provider's content filter",
+			{
+				reason: "content_filter",
+			},
+		);
+	}
+	if (verb === "filtermsg") {
+		// NEVR-951 marker law: the token appears ONLY in the message — a
+		// filename, per Multica #11982 — with no explicit marker field. A
+		// plain throw also exercises the SDK's internal-error wrapping
+		// (message lands in data.details, a non-marker key).
+		throw new Error("ENOENT: stat content_filter.go — file not found");
+	}
 	if (verb === "hang") {
 		while (!cancelled.has(p.sessionId))
 			await new Promise((r) => setTimeout(r, 50));
