@@ -101,7 +101,8 @@ export class ShapeEngine {
 	 * One query asks for all of them. */
 	private waiting = new Map<
 		string,
-		{ seq?: string; wake: Set<(error?: unknown) => void> }
+		/** What wakes each read, and the handle it reads with. */
+		{ seq?: string; wake: Map<() => void, string> }
 	>();
 	private watching = false;
 	private async watch() {
@@ -111,18 +112,19 @@ export class ShapeEngine {
 			await new Promise((resolve) => setTimeout(resolve, 100));
 			const orgs = [...this.waiting.keys()];
 			if (!orgs.length) break;
-			try {
-				const rows = await this
-					.sql`SELECT org,seq::text FROM org_event_counter WHERE org = ANY(${orgs})`;
-				for (const { org, seq } of rows) {
-					const entry = this.waiting.get(org);
-					if (!entry || entry.seq === seq) continue;
-					entry.seq = seq;
-					for (const wake of [...entry.wake]) wake();
-				}
-			} catch (error) {
-				for (const { wake } of [...this.waiting.values()])
-					for (const fail of [...wake]) fail(error);
+			const seqs = await this
+				.sql`SELECT org,seq::text FROM org_event_counter WHERE org = ANY(${orgs})`.then(
+				(rows) => new Map(rows.map(({ org, seq }) => [org, seq])),
+				() => undefined,
+			);
+			for (const [org, entry] of this.waiting) {
+				// If the look failed, each read looks for itself: one org's
+				// failure is not another's, and a lasting one is reported.
+				const news = !seqs || (seqs.has(org) && seqs.get(org) !== entry.seq);
+				if (seqs?.has(org)) entry.seq = seqs.get(org);
+				for (const [wake, handle] of [...entry.wake])
+					if (news || (this.snapshots.get(handle)?.expires ?? 0) < Date.now())
+						wake();
 			}
 		}
 		this.watching = false;
@@ -258,24 +260,21 @@ export class ShapeEngine {
 		if (!q.get("handle") || !q.get("offset") || q.get("offset") === "-1")
 			return new Response(null, { status: 400 });
 		const deadline = Date.now() + 20000;
-		const entry = this.waiting.get(org) ?? { wake: new Set() };
+		const entry = this.waiting.get(org) ?? { wake: new Map() };
 		this.waiting.set(org, entry);
 		// Counted as waiting from before the first look, so that nothing
 		// committed after it goes unnoticed.
 		let news = false;
-		let failed: { error: unknown } | undefined;
 		let resume = () => {};
-		const wake = (error?: unknown) => {
+		const wake = () => {
 			news = true;
-			if (error) failed = { error };
 			resume();
 		};
-		entry.wake.add(wake);
+		entry.wake.set(wake, q.get("handle") ?? "");
 		void this.watch();
 		try {
 			while (true) {
 				signal?.throwIfAborted();
-				if (failed) throw failed.error;
 				news = false;
 				const response = await page(url);
 				response.headers.set("electric-cursor", crypto.randomUUID());
@@ -355,15 +354,19 @@ export class ShapeEngine {
 					return {
 						org,
 						reader,
+						// With what following it takes at the least: a cursor per
+						// page, and the ids for the first look at the tail. So one
+						// that is let in never starts over for its size alone.
 						bytes: rows.reduce(
 							(sum, row) =>
 								sum +
 								ROW_BYTES +
+								KNOWN_BYTES +
 								text(row.org) +
-								text(row.id) +
+								text(row.id) * 2 +
 								text(row.value) +
 								text(row.last_seq),
-							0,
+							CURSOR_BYTES * Math.max(1, Math.ceil(rows.length / 100)),
 						),
 						rows: [...rows],
 						boundary: counter?.seq ?? "0",
@@ -486,7 +489,7 @@ export class ShapeEngine {
 			}
 			// The issued cursor for this page carries the row set a client
 			// holds after applying it, so the next tail page labels correctly.
-			if (!snapshot.known.has(next))
+			if (!snapshot.known.has(next) && next !== `${snapshot.boundary}_0`)
 				for (const id of known) snapshot.bytes += KNOWN_BYTES + text(id);
 			snapshot.known.set(next, known);
 		}
@@ -500,7 +503,8 @@ export class ShapeEngine {
 		if (!token) {
 			token = `${BigInt(`0x${crypto.randomUUID().replaceAll("-", "")}`)}_0`;
 			snapshot.cursors.set(token, next);
-			snapshot.bytes += CURSOR_BYTES;
+			if (!next.startsWith("s:") && next !== `${snapshot.boundary}_0`)
+				snapshot.bytes += CURSOR_BYTES;
 		}
 		this.shed(reader);
 		if (!this.snapshots.has(handle))
