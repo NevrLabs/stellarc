@@ -1,9 +1,9 @@
-# Stellarc — `dev` (v2 rewrite)
+# Stellarc
 
-**This branch is a full reset.** It shares history with nothing on `main`.
-`main` is Stellarc v1 (Rust cockpit + arclet); it stays as reference and keeps
-running. `dev` is where v2 is built from the ground up; the Effect v4 lineage
-(`effect/v4`) carries the server and app rewrite (ADR 0012 → ADR 0014).
+`main` is where Stellarc is built: the Effect v4 server and app rewrite
+(ADR 0012 → ADR 0014). It took over from the `effect/v4` branch, now retired, on
+2026-12-22. The first version (Rust cockpit + arclet) is kept at the tag
+`archive/rust-main-20261222`.
 
 ## Setup
 
@@ -12,8 +12,8 @@ running. `dev` is where v2 is built from the ground up; the Effect v4 lineage
 creates isolated temporary clusters; do not supply a production database.
 
 Gates: `bun run lint && bun run typecheck && bun test && bun run build`.
-CI runs that lane plus the four-viewport Playwright smoke (`bun run e2e`) and
-the additive gates — `ui-knip`, `ui-typecheck-budget`, `ui-design-contracts`,
+CI runs that lane plus the four-viewport Playwright smoke (`bun run e2e`), the
+new UI's browser tests (`web-e2e`) and the additive gates — `ui-knip`, `ui-typecheck-budget`, `ui-design-contracts`,
 `scope-audit`, `design-doc-lint` — in `.github/workflows/ci.yml`.
 
 ## What this branch is

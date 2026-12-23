@@ -14,9 +14,10 @@ export default defineConfig({
 		locale: "en-US",
 		timezoneId: "UTC",
 		colorScheme: "dark",
-		// System chromium: the sandbox has no Playwright browser downloads.
+		// CI installs Playwright's own Chromium; the build sandbox cannot
+		// download it and has the system one.
 		launchOptions: {
-			executablePath: "/usr/bin/chromium",
+			executablePath: process.env.CI ? undefined : "/usr/bin/chromium",
 		},
 	},
 	projects: [

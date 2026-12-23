@@ -144,13 +144,6 @@ test("T02 desktop slice leaves the frozen UI tree untouched", () => {
 		});
 	}
 	expect(mb.status, mb.stderr).toBe(0);
-	// A base from before this UI existed (the Rust-era main) froze nothing.
-	const frozen = spawnSync(
-		"git",
-		["cat-file", "-e", `${mb.stdout.trim()}:apps/stellarc-ui`],
-		{ cwd: ROOT },
-	);
-	if (frozen.status !== 0) return;
 	const result = spawnSync(
 		"git",
 		[

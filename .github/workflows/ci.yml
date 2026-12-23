@@ -147,6 +147,28 @@ jobs:
           name: ui-knip-log
           path: knip.log
 
+  # The new UI's browser tests: shell, accessibility, the simulated desktop
+  # layout and the app sandbox. `foundation` covers only the old UI.
+  web-e2e:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Install pinned Chromium and system dependencies
+        working-directory: apps/web
+        run: bun x playwright install --with-deps chromium
+      - run: bun run --cwd apps/web e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: web-e2e-failures
+          path: apps/web/e2e/.artifacts/
+          include-hidden-files: true
+
   # NEVR-603 — scope-root audit on the HttpApi + MCP surface, day one. Every
   # route (48 HttpApi endpoints, 32 MCP tools) must carry a declared object
   # scope root (org/board/task/user-self/public) with structural parent
