@@ -17,9 +17,18 @@ import {
 	staticOperatorAuth,
 } from "../../../packages/agents/src/index";
 import { appsHttp, installApps } from "../../../packages/apps/src/index";
+import {
+	issuerConfig,
+	issuerTokens,
+} from "../../../packages/core-auth/src/issuer-tokens";
 import { SqlLive } from "../../../packages/db/src/index";
 import { migrate } from "../../../packages/db/src/migrate";
-import { Authz, AuthzLive } from "../../../packages/domain/src/authz";
+import {
+	Authz,
+	AuthzLive,
+	authzIssuer,
+	KERNEL_APP,
+} from "../../../packages/domain/src/authz";
 import { isNative, kaneoNativeHandler } from "../../../packages/kaneo/src/http";
 import { ShapeEngine } from "../../../packages/sync/src/index";
 import { TelemetryLive } from "../../../packages/telemetry/src/index";
@@ -86,6 +95,24 @@ const withoutSocketParam = (url: string) => {
 		return url;
 	}
 };
+
+/** With the four `KERNEL_STELLARC_AUTH_*` variables the kernel takes Stellarc
+ * Auth's tokens; with none it refuses every domain request; with some it does
+ * not start. */
+const AuthzConfigured = Layer.unwrap(
+	Effect.try({
+		try: () => {
+			const config = issuerConfig(
+				process.env,
+				"KERNEL_STELLARC_AUTH",
+				KERNEL_APP,
+			);
+			return config ? authzIssuer(issuerTokens(config)) : AuthzLive;
+		},
+		catch: (cause) =>
+			cause instanceof Error ? cause : new Error(String(cause)),
+	}),
+);
 
 const KANEO_PATH = /^\/api(\/|$)/;
 
@@ -260,7 +287,7 @@ export const api = Effect.gen(function* () {
 	yield* Effect.never;
 }).pipe(
 	Effect.provide(SqlLive),
-	Effect.provide(AuthzLive),
+	Effect.provide(AuthzConfigured),
 	Effect.provide(ConfigLive),
 	Effect.scoped,
 );

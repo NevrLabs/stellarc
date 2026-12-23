@@ -2249,13 +2249,14 @@ test("successful shape requests export principal context on the server span", as
 	const web = foundationHandler(
 		db.sql,
 		new ShapeEngine(db.sql),
-		(org, _headers, principal) =>
-			org === "audited" && principal === "actor-7" ? "ok" : "forbidden",
+		// §3: the test-principal grammar is injected by the test composition.
+		(org, headers) =>
+			org === "audited" &&
+			testPrincipalFrom(org, headers.authorization) === "actor-7"
+				? { principal: "actor-7" }
+				: "forbidden",
 		undefined,
 		telemetry.layer,
-		undefined,
-		// §3: the test-principal grammar is injected by the test composition.
-		testPrincipalFrom,
 	);
 	try {
 		const response = await web.handler(

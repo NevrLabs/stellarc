@@ -570,8 +570,12 @@ Each item ends with what it blocks or gates.
   nonempty string of at most 128 characters ([api.ts][contracts-api]); its
   registry is keyed by `organization.id`. The issuer accepts
   `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. Nothing maps or checks them. **Blocks the
-  activation check and step 8.**
+  path accept `[a-z0-9-]{1,64}`. Step 8's first half settles it for the kernel's
+  foundation read: the issuer's org id is the kernel's `organization.id`,
+  compared as is, and an id the issuer cannot hold is refused without asking it.
+  Nothing creates the kernel's row from the issuer's org yet, and the operator
+  routes and the Gateway still follow their own rules. **Blocks the activation
+  check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
   so run it in a quiet window. The issuer's startup check should also refuse
@@ -694,6 +698,17 @@ Each item ends with what it blocks or gates.
    step: nothing checks activation at dispatch today
    ([packages/apps][packages-apps]). Node credentials and the legacy Kaneo
    mount stay out. Needs the org id mapping.
+
+   **Built, off by default:** the foundation read (`/orgs/:org/v1/shape`). The
+   kernel is the App `kernel` and needs `kernel:shape:read`. It shares the
+   Gateway's verifier ([issuer-tokens.ts][issuer-tokens]), takes the org from the
+   path, asks again after a live read has waited, and stores nothing about the
+   person, so the persistent gate above is not reached. Four variables switch it
+   on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`, `..._AUDIENCE`, `..._CLIENT_ID`
+   and `..._CLIENT_SECRET`. With none, every domain request is refused as before.
+   Still to do: the Agents operation, and a browser session. A user token lasts 5
+   minutes and there are no refresh tokens, so how a browser stays signed in
+   needs its own decision.
 
 ## Consequences
 
@@ -833,7 +848,7 @@ claim; whether it is closed is the reviewer's to judge.
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
-[issuer-tokens]: ../../apps/stellarc-gateway/src/issuer-tokens.ts
+[issuer-tokens]: ../../packages/core-auth/src/issuer-tokens.ts
 [gateway-main]: ../../apps/stellarc-gateway/src/main.ts
 [gateway-readme]: ../../apps/stellarc-gateway/README.md
 [store]: ../../packages/core-auth/src/store.ts

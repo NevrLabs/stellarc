@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { getMigrations } from "better-auth/db/migration";
+import { Effect } from "effect";
 import { SignJWT } from "jose";
 import { Pool } from "pg";
 import postgres from "postgres";
@@ -10,10 +11,24 @@ import { z } from "zod";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
 import { bindIdentity } from "../../../packages/core-auth/src/database";
 import {
+	issuerConfig,
+	issuerTokens,
+} from "../../../packages/core-auth/src/issuer-tokens";
+import {
 	gatewaySchema,
 	gatewayStore,
 	type Principal,
 } from "../../../packages/core-auth/src/store";
+import { migrate } from "../../../packages/db/src/migrate";
+import {
+	Authz,
+	AuthzLive,
+	authzIssuer,
+	KERNEL_APP,
+} from "../../../packages/domain/src/authz";
+import { writeProbe } from "../../../packages/domain/src/index";
+import { ShapeEngine } from "../../../packages/sync/src/index";
+import { foundationHandler } from "../../stellarc-api/src/http";
 import { authApps } from "../../stellarc-auth/src/apps";
 import {
 	hashClientSecret,
@@ -4465,6 +4480,216 @@ try {
 				"no claim or token is echoed",
 			);
 		},
+	);
+
+	// ---- The kernel, a second App of the same issuer (ADR 0018 step 8) ----
+	await check(
+		"kernel-domain-read-is-decided-by-the-issuer",
+		async () => {
+			for (const id of ["globex", "initech"])
+				await create(bootstrap, "organization", {
+					id,
+					name: id,
+					slug: id,
+					createdAt: now,
+				});
+			for (const [id, org, role] of [
+				["kim", "globex", "engineer"],
+				["gus", "globex", "guest"],
+				["ivy", "initech", "engineer"],
+			]) {
+				await create(bootstrap, "user", {
+					id,
+					name: id,
+					email: `${id}@identity.invalid`,
+					emailVerified: true,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await create(bootstrap, "member", {
+					organizationId: org,
+					userId: id,
+					role,
+					createdAt: now,
+				});
+			}
+			const made = await provision({
+				app: KERNEL_APP,
+				audience: "https://kernel.test",
+				redirects: [callback],
+			});
+			await expect(made, 201);
+			const kernel = (await made.json()) as Client;
+			await expect(
+				await authCall("PUT", `/v1/apps/${KERNEL_APP}/manifest`, {
+					headers: {
+						authorization: `Bearer ${await machine(kernel)}`,
+						"if-match": '"0"',
+					},
+					body: { permissions: ["kernel:shape:other", "kernel:shape:read"] },
+				}),
+				200,
+			);
+			for (const org of ["globex", "initech"]) {
+				await apps.setCeiling("owner-user", org, [
+					"kernel:shape:other",
+					"kernel:shape:read",
+					"gateway:llm:stream",
+				]);
+				await apps.setRoleGrants("owner-user", org, "engineer", [
+					"kernel:shape:read",
+					"gateway:llm:stream",
+				]);
+				await apps.setRoleGrants("owner-user", org, "guest", [
+					"kernel:shape:other",
+				]);
+			}
+
+			await owner.unsafe("CREATE DATABASE stellarc_kernel");
+			const sql = postgres(withDatabase(ownerDsn, "stellarc_kernel"), {
+				max: 4,
+				onnotice: () => {},
+			});
+			const env = {
+				KERNEL_STELLARC_AUTH_ORIGIN: authOrigin,
+				KERNEL_STELLARC_AUTH_AUDIENCE: kernel.audience,
+				KERNEL_STELLARC_AUTH_CLIENT_ID: kernel.client_id,
+				KERNEL_STELLARC_AUTH_CLIENT_SECRET: kernel.client_secret,
+			};
+			const configured = issuerConfig(env, "KERNEL_STELLARC_AUTH", KERNEL_APP);
+			assert.ok(configured);
+			assert.equal(
+				issuerConfig({}, "KERNEL_STELLARC_AUTH", KERNEL_APP),
+				undefined,
+			);
+			for (const name of Object.keys(env))
+				assert.throws(
+					() =>
+						issuerConfig(
+							{ ...env, [name]: undefined },
+							"KERNEL_STELLARC_AUTH",
+							KERNEL_APP,
+						),
+					/Invalid stellarc-auth issuer configuration/,
+					name,
+				);
+			const tokens = issuerTokens(configured, issuerFetch);
+			const authz = Effect.runSync(
+				Authz.pipe(Effect.provide(authzIssuer(tokens))),
+			);
+			const engine = new ShapeEngine(sql);
+			const web = foundationHandler(sql, engine, authz.authorize);
+			try {
+				await migrate(sql);
+				await writeProbe(sql, "globex", "fixture", "one", "for-globex");
+				await writeProbe(sql, "initech", "fixture", "two", "for-initech");
+				const read = async (
+					org: string,
+					authorization?: string,
+					query = "offset=-1",
+				) => {
+					const response = await web.handler(
+						new Request(
+							`https://kernel.test/orgs/${org}/v1/shape?table=sync_probe&${query}`,
+							{ headers: authorization ? { authorization } : {} },
+						),
+					);
+					return { response, text: await response.text() };
+				};
+				const refusal = async (
+					what: string,
+					status: number,
+					org: string,
+					authorization?: string,
+				) => {
+					let looked = false;
+					engine.afterProjectionRead = async () => {
+						looked = true;
+					};
+					const { response, text } = await read(org, authorization);
+					engine.afterProjectionRead = undefined;
+					assert.equal(response.status, status, `${what}: ${text}`);
+					assert.equal(looked, false, `${what}: refused before any read`);
+					assert.ok(!text.includes("for-"), `${what}: no data`);
+					assert.equal(response.headers.get("x-stellarc-principal"), null);
+					assert.equal(response.headers.get("electric-handle"), null);
+				};
+				const kim = `Bearer ${await userToken(kernel, "kim")}`;
+				const allowed = await read("globex", kim);
+				assert.equal(allowed.response.status, 200, allowed.text);
+				assert.ok(allowed.text.includes("for-globex"), "own org's rows");
+				assert.ok(!allowed.text.includes("for-initech"), "and no other's");
+				assert.equal(
+					allowed.response.headers.get("x-stellarc-principal"),
+					"kim",
+				);
+
+				await refusal("no token", 401, "globex");
+				await refusal("not a token", 401, "globex", "Bearer globex kim");
+				await refusal("a forged token", 401, "globex", tamper(kim));
+				await refusal(
+					"a token for the Gateway, from someone the kernel would allow",
+					401,
+					"globex",
+					`Bearer ${await userToken(gateway, "kim")}`,
+				);
+				await refusal(
+					"the kernel's own machine token",
+					401,
+					"globex",
+					`Bearer ${await machine(kernel)}`,
+				);
+				await refusal("another org", 403, "initech", kim);
+				await refusal(
+					"a member whose role holds only another permission",
+					403,
+					"globex",
+					`Bearer ${await userToken(kernel, "gus")}`,
+				);
+				const asked = calls();
+				await refusal("an org id the issuer cannot hold", 403, "a.b", kim);
+				assert.deepEqual(calls(), asked, "and the issuer is not asked");
+
+				tokens.resetCaches();
+				issuerFault = "down";
+				try {
+					await refusal("the issuer is down", 503, "globex", kim);
+				} finally {
+					issuerFault = false;
+				}
+
+				// Removed while a live read waits: the row that wakes it is
+				// not delivered.
+				const waiting = new Promise<void>((resolve) => {
+					engine.afterProjectionRead = async () => resolve();
+				});
+				const start = await read("globex", kim);
+				await waiting;
+				engine.afterProjectionRead = undefined;
+				const at = `offset=${start.response.headers.get("electric-offset")}&handle=${start.response.headers.get("electric-handle")}`;
+				const live = read("globex", kim, `${at}&live=true`);
+				await Bun.sleep(300);
+				await ownerAuth`DELETE FROM member WHERE "userId" = 'kim'`;
+				tokens.resetCaches();
+				await writeProbe(sql, "globex", "fixture", "late", "for-late");
+				const late = await live;
+				assert.equal(late.response.status, 403, late.text);
+				assert.ok(!late.text.includes("for-late"), "the late row stays");
+
+				// Without an issuer the same request is refused.
+				const closed = Effect.runSync(Authz.pipe(Effect.provide(AuthzLive)));
+				assert.equal(
+					closed.authorize("initech", {
+						authorization: `Bearer ${await userToken(kernel, "ivy")}`,
+					}),
+					"forbidden",
+				);
+			} finally {
+				await web.dispose();
+				await sql.end();
+			}
+		},
+		60000,
 	);
 
 	const failed = [...early, ...r2];

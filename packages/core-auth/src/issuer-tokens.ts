@@ -5,16 +5,15 @@ import {
 	decodeProtectedHeader,
 	jwtVerify,
 } from "jose";
-import {
-	Denied,
-	type VerifiedIdentity,
-} from "../../../packages/core-auth/src/store";
+import { Denied, type VerifiedIdentity } from "./store";
 
 type Fetch = (
 	input: RequestInfo | URL,
 	init?: RequestInit,
 ) => Promise<Response>;
 export type IssuerTokenConfig = {
+	/** This App's id at the issuer: only its `<app>:` permissions count. */
+	app: string;
 	origin: string;
 	audience: string;
 	clientId: string;
@@ -66,6 +65,40 @@ const USER_REASONS = new Set([
 	"user_banned",
 	"not_a_member",
 ]);
+
+/** The four `<prefix>_*` variables, all or none. None set is `undefined`: the
+ * App takes no issuer token. A partial or malformed set refuses startup. */
+export function issuerConfig(
+	env: Record<string, string | undefined>,
+	prefix: string,
+	app: string,
+): IssuerTokenConfig | undefined {
+	const set = [
+		env[`${prefix}_ORIGIN`],
+		env[`${prefix}_AUDIENCE`],
+		env[`${prefix}_CLIENT_ID`],
+		env[`${prefix}_CLIENT_SECRET`],
+	];
+	if (set.every((value) => value === undefined)) return undefined;
+	const [origin, audience, clientId, clientSecret] = set;
+	const malformed = () =>
+		new Error("Invalid stellarc-auth issuer configuration");
+	if (!origin || !audience || !clientId || !clientSecret) throw malformed();
+	const url = new URL(origin);
+	const loopback =
+		url.protocol === "http:" &&
+		env[`${prefix}_LOOPBACK_DEV`] === "1" &&
+		["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+	if (
+		(url.protocol !== "https:" && !loopback) ||
+		url.origin !== origin ||
+		url.username ||
+		url.password ||
+		/[\r\n]/.test(clientSecret)
+	)
+		throw malformed();
+	return { app, origin, audience, clientId, clientSecret };
+}
 
 /** Verify an issuer bearer and take its live authorization decision before
  * admission. This module never throws to its caller: every refusal is carried
@@ -380,9 +413,9 @@ export function issuerTokens(
 					.filter(
 						(permission): permission is string =>
 							typeof permission === "string" &&
-							permission.startsWith("gateway:"),
+							permission.startsWith(`${config.app}:`),
 					)
-					.map((permission) => permission.slice("gateway:".length))
+					.map((permission) => permission.slice(config.app.length + 1))
 					.filter(
 						(permission) =>
 							permission !== "manage" && permission !== "approvals:accept",

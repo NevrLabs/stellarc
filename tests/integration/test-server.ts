@@ -51,9 +51,6 @@ export async function startTestServer() {
 		undefined,
 		telemetry.layer,
 		memoMap,
-		// The test principal grammar ("Bearer <org> <id>") exists only in the
-		// test-composed server (§3): the production module must not know it.
-		testPrincipalFrom,
 	);
 	const id = Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(128)));
 	const api = HttpApi.make("fixtures").add(
