@@ -8,16 +8,27 @@ import {
 import { HttpApiBuilder } from "effect/http-api";
 import type { Sql } from "postgres";
 import { FoundationApi } from "../../../packages/contracts/src/api";
+import type {
+	AuthzRefusal,
+	AuthzResult,
+} from "../../../packages/domain/src/authz";
 import type { ShapeEngine } from "../../../packages/sync/src/index";
 import { errorResponse } from "./errors";
-
-export type AuthzResult = "ok" | "unauthenticated" | "forbidden";
 
 export type Authorize = (
 	org: string,
 	headers: Readonly<Record<string, string>>,
-	principal?: string,
-) => AuthzResult;
+	signal?: AbortSignal,
+) => AuthzResult | Promise<AuthzResult>;
+
+const refused = (decision: AuthzRefusal) =>
+	errorResponse({
+		_tag: {
+			unauthenticated: "Unauthenticated",
+			forbidden: "Forbidden",
+			unavailable: "Unavailable",
+		}[decision],
+	});
 
 // Shared by the foundation and fixture handlers so every request — including
 // the test-only mutation routes — carries a server span in one trace.
@@ -36,7 +47,8 @@ export const requestTelemetry = <
 	Effect.fn("stellarc.http.request")(function* () {
 		const request = yield* HttpServerRequest.HttpServerRequest;
 		const pathname = new URL(request.url, "http://localhost").pathname;
-		const orgMatch = /^\/orgs\/([^/]+)\//.exec(pathname);
+		// A malformed escape is no org, and must not fail the request here.
+		const orgMatch = /^\/orgs\/((?:[^/%]|%[0-7][0-9A-Fa-f])+)\//.exec(pathname);
 		const shape = /^\/orgs\/[^/]+\/v1\/shape$/.test(pathname);
 		yield* Effect.annotateCurrentSpan({
 			"http.route": shape
@@ -89,12 +101,6 @@ export function foundationHandler(
 	// Share one memo map across every build of `telemetry` (handler + fixture
 	// server runtime): OTel metric readers reject a second MeterProvider bind.
 	memoMap?: Layer.MemoMap,
-	// Test-principal extraction ("Bearer <org> <id>") is injected by the
-	// test-composed server; production passes nothing and parses no tokens (§3).
-	principalFrom: (
-		org: string,
-		authorization: string | undefined,
-	) => string = () => "",
 ) {
 	const group = HttpApiBuilder.group(FoundationApi, "foundation", (handlers) =>
 		handlers
@@ -106,28 +112,25 @@ export function foundationHandler(
 			)
 			.handleRaw("shape", ({ params, request }) =>
 				Effect.gen(function* () {
-					const principal = principalFrom(
-						params.org,
-						request.headers.authorization,
-					);
-					const decision = authorize(params.org, request.headers, principal);
-					if (decision !== "ok")
-						return errorResponse({
-							_tag:
-								decision === "unauthenticated"
-									? "Unauthenticated"
-									: "Forbidden",
-						});
+					// The signal is the request's own: a caller that leaves stops
+					// waiting on the issuer.
+					const decide = Effect.tryPromise({
+						try: async (signal) =>
+							authorize(params.org, request.headers, signal),
+						catch: (cause) => cause,
+					});
+					const decision = yield* decide;
+					if (typeof decision === "string" && decision !== "ok")
+						return refused(decision);
+					const principal = decision === "ok" ? "" : decision.principal;
 					const response = yield* engine.shapeEffect(
 						params.org,
 						new URL(request.url, "http://localhost"),
 					);
-					const resumed = authorize(params.org, request.headers, principal);
-					if (resumed !== "ok")
-						return errorResponse({
-							_tag:
-								resumed === "unauthenticated" ? "Unauthenticated" : "Forbidden",
-						});
+					// Asked again: a live read can wait 20 s for its data.
+					const resumed = yield* decide;
+					if (typeof resumed === "string" && resumed !== "ok")
+						return refused(resumed);
 					if (response.status === 204)
 						return HttpServerResponse.empty({
 							status: 204,
@@ -168,10 +171,6 @@ export function foundationHandler(
 		},
 	);
 }
-
-// The bearer token doubles as the test principal ("Bearer <org> <id>"); real
-// identity arrives with STL-15. The grammar lives in the test-composed server
-// only — production parses no tokens (§3).
 
 const principalHeaders = (
 	headers: Record<string, string>,

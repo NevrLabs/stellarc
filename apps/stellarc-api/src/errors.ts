@@ -34,6 +34,10 @@ export function errorResponse(
 			? String(error.code)
 			: "";
 	const unavailable =
+		(typeof error === "object" &&
+			error !== null &&
+			"_tag" in error &&
+			error._tag === "Unavailable") ||
 		/^(08|53|57P)/.test(code) ||
 		[
 			"CONNECTION_ENDED",

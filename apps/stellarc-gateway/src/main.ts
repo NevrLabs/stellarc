@@ -22,6 +22,10 @@ import {
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
 import {
+	issuerConfig,
+	issuerTokens,
+} from "../../../packages/core-auth/src/issuer-tokens";
+import {
 	type AdmissionTransaction,
 	Denied,
 	gatewayStore,
@@ -68,7 +72,6 @@ import { cloudflareProjection } from "../../toolgw/src/integrations/cloudflare";
 import { mcpGateway } from "../../toolgw/src/mcp";
 import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { upstreamConnections } from "../../toolgw/src/upstream-connections";
-import { issuerTokens } from "./issuer-tokens";
 
 const operationsOf = (
 	entry: ConfiguredIntegration,
@@ -182,51 +185,17 @@ export async function gatewayApp(
 	};
 	const origin = required("GATEWAY_ORIGIN");
 	const issuer = required("GATEWAY_OIDC_ISSUER");
-	const stellarcAuthEnv = {
-		origin: env.GATEWAY_STELLARC_AUTH_ORIGIN,
-		audience: env.GATEWAY_STELLARC_AUTH_AUDIENCE,
-		clientId: env.GATEWAY_STELLARC_AUTH_CLIENT_ID,
-		clientSecret: env.GATEWAY_STELLARC_AUTH_CLIENT_SECRET,
-	};
-	const configuredCount = Object.values(stellarcAuthEnv).filter(
-		(value) => value !== undefined,
-	).length;
-	if (configuredCount !== 0 && configuredCount !== 4)
-		throw new Error("Invalid stellarc-auth issuer configuration");
-	if (configuredCount === 4) {
-		const issuerUrl = new URL(stellarcAuthEnv.origin as string);
-		const loopback =
-			issuerUrl.protocol === "http:" &&
-			env.GATEWAY_STELLARC_AUTH_LOOPBACK_DEV === "1" &&
-			["127.0.0.1", "localhost", "[::1]"].includes(issuerUrl.hostname);
-		if (
-			(issuerUrl.protocol !== "https:" && !loopback) ||
-			issuerUrl.origin !== stellarcAuthEnv.origin ||
-			issuerUrl.username ||
-			issuerUrl.password ||
-			!stellarcAuthEnv.audience ||
-			!stellarcAuthEnv.clientId ||
-			!stellarcAuthEnv.clientSecret ||
-			/[\r\n]/.test(stellarcAuthEnv.clientSecret)
-		)
-			throw new Error("Invalid stellarc-auth issuer configuration");
-	}
+	const stellarcAuthConfig = issuerConfig(
+		env,
+		"GATEWAY_STELLARC_AUTH",
+		"gateway",
+	);
 	const stellarcAuth =
-		configuredCount === 4
-			? issuerTokens(
-					{
-						origin: stellarcAuthEnv.origin as string,
-						audience: stellarcAuthEnv.audience as string,
-						clientId: stellarcAuthEnv.clientId as string,
-						clientSecret: stellarcAuthEnv.clientSecret as string,
-					},
-					issuerFetch,
-					{
-						decisionTtlMs: issuerDecisionTtlMs,
-						verifyDate: issuerVerifyDate,
-					},
-				)
-			: undefined;
+		stellarcAuthConfig &&
+		issuerTokens(stellarcAuthConfig, issuerFetch, {
+			decisionTtlMs: issuerDecisionTtlMs,
+			verifyDate: issuerVerifyDate,
+		});
 	const shareOrg = env.GATEWAY_MODEL_SHARE_ORG;
 	const shareProject = env.GATEWAY_MODEL_SHARE_CONNECTION;
 	const providerUrl = env.GATEWAY_PROVIDER_URL;
@@ -1029,12 +998,12 @@ export async function gatewayApp(
 			url.pathname === "/.well-known/oauth-protected-resource/mcp" &&
 			request.method === "GET"
 		) {
-			if (!stellarcAuth)
+			if (!stellarcAuthConfig)
 				return new Response("not_found", { status: 404, headers });
 			return Response.json(
 				{
 					resource: `${origin}/mcp`,
-					authorization_servers: [stellarcAuthEnv.origin],
+					authorization_servers: [stellarcAuthConfig.origin],
 					bearer_methods_supported: ["header"],
 					resource_name: "Stellarc Gateway",
 				},

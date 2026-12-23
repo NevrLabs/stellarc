@@ -114,7 +114,7 @@ Global constraints:
 - `packages/core-auth/src/tool-approval-schema.ts` (new, or equivalent inline DDL in `migrate.ts`)
 - `packages/core-auth/src/migrate.ts`
 - `packages/core-auth/src/store.ts` (only transaction-scoped authority/dispatch-run helper wiring)
-- `apps/stellarc-gateway/src/issuer-tokens.ts` (confirm/complete `approvals:accept` stripping)
+- `packages/core-auth/src/issuer-tokens.ts` (confirm/complete `approvals:accept` stripping)
 - `apps/toolgw/src/tool-approval.ts` (targeted decision authority/audit, dispatch run id, keyset pagination only)
 - `apps/toolgw/src/approved-write.ts`
 - `apps/toolgw/src/openapi-operation.ts`

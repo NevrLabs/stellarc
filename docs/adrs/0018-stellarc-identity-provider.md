@@ -312,10 +312,11 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
    org. The Gateway's machine token is held until 30 s before its `exp`.
-   Answers live in one in-memory cache of up to 1,024 entries, one per
-   `(jti, org)`: a grant, even an empty one, until the earlier of `expires_at`
-   and 60 s after the answer arrived, and only the user's own refusal (six
-   named reasons) for 10 s. An issuer fault is 503 `issuer_unavailable`, never
+   Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
+   and org: up to 1,024 grants, even empty ones, each until the earlier of
+   `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
+   user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
+   for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
    token is about the Gateway's own machine token: at most one more attempt is
    made, within the same budget, with a token another call has already cached
@@ -341,7 +342,7 @@ being asked is 408 and writes no audit row.
 
 **Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
 permits per Gateway instance. More requests may wait by joining a decision
-already in flight for the same `(jti, org)`; each still holds one of the eight
+already in flight for the same token and org; each still holds one of the eight
 request slots. A flight already started continues and can be joined. Each
 issuer call: 3 s, at most 64 KiB, no redirects, bounded through the body. One
 admission has 4 s in total, and a cancelled call's permit stays taken until
@@ -570,8 +571,13 @@ Each item ends with what it blocks or gates.
   nonempty string of at most 128 characters ([api.ts][contracts-api]); its
   registry is keyed by `organization.id`. The issuer accepts
   `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. Nothing maps or checks them. **Blocks the
-  activation check and step 8.**
+  path accept `[a-z0-9-]{1,64}`. The kernel's
+  foundation read (step 8) compares the issuer's org id with the kernel's as is,
+  and refuses an id the issuer cannot hold without asking it. That is a
+  convention, not proof that both name the same organization: nothing creates one
+  from the other, and foundation rows are keyed by a plain `org` text. The
+  operator routes and the Gateway still follow their own rules. **Blocks the activation
+  check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
   so run it in a quiet window. The issuer's startup check should also refuse
@@ -686,7 +692,7 @@ Each item ends with what it blocks or gates.
 8. **The kernel under the same authority**, a tracer and not a retirement of
    the shared operator token. A kernel verifier, then route-specific
    authorization on both ingress paths: one domain read on the foundation API,
-   whose domain authorization refuses everything today
+   whose domain authorization refuses everything unless an issuer is configured
    ([authz.ts][domain-authz]; `/health` does not consult it), and one Agents
    operation, which takes the all-org operator token today. Each is refused
    for the wrong org or audience with otherwise valid credentials. Where an
@@ -694,6 +700,37 @@ Each item ends with what it blocks or gates.
    step: nothing checks activation at dispatch today
    ([packages/apps][packages-apps]). Node credentials and the legacy Kaneo
    mount stay out. Needs the org id mapping.
+
+   **Built, off by default, for disposable data only:** the foundation read
+   (`/orgs/:org/v1/shape`). The kernel is the App `kernel` and needs
+   `kernel:shape:read`. It shares the Gateway's verifier
+   ([issuer-tokens.ts][issuer-tokens]) and takes the org from the path. Four
+   variables switch it on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`,
+   `..._AUDIENCE`, `..._CLIENT_ID` and `..._CLIENT_SECRET`. With none, every
+   domain request is refused as before.
+
+   - **When a change takes effect:** as for the Gateway (§10). An answer is reused
+     for up to 60 s, so a removed person can read for that long. A live read
+     checks again before it delivers, under the same rule.
+   - **What it keeps:** no durable principal is created. Answers are cached in
+     memory, and the person's `sub` goes into the request's trace.
+   - **Before persistent data:** the issuer pin and one org identity (*Open*; the
+     pin's gate is written for the Gateway's store and holds for the kernel too), a
+     durable record of who read what, and a database role that cannot change the
+     schema.
+   - **Before browsers use it:**
+     - Room at the issuer. At most four requests wait on it at once, sized for the
+       Gateway's eight request slots. With 20 people's answers expiring together,
+       16 would get a 503, and one person asking about many orgs can hold all four.
+       It needs a bounded queue and a limit per person.
+     - Limits on reads. One permitted person can take any number of snapshots, each
+       held in memory for five minutes, and open any number of live reads, each
+       asking the database ten times a second.
+   - **Before two people in one org may see different rows:** a read handle belongs
+     to an org, not to a person, so it must be tied to the person first.
+   - **Still to do:** the Agents operation, and a browser session. A user token
+     lasts 5 minutes and there are no refresh tokens, so how a browser stays signed
+     in needs its own decision.
 
 ## Consequences
 
@@ -833,7 +870,7 @@ claim; whether it is closed is the reviewer's to judge.
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
-[issuer-tokens]: ../../apps/stellarc-gateway/src/issuer-tokens.ts
+[issuer-tokens]: ../../packages/core-auth/src/issuer-tokens.ts
 [gateway-main]: ../../apps/stellarc-gateway/src/main.ts
 [gateway-readme]: ../../apps/stellarc-gateway/README.md
 [store]: ../../packages/core-auth/src/store.ts

@@ -5,16 +5,15 @@ import {
 	decodeProtectedHeader,
 	jwtVerify,
 } from "jose";
-import {
-	Denied,
-	type VerifiedIdentity,
-} from "../../../packages/core-auth/src/store";
+import { Denied, type VerifiedIdentity } from "./store";
 
 type Fetch = (
 	input: RequestInfo | URL,
 	init?: RequestInit,
 ) => Promise<Response>;
 export type IssuerTokenConfig = {
+	/** This App's id at the issuer: only its `<app>:` permissions count. */
+	app: string;
 	origin: string;
 	audience: string;
 	clientId: string;
@@ -30,9 +29,7 @@ type Decision = {
 	permissions: string[];
 	expiresAtMs: number;
 };
-/** One cached answer per (jti, org): a grant, or a refusal remembered briefly. */
 type Refusal = { refused: true };
-type Cached = (Decision | Refusal) & { cacheUntil: number };
 
 class IssuerFetchError extends Error {
 	constructor(
@@ -52,6 +49,8 @@ const unavailable = () => new Denied(503, "issuer_unavailable");
  * one retry together, with every call bounded on its own as well. */
 const BUDGET_MS = 4000;
 const CALL_MS = 3000;
+/** The issuer's own limit on a user token: it refuses a longer one. */
+const TOKEN_LIMIT = 4096;
 /** A larger reply is the issuer failing, not an answer to parse. */
 const BODY_LIMIT = 64 * 1024;
 /** The issuer's own org rule: a header outside it never reaches the network. */
@@ -66,6 +65,44 @@ const USER_REASONS = new Set([
 	"user_banned",
 	"not_a_member",
 ]);
+
+const isStrings = (value: unknown): value is string[] =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** The four `<prefix>_*` variables, all or none. None set is `undefined`: the
+ * App takes no issuer token. A partial or malformed set refuses startup. */
+export function issuerConfig(
+	env: Record<string, string | undefined>,
+	prefix: string,
+	app: string,
+): IssuerTokenConfig | undefined {
+	const set = [
+		env[`${prefix}_ORIGIN`],
+		env[`${prefix}_AUDIENCE`],
+		env[`${prefix}_CLIENT_ID`],
+		env[`${prefix}_CLIENT_SECRET`],
+	];
+	if (set.every((value) => value === undefined)) return undefined;
+	const [origin, audience, clientId, clientSecret] = set;
+	const malformed = () =>
+		new Error("Invalid stellarc-auth issuer configuration");
+	if (!origin || !audience || !clientId || !clientSecret) throw malformed();
+	if (!URL.canParse(origin)) throw malformed();
+	const url = new URL(origin);
+	const loopback =
+		url.protocol === "http:" &&
+		env[`${prefix}_LOOPBACK_DEV`] === "1" &&
+		["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+	if (
+		(url.protocol !== "https:" && !loopback) ||
+		url.origin !== origin ||
+		url.username ||
+		url.password ||
+		/[\r\n]/.test(clientSecret)
+	)
+		throw malformed();
+	return { app, origin, audience, clientId, clientSecret };
+}
 
 /** Verify an issuer bearer and take its live authorization decision before
  * admission. This module never throws to its caller: every refusal is carried
@@ -261,24 +298,21 @@ export function issuerTokens(
 	});
 	// The machine token, held until 30 s before its exp.
 	let machineCache: { token: string; expiresAt: number } | undefined;
-	// ponytail: 1024 answers per (jti, org), oldest evicted, grants and
-	// refusals alike; the TTLs are the primary bound. A refused decision
-	// is remembered 10 s, so a valid token that may not act costs one issuer
-	// round trip per window, not one per request. Upgrade path: a per-subject
-	// window if a real issuer's traffic ever asks for it.
-	const decisions = new Map<string, Cached>();
-	const remember = (
-		key: string,
-		entry: Decision | Refusal,
-		cacheUntil: number,
-	) => {
-		decisions.delete(key);
-		if (decisions.size >= 1024) {
-			const oldest = decisions.keys().next().value;
-			if (oldest !== undefined) decisions.delete(oldest);
+	// ponytail: 1024 grants and 1024 refusals, oldest evicted; the TTLs are
+	// the primary bound. Apart, so one person trying many orgs evicts nobody's
+	// grant. A refused decision is remembered 10 s, so a valid token that may
+	// not act costs one issuer round trip per window, not one per request.
+	const decisions = new Map<string, Decision & { cacheUntil: number }>();
+	const refusals = new Map<string, number>();
+	const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
+		cache.delete(key);
+		if (cache.size >= 1024) {
+			const oldest = cache.keys().next().value;
+			if (oldest !== undefined) cache.delete(oldest);
 		}
-		decisions.set(key, { ...entry, cacheUntil });
+		cache.set(key, value);
 	};
+	const refusedNow = (key: string) => (refusals.get(key) ?? 0) > Date.now();
 
 	async function machineToken(
 		signal: AbortSignal | undefined,
@@ -372,17 +406,13 @@ export function issuerTokens(
 				if (
 					body?.subject !== subject ||
 					body.org !== org ||
-					!Array.isArray(body.permissions) ||
+					!isStrings(body.permissions) ||
 					typeof body.expires_at !== "number"
 				)
 					throw unavailable();
 				const permissions = body.permissions
-					.filter(
-						(permission): permission is string =>
-							typeof permission === "string" &&
-							permission.startsWith("gateway:"),
-					)
-					.map((permission) => permission.slice("gateway:".length))
+					.filter((permission) => permission.startsWith(`${config.app}:`))
+					.map((permission) => permission.slice(config.app.length + 1))
 					.filter(
 						(permission) =>
 							permission !== "manage" && permission !== "approvals:accept",
@@ -402,7 +432,11 @@ export function issuerTokens(
 				typeof body?.error === "string" &&
 				USER_REASONS.has(body.error)
 			) {
-				return { refused: true, remember: true };
+				// Only membership is about the org; the rest hold in every org.
+				return {
+					refused: true,
+					remember: body.error === "not_a_member" ? "org" : "token",
+				};
 			}
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
@@ -439,14 +473,16 @@ export function issuerTokens(
 		};
 	};
 	/** The answer one decision call settles with. */
-	type Outcome = { decision: Decision } | (Refusal & { remember?: true });
+	type Outcome =
+		{ decision: Decision } | (Refusal & { remember?: "org" | "token" });
 	type Flight = { outcome: Promise<Outcome>; join: () => () => void };
 	const inFlight = new Map<string, Flight>();
-	// ponytail: no per-subject limit yet. Decisions are shared per (jti,
-	// org), but one subject can still hold all four places with distinct
+	// ponytail: no per-subject limit yet. Decisions are shared per
+	// (token, org), but one subject can still hold all four places with distinct
 	// tokens or orgs; add one before real traffic.
 	const decide = (
 		key: string,
+		tokenKey: string,
 		token: string,
 		org: string,
 		subject: string,
@@ -482,9 +518,13 @@ export function issuerTokens(
 							Date.now() + ttl,
 						);
 						if (cacheUntil > Date.now())
-							remember(key, outcome.decision, cacheUntil);
+							remember(decisions, key, { ...outcome.decision, cacheUntil });
 					} else if (outcome.remember) {
-						remember(key, { refused: true }, Date.now() + 10_000);
+						remember(
+							refusals,
+							outcome.remember === "org" ? key : tokenKey,
+							Date.now() + 10_000,
+						);
 					}
 					return outcome;
 				})
@@ -547,7 +587,10 @@ export function issuerTokens(
 		try {
 			// jose fetches the keys when its copy is stale or lacks this
 			// token's kid. That wait, and the live decision below, are what
-			// the cap counts: a request answered from the cache never waits.
+			// the cap counts: a request answered from the cache never waits,
+			// nor does a token no key could verify. jose looks for an unknown
+			// kid at most every 30 s, and refuses it at once in between.
+			if (token.length > TOKEN_LIMIT) throw invalid();
 			let kid: unknown;
 			try {
 				kid = decodeProtectedHeader(token).kid;
@@ -555,13 +598,9 @@ export function issuerTokens(
 				// Unparseable: verification refuses it without the network.
 				throw invalid();
 			}
-			if (
-				!keys.fresh ||
-				typeof kid !== "string" ||
-				!keys.jwks()?.keys.some((key) => key.kid === kid)
-			) {
-				releaseKeys = enter();
-			}
+			if (typeof kid !== "string" || !kid) throw invalid();
+			const known = keys.jwks()?.keys.some((key) => key.kid === kid);
+			if (!keys.fresh || (!known && !keys.coolingDown)) releaseKeys = enter();
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 			try {
 				const currentDate = options.verifyDate?.();
@@ -604,7 +643,8 @@ export function issuerTokens(
 				payload.client_id !== config.clientId ||
 				typeof payload.sub !== "string" ||
 				typeof payload.sid !== "string" ||
-				typeof payload.jti !== "string"
+				typeof payload.jti !== "string" ||
+				!payload.jti
 			)
 				throw invalid();
 			let org = orgHeader;
@@ -620,13 +660,16 @@ export function issuerTokens(
 				if (entries.length !== 1) throw new Denied(403, "org_required");
 				org = entries[0].id;
 			}
-			const key = `${payload.jti}\0${org}`;
+			// One person's session, not the id alone: a repeated id must never
+			// hand one person another's answer.
+			const identity = [payload.jti, payload.sub, payload.sid];
+			const tokenKey = JSON.stringify(identity);
+			const key = JSON.stringify([...identity, org]);
 			const now = Date.now();
 			const cached = decisions.get(key);
 			// A grant's cacheUntil is never later than its expires_at, so this
 			// one comparison is the whole bound.
 			if (cached && cached.cacheUntil > now) {
-				if ("refused" in cached) throw decisionDenied();
 				return {
 					issuer: "stellarc-auth",
 					org,
@@ -636,13 +679,14 @@ export function issuerTokens(
 				};
 			}
 			if (cached) decisions.delete(key);
+			if (refusedNow(tokenKey) || refusedNow(key)) throw decisionDenied();
 			// The keys are in, so that wait is over. The decision takes the
 			// breaker and the cap for itself, alone or shared.
 			releaseKeys?.();
 			releaseKeys = undefined;
 			if (signal?.aborted) throw unavailable();
 			const outcome = await waitFor(
-				decide(key, token, org, payload.sub, deadline),
+				decide(key, tokenKey, token, org, payload.sub, deadline),
 				signal,
 			);
 			if ("refused" in outcome) throw decisionDenied();
@@ -673,8 +717,9 @@ export function issuerTokens(
 		resetCaches() {
 			machineCache = undefined;
 			decisions.clear();
+			refusals.clear();
 		},
 		/** Diagnostic accessor (the fixture reads the bound): entries held. */
-		cacheSize: () => decisions.size,
+		cacheSize: () => decisions.size + refusals.size,
 	};
 }

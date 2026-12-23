@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { getMigrations } from "better-auth/db/migration";
+import { Effect } from "effect";
 import { SignJWT } from "jose";
 import { Pool } from "pg";
 import postgres from "postgres";
@@ -10,10 +11,24 @@ import { z } from "zod";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
 import { bindIdentity } from "../../../packages/core-auth/src/database";
 import {
+	issuerConfig,
+	issuerTokens,
+} from "../../../packages/core-auth/src/issuer-tokens";
+import {
 	gatewaySchema,
 	gatewayStore,
 	type Principal,
 } from "../../../packages/core-auth/src/store";
+import { migrate } from "../../../packages/db/src/migrate";
+import {
+	Authz,
+	AuthzLive,
+	authzIssuer,
+	KERNEL_APP,
+} from "../../../packages/domain/src/authz";
+import { writeProbe } from "../../../packages/domain/src/index";
+import { ShapeEngine } from "../../../packages/sync/src/index";
+import { foundationHandler } from "../../stellarc-api/src/http";
 import { authApps } from "../../stellarc-auth/src/apps";
 import {
 	hashClientSecret,
@@ -1704,6 +1719,102 @@ try {
 				decided + 1,
 				"exactly the oldest entry was evicted",
 			);
+		},
+		30_000,
+	);
+
+	await check(
+		"a-forged-or-refused-token-cannot-crowd-out-anyone-else",
+		async () => {
+			const crowded = await gatewayApp(gatewayEnv, { issuerFetch });
+			const cold = await gatewayApp(gatewayEnv, { issuerFetch });
+			try {
+				const auth = crowded.stellarcAuth;
+				assert.ok(auth, "issuer integration configured");
+				const why = async (bearer: string, org = "acme") =>
+					(await auth.admit(bearer, org)).failure?.message;
+				const good = await mint();
+				assert.equal(await why(good), undefined, "warm");
+
+				// An answer belongs to one person's session, not to a token id
+				// alone, and an empty id is no id.
+				const { jti } = payloadOf(good) as { jti: string };
+				assert.equal(
+					await why(
+						await mint((claims) => {
+							claims.jti = jti;
+							claims.sid = "another-session";
+						}),
+					),
+					"issuer_decision_denied",
+					"a repeated id does not borrow the answer",
+				);
+				assert.equal(
+					await why(
+						await mint((claims) => {
+							claims.jti = "";
+						}),
+					),
+					"issuer_token_invalid",
+				);
+
+				// A dead session is dead in every org: asked about once.
+				const dead = await mint((claims) => {
+					claims.sid = "gone";
+				});
+				let decided = issuerCalls.decision;
+				for (const org of ["acme", "globex", "initech"])
+					assert.equal(await why(dead, org), "issuer_decision_denied", org);
+				assert.equal(issuerCalls.decision, decided + 1, "one call, not three");
+
+				// One person trying many orgs evicts nobody's grant.
+				decisionAnswer = {
+					status: 403,
+					error: "not_a_member",
+					left: Number.POSITIVE_INFINITY,
+				};
+				const nosy = await mint();
+				for (let i = 0; i < 1025; i++) await auth.admit(nosy, `org-${i}`);
+				decisionAnswer = undefined;
+				decided = issuerCalls.decision;
+				assert.equal(await why(good), undefined, "still admitted");
+				assert.equal(issuerCalls.decision, decided, "from the cache");
+
+				// With the breaker open nobody may wait on the issuer. These are
+				// refused as forged, so they never asked for a place.
+				issuerFault = "down";
+				for (let i = 0; i < 3; i++) await auth.admit(await mint(), "acme");
+				assert.equal(await why(await mint()), "issuer_unavailable", "open");
+				const [head, ...rest] = good.split(".");
+				const real = JSON.parse(Buffer.from(head, "base64url").toString());
+				const before = calls();
+				const forged = (header: object) =>
+					[
+						Buffer.from(JSON.stringify(header)).toString("base64url"),
+						...rest,
+					].join(".");
+				const unknown = forged({ ...real, kid: "x" });
+				assert.equal(await why(unknown), "issuer_token_invalid", "unknown key");
+				// Nor on a server that has no keys yet and would have to fetch.
+				for (const [name, header] of [
+					["unsigned", { ...real, alg: "none" }],
+					["another algorithm", { ...real, alg: "HS256" }],
+					["no key id", { ...real, kid: undefined }],
+					["oversized", { ...real, kid: "x".repeat(4096) }],
+				] as const)
+					for (const target of [auth, cold.stellarcAuth])
+						assert.equal(
+							(await target?.admit(forged(header), "acme"))?.failure?.message,
+							"issuer_token_invalid",
+							name,
+						);
+				assert.deepEqual(calls(), before, "no issuer call for any of them");
+			} finally {
+				decisionAnswer = undefined;
+				issuerFault = false;
+				await crowded.dispose();
+				await cold.dispose();
+			}
 		},
 		30_000,
 	);
@@ -4465,6 +4576,244 @@ try {
 				"no claim or token is echoed",
 			);
 		},
+	);
+
+	// ---- The kernel, a second App of the same issuer (ADR 0018 step 8) ----
+	await check(
+		"kernel-domain-read-is-decided-by-the-issuer",
+		async () => {
+			for (const id of ["globex", "initech"])
+				await create(bootstrap, "organization", {
+					id,
+					name: id,
+					slug: id,
+					createdAt: now,
+				});
+			for (const [id, org, role] of [
+				["kim", "globex", "engineer"],
+				["gus", "globex", "guest"],
+				["ivy", "initech", "engineer"],
+			]) {
+				await create(bootstrap, "user", {
+					id,
+					name: id,
+					email: `${id}@identity.invalid`,
+					emailVerified: true,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await create(bootstrap, "member", {
+					organizationId: org,
+					userId: id,
+					role,
+					createdAt: now,
+				});
+			}
+			const made = await provision({
+				app: KERNEL_APP,
+				audience: "https://kernel.test",
+				redirects: [callback],
+			});
+			await expect(made, 201);
+			const kernel = (await made.json()) as Client;
+			await expect(
+				await authCall("PUT", `/v1/apps/${KERNEL_APP}/manifest`, {
+					headers: {
+						authorization: `Bearer ${await machine(kernel)}`,
+						"if-match": '"0"',
+					},
+					body: { permissions: ["kernel:shape:other", "kernel:shape:read"] },
+				}),
+				200,
+			);
+			for (const org of ["globex", "initech"]) {
+				await apps.setCeiling("owner-user", org, [
+					"kernel:shape:other",
+					"kernel:shape:read",
+					"gateway:llm:stream",
+				]);
+				await apps.setRoleGrants("owner-user", org, "engineer", [
+					"kernel:shape:read",
+					"gateway:llm:stream",
+				]);
+				await apps.setRoleGrants("owner-user", org, "guest", [
+					"kernel:shape:other",
+				]);
+			}
+
+			await owner.unsafe("CREATE DATABASE stellarc_kernel");
+			const sql = postgres(withDatabase(ownerDsn, "stellarc_kernel"), {
+				max: 4,
+				onnotice: () => {},
+			});
+			const env = {
+				KERNEL_STELLARC_AUTH_ORIGIN: authOrigin,
+				KERNEL_STELLARC_AUTH_AUDIENCE: kernel.audience,
+				KERNEL_STELLARC_AUTH_CLIENT_ID: kernel.client_id,
+				KERNEL_STELLARC_AUTH_CLIENT_SECRET: kernel.client_secret,
+			};
+			const configured = issuerConfig(env, "KERNEL_STELLARC_AUTH", KERNEL_APP);
+			assert.ok(configured);
+			assert.equal(
+				issuerConfig({}, "KERNEL_STELLARC_AUTH", KERNEL_APP),
+				undefined,
+			);
+			for (const name of Object.keys(env))
+				assert.throws(
+					() =>
+						issuerConfig(
+							{ ...env, [name]: undefined },
+							"KERNEL_STELLARC_AUTH",
+							KERNEL_APP,
+						),
+					/Invalid stellarc-auth issuer configuration/,
+					name,
+				);
+			// As in production, but answers are reused for 2 s, not 60.
+			const reuseMs = 2000;
+			const tokens = issuerTokens(configured, issuerFetch, {
+				decisionTtlMs: reuseMs,
+			});
+			const authz = Effect.runSync(
+				Authz.pipe(Effect.provide(authzIssuer(tokens))),
+			);
+			const engine = new ShapeEngine(sql);
+			const web = foundationHandler(sql, engine, authz.authorize);
+			try {
+				await migrate(sql);
+				await writeProbe(sql, "globex", "fixture", "one", "for-globex");
+				await writeProbe(sql, "initech", "fixture", "two", "for-initech");
+				const read = async (
+					org: string,
+					authorization?: string,
+					query = "offset=-1",
+				) => {
+					const response = await web.handler(
+						new Request(
+							`https://kernel.test/orgs/${org}/v1/shape?table=sync_probe&${query}`,
+							{ headers: authorization ? { authorization } : {} },
+						),
+					);
+					return { response, text: await response.text() };
+				};
+				const refusal = async (
+					what: string,
+					status: number,
+					org: string,
+					authorization?: string,
+				) => {
+					let looked = false;
+					engine.afterProjectionRead = async () => {
+						looked = true;
+					};
+					const { response, text } = await read(org, authorization);
+					engine.afterProjectionRead = undefined;
+					assert.equal(response.status, status, `${what}: ${text}`);
+					assert.equal(looked, false, `${what}: refused before any read`);
+					assert.ok(!text.includes("for-"), `${what}: no data`);
+					assert.equal(response.headers.get("x-stellarc-principal"), null);
+					assert.equal(response.headers.get("electric-handle"), null);
+				};
+				const kim = `Bearer ${await userToken(kernel, "kim")}`;
+				const allowed = await read("globex", kim);
+				assert.equal(allowed.response.status, 200, allowed.text);
+				assert.ok(allowed.text.includes("for-globex"), "own org's rows");
+				assert.ok(!allowed.text.includes("for-initech"), "and no other's");
+				assert.equal(
+					allowed.response.headers.get("x-stellarc-principal"),
+					"kim",
+				);
+
+				await refusal("no token", 401, "globex");
+				await refusal("not a token", 401, "globex", "Bearer globex kim");
+				await refusal("a forged token", 401, "globex", tamper(kim));
+				await refusal(
+					"a token for the Gateway, from someone the kernel would allow",
+					401,
+					"globex",
+					`Bearer ${await userToken(gateway, "kim")}`,
+				);
+				await refusal(
+					"the kernel's own machine token",
+					401,
+					"globex",
+					`Bearer ${await machine(kernel)}`,
+				);
+				await refusal("another org", 403, "initech", kim);
+				await refusal(
+					"a member whose role holds only another permission",
+					403,
+					"globex",
+					`Bearer ${await userToken(kernel, "gus")}`,
+				);
+				const asked = calls();
+				await refusal("an org id the issuer cannot hold", 403, "a.b", kim);
+				assert.deepEqual(calls(), asked, "and the issuer is not asked");
+
+				tokens.resetCaches();
+				issuerFault = "down";
+				try {
+					await refusal("the issuer is down", 503, "globex", kim);
+				} finally {
+					issuerFault = false;
+				}
+
+				tokens.resetCaches();
+				rewriteDecision = (body) => ({
+					...body,
+					permissions: [...(body.permissions as string[]), 7],
+				});
+				try {
+					await refusal("an answer the issuer garbled", 503, "globex", kim);
+				} finally {
+					rewriteDecision = undefined;
+				}
+
+				const mangled = await read("%ZZ", kim);
+				assert.ok(
+					[400, 403, 404].includes(mangled.response.status),
+					`a malformed org is refused, not a crash: ${mangled.response.status}`,
+				);
+
+				// Another org's member holding a handle still gets nothing of it.
+				const start = await read("globex", kim);
+				const at = `offset=${start.response.headers.get("electric-offset")}&handle=${start.response.headers.get("electric-handle")}`;
+				const ivy = `Bearer ${await userToken(kernel, "ivy")}`;
+				const borrowed = await read("initech", ivy, at);
+				assert.equal(borrowed.response.status, 409, borrowed.text);
+				assert.ok(!borrowed.text.includes("for-"), "a borrowed handle");
+
+				// Removed while a live read waits. The answer it started with
+				// is reused until it runs out, and not a moment longer.
+				tokens.resetCaches();
+				const decided = issuerCalls.decision;
+				const live = read("globex", kim, `${at}&live=true`);
+				while (issuerCalls.decision === decided) await Bun.sleep(5);
+				await ownerAuth`DELETE FROM member WHERE "userId" = 'kim'`;
+				const within = await read("globex", kim);
+				assert.equal(within.response.status, 200, "inside the window");
+				assert.equal(issuerCalls.decision, decided + 1, "one answer, reused");
+				await Bun.sleep(reuseMs + 200);
+				await writeProbe(sql, "globex", "fixture", "late", "for-late");
+				const late = await live;
+				assert.equal(late.response.status, 403, late.text);
+				assert.equal(issuerCalls.decision, decided + 2, "asked again");
+				assert.ok(!late.text.includes("for-late"), "the late row stays");
+
+				// Without an issuer the same request is refused.
+				const closed = Effect.runSync(Authz.pipe(Effect.provide(AuthzLive)));
+				assert.equal(
+					closed.authorize("initech", {
+						authorization: ivy,
+					}),
+					"forbidden",
+				);
+			} finally {
+				await web.dispose();
+				await sql.end();
+			}
+		},
+		60000,
 	);
 
 	const failed = [...early, ...r2];
