@@ -32,7 +32,10 @@ async function analyzeAtFloor(page: Page) {
 		Promise.allSettled(
 			document
 				.getAnimations()
-				.filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+				.filter(
+					(a) =>
+						a.effect?.getComputedTiming().endTime !== Number.POSITIVE_INFINITY,
+				)
 				.map((a) => a.finished),
 		),
 	);
