@@ -356,10 +356,12 @@ export function authApps(
 		) =>
 			sql.begin(async (tx) => {
 				const owner = await requirePlatformOwner(tx, actor);
+				// Alone first: a join would keep the lifetime from before the wait.
+				await tx`SELECT 1 FROM auth_app WHERE app = ${app} FOR UPDATE`;
 				const [row] = await tx`
 					SELECT a.audience, a.app_sessions, a.sign_out, r."accessTokenTtl" AS access_token_seconds
 					FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience
-					WHERE a.app = ${app} FOR UPDATE OF a`;
+					WHERE a.app = ${app}`;
 				if (!row) throw new Refused(404, "unknown_app");
 				const { audience, ...previous } = row;
 				const next = merged(previous, change);

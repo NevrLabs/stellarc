@@ -89,7 +89,7 @@ when it was opened.
 An App has at most ten per session. One more drops the App's oldest "this app only"
 key: all that key could claim is that this App is signed out, which is then true. If
 it has none, the whole session ends and the person signs in again with their
-password. Dropping an "every app" key alone would leave it unknown while its session
+password; an App since limited to "this app only" is refused instead. Dropping an "every app" key alone would leave it unknown while its session
 lives on, and sign-out relies on that never happening (§4).
 
 The server refuses an answer about anyone but the person in the cookie, and reuses

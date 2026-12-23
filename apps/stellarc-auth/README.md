@@ -163,7 +163,8 @@ its own browser sessions should be able to make them last.
   succeeds. That is true only because a row never goes away alone, except by its
   own `app` sign-out or, over ten app sessions for one app on one browser
   session, as the oldest `app` one. With only `all` ones the browser session ends
-  instead, so an `app` app can never sign anyone out of the others.
+  instead, or the open is refused (`session_limit`) if the app is now `app`: such
+  an app can never sign anyone out of the others by opening.
 - Ending works for a banned user and with `app_sessions` off.
 - Open, end and the limit are audited as `session.open`, `session.end` and
   `session.limit` in the same transaction, refusals as `session.deny`.

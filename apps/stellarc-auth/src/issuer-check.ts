@@ -2804,6 +2804,20 @@ try {
 			});
 		const end = async (client: Client, session: string) =>
 			post(await machine(client), "/v1/sessions/end", { session });
+		/** Until this many statements wait for a lock. Bounded by the issuer's
+		 * own two-second lock timeout. Not joined to pg_stat_activity: a
+		 * transaction sees that as at its first read, without newer
+		 * connections. */
+		const queued = async (tx: postgres.TransactionSql, count: number) => {
+			let n = 0;
+			for (let i = 0; i < 100 && n < count; i++) {
+				if (i) await Bun.sleep(5);
+				const [row] =
+					await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`;
+				n = Number(row?.n);
+			}
+			assert.equal(n, count, "statements waiting for a lock");
+		};
 		const signedIn = async (session: string) =>
 			(await json(
 				await expect(
@@ -2923,6 +2937,19 @@ try {
 					{ access_token_seconds: 300 },
 				])
 					await expect(await patch("/v1/apps/kernel/settings", change), 200);
+				// Also when they save at the same moment.
+				const late: Promise<Response>[] = [];
+				await owner.begin(async (tx) => {
+					await tx`SELECT 1 FROM auth_app WHERE app='kernel' FOR UPDATE`;
+					late.push(patch("/v1/apps/kernel/settings", { sign_out: "all" }));
+					await queued(tx, 1);
+					await tx`UPDATE "oauthResource" SET "accessTokenTtl"=900 WHERE identifier='https://kernel.test'`;
+				});
+				assert.equal(
+					(await json(await expect(await late[0], 200))).access_token_seconds,
+					900,
+				);
+				await appSettings("kernel");
 				const audited = await owner`
 					SELECT actor, subject, detail FROM auth_audit WHERE kind='app.settings' ORDER BY id`;
 				assert.deepEqual(
@@ -3246,21 +3273,10 @@ try {
 					// Lets a foreign key's own lock through, so only the
 					// explicit one waits.
 					await tx`SELECT 1 FROM session WHERE id=${sid} FOR NO KEY UPDATE`;
-					// Not joined to pg_stat_activity: a transaction sees that
-					// as it was at first read, without newer connections.
-					const waiting = async () =>
-						Number(
-							(
-								await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`
-							)[0]?.n,
-						);
 					for (const jti of [9, 10]) {
 						late.push(attempt(jti));
-						// Bounded by the issuer's own two-second lock timeout.
-						for (let i = 0; i < 100 && (await waiting()) < late.length; i++)
-							await Bun.sleep(5);
+						await queued(tx, late.length);
 					}
-					assert.equal(await waiting(), 2, "both wait for the row");
 				});
 				const outcomes: string[] = [];
 				for (const r of await Promise.all(late)) {
@@ -3301,6 +3317,32 @@ try {
 							ended: "already",
 						});
 					else await expect(await by(kernel, key), 200);
+				// Nor when its last droppable key is signed out at that moment.
+				await owner`
+					UPDATE auth_app_session SET sign_out='all'
+					WHERE client_id=${kernel.client_id} AND key_hash <> ${createHash("sha256").update(keys[11]).digest("hex")}`;
+				const caller = await machine(kernel);
+				const token = await mint(real, { jti: "app-only-late" });
+				const late: Promise<Response>[] = [];
+				await owner.begin(async (tx) => {
+					// Holds the sign-out between its delete and its commit.
+					await tx`LOCK TABLE auth_audit IN SHARE MODE`;
+					late.push(post(caller, "/v1/sessions/end", { session: keys[11] }));
+					await queued(tx, 1);
+					late.push(post(caller, "/v1/sessions", { token }));
+					await queued(tx, 2);
+				});
+				const [ended, opened] = await Promise.all(late);
+				assert.deepEqual(await json(ended), { ended: "app" });
+				await expect(opened, 201);
+				// Nor when all its keys are from before it was limited.
+				await owner`UPDATE auth_app_session SET sign_out='all' WHERE client_id=${kernel.client_id}`;
+				const over = await mint(real, { jti: "app-only-over" });
+				assert.equal(
+					await why(await post(caller, "/v1/sessions", { token: over }), 403),
+					"session_limit",
+				);
+				await expect(await by(kernel, keys[10]), 200);
 				assert.equal(await signedIn(browser), true);
 				await expect(await by(gateway, sibling.session, "acme"), 200);
 			} finally {

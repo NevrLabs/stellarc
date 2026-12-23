@@ -109,6 +109,9 @@ export function appSessions(sql: Sql) {
 							WHERE session_id = ${token.sid} AND client_id = ${clientId} AND sign_out = 'app'
 							ORDER BY created_at LIMIT 1
 						) RETURNING 1`;
+					// Nor may an App that is now "this app only" end it.
+					if (!dropped && app.sign_out === "app")
+						throw new Refused(403, "session_limit");
 					if (!dropped) await tx`DELETE FROM session WHERE id = ${token.sid}`;
 					await audit(tx, clientId, "session.limit", token.sub, {
 						ended: dropped ? "app" : "all",
@@ -143,6 +146,8 @@ export function appSessions(sql: Sql) {
 				if (!row) return { ended: "already" };
 				if (row.client_id !== clientId)
 					throw new Refused(403, "session_client_mismatch");
+				// As open does, so it never counts a key that is going away.
+				await tx`SELECT 1 FROM session WHERE id = ${row.session_id} FOR UPDATE`;
 				const gone =
 					row.sign_out === "app"
 						? await tx`DELETE FROM auth_app_session WHERE key_hash = ${keyHash} RETURNING 1`

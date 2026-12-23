@@ -112,7 +112,7 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 				SELECT 1 FROM unnest(ARRAY[to_regclass('auth_app_session'), to_regclass('auth_app_session_token')]) t(of)
 				WHERE NOT EXISTS (
 					SELECT 1 FROM pg_constraint c
-					WHERE c.conrelid = t.of AND c.confrelid = to_regclass('session') AND c.contype = 'f' AND c.confdeltype = 'c' AND c.convalidated
+					WHERE c.conrelid = t.of AND pg_get_constraintdef(c.oid) = 'FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE'
 				)
 			)
 			-- An audience's token lifetime: always set, in range, and all the
