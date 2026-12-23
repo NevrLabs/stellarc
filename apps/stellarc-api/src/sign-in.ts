@@ -295,7 +295,7 @@ export function browserSignIn(
 		if (!session || typeof session === "string")
 			return refuse(401, "sign_in_required");
 		try {
-			return json(200, await issuer.person(session, request.signal));
+			return json(200, await issuer.person(session));
 		} catch (error) {
 			return error instanceof Denied && error.status === 401
 				? refuse(401, "sign_in_required")

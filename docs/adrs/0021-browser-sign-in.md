@@ -1,9 +1,9 @@
 # ADR 0021: Signing in from a browser — Stellarc Auth keeps the session, the browser keeps a key to it
 
 Status: **accepted** on the operator's direction (2026-12-23): sign-in works like
-Authentik and Zitadel, and is configurable (§6). Slices 1 and 2, Stellarc Auth and
-the server, are built and proven on disposable data; nothing is deployed. The
-limits of §5 (slice 3) come before anyone uses it.
+Authentik and Zitadel, and is configurable (§6). Slices 1 to 3, Stellarc Auth, the
+server and its limits, are built and proven on disposable data; nothing is
+deployed.
 
 [ADR 0018][adr0018] step 8 lets the kernel accept a Stellarc Auth user token. That
 token lasts 5 minutes and there are no refresh tokens, so a browser would be
@@ -187,24 +187,43 @@ A person who is removed or banned loses access within about a minute, as today.
 
 ### 5. Limits before a browser uses it
 
-| What | Today | Starting limit | Over the limit |
+| What | Before | Limit | Over the limit |
 |---|---|---|---|
-| Questions waiting on Stellarc Auth | 4 per server, no queue | 8 at once, 64 queued; 2 per person, queued ones, `/auth/session` and bearer tokens included | 503 |
+| Questions waiting on Stellarc Auth | 4 per server, no queue | 8 at once, 64 queued for at most 4 s; 2 per person, queued ones, `/auth/session` and bearer tokens included | 503 |
 | Sign-ins being completed | — | 4 at once, apart from the row above | 503, try again |
-| Snapshots in memory | Unlimited, 5 minutes each | 4 per person, 64 MB in all, what each one remembers of sent rows included | The oldest is dropped; that client starts over |
-| Live reads | Unlimited, each asking the database 10 times a second | 6 per person | 429 |
+| Snapshots in memory | Unlimited, 5 minutes each | 8 per person, 64 MB in all by estimate, what each one remembers of sent rows included | The one used least recently is dropped, from whoever holds the most; that client starts over. One that does not fit is refused: 503, or 413 if it never can |
+| Live reads | Unlimited, each asking the database 10 times a second | 6 per person, and 6 other reads | 429 |
 
 - Waiting in the queue is not Stellarc Auth failing, and neither is a refused code,
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
   signed in. Limits per address belong to the proxy in front.
-- Live reads in an org share one wake-up signal, never rows. Each waiting request
+- Until the signing keys are loaded nobody knows whose a token is, so requests that
+  wait for them are counted apart, 64 at most. They share one call, and made-up
+  tokens take no one's place in the queue.
+- Signing out is one call per key, however often it is asked, and never waits.
+- Live reads in an org share one wake-up signal, never rows. One query, ten times a
+  second, asks for every org with a waiting read. Each waiting request
   checks permission and reads for itself.
-- A read handle is tied to the org and the session key.
+- A read handle is tied to the org and the session key, or for a token to the
+  sign-in it came from.
+- 8 snapshots, not the 4 first planned: with fewer than the 6 live reads allowed,
+  a person's own tabs would push each other out in turns.
 
-The Gateway keeps its own limit of 4. The numbers are guesses until slice 3
-measures them, against Stellarc Auth's four database connections too.
+The Gateway keeps its own limit of 4. Measured on one machine, with
+72 people's answers expiring together and Stellarc Auth on its four database
+connections, three rounds each:
+
+| At once | Last of the 72 answered after |
+|---|---|
+| 2 | 82 to 107 ms |
+| 4 | 88 to 124 ms |
+| 8 | 69 to 81 ms |
+| 16 | 89 to 98 ms |
+| 32 | 108 to 129 ms |
+
+The limits are per server process, and a restart forgets them.
 
 ### 6. What can be configured
 

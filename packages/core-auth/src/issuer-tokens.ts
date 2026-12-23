@@ -20,6 +20,10 @@ export type IssuerTokenConfig = {
 	clientSecret: string;
 };
 type IssuerTokenOptions = {
+	/** How many questions may be with the issuer at once, how many more may
+	 * wait their turn, and how many of both one person may have. Unset: four,
+	 * none, and no limit per person. */
+	limits?: { atOnce: number; queued: number; perPerson: number };
 	decisionTtlMs?: number;
 	verifyDate?: () => Date | undefined;
 };
@@ -52,6 +56,8 @@ const unavailable = () => new Denied(503, "issuer_unavailable");
  * one retry together, with every call bounded on its own as well. */
 const BUDGET_MS = 4000;
 const CALL_MS = 3000;
+/** Sign-ins completed at once. */
+const MAX_OPENING = 4;
 /** The issuer's own limit on a user token: it refuses a longer one. */
 const TOKEN_LIMIT = 4096;
 /** A larger reply is the issuer failing, not an answer to parse. */
@@ -145,7 +151,10 @@ export function issuerTokens(
 			openUntil = 0;
 			return;
 		}
-		if (++failures >= 3) openUntil = Date.now() + 5000;
+		if (++failures < 3) return;
+		openUntil = Date.now() + 5000;
+		// Nobody waits for an issuer that is down.
+		for (const waiter of queue) waiter.refuse();
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
@@ -496,24 +505,106 @@ export function issuerTokens(
 		return { decision: { subject, permissions, expiresAtMs } };
 	}
 
-	// ponytail: at most 4 admissions wait on the issuer at once, half the 8
-	// request slots, so a stalled issuer always leaves room for static
-	// credentials. Derive it from the slot cap if that cap is ever configured.
+	// ponytail: by default at most 4 admissions wait on the issuer at once,
+	// half the Gateway's 8 request slots, so a stalled issuer always leaves room
+	// for static credentials. Derive it from the slot cap if that is ever
+	// configured.
+	const limits = options.limits ?? {
+		atOnce: 4,
+		queued: 0,
+		perPerson: Number.POSITIVE_INFINITY,
+	};
 	let waiting = 0;
+	/** Places and turns held per person. */
+	const people = new Map<string, number>();
+	/** In order of arrival. */
+	const queue = new Set<{ go: () => void; refuse: () => void }>();
 	/** Taken only where a request would wait on the issuer, so a request
 	 * answered from a fresh cache entry is served with the breaker open.
 	 * While the breaker is open nothing reaches the issuer; once its window
 	 * has passed, exactly one request is let through to probe. What comes
-	 * back gives the place up. */
-	const enter = (): (() => void) => {
+	 * back gives the place up. With a `turn`, wait for it before asking: it
+	 * rejects when the wait is too long, which is not the issuer failing. */
+	const enter = (
+		person?: string,
+		signal?: AbortSignal,
+	): { turn?: Promise<void>; release: () => void } => {
 		if (probing || Date.now() < openUntil) throw unavailable();
-		if (waiting >= 4) throw unavailable();
-		waiting++;
 		const probe = openUntil !== 0;
-		if (probe) probing = true;
+		const full = waiting >= limits.atOnce;
+		if (full && (probe || queue.size >= limits.queued)) throw unavailable();
+		if (person !== undefined) {
+			const held = people.get(person) ?? 0;
+			if (held >= limits.perPerson) throw unavailable();
+			people.set(person, held + 1);
+		}
+		const leave = () => {
+			if (person === undefined) return;
+			const held = (people.get(person) ?? 1) - 1;
+			if (held) people.set(person, held);
+			else people.delete(person);
+		};
+		/** The place goes to the next in line, or is free. */
+		const pass = () => {
+			const [next] = queue;
+			if (next) next.go();
+			else waiting--;
+		};
+		if (!full) {
+			waiting++;
+			if (probe) probing = true;
+			return {
+				release: () => {
+					if (probe) probing = false;
+					leave();
+					pass();
+				},
+			};
+		}
+		const turn = Promise.withResolvers<void>();
+		let placed = false;
+		const waiter = {
+			go: () => {
+				placed = true;
+				done();
+				turn.resolve();
+			},
+			refuse: () => {
+				done();
+				turn.reject(unavailable());
+			},
+		};
+		const timer = setTimeout(waiter.refuse, BUDGET_MS);
+		const done = () => {
+			queue.delete(waiter);
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", waiter.refuse);
+		};
+		queue.add(waiter);
+		signal?.addEventListener("abort", waiter.refuse, { once: true });
+		return {
+			turn: turn.promise,
+			release: () => {
+				leave();
+				if (placed) pass();
+			},
+		};
+	};
+	/** Sign-ins being completed, counted apart: anyone can start one. */
+	let opening = 0;
+	/** Sign-outs on their way, one call per key however often it is asked. */
+	const endingNow = new Map<string, Promise<"all" | "app" | "already">>();
+	let keyWaits = 0;
+	/** A place while the keys are fetched. That is one call, shared by everyone
+	 * waiting on it, and nobody knows yet who sent the token. So where people
+	 * queue, these wait apart: a flood of made-up tokens takes no one's turn. */
+	const enterForKeys = (): (() => void) => {
+		if (!limits.queued) return enter().release;
+		if (probing || Date.now() < openUntil || keyWaits >= limits.queued)
+			throw unavailable();
+		keyWaits++;
 		return () => {
-			if (probe) probing = false;
-			waiting--;
+			keyWaits--;
 		};
 	};
 	/** The answer one decision call settles with. */
@@ -539,9 +630,9 @@ export function issuerTokens(
 				inFlight.delete(key);
 			}
 	};
-	// ponytail: no per-subject limit yet. Decisions are shared per
+	// ponytail: the Gateway sets no limit per person. Decisions are shared per
 	// (token, org), but one subject can still hold all four places with distinct
-	// tokens or orgs; add one before real traffic.
+	// tokens or orgs; set `perPerson` there before real traffic.
 	const decide = (
 		key: string,
 		tokenKey: string,
@@ -553,8 +644,12 @@ export function issuerTokens(
 		const current = inFlight.get(key);
 		if (current) return current;
 		const controller = new AbortController();
-		const release = enter();
+		const { turn, release } = enter(subject, controller.signal);
 		const spent: Spent = { timedOut: false };
+		let asked = !turn;
+		let until = deadline;
+		const askNow = () =>
+			liveDecision(credential, org, subject, controller.signal, until, spent);
 		let waiters = 0;
 		const forget = () => {
 			if (inFlight.get(key) === flight) inFlight.delete(key);
@@ -563,16 +658,17 @@ export function issuerTokens(
 			subject,
 			// The call belongs to whoever is waiting on it, not to the request
 			// that started it: no request's own end cuts it, its own bounds do.
-			outcome: liveDecision(
-				credential,
-				org,
-				subject,
-				controller.signal,
-				deadline,
-				spent,
+			outcome: (turn
+				? turn.then(() => {
+						// The issuer gets its full time, however long the queue.
+						asked = true;
+						until = Date.now() + BUDGET_MS;
+						return askNow();
+					})
+				: askNow()
 			)
 				.then((outcome) => {
-					withinBudget(deadline, controller.signal);
+					withinBudget(until, controller.signal);
 					settled(true);
 					// Signed out while this answer was on its way.
 					if ("session" in credential && ended.has(credential.session))
@@ -599,8 +695,10 @@ export function issuerTokens(
 					return outcome;
 				})
 				.catch((error: unknown) => {
-					// Ended by its last waiter leaving: not the issuer failing.
-					if (spent.timedOut || !controller.signal.aborted) settled(false);
+					// Never asked, or ended by its last waiter leaving: not the
+					// issuer failing.
+					if (asked && (spent.timedOut || !controller.signal.aborted))
+						settled(false);
 					throw error;
 				})
 				.finally(() => {
@@ -690,12 +788,70 @@ export function issuerTokens(
 				org,
 				subject,
 				sid,
-				deadline,
+				Date.now() + BUDGET_MS,
 				signal,
 			);
 		if ("refused" in outcome)
 			throw outcome.remember === "org" ? decisionDenied() : over();
 		return person(outcome.decision.permissions);
+	}
+
+	type Person = {
+		id: string;
+		name: string;
+		email: string;
+		orgs: { id: string; name: string }[];
+		expires_at: number;
+	};
+	const asking = new Map<string, Promise<Person>>();
+	async function askPerson({ key, subject }: BrowserSession): Promise<Person> {
+		const { turn, release } = enter(subject);
+		const spent: Spent = { timedOut: false };
+		let asked = !turn;
+		try {
+			if (turn) await turn;
+			asked = true;
+			const answer = await ask(
+				"/v1/decisions/orgs",
+				{ session: key },
+				undefined,
+				Date.now() + BUDGET_MS,
+				spent,
+			);
+			if ("reason" in answer || ended.has(key)) {
+				settled(true);
+				throw invalid();
+			}
+			const { name, email, orgs, expires_at } = answer.body;
+			if (
+				answer.body.subject !== subject ||
+				typeof name !== "string" ||
+				typeof email !== "string" ||
+				typeof expires_at !== "number" ||
+				!Array.isArray(orgs) ||
+				!orgs.every((org) => isStrings([org?.id, org?.name]))
+			)
+				throw unavailable();
+			settled(true);
+			if (expires_at * 1000 <= Date.now()) throw invalid();
+			return {
+				id: subject,
+				name,
+				email,
+				orgs: orgs.map(({ id, name }) => ({ id, name })) as {
+					id: string;
+					name: string;
+				}[],
+				expires_at,
+			};
+		} catch (error) {
+			const denied = error instanceof Denied ? error : unavailable();
+			if (asked && denied.status === 503) settled(false);
+			throw denied;
+		} finally {
+			if (spent.pending) void spent.pending.then(release, release);
+			else release();
+		}
 	}
 
 	async function admitUnchecked(
@@ -723,7 +879,8 @@ export function issuerTokens(
 			}
 			if (typeof kid !== "string" || !kid) throw invalid();
 			const known = keys.jwks()?.keys.some((key) => key.kid === kid);
-			if (!keys.fresh || (!known && !keys.coolingDown)) releaseKeys = enter();
+			if (!keys.fresh || (!known && !keys.coolingDown))
+				releaseKeys = enterForKeys();
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 			try {
 				const currentDate = options.verifyDate?.();
@@ -850,137 +1007,115 @@ export function issuerTokens(
 		},
 		/** The person behind a key, and the orgs where they may do anything in
 		 * this App. Rejects with `Denied`. */
-		async person({ key, subject }: BrowserSession, signal?: AbortSignal) {
-			if (ended.has(key)) throw invalid();
-			const release = enter();
-			const spent: Spent = { timedOut: false };
-			try {
-				const answer = await ask(
-					"/v1/decisions/orgs",
-					{ session: key },
-					signal,
-					Date.now() + BUDGET_MS,
-					spent,
-				);
-				if ("reason" in answer || ended.has(key)) {
-					settled(true);
-					throw invalid();
-				}
-				const { name, email, orgs, expires_at } = answer.body;
-				if (
-					answer.body.subject !== subject ||
-					typeof name !== "string" ||
-					typeof email !== "string" ||
-					typeof expires_at !== "number" ||
-					!Array.isArray(orgs) ||
-					!orgs.every((org) => isStrings([org?.id, org?.name]))
-				)
-					throw unavailable();
-				settled(true);
-				if (expires_at * 1000 <= Date.now()) throw invalid();
-				return {
-					id: subject,
-					name,
-					email,
-					orgs: orgs.map(({ id, name }) => ({ id, name })) as {
-						id: string;
-						name: string;
-					}[],
-					expires_at,
-				};
-			} catch (error) {
-				const denied = error instanceof Denied ? error : unavailable();
-				if (denied.status === 503 && (spent.timedOut || !signal?.aborted))
-					settled(false);
-				throw denied;
-			} finally {
-				if (spent.pending) void spent.pending.then(release, release);
-				else release();
-			}
+		async person(session: BrowserSession) {
+			if (ended.has(session.key)) throw invalid();
+			// Tabs that open together ask together: one call for all of them.
+			const id = JSON.stringify([session.key, session.subject]);
+			const current = asking.get(id);
+			if (current) return current;
+			const answer = askPerson(session).finally(() => asking.delete(id));
+			asking.set(id, answer);
+			return answer;
 		},
 		/** A sign-in's code, traded for a session key. The access token in
 		 * between goes no further than this. Outside the cap and the breaker:
 		 * a stranger's code must not shut out people already signed in. */
 		async openSession(code: string, verifier: string, redirectUri: string) {
+			if (opening >= MAX_OPENING) throw unavailable();
+			opening++;
 			const deadline = Date.now() + BUDGET_MS;
 			const spent: Spent = { timedOut: false };
-			const response = await timedFetch(
-				`${origin}/api/auth/oauth2/token`,
-				{
-					method: "POST",
-					headers: {
-						authorization: `Basic ${basic}`,
-						"content-type": "application/x-www-form-urlencoded",
+			try {
+				const response = await timedFetch(
+					`${origin}/api/auth/oauth2/token`,
+					{
+						method: "POST",
+						headers: {
+							authorization: `Basic ${basic}`,
+							"content-type": "application/x-www-form-urlencoded",
+						},
+						body: new URLSearchParams({
+							grant_type: "authorization_code",
+							code,
+							code_verifier: verifier,
+							redirect_uri: redirectUri,
+							resource: config.audience,
+						}).toString(),
 					},
-					body: new URLSearchParams({
-						grant_type: "authorization_code",
-						code,
-						code_verifier: verifier,
-						redirect_uri: redirectUri,
-						resource: config.audience,
-					}).toString(),
-				},
-				deadline,
-				spent,
-			).catch(() => {
-				throw unavailable();
-			});
-			const body = (await response.json().catch(() => undefined)) as
-				| { access_token?: unknown; error?: unknown }
-				| undefined;
-			// Only a refused code is the browser's; a refused client is ours.
-			if (!response.ok)
-				throw body?.error === "invalid_grant" ? invalid() : unavailable();
-			if (typeof body?.access_token !== "string") throw unavailable();
-			const answer = await ask(
-				"/v1/sessions",
-				{ token: body.access_token },
-				undefined,
-				deadline,
-				spent,
-			);
-			if ("reason" in answer) throw invalid();
-			const { session, subject, expires_at, sign_out } = answer.body;
-			if (
-				typeof session !== "string" ||
-				!/^[A-Za-z0-9_-]{43}$/.test(session) ||
-				typeof subject !== "string" ||
-				!subject ||
-				!Number.isSafeInteger(expires_at) ||
-				(sign_out !== "all" && sign_out !== "app")
-			)
-				throw unavailable();
-			return {
-				key: session,
-				subject,
-				expiresAt: Number(expires_at),
-				signOut: sign_out as "all" | "app",
-			};
+					deadline,
+					spent,
+				).catch(() => {
+					throw unavailable();
+				});
+				const body = (await response.json().catch(() => undefined)) as
+					| { access_token?: unknown; error?: unknown }
+					| undefined;
+				// Only a refused code is the browser's; a refused client is ours.
+				if (!response.ok)
+					throw body?.error === "invalid_grant" ? invalid() : unavailable();
+				if (typeof body?.access_token !== "string") throw unavailable();
+				const answer = await ask(
+					"/v1/sessions",
+					{ token: body.access_token },
+					undefined,
+					deadline,
+					spent,
+				);
+				if ("reason" in answer) throw invalid();
+				const { session, subject, expires_at, sign_out } = answer.body;
+				if (
+					typeof session !== "string" ||
+					!/^[A-Za-z0-9_-]{43}$/.test(session) ||
+					typeof subject !== "string" ||
+					!subject ||
+					!Number.isSafeInteger(expires_at) ||
+					(sign_out !== "all" && sign_out !== "app")
+				)
+					throw unavailable();
+				return {
+					key: session,
+					subject,
+					expiresAt: Number(expires_at),
+					signOut: sign_out as "all" | "app",
+				};
+			} finally {
+				const done = () => {
+					opening--;
+				};
+				if (spent.pending) void spent.pending.then(done, done);
+				else done();
+			}
 		},
 		/** Signs a key out. Resolves only when the issuer confirmed it; not cut
 		 * by the browser leaving, and never refused by the cap or breaker. */
-		async endSession({
+		endSession({
 			key,
 			subject,
 		}: BrowserSession): Promise<"all" | "app" | "already"> {
-			drop(key);
-			const answer = await ask(
-				"/v1/sessions/end",
-				{ session: key },
-				undefined,
-				Date.now() + BUDGET_MS,
-				{ timedOut: false },
-			);
-			const how = "body" in answer ? answer.body.ended : undefined;
-			if (how !== "all" && how !== "app" && how !== "already")
-				throw unavailable();
-			const now = Date.now();
-			for (const [old, until] of ended) if (until < now) ended.delete(old);
-			ended.set(key, now + 2 * BUDGET_MS);
-			// Again: one may have been answered while the issuer was ending it.
-			drop(key);
-			if (how !== "app") dropPerson(subject);
-			return how;
+			const current = endingNow.get(key);
+			if (current) return current;
+			const ending = (async () => {
+				drop(key);
+				const answer = await ask(
+					"/v1/sessions/end",
+					{ session: key },
+					undefined,
+					Date.now() + BUDGET_MS,
+					{ timedOut: false },
+				);
+				const how = "body" in answer ? answer.body.ended : undefined;
+				if (how !== "all" && how !== "app" && how !== "already")
+					throw unavailable();
+				const now = Date.now();
+				for (const [old, until] of ended) if (until < now) ended.delete(old);
+				ended.set(key, now + 2 * BUDGET_MS);
+				// Again: one may have been answered while the issuer was ending it.
+				drop(key);
+				if (how !== "app") dropPerson(subject);
+				return how;
+			})().finally(() => endingNow.delete(key));
+			endingNow.set(key, ending);
+			return ending;
 		},
 		resetCaches() {
 			machineCache = undefined;

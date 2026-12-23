@@ -1,16 +1,33 @@
+import { createHash } from "node:crypto";
 import { Context, Layer } from "effect";
-import type {
-	BrowserSession,
+import {
+	type BrowserSession,
 	issuerTokens,
 } from "../../core-auth/src/issuer-tokens";
 
 export type AuthzRefusal = "unauthenticated" | "forbidden" | "unavailable";
-/** `principal` is the person the issuer vouched for: its `sub`. `ended` aborts
- * when a browser signs out, so that a waiting read stops. */
+/** The issuer with the kernel's limits (ADR 0021 §5). The Gateway keeps its own. */
+export const kernelIssuer = (
+	config: Parameters<typeof issuerTokens>[0],
+	request?: Parameters<typeof issuerTokens>[1],
+	options?: Parameters<typeof issuerTokens>[2],
+) =>
+	issuerTokens(config, request, {
+		limits: { atOnce: 8, queued: 64, perPerson: 2 },
+		...options,
+	});
+
+/** `principal` is the person the issuer vouched for: its `sub`. `signIn` names
+ * the sign-in it came with, and is no credential. `ended` aborts when a browser
+ * signs out, so that a waiting read stops. */
 export type AuthzResult =
 	| "ok"
 	| AuthzRefusal
-	| { readonly principal: string; readonly ended?: AbortSignal };
+	| {
+			readonly principal: string;
+			readonly signIn: string;
+			readonly ended?: AbortSignal;
+	  };
 export class Authz extends Context.Service<
 	Authz,
 	{
@@ -73,7 +90,13 @@ export const authzIssuer = (
 						? "unavailable"
 						: "forbidden";
 			return person.permissions.includes(SHAPE_READ)
-				? { principal: person.subject, ...(ended ? { ended } : {}) }
+				? {
+						principal: person.subject,
+						signIn: createHash("sha256")
+							.update(session ? `key ${session.key}` : `sid ${person.sid}`)
+							.digest("base64url"),
+						...(ended ? { ended } : {}),
+					}
 				: "forbidden";
 		},
 	});

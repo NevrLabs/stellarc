@@ -722,16 +722,9 @@ Each item ends with what it blocks or gates.
      pin's gate is written for the Gateway's store and holds for the kernel too), a
      durable record of who read what, and a database role that cannot change the
      schema.
-   - **Before browsers use it:**
-     - Room at the issuer. At most four requests wait on it at once, sized for the
-       Gateway's eight request slots. With 20 people's answers expiring together,
-       16 would get a 503, and one person asking about many orgs can hold all four.
-       It needs a bounded queue and a limit per person.
-     - Limits on reads. One permitted person can take any number of snapshots, each
-       held in memory for five minutes, and open any number of live reads, each
-       asking the database ten times a second.
-   - **Before two people in one org may see different rows:** a read handle belongs
-     to an org, not to a person, so it must be tied to the person first.
+   - **Limits:** the kernel queues for the issuer, and bounds what one person may
+     ask, read and keep in memory ([ADR 0021](0021-browser-sign-in.md) §5). A read
+     handle belongs to the sign-in that got it.
    - **Still to do:** the Agents operation.
 
 ## Consequences

@@ -1250,6 +1250,107 @@ test("T12 an expired snapshot is dropped when the next one is taken", async () =
 	}
 });
 
+test("T12 one person's reads, snapshots and memory are bounded, and never at another's cost", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	const big = "x".repeat(10_000);
+	for (const org of ["big", "small"])
+		await writeProbe(db.sql, org, "actor", "one", org === "big" ? big : "y");
+	// Room for four of the big ones.
+	const engine = new ShapeEngine(db.sql, undefined, undefined, 45_000);
+	const as = (principal: string, signIn = principal) => {
+		const reader = { principal, signIn };
+		const ask = (org: string, query: string, signal?: AbortSignal) =>
+			engine.shape(
+				org,
+				new URL(`http://test/?table=sync_probe&${query}`),
+				signal,
+				reader,
+			);
+		return {
+			ask,
+			start: async (org: string) => {
+				const { headers, status } = await ask(org, "offset=-1");
+				return {
+					status,
+					at: `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`,
+				};
+			},
+		};
+	};
+	const ann = as("ann");
+	const bob = as("bob");
+
+	// A handle belongs to the sign-in that got it, even for the same person.
+	const mine = await bob.start("small");
+	expect((await bob.ask("small", mine.at)).status).toBe(200);
+	for (const other of [ann, as("bob", "another browser")])
+		expect((await other.ask("small", mine.at)).status).toBe(409);
+
+	// Memory: whoever holds the most makes room.
+	const large = [];
+	for (let i = 0; i < 6; i++) large.push(await ann.start("big"));
+	expect(large.map(({ status }) => status)).toEqual(Array(6).fill(200));
+	expect((await ann.ask("big", large[0].at)).status).toBe(409);
+	expect((await ann.ask("big", large[5].at)).status).toBe(200);
+	expect((await bob.ask("small", mine.at)).status).toBe(200);
+	// One that can never fit is refused for good.
+	const tiny = new ShapeEngine(db.sql, undefined, undefined, 5_000);
+	const never = await tiny.shape(
+		"big",
+		new URL("http://test/?table=sync_probe&offset=-1"),
+	);
+	expect(never.status).toBe(413);
+
+	// Count: the one used least recently goes.
+	const cat = as("cat");
+	const many = [];
+	for (let i = 0; i < 8; i++) many.push(await cat.start("small"));
+	expect((await cat.ask("small", many[0].at)).status).toBe(200);
+	await cat.start("small");
+	expect((await cat.ask("small", many[0].at)).status).toBe(200);
+	expect((await cat.ask("small", many[1].at)).status).toBe(409);
+
+	// Live reads: six each, one question to the database for all of them.
+	const live = new AbortController();
+	const at = `${(await ann.start("small")).at}&live=true`;
+	const waiting = Array.from({ length: 6 }, () =>
+		ann.ask("small", at, live.signal),
+	);
+	const over = await ann.ask("small", at);
+	expect(over.status).toBe(429);
+	expect(over.headers.get("retry-after")).toBe("1");
+	expect((await ann.start("small")).status).toBe(200);
+	const other = bob.ask("small", `${mine.at}&live=true`, live.signal);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	const scans = async () => {
+		await db.sql`SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()`;
+		const [{ n }] =
+			await db.sql`SELECT seq_scan + coalesce(idx_scan, 0) AS n FROM pg_stat_user_tables WHERE relname = 'event'`;
+		return Number(n);
+	};
+	const before = await scans();
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	expect(await scans()).toBe(before);
+	// Another org's news wakes nobody here; their own wakes everyone.
+	await writeProbe(db.sql, "big", "actor", "two", "z");
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	await writeProbe(db.sql, "small", "actor", "two", "news");
+	for (const read of [...waiting, other]) {
+		const response = await read;
+		expect(response.status).toBe(200);
+		expect(await response.text()).toContain("news");
+	}
+	// And the places are free again.
+	const again = ann.ask("small", at, live.signal);
+	expect((await again).status).toBe(200);
+});
+
 test("T17 SqlLive owns and closes its PostgreSQL pool", async () => {
 	const { Effect, Exit, Layer, Redacted, Scope } = await import("effect");
 	const { PgClient } = await import("@effect/sql-pg");
@@ -2405,7 +2506,7 @@ test("successful shape requests export principal context on the server span", as
 		(org, headers) =>
 			org === "audited" &&
 			testPrincipalFrom(org, headers.authorization) === "actor-7"
-				? { principal: "actor-7" }
+				? { principal: "actor-7", signIn: headers["x-sign-in"] ?? "one" }
 				: "forbidden",
 		undefined,
 		telemetry.layer,
@@ -2451,6 +2552,25 @@ test("successful shape requests export principal context on the server span", as
 		expect(
 			(deniedSpans[1].attributes as Record<string, unknown>)["error.type"],
 		).toBe("Forbidden");
+		// The engine is told who reads: another sign-in's handle is refused.
+		for (const [signIn, status] of [
+			["one", 200],
+			["two", 409],
+		] as const) {
+			const replay = await web.handler(
+				new Request(
+					`http://test/orgs/audited/v1/shape?table=sync_probe&offset=${response.headers.get("electric-offset")}&handle=${response.headers.get("electric-handle")}`,
+					{
+						headers: {
+							authorization: "Bearer audited actor-7",
+							"x-sign-in": signIn,
+						},
+					},
+				),
+			);
+			expect(replay.status).toBe(status);
+			await replay.text();
+		}
 		// Denied requests must not carry principal identity attributes.
 		expect(
 			(deniedSpans[1].attributes as Record<string, unknown>)[

@@ -23,12 +23,37 @@ import type { Sql } from "postgres";
 import { electricSchema, key, type ProbeRow } from "../../contracts/src/shape";
 import { type ProbePayload, UpcasterRegistry } from "./upcasters";
 
+/** Who is reading: the person, for the limits, and their sign-in, to which a
+ * handle belongs. */
+export type Reader = { readonly principal: string; readonly signIn: string };
+
+// ADR 0021 §5.
+const MAX_READS = 6;
+/** More than the reads that can wait, so that waiting tabs never push each
+ * other out in turns. */
+const MAX_SNAPSHOTS = 8;
+const MAX_BYTES = 64 * 1024 * 1024;
+// What Bun 1.5 was measured to hold beside the text itself, rounded up.
+const ROW_BYTES = 128;
+const KNOWN_BYTES = 64;
+const CURSOR_BYTES = 192;
+// ponytail: an estimate. Text outside Latin-1 can take twice this; rows still
+// being read from the database, and answers being sent, are not counted.
+const text = (value: string | null | undefined) =>
+	Buffer.byteLength(value ?? "");
+
 export class ShapeEngine {
 	afterProjectionRead?: () => Promise<void>;
+	/** Reads under way per person, live ones counted apart: tabs that wait must
+	 * not keep the next one from loading. */
+	private reads = new Map<string, number>();
+	/** Least recently used first. */
 	private snapshots = new Map<
 		string,
 		{
 			org: string;
+			reader: Reader | undefined;
+			bytes: number;
 			rows: ProbeRow[];
 			boundary: string;
 			expires: number;
@@ -41,9 +66,67 @@ export class ShapeEngine {
 		private sql: Sql,
 		private upcasters = new UpcasterRegistry(),
 		private telemetry?: (entry: { org: string; log: string }) => void,
+		private maxBytes = MAX_BYTES,
 	) {}
+	/** Makes room, and never at the cost of someone who holds less: whoever
+	 * holds the most loses the one they used least recently. That client starts over. */
+	private shed(reader: Reader | undefined) {
+		const own = [...this.snapshots].filter(
+			([, held]) => reader && held.reader?.principal === reader.principal,
+		);
+		for (const [handle] of own.slice(0, -MAX_SNAPSHOTS))
+			this.snapshots.delete(handle);
+		for (;;) {
+			let total = 0;
+			let most = 0;
+			const people = new Map<string | undefined, number>();
+			for (const { bytes, reader } of this.snapshots.values()) {
+				total += bytes;
+				const held = (people.get(reader?.principal) ?? 0) + bytes;
+				people.set(reader?.principal, held);
+				most = Math.max(most, held);
+			}
+			if (total <= this.maxBytes) return;
+			for (const [handle, { reader }] of this.snapshots)
+				if (people.get(reader?.principal) === most) {
+					this.snapshots.delete(handle);
+					break;
+				}
+		}
+	}
+	/** Live reads waiting per org, and the org's last event each was told of.
+	 * One query asks for all of them. */
+	private waiting = new Map<
+		string,
+		{ seq?: string; wake: Set<(error?: unknown) => void> }
+	>();
+	private watching = false;
+	private async watch() {
+		if (this.watching) return;
+		this.watching = true;
+		while (this.waiting.size) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const orgs = [...this.waiting.keys()];
+			if (!orgs.length) break;
+			try {
+				const rows = await this
+					.sql`SELECT org,seq::text FROM org_event_counter WHERE org = ANY(${orgs})`;
+				for (const { org, seq } of rows) {
+					const entry = this.waiting.get(org);
+					if (!entry || entry.seq === seq) continue;
+					entry.seq = seq;
+					for (const wake of [...entry.wake]) wake();
+				}
+			} catch (error) {
+				for (const { wake } of [...this.waiting.values()])
+					for (const fail of [...wake]) fail(error);
+			}
+		}
+		this.watching = false;
+	}
+
 	shapeEffect = Effect.fn("Sync.shape")(
-		(org: string, url: URL, signal?: AbortSignal) => {
+		(org: string, url: URL, signal?: AbortSignal, reader?: Reader) => {
 			const self = this;
 			return Effect.gen(function* () {
 				const log = url.searchParams.get("log");
@@ -62,7 +145,9 @@ export class ShapeEngine {
 							org,
 							url,
 							signal ? AbortSignal.any([signal, fiberSignal]) : fiberSignal,
-							(pageUrl) => runEffect(services, self.pageEffect(org, pageUrl)),
+							(pageUrl) =>
+								runEffect(services, self.pageEffect(org, pageUrl, reader)),
+							reader,
 						),
 					catch: (cause) => cause,
 				});
@@ -84,22 +169,33 @@ export class ShapeEngine {
 			});
 		},
 	);
-	shape(org: string, url: URL, signal?: AbortSignal): Promise<Response> {
-		return runEffect(Context.empty(), this.shapeEffect(org, url, signal));
+	shape(
+		org: string,
+		url: URL,
+		signal?: AbortSignal,
+		reader?: Reader,
+	): Promise<Response> {
+		return runEffect(
+			Context.empty(),
+			this.shapeEffect(org, url, signal, reader),
+		);
 	}
-	private pageEffect(org: string, url: URL) {
+	private pageEffect(org: string, url: URL, reader?: Reader) {
 		const offset = url.searchParams.get("offset") ?? "-1";
 		const held = this.snapshots.get(url.searchParams.get("handle") ?? "");
-		// Another org's handle is refused below; its position stays out of
-		// this org's trace too.
-		const snapshot = held?.org === org ? held : undefined;
+		// Another's handle is refused below; its position stays out of this
+		// trace too.
+		const snapshot =
+			held?.org === org && held.reader?.signIn === reader?.signIn
+				? held
+				: undefined;
 		const decoded = snapshot?.cursors.get(offset) ?? offset;
 		const initial = decoded === "-1" || decoded.startsWith("s:");
 		return Effect.fn(
 			initial ? "stellarc.shape.snapshot" : "stellarc.shape.tail",
 		)(() =>
 			Effect.tryPromise({
-				try: () => this.page(org, url),
+				try: () => this.page(org, url, reader),
 				catch: (cause) => cause,
 			}).pipe(
 				Effect.tap((response) =>
@@ -123,7 +219,31 @@ export class ShapeEngine {
 		)();
 	}
 	private async runShape(
-		_org: string,
+		org: string,
+		url: URL,
+		signal: AbortSignal | undefined,
+		page: (pageUrl: URL) => Promise<Response>,
+		reader: Reader | undefined,
+	): Promise<Response> {
+		if (!reader) return this.readShape(org, url, signal, page);
+		const person = `${url.searchParams.get("live") === "true" ? "live" : "load"} ${reader.principal}`;
+		const reads = this.reads.get(person) ?? 0;
+		if (reads >= MAX_READS)
+			return new Response(null, {
+				status: 429,
+				headers: { "retry-after": "1", "cache-control": "no-store" },
+			});
+		this.reads.set(person, reads + 1);
+		try {
+			return await this.readShape(org, url, signal, page);
+		} finally {
+			const left = (this.reads.get(person) ?? 1) - 1;
+			if (left) this.reads.set(person, left);
+			else this.reads.delete(person);
+		}
+	}
+	private async readShape(
+		org: string,
 		url: URL,
 		signal: AbortSignal | undefined,
 		page: (pageUrl: URL) => Promise<Response>,
@@ -135,39 +255,67 @@ export class ShapeEngine {
 		if (!q.get("handle") || !q.get("offset") || q.get("offset") === "-1")
 			return new Response(null, { status: 400 });
 		const deadline = Date.now() + 20000;
-		while (true) {
-			signal?.throwIfAborted();
-			const response = await page(url);
-			response.headers.set("electric-cursor", crypto.randomUUID());
-			if (response.status !== 200) return response;
-			const messages = (await response.clone().json()) as Array<{
-				headers: { operation?: string };
-			}>;
-			if (
-				messages.some((message) => message.headers.operation) ||
-				response.headers.get("electric-offset") !== q.get("offset")
-			)
-				return response;
-			if (Date.now() >= deadline)
-				return new Response(null, { status: 204, headers: response.headers });
-			await new Promise<void>((resolve, reject) => {
-				const finish = () => {
-					signal?.removeEventListener("abort", abort);
-					resolve();
-				};
-				const timer = setTimeout(finish, Math.min(100, deadline - Date.now()));
-				const abort = () => {
-					clearTimeout(timer);
-					signal?.removeEventListener("abort", abort);
-					reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-				};
-				signal?.addEventListener("abort", abort, { once: true });
-				if (signal?.aborted) abort();
-			});
+		const entry = this.waiting.get(org) ?? { wake: new Set() };
+		this.waiting.set(org, entry);
+		// Counted as waiting from before the first look, so that nothing
+		// committed after it goes unnoticed.
+		let news = false;
+		let failed: { error: unknown } | undefined;
+		let resume = () => {};
+		const wake = (error?: unknown) => {
+			news = true;
+			if (error) failed = { error };
+			resume();
+		};
+		entry.wake.add(wake);
+		void this.watch();
+		try {
+			while (true) {
+				signal?.throwIfAborted();
+				if (failed) throw failed.error;
+				news = false;
+				const response = await page(url);
+				response.headers.set("electric-cursor", crypto.randomUUID());
+				if (response.status !== 200) return response;
+				const messages = (await response.clone().json()) as Array<{
+					headers: { operation?: string };
+				}>;
+				if (
+					messages.some((message) => message.headers.operation) ||
+					response.headers.get("electric-offset") !== q.get("offset")
+				)
+					return response;
+				if (!news)
+					await new Promise<void>((resolve, reject) => {
+						const finish = (settle: () => void) => () => {
+							clearTimeout(timer);
+							signal?.removeEventListener("abort", abort);
+							settle();
+						};
+						const abort = finish(() =>
+							reject(
+								signal?.reason ?? new DOMException("Aborted", "AbortError"),
+							),
+						);
+						resume = finish(resolve);
+						const timer = setTimeout(resume, deadline - Date.now());
+						signal?.addEventListener("abort", abort, { once: true });
+						if (signal?.aborted) abort();
+					});
+				if (!news && Date.now() >= deadline)
+					return new Response(null, { status: 204, headers: response.headers });
+			}
+		} finally {
+			entry.wake.delete(wake);
+			if (!entry.wake.size) this.waiting.delete(org);
 		}
 	}
 
-	private async page(org: string, url: URL): Promise<Response> {
+	private async page(
+		org: string,
+		url: URL,
+		reader?: Reader,
+	): Promise<Response> {
 		const q = url.searchParams;
 		const allowed = new Set([
 			"table",
@@ -203,6 +351,17 @@ export class ShapeEngine {
 						await tx`SELECT seq::text FROM org_event_counter WHERE org=${org}`;
 					return {
 						org,
+						reader,
+						bytes: rows.reduce(
+							(sum, row) =>
+								sum +
+								ROW_BYTES +
+								text(row.org) +
+								text(row.id) +
+								text(row.value) +
+								text(row.last_seq),
+							0,
+						),
 						rows: [...rows],
 						boundary: counter?.seq ?? "0",
 						expires: Date.now() + 300000,
@@ -212,7 +371,6 @@ export class ShapeEngine {
 				},
 			);
 			// An expired snapshot is never served again, so its rows go.
-			// ponytail: no cap on live ones; add one before public traffic.
 			for (const [old, { expires }] of this.snapshots)
 				if (expires < Date.now()) this.snapshots.delete(old);
 			handle = crypto.randomUUID();
@@ -225,18 +383,23 @@ export class ShapeEngine {
 			"cache-control": "no-store",
 			"electric-handle": handle,
 		});
-		if (!snapshot || snapshot.org !== org || snapshot.expires < Date.now())
-			return Response.json([{ headers: { control: "must-refetch" } }], {
+		const startOver = () =>
+			Response.json([{ headers: { control: "must-refetch" } }], {
 				status: 409,
 				headers,
 			});
+		if (
+			!snapshot ||
+			snapshot.org !== org ||
+			snapshot.reader?.signIn !== reader?.signIn ||
+			snapshot.expires < Date.now()
+		)
+			return startOver();
+		this.snapshots.delete(handle);
+		this.snapshots.set(handle, snapshot);
 		if (offset !== "-1") {
 			const decoded = snapshot.cursors.get(offset);
-			if (!decoded)
-				return Response.json([{ headers: { control: "must-refetch" } }], {
-					status: 409,
-					headers,
-				});
+			if (!decoded) return startOver();
 			offset = decoded;
 		}
 		const messages: unknown[] = [];
@@ -265,7 +428,7 @@ export class ShapeEngine {
 			// replays stay byte-identical.
 			// TODO(ADR 0007): this probe-fixture scheme stores one row-id
 			// Set per issued tail cursor — O(rows × cursors) per snapshot,
-			// bounded only by the 5-minute expiry. Fine for the fixture;
+			// bounded by the expiry and MAX_BYTES. Fine for the fixture;
 			// the real engine needs a compact representation (e.g. one
 			// shared set plus per-cursor deltas, or deriving known-ness
 			// from the snapshot boundary instead of accumulating it).
@@ -323,6 +486,8 @@ export class ShapeEngine {
 			}
 			// The issued cursor for this page carries the row set a client
 			// holds after applying it, so the next tail page labels correctly.
+			if (!snapshot.known.has(next))
+				for (const id of known) snapshot.bytes += KNOWN_BYTES + text(id);
 			snapshot.known.set(next, known);
 		}
 		if (!next.startsWith("s:") && caughtUp) {
@@ -335,7 +500,21 @@ export class ShapeEngine {
 		if (!token) {
 			token = `${BigInt(`0x${crypto.randomUUID().replaceAll("-", "")}`)}_0`;
 			snapshot.cursors.set(token, next);
+			snapshot.bytes += CURSOR_BYTES;
 		}
+		this.shed(reader);
+		if (!this.snapshots.has(handle))
+			return q.get("offset") !== "-1"
+				? startOver()
+				: // Told to start over, this one would do so forever. One that
+					// can never fit must not be tried again at all.
+					Response.json(
+						{ _tag: "Unavailable", message: "Service unavailable" },
+						{
+							status: snapshot.bytes > this.maxBytes ? 413 : 503,
+							headers: { "cache-control": "no-store" },
+						},
+					);
 		headers.set("electric-offset", token);
 		return Response.json(messages, { headers });
 	}

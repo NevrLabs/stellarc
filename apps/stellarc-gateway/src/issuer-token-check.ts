@@ -25,6 +25,7 @@ import {
 	AuthzLive,
 	authzIssuer,
 	KERNEL_APP,
+	kernelIssuer,
 } from "../../../packages/domain/src/authz";
 import { writeProbe } from "../../../packages/domain/src/index";
 import { ShapeEngine } from "../../../packages/sync/src/index";
@@ -4708,7 +4709,7 @@ try {
 				);
 			// As in production, but answers are reused for 2 s, not 60.
 			const reuseMs = 2000;
-			const tokens = issuerTokens(configured, issuerFetch, {
+			const tokens = kernelIssuer(configured, issuerFetch, {
 				decisionTtlMs: reuseMs,
 			});
 			const authz = Effect.runSync(
@@ -4899,7 +4900,7 @@ try {
 				clientId: kernel.client_id,
 				clientSecret: kernel.client_secret,
 			};
-			const tokens = issuerTokens(configured, issuerFetch);
+			const tokens = kernelIssuer(configured, issuerFetch);
 			const browserSide = browserSignIn(kernelOrigin, configured, tokens);
 			const authz = Effect.runSync(
 				Authz.pipe(Effect.provide(authzIssuer(tokens, browserSide))),
