@@ -171,6 +171,12 @@ What it ends, and the page says so:
 With "this app only", the page says "You are still signed in to Stellarc Auth",
 because the next "Sign in" needs no password.
 
+The browser has one session cookie, so with "this app only" a second tab that signs
+in while a sign-out is under way can lose its new cookie to the late answer, or have
+its new key ended by a retry meant for the old one. The key left behind works until
+the browser's sign-in at Stellarc Auth ends. The web app (slice 4) therefore offers no
+sign-in, in any tab, while a sign-out is unanswered or unconfirmed.
+
 The web app tells its other tabs to clear too, and closes open app frames. It does
 the same when the signed-in person changes. To switch account, sign out first.
 

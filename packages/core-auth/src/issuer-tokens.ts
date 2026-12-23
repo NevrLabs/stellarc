@@ -799,9 +799,8 @@ export function issuerTokens(
 		},
 		/** Aborts when this key is signed out here. */
 		ending(key: string): AbortSignal {
-			const current = endings.get(key);
-			if (current) return current.signal;
-			const controller = new AbortController();
+			// Remembered again on every use, so the oldest is the least used.
+			const controller = endings.get(key) ?? new AbortController();
 			remember(endings, key, controller);
 			return controller.signal;
 		},
@@ -834,6 +833,7 @@ export function issuerTokens(
 				)
 					throw unavailable();
 				settled(true);
+				if (expires_at * 1000 <= Date.now()) throw invalid();
 				return {
 					id: subject,
 					name,

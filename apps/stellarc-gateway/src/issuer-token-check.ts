@@ -4809,7 +4809,8 @@ try {
 				tokens.resetCaches();
 				const decided = issuerCalls.decision;
 				const live = read("globex", kim, `${at}&live=true`);
-				while (issuerCalls.decision === decided) await Bun.sleep(5);
+				// Until the answer is in, not just asked for.
+				while (!tokens.cacheSize()) await Bun.sleep(5);
 				await ownerAuth`DELETE FROM member WHERE "userId" = 'kim'`;
 				const within = await read("globex", kim);
 				assert.equal(within.response.status, 200, "inside the window");
@@ -5330,6 +5331,21 @@ try {
 				});
 				assert.ok(held && typeof held === "object");
 				secrets.push(held.key);
+
+				// An answer that ran out on its way is no sign-in.
+				const stale = issuerTokens(configured, async (input, init) => {
+					const r = await issuerFetch(input, init);
+					return String(input).endsWith("/v1/decisions/orgs")
+						? Response.json({ ...(await body(r)), expires_at: 1 })
+						: r;
+				});
+				await assert.rejects(stale.person(held), { status: 401 });
+				// A key in use keeps its signal, however many others come by.
+				const signal = stale.ending("in use");
+				for (let i = 0; i < 1023; i++) stale.ending(`other ${i}`);
+				stale.ending("in use");
+				stale.ending("one more");
+				assert.equal(stale.ending("in use"), signal, "still the same signal");
 				const seen = kernelTraces();
 				assert.ok(seen.includes("/orgs/:org/v1/shape"), "traces were taken");
 				for (const secret of secrets) {
