@@ -23,6 +23,7 @@ const TASK = {
 	id: "t1",
 	org: "acme",
 	attempt: 1,
+	claimGen: 1,
 	prompt: "echo PONG",
 	subjectRef: null,
 	leaseMs: 60_000,

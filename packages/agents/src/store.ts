@@ -39,6 +39,11 @@ import {
 
 export const PLUGIN = "agents";
 export const DEFAULT_LEASE_MS = 60_000;
+/** NEVR-983: how long a delivery saga may recycle — the attempt's first
+ * claim, its redeliveries, reaper requeues — before the task fails with the
+ * named terminal platform.delivery_failed. Ten minutes: many claim cycles,
+ * far past any healthy claim→start latency. */
+export const DEFAULT_DELIVERY_WINDOW_MS = 600_000;
 
 const tasksClaimed = Metric.counter("stellarc_agent_tasks_claimed_total");
 const tasksFinished = Metric.counter("stellarc_agent_tasks_finished_total");
@@ -697,6 +702,11 @@ async function recordAttemptPushes(
  *   rework defect the chain exists to prevent.
  * - platform.node_error — node-side fault; every item was seam-validated
  *   before it persisted.
+ * - platform.delivery_failed — the claim never reached the node under any
+ *   generation of the attempt (NEVR-983): nothing ran on the dead attempt,
+ *   and a delivery fault consecutive to a resumed attempt must not drop the
+ *   chain's earlier attempts (same admission rationale as
+ *   harness_unavailable).
  * - platform.protocol_error — HELD OUT: a harness violating the protocol
  *   mid-stream deserves one real case as evidence before admission, and
  *   the attribution race already moves most exits to harness_exited.
@@ -709,6 +719,7 @@ export const RESUMABLE_FAILURE_CODES: ReadonlySet<string> = new Set([
 	"platform.harness_exited",
 	"platform.harness_unavailable",
 	"platform.node_error",
+	"platform.delivery_failed",
 ]);
 
 /** Kinds the resume payload can carry. usage/config are plane bookkeeping and
@@ -862,10 +873,152 @@ async function unparkPassing(
 	return requeued;
 }
 
+/** Named terminal failure for a task the plane could not deliver (NEVR-983):
+ * the bounded end of a delivery saga — the task never started under any
+ * generation, and the delivery window elapsed. Same shape as every other
+ * terminal failure: row failed, lease cleared, task-finished event. */
+async function failUndelivered(
+	tx: TransactionSql,
+	row: Row,
+	actor: string,
+): Promise<void> {
+	await tx`UPDATE agent_task SET status='failed', lease_until=NULL, permission_decision=NULL,
+    failure_code='platform.delivery_failed', failure_message='task could not be delivered to its node',
+    updated_at=now() WHERE id=${row.id}`;
+	await appendEvents(tx, row.org, actor, [
+		{
+			type: "task-finished",
+			payload: {
+				id: row.id,
+				attempt: row.attempt,
+				outcome: "failed",
+				failureCode: "platform.delivery_failed",
+			},
+		},
+	]);
+}
+
+/** The claim response body: everything the node needs to drive the harness,
+ * plus the claim generation its reports must carry (NEVR-983). Shared by the
+ * fresh-claim and redelivery paths so a redelivered descriptor is exactly
+ * what the lost response would have carried — same attempt, same resume. */
+async function taskDescriptor(
+	tx: TransactionSql,
+	claimed: Row,
+	leaseMs: number,
+	resume: TaskResume | undefined,
+): Promise<TaskDescriptor> {
+	const [a] = await tx`SELECT * FROM agent WHERE id=${claimed.agent_id}`;
+	const ag = agent(a);
+	return {
+		id: claimed.id,
+		org: claimed.org,
+		attempt: claimed.attempt,
+		claimGen: claimed.claim_gen,
+		prompt: claimed.prompt,
+		subjectRef: claimed.subject_ref ?? null,
+		leaseMs,
+		...(resume ? { resume } : {}),
+		agent: {
+			id: ag.id,
+			name: ag.name,
+			harness: ag.harness,
+			model: ag.model,
+			instructions: ag.instructions,
+			mcpServers: ag.mcpServers,
+			permissionPolicy: ag.permissionPolicy,
+		},
+	};
+}
+
+/** Walk the resume chain (NEVR-415; codes widened NEVR-462) backwards from a
+ * dead attempt through each attempt's resumed_from marker, stopping at the
+ * chain's fresh root — an attempt that never resumed. Attempts outside the
+ * chain have no marker, so their stale context never rides a replay. Shared
+ * by the fresh-claim gate (dead attempt = the queued row's attempt) and the
+ * redelivery path (dead attempt = the live row's resumed_from_attempt — the
+ * same chain the lost response carried), capped to the replay budget. */
+async function buildResume(
+	tx: TransactionSql,
+	taskId: string,
+	fromAttempt: number,
+	failureCode: FailureCode,
+): Promise<TaskResume> {
+	const rows =
+		await tx`SELECT attempt,seq,kind,body,occurred_at FROM agent_task_item
+      WHERE task_id=${taskId} AND attempt<=${fromAttempt} ORDER BY attempt,seq`;
+	const byAttempt = new Map<number, ResumeItem[]>();
+	for (const r of rows as Row[]) {
+		const list = byAttempt.get(r.attempt) ?? [];
+		list.push({
+			seq: r.seq,
+			kind: r.kind,
+			body: r.body,
+			occurredAt: iso(r.occurred_at) as string,
+		});
+		byAttempt.set(r.attempt, list);
+	}
+	const chain: ResumeItem[] = [];
+	const linked = new Set<number>();
+	for (
+		let cursor: number | undefined = fromAttempt;
+		cursor !== undefined && !linked.has(cursor);
+	) {
+		const attemptItems = byAttempt.get(cursor);
+		if (!attemptItems) break;
+		linked.add(cursor);
+		chain.unshift(...attemptItems);
+		const marker = attemptItems.find((i) => i.kind === "resumed_from");
+		const prior = marker
+			? Number(
+					((marker.body ?? {}) as { resumedFromAttempt?: unknown })
+						.resumedFromAttempt,
+				)
+			: Number.NaN;
+		cursor =
+			Number.isInteger(prior) && prior >= 1 && prior < cursor
+				? prior
+				: undefined;
+	}
+	const capped = capReplayItems(chain);
+	return {
+		fromAttempt,
+		failureCode,
+		items: capped.items,
+		omitted: capped.omitted,
+	};
+}
+
+/** Rebuild the resume payload a redelivered claim must carry (NEVR-983): the
+ * node never received the original response, so it must get the SAME resume
+ * the fresh claim computed — same chain, same failure code. The code is
+ * re-read from the task-resumed event the original claim wrote in its own
+ * transaction: the claim itself cleared the row's failure_code, and that
+ * event is the durable record of which resumable code seeded this attempt.
+ * No marker or unreadable code ⇒ no resume — the node cold-starts, which is
+ * today's behavior for every redelivery-free path. */
+async function redeliveryResume(
+	tx: TransactionSql,
+	row: Row,
+): Promise<TaskResume | undefined> {
+	const fromAttempt = row.resumed_from_attempt;
+	if (fromAttempt == null) return undefined;
+	const [ev] =
+		await tx`SELECT payload->>'failureCode' AS failure_code FROM event
+      WHERE org=${row.org} AND plugin_type='agents:task-resumed'
+        AND payload->>'id'=${row.id} AND (payload->>'attempt')::int=${row.attempt}
+      ORDER BY seq DESC LIMIT 1`;
+	const code = (ev as Row | undefined)?.failure_code;
+	if (typeof code !== "string" || !RESUMABLE_FAILURE_CODES.has(code))
+		return undefined;
+	return buildResume(tx, row.id, Number(fromAttempt), code as FailureCode);
+}
+
 export class AgentStore {
 	constructor(
 		private readonly sql: Sql,
 		private readonly leaseMs = DEFAULT_LEASE_MS,
+		private readonly deliveryWindowMs = DEFAULT_DELIVERY_WINDOW_MS,
 	) {}
 
 	// ── nodes ────────────────────────────────────────────────────────────────
@@ -1246,30 +1399,63 @@ export class AgentStore {
 
 	// ── tasks (node side) ────────────────────────────────────────────────────
 	/** Return expired leases to the queue (platform fault) or fail them out,
-	 * and resume tasks parked by an exhausted budget whose window rolled over. */
+	 * and resume tasks parked by an exhausted budget whose window rolled
+	 * over. */
 	reapExpired() {
+		const leaseMs = this.leaseMs;
+		const deliveryWindowMs = this.deliveryWindowMs;
 		return txn(this.sql, "reapExpired", async (tx) => {
 			// needs_permission keeps its lease only while the holding node
 			// heartbeats; a node that went dark mid-park loses the held session,
 			// so expiry requeues (fresh attempt) like any platform fault.
-			const expired =
-				await tx`SELECT * FROM agent_task WHERE status IN ('claimed','running','needs_permission') AND lease_until < now() FOR UPDATE SKIP LOCKED`;
+			// NEVR-983: the agent_node join adds two facts per expired row —
+			// whether the holding node is still alive (it claimed or
+			// heartbeated within the lease grace), and whether a never-started
+			// claim has been recyclable past the delivery window. A STARTED
+			// run (running/needs_permission) keeps today's semantics untouched.
+			const expired = await tx`SELECT t.*,
+          (nd.last_seen_at >= now() - ${`${leaseMs} milliseconds`}::interval) AS node_alive,
+          (t.status = 'claimed' AND t.first_claimed_at IS NOT NULL
+            AND t.first_claimed_at < now() - ${`${deliveryWindowMs} milliseconds`}::interval) AS past_delivery_window
+          FROM agent_task t JOIN agent_node nd ON nd.id = t.node_id
+          WHERE t.status IN ('claimed','running','needs_permission') AND t.lease_until < now()
+          FOR UPDATE OF t SKIP LOCKED`;
 			for (const r of expired) {
+				// Bounded delivery (NEVR-983): a task that never started and
+				// has been recyclable for a full delivery window ends here with
+				// the named terminal failure — never another recycle, never
+				// three phantom lease faults.
+				if (r.past_delivery_window) {
+					await failUndelivered(tx, r, "plane");
+					continue;
+				}
 				const retry = r.attempt < r.max_attempts;
+				// Attribution (NEVR-983): a never-started claim whose node is
+				// ALIVE — still claiming, or heartbeating a sibling task while
+				// this claim sat undelivered — names the delivery loss, never
+				// "Node stopped heartbeating" for a node that is demonstrably
+				// beating. A genuinely dark node keeps today's code and message.
+				const deliveryLoss = r.status === "claimed" && r.node_alive === true;
+				const failureCode = deliveryLoss
+					? "platform.delivery_failed"
+					: "platform.lease_expired";
+				const failureMessage = deliveryLoss
+					? "Claim was never delivered to the node"
+					: "Node stopped heartbeating";
 				await tx`UPDATE agent_task SET status=${retry ? "queued" : "failed"}, lease_until=NULL,
-				permission_decision=NULL,
-				failure_code='platform.lease_expired', failure_message='Node stopped heartbeating', updated_at=now()
-				WHERE id=${r.id}`;
+          permission_decision=NULL,
+          failure_code=${failureCode}, failure_message=${failureMessage}, updated_at=now()
+          WHERE id=${r.id}`;
 				// A requeue from needs_permission abandons the parked attempt:
 				// settle its pending approval as cancelled so the audit trail
 				// never shows a request still awaiting an answer (the new
 				// attempt, if the harness re-requests, creates its own item).
 				if (r.status === "needs_permission") {
 					await tx`UPDATE agent_task_item
-						SET body = jsonb_set(body, '{status}', '"cancelled"', true)
-						|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', 'plane')
-						WHERE org=${r.org} AND task_id=${r.id}
-						AND kind='approval' AND body->>'status'='pending'`;
+              SET body = jsonb_set(body, '{status}', '"cancelled"', true)
+              || jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', 'plane')
+              WHERE org=${r.org} AND task_id=${r.id}
+              AND kind='approval' AND body->>'status'='pending'`;
 				}
 				await appendEvents(tx, r.org, "plane", [
 					{
@@ -1278,13 +1464,13 @@ export class AgentStore {
 							? {
 									id: r.id,
 									attempt: r.attempt,
-									failureCode: "platform.lease_expired",
+									failureCode,
 								}
 							: {
 									id: r.id,
 									attempt: r.attempt,
 									outcome: "failed",
-									failureCode: "platform.lease_expired",
+									failureCode,
 								},
 					},
 				]);
@@ -1297,10 +1483,66 @@ export class AgentStore {
 		});
 	}
 
-	claimOnce(n: NodeRow) {
+	claimOnce(n: NodeRow, heldTaskIds?: ReadonlyArray<string>) {
 		const leaseMs = this.leaseMs;
+		const deliveryWindowMs = this.deliveryWindowMs;
 		return txn(this.sql, "claim", async (tx) => {
 			await tx`UPDATE agent_node SET last_seen_at=now() WHERE id=${n.id}`;
+			// Redelivery (NEVR-983, Multica #12061 / MUL-10604 pattern): a
+			// claim commits before the node has received anything, so this
+			// node's claimed-but-unheld tasks — responses it never got — are
+			// redelivered HERE, on the very next claim, before any queued task
+			// is handed out. Redelivery bumps the claim generation (a late
+			// start/items/finish/report from the old generation loses its CAS
+			// in owned()) and refreshes the lease, but never burns an attempt:
+			// the node never ran it. heldTaskIds === undefined means the node
+			// reports nothing (a pre-NEVR-983 binary, or a list the plane
+			// refused to parse) — recovery is disabled for that claim and the
+			// lease reaper is the fallback, exactly as before; an EMPTY list is
+			// a valid report ("I hold nothing") and redelivers every unheld
+			// claim. The archived-agent join mirrors the queue scan: a task
+			// whose agent was archived mid-claim is left to the reaper, never
+			// re-run behind the archive's back.
+			if (heldTaskIds !== undefined) {
+				for (let scan = 0; scan < 20; scan++) {
+					const [row] = await tx`SELECT t.*, (t.first_claimed_at IS NOT NULL
+              AND t.first_claimed_at < now() - ${`${deliveryWindowMs} milliseconds`}::interval) AS past_delivery_window
+              FROM agent_task t JOIN agent a ON a.id=t.agent_id
+              WHERE t.status='claimed' AND t.node_id=${n.id} AND NOT (t.id = ANY(${heldTaskIds}))
+                AND a.archived_at IS NULL
+              ORDER BY t.created_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
+					if (!row) break;
+					// Bounded delivery: a task undeliverable for a full window
+					// ends with the named terminal failure — never another
+					// recycle, never phantom attempts.
+					if (row.past_delivery_window) {
+						await failUndelivered(tx, row, `node:${n.id}`);
+						continue;
+					}
+					const [redelivered] =
+						await tx`UPDATE agent_task SET claim_gen=claim_gen+1,
+              lease_until=now() + ${`${leaseMs} milliseconds`}::interval,
+              first_claimed_at=COALESCE(first_claimed_at, now()), updated_at=now()
+              WHERE id=${row.id} RETURNING *`;
+					await appendEvents(tx, n.org, `node:${n.id}`, [
+						{
+							type: "task-redelivered",
+							payload: {
+								id: redelivered.id,
+								attempt: redelivered.attempt,
+								nodeId: n.id,
+								claimGen: redelivered.claim_gen,
+							},
+						},
+					]);
+					return await taskDescriptor(
+						tx,
+						redelivered,
+						leaseMs,
+						await redeliveryResume(tx, redelivered),
+					);
+				}
+			}
 			// Park budget-blocked tasks (no attempt burn, no failure_code) and
 			// keep scanning; bound the work per call, the claim loop retries.
 			for (let scan = 0; scan < 20; scan++) {
@@ -1343,10 +1585,18 @@ export class AgentStore {
 					RESUMABLE_FAILURE_CODES.has(row.failure_code)
 						? row.attempt
 						: null;
+				// claim_gen/first_claimed_at (NEVR-983): every fresh claim bumps the
+				// generation — fencing any late report from an older one — and
+				// RESETS the delivery-saga anchor: the window bounds THIS attempt's
+				// delivery (first claim + redeliveries), never the task's lifetime,
+				// so an attempt that ran nine minutes and was requeued gets a fresh
+				// window on its next claim. Redeliveries bump the generation without
+				// touching attempt or the anchor.
 				const [claimed] =
 					await tx`UPDATE agent_task SET status='claimed', attempt=attempt+1, node_id=${n.id},
-					lease_until=now() + ${`${leaseMs} milliseconds`}::interval, failure_code=NULL, failure_message=NULL,
-					permission_decision=NULL, resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
+				claim_gen=claim_gen+1, first_claimed_at=now(),
+				lease_until=now() + ${`${leaseMs} milliseconds`}::interval, failure_code=NULL, failure_message=NULL,
+				permission_decision=NULL, resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
@@ -1358,60 +1608,13 @@ export class AgentStore {
 				// cleared it.
 				let resume: TaskResume | undefined;
 				if (resumingFrom !== null) {
-					const rows =
-						await tx`SELECT attempt,seq,kind,body,occurred_at FROM agent_task_item
-							WHERE task_id=${row.id} AND attempt<=${row.attempt} ORDER BY attempt,seq`;
-					const byAttempt = new Map<number, ResumeItem[]>();
-					for (const r of rows as Row[]) {
-						const list = byAttempt.get(r.attempt) ?? [];
-						list.push({
-							seq: r.seq,
-							kind: r.kind,
-							body: r.body,
-							occurredAt: iso(r.occurred_at) as string,
-						});
-						byAttempt.set(r.attempt, list);
-					}
-					// Walk the chain backwards from the dead attempt through
-					// each attempt's resumed_from marker, stopping at the
-					// chain's fresh root — an attempt that never resumed.
-					// Attempts outside the chain (an agent_error retry, a
-					// fresh start after a completion) have no marker, so their
-					// stale context never rides a replay.
-					const chain: ResumeItem[] = [];
-					const linked = new Set<number>();
-					for (
-						let cursor: number | undefined = row.attempt;
-						cursor !== undefined && !linked.has(cursor);
-					) {
-						const attemptItems = byAttempt.get(cursor);
-						if (!attemptItems) break;
-						linked.add(cursor);
-						chain.unshift(...attemptItems);
-						const marker = attemptItems.find((i) => i.kind === "resumed_from");
-						const prior = marker
-							? Number(
-									(
-										(marker.body ?? {}) as {
-											resumedFromAttempt?: unknown;
-										}
-									).resumedFromAttempt,
-								)
-							: Number.NaN;
-						cursor =
-							Number.isInteger(prior) && prior >= 1 && prior < cursor
-								? prior
-								: undefined;
-					}
-					const capped = capReplayItems(chain);
-					resume = {
-						fromAttempt: row.attempt,
-						failureCode: row.failure_code as FailureCode,
-						items: capped.items,
-						omitted: capped.omitted,
-					};
+					resume = await buildResume(
+						tx,
+						row.id,
+						row.attempt,
+						row.failure_code as FailureCode,
+					);
 				}
-				const [a] = await tx`SELECT * FROM agent WHERE id=${claimed.agent_id}`;
 				await appendEvents(tx, n.org, `node:${n.id}`, [
 					{
 						type: "task-claimed",
@@ -1433,26 +1636,7 @@ export class AgentStore {
 							]
 						: []),
 				]);
-				const ag = agent(a);
-				const descriptor: TaskDescriptor = {
-					id: claimed.id,
-					org: claimed.org,
-					attempt: claimed.attempt,
-					prompt: claimed.prompt,
-					subjectRef: claimed.subject_ref ?? null,
-					leaseMs,
-					...(resume ? { resume } : {}),
-					agent: {
-						id: ag.id,
-						name: ag.name,
-						harness: ag.harness,
-						model: ag.model,
-						instructions: ag.instructions,
-						mcpServers: ag.mcpServers,
-						permissionPolicy: ag.permissionPolicy,
-					},
-				};
-				return descriptor;
+				return await taskDescriptor(tx, claimed, leaseMs, resume);
 			}
 			return null;
 		}).pipe(
@@ -1460,25 +1644,42 @@ export class AgentStore {
 		);
 	}
 
-	/** Long-poll claim: wait up to waitMs for a task routed to this node. */
-	claim(n: NodeRow, waitMs: number) {
+	/** Long-poll claim: wait up to waitMs for a task routed to this node.
+	 * heldTaskIds (NEVR-983), when the node reports one, enables redelivery of
+	 * this node's claims it never received — see claimOnce. */
+	claim(n: NodeRow, waitMs: number, heldTaskIds?: ReadonlyArray<string>) {
 		const self = this;
 		return Effect.gen(function* () {
 			yield* self.reapExpired();
 			const deadline = Date.now() + waitMs;
 			for (;;) {
-				const d = yield* self.claimOnce(n);
+				const d = yield* self.claimOnce(n, heldTaskIds);
 				if (d || Date.now() >= deadline) return d;
 				yield* Effect.sleep(Math.min(250, Math.max(0, deadline - Date.now())));
 			}
 		});
 	}
 
-	private owned(tx: TransactionSql, n: NodeRow, id: string, attempt: number) {
+	private owned(
+		tx: TransactionSql,
+		n: NodeRow,
+		id: string,
+		attempt: number,
+		claimGen?: number,
+	) {
 		return tx`SELECT * FROM agent_task WHERE id=${id} AND org=${n.org} FOR UPDATE`.then(
 			([row]) => {
 				if (!row) throw new NotFound({ message: "Task not found" });
 				if (row.node_id !== n.id || row.attempt !== attempt)
+					throw new Conflict({ message: "Attempt is not leased to this node" });
+				// Claim-generation fence (NEVR-983): a redelivery bumped the
+				// generation, so a late start/items/finish/permission report from
+				// the superseded one loses its CAS here — the attempt number
+				// alone cannot fence it, because redelivery must not burn an
+				// attempt. Absent claimGen (a pre-fence node) is unchecked: such
+				// a node never reports a held list, so its attempts are never
+				// redelivered and no superseded generation exists.
+				if (claimGen !== undefined && row.claim_gen !== claimGen)
 					throw new Conflict({ message: "Attempt is not leased to this node" });
 				return row;
 			},
@@ -1491,10 +1692,11 @@ export class AgentStore {
 		attempt: number,
 		nativeSessionId?: string,
 		contextReceipt?: ReadonlyArray<ContextReceiptRow>,
+		claimGen?: number,
 	) {
 		const leaseMs = this.leaseMs;
 		return txn(this.sql, "start", async (tx) => {
-			const row = await this.owned(tx, n, id, attempt);
+			const row = await this.owned(tx, n, id, attempt, claimGen);
 			if (row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const [u] =
@@ -1521,10 +1723,10 @@ export class AgentStore {
 	/** Extend the lease. Returns cancelled=true when the operator cancelled,
 	 * and permission='granted' exactly once when an operator granted a parked
 	 * permission request (the marker is consumed on delivery). */
-	heartbeat(n: NodeRow, id: string, attempt: number) {
+	heartbeat(n: NodeRow, id: string, attempt: number, claimGen?: number) {
 		const leaseMs = this.leaseMs;
 		return txn(this.sql, "heartbeat", async (tx) => {
-			const row = await this.owned(tx, n, id, attempt);
+			const row = await this.owned(tx, n, id, attempt, claimGen);
 			await tx`UPDATE agent_node SET last_seen_at=now() WHERE id=${n.id}`;
 			if (row.status === "cancelled") return { cancelled: true };
 			// A deny already failed the row; deliver the verdict so the node
@@ -1559,7 +1761,7 @@ export class AgentStore {
 	 * ACP session open and resumes it on the operator's grant. */
 	permissionRequest(n: NodeRow, id: string, input: PermissionPark) {
 		return txn(this.sql, "permissionRequest", async (tx) => {
-			const row = await this.owned(tx, n, id, input.attempt);
+			const row = await this.owned(tx, n, id, input.attempt, input.claimGen);
 			if (row.status !== "running" && row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const leaseMs = this.leaseMs;
@@ -1633,9 +1835,10 @@ export class AgentStore {
 		id: string,
 		attempt: number,
 		items: ReadonlyArray<Item>,
+		claimGen?: number,
 	) {
 		return txn(this.sql, "appendItems", async (tx) => {
-			const row = await this.owned(tx, n, id, attempt);
+			const row = await this.owned(tx, n, id, attempt, claimGen);
 			if (
 				row.status !== "running" &&
 				row.status !== "claimed" &&
@@ -1674,7 +1877,7 @@ export class AgentStore {
 
 	finish(n: NodeRow, id: string, input: Finish) {
 		return txn(this.sql, "finish", async (tx) => {
-			const row = await this.owned(tx, n, id, input.attempt);
+			const row = await this.owned(tx, n, id, input.attempt, input.claimGen);
 			// Pushes are recorded even on a cancelled task: a push the harness
 			// already made is a durable fact regardless of how the run ended
 			// (NEVR-199), and the finish that reports it may be the last one

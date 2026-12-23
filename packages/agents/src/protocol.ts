@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 /** Wire contract between the control plane and a runtime node (arclet).
  * The plane is inert (D4): it hands out task descriptors; the node owns the
@@ -19,6 +19,11 @@ export const FAILURE_CODES = [
 	"platform.protocol_error",
 	"platform.lease_expired",
 	"platform.node_error",
+	/** NEVR-983: the claim committed but never reached the node under any
+	 * generation of the attempt — a lost claim response the redelivery path
+	 * could not recover inside the delivery window. Terminal end state of a
+	 * bounded delivery saga; never three misattributed lease faults. */
+	"platform.delivery_failed",
 	"agent_error.refusal",
 	"agent_error.max_tokens",
 	"agent_error.max_turn_requests",
@@ -181,14 +186,55 @@ export const Hello = Schema.Struct({
 	version: Schema.String.pipe(Schema.check(Schema.isMaxLength(64))),
 	harnesses: Schema.Array(Name).pipe(Schema.check(Schema.isMaxLength(64))),
 });
+/** Cap on a node's held-task report (NEVR-983): a longer list is oversized
+ * and disables recovery for that claim — the plane bounds what it will parse
+ * from an untrusted BYO runtime. */
+export const HELD_TASK_IDS_MAX = 1000;
+
+/** Node → plane claim request. `heldTaskIds` (NEVR-983, Multica #12061 /
+ * MUL-10604 pattern) names every task the node holds — in flight plus
+ * terminal reports still in delivery (its running set) — so the plane can
+ * redeliver this node's claimed-but-unheld tasks (claim responses the node
+ * never received) on the very next claim. A task whose claim response was
+ * lost is never added to the node's set, so the next claim reports the list
+ * WITHOUT it — that is the redelivery signal.
+ *
+ * Absent = a node that predates held reporting: recovery is disabled for
+ * that claim and the lease reaper is the fallback, exactly as before. The
+ * list is untrusted input: one that is unparseable or oversized decodes to
+ * null — recovery DISABLED for that claim — never to an empty list, which
+ * would read as "holds nothing" and redeliver every task the node is
+ * actively running. */
 export const Claim = Schema.Struct({
 	waitMs: Schema.Int.pipe(
 		Schema.check(Schema.isBetween({ minimum: 0, maximum: 30000 })),
 		Schema.withDecodingDefaultType(Effect.sync(() => 0)),
 	),
+	heldTaskIds: Schema.optional(
+		Schema.NullOr(
+			Schema.Array(Id).pipe(
+				Schema.check(Schema.isMaxLength(HELD_TASK_IDS_MAX)),
+			),
+		).pipe(
+			// Unparseable or oversized ⇒ null ⇒ recovery disabled this claim.
+			Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+		),
+	),
 });
+
+/** Which delivery generation of an attempt a node report belongs to
+ * (NEVR-983): every claim and every redelivery bumps the generation, and
+ * owned() rejects a superseded generation's late start/items/finish/report —
+ * the attempt number alone cannot fence them, because redelivery must not
+ * burn an attempt. Absent = a node that predates the fence; such a node
+ * never reports a held list, its attempts are never redelivered, and no
+ * superseded generation exists to reject. */
+export const ClaimGen = Schema.optional(
+	Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0))),
+);
 export const Attempt = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	claimGen: ClaimGen,
 });
 // ── per-attempt context receipt (NEVR-624) ──────────────────────────────────
 
@@ -244,6 +290,7 @@ export type ContextReceiptRow = typeof ContextReceiptRow.Type;
 
 export const Start = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	claimGen: ClaimGen,
 	nativeSessionId: Schema.optional(
 		Schema.String.pipe(Schema.check(Schema.isMaxLength(256))),
 	),
@@ -264,6 +311,7 @@ export const Item = Schema.Struct({
 export type Item = typeof Item.Type;
 export const Items = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	claimGen: ClaimGen,
 	items: Schema.Array(Item).pipe(Schema.check(Schema.isMaxLength(500))),
 });
 /** Harness-reported usage for one run attempt (ACP `usage` is cumulative for
@@ -336,6 +384,7 @@ export type Push = typeof Push.Type;
 
 export const Finish = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	claimGen: ClaimGen,
 	outcome: Schema.Literals(["completed", "cancelled", "failed"]),
 	stopReason: Schema.optional(
 		Schema.String.pipe(Schema.check(Schema.isMaxLength(64))),
@@ -360,6 +409,7 @@ export type Finish = typeof Finish.Type;
  * lease and native session preserved) and waits for an operator verdict. */
 export const PermissionPark = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	claimGen: ClaimGen,
 	request: PermissionRequestReport,
 });
 export type PermissionPark = typeof PermissionPark.Type;
@@ -377,6 +427,10 @@ export interface TaskDescriptor {
 	readonly id: string;
 	readonly org: string;
 	readonly attempt: number;
+	/** The claim generation this delivery belongs to (NEVR-983): the node
+	 * echoes it on every report for the attempt; a redelivery bumps it, and
+	 * the old generation's late reports lose their CAS in owned(). */
+	readonly claimGen: number;
 	readonly prompt: string;
 	readonly subjectRef: string | null;
 	readonly leaseMs: number;
