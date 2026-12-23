@@ -71,6 +71,9 @@ export class ShapeEngine {
 	/** Makes room, and never at the cost of someone who holds less: whoever
 	 * holds the most loses the one they used least recently. That client starts over. */
 	private shed(reader: Reader | undefined) {
+		// An expired one is never served again, so it goes first.
+		for (const [handle, { expires }] of this.snapshots)
+			if (expires < Date.now()) this.snapshots.delete(handle);
 		const own = [...this.snapshots].filter(
 			([, held]) => reader && held.reader?.principal === reader.principal,
 		);
@@ -370,9 +373,6 @@ export class ShapeEngine {
 					};
 				},
 			);
-			// An expired snapshot is never served again, so its rows go.
-			for (const [old, { expires }] of this.snapshots)
-				if (expires < Date.now()) this.snapshots.delete(old);
 			handle = crypto.randomUUID();
 			this.snapshots.set(handle, snapshot);
 		}

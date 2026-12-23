@@ -11,7 +11,7 @@ import {
 	SetWindowRequiresOrderByError,
 } from "@tanstack/db";
 import { electricCollectionOptions } from "@tanstack/electric-db-collection";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { startTestServer } from "./test-server";
 
 type ProbeValue = {
@@ -1349,6 +1349,45 @@ test("T12 one person's reads, snapshots and memory are bounded, and never at ano
 	// And the places are free again.
 	const again = ann.ask("small", at, live.signal);
 	expect((await again).status).toBe(200);
+});
+
+test("T12 an expired snapshot takes no room from a live one", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	await writeProbe(db.sql, "big", "actor", "one", "x".repeat(10_000));
+	// Room for four, and not for what the next read adds.
+	const engine = new ShapeEngine(db.sql, undefined, undefined, 41_400);
+	const ask = (person: string, query: string) =>
+		engine.shape(
+			"big",
+			new URL(`http://test/?table=sync_probe&${query}`),
+			undefined,
+			{ principal: person, signIn: person },
+		);
+	const start = async (person: string) => {
+		const { headers } = await ask(person, "offset=-1");
+		return `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`;
+	};
+	const now = Date.now();
+	const clock = vi.spyOn(Date, "now");
+	try {
+		clock.mockImplementation(() => now);
+		await start("bob");
+		await start("bob");
+		clock.mockImplementation(() => now + 4 * 60_000);
+		const mine = [await start("ann"), await start("ann")];
+		clock.mockImplementation(() => now + 6 * 60_000);
+		await writeProbe(db.sql, "big", "actor", "two", "y");
+		expect((await ask("ann", mine[1])).status).toBe(200);
+		expect((await ask("ann", mine[0])).status).toBe(200);
+	} finally {
+		clock.mockRestore();
+	}
 });
 
 test("T17 SqlLive owns and closes its PostgreSQL pool", async () => {

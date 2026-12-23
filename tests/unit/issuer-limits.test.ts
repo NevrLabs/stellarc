@@ -7,7 +7,8 @@ const part = (value: object) =>
 const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600 })}.x`;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** An issuer that answers each question when told to. A key names its person. */
+/** An issuer that answers each question when told to. A key names its person:
+ * `ann`, or `ann/2` for another key of hers. */
 function fixture() {
 	const held: { path: string; answer: (response?: Response) => void }[] = [];
 	const counts: Record<string, number> = {};
@@ -28,15 +29,16 @@ function fixture() {
 			const { session, org } = path.startsWith("/v1/")
 				? JSON.parse(String(init?.body))
 				: {};
+			const subject = String(session).split("/")[0];
 			const usual = () =>
 				path === "/v1/sessions/end"
 					? Response.json({ ended: "all" })
 					: path === "/api/auth/jwks"
 						? Response.json({ keys: [] })
 						: Response.json({
-								subject: session,
-								name: session,
-								email: session,
+								subject,
+								name: subject,
+								email: subject,
 								orgs: [],
 								org,
 								permissions: ["kernel:shape:read"],
@@ -174,4 +176,70 @@ test("asking twice at once is one question", async () => {
 	release();
 	expect(await Promise.all(ends)).toEqual(Array(5).fill("all"));
 	await Promise.allSettled(who);
+});
+
+test("one person's sign-outs go one at a time, past a failure, and hold up nobody else", async () => {
+	const { issuer, counts, held, release } = fixture();
+	const end = (key: string) =>
+		issuer
+			.endSession({ key, subject: key.split("/")[0] })
+			.catch(() => "failed");
+	const ends = Array.from({ length: 5 }, (_, i) => end(`ann/${i}`));
+	await wait(20);
+	expect(counts["/v1/sessions/end"]).toBe(1);
+	const other = end("bob");
+	await wait(20);
+	expect(counts["/v1/sessions/end"]).toBe(2);
+	held.shift()?.answer(new Response(null, { status: 500 }));
+	await wait(20);
+	expect(counts["/v1/sessions/end"]).toBe(3);
+	release();
+	expect(await Promise.all([...ends, other])).toEqual([
+		"failed",
+		...Array(5).fill("all"),
+	]);
+	// Signed out already: nothing to ask. The one that failed can try again.
+	expect(await end("ann/1")).toBe("already");
+	expect(counts["/v1/sessions/end"]).toBe(6);
+	expect(await end("ann/0")).toBe("all");
+});
+
+test("after signing out everywhere, nobody gets an earlier answer to who they are", async () => {
+	const { issuer, counts, held } = fixture();
+	const who = () =>
+		issuer.person({ key: "ann/2", subject: "ann" }).then(
+			() => 200,
+			(error) => error.status,
+		);
+	const before = who();
+	await wait(20);
+	const [question] = held.splice(0);
+	const end = issuer.endSession({ key: "ann/1", subject: "ann" });
+	await wait(20);
+	held.shift()?.answer();
+	expect(await end).toBe("all");
+	const after = who();
+	question.answer();
+	await wait(20);
+	expect(counts["/v1/decisions/orgs"]).toBe(2);
+	held
+		.shift()
+		?.answer(Response.json({ error: "invalid_session" }, { status: 403 }));
+	expect(await Promise.all([before, after])).toEqual([401, 401]);
+});
+
+test("a closed tab gives back its place in the line", async () => {
+	const { issuer, read, release } = fixture();
+	const others = Array.from({ length: 8 }, (_, i) => read(`p${i}`));
+	const left = new AbortController();
+	const who = issuer
+		.person({ key: "ann", subject: "ann" }, left.signal)
+		.catch(() => {});
+	await wait(20);
+	left.abort();
+	await who;
+	const reads = [read("ann", "one"), read("ann", "two")];
+	release();
+	expect(await Promise.all(reads)).toEqual([200, 200]);
+	await Promise.all(others);
 });

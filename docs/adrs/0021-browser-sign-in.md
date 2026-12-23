@@ -202,7 +202,8 @@ A person who is removed or banned loses access within about a minute, as today.
 - Until the signing keys are loaded nobody knows whose a token is, so requests that
   wait for them are counted apart, 64 at most. They share one call, and made-up
   tokens take no one's place in the queue.
-- Signing out is one call per key, however often it is asked, and never waits.
+- Signing out is one call per key, however often it is asked, and one call at a time
+  per person. It waits for nobody else and is never refused for being busy.
 - Live reads in an org share one wake-up signal, never rows. One query, ten times a
   second, asks for every org with a waiting read. Each waiting request
   checks permission and reads for itself.

@@ -594,6 +594,9 @@ export function issuerTokens(
 	let opening = 0;
 	/** Sign-outs on their way, one call per key however often it is asked. */
 	const endingNow = new Map<string, Promise<"all" | "app" | "already">>();
+	/** Each person's last one. A cookie outlives its session, so without this
+	 * one person's old cookies could keep the issuer busy. */
+	const lastEnding = new Map<string, Promise<unknown>>();
 	let keyWaits = 0;
 	/** A place while the keys are fetched. That is one call, shared by everyone
 	 * waiting on it, and nobody knows yet who sent the token. So where people
@@ -608,53 +611,65 @@ export function issuerTokens(
 		};
 	};
 	/** The answer one decision call settles with. */
-	type Outcome =
-		| { decision: Decision }
-		| (Refusal & { remember?: "org" | "token" })
-		| { askAgain: true };
-	type Flight = {
-		outcome: Promise<Outcome>;
+	type Refused = Refusal & { remember?: "org" | "token" };
+	type Outcome = { decision: Decision } | Refused;
+	type Flight<T> = {
+		outcome: Promise<T | Refused | { askAgain: true }>;
 		join: () => () => void;
 		subject: string;
 		outdated?: true;
 	};
-	const inFlight = new Map<string, Flight>();
+	type Person = {
+		id: string;
+		name: string;
+		email: string;
+		orgs: { id: string; name: string }[];
+		expires_at: number;
+	};
+	const inFlight = new Map<string, Flight<Outcome>>();
+	const asking = new Map<string, Flight<{ person: Person } | Refused>>();
 	/** Nothing asked about this person before now is used. A browser that signs
 	 * out may have had other keys, and only the issuer knows which. */
 	const dropPerson = (subject: string) => {
 		for (const [key, grant] of decisions)
 			if (grant.subject === subject) decisions.delete(key);
-		for (const [key, flight] of inFlight)
-			if (flight.subject === subject) {
-				flight.outdated = true;
-				inFlight.delete(key);
-			}
+		for (const flights of [inFlight, asking])
+			for (const [key, flight] of flights)
+				if (flight.subject === subject) {
+					flight.outdated = true;
+					flights.delete(key);
+				}
 	};
 	// ponytail: the Gateway sets no limit per person. Decisions are shared per
 	// (token, org), but one subject can still hold all four places with distinct
 	// tokens or orgs; set `perPerson` there before real traffic.
-	const decide = (
+	/** One question about a person, shared by everyone who asks it meanwhile. */
+	const share = <T>(
+		flights: Map<string, Flight<T>>,
 		key: string,
-		tokenKey: string,
-		credential: Credential,
-		org: string,
 		subject: string,
+		session: string | undefined,
 		deadline: number,
-	) => {
-		const current = inFlight.get(key);
+		question: (
+			signal: AbortSignal,
+			deadline: number,
+			spent: Spent,
+		) => Promise<T>,
+		keep?: (answer: T) => void,
+	): Flight<T> => {
+		const current = flights.get(key);
 		if (current) return current;
 		const controller = new AbortController();
 		const { turn, release } = enter(subject, controller.signal);
 		const spent: Spent = { timedOut: false };
 		let asked = !turn;
 		let until = deadline;
-		const askNow = () =>
-			liveDecision(credential, org, subject, controller.signal, until, spent);
+		const askNow = () => question(controller.signal, until, spent);
 		let waiters = 0;
 		const forget = () => {
-			if (inFlight.get(key) === flight) inFlight.delete(key);
+			if (flights.get(key) === flight) flights.delete(key);
 		};
-		const flight: Flight = {
+		const flight: Flight<T> = {
 			subject,
 			// The call belongs to whoever is waiting on it, not to the request
 			// that started it: no request's own end cuts it, its own bounds do.
@@ -667,32 +682,15 @@ export function issuerTokens(
 					})
 				: askNow()
 			)
-				.then((outcome) => {
+				.then((answer) => {
 					withinBudget(until, controller.signal);
 					settled(true);
 					// Signed out while this answer was on its way.
-					if ("session" in credential && ended.has(credential.session))
+					if (session !== undefined && ended.has(session))
 						return { refused: true } as const;
 					if (flight.outdated) return { askAgain: true } as const;
-					if ("decision" in outcome) {
-						const ttl = options.decisionTtlMs ?? 60_000;
-						const cacheUntil = Math.min(
-							outcome.decision.expiresAtMs,
-							Date.now() + ttl,
-						);
-						if (cacheUntil > Date.now())
-							remember(decisions, key, { ...outcome.decision, cacheUntil });
-					} else if ("refused" in outcome && outcome.remember) {
-						remember(
-							refusals,
-							outcome.remember === "org" ? key : tokenKey,
-							Date.now() + 10_000,
-						);
-						// What holds in every org ends the grants for the others.
-						if (outcome.remember === "token")
-							dropGrants(...(JSON.parse(tokenKey) as string[]));
-					}
-					return outcome;
+					keep?.(answer);
+					return answer;
 				})
 				.catch((error: unknown) => {
 					// Never asked, or ended by its last waiter leaving: not the
@@ -718,12 +716,49 @@ export function issuerTokens(
 				};
 			},
 		};
-		inFlight.set(key, flight);
+		flights.set(key, flight);
 		return flight;
 	};
+	const decide = (
+		key: string,
+		tokenKey: string,
+		credential: Credential,
+		org: string,
+		subject: string,
+		deadline: number,
+	) =>
+		share<Outcome>(
+			inFlight,
+			key,
+			subject,
+			"session" in credential ? credential.session : undefined,
+			deadline,
+			(signal, until, spent) =>
+				liveDecision(credential, org, subject, signal, until, spent),
+			(outcome) => {
+				if ("decision" in outcome) {
+					const ttl = options.decisionTtlMs ?? 60_000;
+					const cacheUntil = Math.min(
+						outcome.decision.expiresAtMs,
+						Date.now() + ttl,
+					);
+					if (cacheUntil > Date.now())
+						remember(decisions, key, { ...outcome.decision, cacheUntil });
+				} else if (outcome.remember) {
+					remember(
+						refusals,
+						outcome.remember === "org" ? key : tokenKey,
+						Date.now() + 10_000,
+					);
+					// What holds in every org ends the grants for the others.
+					if (outcome.remember === "token")
+						dropGrants(...(JSON.parse(tokenKey) as string[]));
+				}
+			},
+		);
 	/** Waits for the shared call. A caller that ends its request stops
 	 * waiting at once; the call goes on for anyone still waiting on it. */
-	const waitFor = async (shared: Flight, signal?: AbortSignal) => {
+	const waitFor = async <T>(shared: Flight<T>, signal?: AbortSignal) => {
 		const leave = shared.join();
 		try {
 			return await (signal
@@ -796,62 +831,41 @@ export function issuerTokens(
 		return person(outcome.decision.permissions);
 	}
 
-	type Person = {
-		id: string;
-		name: string;
-		email: string;
-		orgs: { id: string; name: string }[];
-		expires_at: number;
-	};
-	const asking = new Map<string, Promise<Person>>();
-	async function askPerson({ key, subject }: BrowserSession): Promise<Person> {
-		const { turn, release } = enter(subject);
-		const spent: Spent = { timedOut: false };
-		let asked = !turn;
-		try {
-			if (turn) await turn;
-			asked = true;
-			const answer = await ask(
-				"/v1/decisions/orgs",
-				{ session: key },
-				undefined,
-				Date.now() + BUDGET_MS,
-				spent,
-			);
-			if ("reason" in answer || ended.has(key)) {
-				settled(true);
-				throw invalid();
-			}
-			const { name, email, orgs, expires_at } = answer.body;
-			if (
-				answer.body.subject !== subject ||
-				typeof name !== "string" ||
-				typeof email !== "string" ||
-				typeof expires_at !== "number" ||
-				!Array.isArray(orgs) ||
-				!orgs.every((org) => isStrings([org?.id, org?.name]))
-			)
-				throw unavailable();
-			settled(true);
-			if (expires_at * 1000 <= Date.now()) throw invalid();
-			return {
+	/** The issuer's answer about the person behind a key. */
+	async function livePerson(
+		{ key, subject }: BrowserSession,
+		signal: AbortSignal,
+		deadline: number,
+		spent: Spent,
+	): Promise<{ person: Person } | Refused> {
+		const answer = await ask(
+			"/v1/decisions/orgs",
+			{ session: key },
+			signal,
+			deadline,
+			spent,
+		);
+		if ("reason" in answer) return { refused: true };
+		const { name, email, orgs, expires_at } = answer.body;
+		if (
+			answer.body.subject !== subject ||
+			typeof name !== "string" ||
+			typeof email !== "string" ||
+			typeof expires_at !== "number" ||
+			!Array.isArray(orgs) ||
+			!orgs.every((org) => isStrings([org?.id, org?.name]))
+		)
+			throw unavailable();
+		if (expires_at * 1000 <= Date.now()) return { refused: true };
+		return {
+			person: {
 				id: subject,
 				name,
 				email,
-				orgs: orgs.map(({ id, name }) => ({ id, name })) as {
-					id: string;
-					name: string;
-				}[],
+				orgs: orgs.map(({ id, name }) => ({ id, name })) as Person["orgs"],
 				expires_at,
-			};
-		} catch (error) {
-			const denied = error instanceof Denied ? error : unavailable();
-			if (asked && denied.status === 503) settled(false);
-			throw denied;
-		} finally {
-			if (spent.pending) void spent.pending.then(release, release);
-			else release();
-		}
+			},
+		};
 	}
 
 	async function admitUnchecked(
@@ -1007,15 +1021,30 @@ export function issuerTokens(
 		},
 		/** The person behind a key, and the orgs where they may do anything in
 		 * this App. Rejects with `Denied`. */
-		async person(session: BrowserSession) {
-			if (ended.has(session.key)) throw invalid();
-			// Tabs that open together ask together: one call for all of them.
-			const id = JSON.stringify([session.key, session.subject]);
-			const current = asking.get(id);
-			if (current) return current;
-			const answer = askPerson(session).finally(() => asking.delete(id));
-			asking.set(id, answer);
-			return answer;
+		async person(
+			session: BrowserSession,
+			signal?: AbortSignal,
+		): Promise<Person> {
+			for (;;) {
+				if (ended.has(session.key)) throw invalid();
+				if (signal?.aborted) throw unavailable();
+				// Tabs that open together ask together: one call for all of them.
+				const outcome = await waitFor(
+					share(
+						asking,
+						JSON.stringify([session.key, session.subject]),
+						session.subject,
+						session.key,
+						Date.now() + BUDGET_MS,
+						(...call) => livePerson(session, ...call),
+					),
+					signal,
+				).catch((error: unknown) => {
+					throw error instanceof Denied ? error : unavailable();
+				});
+				if ("refused" in outcome) throw invalid();
+				if ("person" in outcome) return outcome.person;
+			}
 		},
 		/** A sign-in's code, traded for a session key. The access token in
 		 * between goes no further than this. Outside the cap and the breaker:
@@ -1087,15 +1116,19 @@ export function issuerTokens(
 			}
 		},
 		/** Signs a key out. Resolves only when the issuer confirmed it; not cut
-		 * by the browser leaving, and never refused by the cap or breaker. */
+		 * by the browser leaving, and never refused by the cap or breaker. It
+		 * waits only for the same person's earlier ones. */
 		endSession({
 			key,
 			subject,
 		}: BrowserSession): Promise<"all" | "app" | "already"> {
 			const current = endingNow.get(key);
 			if (current) return current;
+			if (ended.has(key)) return Promise.resolve("already");
+			const earlier = lastEnding.get(subject);
 			const ending = (async () => {
 				drop(key);
+				await earlier?.catch(() => {});
 				const answer = await ask(
 					"/v1/sessions/end",
 					{ session: key },
@@ -1113,8 +1146,12 @@ export function issuerTokens(
 				drop(key);
 				if (how !== "app") dropPerson(subject);
 				return how;
-			})().finally(() => endingNow.delete(key));
+			})().finally(() => {
+				endingNow.delete(key);
+				if (lastEnding.get(subject) === ending) lastEnding.delete(subject);
+			});
 			endingNow.set(key, ending);
+			lastEnding.set(subject, ending);
 			return ending;
 		},
 		resetCaches() {
