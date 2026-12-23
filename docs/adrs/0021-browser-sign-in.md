@@ -74,7 +74,7 @@ to turn one into a whole sign-in.
 
 | Route | What it does |
 |---|---|
-| `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. A token works here once. Returns a new session key, the person's id and when the session ends. |
+| `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. A token works here once. Returns a new session key, the person's id, when the session ends, and what signing out will end (§6). |
 | `POST /v1/decisions/authorization` | Takes `session` instead of `token`; both or neither is refused. Session, ban, membership and permissions are read in one snapshot, as today. `expires_at` is the session's end. |
 | `POST /v1/decisions/orgs` | Takes `session`. Returns the person's id, name and email, and the id and name of each org where they hold a permission in this App. The same snapshot and checks. |
 | `POST /v1/sessions/end` | Takes `session`. Ends it (§4). |
@@ -82,11 +82,18 @@ to turn one into a whole sign-in.
 An app session is a row with the key's hash, the App's client, the session and the
 person, who must match the session's. The database deletes it with the session
 (`ON DELETE CASCADE`), whichever way that goes. The runtime role may add, read and
-delete rows, not change them. An App has at most ten per session; the oldest goes
-first.
+delete rows, not change them. The row also records what signing out ends, as set
+when it was opened.
+
+An App has at most ten per session. Opening one more ends the whole session, and the
+person signs in again with their password. Dropping only the oldest would leave a key
+that is unknown while its session lives on, and sign-out relies on that never
+happening (§4).
 
 The server refuses an answer about anyone but the person in the cookie, and reuses
-one for at most 60 seconds, as today, matched by key and org. All its calls to
+one for at most 60 seconds after it arrives, as today, matched by key and org. An
+answer may take 3 seconds to arrive, so a change at Stellarc Auth counts everywhere
+within 63 seconds. "Within about a minute" below means this. All its calls to
 Stellarc Auth keep today's bounds: 3 seconds, 64 KiB, no redirects. `GET
 /auth/session` gives the page its person and orgs, and only takes the cookie.
 
@@ -128,11 +135,18 @@ session keys never go into logs or traces.
 
 `POST /auth/sign-out` first drops the server's saved answers and waiting live reads
 for the key, and the web app clears what it shows and stores. Then the server asks
-Stellarc Auth to end the session: `POST /v1/sessions/end` deletes the session, and
-every app session with it, and is audited.
+Stellarc Auth to end it: `POST /v1/sessions/end`, which is audited. What it deletes
+is read from the app session's row, never from the request:
+
+- **Every app in this browser:** the session, and every app session with it.
+- **This app only:** that one app session. The session and the other apps stay.
+
+The cookie carries the same choice, signed, so the page can say which it was.
 
 - **An unknown key is answered "already ended"**, and a banned person can still sign
-  out. So a second try after a lost answer succeeds.
+  out. So a second try after a lost answer succeeds. The answer is true because a row
+  goes away in only two ways: with its session, or by "this app only", which the
+  cookie then says. Another App's key is refused, not answered "already ended".
 - **When it is confirmed**, the server clears the cookie and refuses that key from
   then on, also for answers still on their way.
 - **When it is not**, the cookie stays, because it is needed to try again, and the
@@ -146,18 +160,17 @@ This call does not wait in the queue of §5.
 What it ends, and the page says so:
 
 - this browser's sign-in at Stellarc Auth, and so every platform App that asks for
-  live decisions, within 60 seconds;
+  live decisions, within about a minute;
 - not the person's other browsers, not a session or a renewal an outside app keeps,
   and not the separate Gateway console and Kaneo logins.
 
-With "this app only" (§6), the server ends just its own app session. The page then
-says "You are still signed in to Stellarc Auth", because the next "Sign in" needs no
-password.
+With "this app only", the page says "You are still signed in to Stellarc Auth",
+because the next "Sign in" needs no password.
 
 The web app tells its other tabs to clear too, and closes open app frames. It does
 the same when the signed-in person changes. To switch account, sign out first.
 
-A person who is removed or banned loses access within 60 seconds, as today.
+A person who is removed or banned loses access within about a minute, as today.
 
 ### 5. Limits before a browser uses it
 
@@ -196,11 +209,11 @@ per app; Zitadel sets token lifetimes for the whole installation.
 
 - The platform owner sets the installation and platform Apps; an org's admins set
   their outside apps (ADR 0020 §5). Every change is audited.
-- A change counts for new sign-ins and new tokens. It does not shorten or stretch
-  one that exists.
+- A change counts for new sign-ins and new tokens. It does not change one that
+  exists, nor what signing out of it ends.
 - The session row decides when a sign-in ends. The cookies only follow it.
 - **No setting turns off a check.** Whatever the lifetimes, a banned or removed person
-  loses live decisions within 60 seconds. A longer sign-in does mean that a copied
+  loses live decisions within about a minute. A longer sign-in does mean that a copied
   cookie works for longer.
 - **Refresh tokens outlive sign-out**, as in Authentik, so the setting says so. The
   library checks at a renewal only that the person exists, so Stellarc Auth must
@@ -255,7 +268,7 @@ flowchart LR
 | Threat | Answer | Where |
 |---|---|---|
 | A script injected into the page | It cannot read the cookie, but can act as the person in every org while it runs. The page runs only its own scripts. | §1, §3 |
-| A copied cookie | Works until the session ends (§6); signing out ends it within 60 seconds. Not tied to a device. | §1, §4 |
+| A copied cookie | Works until the session ends (§6); signing out ends it within about a minute. Not tied to a device. | §1, §4 |
 | A made-up cookie | Refused by its signature, without asking Stellarc Auth | §1 |
 | A session key found in a log or a database copy | The database has only hashes; a key needs that App's machine token | §2 |
 | A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into answers for as long as the sign-in lasts. It can also sign made-up cookies that get past the limits, and change the App's permission list. Replace the secret and the client together, as ADR 0020 §5 does. | §1, §2 |
@@ -306,7 +319,9 @@ removed.
    not a member; a request from another host under the same domain; a setting out of
    range or from someone who is not a platform owner. Proves: a key works after the
    token it came from has expired, and stops when the session is deleted by any
-   route; ending twice succeeds twice; a changed length counts for the next sign-in,
+   route; ending twice succeeds twice; an eleventh app session ends the
+   session, so no key is unknown while its session lives; "this app only" leaves the
+   session and the other apps working; a changed length counts for the next sign-in,
    in the row and in the cookie; the cookie as sent starts with `__Host-`; the
    runtime role has no more rights than it needs.
 2. **The server:** sign-in, callback, cookie and sign-out, and the one existing data
