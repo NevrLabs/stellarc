@@ -730,7 +730,7 @@ Each item ends with what it blocks or gates.
      to an org, not to a person, so it must be tied to the person first.
    - **Still to do:** the Agents operation, and a browser session. A user token
      lasts 5 minutes and there are no refresh tokens, so how a browser stays signed
-     in needs its own decision.
+     in is proposed in [ADR 0021](0021-browser-sign-in.md).
 
 ## Consequences
 
