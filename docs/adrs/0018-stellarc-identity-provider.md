@@ -188,7 +188,7 @@ Rules ([apps.ts][apps], [README][auth-readme]):
 
 | Token | Subject | Lifetime |
 |---|---|---|
-| Browser session | the user | 8 h, fixed; reads never extend it |
+| Browser session | the user | 8 h by default ([ADR 0021](0021-browser-sign-in.md) §6); reads never extend it |
 | User access token (authorization code + PKCE) | the user, with `sid` | 5 min |
 | Machine access token (client credentials) | the App's client; no `sid` | 5 min |
 | ID token | the user | 5 min |
@@ -273,7 +273,7 @@ three fields to Better Auth's email and password sign-in (sign-up disabled)
 and answers 303 to where `authorize` resumes, with the session cookie: the
 App's callback with a code, since provisioned Apps skip consent. Better Auth's
 JSON reply is never forwarded. The session
-is the fixed 8 h one. The page itself is served only for a request whose
+has a set length (ADR 0021 §6). The page itself is served only for a request whose
 signature verifies, and its CSP omits `form-action`, since the redirect after
 the post leaves for the App's origin. A wrong, malformed or over-long email or
 password is 401 with the page again, a missing or unverifiable signed request

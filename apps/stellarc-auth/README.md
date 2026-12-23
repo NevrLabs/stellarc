@@ -15,6 +15,7 @@ and issuing a token never activates an app in the kernel registry
 |---|---|
 | `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
 | `src/apps.ts` | The App registry tables and its store |
+| `src/app-sessions.ts` | App sessions: open, check and end (ADR 0021) |
 | `src/migrate.ts` | Owner-only migrate: tables, Better Auth schema, first signing key, first platform owner, platform pin, runtime grants |
 | `src/main.ts` | Composition root: startup refusals, runtime privilege check, the sign-in page, `/v1` routes |
 | `src/issuer-check.ts` | The fixture check, on a disposable PostgreSQL cluster |
@@ -23,7 +24,10 @@ and issuing a token never activates an app in the kernel registry
 
 | Table | Holds |
 |---|---|
-| `auth_app` | One row per app: id, audience, OAuth client id, manifest, version |
+| `auth_app` | One row per app: id, audience, OAuth client id, manifest, version, whether it may hold app sessions, what signing out ends |
+| `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
+| `auth_app_session_token` | The ids of user tokens already used to open one |
+| `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one |
 | `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row |
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
@@ -45,14 +49,16 @@ membership and those permissions in one snapshot too.
 
 | Token | Subject | Lifetime |
 |---|---|---|
-| Browser session | user | 8 h, fixed; reads never extend it |
-| Access token (authorization code) | user, with `sid` | 5 min |
+| Browser session | user | 8 h unless set otherwise; using it never extends it |
+| App session key | user, for one app | as long as the browser session |
+| Access token (authorization code) | user, with `sid` | 5 min unless set otherwise for the app |
 | Access token (client credentials) | the client itself, no `sid` | 5 min |
 | ID token | user | 5 min |
 
 There are no refresh tokens: `offline_access` is not offered, so every user
-grant ends with its session (sign-out or 8 h). A client signs the user in
-again after that.
+grant ends with its session (sign-out or its set length). A client signs the
+user in again after that. A token requested without naming an app lasts an
+hour: it reads name and email at userinfo and is refused everywhere else.
 
 An access token is a JWT signed with EdDSA and published at
 `GET /api/auth/jwks`. Besides the standard claims it carries:
@@ -77,7 +83,7 @@ admin routes.
 |---|---|
 | `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
 | `GET /api/auth/jwks` | public |
-| `GET /api/auth/get-session` | browser session |
+| `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
 | `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
@@ -86,8 +92,13 @@ admin routes.
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
 | `GET /v1/apps` | platform owner |
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
+| `GET /v1/settings`, `PUT /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
+| `PUT /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
-| `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` → `{ subject, org, permissions, expires_at }` |
+| `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at }` |
+| `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at }` |
+| `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out }` |
+| `POST /v1/sessions/end` | an app's client credentials token; body `{ session }` → `{ ended: "all" \| "app" \| "already" }` |
 | `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
 | `GET /v1/orgs/:org/agents/:id` | platform owner: the agent if it is active in that org |
 | `POST /v1/orgs/:org/agents/:id/disable` | platform owner: the agent, now disabled |
@@ -95,13 +106,18 @@ admin routes.
 | `GET /v1/orgs/:org/agents/:id/permissions?audience=<app audience>` | platform owner: `{ id, org, audience, roles, permissions }` for an active agent |
 
 A platform owner is a member of the pinned platform org with the `owner`
-role. Mutations that use a browser session, and sign-in, also require a
-matching `Origin` header; `null` or none is refused. Responses send
+role. Every `/v1` route that uses a browser session requires
+`Sec-Fetch-Site: same-origin`, reads included: another host under the same
+domain is refused, and so is a browser that does not send it (Safari before
+16.4). The session cookie is `__Host-stellarc-auth.session_token`, which no
+other host can set. Mutations that use a browser session, and sign-in, also
+require a matching `Origin` header; `null` or none is refused. Responses send
 `referrer-policy: same-origin`: under `no-referrer` a browser posts a
 same-origin form with `Origin: null`.
 
 Sign-in passes only `email`, `password` and the signed `oauth_query` to
-Better Auth, so the session is always the fixed 8 h one. Success answers 303
+Better Auth, and `stay` decides between the two set lengths; the session row
+and the cookie get the same one. Success answers 303
 to where the authorize request resumes (the app's callback with a code;
 provisioned apps skip consent) and sets the session cookie; Better Auth's
 JSON reply is never forwarded. A wrong password, or an email that is not a
@@ -129,6 +145,29 @@ An app can request only its own audience; another app's audience is
 
 `/v1` bodies are JSON of at most 64 KiB, read under a 10 s deadline (408 on
 expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
+
+## App sessions
+
+An app whose `app_sessions` is on can turn a user token into a session key
+([ADR 0021](../../docs/adrs/0021-browser-sign-in.md)): 32 random bytes, returned
+once and stored as a hash. The key works for that app only and answers decisions
+until the browser session ends, a ban or the setting stops it. It is off by
+default: people's tools carry an app's user tokens, and only an app that keeps
+its own browser sessions should be able to make them last.
+
+- A user token opens one app session, once.
+- `sign_out` is fixed when the app session is opened. `all` deletes the browser
+  session and every app session with it; `app` deletes only this one.
+- Ending an unknown key answers `already`, so a retry after a lost reply
+  succeeds. That is true only because a row never goes away alone, except by its
+  own `app` sign-out: an eleventh app session for one app on one browser session
+  ends the browser session instead of dropping the oldest key.
+- Ending works for a banned user and with `app_sessions` off.
+- Open, end and the limit are audited as `session.open`, `session.end` and
+  `session.limit` in the same transaction, refusals as `session.deny`.
+
+Settings count for the next sign-in, token or app session, not for existing ones.
+Turning `app_sessions` off is the exception: it stops the app's keys at once.
 
 ## Agents
 
@@ -256,6 +295,9 @@ another email (`platform_owner_exists`) or when the email is an existing
 user (`user_exists`); the owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
+An issuer migrated before app sessions existed needs the owner migration again
+too. The session cookie has a new name, so everyone signs in once more.
+
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
@@ -269,7 +311,8 @@ operator repairs that row first.
 
 ## Not built
 
-A consent page, sign-out, creating users other than the first owner,
+A consent page, a settings page, sign-out without an app, refresh tokens and
+standard sign-out for outside apps, creating users other than the first owner,
 account recovery, MFA and passkeys. Also signing-key rotation, token
 revocation and introspection endpoints, per-IP and cross-process limits on
 sign-in, and client-IP detection behind a proxy (`/v1/sign-in` calls Better

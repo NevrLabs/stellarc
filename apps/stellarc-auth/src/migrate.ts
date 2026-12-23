@@ -1,6 +1,7 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
+import { appSessionSchema } from "./app-sessions";
 import { authApps, authSchema, ORG, Refused, roles, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
@@ -24,11 +25,15 @@ const RUNTIME = {
 		'"oauthClientResource"',
 		"auth_audit",
 		"auth_agent",
+		"auth_app_session_token",
 	],
 	// An agent is never deleted, renamed or moved: only disabled.
 	"UPDATE (status, disabled_by, disabled_at)": ["auth_agent"],
 	// An agent's role names are replaced whole, never rewritten in place.
-	"SELECT,INSERT,DELETE": ["auth_agent_role"],
+	// An app session is opened and ended, never changed.
+	"SELECT,INSERT,DELETE": ["auth_agent_role", "auth_app_session"],
+	'UPDATE ("accessTokenTtl", "updatedAt")': ['"oauthResource"'],
+	"SELECT,UPDATE": ["auth_settings"],
 	SELECT: [
 		'"user"',
 		"account",
@@ -110,6 +115,7 @@ export async function migrateAuth(config: {
 		effectivePermissions: async () => [],
 	});
 	await (await getMigrations(issuer.auth.options)).runMigrations();
+	await sql.unsafe(appSessionSchema);
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })

@@ -4,11 +4,12 @@ import { betterAuth } from "better-auth";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
-import type { OrgPermissions } from "./apps";
+import {
+	DEFAULTS,
+	MAX_ACCESS_TOKEN_SECONDS,
+	type OrgPermissions,
+} from "./apps";
 
-/** Lifetimes in seconds. Fixed: nothing slides. */
-export const SESSION_SECONDS = 8 * 60 * 60;
-export const ACCESS_TOKEN_SECONDS = 300;
 /** User-delegated scopes first, then the one machine scope. */
 export const SCOPES = ["openid", "profile", "email", "apps:register"] as const;
 const BASE = "/api/auth";
@@ -51,6 +52,8 @@ export function stellarcIssuer(config: {
 		userId: string,
 		audience: string,
 	) => Promise<OrgPermissions[]>;
+	/** How long the session being created lasts. Using it never extends it. */
+	sessionSeconds?: () => Promise<number>;
 	plugins?: BetterAuthPlugin[];
 }) {
 	const origin = config.origin;
@@ -66,14 +69,34 @@ export function stellarcIssuer(config: {
 		emailAndPassword: { enabled: true, disableSignUp: true },
 		account: { accountLinking: { enabled: false } },
 		session: {
-			expiresIn: SESSION_SECONDS,
+			expiresIn: DEFAULTS.session,
 			disableSessionRefresh: true,
 			cookieCache: { enabled: false },
 		},
+		databaseHooks: {
+			session: {
+				create: {
+					before: async (session) => {
+						const seconds =
+							(await config.sessionSeconds?.()) ?? DEFAULTS.session;
+						return {
+							data: {
+								...session,
+								expiresAt: new Date(Date.now() + seconds * 1000),
+							},
+						};
+					},
+				},
+			},
+		},
 		trustedOrigins: [origin],
 		advanced: {
-			useSecureCookies: true,
-			cookiePrefix: "stellarc-auth",
+			// `__Host-`: no other host under the same domain can plant this
+			// cookie. Better Auth would put `__Secure-` in front of it, which
+			// browsers do not protect that way, so Secure is set by hand.
+			useSecureCookies: false,
+			cookiePrefix: "__Host-stellarc-auth",
+			defaultCookieAttributes: { secure: true },
 			disableCSRFCheck: false,
 			disableOriginCheck: false,
 		},
@@ -100,9 +123,12 @@ export function stellarcIssuer(config: {
 				enforcePerClientResources: true,
 				allowDynamicClientRegistration: false,
 				allowUnauthenticatedClientRegistration: false,
-				accessTokenExpiresIn: ACCESS_TOKEN_SECONDS,
-				m2mAccessTokenExpiresIn: ACCESS_TOKEN_SECONDS,
-				idTokenExpiresIn: ACCESS_TOKEN_SECONDS,
+				// The provider takes the shorter of this and the audience's own
+				// lifetime, which every app has. Alone it covers only a token
+				// for no app, which reads identity at userinfo and nothing else.
+				accessTokenExpiresIn: MAX_ACCESS_TOKEN_SECONDS,
+				m2mAccessTokenExpiresIn: DEFAULTS.accessToken,
+				idTokenExpiresIn: DEFAULTS.accessToken,
 				clientPrivileges: privileged,
 				resourcePrivileges: privileged,
 				storeClientSecret: {
@@ -127,6 +153,14 @@ export function stellarcIssuer(config: {
 			return new Response("wrong origin", { status: 400, headers: SECURITY });
 		if (!AUTH_ROUTES[url.pathname]?.includes(request.method))
 			return new Response("not found", { status: 404, headers: SECURITY });
+		if (
+			url.pathname === `${BASE}/get-session` &&
+			request.headers.get("sec-fetch-site") !== "same-origin"
+		)
+			return new Response("not same-origin", {
+				status: 403,
+				headers: SECURITY,
+			});
 		const response = await auth.handler(request);
 		const secured = new Response(response.body, response);
 		for (const [key, value] of Object.entries(SECURITY))

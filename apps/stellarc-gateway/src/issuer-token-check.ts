@@ -217,6 +217,8 @@ authStarted = await stellarcAuthApp(authEnv, { plugins: [fixture] });
 type Call = { body?: unknown; headers?: Record<string, string> };
 async function authCall(method: string, path: string, init: Call = {}) {
 	const headers = new Headers(init.headers);
+	// As a browser on the issuer's own page.
+	if (headers.has("cookie")) headers.set("sec-fetch-site", "same-origin");
 	let body: string | undefined;
 	if (typeof init.body === "string") body = init.body;
 	else if (init.body !== undefined) {

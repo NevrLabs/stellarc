@@ -1,7 +1,8 @@
 # ADR 0021: Signing in from a browser — Stellarc Auth keeps the session, the browser keeps a key to it
 
 Status: **accepted** on the operator's direction (2026-12-23): sign-in works like
-Authentik and Zitadel, and is configurable (§6). Nothing here is built.
+Authentik and Zitadel, and is configurable (§6). Slice 1, the Stellarc Auth part, is
+built as a fixture; nothing is deployed.
 
 [ADR 0018][adr0018] step 8 lets the kernel accept a Stellarc Auth user token. That
 token lasts 5 minutes and there are no refresh tokens, so a browser would be
@@ -10,7 +11,7 @@ sign out, and what has to be limited first.
 
 How this relates to earlier decisions:
 
-- **Amends ADR 0018** §8 (one new table), §10 (app sessions, three new routes, a
+- **Amends ADR 0018** §8 (three new tables), §10 (app sessions, three new routes, a
   decision by session key, and lifetimes that are settings instead of fixed) and
   §12 (the boundaries below). Stellarc Auth's own
   cookie and browser checks get stricter (§3).

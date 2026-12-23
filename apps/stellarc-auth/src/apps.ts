@@ -27,6 +27,17 @@ const AGENT_NAME = /^[a-z][a-z0-9-]{0,62}$/;
 export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LIST = 256;
 const MAX_REDIRECTS = 16;
+/** Lifetimes in seconds, until a platform owner sets others. */
+export const DEFAULTS = { session: 8 * 60 * 60, accessToken: 300 } as const;
+/** The longest an app's user tokens may be set to last. */
+export const MAX_ACCESS_TOKEN_SECONDS = 3600;
+const DAY = 24 * 60 * 60;
+/** A whole number of seconds in range, or a refusal naming the field. */
+function seconds(value: unknown, field: string, min: number, max: number) {
+	if (!Number.isInteger(value) || Number(value) < min || Number(value) > max)
+		throw new Refused(400, "invalid_settings", { field, min, max });
+	return Number(value);
+}
 
 export const agentFinalBody = `
 BEGIN
@@ -50,6 +61,10 @@ ALTER TABLE auth_agent DROP CONSTRAINT IF EXISTS auth_agent_disabled_paired,
 CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$${agentFinalBody}$$;
 CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_final();
 ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
+ALTER TABLE auth_app ADD COLUMN IF NOT EXISTS app_sessions boolean NOT NULL DEFAULT false,
+	ADD COLUMN IF NOT EXISTS sign_out text NOT NULL DEFAULT 'all' CHECK (sign_out IN ('all', 'app'));
+CREATE TABLE IF NOT EXISTS auth_settings(one boolean PRIMARY KEY CHECK (one), session_seconds integer NOT NULL DEFAULT ${DEFAULTS.session} CHECK (session_seconds BETWEEN 300 AND 2592000), stay_signed_in_seconds integer CHECK (stay_signed_in_seconds BETWEEN session_seconds AND 7776000));
+INSERT INTO auth_settings(one) VALUES (true) ON CONFLICT (one) DO NOTHING;
 `;
 
 export type OrgPermissions = { id: string; permissions: string[] };
@@ -263,17 +278,99 @@ export function authApps(
 		},
 
 		listApps: () => sql`
-			SELECT app, audience, client_id, manifest, version, created_at FROM auth_app ORDER BY app`,
+			SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
+				r."accessTokenTtl" AS access_token_seconds
+			FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience ORDER BY a.app`,
 		audiences: async () =>
 			(await sql`SELECT audience FROM auth_app ORDER BY audience`).map(
 				(row) => row.audience,
 			),
 		appForClient: async (clientId: string) => {
 			const [row] = await sql`
-				SELECT app, audience FROM auth_app WHERE client_id = ${clientId}`;
+				SELECT app, audience, app_sessions FROM auth_app WHERE client_id = ${clientId}`;
 			return row
-				? { app: String(row.app), audience: String(row.audience) }
+				? {
+						app: String(row.app),
+						audience: String(row.audience),
+						appSessions: row.app_sessions === true,
+					}
 				: null;
+		},
+
+		/** What applies to the whole installation (ADR 0021 §6). */
+		async settings() {
+			const [row] = await sql`
+				SELECT session_seconds, stay_signed_in_seconds FROM auth_settings`;
+			if (!row) throw new Error("No settings row: run the owner migration");
+			return {
+				session_seconds: Number(row.session_seconds),
+				/** null: no "Stay signed in" box. */
+				stay_signed_in_seconds:
+					row.stay_signed_in_seconds === null
+						? null
+						: Number(row.stay_signed_in_seconds),
+			};
+		},
+
+		/** Platform owner only. Replaces both; counts for the next sign-in. */
+		async setSettings(actor: unknown, input: Record<string, unknown>) {
+			const session = seconds(
+				input.session_seconds,
+				"session_seconds",
+				300,
+				30 * DAY,
+			);
+			const stay =
+				input.stay_signed_in_seconds === null
+					? null
+					: seconds(
+							input.stay_signed_in_seconds,
+							"stay_signed_in_seconds",
+							session,
+							90 * DAY,
+						);
+			const next = { session_seconds: session, stay_signed_in_seconds: stay };
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				await tx`UPDATE auth_settings SET session_seconds = ${session}, stay_signed_in_seconds = ${stay}`;
+				await audit(tx, owner, "platform.settings", "platform", next);
+				return next;
+			});
+		},
+
+		/** Platform owner only. Replaces an app's three settings; counts for
+		 * its next tokens and app sessions. Turning app sessions off refuses
+		 * the ones it holds at once, but still lets people sign out. */
+		async setAppSettings(
+			actor: unknown,
+			app: string,
+			input: Record<string, unknown>,
+		) {
+			const { app_sessions, sign_out } = input;
+			if (typeof app_sessions !== "boolean")
+				throw new Refused(400, "invalid_settings", { field: "app_sessions" });
+			if (sign_out !== "all" && sign_out !== "app")
+				throw new Refused(400, "invalid_settings", { field: "sign_out" });
+			const access_token_seconds = seconds(
+				input.access_token_seconds,
+				"access_token_seconds",
+				60,
+				MAX_ACCESS_TOKEN_SECONDS,
+			);
+			const next = { app_sessions, sign_out, access_token_seconds };
+			return sql.begin(async (tx) => {
+				const owner = await requirePlatformOwner(tx, actor);
+				const [row] = await tx`
+					UPDATE auth_app SET app_sessions = ${app_sessions}, sign_out = ${sign_out}
+					WHERE app = ${app} RETURNING audience`;
+				if (!row) throw new Refused(404, "unknown_app");
+				// The provider reads it from here at every issuance.
+				await tx`
+					UPDATE "oauthResource" SET "accessTokenTtl" = ${access_token_seconds}, "updatedAt" = now()
+					WHERE identifier = ${row.audience}`;
+				await audit(tx, owner, "app.settings", app, next);
+				return { app, ...next };
+			});
 		},
 
 		/** Platform owner only. One transaction inserts the audience, the

@@ -1,7 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
+import {
+	appSession,
+	appSessions,
+	liveSession,
+	sessionKey,
+} from "./app-sessions";
 import { agentFinalBody, authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
@@ -85,12 +92,45 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 		throw new Error(
 			"Unsafe or incomplete stellarc-auth agent privileges: run the owner migration",
 		);
+	// App sessions: never rewritten, a used token never forgotten, and both
+	// gone with their browser session (confdeltype 'c' = cascade).
+	const [sessions] = await sql`
+		SELECT CASE WHEN to_regclass('auth_app_session') IS NULL OR to_regclass('auth_app_session_token') IS NULL OR to_regclass('auth_settings') IS NULL THEN false ELSE
+			has_table_privilege('auth_app_session', 'SELECT')
+			AND has_table_privilege('auth_app_session', 'INSERT')
+			AND has_table_privilege('auth_app_session', 'DELETE')
+			AND NOT has_any_column_privilege('auth_app_session', 'UPDATE')
+			AND NOT has_table_privilege('auth_app_session', 'TRUNCATE,TRIGGER')
+			AND has_table_privilege('auth_app_session_token', 'INSERT')
+			AND NOT has_any_column_privilege('auth_app_session_token', 'UPDATE')
+			AND NOT has_table_privilege('auth_app_session_token', 'DELETE,TRUNCATE,TRIGGER')
+			AND NOT has_table_privilege('auth_settings', 'INSERT,DELETE,TRUNCATE,TRIGGER')
+			AND 2 = (
+				SELECT count(*) FROM pg_constraint c
+				WHERE c.conrelid IN (to_regclass('auth_app_session'), to_regclass('auth_app_session_token'))
+					AND c.confrelid = to_regclass('session') AND c.contype = 'f' AND c.confdeltype = 'c' AND c.convalidated
+			)
+		END AS ready`;
+	if (!sessions?.ready)
+		throw new Error(
+			"Unsafe or incomplete stellarc-auth session privileges: run the owner migration",
+		);
 }
 
 const escapeHtml = (text: string) =>
 	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-/** The sign-in page. `query` is the signed authorize request it resumes. */
-const signInPage = (query: string, status = 200) =>
+const duration = (seconds: number) => {
+	const [n, unit] =
+		seconds >= 86_400
+			? [Math.floor(seconds / 86_400), "day"]
+			: seconds >= 3600
+				? [Math.floor(seconds / 3600), "hour"]
+				: [Math.floor(seconds / 60), "minute"];
+	return `${n} ${unit}${n === 1 ? "" : "s"}`;
+};
+/** The sign-in page. `query` is the signed authorize request it resumes;
+ * `stay` is how long "Stay signed in" lasts, null for no box. */
+const signInPage = (query: string, stay: number | null, status = 200) =>
 	new Response(
 		`<!doctype html>
 <html lang="en">
@@ -101,7 +141,7 @@ ${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}
 <input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
 <p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
 <p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
-<p><button type="submit">Sign in</button></p>
+${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in for ${duration(stay)}</label></p>\n` : ""}<p><button type="submit">Sign in</button></p>
 </form>
 </main></body>
 </html>
@@ -195,6 +235,12 @@ export async function stellarcAuthApp(
 		connectionTimeoutMillis: 3000,
 		idleTimeoutMillis: 10000,
 	});
+	const sessions = appSessions(sql);
+	/** This sign-in's "Stay signed in", and the length it was given. */
+	const signingInAs = new AsyncLocalStorage<{
+		stay: boolean;
+		seconds: number;
+	}>();
 	let apps: ReturnType<typeof authApps>;
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	try {
@@ -219,6 +265,14 @@ export async function stellarcAuthApp(
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
+			sessionSeconds: async () => {
+				const set = await apps.settings();
+				const chosen = signingInAs.getStore();
+				const seconds =
+					(chosen?.stay && set.stay_signed_in_seconds) || set.session_seconds;
+				if (chosen) chosen.seconds = seconds;
+				return seconds;
+			},
 			plugins,
 		});
 	} catch (error) {
@@ -240,7 +294,9 @@ export async function stellarcAuthApp(
 	};
 	/** A browser session: the signed-in user, or a refusal. */
 	async function session(request: Request) {
-		if (request.headers.get("sec-fetch-site") === "cross-site")
+		// Reads too, and never another host under the same domain. A browser
+		// that does not say where a request comes from is refused.
+		if (request.headers.get("sec-fetch-site") !== "same-origin")
 			throw new Refused(403, "cross_site_refused");
 		const found = await issuer.auth.api.getSession({
 			headers: request.headers,
@@ -345,27 +401,18 @@ export async function stellarcAuthApp(
 			clientId,
 			app: app.app,
 			audience: app.audience,
+			appSessions: app.appSessions,
 			scopes: typeof payload.scope === "string" ? payload.scope.split(" ") : [],
 		};
 	}
-	/** Live authorization for a user token the calling app holds: the same
-	 * client and audience, an unexpired live session, a user who is a member
-	 * of the org and not banned, and the permissions in force right now. */
-	async function decide(
-		request: Request,
-		context: { actor: string; subject: string; org: string },
-	) {
-		const caller = await machine(request);
-		context.actor = `client:${caller.clientId}`;
-		const data = await body(request);
-		const org =
-			typeof data.org === "string" && ORG.test(data.org) ? data.org : "";
-		context.org = org;
-		if (typeof data.token !== "string" || data.token.length > 4096)
+	type Caller = Awaited<ReturnType<typeof machine>>;
+	type Context = { actor: string; subject: string; org: string };
+	/** A user token the calling app holds: issued to its own client and
+	 * audience, unexpired, for a user and bound to a session. */
+	async function userToken(caller: Caller, token: unknown, context: Context) {
+		if (typeof token !== "string" || token.length > 4096)
 			throw new Refused(401, "invalid_token");
-		const payload = await issuer
-			.verifyAccessToken(data.token)
-			.catch(() => null);
+		const payload = await issuer.verifyAccessToken(token).catch(() => null);
 		if (!payload) throw new Refused(401, "invalid_token");
 		context.subject =
 			typeof payload.sub === "string" ? `user:${payload.sub}` : "token";
@@ -374,51 +421,91 @@ export async function stellarcAuthApp(
 			!audiences(payload.aud, caller.audience)
 		)
 			throw new Refused(401, "token_client_mismatch");
-		if (!org) throw new Refused(400, "invalid_org");
-		// A user token has a user subject and is bound to a session.
 		if (typeof payload.sub !== "string" || typeof payload.sid !== "string")
 			throw new Refused(403, "user_token_required");
-		const sub = payload.sub;
-		const sid = payload.sid;
+		if (typeof payload.jti !== "string" || !payload.jti)
+			throw new Refused(401, "invalid_token");
+		return {
+			sub: payload.sub,
+			sid: payload.sid,
+			jti: payload.jti,
+			exp: Number(payload.exp),
+		};
+	}
+	/** The hash of a session key, from an app that may hold them. */
+	function heldKey(caller: Caller, value: unknown) {
+		if (!caller.appSessions) throw new Refused(403, "app_sessions_off");
+		return sessionKey(value);
+	}
+	/** Live authorization for a person in an org, by the user token or the
+	 * session key the calling app holds: a live session, a user who is a
+	 * member of the org and not banned, and the permissions in force now. */
+	async function decide(request: Request, context: Context) {
+		const caller = await machine(request);
+		context.actor = `client:${caller.clientId}`;
+		const data = await body(request);
+		const org =
+			typeof data.org === "string" && ORG.test(data.org) ? data.org : "";
+		context.org = org;
+		if (data.session !== undefined && data.token !== undefined)
+			throw new Refused(400, "token_or_session");
+		const key =
+			data.session === undefined ? null : heldKey(caller, data.session);
+		const token = key ? null : await userToken(caller, data.token, context);
+		if (!org) throw new Refused(400, "invalid_org");
 		// Session, ban, membership and permissions: one snapshot.
-		const [current, granted] = await sql.begin(
+		return sql.begin(
 			"isolation level repeatable read read only",
 			async (tx) => {
-				const [current] = await tx`
-					SELECT "userId", "expiresAt" FROM session WHERE id = ${sid}`;
-				if (
-					!current ||
-					current.userId !== sub ||
-					new Date(current.expiresAt).getTime() <= Date.now()
-				)
-					throw new Refused(403, "session_not_live");
-				const [user] = await tx`
-					SELECT banned, "banExpires" FROM "user" WHERE id = ${sub}`;
-				const banned =
-					user?.banned === true &&
-					(!user.banExpires ||
-						new Date(user.banExpires).getTime() > Date.now());
-				if (!user || banned) throw new Refused(403, "user_banned");
+				const who = token ?? (await appSession(tx, caller.clientId, key ?? ""));
+				context.subject = `user:${who.sub}`;
+				const ends = await liveSession(tx, who);
 				const [member] = await tx`
-					SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${sub}`;
+				SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ${who.sub}`;
 				if (!member) throw new Refused(403, "not_a_member");
 				await afterEligibilityRead?.();
-				const granted =
-					(await apps.effectivePermissions(sub, caller.audience, tx)).find(
-						(entry) => entry.id === org,
-					)?.permissions ?? [];
-				return [current, granted] as const;
+				const granted = await apps.effectivePermissions(
+					who.sub,
+					caller.audience,
+					tx,
+				);
+				return {
+					subject: who.sub,
+					org,
+					permissions:
+						granted.find((entry) => entry.id === org)?.permissions ?? [],
+					expires_at: token ? Math.min(token.exp, ends) : ends,
+				};
 			},
 		);
-		return {
-			subject: payload.sub,
-			org,
-			permissions: granted,
-			expires_at: Math.min(
-				Number(payload.exp),
-				Math.floor(new Date(current.expiresAt).getTime() / 1000),
-			),
-		};
+	}
+	/** Who a session key belongs to, and the orgs where they may do anything
+	 * through the calling app. */
+	async function orgs(request: Request, context: Context) {
+		const caller = await machine(request);
+		context.actor = `client:${caller.clientId}`;
+		const key = heldKey(caller, (await body(request)).session);
+		return sql.begin(
+			"isolation level repeatable read read only",
+			async (tx) => {
+				const who = await appSession(tx, caller.clientId, key);
+				context.subject = `user:${who.sub}`;
+				const ends = await liveSession(tx, who);
+				const held = (
+					await apps.effectivePermissions(who.sub, caller.audience, tx)
+				).map((entry) => entry.id);
+				const [user] = await tx`
+				SELECT name, email FROM "user" WHERE id = ${who.sub}`;
+				return {
+					subject: who.sub,
+					name: user.name,
+					email: user.email,
+					orgs: await tx`
+					SELECT id, name FROM organization WHERE id = ANY(${held}::text[]) ORDER BY name, id`,
+					expires_at: ends,
+				};
+			},
+		);
 	}
 	/** The signed authorize request the sign-in page resumes, or 400. */
 	async function signedQuery(query: string) {
@@ -444,17 +531,20 @@ export async function stellarcAuthApp(
 		const wait = attempts(email);
 		if (wait)
 			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+		const chosen = { stay: form.get("stay") === "1", seconds: 0 };
 		signingIn++;
 		let result: Response;
 		try {
 			// `oauth_query` is read by the provider's hook, not typed on the route.
 			const body = { email, password, oauth_query: query };
-			result = await issuer.auth.api
-				.signInEmail({
-					body,
-					headers: new Headers({ accept: "application/json" }),
-					asResponse: true,
-				})
+			result = await signingInAs
+				.run(chosen, () =>
+					issuer.auth.api.signInEmail({
+						body,
+						headers: new Headers({ accept: "application/json" }),
+						asResponse: true,
+					}),
+				)
 				// An expired ban is lifted by a write to `user`, which the
 				// runtime role cannot make: refuse it like an active ban.
 				.catch(async (error: unknown) => {
@@ -478,8 +568,13 @@ export async function stellarcAuthApp(
 			status: 303,
 			headers: { ...SECURITY, location: next.url },
 		});
+		// Better Auth always writes its one configured length; the cookie
+		// must end with the session row.
 		for (const cookie of result.headers.getSetCookie())
-			response.headers.append("set-cookie", cookie);
+			response.headers.append(
+				"set-cookie",
+				cookie.replace(/; Max-Age=\d+/i, `; Max-Age=${chosen.seconds}`),
+			);
 		return response;
 	}
 	/** Management and machine routes. A refusal is recorded against what was
@@ -488,6 +583,9 @@ export async function stellarcAuthApp(
 		const path = new URL(request.url).pathname;
 		const method = request.method;
 		const manifest = /^\/v1\/apps\/([a-z0-9-]{1,63})\/manifest$/.exec(
+			path,
+		)?.[1];
+		const settings = /^\/v1\/apps\/([a-z0-9-]{1,63})\/settings$/.exec(
 			path,
 		)?.[1];
 		const org = /^\/v1\/orgs\/([A-Za-z0-9_-]{1,64})\/ceiling$/.exec(path)?.[1];
@@ -501,6 +599,7 @@ export async function stellarcAuthApp(
 			if (path === "/v1/sign-in" && method === "GET")
 				return signInPage(
 					await signedQuery(new URL(request.url).search.slice(1)),
+					(await apps.settings()).stay_signed_in_seconds,
 				);
 			if (path === "/v1/sign-in" && method === "POST") {
 				context.kind = "signin.deny";
@@ -534,6 +633,51 @@ export async function stellarcAuthApp(
 				context.actor = userId;
 				await apps.requirePlatformOwner(userId);
 				return json({ apps: await apps.listApps() });
+			}
+			if (path === "/v1/settings" && method === "GET") {
+				context.kind = "manage.deny";
+				const userId = await session(request);
+				context.actor = userId;
+				await apps.requirePlatformOwner(userId);
+				return json(await apps.settings());
+			}
+			if ((path === "/v1/settings" || settings) && method === "PUT") {
+				context.kind = "manage.deny";
+				sameOrigin(request);
+				const userId = await session(request);
+				context.actor = userId;
+				const data = await body(request);
+				return json(
+					settings
+						? await apps.setAppSettings(userId, settings, data)
+						: await apps.setSettings(userId, data),
+				);
+			}
+			if (path === "/v1/sessions" && method === "POST") {
+				context.kind = "session.deny";
+				const caller = await machine(request);
+				context.actor = `client:${caller.clientId}`;
+				if (!caller.appSessions) throw new Refused(403, "app_sessions_off");
+				const { token } = await body(request);
+				return json(
+					await sessions.open(
+						caller.clientId,
+						await userToken(caller, token, context),
+					),
+					201,
+				);
+			}
+			if (path === "/v1/sessions/end" && method === "POST") {
+				context.kind = "session.deny";
+				const caller = await machine(request);
+				context.actor = `client:${caller.clientId}`;
+				// Also with app sessions off: signing out must always work.
+				const key = sessionKey((await body(request)).session);
+				return json(await sessions.end(caller.clientId, key));
+			}
+			if (path === "/v1/decisions/orgs" && method === "POST") {
+				context.kind = "decision.deny";
+				return json(await orgs(request, context));
 			}
 			if (manifest && method === "PUT") {
 				context.kind = "manage.deny";
@@ -626,7 +770,11 @@ export async function stellarcAuthApp(
 				}
 			// A wrong password gets the page again, still resuming the request.
 			if (error.reason === "invalid_credentials")
-				return signInPage(signInQuery, 401);
+				return signInPage(
+					signInQuery,
+					(await apps.settings()).stay_signed_in_seconds,
+					401,
+				);
 			const refusal = refuse(error);
 			if (error.status === 429)
 				refusal.headers.set("retry-after", String(error.detail?.retry_after));

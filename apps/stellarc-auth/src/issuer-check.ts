@@ -123,6 +123,9 @@ const build = () => stellarcAuthApp(env, { plugins: [fixture] });
 type Call = { body?: unknown; headers?: Record<string, string> };
 async function call(method: string, path: string, init: Call = {}) {
 	const headers = new Headers(init.headers);
+	// A browser says where a request comes from; a case about that sets it.
+	if (!headers.has("authorization") && !headers.has("sec-fetch-site"))
+		headers.set("sec-fetch-site", "same-origin");
 	let body: string | undefined;
 	if (typeof init.body === "string") body = init.body;
 	else if (init.body !== undefined) {
@@ -1354,6 +1357,7 @@ try {
 	const tooBig = {
 		origin,
 		cookie: ownerCookie,
+		"sec-fetch-site": "same-origin",
 		"content-type": "application/json",
 		"content-length": String(70 * 1024),
 	};
@@ -1375,6 +1379,7 @@ try {
 			headers: {
 				origin,
 				cookie: ownerCookie,
+				"sec-fetch-site": "same-origin",
 				"content-type": "application/json",
 			},
 			body: new ReadableStream<Uint8Array>({
@@ -1398,6 +1403,7 @@ try {
 			headers: {
 				origin,
 				cookie: ownerCookie,
+				"sec-fetch-site": "same-origin",
 				"content-type": "application/json",
 			},
 			body: new ReadableStream<Uint8Array>({
@@ -1477,6 +1483,7 @@ try {
 					headers: {
 						origin,
 						cookie: ownerCookie,
+						"sec-fetch-site": "same-origin",
 						"content-type": "application/json",
 					},
 					body: stalledBody(),
@@ -1751,6 +1758,13 @@ try {
 	};
 	const rows = async (query: PromiseLike<readonly Record<string, unknown>[]>) =>
 		Number((await query)[0]?.n);
+	const sqlState = (run: () => PromiseLike<unknown>) =>
+		Promise.resolve()
+			.then(run)
+			.then(
+				() => "allowed",
+				(e: { code?: string }) => e?.code ?? String(e),
+			);
 	let rootId = "";
 	const rootSessions = () =>
 		rows(
@@ -2662,6 +2676,780 @@ try {
 	assert.deepEqual(failures, [], "browser sign-in cases");
 	console.log("PASS browser-sign-in-bootstrap-and-authorization-code-flow");
 
+	// 21b. App sessions, their settings and the cookie (ADR 0021 slice 1).
+	{
+		const owner1 = await cookie("owner-user");
+		for (const id of ["sam", "kim"])
+			await create(bootstrap, "user", {
+				id,
+				name: id === "sam" ? "Sam" : "Kim",
+				email: `${id}@identity.invalid`,
+				emailVerified: true,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			});
+		await create(bootstrap, "organization", {
+			id: "harbor",
+			name: "Harbor",
+			slug: "harbor",
+			createdAt: new Date(),
+		});
+		for (const organizationId of ["harbor", "acme"])
+			await create(bootstrap, "member", {
+				organizationId,
+				userId: "sam",
+				role: "crew",
+				createdAt: new Date(),
+			});
+		const made = await provision(
+			{ app: "kernel", audience: "https://kernel.test", redirects: [callback] },
+			as({ cookie: owner1 }),
+		);
+		await expect(made, 201);
+		const kernel = (await made.json()) as Client;
+		const read = "kernel:shape:read";
+		await expect(
+			await manifest(
+				await machine(kernel),
+				"kernel",
+				{ permissions: [read] },
+				'"0"',
+			),
+			200,
+		);
+		await apps.setCeiling("owner-user", "harbor", [read]);
+		await apps.setRoleGrants("owner-user", "harbor", "crew", [read]);
+
+		const why = async (r: Response, status: number) =>
+			(await json(await expect(r, status))).error;
+		const post = (caller: string, path: string, body: unknown) =>
+			call("POST", path, {
+				headers: { authorization: `Bearer ${caller}` },
+				body,
+			});
+		const put = (
+			path: string,
+			body: unknown,
+			headers: Record<string, string> = as({ cookie: owner1 }),
+		) => call("PUT", path, { headers, body });
+		const appSettings = async (app: string, change = {}) =>
+			expect(
+				await put(`/v1/apps/${app}/settings`, {
+					app_sessions: true,
+					sign_out: "all",
+					access_token_seconds: 300,
+					...change,
+				}),
+				200,
+			);
+		const userToken = async (client: Client, session: string) =>
+			String(
+				(await exchange(client, await code(client, session))).access_token,
+			);
+		/** The issuer's own signature over a real token's claims, changed. */
+		const mint = async (bearer: string, edit: Record<string, unknown>) =>
+			(
+				await (
+					live().auth.api as unknown as {
+						signJWT(args: {
+							body: { payload: Record<string, unknown> };
+							headers: Headers;
+						}): Promise<{ token: string }>;
+					}
+				).signJWT({
+					body: { payload: { ...(await claims(bearer)), ...edit } },
+					headers: new Headers(),
+				})
+			).token;
+		type Opened = {
+			session: string;
+			subject: string;
+			expires_at: number;
+			sign_out: string;
+		};
+		const open = async (client: Client, bearer: string) =>
+			(await (
+				await expect(
+					await post(await machine(client), "/v1/sessions", { token: bearer }),
+					201,
+				)
+			).json()) as Opened;
+		const by = async (client: Client, session: string, org = "harbor") =>
+			post(await machine(client), "/v1/decisions/authorization", {
+				session,
+				org,
+			});
+		const end = async (client: Client, session: string) =>
+			post(await machine(client), "/v1/sessions/end", { session });
+		const signedIn = async (session: string) =>
+			(await json(
+				await expect(
+					await call("GET", "/api/auth/get-session", {
+						headers: { cookie: session },
+					}),
+					200,
+				),
+			).catch(() => null)) !== null;
+
+		await scenario("app-sessions-are-off-until-turned-on", async () => {
+			const bearer = await userToken(kernel, await cookie("sam"));
+			const caller = await machine(kernel);
+			const key = "k".repeat(43);
+			for (const [path, body] of [
+				["/v1/sessions", { token: bearer }],
+				["/v1/decisions/authorization", { session: key, org: "harbor" }],
+				["/v1/decisions/orgs", { session: key }],
+			] as const)
+				assert.equal(
+					await why(await post(caller, path, body), 403),
+					"app_sessions_off",
+					path,
+				);
+			const [denied] = await owner`
+				SELECT actor, detail FROM auth_audit WHERE kind='session.deny' ORDER BY id DESC LIMIT 1`;
+			assert.equal(denied?.actor, `client:${kernel.client_id}`);
+			assert.equal(denied?.detail?.reason, "app_sessions_off");
+		});
+
+		await scenario(
+			"settings-are-the-platform-owners-and-in-range",
+			async () => {
+				const good = { session_seconds: 28_800, stay_signed_in_seconds: null };
+				const app = {
+					app_sessions: true,
+					sign_out: "all",
+					access_token_seconds: 300,
+				};
+				const sam = await cookie("sam");
+				for (const [path, body] of [
+					["/v1/settings", good],
+					["/v1/apps/kernel/settings", app],
+				] as const) {
+					assert.equal(
+						await why(await put(path, body, as({ cookie: sam })), 403),
+						"platform_owner_required",
+					);
+					assert.equal(
+						await why(await put(path, body, { cookie: owner1 }), 403),
+						"origin_denied",
+					);
+					assert.equal(
+						await why(await put(path, body, as({})), 401),
+						"sign_in_required",
+					);
+				}
+				const reading = (session: string) =>
+					call("GET", "/v1/settings", { headers: { cookie: session } });
+				assert.equal(
+					await why(await reading(sam), 403),
+					"platform_owner_required",
+				);
+				assert.deepEqual(
+					await json(await expect(await reading(owner1), 200)),
+					good,
+				);
+				for (const change of [
+					{ session_seconds: 299 },
+					{ session_seconds: 2_592_001 },
+					{ session_seconds: 600.5 },
+					{ session_seconds: "600" },
+					{ session_seconds: undefined },
+					{ stay_signed_in_seconds: 28_799 },
+					{ stay_signed_in_seconds: 7_776_001 },
+					{ stay_signed_in_seconds: undefined },
+				])
+					assert.equal(
+						await why(await put("/v1/settings", { ...good, ...change }), 400),
+						"invalid_settings",
+						JSON.stringify(change),
+					);
+				for (const change of [
+					{ app_sessions: "true" },
+					{ app_sessions: undefined },
+					{ sign_out: "none" },
+					{ sign_out: undefined },
+					{ access_token_seconds: 59 },
+					{ access_token_seconds: 3601 },
+					{ access_token_seconds: null },
+				])
+					assert.equal(
+						await why(
+							await put("/v1/apps/kernel/settings", { ...app, ...change }),
+							400,
+						),
+						"invalid_settings",
+						JSON.stringify(change),
+					);
+				assert.equal(
+					await why(await put("/v1/apps/nobody/settings", app), 404),
+					"unknown_app",
+				);
+				await appSettings("kernel");
+				const [audited] = await owner`
+				SELECT actor, subject, detail FROM auth_audit WHERE kind='app.settings'`;
+				assert.deepEqual(
+					{ ...audited },
+					{ actor: "owner-user", subject: "kernel", detail: app },
+				);
+				const listed = (await json(
+					await call("GET", "/v1/apps", { headers: { cookie: owner1 } }),
+				)) as { apps?: Record<string, unknown>[] };
+				const row = listed.apps?.find((entry) => entry.app === "kernel");
+				assert.equal(row?.app_sessions, true);
+				assert.equal(row?.access_token_seconds, 300);
+			},
+		);
+
+		await scenario(
+			"an-app-session-opens-once-per-fresh-user-token",
+			async () => {
+				const browser = await cookie("sam");
+				const bearer = await userToken(kernel, browser);
+				const caller = await machine(kernel);
+				const foreign = await userToken(gateway, browser);
+				const past = Math.floor(Date.now() / 1000) - 1;
+				for (const [label, token, status, reason] of [
+					["expired", await mint(bearer, { exp: past }), 401, "invalid_token"],
+					["no id", await mint(bearer, { jti: "" }), 401, "invalid_token"],
+					["another app's", foreign, 401, "token_client_mismatch"],
+					["machine", caller, 403, "user_token_required"],
+					["none", undefined, 401, "invalid_token"],
+					[
+						"another person's session",
+						await mint(bearer, { sub: "alice", jti: "swapped" }),
+						403,
+						"session_not_live",
+					],
+				] as const)
+					assert.equal(
+						await why(await post(caller, "/v1/sessions", { token }), status),
+						reason,
+						label,
+					);
+				assert.equal(
+					await why(await post(bearer, "/v1/sessions", { token: bearer }), 401),
+					"client_credentials_token_required",
+				);
+				const opened = await open(kernel, bearer);
+				assert.match(opened.session, /^[A-Za-z0-9_-]{43}$/);
+				assert.equal(opened.subject, "sam");
+				assert.equal(opened.sign_out, "all");
+				const { sid } = await claims(bearer);
+				const [row] =
+					await owner`SELECT "expiresAt" FROM session WHERE id=${String(sid)}`;
+				assert.equal(
+					opened.expires_at,
+					Math.floor(new Date(row?.expiresAt).getTime() / 1000),
+				);
+				assert.equal(
+					await why(await post(caller, "/v1/sessions", { token: bearer }), 401),
+					"token_already_used",
+				);
+				// Only its hash is stored, and it is in no audit row.
+				for (const stored of [
+					await owner`SELECT * FROM auth_app_session`,
+					await owner`SELECT * FROM auth_audit`,
+				])
+					assert.ok(!JSON.stringify(stored).includes(opened.session));
+				// A banned person opens none.
+				const again = await userToken(kernel, browser);
+				await owner`UPDATE "user" SET banned=true WHERE id='sam'`;
+				try {
+					assert.equal(
+						await why(
+							await post(caller, "/v1/sessions", { token: again }),
+							403,
+						),
+						"user_banned",
+					);
+				} finally {
+					await owner`UPDATE "user" SET banned=false WHERE id='sam'`;
+				}
+			},
+		);
+
+		await scenario(
+			"a-session-key-answers-live-after-its-token-expired",
+			async () => {
+				const browser = await cookie("sam");
+				const real = await userToken(kernel, browser);
+				const exp = Math.floor(Date.now() / 1000) + 2;
+				const bearer = await mint(real, { exp, jti: "short-lived" });
+				const { session, expires_at } = await open(kernel, bearer);
+				await Bun.sleep(exp * 1000 - Date.now() + 50);
+				const caller = await machine(kernel);
+				await expect(await decision(caller, bearer, "harbor"), 401);
+				const answer = await json(await expect(await by(kernel, session), 200));
+				assert.deepEqual(answer, {
+					subject: "sam",
+					org: "harbor",
+					permissions: [read],
+					expires_at,
+				});
+				// Every refusal the token path has, and the key's own.
+				assert.equal(
+					await why(
+						await post(caller, "/v1/decisions/authorization", {
+							session,
+							token: real,
+							org: "harbor",
+						}),
+						400,
+					),
+					"token_or_session",
+				);
+				assert.equal(
+					await why(await by(kernel, session, "a b"), 400),
+					"invalid_org",
+				);
+				assert.equal(
+					await why(await by(kernel, session, "platform-org"), 403),
+					"not_a_member",
+				);
+				for (const [key, status, reason] of [
+					["short", 401, "invalid_session"],
+					["k".repeat(43), 403, "session_not_live"],
+				] as const)
+					assert.equal(await why(await by(kernel, key), status), reason);
+				await appSettings("gateway");
+				for (const r of [
+					await by(gateway, session),
+					await post(await machine(gateway), "/v1/decisions/orgs", { session }),
+					await end(gateway, session),
+				])
+					assert.equal(await why(r, 403), "session_client_mismatch");
+				// Policy, membership and bans count at the next call.
+				await apps.setCeiling("owner-user", "harbor", []);
+				assert.deepEqual(
+					(await json(await by(kernel, session))).permissions,
+					[],
+				);
+				await apps.setCeiling("owner-user", "harbor", [read]);
+				await owner`UPDATE "user" SET banned=true WHERE id='sam'`;
+				try {
+					assert.equal(
+						await why(await by(kernel, session), 403),
+						"user_banned",
+					);
+					assert.equal(
+						await why(
+							await post(caller, "/v1/decisions/orgs", { session }),
+							403,
+						),
+						"user_banned",
+					);
+				} finally {
+					await owner`UPDATE "user" SET banned=false WHERE id='sam'`;
+				}
+				// Turned off, an app's keys stop at once.
+				await appSettings("kernel", { app_sessions: false });
+				assert.equal(
+					await why(await by(kernel, session), 403),
+					"app_sessions_off",
+				);
+				await appSettings("kernel");
+				await expect(await by(kernel, session), 200);
+				// The session row decides when it ends, not the key.
+				const sid = String((await claims(real)).sid);
+				await owner`UPDATE session SET "expiresAt"=${new Date(Date.now() - 1000)} WHERE id=${sid}`;
+				assert.equal(
+					await why(await by(kernel, session), 403),
+					"session_not_live",
+				);
+			},
+		);
+
+		await scenario(
+			"a-session-lists-only-orgs-with-a-permission-here",
+			async () => {
+				const { session, expires_at } = await open(
+					kernel,
+					await userToken(kernel, await cookie("sam")),
+				);
+				const list = await post(await machine(kernel), "/v1/decisions/orgs", {
+					session,
+				});
+				// Also a member of acme, but with nothing to do in this app there.
+				assert.deepEqual(await json(await expect(list, 200)), {
+					subject: "sam",
+					name: "Sam",
+					email: "sam@identity.invalid",
+					orgs: [{ id: "harbor", name: "Harbor" }],
+					expires_at,
+				});
+				const kim = await open(
+					kernel,
+					await userToken(kernel, await cookie("kim")),
+				);
+				const none = await post(await machine(kernel), "/v1/decisions/orgs", {
+					session: kim.session,
+				});
+				assert.deepEqual((await json(none)).orgs, []);
+			},
+		);
+
+		await scenario(
+			"signing-out-ends-every-app-in-this-browser-only",
+			async () => {
+				const browser = await cookie("sam");
+				const elsewhere = await cookie("sam");
+				const mine = await open(kernel, await userToken(kernel, browser));
+				const sibling = await open(gateway, await userToken(gateway, browser));
+				const other = await open(kernel, await userToken(kernel, elsewhere));
+				const bearer = await userToken(kernel, browser);
+				// A banned person, and an app with app sessions off, can sign out.
+				await owner`UPDATE "user" SET banned=true WHERE id='sam'`;
+				await appSettings("kernel", { app_sessions: false });
+				try {
+					assert.deepEqual(
+						await json(await expect(await end(kernel, mine.session), 200)),
+						{ ended: "all" },
+					);
+				} finally {
+					await owner`UPDATE "user" SET banned=false WHERE id='sam'`;
+					await appSettings("kernel");
+				}
+				assert.equal(await signedIn(browser), false);
+				for (const r of [
+					await by(kernel, mine.session),
+					await by(gateway, sibling.session),
+				])
+					assert.equal(await why(r, 403), "session_not_live");
+				assert.equal(
+					await why(
+						await decision(await machine(kernel), bearer, "harbor"),
+						403,
+					),
+					"session_not_live",
+				);
+				// A second try after a lost answer succeeds, and is not a second event.
+				assert.deepEqual(await json(await end(kernel, mine.session)), {
+					ended: "already",
+				});
+				assert.equal(
+					await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='session.end' AND subject='user:sam'`),
+					1,
+				);
+				assert.equal(
+					await why(await end(kernel, "short"), 401),
+					"invalid_session",
+				);
+				assert.equal(await signedIn(elsewhere), true, "another browser stays");
+				await expect(await by(kernel, other.session), 200);
+			},
+		);
+
+		await scenario(
+			"this-app-only-leaves-the-session-and-other-apps",
+			async () => {
+				const browser = await cookie("sam");
+				const before = await open(kernel, await userToken(kernel, browser));
+				await appSettings("kernel", { sign_out: "app" });
+				const token = await userToken(kernel, browser);
+				const mine = await open(kernel, token);
+				assert.equal(mine.sign_out, "app");
+				const sibling = await open(gateway, await userToken(gateway, browser));
+				assert.deepEqual(await json(await end(kernel, mine.session)), {
+					ended: "app",
+				});
+				assert.equal(
+					await why(await by(kernel, mine.session), 403),
+					"session_not_live",
+				);
+				assert.deepEqual(await json(await end(kernel, mine.session)), {
+					ended: "already",
+				});
+				assert.equal(await signedIn(browser), true);
+				await expect(await by(gateway, sibling.session, "acme"), 200);
+				// The token that opened it is still spent.
+				assert.equal(
+					await why(
+						await post(await machine(kernel), "/v1/sessions", { token }),
+						401,
+					),
+					"token_already_used",
+				);
+				// One opened before the change still ends everything.
+				assert.deepEqual(await json(await end(kernel, before.session)), {
+					ended: "all",
+				});
+				assert.equal(await signedIn(browser), false);
+				await appSettings("kernel");
+			},
+		);
+
+		await scenario(
+			"the-eleventh-app-session-ends-the-whole-session",
+			async () => {
+				const browser = await cookie("sam");
+				const real = await userToken(kernel, browser);
+				const caller = await machine(kernel);
+				const attempt = async (i: number) =>
+					post(caller, "/v1/sessions", {
+						token: await mint(real, { jti: `many-${i}` }),
+					});
+				const keys: string[] = [];
+				for (let i = 0; i < 9; i++)
+					keys.push(
+						String((await json(await expect(await attempt(i), 201))).session),
+					);
+				// Four more that all wait for the session's row, then race: they
+				// are counted one by one, so one fits and the next is over.
+				const sid = String((await claims(real)).sid);
+				let late: Promise<Response>[] = [];
+				await owner.begin(async (tx) => {
+					await tx`SELECT 1 FROM session WHERE id=${sid} FOR UPDATE`;
+					late = [9, 10, 11, 12].map(attempt);
+					for (let n = 0; n < 4; await Bun.sleep(10))
+						n = Number(
+							(
+								await tx`
+								SELECT count(*)::int AS n FROM pg_locks l
+								JOIN pg_stat_activity a USING (pid)
+								WHERE a.usename=${roleName} AND NOT l.granted`
+							)[0]?.n,
+						);
+				});
+				const outcomes: string[] = [];
+				for (const r of await Promise.all(late)) {
+					const answer = await json(r);
+					if (r.status === 201) keys.push(String(answer.session));
+					outcomes.push(r.status === 201 ? "opened" : String(answer.error));
+				}
+				assert.deepEqual(outcomes.sort(), [
+					"opened",
+					"session_limit",
+					"session_not_live",
+					"session_not_live",
+				]);
+				assert.equal(
+					await signedIn(browser),
+					false,
+					"a password is needed again",
+				);
+				// So "already ended" is true for every one of them.
+				for (const key of keys)
+					assert.deepEqual(await json(await end(kernel, key)), {
+						ended: "already",
+					});
+			},
+		);
+
+		await scenario(
+			"sign-in-length-and-stay-signed-in-are-settings",
+			async () => {
+				const attempt = async (extra: Record<string, string> = {}) => {
+					const start = await authorize(gateway, "");
+					const query = start.target.search.slice(1);
+					const page = await (await call("GET", `/v1/sign-in?${query}`)).text();
+					await owner`DELETE FROM session WHERE "userId"=${rootId}`;
+					const r = await expect(
+						await signIn({
+							email: rootEmail,
+							password: rootPassword,
+							oauth_query: query,
+							...extra,
+						}),
+						303,
+					);
+					const set = r.headers
+						.getSetCookie()
+						.find((c) => c.includes("session_token="));
+					const [row] = await owner`
+					SELECT round(extract(epoch FROM "expiresAt" - "createdAt"))::int AS n FROM session WHERE "userId"=${rootId}`;
+					return {
+						box: /name="stay"[^\n]*/.exec(page)?.[0] ?? "",
+						cookie: Number(/; Max-Age=(\d+)/i.exec(set ?? "")?.[1]),
+						row: Number(row?.n),
+					};
+				};
+				// Off: no box, and asking for it anyway changes nothing.
+				assert.deepEqual(await attempt({ stay: "1" }), {
+					box: "",
+					cookie: 28_800,
+					row: 28_800,
+				});
+				const earlier = await cookie("sam");
+				const ends = async () =>
+					(
+						await owner`SELECT max("expiresAt") AS at FROM session WHERE "userId"='sam'`
+					)[0]?.at;
+				const unchanged = await ends();
+				try {
+					await expect(
+						await put("/v1/settings", {
+							session_seconds: 600,
+							stay_signed_in_seconds: 2_592_000,
+						}),
+						200,
+					);
+					const plain = await attempt();
+					assert.match(plain.box, /Stay signed in for 30 days/);
+					assert.deepEqual([plain.cookie, plain.row], [600, 600]);
+					const stay = await attempt({ stay: "1" });
+					assert.deepEqual([stay.cookie, stay.row], [2_592_000, 2_592_000]);
+					assert.deepEqual(
+						await ends(),
+						unchanged,
+						"no existing sign-in changes",
+					);
+					assert.equal(await signedIn(earlier), true);
+				} finally {
+					await put("/v1/settings", {
+						session_seconds: 28_800,
+						stay_signed_in_seconds: null,
+					});
+				}
+			},
+		);
+
+		await scenario("an-apps-token-lifetime-is-its-own", async () => {
+			const lasts = async (bearer: string) => {
+				const { exp, iat } = await claims(bearer);
+				return Number(exp) - Number(iat);
+			};
+			const browser = await cookie("sam");
+			await appSettings("kernel", { access_token_seconds: 1800 });
+			try {
+				const t = await exchange(kernel, await code(kernel, browser));
+				assert.equal(await lasts(String(t.access_token)), 1800);
+				assert.equal(await lasts(String(t.id_token)), 300);
+				assert.equal(await lasts(await machine(kernel)), 300, "its own token");
+				assert.equal(await lasts(await userToken(gateway, browser)), 300);
+			} finally {
+				await appSettings("kernel");
+			}
+			assert.equal(await lasts(await userToken(kernel, browser)), 300);
+			// No audience is ever without one: the provider's hour would apply.
+			assert.equal(
+				await sqlState(
+					() => owner`UPDATE "oauthResource" SET "accessTokenTtl"=NULL`,
+				),
+				"23502",
+			);
+		});
+
+		await scenario(
+			"the-session-cookie-is-this-host-and-same-origin-only",
+			async () => {
+				const r = await signIn({
+					email: rootEmail,
+					password: rootPassword,
+					oauth_query: (await authorize(gateway, "")).target.search.slice(1),
+				});
+				const set = r.headers.getSetCookie();
+				assert.ok(set.length > 0);
+				for (const line of set) {
+					assert.match(line, /^__Host-stellarc-auth\./);
+					assert.match(line, /; Secure/i);
+					assert.match(line, /; Path=\/(;|$)/i);
+					assert.doesNotMatch(line, /; Domain=/i);
+				}
+				// What another host under the same domain could plant is not read.
+				const planted = owner1.replaceAll("__Host-", "__Secure-");
+				assert.notEqual(planted, owner1);
+				assert.equal(await signedIn(planted), false);
+				assert.equal(await signedIn(owner1), true);
+				for (const site of ["same-site", "cross-site", "none", ""])
+					for (const path of [
+						"/v1/apps",
+						"/v1/settings",
+						"/api/auth/get-session",
+					])
+						await expect(
+							await call("GET", path, {
+								headers: { cookie: owner1, "sec-fetch-site": site },
+							}),
+							403,
+						);
+			},
+		);
+
+		await scenario("app-session-and-audit-commit-together", async () => {
+			const bearer = await userToken(kernel, await cookie("sam"));
+			const caller = await machine(kernel);
+			const held = () =>
+				rows(owner`SELECT count(*)::int AS n FROM auth_app_session`);
+			const before = await held();
+			await owner.unsafe(`REVOKE INSERT ON auth_audit FROM "${roleName}"`);
+			try {
+				await expect(
+					await post(caller, "/v1/sessions", { token: bearer }),
+					503,
+				);
+			} finally {
+				await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			}
+			assert.equal(await held(), before);
+			const { session } = await open(kernel, bearer);
+			await owner.unsafe(`REVOKE INSERT ON auth_audit FROM "${roleName}"`);
+			try {
+				await expect(await end(kernel, session), 503);
+			} finally {
+				await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			}
+			await expect(await by(kernel, session), 200);
+		});
+
+		await scenario(
+			"app-session-privileges-and-upgrade-are-checked-at-startup",
+			async () => {
+				for (const statement of [
+					() => runtime`UPDATE auth_app_session SET sign_out='app'`,
+					() => runtime`DELETE FROM auth_app_session_token`,
+					() => runtime`DELETE FROM auth_settings`,
+					() => runtime`UPDATE "oauthResource" SET disabled=true`,
+				])
+					assert.equal(await sqlState(statement), "42501");
+				const refusesToStart = () =>
+					assert.rejects(build(), /session privileges/);
+				await owner.unsafe(
+					`GRANT UPDATE (sign_out) ON auth_app_session TO "${roleName}"`,
+				);
+				try {
+					await refusesToStart();
+				} finally {
+					await owner.unsafe(
+						`REVOKE UPDATE (sign_out) ON auth_app_session FROM "${roleName}"`,
+					);
+				}
+				await owner`ALTER TABLE auth_app_session DROP CONSTRAINT auth_app_session_session_id_fkey`;
+				try {
+					await refusesToStart();
+					// Nor with a link that would not end them together.
+					await owner`ALTER TABLE auth_app_session ADD CONSTRAINT loose FOREIGN KEY (session_id) REFERENCES session(id)`;
+					await refusesToStart();
+				} finally {
+					await owner`ALTER TABLE auth_app_session DROP CONSTRAINT IF EXISTS loose`;
+					await owner`ALTER TABLE auth_app_session ADD CONSTRAINT auth_app_session_session_id_fkey FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE`;
+				}
+				// A database from before this change: refused until migrated,
+				// then apps have the defaults and sign-ins survive.
+				const survivor = await cookie("sam");
+				await owner`DROP TABLE auth_app_session, auth_app_session_token, auth_settings`;
+				await owner`ALTER TABLE auth_app DROP COLUMN app_sessions, DROP COLUMN sign_out`;
+				await owner`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL, ALTER COLUMN "accessTokenTtl" DROP DEFAULT`;
+				await owner`UPDATE "oauthResource" SET "accessTokenTtl"=NULL`;
+				await refusesToStart();
+				await migrate();
+				await (await build()).dispose();
+				assert.deepEqual(
+					(
+						await owner`
+							SELECT DISTINCT a.app_sessions, a.sign_out, r."accessTokenTtl" AS ttl
+							FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience`
+					).map((row) => ({ ...row })),
+					[{ app_sessions: false, sign_out: "all", ttl: 300 }],
+				);
+				assert.equal(await signedIn(survivor), true);
+			},
+		);
+	}
+	assert.deepEqual(failures, [], "app session cases");
+	console.log("PASS app-sessions-settings-and-host-cookie");
+
 	// 22. Agent identities: org-scoped, managed by the platform owner only,
 	//     never a human (no user, login, secret or grant), disabled for good.
 	const agentOwner = await cookie("owner-user");
@@ -3208,13 +3996,6 @@ try {
 				ORDER BY id DESC LIMIT 1`
 		)[0]?.detail;
 	/** A statement's SQLSTATE, or "allowed". */
-	const sqlState = (run: () => PromiseLike<unknown>) =>
-		Promise.resolve()
-			.then(run)
-			.then(
-				() => "allowed",
-				(e: { code?: string }) => e?.code ?? String(e),
-			);
 	/** Runtime-role backends of this database waiting on a lock. */
 	const lockWaiters = async (n: number) => {
 		let seen = 0;
