@@ -27,8 +27,9 @@ How this relates to earlier decisions:
   gets no token, so the frame-token rules do not apply to it.
 - **Amends [ADR 0018][adr0018] §9**, in three places:
   - "Only the platform owner creates a client" and "Set role grants: a platform
-    owner" do not apply to apps an organization owns. Its admins do both (§5,
-    §7). Dynamic client registration stays off.
+    owner" do not apply to apps an organization owns. Its admins create them (§5)
+    and give out roles, which are kept apart from the org's own (§7). Dynamic
+    client registration stays off.
   - The catalog protocol changes for every App (§7).
   - Its bootstrap rule that a client secret never goes to a browser stays for
     platform Apps. An outside app's secret is shown to the admin who asked for
@@ -36,8 +37,8 @@ How this relates to earlier decisions:
 - **Amends ADR 0018 §10, for org-owned apps only** (§6). The live decision
   answers for the owner org only, and refuses a person who is not on the app's
   open list, where today any member gets an answer, if an empty one. The token's
-  `orgs` names the owner org only. The open list is also checked when a code is
-  exchanged and at userinfo.
+  `orgs` names the owner org only. The same checks also run when a code is issued,
+  when it is exchanged and at userinfo.
 - **Leaves alone** token lifetimes, the shape of a decision's answer, platform
   Apps' decisions, and the Gateway contract of §11.
 
@@ -48,8 +49,8 @@ How this relates to earlier decisions:
 | **artifact app** | A saved description: one artifact version (an HTML page), the tools it wants with a reason each, and the resources it works on. No server, no secret, no identity. |
 | **outside app** | An App in ADR 0018's sense (a relying party), owned by one organization instead of the platform. |
 | **viewer** | The signed-in person who has an app open. |
-| **org admin** | A person whose role names in that org, split the way the issuer already splits them, include exactly `admin` or `owner`. Session, ban and role are read in the transaction that makes the change, and a removal that commits first wins. |
-| **version** | One published state of an artifact app: the artifact's content hash, its tools and its resources together, under an id that is never reused. Nothing in it can change. |
+| **org admin** | A person whose role names in that org, split the way the issuer already splits them, include exactly `admin` or `owner`. How each side checks it is in §1. |
+| **version** | One published state of an artifact app: the artifact's content hash, name, owner, tools with their reasons, and resources, under an id that is never reused. Nothing in it can change. |
 
 ## Decisions
 
@@ -57,7 +58,7 @@ How this relates to earlier decisions:
 
 | | Artifact app | Outside app |
 |---|---|---|
-| Who adds or changes it | Any member can add one. After that, its owner, while still a member. An org admin can switch it off or give it a new owner. | An org admin |
+| Who adds or changes it | Any member can add one. After that, its owner, while still a member. An org admin can switch it off or hand it to another member. | An org admin |
 | Its own permissions and roles | None. A request to add any is refused. | Yes, only meaningful inside that app |
 | Who can open it | Whoever can already read its artifact | An explicit list. Empty means nobody. |
 | Secret | None | A client secret, shown once |
@@ -67,9 +68,26 @@ How this relates to earlier decisions:
 One place owns each record, so no two stores can disagree about whether an app
 is on. The app list in the UI reads both.
 
-Publishing, changing, agreeing to and using an artifact app all need a person's own
-session. Agents are refused, including one acting on a person's behalf. An agent
-may draft an app; a person publishes it.
+Everything a person does with an artifact app needs that person's own session:
+publishing, changing, agreeing, withdrawing and using. Agents are refused,
+including one acting on a person's behalf. An agent may draft an app; a person
+publishes it.
+
+Handing an app to another member switches it off until the new owner publishes a
+version. So the name on the agreement page is always the person who published the
+code that runs.
+
+**Who is asking.** The two records live in two databases, so the check differs:
+
+- **At the issuer**, session, ban and role are read in the transaction that makes
+  the change. That transaction and any change to the org's members first take the
+  same lock for that org, so a removal that commits first wins. A plain read does
+  not give that.
+- **At the kernel**, the server asks the issuer for each change and each call,
+  as any App does, and refuses when it gets no answer. An answer is not reused for
+  publishing, handing over or switching off. For calls it may be reused for as
+  long as ADR 0018 §11 allows the Gateway. The kernel cannot do this today
+  (*Open*).
 
 ### 2. An artifact app call
 
@@ -93,6 +111,8 @@ sends:
 
 - A call that touches several resources needs every one listed. Moving a ticket
   between boards needs both boards.
+- A resource is one named thing, such as a board, a repository or a database.
+  "Everything in the organization" cannot be listed.
 - A list or search is limited by the server to resources that are both listed and
   readable by the viewer. Counts and "more results" follow the same limit.
 - The tool receives the resource that was checked and acts only if the object is
@@ -117,6 +137,9 @@ data. The viewer and org admins can.
 An artifact app cannot change apps, workflows, agents or other artifacts. Those
 run later with someone else's access.
 
+An org admin can turn artifact apps off for the whole organization. Every call
+checks it.
+
 ### 3. The viewer agrees before the app runs
 
 "Only for people who can already use them" protects the organization. It does not
@@ -135,23 +158,32 @@ content policy's `webrtc 'block'` directive changed nothing in any of them.
 So the design assumes that **whatever an app can read, its author may receive**,
 and asks accordingly:
 
-- Before the frame is created, the shell shows one page: who made the app, what it
-  will read as you, what it can change as you, and "Bob may be able to see
-  anything this app reads". Nothing of the app has loaded yet, so it cannot cover
-  the question, imitate it or time a click.
-- Agreement is per viewer and per version, and is stored by the server. Any new
-  version asks again, even with the same tools, because the code is what changed.
-  Going back to an older version creates a new one.
+- Before the frame is created, the shell shows one page: who published the app,
+  what it will read as you, what it can change as you, and "This app's code may
+  send anything it reads, or anything you type into it, outside Stellarc". Nothing
+  of the app has loaded yet, so it cannot cover the question, imitate it or time a
+  click.
+- Every app shows this page, including one with no tools: it can still ask people
+  to type something in. The owner sees it too. There is no special case to get
+  wrong.
+- Agreement is per viewer and per version, and is stored by the server. It names
+  the version id that was on the page. If a newer one was published meanwhile, it
+  is refused and the page is shown again. The frame is created for that id only.
+- Any new version asks again, even with the same tools, because the code is what
+  changed. Going back to an older version creates a new one.
 - The list comes from the version record, not from the app's own text. The
   author's reasons and the app's name are shown as quotes, limited in length and
   stripped of control characters.
-- An app that uses no tools asks nothing: it has nothing of the viewer's.
-- The owner is asked too. There is no special case to get wrong.
+- At most 20 tools and 20 resources per version, all shown without folding.
+- The publisher must be able to read every resource they list. A viewer who cannot
+  read one sees "and 2 you can't open", never its name. The agreement covers only
+  the resources that were named. If the viewer gains access to another one later,
+  the app is refused there until they are asked again.
 - A viewer can withdraw at any time. It takes effect on the next call.
 
 **Accepted risk:** after Alice agrees, the app may read everything on its list
-with her access, as often as its limits allow, and pass it on. The list is short
-because rule 3 makes the author name each resource. An organization that does not
+with her access, as often as its limits allow, and pass it on. That includes
+things added to a listed board after she agreed. An organization that does not
 accept this can turn artifact apps off.
 
 **Who can read an artifact** decides who can open the app, so artifacts need
@@ -173,7 +205,7 @@ remaining ways out is still worth doing, but nothing may rely on it.
 
 Every client, Chromium included, must pass these before real data. The
 prototype's test (`apps/web/e2e/shell.spec.ts`, Chromium only) covers single
-attempts at the first two.
+attempts at the first two, without any cookie or session present to steal.
 
 - The frame cannot read the page, its storage or its cookies, or make a request
   that carries them.
@@ -195,8 +227,11 @@ App that exists today.
 - **Add or change.** An org admin of the owner org, and nobody else: not a
   platform owner who is not also an admin there, and not an agent, even with an
   admin role. This is a human decision.
-- **Fixed for good.** Owner org, id, audience and client cannot change after the
-  app is created, and the database enforces it. Moving an app to another org
+- **Fixed for good.** Owner org, id and audience cannot change after the app is
+  created. A database trigger enforces it, as one already does for disabled
+  agents. The runtime role loses the right it has today to update any column of
+  `auth_app` (`apps/stellarc-auth/src/migrate.ts`) and keeps only the ones it
+  needs. Moving an app to another org
   means adding it again there.
 - **Id.** The issuer generates it, at random. A chosen id would let one org take a
   name such as `billing` for the whole installation. The display name is free text
@@ -205,16 +240,23 @@ App that exists today.
   admin cannot type one. Otherwise org A could register org B's address, and an
   API that checks only the audience would accept tokens issued to org A's client.
   The issuer refuses to start if the base is on its own origin.
-- **Redirects.** Today's rules (exact, `https`, at most 16), and never an address
-  on the issuer or the shell. Private addresses are allowed: self-hosted
+- **Redirects.** Today's rules (exact, `https`, at most 16), and never a host that
+  is the issuer's or the shell's, on any port. No spaces or control characters,
+  and no query parameter that the sign-in answer itself uses (`code`, `state`,
+  `error`, `iss` and the like). Private addresses are allowed: self-hosted
   organizations use them, and the issuer never fetches a redirect.
 - **Secret.** Stored as a keyed hash, as today, and shown once: in the browser of
   the signed-in admin who created or replaced it, in a response that is never
   cached or logged. The admin has to carry it to the app, which Stellarc does not
-  run. There is one secret at a time. Replacing it stops the old one at once, and
-  machine tokens issued before that moment are refused, so a stolen secret is
-  worth nothing from then on. The app is down until it has the new one. Apps that
-  cannot keep a secret (single-page and mobile) are refused for now.
+  run.
+- **Replacing a secret replaces the client id too.** The app gets a new client id
+  and secret, and the old client is disabled and stops being the app's client in
+  the same transaction. Every check already starts by looking up the app by the token's
+  client id, so every token made with the old one is refused at once, even one
+  being signed at that moment. This does not depend on comparing times, which are
+  only exact to a second and come from two clocks. The app is down until it has
+  both new values. People are not asked for consent again.
+- Apps that cannot keep a secret (single-page and mobile) are refused for now.
 - **No deletion.** Switching off is the only end an app has for now. Its id and
   audience are never reused.
 
@@ -226,11 +268,14 @@ ends. The settings page says this next to the switch.
 
 ### 6. Who can open an outside app
 
-A list of people, teams, or "everyone in the organization". An app starts with an
-empty list, so nobody can open it. Only members of the owner org can be on it.
+A list of people, teams, or "everyone in the organization", each with one or more
+of the app's own roles (§7). An app starts with an empty list, so nobody can open
+it. Only members of the owner org can be on it.
 
-The issuer checks the list, the membership and that the app is on, at **every**
-point where it says something about a person to the app:
+At **every** point where the issuer says something about a person to the app, it
+checks all five in one snapshot: the app is on, the person is on the list, is still
+a member, is not banned, and their session is live. Today only the live decision
+looks at the ban and the session.
 
 | Point | Why it is not enough to check earlier |
 |---|---|
@@ -238,6 +283,10 @@ point where it says something about a person to the app:
 | When the code is exchanged | The person may have been removed since. |
 | Userinfo | The token still verifies for up to 5 minutes. |
 | Live decision | The same. |
+
+This holds for every kind of token. A sign-in that names no audience gets an
+opaque token and an ID token, and skips the code that adds permissions to a JWT
+(`apps/stellarc-auth/src/issuer.ts`). A check placed only there would be missed.
 
 - **One org.** For an org-owned app, a live decision is answered for the owner org
   only, and any other org is refused before membership is looked up. Today's
@@ -251,29 +300,37 @@ point where it says something about a person to the app:
   they will be sent to, and what is shared. The sign-in page names the app and
   organization too. Agreement covers that name and that address: if an admin
   changes either, people are asked again. Platform apps still skip this page.
-- **Refusals stay on the issuer.** A person who may not open an app sees an issuer
-  page. They are never sent on to the app's address with an error, which would
-  turn the issuer into a trusted link to anywhere.
+- **Errors stay on the issuer.** For an org-owned app, every failed sign-in shows
+  an issuer page: not on the list, app off, bad request, consent declined. Nobody
+  is sent on to the app's address with an error, which would turn the issuer into
+  a trusted link to anywhere. An app that relies on receiving such errors, for
+  example to check silently whether someone is signed in, will not work.
 
 ### 7. Permissions and roles inside an outside app
 
 | App | Effective permissions |
 |---|---|
 | Owned by the platform | role grants ∩ the app's catalog ∩ the org ceiling, as today |
-| Owned by an org | role grants ∩ the app's catalog, **in the owner org only**. Any other org has none, whatever rows exist. |
+| Owned by an org | what the person's roles **in this app** grant ∩ the app's catalog, in the owner org only. Any other org has none, whatever rows exist. |
 
 The ceiling limits what the platform lets an org have. An org's own app grants
 things only inside that app, so requiring a platform owner to raise the ceiling
 for each one adds a step and protects nothing.
 
-For the same reason an org admin may set role grants, but only for permissions of
-an app their org owns. That route reads, writes and deletes only rows with that
-app's prefix. Today's `setRoleGrants` (`apps/stellarc-auth/src/apps.ts`) replaces
-every grant a role has, the Gateway's included, so it cannot be reused as it is.
-The database also checks that a permission carries its own app's prefix.
+**An outside app's roles are its own.** Today a role is a name in `member.role`,
+one list for the whole org, and the same list decides who is an org admin
+(`apps/stellarc-auth/src/apps.ts`). Used for outside apps, making someone `admin`
+in a wiki would make them an org admin, and `editor` in one app would mean
+`editor` in all of them. So org-owned apps do not use `member.role` or
+`auth_role_grant` at all:
 
-An app's role names are its own. `admin` in an outside app does not make anyone an
-org admin, and the settings page never offers the two in one list.
+- A role belongs to one app and grants permissions of that app only.
+- People get a role through the app's open list, not through their membership.
+- The app's id is part of both keys, so a query for one app cannot reach another's
+  rows, the Gateway's or an org role.
+
+An org admin sets both. Platform Apps keep today's tables and today's rule that a
+platform owner sets their grants.
 
 **Keeping the catalog in step.** The app sends its own list of permissions, as
 today, with `If-Match`. One rule changes, for every App: **a list can add, but
@@ -281,15 +338,22 @@ only a person can remove.**
 
 - A new permission is added and gives nobody anything until a role is granted it.
 - A permission missing from the list stays, marked "no longer used by the app". An
-  org admin, or a platform owner for a platform App, removes it. That also deletes
+  org admin, or a platform owner for a platform App, removes it, one or all at
+  once. The page shows how many people would lose something. Removing also deletes
   every grant and ceiling row that names it, in one transaction with an audit row,
   and is refused if the app has listed it again since the page was loaded.
-- `confirm_removals` goes away.
+- An app has at most 256 permissions **in total**. Today's limit counts one
+  request, which is no limit once lists only add.
+- `If-Match: *` is accepted for the first list only. `confirm_removals` goes away.
 
-This closes two gaps in today's protocol. An old deploy that sends an old list removes
-nothing. Adding a removed permission back gives nobody access, because the grants
-are gone. A stolen secret can add unused names, up to the existing limit of 256,
-and nothing else. No release numbers are needed.
+This closes two gaps in today's protocol. An old deploy that sends an old list
+removes nothing. Adding a removed permission back gives nobody access, because the
+grants are gone.
+
+**What a stolen secret can still do here:** fill the list to 256, so a real deploy
+cannot add to it, or send an empty list, so everything looks unused. Neither
+changes anyone's access. The admin replaces the secret and clears the unused names;
+the count of people affected is there so that nobody clears the wrong ones.
 
 ### 8. What an outside app may do in Stellarc
 
@@ -352,9 +416,11 @@ flowchart LR
 | An org admin collects sign-ins with a look-alike app | Members only; consent names the org and the exact address, and asks again if either changes. An emergency stop is open. | §6 |
 | An app learns which other orgs a person is in | Decisions about any other org are refused first | §6 |
 | A removed person keeps using an app | Checked at all four points. A session the app keeps itself is out of reach, and the page says so. | §5, §6 |
-| A stolen app secret | Replacing it also ends the tokens made with it; it can add unused permission names, never remove or grant | §5, §7 |
+| A stolen app secret | Replacing it ends every token made with it; until then it can clutter the permission list, never remove or grant | §5, §7 |
+| A role in one app gives power elsewhere | Outside apps' roles are kept apart from org roles and from each other | §7 |
+| An app gets access the viewer did not have when they agreed | The agreement covers only what was named on the page | §3 |
 | An old deploy brings back old access | Lists only add; removing deletes the grants | §7 |
-| An org admin reaches platform or other-org permissions | Only rows with the prefix of an app their org owns; owner org is fixed | §5, §7 |
+| An org admin reaches platform or other-org permissions | Outside apps have their own tables, keyed by app; owner org is fixed | §5, §7 |
 | An agent creates, changes, agrees to or uses an app as a person | A person's own session is required | §1, §5 |
 | Another website triggers a change | Exact `Origin`, no cross-site requests, no framing | Sequence |
 
@@ -371,6 +437,7 @@ flowchart LR
 | Ask once per app, not per version | The code can change completely behind an unchanged list of tools. |
 | Let an admin agree for everyone | It would let one admin expose every colleague's access to an author's code. Revisit with evidence that asking is a problem. |
 | Release numbers for permission lists (first draft) | An old deploy is harmless once lists only add. A number is one more thing that can lock an app out. |
+| Refuse tokens made before the secret changed, by time (second draft) | Token times are whole seconds and the two clocks differ, so a stolen token could survive. |
 | Two live secrets at once (first draft) | It avoids a short outage at the cost of a second store. Add it when an app cannot take the outage. |
 | Dynamic client registration | Rule 2 is that an admin decides. |
 
@@ -378,15 +445,22 @@ flowchart LR
 
 - **The agreement page goes beyond rule 1 as the operator gave it.** It is this
   document's proposal, for the operator to accept or refuse. **Blocks slice 1.**
+- **How does the kernel know who a person is?** It has no sign-in through the
+  issuer, and its own membership table comes from Kaneo and is not connected to
+  the issuer's. It needs to
+  become one of the issuer's Apps, with one org id across both. Slice 1 can use a
+  stand-in on its disposable database. **Blocks real data.**
 - **Who may read an artifact?** No artifact access rules exist in the code.
   **Blocks slice 1.**
 - **Who can make someone an org admin?** The issuer has no route that changes
   membership or roles. Whatever adds one must not let an agent do it, or let a
   platform owner add themselves to another org, or rule 2 means nothing.
   **Blocks slice 4.**
-- **What Better Auth's provider does by itself.** Whether it already refuses a
-  disabled client at code exchange and userinfo, and what it ties consent to, was
-  not checked in its source. **First task of slice 4.**
+- **What Better Auth's provider allows.** Not checked in its source: whether
+  checks can be added at code exchange and userinfo, whether its error redirects
+  can be stopped, what it ties consent to, and whether an app's client can be
+  replaced as §5 describes. If it cannot do one of these, §5 or §6 changes before
+  any code. **First task of slice 4.**
 - **Limits.** Numbers are needed for apps per org, versions, artifact size, calls
   per app and viewer, and live decisions per client. Today one busy client can use
   all 64 of the issuer's request slots. **Each slice sets its own.**
@@ -411,30 +485,39 @@ that fails when the check is removed.
 
 1. **Artifact app records and the call check**, on a disposable database, with
    two tools: list tickets and move a ticket. Includes publishing, the agreement
-   page and withdrawing. Proves refusals: a viewer without access; an unlisted
-   tool or board; a move to an unlisted board; a ticket that moved in between; an
-   old version; no agreement; an agent; an owner who has left.
+   page, withdrawing, the org-wide switch and the "through Standup" mark. Proves
+   refusals: a viewer without access; an unlisted tool or board; a move to an
+   unlisted board; a ticket that moved in between; an old version; no agreement; an
+   agreement to a version that was replaced while the page was open; a board the
+   viewer could not open when they agreed; an agent; an owner who has left; an
+   owner asking for other people's calls.
 2. **The frame in every client**, against the list in §4, and the switch that keeps
    it off elsewhere.
-3. **Catalog rule** of §7, for platform Apps. It comes before any org can own an
+3. **Catalog rule** of §7, for platform Apps, with the route a platform owner
+   removes with, which does not exist today. It comes before any org can own an
    app. Proves: an old list removes nothing; a permission removed and added again
    gives nobody access.
 4. **Org-owned outside apps at the issuer, with consent**, as one slice: owner org,
-   assigned id and audience, open list, role grants, secret, off switch, consent
+   assigned id and audience, open list with roles, secret, off switch, consent
    page. Needs ADR 0018's sign-out. Until all of it is there, the issuer refuses to
-   create one. The runtime role gains writes only on the columns this needs, and
-   the startup check covers them. Proves refusals: a member, an agent, another
+   create one. The runtime role loses its table-wide update on `auth_app`, gets
+   only the columns this needs, and the startup check covers it. Proves refusals: a member, an agent, another
    org's admin, a platform owner who is not an admin there, an admin removed during
-   the change; a removed person at each of the four points in §6; a decision about
-   another org; a grant on another app's permission; a machine token from before
-   the secret was replaced.
+   the change; a person who is removed, banned or signed out, at each of the four
+   points in §6 and with both kinds of token; a decision about another org; a grant
+   on another app's permission; `admin` in an app not being an org admin; a machine
+   token from before the secret was replaced. Also: no failed sign-in leaves the
+   issuer, and a changed name or address asks for consent again.
 5. **`apps/web` moves its app pages from sample data** to slices 1 and 4, and loses
    the Tools switches for outside apps (§8).
 
-Every new route that changes something, and the consent page, checks the exact
-`Origin`, refuses cross-site requests and cannot be framed.
+Every new route that changes something, tool calls and the consent answer included,
+checks the exact `Origin` and refuses cross-site requests. Pages cannot be framed.
+Opening the consent page is different: people arrive there from the app's site, so
+it accepts that and checks the signed sign-in request instead.
 
-Real data is connected to an app only after slices 1 and 2. An outside app gets a
+Real data is connected to an app only after slices 1 and 2 and the kernel's sign-in
+(*Open*). An outside app gets a
 real user only after slices 3 and 4 and ADR 0018's own gates.
 
 ## Review
@@ -484,4 +567,23 @@ WebRTC claim was tested (§3). All hold.
 | S6 an owner who left; approval address reaching the frame | Should | §1, §2 |
 | N1 to N3 audience base, shared `sub`, names | Nit | §5, §6, §7, §3 |
 
-The changes from R2 have not been reviewed again.
+R3: closure check of `40a02eed`, 2026-12-23, by the R2 reviewer. Six of the ten
+must findings closed, four partly; 6 new must, 4 should, 2 nit. The new approach in
+§3 was found sound. All are applied:
+
+| Finding | Severity | Applied as |
+|---|---|---|
+| M-N1 an app's roles shared the org's role list, so an app admin became an org admin | Must | §7: separate roles, given through the open list |
+| M-N2 refusing tokens by time fails within a second and between clocks | Must | §5: a new secret comes with a new client id |
+| M-N3 the 256 limit counted one request; an empty list could bait an admin | Must | §7: a total limit, counts of people affected, what remains is stated |
+| M-N4 ban and session missing at three points; opaque tokens skip the check | Must | §6: five checks at each point, every kind of token |
+| M-N5 other sign-in errors still redirected; the consent page would have refused everyone | Must | §6, Sequence |
+| M-N6 the kernel cannot read the issuer's database; too wide a database right today | Must | §1, §5, *Open* |
+| S-N1 agreeing to a version that changed; long lists; names of hidden resources; access gained later | Should | §3 |
+| S-N2 a new owner's name on old code; apps without tools | Should | §1, §3 |
+| S-N3 a plain transaction does not make a removal win | Should | §1: a shared lock |
+| S-N4 slice 1 missed the org switch, the mark and the log check | Should | Sequence |
+| N-N1, N-N2 redirect characters and parameters; wording | Nit | §5, Terms, §4 |
+
+The changes from R3 have not been reviewed as a whole again. Each slice is reviewed
+against this document before it merges.
