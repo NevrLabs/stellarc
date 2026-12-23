@@ -467,10 +467,10 @@ flowchart LR
 
 ## Open
 
-- **How does the kernel know who a person is?** It has no sign-in through the
-  issuer, and its own membership table comes from Kaneo and is not connected to
-  the issuer's. It needs to become one of the issuer's Apps, with one org id across
-  both. Slice 1 can use a stand-in on its disposable database. **Blocks real data.**
+- **How does the kernel know who a person is?** It can check an issuer token on
+  one read route, off by default (ADR 0018 step 8). It has no browser session, and
+  its own membership table comes from Kaneo and is not connected to
+  the issuer's. It needs a session and one org id across both. Slice 1 can use a stand-in on its disposable database. **Blocks real data.**
 - **Who may read an artifact?** No artifact access rules exist in the code.
   **Blocks slice 1.**
 - **Who can make someone an org admin?** The issuer has no route that changes
@@ -489,8 +489,8 @@ flowchart LR
   takes people and "everyone".
 - **Org ids differ between the kernel and the issuer** (ADR 0018 *Open*). An app
   list that reads both stores needs one id. **Blocks slice 4.**
-- **The kernel refuses every domain request today** (`AuthzLive` in
-  `packages/domain/src/authz.ts`). Rule 4 needs a working answer to "may this
+- **The kernel answers only "may this person read the foundation shape?"**
+  (`packages/domain/src/authz.ts`). Rule 4 needs a working answer to "may this
   person use this tool on this resource?". **Blocks slice 1.**
 - **Scheduled work.** An artifact app runs only while someone has it open. A
   workflow that runs without a viewer needs ADR 0018's delegation first.

@@ -570,11 +570,12 @@ Each item ends with what it blocks or gates.
   nonempty string of at most 128 characters ([api.ts][contracts-api]); its
   registry is keyed by `organization.id`. The issuer accepts
   `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. Step 8's first half settles it for the kernel's
-  foundation read: the issuer's org id is the kernel's `organization.id`,
-  compared as is, and an id the issuer cannot hold is refused without asking it.
-  Nothing creates the kernel's row from the issuer's org yet, and the operator
-  routes and the Gateway still follow their own rules. **Blocks the activation
+  path accept `[a-z0-9-]{1,64}`. The kernel's
+  foundation read (step 8) compares the issuer's org id with the kernel's as is,
+  and refuses an id the issuer cannot hold without asking it. That is a
+  convention, not proof that both name the same organization: nothing creates one
+  from the other, and foundation rows are keyed by a plain `org` text. The
+  operator routes and the Gateway still follow their own rules. **Blocks the activation
   check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
@@ -690,7 +691,7 @@ Each item ends with what it blocks or gates.
 8. **The kernel under the same authority**, a tracer and not a retirement of
    the shared operator token. A kernel verifier, then route-specific
    authorization on both ingress paths: one domain read on the foundation API,
-   whose domain authorization refuses everything today
+   whose domain authorization refuses everything unless an issuer is configured
    ([authz.ts][domain-authz]; `/health` does not consult it), and one Agents
    operation, which takes the all-org operator token today. Each is refused
    for the wrong org or audience with otherwise valid credentials. Where an
@@ -699,16 +700,28 @@ Each item ends with what it blocks or gates.
    ([packages/apps][packages-apps]). Node credentials and the legacy Kaneo
    mount stay out. Needs the org id mapping.
 
-   **Built, off by default:** the foundation read (`/orgs/:org/v1/shape`). The
-   kernel is the App `kernel` and needs `kernel:shape:read`. It shares the
-   Gateway's verifier ([issuer-tokens.ts][issuer-tokens]), takes the org from the
-   path, asks again after a live read has waited, and stores nothing about the
-   person, so the persistent gate above is not reached. Four variables switch it
-   on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`, `..._AUDIENCE`, `..._CLIENT_ID`
-   and `..._CLIENT_SECRET`. With none, every domain request is refused as before.
-   Still to do: the Agents operation, and a browser session. A user token lasts 5
-   minutes and there are no refresh tokens, so how a browser stays signed in
-   needs its own decision.
+   **Built, off by default, for disposable data only:** the foundation read
+   (`/orgs/:org/v1/shape`). The kernel is the App `kernel` and needs
+   `kernel:shape:read`. It shares the Gateway's verifier
+   ([issuer-tokens.ts][issuer-tokens]) and takes the org from the path. Four
+   variables switch it on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`,
+   `..._AUDIENCE`, `..._CLIENT_ID` and `..._CLIENT_SECRET`. With none, every
+   domain request is refused as before.
+
+   - **When a change takes effect:** as for the Gateway (§10). An answer is reused
+     for up to 60 s, so a removed person can read for that long. A live read
+     checks again before it delivers, under the same rule.
+   - **What it keeps:** no durable principal is created. Answers are cached in
+     memory, and the person's `sub` goes into the request's trace.
+   - **Before persistent data:** the issuer pin and one org identity (*Open*). The
+     pin's gate is written for the Gateway's store; it holds for the kernel too.
+   - **Before browsers use it:** at most four requests wait on the issuer at once,
+     sized for the Gateway's eight request slots. The kernel has no slot limit, so
+     with 20 people's answers expiring together, 16 would get a 503. A bounded
+     queue or a measured number comes first.
+   - **Still to do:** the Agents operation, and a browser session. A user token
+     lasts 5 minutes and there are no refresh tokens, so how a browser stays signed
+     in needs its own decision.
 
 ## Consequences
 

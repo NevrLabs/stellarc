@@ -1038,63 +1038,123 @@ test("T17 worker starts with SQL, releases and exits on SIGTERM; invalid config 
 	);
 });
 
-test("T18 production API is fail-closed and never mounts fixture routes", async () => {
-	const { disposablePostgres } = await import("../helpers/postgres");
-	const db = await disposablePostgres();
-	resources.push(db.close);
-	const portProbe = Bun.serve({ port: 0, fetch: () => new Response() });
-	const port = portProbe.port;
-	portProbe.stop(true);
+const kernelIssuer = {
+	KERNEL_STELLARC_AUTH_ORIGIN: "https://auth.invalid",
+	KERNEL_STELLARC_AUTH_AUDIENCE: "https://kernel.invalid",
+	KERNEL_STELLARC_AUTH_CLIENT_ID: "client",
+	KERNEL_STELLARC_AUTH_CLIENT_SECRET: "secret",
+};
+test.each([
+	["without an issuer", {}, 403],
+	// Read as a sign-in token, which it is not: the issuer's check is mounted.
+	["with an issuer", kernelIssuer, 401],
+] as const)(
+	"T18 production API %s is fail-closed and never mounts fixture routes",
+	async (_name, issuer, refusedAs) => {
+		const { disposablePostgres } = await import("../helpers/postgres");
+		const db = await disposablePostgres();
+		resources.push(db.close);
+		const portProbe = Bun.serve({ port: 0, fetch: () => new Response() });
+		const port = portProbe.port;
+		portProbe.stop(true);
+		const child = Bun.spawn(
+			[process.execPath, "apps/stellarc-api/src/main.ts"],
+			{
+				env: {
+					...process.env,
+					...issuer,
+					PORT: String(port),
+					DATABASE_URL: `postgresql://stellarc_owner@localhost/postgres?host=${encodeURIComponent(db.sql.options.host[0])}`,
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		try {
+			await expect
+				.poll(
+					async () => {
+						try {
+							return (await fetch(`http://localhost:${port}/health`)).status;
+						} catch {
+							return 0;
+						}
+					},
+					{ timeout: 10000 },
+				)
+				.toBe(200);
+			for (const method of ["POST", "DELETE"]) {
+				const response = await fetch(
+					`http://localhost:${port}/orgs/prod/__test/probes${method === "DELETE" ? "/one" : ""}`,
+					{ method, headers: { authorization: "Bearer prod" } },
+				);
+				expect(response.status).toBe(404);
+			}
+			for (const [headers, status] of [
+				[{}, 401],
+				[{ authorization: "Bearer prod" }, refusedAs],
+			] as const) {
+				const response = await fetch(
+					`http://localhost:${port}/orgs/prod/v1/shape?table=sync_probe&offset=-1`,
+					{ headers },
+				);
+				expect(response.status).toBe(status);
+			}
+			// The app registry is mounted behind operator auth (ADR 0015 step 1).
+			expect(
+				(await fetch(`http://localhost:${port}/orgs/prod/v1/apps`)).status,
+			).toBe(401);
+			child.kill("SIGTERM");
+			expect(await child.exited).toBe(0);
+		} finally {
+			if (child.exitCode === null) {
+				child.kill("SIGKILL");
+				await child.exited;
+			}
+		}
+	},
+);
+
+test("T18 production API refuses to start with half an issuer configuration", async () => {
+	const { KERNEL_STELLARC_AUTH_CLIENT_SECRET: _, ...partial } = kernelIssuer;
 	const child = Bun.spawn([process.execPath, "apps/stellarc-api/src/main.ts"], {
 		env: {
 			...process.env,
-			PORT: String(port),
-			DATABASE_URL: `postgresql://stellarc_owner@localhost/postgres?host=${encodeURIComponent(db.sql.options.host[0])}`,
+			...partial,
+			DATABASE_URL: "postgres://localhost:1/unused",
 		},
 		stdout: "pipe",
 		stderr: "pipe",
 	});
+	expect(await child.exited).toBe(1);
+	expect(await new Response(child.stderr).text()).toContain(
+		"Invalid stellarc-auth issuer configuration",
+	);
+});
+
+test("T12 an expired snapshot is dropped when the next one is taken", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const { vi } = await import("vitest");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	const engine = new ShapeEngine(db.sql);
+	const held = (engine as unknown as { snapshots: Map<string, unknown> })
+		.snapshots;
+	const start = () =>
+		engine.shape("a", new URL("http://test/?table=sync_probe&offset=-1"));
+	await start();
+	await start();
+	expect(held.size).toBe(2);
+	const now = Date.now.bind(Date);
+	const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 300001);
 	try {
-		await expect
-			.poll(
-				async () => {
-					try {
-						return (await fetch(`http://localhost:${port}/health`)).status;
-					} catch {
-						return 0;
-					}
-				},
-				{ timeout: 10000 },
-			)
-			.toBe(200);
-		for (const method of ["POST", "DELETE"]) {
-			const response = await fetch(
-				`http://localhost:${port}/orgs/prod/__test/probes${method === "DELETE" ? "/one" : ""}`,
-				{ method, headers: { authorization: "Bearer prod" } },
-			);
-			expect(response.status).toBe(404);
-		}
-		for (const [headers, status] of [
-			[{}, 401],
-			[{ authorization: "Bearer prod" }, 403],
-		] as const) {
-			const response = await fetch(
-				`http://localhost:${port}/orgs/prod/v1/shape?table=sync_probe&offset=-1`,
-				{ headers },
-			);
-			expect(response.status).toBe(status);
-		}
-		// The app registry is mounted behind operator auth (ADR 0015 step 1).
-		expect(
-			(await fetch(`http://localhost:${port}/orgs/prod/v1/apps`)).status,
-		).toBe(401);
-		child.kill("SIGTERM");
-		expect(await child.exited).toBe(0);
+		await start();
+		expect(held.size).toBe(1);
 	} finally {
-		if (child.exitCode === null) {
-			child.kill("SIGKILL");
-			await child.exited;
-		}
+		clock.mockRestore();
 	}
 });
 

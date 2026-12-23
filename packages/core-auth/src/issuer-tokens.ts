@@ -66,6 +66,9 @@ const USER_REASONS = new Set([
 	"not_a_member",
 ]);
 
+const isStrings = (value: unknown): value is string[] =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+
 /** The four `<prefix>_*` variables, all or none. None set is `undefined`: the
  * App takes no issuer token. A partial or malformed set refuses startup. */
 export function issuerConfig(
@@ -405,16 +408,12 @@ export function issuerTokens(
 				if (
 					body?.subject !== subject ||
 					body.org !== org ||
-					!Array.isArray(body.permissions) ||
+					!isStrings(body.permissions) ||
 					typeof body.expires_at !== "number"
 				)
 					throw unavailable();
 				const permissions = body.permissions
-					.filter(
-						(permission): permission is string =>
-							typeof permission === "string" &&
-							permission.startsWith(`${config.app}:`),
-					)
+					.filter((permission) => permission.startsWith(`${config.app}:`))
 					.map((permission) => permission.slice(config.app.length + 1))
 					.filter(
 						(permission) =>

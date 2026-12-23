@@ -205,6 +205,10 @@ export class ShapeEngine {
 					};
 				},
 			);
+			// An expired snapshot is never served again, so its rows go.
+			// ponytail: no cap on live ones; add one before public traffic.
+			for (const [old, { expires }] of this.snapshots)
+				if (expires < Date.now()) this.snapshots.delete(old);
 			handle = crypto.randomUUID();
 			this.snapshots.set(handle, snapshot);
 		}

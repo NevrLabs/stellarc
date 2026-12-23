@@ -4573,7 +4573,11 @@ try {
 					/Invalid stellarc-auth issuer configuration/,
 					name,
 				);
-			const tokens = issuerTokens(configured, issuerFetch);
+			// As in production, but answers are reused for 2 s, not 60.
+			const reuseMs = 2000;
+			const tokens = issuerTokens(configured, issuerFetch, {
+				decisionTtlMs: reuseMs,
+			});
 			const authz = Effect.runSync(
 				Authz.pipe(Effect.provide(authzIssuer(tokens))),
 			);
@@ -4658,29 +4662,47 @@ try {
 					issuerFault = false;
 				}
 
-				// Removed while a live read waits: the row that wakes it is
-				// not delivered.
-				const waiting = new Promise<void>((resolve) => {
-					engine.afterProjectionRead = async () => resolve();
-				});
-				const start = await read("globex", kim);
-				await waiting;
-				engine.afterProjectionRead = undefined;
-				const at = `offset=${start.response.headers.get("electric-offset")}&handle=${start.response.headers.get("electric-handle")}`;
-				const live = read("globex", kim, `${at}&live=true`);
-				await Bun.sleep(300);
-				await ownerAuth`DELETE FROM member WHERE "userId" = 'kim'`;
 				tokens.resetCaches();
+				rewriteDecision = (body) => ({
+					...body,
+					permissions: [...(body.permissions as string[]), 7],
+				});
+				try {
+					await refusal("an answer the issuer garbled", 503, "globex", kim);
+				} finally {
+					rewriteDecision = undefined;
+				}
+
+				// Another org's member holding a handle still gets nothing of it.
+				const start = await read("globex", kim);
+				const at = `offset=${start.response.headers.get("electric-offset")}&handle=${start.response.headers.get("electric-handle")}`;
+				const ivy = `Bearer ${await userToken(kernel, "ivy")}`;
+				const borrowed = await read("initech", ivy, at);
+				assert.equal(borrowed.response.status, 409, borrowed.text);
+				assert.ok(!borrowed.text.includes("for-"), "a borrowed handle");
+
+				// Removed while a live read waits. The answer it started with
+				// is reused until it runs out, and not a moment longer.
+				tokens.resetCaches();
+				const decided = issuerCalls.decision;
+				const live = read("globex", kim, `${at}&live=true`);
+				while (issuerCalls.decision === decided) await Bun.sleep(5);
+				await ownerAuth`DELETE FROM member WHERE "userId" = 'kim'`;
+				const within = await read("globex", kim);
+				assert.equal(within.response.status, 200, "inside the window");
+				assert.equal(issuerCalls.decision, decided + 1, "one answer, reused");
+				await Bun.sleep(reuseMs + 200);
 				await writeProbe(sql, "globex", "fixture", "late", "for-late");
 				const late = await live;
 				assert.equal(late.response.status, 403, late.text);
+				assert.equal(issuerCalls.decision, decided + 2, "asked again");
 				assert.ok(!late.text.includes("for-late"), "the late row stays");
 
 				// Without an issuer the same request is refused.
 				const closed = Effect.runSync(Authz.pipe(Effect.provide(AuthzLive)));
 				assert.equal(
 					closed.authorize("initech", {
-						authorization: `Bearer ${await userToken(kernel, "ivy")}`,
+						authorization: ivy,
 					}),
 					"forbidden",
 				);
