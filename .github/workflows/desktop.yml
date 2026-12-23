@@ -51,9 +51,7 @@ jobs:
         run: |
           git fetch --quiet origin "${{ github.base_ref }}"
           # Only the UI tree is frozen; backend packages evolve (ADR 0011).
-          if ! git cat-file -e "origin/${{ github.base_ref }}:apps/stellarc-ui" 2>/dev/null; then
-            echo "T02 OK: the base has no apps/stellarc-ui to freeze"
-          elif git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui; then
+          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- apps/stellarc-ui; then
             echo "T02 OK: no file under apps/stellarc-ui changed"
           else
             echo "::error::T02: this PR modified the frozen UI tree (apps/stellarc-ui)"
