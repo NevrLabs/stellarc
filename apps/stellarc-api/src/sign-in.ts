@@ -90,17 +90,21 @@ export function browserSignIn(
 	const keys = { session: key("session"), attempt: key("attempt") };
 	const mac = (kind: Kind, body: string) =>
 		createHmac("sha256", keys[kind]).update(body).digest();
+	const signed = (kind: Kind, body: string) =>
+		`${body}.${mac(kind, body).toString("base64url")}`;
 	const seal = (kind: Kind, end: number, fields: string[]) => {
 		const body = Buffer.from(JSON.stringify([1, end, ...fields])).toString(
 			"base64url",
 		);
-		return `${body}.${mac(kind, body).toString("base64url")}`;
+		return signed(kind, body);
 	};
 	/** The fields of a cookie this server signed and that has not ended. */
 	const unseal = (kind: Kind, value: string) => {
-		const [body = "", signature = ""] = value.split(".");
-		const given = Buffer.from(signature, "base64url");
-		const right = mac(kind, body);
+		// The whole cookie as it was written: decoding its signature would
+		// accept other spellings of it.
+		const [body] = value.split(".");
+		const given = Buffer.from(value);
+		const right = Buffer.from(signed(kind, body));
 		if (given.length !== right.length || !timingSafeEqual(given, right))
 			return undefined;
 		const [version, end, ...fields] = JSON.parse(
@@ -132,6 +136,8 @@ export function browserSignIn(
 		}
 		return url.origin !== origin ||
 			page.length > MAX_RETURN ||
+			// A proxy in front may decode a slash and then resolve `..`.
+			/%(2f|5c)/i.test(url.pathname) ||
 			/^\/+(auth|api)(\/|$)/i.test(path)
 			? "/"
 			: page;
@@ -310,7 +316,7 @@ export function browserSignIn(
 		if (typeof session === "string")
 			return refuse(401, "sign_out_unconfirmed", STILL_SIGNED_IN);
 		try {
-			const ended = await issuer.endSession(session.key);
+			const ended = await issuer.endSession(session);
 			return json(
 				200,
 				{ ended, ...(session.signOut === "app" ? { message: APP_ONLY } : {}) },

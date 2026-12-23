@@ -152,7 +152,9 @@ The cookie carries the same choice, signed, so the page can say which it was.
   goes away in only two ways: with its session, or alone when it is "this app only",
   which the cookie then says. Another App's key is refused, not answered "already ended".
 - **When it is confirmed**, the server clears the cookie and refuses that key from
-  then on, also for answers still on their way.
+  then on, also for answers still on their way. Another tab may have had another key
+  of the same sign-in, so unless it was "this app only" the server also asks again
+  before it answers anything for that person.
 - **When it is not**, the cookie stays, because it is needed to try again, and the
   page says "You may still be signed in. Try again, or clear this site's data and
   Stellarc Auth's on a shared computer." Clearing the cookie would only look like

@@ -58,20 +58,23 @@ const TOKEN_LIMIT = 4096;
 const BODY_LIMIT = 64 * 1024;
 /** The issuer's own org rule: a header outside it never reaches the network. */
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
-/** The issuer's reasons that are about the user's token or session key. Any
- * other refusal is not known to be the user's, so it is never remembered as
- * one. */
+/** The issuer's reasons that are about the user's token. Any other refusal is
+ * not known to be the user's, so it is never remembered as one. */
 const USER_REASONS = new Set([
-	"invalid_session",
-	"session_client_mismatch",
-	"session_limit",
-	"token_already_used",
 	"invalid_token",
 	"token_client_mismatch",
 	"user_token_required",
 	"session_not_live",
 	"user_banned",
 	"not_a_member",
+]);
+/** And those about a session key, or about opening one. */
+const SESSION_REASONS = new Set([
+	...USER_REASONS,
+	"invalid_session",
+	"session_client_mismatch",
+	"session_limit",
+	"token_already_used",
 ]);
 
 const isStrings = (value: unknown): value is string[] =>
@@ -327,11 +330,15 @@ export function issuerTokens(
 	/** Aborted when the key is signed out, for reads that are waiting. An
 	 * evicted one only waits longer: every read asks again before it answers. */
 	const endings = new Map<string, AbortController>();
-	/** Nothing answered before stays usable for this key. */
-	const drop = (session: string) => {
-		const prefix = `${JSON.stringify(["session", session]).slice(0, -1)},`;
+	/** Forgets every grant whose key starts with these parts. */
+	const dropGrants = (...parts: string[]) => {
+		const prefix = `${JSON.stringify(parts).slice(0, -1)},`;
 		for (const key of decisions.keys())
 			if (key.startsWith(prefix)) decisions.delete(key);
+	};
+	/** Nothing answered before stays usable for this key. */
+	const drop = (session: string) => {
+		dropGrants("session", session);
 		endings.get(session)?.abort(new Error("signed_out"));
 		endings.delete(session);
 	};
@@ -392,6 +399,10 @@ export function issuerTokens(
 		deadline: number,
 		spent: Spent,
 	): Promise<{ body: Record<string, unknown> } | { reason: string }> {
+		const reasons =
+			path === "/v1/sessions" || "session" in payload
+				? SESSION_REASONS
+				: USER_REASONS;
 		for (let attempt = 0; ; attempt++) {
 			const machine = await machineToken(signal, deadline, spent);
 			let response: Response;
@@ -423,7 +434,7 @@ export function issuerTokens(
 			if (
 				(response.status === 401 || response.status === 403) &&
 				typeof body?.error === "string" &&
-				USER_REASONS.has(body.error)
+				reasons.has(body.error)
 			)
 				return { reason: body.error };
 			withinBudget(deadline, signal);
@@ -507,9 +518,27 @@ export function issuerTokens(
 	};
 	/** The answer one decision call settles with. */
 	type Outcome =
-		{ decision: Decision } | (Refusal & { remember?: "org" | "token" });
-	type Flight = { outcome: Promise<Outcome>; join: () => () => void };
+		| { decision: Decision }
+		| (Refusal & { remember?: "org" | "token" })
+		| { askAgain: true };
+	type Flight = {
+		outcome: Promise<Outcome>;
+		join: () => () => void;
+		subject: string;
+		outdated?: true;
+	};
 	const inFlight = new Map<string, Flight>();
+	/** Nothing asked about this person before now is used. A browser that signs
+	 * out may have had other keys, and only the issuer knows which. */
+	const dropPerson = (subject: string) => {
+		for (const [key, grant] of decisions)
+			if (grant.subject === subject) decisions.delete(key);
+		for (const [key, flight] of inFlight)
+			if (flight.subject === subject) {
+				flight.outdated = true;
+				inFlight.delete(key);
+			}
+	};
 	// ponytail: no per-subject limit yet. Decisions are shared per
 	// (token, org), but one subject can still hold all four places with distinct
 	// tokens or orgs; add one before real traffic.
@@ -531,6 +560,7 @@ export function issuerTokens(
 			if (inFlight.get(key) === flight) inFlight.delete(key);
 		};
 		const flight: Flight = {
+			subject,
 			// The call belongs to whoever is waiting on it, not to the request
 			// that started it: no request's own end cuts it, its own bounds do.
 			outcome: liveDecision(
@@ -547,6 +577,7 @@ export function issuerTokens(
 					// Signed out while this answer was on its way.
 					if ("session" in credential && ended.has(credential.session))
 						return { refused: true } as const;
+					if (flight.outdated) return { askAgain: true } as const;
 					if ("decision" in outcome) {
 						const ttl = options.decisionTtlMs ?? 60_000;
 						const cacheUntil = Math.min(
@@ -555,12 +586,15 @@ export function issuerTokens(
 						);
 						if (cacheUntil > Date.now())
 							remember(decisions, key, { ...outcome.decision, cacheUntil });
-					} else if (outcome.remember) {
+					} else if ("refused" in outcome && outcome.remember) {
 						remember(
 							refusals,
 							outcome.remember === "org" ? key : tokenKey,
 							Date.now() + 10_000,
 						);
+						// What holds in every org ends the grants for the others.
+						if (outcome.remember === "token")
+							dropGrants(...(JSON.parse(tokenKey) as string[]));
 					}
 					return outcome;
 				})
@@ -649,6 +683,16 @@ export function issuerTokens(
 			decide(key, tokenKey, credential, org, subject, deadline),
 			signal,
 		);
+		if ("askAgain" in outcome)
+			return answered(
+				identity,
+				credential,
+				org,
+				subject,
+				sid,
+				deadline,
+				signal,
+			);
 		if ("refused" in outcome)
 			throw outcome.remember === "org" ? decisionDenied() : over();
 		return person(outcome.decision.permissions);
@@ -915,7 +959,10 @@ export function issuerTokens(
 		},
 		/** Signs a key out. Resolves only when the issuer confirmed it; not cut
 		 * by the browser leaving, and never refused by the cap or breaker. */
-		async endSession(key: string): Promise<"all" | "app" | "already"> {
+		async endSession({
+			key,
+			subject,
+		}: BrowserSession): Promise<"all" | "app" | "already"> {
 			drop(key);
 			const answer = await ask(
 				"/v1/sessions/end",
@@ -932,6 +979,7 @@ export function issuerTokens(
 			ended.set(key, now + 2 * BUDGET_MS);
 			// Again: one may have been answered while the issuer was ending it.
 			drop(key);
+			if (how !== "app") dropPerson(subject);
 			return how;
 		},
 		resetCaches() {

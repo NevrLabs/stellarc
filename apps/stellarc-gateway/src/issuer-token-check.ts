@@ -2473,6 +2473,22 @@ try {
 						decisionAnswer = undefined;
 					}
 				}
+				// A reason about opening a session key says nothing of a token.
+				decisionAnswer = { status: 403, error: "session_limit", left: 1 };
+				await spent(
+					"session_limit: not this user's refusal",
+					async () =>
+						refusal(
+							await messagesRequest({ bearer: await mint() }, acmeOrg, mapped),
+							503,
+							"issuer_unavailable",
+							"session_limit",
+						),
+					0,
+					1,
+					0,
+				);
+				decisionAnswer = undefined;
 				// The gateway's own machine token refused once: asked again
 				// with a fresh one.
 				decisionAnswer = {
@@ -5120,6 +5136,13 @@ try {
 						`${Buffer.from(other).toString("base64url")}.${realMac}`,
 					],
 					["unsigned", realBody],
+					["with a part added", `${real}.x`],
+					["padded", `${real}=`],
+					[
+						"the same bytes, spelled differently",
+						real.slice(0, -1) +
+							String.fromCharCode(real.charCodeAt(real.length - 1) + 1),
+					],
 					["the attempt's", tryValue],
 				]) {
 					const thief = new Browser();
@@ -5183,6 +5206,9 @@ try {
 					["/auth/sign-out", "/"],
 					["/x/../auth/session", "/"],
 					["/%61uth/session", "/"],
+					["/a/..%2fauth/session", "/"],
+					["/a/%2e%2e%5capi", "/"],
+					["/%2fauth/session", "/"],
 					["/api", "/"],
 					["/API/x", "/"],
 					["/%zz", "/"],
@@ -5238,6 +5264,25 @@ try {
 				await expect(await elsewhere.read(), 200);
 				await ends(await stolen.signOut(), "already");
 				await ends(await out.signOut(), "already");
+				// So does the key an earlier tab of this browser got, its saved
+				// answer and one on its way included.
+				for (const onItsWay of [false, true]) {
+					const second = await as("bea");
+					await second.signIn();
+					const first = new Browser();
+					first.jar = new Map(second.jar);
+					await second.signIn();
+					const late = Promise.withResolvers<void>();
+					if (onItsWay) answerGate = late.promise;
+					const reading = first.read();
+					if (!onItsWay) await expect(await reading, 200);
+					while (answerGate) await Bun.sleep(5);
+					await ends(await second.signOut(), "all");
+					late.resolve();
+					if (onItsWay) await expect(await reading, 401);
+					await expect(await first.read(), 401);
+				}
+				await expect(await elsewhere.read(), 200);
 
 				// An answer that was already on its way comes too late.
 				const racing = await as("bea");
@@ -5331,6 +5376,16 @@ try {
 				});
 				assert.ok(held && typeof held === "object");
 				secrets.push(held.key);
+
+				// A ban learned in one org ends the answers saved for the others.
+				await ownerAuth`UPDATE "user" SET banned = true WHERE id = 'bea'`;
+				for (const org of ["initech", "globex"])
+					assert.equal(
+						(await tokens.admitSession(held, org)).failure?.status,
+						401,
+						org,
+					);
+				await ownerAuth`UPDATE "user" SET banned = false WHERE id = 'bea'`;
 
 				// An answer that ran out on its way is no sign-in.
 				const stale = issuerTokens(configured, async (input, init) => {
