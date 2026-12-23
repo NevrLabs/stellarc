@@ -67,10 +67,11 @@ Read in order:
 11. `docs/adrs/0016-drizzle-and-managed-app-schema.md` — Drizzle for new Stellarc-owned persistence, Effect schemas at wire boundaries
 12. `docs/adrs/0018-stellarc-identity-provider.md` — Stellarc's own issuer, apps as relying parties
 13. `docs/adrs/0020-who-may-add-apps.md` — artifact apps borrow the viewer's access; outside apps belong to one organization
-14. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
-15. `docs/primitives-v1.md` — structural entities vs resource kinds
-16. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
-17. `LICENSING.md` — FSL core / Apache client split
+14. `docs/adrs/0021-browser-sign-in.md` — browser sign-in: Stellarc Auth keeps the session, the browser keeps a key to it; lifetimes and sign-out are settings
+15. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
+16. `docs/primitives-v1.md` — structural entities vs resource kinds
+17. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
+18. `LICENSING.md` — FSL core / Apache client split
 
 ## Working rules
 
