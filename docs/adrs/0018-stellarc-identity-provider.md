@@ -312,10 +312,11 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
    org. The Gateway's machine token is held until 30 s before its `exp`.
-   Answers live in one in-memory cache of up to 1,024 entries, one per
-   `(jti, org)`: a grant, even an empty one, until the earlier of `expires_at`
-   and 60 s after the answer arrived, and only the user's own refusal (six
-   named reasons) for 10 s. An issuer fault is 503 `issuer_unavailable`, never
+   Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
+   and org: up to 1,024 grants, even empty ones, each until the earlier of
+   `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
+   user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
+   for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
    token is about the Gateway's own machine token: at most one more attempt is
    made, within the same budget, with a token another call has already cached
@@ -341,7 +342,7 @@ being asked is 408 and writes no audit row.
 
 **Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
 permits per Gateway instance. More requests may wait by joining a decision
-already in flight for the same `(jti, org)`; each still holds one of the eight
+already in flight for the same token and org; each still holds one of the eight
 request slots. A flight already started continues and can be joined. Each
 issuer call: 3 s, at most 64 KiB, no redirects, bounded through the body. One
 admission has 4 s in total, and a cancelled call's permit stays taken until

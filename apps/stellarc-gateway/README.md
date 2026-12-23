@@ -86,9 +86,11 @@ token's `orgs` snapshot must contain exactly one entry or the call is refused
 with 403 `org_required`. The claim is never authority. The gateway asks
 `POST <origin>/v1/decisions/authorization` with its own client-credentials
 token on every admission a cached answer does not cover, caches the machine
-token until 30 seconds before expiry, and caches a decision per `(jti, org)`
-for at most the earlier of `expires_at` and 60 seconds. Grants and refusals
-share one bound of 1024 entries; the oldest entry is evicted.
+token until 30 seconds before expiry, and caches a decision per token
+(`jti`, `sub` and `sid` together) and org for at most the earlier of
+`expires_at` and 60 seconds. Grants and refusals are kept apart, at most 1024 of
+each; the oldest entry is evicted. A refusal that is not about membership holds
+for the token in every org.
 
 Every issuer call must finish, body included, within 3 seconds, follows no
 redirect and may be at most 64 KiB; a larger reply is 503, and so is a JWKS
@@ -100,8 +102,9 @@ request ending does not abort it; the bounds above cover it.) At most 4
 admissions wait on the issuer at once, half of the 8 request slots; a fifth
 is refused at once with 503 `issuer_unavailable`, so a stalled issuer always
 leaves slots for static credentials. The cap and the breaker are taken only
-where a request would wait on the issuer. Requests that ask the same
-`(jti, org)` while its decision is still being fetched share that one call
+where a request would wait on the issuer, so a forged token whose key is unknown
+takes neither until the 30 second pause between key fetches is over. Requests
+with the same token and org while its decision is still being fetched share that one call
 and its one place at the cap, and a request that ends stops waiting at once.
 (There is no per-subject limit yet: one subject can hold all four places
 with distinct tokens or orgs.)
