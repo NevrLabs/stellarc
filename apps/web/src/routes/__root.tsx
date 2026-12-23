@@ -24,6 +24,9 @@ export const Route = createRootRoute({
 			{ charSet: "utf-8" },
 			{ name: "viewport", content: "width=device-width, initial-scale=1" },
 			{ title: "Stellarc" },
+			// Frames only show documents we wrote (AppFrame's srcdoc). Without this
+			// an app could send data out by navigating itself to another address.
+			{ httpEquiv: "Content-Security-Policy", content: "frame-src 'none'" },
 			// Kill the default /favicon.ico request in the static build.
 			{ rel: "icon", href: "data:," },
 		],

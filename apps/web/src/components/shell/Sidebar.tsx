@@ -1,9 +1,14 @@
 import { useLiveQuery } from "@tanstack/react-db";
-import { useGo } from "@/components/shell/nav";
+import { appById } from "@/apps";
+import { SessionList, ViewMenu } from "@/components/home/SessionList";
+import { useOpen } from "@/components/shell/nav";
+import { Tip } from "@/components/shell/Tip";
+import { Usage } from "@/components/shell/Usage";
 import { Ico } from "@/components/ui/icon";
 import { recentCollection } from "@/data/collections";
-import { useSidebarSections } from "@/data/queries";
-import type { Ref, ViewId } from "@/fixtures/data";
+import { useEntities } from "@/data/entities";
+import { useObjects, useSidebarSections } from "@/data/queries";
+import type { SidebarItem, ViewId } from "@/fixtures/data";
 
 function SidebarRow({
 	view,
@@ -11,41 +16,22 @@ function SidebarRow({
 	active,
 }: {
 	view: ViewId;
-	item: {
-		id: string;
-		label: string;
-		icon?: string;
-		sub?: string;
-		count?: number;
-		status?: "ok" | "warn" | "err" | "run" | "idle";
-		ref?: Ref;
-	};
+	item: SidebarItem;
 	active: boolean;
 }) {
-	const go = useGo();
-	const two = !!item.sub;
+	const open = useOpen();
 	return (
-		<button
-			type="button"
-			className={`row ${two ? "two" : ""} ${active ? "on" : ""}`}
+		<a
+			className={`row top ${active ? "on" : ""}`}
 			data-testid="side-row"
 			data-item={item.id}
-			onClick={() => {
-				if (item.ref) go(item.ref);
-				else go({ view, item: item.id });
-			}}
+			aria-current={active ? "page" : undefined}
+			{...open(item.ref ?? { view, item: item.id })}
 		>
-			{item.status ? (
-				<span className={`st ${item.status}`} />
-			) : item.icon ? (
-				<Ico n={item.icon} sm />
-			) : null}
-			<span className="t">
-				{item.label}
-				{two && <small>{item.sub}</small>}
-			</span>
+			{item.icon && <Ico n={item.icon} sm />}
+			<span className="t">{item.label}</span>
 			{item.count ? <span className="n">{item.count}</span> : null}
-		</button>
+		</a>
 	);
 }
 
@@ -54,28 +40,67 @@ function RecentFooter() {
 		query: (q) =>
 			q.from({ item: recentCollection }).orderBy(({ item }) => item.id, "asc"),
 	}).data;
-	const go = useGo();
+	const open = useOpen();
 	return (
 		<div className="recent" data-testid="recent-footer">
 			<div className="recent-h">
 				<span>Recent</span>
-				<span className="kbd">Ctrl E</span>
 			</div>
 			{(recent ?? []).map((r) => (
-				<button
+				<a
 					key={r.id}
-					type="button"
 					className="row rrow"
 					data-testid="recent-row"
-					title="Open here. Ctrl+click opens a new tab."
-					onClick={() => go(r.ref)}
+					{...open(r.ref)}
 				>
 					<Ico n={r.icon} sm />
 					<span className="t">{r.label}</span>
 					<span className="when">{r.when}</span>
-				</button>
+				</a>
 			))}
 		</div>
+	);
+}
+
+/** Home's less used pages, as icons at the bottom. */
+function HomeFooter({ activeItem }: { activeItem?: string }) {
+	const open = useOpen();
+	return (
+		<div className="side-foot" data-testid="side-foot">
+			<Tip label="My tickets" side="top">
+				<a
+					className={`ib ${activeItem === "mine" ? "on" : ""}`}
+					data-item="mine"
+					aria-current={activeItem === "mine" ? "page" : undefined}
+					{...open({ view: "home", item: "mine" })}
+				>
+					<Ico n="circle-dot" sm />
+					<span className="sr-only">My tickets</span>
+				</a>
+			</Tip>
+			<Usage />
+		</div>
+	);
+}
+
+/** Next to Home's title: how sessions are listed, and a new one. */
+function HomeActions({ activeItem }: { activeItem?: string }) {
+	const open = useOpen();
+	return (
+		<span className="acts">
+			<ViewMenu />
+			<Tip label="New session" side="bottom">
+				<a
+					className={`ib ${activeItem === "new" ? "on" : ""}`}
+					data-item="new"
+					aria-current={activeItem === "new" ? "page" : undefined}
+					{...open({ view: "home", item: "new" })}
+				>
+					<Ico n="square-pen" sm />
+					<span className="sr-only">New session</span>
+				</a>
+			</Tip>
+		</span>
 	);
 }
 
@@ -87,47 +112,63 @@ export function Sidebar({
 	activeItem?: string;
 }) {
 	const sections = useSidebarSections(view);
-	const viewLabel =
-		view === "home" ? "Home" : view === "agents" ? "Agents" : "Resources";
+	const objects = useObjects() ?? [];
+	// On an object's own page, the type it belongs to is marked.
+	const parent = useEntities().get(activeItem ?? "")?.parent ?? activeItem;
+	const { label: viewLabel, pinned } = appById(view);
 
 	return (
 		<aside className="side" aria-label={`${viewLabel} sidebar`}>
 			<div className="side-h">
 				{viewLabel}
-				<span className="acts">
-					<button type="button" className="ib" aria-label="New">
-						<Ico n="plus" sm />
-					</button>
-				</span>
+				{view === "home" && <HomeActions activeItem={activeItem} />}
+				{!pinned && view !== "home" && view !== "workflows" && (
+					<span className="acts">
+						<button type="button" className="ib" aria-label="New">
+							<Ico n="plus" sm />
+						</button>
+					</span>
+				)}
 			</div>
 			<div className="side-scroll">
 				{(sections ?? []).map((s) => (
 					<div className="grp" key={s.id}>
 						{s.label && (
 							<div className="grp-h">
-								{s.icon && <Ico n={s.icon} sm />}
 								<span>{s.label}</span>
-								<button
-									type="button"
-									className="ib add"
-									aria-label={`Add to ${s.label}`}
-								>
-									<Ico n="plus" sm />
-								</button>
+								{!pinned && (
+									<button
+										type="button"
+										className="ib add"
+										aria-label={`Add to ${s.label}`}
+									>
+										<Ico n="plus" sm />
+									</button>
+								)}
 							</div>
 						)}
-						{s.items.map((it) => (
-							<SidebarRow
-								key={`${s.id}-${it.id}`}
-								view={view}
-								item={it}
-								active={activeItem === it.id && !it.ref}
-							/>
-						))}
+						{s.items
+							.filter((it) => !it.unlisted)
+							.map((it) => (
+								<SidebarRow
+									key={it.id}
+									view={view}
+									item={{
+										count: objects.filter((o) => o.type === it.id).length,
+										...it,
+									}}
+									active={parent === it.id && !it.ref}
+								/>
+							))}
 					</div>
 				))}
+				{view === "home" && <SessionList activeItem={activeItem} />}
 			</div>
-			<RecentFooter />
+			{view === "home" ? (
+				<HomeFooter activeItem={activeItem} />
+			) : (
+				<RecentFooter />
+			)}
 		</aside>
 	);
 }

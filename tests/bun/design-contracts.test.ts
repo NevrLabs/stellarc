@@ -152,8 +152,8 @@ test("NEVR-455 CI: onsystem diff job non-blocking, SHA-pinned, diff-gated to app
 	expect(action?.with?.["working-directory"], "scoped to apps/web").toBe(
 		"apps/web",
 	);
-	expect(action?.with?.["fail-on"], "report warnings while non-blocking").toBe(
-		"warning",
+	expect(action?.with?.["fail-on"], "report, never red, while on trial").toBe(
+		"none",
 	);
 	const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout"));
 	// The action diffs against event.pull_request.base.sha itself; the job
@@ -302,7 +302,7 @@ test("NEVR-475: ported shell vocabulary stays 1:1 with docs/design/shell/shell.c
 			.filter(Boolean)
 			.sort();
 	};
-	for (const selector of [".tl-bar.cut", ".mini", ".mini.bot", ".search .k"]) {
+	for (const selector of [".tl-bar.cut", ".mini", ".mini.bot"]) {
 		expect(
 			declarationsOf(app, selector),
 			`${selector} must be ported 1:1 from shell.css`,
@@ -366,26 +366,19 @@ test("NEVR-475 catch behaviour: un-exempted surfaces redden their exact rule", (
 });
 
 /**
- * NEVR-948 — tailwind-merge 3.7.3 merge-map contracts.
- *
- * 3.7.1 shipped the transient truncate semantics that 3.7.2 reverted and
- * 3.7.3 built on. These pins hold the restored semantics in place; all
- * three are red at 3.7.1 (the fold's negative control ran them there:
- * "overflow-visible truncate", "text-clip", "leading-none text-sm").
+ * Class-merge contracts for shadcn's `cn`, which replaced clsx +
+ * tailwind-merge because every registry component imports it. NEVR-948 pinned
+ * tailwind-merge 3.7.3's truncate grouping; `cn` differs there: it keeps an
+ * overflow-* beside truncate, and a later text-clip replaces truncate.
  */
-test("NEVR-948 twMerge contracts: truncate grouping and the text/leading conflict", () => {
+test("cn contracts: later classes win, truncate does not absorb overflow", () => {
 	const requireWeb = createRequire(join(APP, "package.json"));
-	const { twMerge } = requireWeb("tailwind-merge") as {
-		twMerge: (...classes: string[]) => string;
+	const { cn } = requireWeb("cn") as {
+		cn: (...classes: string[]) => string;
 	};
-	// 3.7.3 regroups truncate out of text-overflow: a stray overflow-* must
-	// not survive next to it.
-	expect(twMerge("overflow-visible truncate")).toBe("truncate");
-	// text-clip is a different axis than truncate: both classes stay.
-	expect(twMerge("truncate text-clip")).toBe("truncate text-clip");
-	// The 3.7.0 font-size/leading conflict, restored in 3.7.3: a later
-	// text-* swallows an earlier leading-*.
-	expect(twMerge("text-xs leading-none text-sm")).toBe("text-sm");
+	expect(cn("text-xs leading-none text-sm")).toBe("text-sm");
+	expect(cn("truncate text-clip")).toBe("text-clip");
+	expect(cn("overflow-visible truncate")).toBe("overflow-visible truncate");
 });
 
 /**

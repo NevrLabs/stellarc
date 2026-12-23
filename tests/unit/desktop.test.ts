@@ -148,7 +148,12 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 	// the future v4→dev merge PR would fail by construction. Baseline
 	// = merge-base(origin/<base>, HEAD); for dev-based PRs that is
 	// today's semantics unchanged, for v4-based PRs it is v4's head.
-	const baseRef = process.env.GITHUB_BASE_REF?.trim() || "dev";
+	// On a push GITHUB_BASE_REF is empty, and the pushed branch is the base:
+	// main has no reason to match dev.
+	const baseRef =
+		process.env.GITHUB_BASE_REF?.trim() ||
+		process.env.GITHUB_REF_NAME?.trim() ||
+		"dev";
 	const baseRemote = `origin/${baseRef}`;
 	// Diff merge-base(origin/<base>, HEAD) vs the WORKING TREE: a clean CI
 	// checkout makes this exactly the PR-range diff (review-3 D4 — `git diff

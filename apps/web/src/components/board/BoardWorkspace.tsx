@@ -1,9 +1,14 @@
+import type { ComponentProps } from "react";
+import { OwnerChip } from "@/components/objects/ObjectList";
+import { HoverPreview, usePeek } from "@/components/objects/Preview";
+import { useOpen } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
+import { useEntities } from "@/data/entities";
 import {
-	useBoard,
 	useBoardTickets,
 	useBoardViews,
+	useOwners,
 	useStatuses,
 } from "@/data/queries";
 import type { BoardViewId, Priority, StatusId, Ticket } from "@/fixtures/data";
@@ -21,6 +26,7 @@ function Prio({ pri }: { pri: Priority }) {
 }
 
 function Who({ t }: { t: Ticket }) {
+	const by = useEntities().get(t.key)?.by;
 	if (!t.who) {
 		return (
 			<span className="av empty" title="Unassigned">
@@ -29,7 +35,7 @@ function Who({ t }: { t: Ticket }) {
 		);
 	}
 	return t.agent ? (
-		<span className="av bot" title={`${t.who} (agent)`}>
+		<span className="av bot" title={`${by} (agent)`}>
 			{t.who[0]}
 		</span>
 	) : (
@@ -47,9 +53,19 @@ function Sti({ s }: { s: StatusId }) {
 	);
 }
 
+/** Any drawing of a ticket: hover for a card, click for the drawer. */
+function TicketLink({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
+	const peek = usePeek();
+	return (
+		<HoverPreview id={t.key}>
+			<a {...props} data-key={t.key} {...peek(t.key)} />
+		</HoverPreview>
+	);
+}
+
 function Card({ t }: { t: Ticket }) {
 	return (
-		<article className={`card ${t.live ? "is-live" : ""}`} data-key={t.key}>
+		<TicketLink t={t} className={`card ${t.live ? "is-live" : ""}`}>
 			<div className="c1">
 				<span className="k">{t.key}</span>
 				<Who t={t} />
@@ -68,7 +84,7 @@ function Card({ t }: { t: Ticket }) {
 				) : null}
 			</div>
 			{t.live && <span className="runbar" />}
-		</article>
+		</TicketLink>
 	);
 }
 
@@ -76,13 +92,14 @@ function byDue(a: Ticket, b: Ticket) {
 	return (a.due ?? "9999").localeCompare(b.due ?? "9999");
 }
 
-function ListGroup({
+export function ListGroup({
 	head,
 	cards,
 }: {
 	head: React.ReactNode;
 	cards: Ticket[];
 }) {
+	const entities = useEntities();
 	return (
 		<div>
 			<div className="lgroup-h">
@@ -94,7 +111,7 @@ function ListGroup({
 				</button>
 			</div>
 			{[...cards].sort(byDue).map((t) => (
-				<div className="lrow" data-key={t.key} key={t.key}>
+				<TicketLink t={t} className="lrow" key={t.key}>
 					<Prio pri={t.pri} />
 					<span className="k">{t.key}</span>
 					<Sti s={t.status} />
@@ -102,13 +119,13 @@ function ListGroup({
 					{t.live ? (
 						<span className="live">
 							<span className="st run" />
-							{t.who}, {t.live}
+							{entities.get(t.key)?.by}, {t.live}
 						</span>
 					) : null}
 					<span className="chip">{t.tag}</span>
 					<span className="due">{t.due ? fmtDate(t.due) : ""}</span>
 					<Who t={t} />
-				</div>
+				</TicketLink>
 			))}
 		</div>
 	);
@@ -199,7 +216,7 @@ function BoardBacklog({ tickets }: { tickets: Ticket[] }) {
 					let an agent triage the list.
 				</span>
 				<span className="sp" />
-				<Button size="sm">
+				<Button variant="outline" size="sm">
 					<Ico n="bot" sm />
 					Triage with agent
 				</Button>
@@ -260,11 +277,11 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 					<span>{rows.length} tickets with dates</span>
 				</div>
 				{rows.map((t) => (
-					<div className="tl-name" key={t.key}>
+					<TicketLink t={t} className="tl-name" key={t.key}>
 						<Sti s={t.status} />
 						<span className="k">{t.key}</span>
 						<span className="t">{t.title}</span>
-					</div>
+					</TicketLink>
 				))}
 			</div>
 			<div className="tl-grid">
@@ -327,7 +344,8 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 						const b = dayIdx(t.due);
 						const a2 = Math.max(a, 0);
 						return (
-							<div
+							<TicketLink
+								t={t}
 								key={t.key}
 								className={`tl-bar ${t.live ? "is-live" : ""} ${a < 0 ? "cut" : ""}`}
 								style={
@@ -341,7 +359,7 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 										: `${fmtDate(t.start)} to ${fmtDate(t.due)}`}
 								</span>
 								<Who t={t} />
-							</div>
+							</TicketLink>
 						);
 					})}
 				</div>
@@ -371,7 +389,9 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 				<button type="button" className="ib" aria-label="Previous month">
 					<Ico n="chevron-right" sm flip />
 				</button>
-				<Button size="sm">Today</Button>
+				<Button variant="outline" size="sm">
+					Today
+				</Button>
 				<button type="button" className="ib" aria-label="Next month">
 					<Ico n="chevron-right" sm />
 				</button>
@@ -393,14 +413,15 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 						>
 							<span className="cal-n">{d.getDate()}</span>
 							{due.map((t) => (
-								<div
+								<TicketLink
+									t={t}
 									key={t.key}
 									className={`cal-ev ${t.live ? "is-live" : ""}`}
 									title={t.key}
 								>
 									<Sti s={t.status} />
 									<span className="t">{t.title}</span>
-								</div>
+								</TicketLink>
 							))}
 						</div>
 					);
@@ -453,7 +474,7 @@ function BoardMine({ tickets }: { tickets: Ticket[] }) {
 	const mine = tickets.filter((t) => t.who === "RW");
 	return (
 		<div className="list" data-testid="mine-body">
-			<ListGroup head={<span>Due this week</span>} cards={mine} />
+			<ListGroup head={<span>Assigned to me</span>} cards={mine} />
 		</div>
 	);
 }
@@ -462,10 +483,7 @@ function BoardMine({ tickets }: { tickets: Ticket[] }) {
 
 const FILTER_CHIPS: Partial<Record<BoardViewId, [string, string][]>> = {
 	agentwork: [["bot", "Assignee is any agent"]],
-	mine: [
-		["user", "Assignee is me"],
-		["calendar", "Due within 7 days"],
-	],
+	mine: [["user", "Assignee is me"]],
 };
 
 export function BoardWorkspace({
@@ -475,7 +493,8 @@ export function BoardWorkspace({
 	boardId: string;
 	bview: BoardViewId;
 }) {
-	const board = useBoard(boardId)?.[0];
+	const board = useEntities().get(boardId);
+	const owner = useOwners()?.find((o) => o.id === board?.owner);
 	const tickets = useBoardTickets(boardId) ?? [];
 	const statuses = useStatuses() ?? [];
 	const boardViews = useBoardViews() ?? [];
@@ -484,6 +503,7 @@ export function BoardWorkspace({
 	const customs = boardViews.filter((v) => v.custom);
 	const current = boardViews.find((v) => v.id === bview);
 	const chips = FILTER_CHIPS[bview] ?? [];
+	const open = useOpen();
 
 	const body = () => {
 		switch (bview) {
@@ -515,8 +535,9 @@ export function BoardWorkspace({
 						<Ico n="star" sm />
 					</button>
 				</div>
+				{owner && <OwnerChip owner={owner} />}
 				<span className="sp" />
-				<Button variant="primary">
+				<Button variant="default">
 					<Ico n="plus" sm />
 					New ticket
 				</Button>
@@ -524,32 +545,33 @@ export function BoardWorkspace({
 			<div className="viewbar">
 				<div className="vtabs" role="tablist" aria-label="Board views">
 					{defaults.map((v) => (
-						<button
+						<a
 							key={v.id}
-							type="button"
 							className={`vtab ${v.id === bview ? "on" : ""}`}
 							role="tab"
 							aria-selected={v.id === bview}
+							title={v.label}
 							data-testid={`bview-${v.id}`}
+							{...open({ view: "resources", item: boardId, bview: v.id })}
 						>
 							<Ico n={v.icon} sm />
 							<span>{v.label}</span>
-						</button>
+						</a>
 					))}
 					<span className="vsep" />
 					{customs.map((v) => (
-						<button
+						<a
 							key={v.id}
-							type="button"
 							className={`vtab ${v.id === bview ? "on" : ""}`}
 							role="tab"
 							aria-selected={v.id === bview}
 							data-testid={`bview-${v.id}`}
-							title={v.desc}
+							{...open({ view: "resources", item: boardId, bview: v.id })}
+							title={v.desc ?? v.label}
 						>
 							<Ico n={v.icon} sm />
 							<span>{v.label}</span>
-						</button>
+						</a>
 					))}
 				</div>
 				{/* NEVR-505: the add-view action is not a tab, so it must live
@@ -568,9 +590,6 @@ export function BoardWorkspace({
 						<span className="fchip" key={label}>
 							<Ico n={icon} sm />
 							<span>{label}</span>
-							<button type="button" className="x" aria-label="Remove filter">
-								<Ico n="x" sm />
-							</button>
 						</span>
 					))}
 					<Button variant="ghost" size="sm">

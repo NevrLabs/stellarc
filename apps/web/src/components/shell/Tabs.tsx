@@ -1,209 +1,174 @@
-import { useLiveQuery } from "@tanstack/react-db";
-import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
 import { useLayoutEffect, useRef, useState } from "react";
-import { ROUTE_OF } from "@/components/shell/nav";
+import { appById } from "@/apps";
+import { parseUrl, useTabActions } from "@/components/shell/nav";
+import { Tip } from "@/components/shell/Tip";
 import { Ico } from "@/components/ui/icon";
-import { boardViewsCollection, sectionsCollection } from "@/data/collections";
-import type { BoardViewId, ViewId } from "@/fixtures/data";
-import { closeTab, openTab, selectTab, tabsStore } from "@/state/tabs";
+import { Menu, MenuItem } from "@/components/ui/menu";
+import { useEntities } from "@/data/entities";
+import { useBoardViews, useSidebarItem } from "@/data/queries";
+import { tabsStore } from "@/state/tabs";
 
-export interface Target {
-	view: ViewId;
-	item?: string;
-	bview: BoardViewId;
-}
-
-export function parseUrl(url: string): Target {
-	const [path, qs] = url.split("?");
-	const params = new URLSearchParams(qs);
-	const view = (path.replace(/^\//, "") || "home") as ViewId;
-	return {
-		view,
-		item: params.get("item") ?? undefined,
-		bview: (params.get("view") as BoardViewId | null) ?? "board",
-	};
-}
-
-/** Derive the tab label exactly like the mockup's tabTitle/tabIcon. */
+/** A tab's title and icon come from the page its URL points at. */
 function useTabMeta() {
-	const sections = useLiveQuery({
-		query: (q) => q.from({ section: sectionsCollection }),
-	}).data;
-	const boardViews = useLiveQuery({
-		query: (q) => q.from({ view: boardViewsCollection }),
-	}).data;
-
-	const findItem = (view: ViewId, id?: string) => {
-		if (!id || !sections) return null;
-		for (const s of sections) {
-			if (s.view !== view) continue;
-			for (const it of s.items) if (it.id === id) return { sec: s, it };
-		}
-		return null;
-	};
-
-	return (t: Target) => {
-		const f = findItem(t.view, t.item);
-		const isBoard = t.view === "resources" && f?.sec.id === "r-boards";
-		const base =
-			f?.it.label ??
-			(t.view === "home"
-				? "Home"
-				: t.view === "agents"
-					? "Agents"
-					: "Resources");
-		const bv = boardViews?.find((v) => v.id === t.bview);
-		const title =
-			isBoard && t.bview !== "board"
-				? `${base}, ${bv?.label ?? "Board"}`
-				: base;
-		const icon = isBoard
-			? (bv?.icon ?? "kanban-square")
-			: (f?.it.icon ??
-				f?.sec.icon ??
-				(t.view === "home" ? "inbox" : t.view === "agents" ? "bot" : "layers"));
-		return { title, icon };
+	const entities = useEntities();
+	const itemAt = useSidebarItem();
+	const boardViews = useBoardViews();
+	return (url: string) => {
+		const { view, item: id, bview } = parseUrl(url);
+		const { label, icon } = entities.get(id) ?? itemAt(view, id) ?? {};
+		const app = appById(view);
+		const title = label ?? app.label;
+		const boardView =
+			bview !== "board" ? boardViews?.find((v) => v.id === bview) : undefined;
+		return boardView
+			? { title: `${title}, ${boardView.label}`, icon: boardView.icon }
+			: { title, icon: icon ?? app.icon };
 	};
 }
 
-/** Tabs shrink to 88px, then the track clips with an overflow count (mockup fitTabs). */
-function useTabOverflow() {
-	const trackRef = useRef<HTMLUListElement>(null);
-	const [hidden, setHidden] = useState(0);
+const TAB_MIN = 120; // .tab min-width
+const GAP = 2; // .tabs gap
+const NEW_TAB = 40; // new-tab button and the strip's end padding
+const MORE = 92; // "12 more" menu button
+
+/**
+ * Tabs shrink to their minimum; past that only whole tabs are shown, always
+ * including the active one, and a menu lists them all.
+ */
+function useVisibleTabs(count: number, active: number) {
+	const navRef = useRef<HTMLElement>(null);
+	const [range, setRange] = useState({ start: 0, end: count });
 
 	useLayoutEffect(() => {
-		const track = trackRef.current;
-		if (!track) return;
+		const nav = navRef.current;
+		if (!nav) return;
+		const fit = (room: number) => Math.floor((room + GAP) / (TAB_MIN + GAP));
 		const measure = () => {
-			const base = track.getBoundingClientRect().left - track.scrollLeft;
-			const pos = (el: Element) => {
-				const b = el.getBoundingClientRect();
-				return { l: b.left - base, r: b.right - base };
-			};
-			const act = track.querySelector(".tab.on");
-			if (act) {
-				const p = pos(act);
-				if (p.r > track.scrollLeft + track.clientWidth) {
-					track.scrollLeft = p.r - track.clientWidth;
-				}
-				if (p.l < track.scrollLeft) track.scrollLeft = p.l;
-			}
-			const count = Array.from(track.children).filter((el) => {
-				const p = pos(el);
-				return (
-					p.r > track.scrollLeft + track.clientWidth + 1 ||
-					p.l < track.scrollLeft - 1
+			const room = nav.clientWidth - NEW_TAB;
+			const size = fit(room) >= count ? count : Math.max(1, fit(room - MORE));
+			setRange((r) => {
+				// Move only as far as needed to keep the active tab in view.
+				const start = Math.max(
+					0,
+					active - size + 1,
+					Math.min(r.start, active, count - size),
 				);
-			}).length;
-			setHidden(count);
+				const end = start + size;
+				return r.start === start && r.end === end ? r : { start, end };
+			});
 		};
 		measure();
 		const ro = new ResizeObserver(measure);
-		ro.observe(track);
-		for (const child of track.children) ro.observe(child);
+		ro.observe(nav);
 		return () => ro.disconnect();
-	});
+	}, [count, active]);
 
-	return { trackRef, hidden };
+	return { navRef, ...range };
 }
 
 export function Tabs() {
-	const navigate = useNavigate();
 	const { tabs, activeId } = useStore(tabsStore);
 	const metaOf = useTabMeta();
-	const { trackRef, hidden } = useTabOverflow();
-
-	const go = (url: string) => {
-		const t = parseUrl(url);
-		const search: { item?: string; view?: BoardViewId } = {};
-		if (t.item) search.item = t.item;
-		if (t.bview !== "board") search.view = t.bview;
-		navigate({ to: ROUTE_OF[t.view], search });
-	};
+	const actions = useTabActions();
+	const { navRef, start, end } = useVisibleTabs(
+		tabs.length,
+		tabs.findIndex((t) => t.id === activeId),
+	);
+	const hidden = tabs.length - (end - start);
+	// Tabs on the same page are numbered so they can be told apart.
+	const seen = new Map<string, number>();
+	const entries = tabs.map((tab) => {
+		const { title, icon } = metaOf(tab.url);
+		const n = (seen.get(title) ?? 0) + 1;
+		seen.set(title, n);
+		return { tab, icon, title: n > 1 ? `${title} ${n}` : title };
+	});
 
 	return (
-		<nav className="tabs" aria-label="Open tabs">
+		<nav
+			className="tabs"
+			aria-label="Open tabs"
+			ref={navRef}
+			data-tauri-drag-region
+		>
 			{/* NEVR-505: the strip is navigation, not an ARIA tabs widget — a
 			 * tab's children are presentational by spec, so a close control
 			 * can never live inside one. Each tab is a listitem holding the
 			 * activate button and its close button as siblings. */}
-			<ul className="tabs-track" ref={trackRef}>
-				{tabs.map((tab, i) => {
-					const target = parseUrl(tab.url);
-					const { title, icon } = metaOf(target);
-					const activate = () => {
-						selectTab(tab.id);
-						go(tab.url);
-					};
+			<ul className="tabs-track">
+				{entries.map(({ tab, title, icon }, i) => {
 					return (
 						<li
 							key={tab.id}
 							className={`tab ${tab.id === activeId ? "on" : ""}`}
 							data-testid="tab"
 							title={title}
+							hidden={i < start || i >= end}
 						>
 							<button
 								type="button"
 								className="tab-btn"
 								aria-current={tab.id === activeId ? "page" : undefined}
-								onClick={activate}
+								onClick={() => actions.show(tab)}
+								onAuxClick={(e) => {
+									if (e.button === 1) actions.close(tab.id);
+								}}
 							>
 								<Ico n={icon} sm />
 								<span className="t">{title}</span>
 							</button>
-							<button
-								type="button"
-								className="x"
-								data-testid="tab-close"
-								aria-label={`Close tab ${i + 1}`}
-								onClick={(e) => {
-									e.stopPropagation();
-									closeTab(tab.id);
-									const state = tabsStore.state;
-									const nextActive = state.tabs.find(
-										(t) => t.id === state.activeId,
-									);
-									if (nextActive) go(nextActive.url);
-								}}
-							>
-								<Ico n="x" sm />
-							</button>
+							{tabs.length > 1 && (
+								<button
+									type="button"
+									className="x"
+									data-testid="tab-close"
+									aria-label={`Close ${title}`}
+									onClick={() => actions.close(tab.id)}
+								>
+									<Ico n="x" sm />
+								</button>
+							)}
 						</li>
 					);
 				})}
 			</ul>
-			<button
-				type="button"
-				className={`tabs-more ${hidden > 0 ? "show" : ""}`}
-				data-testid="tabs-more"
-				title="All tabs"
-				onClick={() => {
-					const track = trackRef.current;
-					if (!track) return;
-					track.scrollLeft =
-						track.scrollLeft + track.clientWidth >= track.scrollWidth - 2
-							? 0
-							: track.scrollWidth;
-				}}
-			>
-				<Ico n="chevron-down" sm />
-				<span>{hidden > 0 ? hidden : ""}</span>
-			</button>
-			<button
-				type="button"
-				className="newtab"
-				data-testid="newtab"
-				aria-label="New tab"
-				title="New tab (Ctrl+T)"
-				onClick={() => {
-					// Canonical home URL so the router-sync below doesn't add a second tab.
-					openTab("/?item=inbox");
-					go("/?item=inbox");
-				}}
-			>
-				<Ico n="plus" />
-			</button>
+			{hidden > 0 && (
+				<Menu
+					variant="tabs"
+					align="end"
+					trigger={
+						<>
+							<span data-testid="tabs-more">{hidden} more</span>
+							<Ico n="chevron-down" sm />
+						</>
+					}
+				>
+					{entries.map(({ tab, title, icon }) => {
+						return (
+							<MenuItem
+								key={tab.id}
+								selected={tab.id === activeId}
+								onClick={() => actions.show(tab)}
+							>
+								<Ico n={icon} sm />
+								{title}
+							</MenuItem>
+						);
+					})}
+				</Menu>
+			)}
+			<Tip label="New tab" side="bottom">
+				<button
+					type="button"
+					className="hb"
+					data-testid="newtab"
+					aria-label="New tab"
+					onClick={actions.open}
+				>
+					<Ico n="plus" />
+				</button>
+			</Tip>
 		</nav>
 	);
 }

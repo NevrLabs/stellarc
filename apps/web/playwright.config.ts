@@ -14,9 +14,10 @@ export default defineConfig({
 		locale: "en-US",
 		timezoneId: "UTC",
 		colorScheme: "dark",
-		// System chromium: the sandbox has no Playwright browser downloads.
+		// CI installs Playwright's own Chromium; the build sandbox cannot
+		// download it and has the system one.
 		launchOptions: {
-			executablePath: "/usr/bin/chromium",
+			executablePath: process.env.CI ? undefined : "/usr/bin/chromium",
 		},
 	},
 	projects: [
@@ -25,7 +26,8 @@ export default defineConfig({
 	webServer: {
 		// Tests run against the built static shell (vite preview), proving the
 		// ADR 0014 §4 requirement: `bun run build` output serves as-is.
-		command: "bun run build && bunx vite preview --port 5180 --strictPort",
+		command:
+			"bun run build && bunx --bun vite preview --port 5180 --strictPort",
 		url: "http://localhost:5180",
 		reuseExistingServer: true,
 		timeout: 240000,

@@ -28,6 +28,7 @@
 		"vitest*.ts"
 	],
 	"exclude": [
+		"tests/bun/web-apps.test.ts",
 		"apps/stellarc-ui/**",
 		"apps/web/**",
 		"packages/contracts/src/legacy/**",

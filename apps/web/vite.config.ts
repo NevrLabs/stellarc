@@ -19,7 +19,9 @@ const startConfig = {
 	// is a loadable static app for Tauri / file:// / any static server.
 	prerender: {
 		enabled: true,
-		crawlLinks: true,
+		// Every page is a static route, found from the route tree. Crawling would
+		// also render each ?item= link, which all share those same files.
+		crawlLinks: false,
 		failOnError: true,
 	},
 } as Parameters<typeof tanstackStart>[0];
