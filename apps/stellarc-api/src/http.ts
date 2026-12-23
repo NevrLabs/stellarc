@@ -47,7 +47,8 @@ export const requestTelemetry = <
 	Effect.fn("stellarc.http.request")(function* () {
 		const request = yield* HttpServerRequest.HttpServerRequest;
 		const pathname = new URL(request.url, "http://localhost").pathname;
-		const orgMatch = /^\/orgs\/([^/]+)\//.exec(pathname);
+		// A malformed escape is no org, and must not fail the request here.
+		const orgMatch = /^\/orgs\/((?:[^/%]|%[0-7][0-9A-Fa-f])+)\//.exec(pathname);
 		const shape = /^\/orgs\/[^/]+\/v1\/shape$/.test(pathname);
 		yield* Effect.annotateCurrentSpan({
 			"http.route": shape

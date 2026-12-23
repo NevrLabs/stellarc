@@ -86,7 +86,10 @@ export class ShapeEngine {
 	}
 	private pageEffect(org: string, url: URL) {
 		const offset = url.searchParams.get("offset") ?? "-1";
-		const snapshot = this.snapshots.get(url.searchParams.get("handle") ?? "");
+		const held = this.snapshots.get(url.searchParams.get("handle") ?? "");
+		// Another org's handle is refused below; its position stays out of
+		// this org's trace too.
+		const snapshot = held?.org === org ? held : undefined;
 		const decoded = snapshot?.cursors.get(offset) ?? offset;
 		const initial = decoded === "-1" || decoded.startsWith("s:");
 		return Effect.fn(

@@ -713,12 +713,20 @@ Each item ends with what it blocks or gates.
      checks again before it delivers, under the same rule.
    - **What it keeps:** no durable principal is created. Answers are cached in
      memory, and the person's `sub` goes into the request's trace.
-   - **Before persistent data:** the issuer pin and one org identity (*Open*). The
-     pin's gate is written for the Gateway's store; it holds for the kernel too.
-   - **Before browsers use it:** at most four requests wait on the issuer at once,
-     sized for the Gateway's eight request slots. The kernel has no slot limit, so
-     with 20 people's answers expiring together, 16 would get a 503. A bounded
-     queue or a measured number comes first.
+   - **Before persistent data:** the issuer pin and one org identity (*Open*; the
+     pin's gate is written for the Gateway's store and holds for the kernel too), a
+     durable record of who read what, and a database role that cannot change the
+     schema.
+   - **Before browsers use it:**
+     - Room at the issuer. At most four requests wait on it at once, sized for the
+       Gateway's eight request slots. With 20 people's answers expiring together,
+       16 would get a 503, and one person asking about many orgs can hold all four.
+       It needs a bounded queue and a limit per person.
+     - Limits on reads. One permitted person can take any number of snapshots, each
+       held in memory for five minutes, and open any number of live reads, each
+       asking the database ten times a second.
+   - **Before two people in one org may see different rows:** a read handle belongs
+     to an org, not to a person, so it must be tied to the person first.
    - **Still to do:** the Agents operation, and a browser session. A user token
      lasts 5 minutes and there are no refresh tokens, so how a browser stays signed
      in needs its own decision.

@@ -1723,6 +1723,102 @@ try {
 		30_000,
 	);
 
+	await check(
+		"a-forged-or-refused-token-cannot-crowd-out-anyone-else",
+		async () => {
+			const crowded = await gatewayApp(gatewayEnv, { issuerFetch });
+			const cold = await gatewayApp(gatewayEnv, { issuerFetch });
+			try {
+				const auth = crowded.stellarcAuth;
+				assert.ok(auth, "issuer integration configured");
+				const why = async (bearer: string, org = "acme") =>
+					(await auth.admit(bearer, org)).failure?.message;
+				const good = await mint();
+				assert.equal(await why(good), undefined, "warm");
+
+				// An answer belongs to one person's session, not to a token id
+				// alone, and an empty id is no id.
+				const { jti } = payloadOf(good) as { jti: string };
+				assert.equal(
+					await why(
+						await mint((claims) => {
+							claims.jti = jti;
+							claims.sid = "another-session";
+						}),
+					),
+					"issuer_decision_denied",
+					"a repeated id does not borrow the answer",
+				);
+				assert.equal(
+					await why(
+						await mint((claims) => {
+							claims.jti = "";
+						}),
+					),
+					"issuer_token_invalid",
+				);
+
+				// A dead session is dead in every org: asked about once.
+				const dead = await mint((claims) => {
+					claims.sid = "gone";
+				});
+				let decided = issuerCalls.decision;
+				for (const org of ["acme", "globex", "initech"])
+					assert.equal(await why(dead, org), "issuer_decision_denied", org);
+				assert.equal(issuerCalls.decision, decided + 1, "one call, not three");
+
+				// One person trying many orgs evicts nobody's grant.
+				decisionAnswer = {
+					status: 403,
+					error: "not_a_member",
+					left: Number.POSITIVE_INFINITY,
+				};
+				const nosy = await mint();
+				for (let i = 0; i < 1025; i++) await auth.admit(nosy, `org-${i}`);
+				decisionAnswer = undefined;
+				decided = issuerCalls.decision;
+				assert.equal(await why(good), undefined, "still admitted");
+				assert.equal(issuerCalls.decision, decided, "from the cache");
+
+				// With the breaker open nobody may wait on the issuer. These are
+				// refused as forged, so they never asked for a place.
+				issuerFault = "down";
+				for (let i = 0; i < 3; i++) await auth.admit(await mint(), "acme");
+				assert.equal(await why(await mint()), "issuer_unavailable", "open");
+				const [head, ...rest] = good.split(".");
+				const real = JSON.parse(Buffer.from(head, "base64url").toString());
+				const before = calls();
+				const forged = (header: object) =>
+					[
+						Buffer.from(JSON.stringify(header)).toString("base64url"),
+						...rest,
+					].join(".");
+				const unknown = forged({ ...real, kid: "x" });
+				assert.equal(await why(unknown), "issuer_token_invalid", "unknown key");
+				// Nor on a server that has no keys yet and would have to fetch.
+				for (const [name, header] of [
+					["unsigned", { ...real, alg: "none" }],
+					["another algorithm", { ...real, alg: "HS256" }],
+					["no key id", { ...real, kid: undefined }],
+					["oversized", { ...real, kid: "x".repeat(4096) }],
+				] as const)
+					for (const target of [auth, cold.stellarcAuth])
+						assert.equal(
+							(await target?.admit(forged(header), "acme"))?.failure?.message,
+							"issuer_token_invalid",
+							name,
+						);
+				assert.deepEqual(calls(), before, "no issuer call for any of them");
+			} finally {
+				decisionAnswer = undefined;
+				issuerFault = false;
+				await crowded.dispose();
+				await cold.dispose();
+			}
+		},
+		30_000,
+	);
+
 	// Its own instance: no later case may clear or flood this cache before the
 	// window has been checked.
 	let refusalGw: Awaited<ReturnType<typeof gatewayApp>> | undefined;
@@ -4672,6 +4768,12 @@ try {
 				} finally {
 					rewriteDecision = undefined;
 				}
+
+				const mangled = await read("%ZZ", kim);
+				assert.ok(
+					[400, 403, 404].includes(mangled.response.status),
+					`a malformed org is refused, not a crash: ${mangled.response.status}`,
+				);
 
 				// Another org's member holding a handle still gets nothing of it.
 				const start = await read("globex", kim);
