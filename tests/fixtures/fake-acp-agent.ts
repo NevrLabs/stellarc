@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // Minimal ACP agent for tests. Behaviour is chosen by the first word of the
-// prompt's last line: "echo <text>" | "tool" | "refuse" | "crash" | "hang" |
-// "spend" | "chain" | "push <bare-repo-path>". Git identity comes from the
-// harness environment: the agent is the committer (attribution target, NEVR-199).
+// prompt's last line: "echo <text>" | "tool" | "refuse" | "stop <reason>" |
+// "crash" | "hang" | "spend" | "chain" | "push <bare-repo-path>". Git
+// identity comes from the harness environment: the agent is the committer
+// (attribution target, NEVR-199).
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
@@ -118,6 +119,24 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 		});
 	if (verb === "crash") process.exit(3);
 	if (verb === "refuse") return { stopReason: "refusal" };
+	if (verb === "stop") {
+		// Harness-completion probe (NEVR-1127, docs/design/
+		// harness-completion-contracts.md): narrate FIRST — the interim
+		// narration a stop-reason failure must never launder into a
+		// completed run's delivered result — then stop with the requested
+		// reason. "none" omits the field entirely (HC3's missing-stopReason
+		// leg); anything else rides the wire verbatim, including values
+		// outside ACP's enum — the v1 SDK passes session/prompt results
+		// through unvalidated, so the runner's STOP map is where unknown
+		// reasons must fail closed. The casts are deliberate: the handler's
+		// return type only knows the protocol's enum, the probe must be
+		// able to send what a sloppy harness would.
+		await say("interim narration before the stop");
+		if (rest[0] === "none") return {} as acp.PromptResponse;
+		return {
+			stopReason: (rest[0] ?? "end_turn") as acp.PromptResponse["stopReason"],
+		};
+	}
 	if (verb === "hang") {
 		while (!cancelled.has(p.sessionId))
 			await new Promise((r) => setTimeout(r, 50));
