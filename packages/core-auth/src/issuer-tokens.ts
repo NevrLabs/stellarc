@@ -30,6 +30,9 @@ type Decision = {
 	expiresAtMs: number;
 };
 type Refusal = { refused: true };
+type Credential = { token: string } | { session: string };
+/** What a browser's cookie holds: the key, and whose it is. */
+export type BrowserSession = { key: string; subject: string };
 
 class IssuerFetchError extends Error {
 	constructor(
@@ -55,9 +58,14 @@ const TOKEN_LIMIT = 4096;
 const BODY_LIMIT = 64 * 1024;
 /** The issuer's own org rule: a header outside it never reaches the network. */
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
-/** The decision endpoint's reasons that are about the user's token. Any other
- * refusal is not known to be the user's, so it is never remembered as one. */
+/** The issuer's reasons that are about the user's token or session key. Any
+ * other refusal is not known to be the user's, so it is never remembered as
+ * one. */
 const USER_REASONS = new Set([
+	"invalid_session",
+	"session_client_mismatch",
+	"session_limit",
+	"token_already_used",
 	"invalid_token",
 	"token_client_mismatch",
 	"user_token_required",
@@ -313,6 +321,20 @@ export function issuerTokens(
 		cache.set(key, value);
 	};
 	const refusedNow = (key: string) => (refusals.get(key) ?? 0) > Date.now();
+	/** Session keys signed out here, until no earlier answer can be on its way:
+	 * after that the issuer itself refuses them. */
+	const ended = new Map<string, number>();
+	/** Aborted when the key is signed out, for reads that are waiting. An
+	 * evicted one only waits longer: every read asks again before it answers. */
+	const endings = new Map<string, AbortController>();
+	/** Nothing answered before stays usable for this key. */
+	const drop = (session: string) => {
+		const prefix = `${JSON.stringify(["session", session]).slice(0, -1)},`;
+		for (const key of decisions.keys())
+			if (key.startsWith(prefix)) decisions.delete(key);
+		endings.get(session)?.abort(new Error("signed_out"));
+		endings.delete(session);
+	};
 
 	async function machineToken(
 		signal: AbortSignal | undefined,
@@ -361,29 +383,28 @@ export function issuerTokens(
 		return token;
 	}
 
-	/** The live decision. Resolves with the issuer's answer, the user's own
-	 * refusal included; rejects only when the issuer failed this caller. */
-	async function liveDecision(
-		token: string,
-		org: string,
-		subject: string,
+	/** One question to the issuer as this App. Resolves with its answer or the
+	 * user's own refusal; rejects only when the issuer failed this caller. */
+	async function ask(
+		path: string,
+		payload: Record<string, string>,
 		signal: AbortSignal | undefined,
 		deadline: number,
 		spent: Spent,
-	): Promise<Outcome> {
+	): Promise<{ body: Record<string, unknown> } | { reason: string }> {
 		for (let attempt = 0; ; attempt++) {
 			const machine = await machineToken(signal, deadline, spent);
 			let response: Response;
 			try {
 				response = await timedFetch(
-					`${origin}/v1/decisions/authorization`,
+					`${origin}${path}`,
 					{
 						method: "POST",
 						headers: {
 							authorization: `Bearer ${machine}`,
 							"content-type": "application/json",
 						},
-						body: JSON.stringify({ token, org }),
+						body: JSON.stringify(payload),
 						signal,
 					},
 					deadline,
@@ -392,52 +413,19 @@ export function issuerTokens(
 			} catch {
 				throw unavailable();
 			}
-			if (response.ok) {
-				const body = (await response.json().catch(() => undefined)) as
-					| {
-							subject?: unknown;
-							org?: unknown;
-							permissions?: unknown;
-							expires_at?: unknown;
-					  }
-					| undefined;
-				// The answer must be about this token in this org, or it is
-				// no answer: an issuer that cannot say so is unavailable.
-				if (
-					body?.subject !== subject ||
-					body.org !== org ||
-					!isStrings(body.permissions) ||
-					typeof body.expires_at !== "number"
-				)
-					throw unavailable();
-				const permissions = body.permissions
-					.filter((permission) => permission.startsWith(`${config.app}:`))
-					.map((permission) => permission.slice(config.app.length + 1))
-					.filter(
-						(permission) =>
-							permission !== "manage" && permission !== "approvals:accept",
-					);
-				const expiresAtMs = body.expires_at * 1000;
-				if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
-					return { refused: true };
-				return { decision: { subject, permissions, expiresAtMs } };
-			}
+			const body = (await response.json().catch(() => undefined)) as
+				| Record<string, unknown>
+				| null
+				| undefined;
+			if (response.ok) return { body: body ?? {} };
 			// The reason says whose refusal it is. Only the user's own
 			// reasons are the user's denial, and only those are remembered.
-			const body = (await response.json().catch(() => undefined)) as
-				| { error?: unknown }
-				| undefined;
 			if (
 				(response.status === 401 || response.status === 403) &&
 				typeof body?.error === "string" &&
 				USER_REASONS.has(body.error)
-			) {
-				// Only membership is about the org; the rest hold in every org.
-				return {
-					refused: true,
-					remember: body.error === "not_a_member" ? "org" : "token",
-				};
-			}
+			)
+				return { reason: body.error };
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
 			// token (revoked or re-keyed): drop it and ask exactly once more
@@ -450,6 +438,51 @@ export function issuerTokens(
 			// remembered: the issuer failed this caller.
 			throw unavailable();
 		}
+	}
+
+	/** The live decision: the issuer's answer, the user's refusal included. */
+	async function liveDecision(
+		credential: Credential,
+		org: string,
+		subject: string,
+		signal: AbortSignal | undefined,
+		deadline: number,
+		spent: Spent,
+	): Promise<Outcome> {
+		const answer = await ask(
+			"/v1/decisions/authorization",
+			{ ...credential, org },
+			signal,
+			deadline,
+			spent,
+		);
+		// Only membership is about the org; the rest hold in every org.
+		if ("reason" in answer)
+			return {
+				refused: true,
+				remember: answer.reason === "not_a_member" ? "org" : "token",
+			};
+		const { body } = answer;
+		// The answer must be about this person in this org, or it is no
+		// answer: an issuer that cannot say so is unavailable.
+		if (
+			body.subject !== subject ||
+			body.org !== org ||
+			!isStrings(body.permissions) ||
+			typeof body.expires_at !== "number"
+		)
+			throw unavailable();
+		const permissions = body.permissions
+			.filter((permission) => permission.startsWith(`${config.app}:`))
+			.map((permission) => permission.slice(config.app.length + 1))
+			.filter(
+				(permission) =>
+					permission !== "manage" && permission !== "approvals:accept",
+			);
+		const expiresAtMs = body.expires_at * 1000;
+		if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
+			return { refused: true };
+		return { decision: { subject, permissions, expiresAtMs } };
 	}
 
 	// ponytail: at most 4 admissions wait on the issuer at once, half the 8
@@ -483,7 +516,7 @@ export function issuerTokens(
 	const decide = (
 		key: string,
 		tokenKey: string,
-		token: string,
+		credential: Credential,
 		org: string,
 		subject: string,
 		deadline: number,
@@ -501,7 +534,7 @@ export function issuerTokens(
 			// The call belongs to whoever is waiting on it, not to the request
 			// that started it: no request's own end cuts it, its own bounds do.
 			outcome: liveDecision(
-				token,
+				credential,
 				org,
 				subject,
 				controller.signal,
@@ -511,6 +544,9 @@ export function issuerTokens(
 				.then((outcome) => {
 					withinBudget(deadline, controller.signal);
 					settled(true);
+					// Signed out while this answer was on its way.
+					if ("session" in credential && ended.has(credential.session))
+						return { refused: true } as const;
 					if ("decision" in outcome) {
 						const ttl = options.decisionTtlMs ?? 60_000;
 						const cacheUntil = Math.min(
@@ -574,6 +610,49 @@ export function issuerTokens(
 		permissions: [],
 		failure: error,
 	});
+
+	/** The decision for one credential in one org: a fresh earlier answer, or
+	 * the issuer's. `identity` names the credential, whoever sends it. */
+	async function answered(
+		identity: string[],
+		credential: Credential,
+		org: string,
+		subject: string,
+		sid: string,
+		deadline: number,
+		signal?: AbortSignal,
+		beforeAsking?: () => void,
+	): Promise<VerifiedIdentity> {
+		const tokenKey = JSON.stringify(identity);
+		const key = JSON.stringify([...identity, org]);
+		const person = (permissions: string[]): VerifiedIdentity => ({
+			issuer: "stellarc-auth",
+			org,
+			subject,
+			sid,
+			permissions,
+		});
+		// A browser whose sign-in is over must sign in again; one that is
+		// merely not allowed must not be told to.
+		const over = "session" in credential ? invalid : decisionDenied;
+		const cached = decisions.get(key);
+		// A grant's cacheUntil is never later than its expires_at, so this
+		// one comparison is the whole bound.
+		if (cached && cached.cacheUntil > Date.now())
+			return person(cached.permissions);
+		if (cached) decisions.delete(key);
+		if (refusedNow(tokenKey)) throw over();
+		if (refusedNow(key)) throw decisionDenied();
+		beforeAsking?.();
+		if (signal?.aborted) throw unavailable();
+		const outcome = await waitFor(
+			decide(key, tokenKey, credential, org, subject, deadline),
+			signal,
+		);
+		if ("refused" in outcome)
+			throw outcome.remember === "org" ? decisionDenied() : over();
+		return person(outcome.decision.permissions);
+	}
 
 	async function admitUnchecked(
 		token: string,
@@ -663,40 +742,21 @@ export function issuerTokens(
 			// One person's session, not the id alone: a repeated id must never
 			// hand one person another's answer.
 			const identity = [payload.jti, payload.sub, payload.sid];
-			const tokenKey = JSON.stringify(identity);
-			const key = JSON.stringify([...identity, org]);
-			const now = Date.now();
-			const cached = decisions.get(key);
-			// A grant's cacheUntil is never later than its expires_at, so this
-			// one comparison is the whole bound.
-			if (cached && cached.cacheUntil > now) {
-				return {
-					issuer: "stellarc-auth",
-					org,
-					subject: payload.sub,
-					sid: payload.sid,
-					permissions: cached.permissions,
-				};
-			}
-			if (cached) decisions.delete(key);
-			if (refusedNow(tokenKey) || refusedNow(key)) throw decisionDenied();
-			// The keys are in, so that wait is over. The decision takes the
-			// breaker and the cap for itself, alone or shared.
-			releaseKeys?.();
-			releaseKeys = undefined;
-			if (signal?.aborted) throw unavailable();
-			const outcome = await waitFor(
-				decide(key, tokenKey, token, org, payload.sub, deadline),
-				signal,
-			);
-			if ("refused" in outcome) throw decisionDenied();
-			return {
-				issuer: "stellarc-auth",
+			return await answered(
+				identity,
+				{ token },
 				org,
-				subject: payload.sub,
-				sid: payload.sid,
-				permissions: outcome.decision.permissions,
-			};
+				payload.sub,
+				payload.sid,
+				deadline,
+				signal,
+				() => {
+					// The keys are in, so that wait is over. The decision takes
+					// the breaker and the cap for itself, alone or shared.
+					releaseKeys?.();
+					releaseKeys = undefined;
+				},
+			);
 		} finally {
 			releaseKeys?.();
 		}
@@ -713,6 +773,166 @@ export function issuerTokens(
 			} catch (error) {
 				return failure(error instanceof Denied ? error : unavailable());
 			}
+		},
+		/** As `admit`, for a browser: the key from its signed cookie instead of
+		 * a token, so there is nothing to verify here. */
+		async admitSession(
+			{ key, subject }: BrowserSession,
+			org: string,
+			signal?: AbortSignal,
+		): Promise<VerifiedIdentity> {
+			try {
+				if (!ORG.test(org)) throw new Denied(400, "invalid_org");
+				if (ended.has(key)) throw invalid();
+				return await answered(
+					["session", key, subject],
+					{ session: key },
+					org,
+					subject,
+					"",
+					Date.now() + BUDGET_MS,
+					signal,
+				);
+			} catch (error) {
+				return failure(error instanceof Denied ? error : unavailable());
+			}
+		},
+		/** Aborts when this key is signed out here. */
+		ending(key: string): AbortSignal {
+			const current = endings.get(key);
+			if (current) return current.signal;
+			const controller = new AbortController();
+			remember(endings, key, controller);
+			return controller.signal;
+		},
+		/** The person behind a key, and the orgs where they may do anything in
+		 * this App. Rejects with `Denied`. */
+		async person({ key, subject }: BrowserSession, signal?: AbortSignal) {
+			if (ended.has(key)) throw invalid();
+			const release = enter();
+			const spent: Spent = { timedOut: false };
+			try {
+				const answer = await ask(
+					"/v1/decisions/orgs",
+					{ session: key },
+					signal,
+					Date.now() + BUDGET_MS,
+					spent,
+				);
+				if ("reason" in answer || ended.has(key)) {
+					settled(true);
+					throw invalid();
+				}
+				const { name, email, orgs, expires_at } = answer.body;
+				if (
+					answer.body.subject !== subject ||
+					typeof name !== "string" ||
+					typeof email !== "string" ||
+					typeof expires_at !== "number" ||
+					!Array.isArray(orgs) ||
+					!orgs.every((org) => isStrings([org?.id, org?.name]))
+				)
+					throw unavailable();
+				settled(true);
+				return {
+					id: subject,
+					name,
+					email,
+					orgs: orgs.map(({ id, name }) => ({ id, name })) as {
+						id: string;
+						name: string;
+					}[],
+					expires_at,
+				};
+			} catch (error) {
+				const denied = error instanceof Denied ? error : unavailable();
+				if (denied.status === 503 && (spent.timedOut || !signal?.aborted))
+					settled(false);
+				throw denied;
+			} finally {
+				if (spent.pending) void spent.pending.then(release, release);
+				else release();
+			}
+		},
+		/** A sign-in's code, traded for a session key. The access token in
+		 * between goes no further than this. Outside the cap and the breaker:
+		 * a stranger's code must not shut out people already signed in. */
+		async openSession(code: string, verifier: string, redirectUri: string) {
+			const deadline = Date.now() + BUDGET_MS;
+			const spent: Spent = { timedOut: false };
+			const response = await timedFetch(
+				`${origin}/api/auth/oauth2/token`,
+				{
+					method: "POST",
+					headers: {
+						authorization: `Basic ${basic}`,
+						"content-type": "application/x-www-form-urlencoded",
+					},
+					body: new URLSearchParams({
+						grant_type: "authorization_code",
+						code,
+						code_verifier: verifier,
+						redirect_uri: redirectUri,
+						resource: config.audience,
+					}).toString(),
+				},
+				deadline,
+				spent,
+			).catch(() => {
+				throw unavailable();
+			});
+			const body = (await response.json().catch(() => undefined)) as
+				| { access_token?: unknown; error?: unknown }
+				| undefined;
+			// Only a refused code is the browser's; a refused client is ours.
+			if (!response.ok)
+				throw body?.error === "invalid_grant" ? invalid() : unavailable();
+			if (typeof body?.access_token !== "string") throw unavailable();
+			const answer = await ask(
+				"/v1/sessions",
+				{ token: body.access_token },
+				undefined,
+				deadline,
+				spent,
+			);
+			if ("reason" in answer) throw invalid();
+			const { session, subject, expires_at, sign_out } = answer.body;
+			if (
+				typeof session !== "string" ||
+				!/^[A-Za-z0-9_-]{43}$/.test(session) ||
+				typeof subject !== "string" ||
+				!subject ||
+				!Number.isSafeInteger(expires_at) ||
+				(sign_out !== "all" && sign_out !== "app")
+			)
+				throw unavailable();
+			return {
+				key: session,
+				subject,
+				expiresAt: Number(expires_at),
+				signOut: sign_out as "all" | "app",
+			};
+		},
+		/** Signs a key out. Resolves only when the issuer confirmed it; not cut
+		 * by the browser leaving, and never refused by the cap or breaker. */
+		async endSession(key: string): Promise<"all" | "app" | "already"> {
+			drop(key);
+			const answer = await ask(
+				"/v1/sessions/end",
+				{ session: key },
+				undefined,
+				Date.now() + BUDGET_MS,
+				{ timedOut: false },
+			);
+			const how = "body" in answer ? answer.body.ended : undefined;
+			if (how !== "all" && how !== "app" && how !== "already")
+				throw unavailable();
+			const now = Date.now();
+			for (const [old, until] of ended) if (until < now) ended.delete(old);
+			ended.set(key, now + 2 * BUDGET_MS);
+			// Again: one may have been answered while the issuer was ending it.
+			drop(key);
+			return how;
 		},
 		resetCaches() {
 			machineCache = undefined;

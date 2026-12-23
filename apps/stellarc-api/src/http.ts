@@ -123,10 +123,20 @@ export function foundationHandler(
 					if (typeof decision === "string" && decision !== "ok")
 						return refused(decision);
 					const principal = decision === "ok" ? "" : decision.principal;
-					const response = yield* engine.shapeEffect(
-						params.org,
-						new URL(request.url, "http://localhost"),
-					);
+					const ended = decision === "ok" ? undefined : decision.ended;
+					const response = yield* engine
+						.shapeEffect(
+							params.org,
+							new URL(request.url, "http://localhost"),
+							ended,
+						)
+						.pipe(
+							Effect.catch((error) =>
+								ended?.aborted ? Effect.succeed(null) : Effect.fail(error),
+							),
+						);
+					// Signed out while this read was waiting.
+					if (!response) return refused("unauthenticated");
 					// Asked again: a live read can wait 20 s for its data.
 					const resumed = yield* decide;
 					if (typeof resumed === "string" && resumed !== "ok")

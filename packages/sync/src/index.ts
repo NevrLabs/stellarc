@@ -58,8 +58,11 @@ export class ShapeEngine {
 				const began = performance.now();
 				const request = Effect.tryPromise({
 					try: (fiberSignal) =>
-						self.runShape(org, url, signal ?? fiberSignal, (pageUrl) =>
-							runEffect(services, self.pageEffect(org, pageUrl)),
+						self.runShape(
+							org,
+							url,
+							signal ? AbortSignal.any([signal, fiberSignal]) : fiberSignal,
+							(pageUrl) => runEffect(services, self.pageEffect(org, pageUrl)),
 						),
 					catch: (cause) => cause,
 				});

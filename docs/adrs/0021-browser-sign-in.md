@@ -1,8 +1,9 @@
 # ADR 0021: Signing in from a browser — Stellarc Auth keeps the session, the browser keeps a key to it
 
 Status: **accepted** on the operator's direction (2026-12-23): sign-in works like
-Authentik and Zitadel, and is configurable (§6). Slice 1, the Stellarc Auth part, is
-built as a fixture; nothing is deployed.
+Authentik and Zitadel, and is configurable (§6). Slices 1 and 2, Stellarc Auth and
+the server, are built and proven on disposable data; nothing is deployed. The
+limits of §5 (slice 3) come before anyone uses it.
 
 [ADR 0018][adr0018] step 8 lets the kernel accept a Stellarc Auth user token. That
 token lasts 5 minutes and there are no refresh tokens, so a browser would be

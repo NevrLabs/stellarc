@@ -28,7 +28,13 @@ import {
 } from "../../../packages/domain/src/authz";
 import { writeProbe } from "../../../packages/domain/src/index";
 import { ShapeEngine } from "../../../packages/sync/src/index";
+import { TelemetryTest } from "../../../packages/telemetry/src/index";
 import { foundationHandler } from "../../stellarc-api/src/http";
+import {
+	browserOrigin,
+	browserSignIn,
+	withoutCors,
+} from "../../stellarc-api/src/sign-in";
 import { authApps } from "../../stellarc-auth/src/apps";
 import {
 	hashClientSecret,
@@ -605,6 +611,9 @@ let decisionAnswer: { status: number; error: string; left: number } | undefined;
 /** The next decision call waits for this before it answers: a decision
  * that lands late. */
 let decisionGate: Promise<void> | undefined;
+/** The next decision is made at once and delivered only after this: an
+ * answer on its way. */
+let answerGate: Promise<void> | undefined;
 /** Pad the next issuer reply with spaces to exactly this many bytes. */
 let bodyBytes: number | undefined;
 let rewriteDecision:
@@ -716,6 +725,11 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 		}
 	}
 	let response = await live().handler(new Request(input, init));
+	if (decision && answerGate) {
+		const gate = answerGate;
+		answerGate = undefined;
+		await gate;
+	}
 	if (decision && rewriteDecision && response.ok)
 		response = Response.json(rewriteDecision(await response.json()), {
 			status: response.status,
@@ -4583,6 +4597,8 @@ try {
 	);
 
 	// ---- The kernel, a second App of the same issuer (ADR 0018 step 8) ----
+	const kernelOrigin = "https://kernel.test";
+	let kernelApp: Client | undefined;
 	await check(
 		"kernel-domain-read-is-decided-by-the-issuer",
 		async () => {
@@ -4616,10 +4632,11 @@ try {
 			const made = await provision({
 				app: KERNEL_APP,
 				audience: "https://kernel.test",
-				redirects: [callback],
+				redirects: [callback, `${kernelOrigin}/auth/callback`],
 			});
 			await expect(made, 201);
 			const kernel = (await made.json()) as Client;
+			kernelApp = kernel;
 			await expect(
 				await authCall("PUT", `/v1/apps/${KERNEL_APP}/manifest`, {
 					headers: {
@@ -4812,6 +4829,547 @@ try {
 					}),
 					"forbidden",
 				);
+			} finally {
+				await web.dispose();
+				await sql.end();
+			}
+		},
+		60000,
+	);
+
+	await check(
+		"kernel-browser-sign-in",
+		async () => {
+			const kernel = kernelApp;
+			assert.ok(kernel, "the kernel case provisioned it");
+			for (const [id, role] of [
+				["bea", "engineer"],
+				["cal", "engineer"],
+				["dee", "guest"],
+			]) {
+				await create(bootstrap, "user", {
+					id,
+					name: id,
+					email: `${id}@identity.invalid`,
+					emailVerified: true,
+					createdAt: now,
+					updatedAt: now,
+				});
+				await create(bootstrap, "member", {
+					organizationId: "globex",
+					userId: id,
+					role,
+					createdAt: now,
+				});
+			}
+			const settings = async (change: Record<string, unknown>) =>
+				expect(
+					await authCall("PATCH", `/v1/apps/${KERNEL_APP}/settings`, {
+						headers: { cookie: await cookie("owner-user"), origin: authOrigin },
+						body: change,
+					}),
+					200,
+				);
+			await settings({ app_sessions: true });
+
+			for (const bad of ["http://kernel.test", "https://kernel.test/", "x"])
+				assert.throws(() => browserOrigin(bad), /exact https origin/, bad);
+			assert.equal(browserOrigin(undefined), undefined);
+			const configured = {
+				app: KERNEL_APP,
+				origin: authOrigin,
+				audience: kernel.audience,
+				clientId: kernel.client_id,
+				clientSecret: kernel.client_secret,
+			};
+			const tokens = issuerTokens(configured, issuerFetch);
+			const browserSide = browserSignIn(kernelOrigin, configured, tokens);
+			const authz = Effect.runSync(
+				Authz.pipe(Effect.provide(authzIssuer(tokens, browserSide))),
+			);
+			const sql = postgres(withDatabase(ownerDsn, "stellarc_kernel"), {
+				max: 4,
+				onnotice: () => {},
+			});
+			const telemetry = TelemetryTest();
+			const web = foundationHandler(
+				sql,
+				new ShapeEngine(sql),
+				authz.authorize,
+				undefined,
+				telemetry.layer,
+			);
+			/** Everything the traces and logs hold, as text. */
+			const kernelTraces = () =>
+				JSON.stringify([
+					telemetry.spans
+						.getFinishedSpans()
+						.map((s) => [s.name, s.attributes, s.events, s.status]),
+					telemetry.logs
+						.getFinishedLogRecords()
+						.map((l) => [l.body, l.attributes]),
+				]);
+
+			/** One browser: its cookies here, and its sign-in at the issuer. */
+			class Browser {
+				jar = new Map<string, string>();
+				constructor(readonly issuer = "") {}
+				get cookie() {
+					return [...this.jar].map(([n, v]) => `${n}=${v}`).join("; ");
+				}
+				async send(
+					path: string,
+					headers: Record<string, string> = {},
+					method = "GET",
+				) {
+					const all: Record<string, string> = {
+						host: "kernel.test",
+						"sec-fetch-site": "same-origin",
+						...(this.jar.size ? { cookie: this.cookie } : {}),
+						...headers,
+					};
+					for (const name of Object.keys(all))
+						if (all[name] === "") delete all[name];
+					const request = new Request(`${kernelOrigin}${path}`, {
+						method,
+						headers: all,
+					});
+					const response = path.startsWith("/auth")
+						? await browserSide.handle(request)
+						: await web.handler(request);
+					for (const line of response.headers.getSetCookie()) {
+						assert.match(
+							line,
+							/^__Host-[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=\d+$/,
+						);
+						const [pair] = line.split(";");
+						const at = pair.indexOf("=");
+						if (line.endsWith("Max-Age=0")) this.jar.delete(pair.slice(0, at));
+						else this.jar.set(pair.slice(0, at), pair.slice(at + 1));
+					}
+					return response;
+				}
+				open(path: string, headers: Record<string, string> = {}) {
+					return this.send(path, {
+						"sec-fetch-mode": "navigate",
+						"sec-fetch-dest": "document",
+						...headers,
+					});
+				}
+				/** Up to the address Stellarc Auth sends the browser back to. */
+				async begin(back?: string) {
+					const start = await expect(
+						await this.open(
+							`/auth/sign-in${back === undefined ? "" : `?return=${encodeURIComponent(back)}`}`,
+						),
+						303,
+					);
+					const to = new URL(start.headers.get("location") ?? "");
+					assert.equal(to.origin, authOrigin);
+					const code = await expect(
+						await authCall("GET", `${to.pathname}${to.search}`, {
+							headers: { cookie: this.issuer },
+						}),
+						302,
+					);
+					const returned = new URL(code.headers.get("location") ?? "");
+					assert.equal(
+						`${returned.origin}${returned.pathname}`,
+						`${kernelOrigin}/auth/callback`,
+					);
+					return `${returned.pathname}${returned.search}`;
+				}
+				/** From Stellarc Auth, so from another site. */
+				land(path: string) {
+					return this.open(path, { "sec-fetch-site": "cross-site" });
+				}
+				async signIn(back?: string) {
+					const done = await expect(
+						await this.land(await this.begin(back)),
+						303,
+					);
+					assert.ok(this.jar.has("__Host-stellarc"));
+					return done.headers.get("location");
+				}
+				read(headers = {}, query = "offset=-1") {
+					return this.send(
+						`/orgs/globex/v1/shape?table=sync_probe&${query}`,
+						headers,
+					);
+				}
+				signOut(headers: Record<string, string> = {}) {
+					return this.send(
+						"/auth/sign-out",
+						{ origin: kernelOrigin, ...headers },
+						"POST",
+					);
+				}
+			}
+			const as = async (person: string) => new Browser(await cookie(person));
+			const body = async (r: Response) =>
+				(await r.json()) as Record<string, unknown>;
+
+			try {
+				const bea = await as("bea");
+				assert.equal(
+					await bea.signIn("/board?view=list#top"),
+					`${kernelOrigin}/board?view=list#top`,
+				);
+				assert.equal(bea.jar.size, 1, "the attempt is used up");
+				const first = await expect(await bea.read(), 200);
+				assert.equal(first.headers.get("x-stellarc-principal"), "bea");
+				assert.ok((await first.text()).includes("for-globex"));
+				const who = await expect(await bea.send("/auth/session"), 200);
+				assert.equal(who.headers.get("cache-control"), "no-store");
+				const person = await body(who);
+				assert.equal(typeof person.expires_at, "number");
+				assert.deepEqual(
+					{ ...person, expires_at: 0 },
+					{
+						id: "bea",
+						name: "bea",
+						email: "bea@identity.invalid",
+						orgs: [{ id: "globex", name: "globex" }],
+						expires_at: 0,
+					},
+				);
+				// Allowed to sign in, but not to read; and no other org.
+				const dee = await as("dee");
+				await dee.signIn();
+				await expect(await dee.read(), 403);
+				await expect(
+					await bea.send("/orgs/initech/v1/shape?table=sync_probe&offset=-1"),
+					403,
+				);
+				await expect(await new Browser().read(), 401);
+				await expect(await new Browser().send("/auth/session"), 401);
+
+				// A cookie counts only from this origin's own pages.
+				for (const site of ["same-site", "cross-site", "none", ""]) {
+					const from = { "sec-fetch-site": site };
+					await expect(await bea.read(from), 403);
+					await expect(await bea.send("/auth/session", from), 403);
+					await expect(await bea.signOut(from), 403);
+				}
+				for (const origin of [authOrigin, "null", ""])
+					await expect(await bea.signOut({ origin }), 403);
+				for (const host of ["evil.test", "kernel.test:8443", ""]) {
+					await expect(await bea.read({ host }), 403);
+					for (const path of [
+						"/auth/session",
+						"/auth/sign-in",
+						"/auth/callback",
+					])
+						await expect(await bea.open(path, { host }), 421);
+					await expect(await bea.signOut({ host }), 421);
+				}
+				const bearer = `Bearer ${await userToken(kernel, "bea")}`;
+				await expect(await bea.read({ authorization: bearer }), 403);
+				await expect(
+					await bea.send("/auth/session", { authorization: bearer }),
+					403,
+				);
+				await expect(
+					await new Browser().read({
+						authorization: bearer,
+						host: "",
+						"sec-fetch-site": "",
+					}),
+					200,
+				);
+				await expect(await bea.send("/auth/sign-out"), 405);
+				await expect(await bea.send("/auth/other"), 404);
+				await expect(await bea.read(), 200);
+
+				// Sign-in is a page load from here or typed in.
+				const loads: Record<string, string>[] = [
+					{ "sec-fetch-dest": "image" },
+					{ "sec-fetch-dest": "iframe" },
+					{ "sec-fetch-mode": "no-cors" },
+					{ "sec-fetch-site": "cross-site" },
+					{ "sec-fetch-site": "same-site" },
+					{ "sec-fetch-site": "" },
+				];
+				for (const headers of loads) {
+					const r = await expect(await bea.open("/auth/sign-in", headers), 403);
+					assert.deepEqual(r.headers.getSetCookie(), []);
+				}
+				await expect(
+					await new Browser().open("/auth/sign-in", {
+						"sec-fetch-site": "none",
+					}),
+					303,
+				);
+
+				// Made-up, changed and swapped cookies, without asking.
+				const real = bea.jar.get("__Host-stellarc") ?? "";
+				const trying = new Browser(bea.issuer);
+				const landing = await trying.begin();
+				const [[tryName, tryValue]] = [...trying.jar];
+				const [realBody, realMac] = real.split(".");
+				const other = Buffer.from(realBody, "base64url")
+					.toString()
+					.replace('"bea"', '"cal"');
+				const asked = [...calls()];
+				for (const [what, value] of [
+					["made up", "x.y"],
+					["empty", ""],
+					[
+						"another person",
+						`${Buffer.from(other).toString("base64url")}.${realMac}`,
+					],
+					["unsigned", realBody],
+					["the attempt's", tryValue],
+				]) {
+					const thief = new Browser();
+					thief.jar.set("__Host-stellarc", value);
+					assert.equal((await thief.read()).status, 401, what);
+					assert.equal((await thief.send("/auth/session")).status, 401, what);
+					const out = await expect(await thief.signOut(), 401);
+					assert.equal((await body(out)).error, "sign_out_unconfirmed", what);
+				}
+				await expect(
+					await new Browser().read({
+						cookie: `__Host-stellarc=${real}; __Host-stellarc=${real}`,
+					}),
+					401,
+				);
+				trying.jar.set(tryName, real);
+				await expect(await trying.land(landing), 400);
+				assert.deepEqual(calls(), asked, "the issuer was not asked");
+
+				// `state`: missing, wrong, another browser's, used twice.
+				const tab = new Browser(bea.issuer);
+				const back = await tab.begin();
+				const query = new URLSearchParams(back.split("?")[1]);
+				const at = (change: Record<string, string>) =>
+					`/auth/callback?${new URLSearchParams({ ...Object.fromEntries(query), ...change })}`;
+				for (const state of ["", "x", "A".repeat(43)])
+					await expect(await tab.land(at({ state })), 400);
+				await expect(await new Browser().land(back), 400);
+				await expect(await tab.open(back, { "sec-fetch-dest": "image" }), 403);
+				const kept = new Map(tab.jar);
+				await expect(await tab.land(back), 303);
+				await expect(await tab.land(back), 400);
+				tab.jar = kept;
+				const twice = await tab.land(back);
+				assert.equal(twice.status, 401, "a code works once");
+				assert.ok(!tab.jar.has("__Host-stellarc"));
+				// An error's text never reaches the page.
+				const denied = new Browser(bea.issuer);
+				const state = new URLSearchParams(
+					(await denied.begin()).split("?")[1],
+				).get("state");
+				const shown = await expect(
+					await denied.land(
+						`/auth/callback?state=${state}&error=x&error_description=${encodeURIComponent("<b>call this number")}`,
+					),
+					400,
+				);
+				assert.ok(!(await shown.text()).includes("call this"));
+				assert.equal(denied.jar.size, 0);
+
+				// Where signing in may lead.
+				for (const [to, lands] of [
+					["/orgs/globex?tab=a%20b", "/orgs/globex?tab=a%20b"],
+					["", "/"],
+					["board", "/"],
+					["//evil.test", "/"],
+					["https://evil.test/", "/"],
+					["/\\evil.test", "/"],
+					["/\t/evil.test", "/"],
+					["/a\r\nset-cookie: x=1", "/"],
+					["/auth/sign-out", "/"],
+					["/x/../auth/session", "/"],
+					["/%61uth/session", "/"],
+					["/api", "/"],
+					["/API/x", "/"],
+					["/%zz", "/"],
+					[`/${"a".repeat(1023)}`, `/${"a".repeat(1023)}`],
+					[`/${"a".repeat(1024)}`, "/"],
+					[`/${"é".repeat(300)}`, "/"],
+				])
+					assert.equal(
+						await (await as("bea")).signIn(to).catch(String),
+						`${kernelOrigin}${lands}`,
+						JSON.stringify(to.slice(0, 40)),
+					);
+
+				// Two tabs at once, whichever comes back first; at most four
+				// attempts, and the oldest goes.
+				const tabs = await as("bea");
+				const [one, two] = [await tabs.begin("/one"), await tabs.begin("/two")];
+				for (const [path, to] of [
+					[two, "/two"],
+					[one, "/one"],
+				])
+					assert.equal(
+						(await expect(await tabs.land(path), 303)).headers.get("location"),
+						`${kernelOrigin}${to}`,
+					);
+				const many = await as("bea");
+				const started: string[] = [];
+				for (let i = 0; i < 5; i++) started.push(await many.begin());
+				assert.equal(many.jar.size, 4);
+				await expect(await many.land(started[0]), 400);
+				await expect(await many.land(started[1]), 303);
+
+				// Signing out: the cookie goes, the key is refused at once, and
+				// so is the person's other app session in this browser.
+				const ends = async (r: Response, how: string, message?: string) =>
+					assert.deepEqual(await body(await expect(r, 200)), {
+						ended: how,
+						...(message ? { message } : {}),
+					});
+				const out = await as("bea");
+				await out.signIn();
+				const elsewhere = await as("bea");
+				await elsewhere.signIn();
+				const stolen = new Browser();
+				stolen.jar = new Map(out.jar);
+				await expect(await out.read(), 200);
+				await ends(await out.signOut(), "all");
+				assert.equal(out.jar.size, 0);
+				const before = issuerCalls.decision;
+				await expect(await stolen.read(), 401);
+				await expect(await stolen.send("/auth/session"), 401);
+				assert.equal(issuerCalls.decision, before, "refused here");
+				await expect(await elsewhere.read(), 200);
+				await ends(await stolen.signOut(), "already");
+				await ends(await out.signOut(), "already");
+
+				// An answer that was already on its way comes too late.
+				const racing = await as("bea");
+				await racing.signIn();
+				const gate = Promise.withResolvers<void>();
+				answerGate = gate.promise;
+				const reading = racing.read();
+				const copy = new Browser();
+				copy.jar = new Map(racing.jar);
+				while (answerGate) await Bun.sleep(5);
+				await ends(await racing.signOut(), "all");
+				gate.resolve();
+				await expect(await reading, 401);
+				await expect(await copy.read(), 401);
+				// Nor is it kept: the key is remembered as signed out only briefly.
+				const quitting = await as("bea");
+				await quitting.signIn();
+				const mine = browserSide.held({
+					host: "kernel.test",
+					"sec-fetch-site": "same-origin",
+					cookie: quitting.cookie,
+				});
+				assert.ok(mine && typeof mine === "object");
+				const slow = Promise.withResolvers<void>();
+				answerGate = slow.promise;
+				const size = tokens.cacheSize();
+				const answer = tokens.admitSession(mine, "globex");
+				while (answerGate) await Bun.sleep(5);
+				await ends(await quitting.signOut(), "all");
+				slow.resolve();
+				assert.equal((await answer).failure?.status, 401);
+				assert.equal(tokens.cacheSize(), size, "not kept");
+
+				// A waiting live read stops at once, not after its 20 seconds.
+				const waiting = await as("bea");
+				await waiting.signIn();
+				const start = await waiting.read();
+				const live = waiting.read(
+					{},
+					`offset=${start.headers.get("electric-offset")}&handle=${start.headers.get("electric-handle")}&live=true`,
+				);
+				await Bun.sleep(300);
+				const began = performance.now();
+				await ends(await waiting.signOut(), "all");
+				await expect(await live, 401);
+				assert.ok(performance.now() - began < 5000, "stopped at once");
+
+				// Not confirmed: it says so, keeps the cookie, and works later.
+				const unsure = await as("bea");
+				await unsure.signIn();
+				await expect(await unsure.read(), 200);
+				for (const fault of ["down", "500"] as const) {
+					issuerFault = fault;
+					const r = await expect(await unsure.signOut(), 503);
+					const said = await body(r);
+					assert.equal(said.error, "sign_out_unconfirmed");
+					assert.match(String(said.message), /may still be signed in/);
+					assert.deepEqual(r.headers.getSetCookie(), []);
+					await expect(await unsure.read(), 503);
+				}
+				issuerFault = false;
+				await ends(await unsure.signOut(), "all");
+
+				// "This app only": Stellarc Auth stays signed in, and it says so.
+				await settings({ sign_out: "app" });
+				const only = await as("bea");
+				await only.signIn();
+				const APP_ONLY = "You are still signed in to Stellarc Auth.";
+				await ends(await only.signOut(), "app", APP_ONLY);
+				await expect(await only.read(), 401);
+				await only.signIn();
+				await expect(await only.read(), 200);
+				await settings({ sign_out: "all" });
+				// As it was when this one signed in.
+				await ends(await only.signOut(), "app", APP_ONLY);
+
+				// An answer about someone else is no answer.
+				const mixed = await as("bea");
+				await mixed.signIn();
+				rewriteDecision = (answer) => ({ ...answer, subject: "cal" });
+				await expect(await mixed.read(), 503);
+				rewriteDecision = undefined;
+				await expect(await mixed.read(), 200);
+
+				// Nothing of a sign-in, a session or its key in any trace or log.
+				const secrets = [mixed.jar.get("__Host-stellarc") ?? ""];
+				const held = browserSide.held({
+					host: "kernel.test",
+					"sec-fetch-site": "same-origin",
+					cookie: mixed.cookie,
+				});
+				assert.ok(held && typeof held === "object");
+				secrets.push(held.key);
+				const seen = kernelTraces();
+				assert.ok(seen.includes("/orgs/:org/v1/shape"), "traces were taken");
+				for (const secret of secrets) {
+					assert.ok(secret.length > 40);
+					assert.ok(!seen.includes(secret), "a key or cookie in a trace");
+				}
+				assert.ok(!seen.includes("/auth/callback"), "a code's address");
+
+				// No other origin may read what this cookie was sent with.
+				const cors = async (cookieHeader?: string) =>
+					(
+						await withoutCors(
+							new Request(`${kernelOrigin}/api/x`, {
+								headers: cookieHeader ? { cookie: cookieHeader } : {},
+							}),
+							Promise.resolve(
+								new Response("x", {
+									headers: {
+										"access-control-allow-origin": "https://b.test",
+										"access-control-allow-credentials": "true",
+										"x-kept": "1",
+									},
+								}),
+							),
+						)
+					).headers;
+				const bare = await cors(`a=b; ${mixed.cookie}`);
+				assert.equal(bare.get("x-kept"), "1");
+				assert.equal(bare.get("access-control-allow-origin"), null);
+				assert.equal(bare.get("access-control-allow-credentials"), null);
+				assert.ok((await cors("a=b")).get("access-control-allow-origin"));
+
+				// Turned off, the sign-in is no longer usable, but can be ended.
+				await settings({ app_sessions: false });
+				tokens.resetCaches();
+				await expect(await mixed.read(), 503);
+				const late = await as("bea");
+				await expect(await late.land(await late.begin()), 503);
+				assert.equal(late.jar.size, 0, "no session was opened");
+				await ends(await mixed.signOut(), "all");
 			} finally {
 				await web.dispose();
 				await sql.end();

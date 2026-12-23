@@ -465,10 +465,9 @@ Each item ends with what it blocks or gates.
 - **Sign-out, consent and the page's approval.** Built: the sign-in page,
   email and password on the issuer's own origin (*§10*), with the full
   authorization code + PKCE flow proven in the fixture. An App can sign a
-  person out ([ADR 0021](0021-browser-sign-in.md) §4). Open: no App does yet;
+  person out, and the server does ([ADR 0021](0021-browser-sign-in.md) §4). Open:
   there is no consent page (first-party Apps skip it); the page is unstyled, and its look
-  is still the operator's to approve. Passkeys later. **Sign-out blocks
-  step 4.**
+  is still the operator's to approve. Passkeys later. **Blocks nothing yet.**
 - **Bootstrap, the rest.** Built: the owner migrate CLI creates the first
   owner only, in one locked transaction: the pin, the platform org if
   missing, a new user with a password credential through Better Auth's
@@ -645,8 +644,8 @@ Each item ends with what it blocks or gates.
    [#419][s2].
 3. **Hardening and live rechecks.** Built: [#421][s3].
 4. **One human, end to end, on disposable stores.** The sign-in page and the
-   owner bootstrap exist (fixture-only); still needed: an App that signs
-   out (ADR 0021 slice 2), the rest of the bootstrap and the page's approval. In a real browser, same-origin:
+   owner bootstrap exist (fixture-only); still needed: the rest of the
+   bootstrap and the page's approval. In a real browser, same-origin:
    sign in at the issuer (authorization code + PKCE), then sign out, and the
    session ends. With the token, one Gateway operation that audits every
    call: the MCP tool `stellarc_status` (`stellarc.status` in code mode),
@@ -708,7 +707,11 @@ Each item ends with what it blocks or gates.
    ([issuer-tokens.ts][issuer-tokens]) and takes the org from the path. Four
    variables switch it on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`,
    `..._AUDIENCE`, `..._CLIENT_ID` and `..._CLIENT_SECRET`. With none, every
-   domain request is refused as before.
+   domain request is refused as before. With a fifth, `KERNEL_ORIGIN` (the exact
+   https address browsers use), people can also sign in from a browser at that
+   address, and this read accepts their cookie ([ADR 0021](0021-browser-sign-in.md)).
+   The App `kernel` then needs app sessions on, and `<KERNEL_ORIGIN>/auth/callback`
+   as a redirect address.
 
    - **When a change takes effect:** as for the Gateway (§10). An answer is reused
      for up to 60 s, so a removed person can read for that long. A live read
@@ -729,9 +732,7 @@ Each item ends with what it blocks or gates.
        asking the database ten times a second.
    - **Before two people in one org may see different rows:** a read handle belongs
      to an org, not to a person, so it must be tied to the person first.
-   - **Still to do:** the Agents operation, and a browser session. A user token
-     lasts 5 minutes and there are no refresh tokens, so how a browser stays signed
-     in is decided in [ADR 0021](0021-browser-sign-in.md).
+   - **Still to do:** the Agents operation.
 
 ## Consequences
 
