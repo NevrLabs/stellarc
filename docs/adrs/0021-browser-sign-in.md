@@ -1,6 +1,7 @@
 # ADR 0021: Signing in from a browser — Stellarc Auth keeps the session, the browser keeps a key to it
 
-Status: **proposed**. Nothing here is built.
+Status: **accepted** on the operator's direction (2026-12-23): sign-in works like
+Authentik and Zitadel, and is configurable (§6). Nothing here is built.
 
 [ADR 0018][adr0018] step 8 lets the kernel accept a Stellarc Auth user token. That
 token lasts 5 minutes and there are no refresh tokens, so a browser would be
@@ -10,7 +11,8 @@ sign out, and what has to be limited first.
 How this relates to earlier decisions:
 
 - **Amends ADR 0018** §8 (one new table), §10 (app sessions, three new routes, a
-  decision by session key) and §12 (the boundaries below). Stellarc Auth's own
+  decision by session key, and lifetimes that are settings instead of fixed) and
+  §12 (the boundaries below). Stellarc Auth's own
   cookie and browser checks get stricter (§3).
 - **Answers** the sign-out part of ADR 0018's *Open*, step 8's "before browsers use
   it", and the session half of "how does the kernel know who a person is" in
@@ -19,15 +21,14 @@ How this relates to earlier decisions:
 - **Adds to ADR 0020 slice 4** one refusal and its test (§2).
 - **Does not change [ADR 0015][adr0015].** App addresses under the apps domain and
   clients that send a bearer token are outside these rules (§1, §3).
-- **Leaves alone** the 8-hour session, token lifetimes, "no refresh tokens", the
-  decision by user token that the Gateway uses, and ADR 0020's rule that publishing,
-  handing over and switching off always ask for a new answer.
+- **Leaves alone** the decision by user token that the Gateway uses, and ADR 0020's
+  rule that publishing, handing over and switching off always ask for a new answer.
 
 ## Terms
 
 | Term | Meaning |
 |---|---|
-| **session** | A person's sign-in at Stellarc Auth in one browser: one row there, 8 hours, never extended. |
+| **session** | A person's sign-in at Stellarc Auth in one browser: one row there. It lasts 8 hours unless the platform owner sets another length (§6); using it never extends it. |
 | **app session** | Stellarc Auth's record that one App may ask about one session. It ends with the session. |
 | **session key** | 32 random bytes that name an app session. Stellarc Auth stores only its hash. |
 | **server** | The kernel, `apps/stellarc-api`. |
@@ -69,7 +70,7 @@ calling App.
 
 A platform owner turns them on per App, and only the server has them at first. The
 Gateway does not: people's tools carry its 5-minute tokens, and it must not be able
-to turn one into 8 hours.
+to turn one into a whole sign-in.
 
 | Route | What it does |
 |---|---|
@@ -146,8 +147,12 @@ What it ends, and the page says so:
 
 - this browser's sign-in at Stellarc Auth, and so every platform App that asks for
   live decisions, within 60 seconds;
-- not the person's other browsers, not a session an outside app keeps for itself,
+- not the person's other browsers, not a session or a renewal an outside app keeps,
   and not the separate Gateway console and Kaneo logins.
+
+With "this app only" (§6), the server ends just its own app session. The page then
+says "You are still signed in to Stellarc Auth", because the next "Sign in" needs no
+password.
 
 The web app tells its other tabs to clear too, and closes open app frames. It does
 the same when the signed-in person changes. To switch account, sign out first.
@@ -174,6 +179,37 @@ A person who is removed or banned loses access within 60 seconds, as today.
 
 The Gateway keeps its own limit of 4. The numbers are guesses until slice 3
 measures them, against Stellarc Auth's four database connections too.
+
+### 6. What can be configured
+
+As in Authentik and Zitadel, these are settings. Everything works without touching
+them. Authentik sets the length of a sign-in in its login stage, and token lifetimes
+per app; Zitadel sets token lifetimes for the whole installation.
+
+| Setting | For | Default | Range |
+|---|---|---|---|
+| A sign-in lasts | The installation | 8 hours | 5 minutes to 30 days |
+| "Stay signed in" box makes it | The installation | Off, no box shown | Up to 90 days |
+| Signing out ends | Each app | Every app in this browser | That, or this app only |
+| Access token lasts | Each app | 5 minutes | 1 to 60 minutes |
+| Renewing without a new sign-in (refresh tokens) | Each outside app | Off | Off, or up to 90 days |
+
+- The platform owner sets the installation and platform Apps; an org's admins set
+  their outside apps (ADR 0020 §5). Every change is audited.
+- A change counts for new sign-ins and new tokens. It does not shorten or stretch
+  one that exists.
+- The session row decides when a sign-in ends. The cookies only follow it.
+- **No setting turns off a check.** Whatever the lifetimes, a banned or removed person
+  loses live decisions within 60 seconds. A longer sign-in does mean that a copied
+  cookie works for longer.
+- **Refresh tokens outlive sign-out**, as in Authentik, so the setting says so. The
+  library checks at a renewal only that the person exists, so Stellarc Auth must
+  check ban, open list, owner org and the app's own switch each time. Live decisions
+  need a session, so platform Apps do not get refresh tokens.
+- **Standard sign-out for outside apps**: the usual OpenID Connect sign-out address,
+  and a message to apps that registered for one (back-channel logout). The address
+  ends only the session of the browser that opens it. Anyone else holding an ID token
+  ends nothing.
 
 ## How it fits together
 
@@ -219,10 +255,10 @@ flowchart LR
 | Threat | Answer | Where |
 |---|---|---|
 | A script injected into the page | It cannot read the cookie, but can act as the person in every org while it runs. The page runs only its own scripts. | §1, §3 |
-| A copied cookie | Works until the session ends, at most 8 hours; signing out ends it within 60 seconds. Not tied to a device. | §1, §4 |
+| A copied cookie | Works until the session ends (§6); signing out ends it within 60 seconds. Not tied to a device. | §1, §4 |
 | A made-up cookie | Refused by its signature, without asking Stellarc Auth | §1 |
 | A session key found in a log or a database copy | The database has only hashes; a key needs that App's machine token | §2 |
-| A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into up to 8 hours of answers. It can also sign made-up cookies that get past the limits, and change the App's permission list. Replace the secret and the client together, as ADR 0020 §5 does. | §1, §2 |
+| A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into answers for as long as the sign-in lasts. It can also sign made-up cookies that get past the limits, and change the App's permission list. Replace the secret and the client together, as ADR 0020 §5 does. | §1, §2 |
 | Another App's tokens, such as those in people's tools, become long sessions | App sessions are on only for the server | §2 |
 | A site loads the sign-in address over and over | Only page loads started from this origin or typed in | §3 |
 | Another site, or another host under the same domain, sends a request | Refused unless `same-origin`, at both servers | §3 |
@@ -238,10 +274,11 @@ flowchart LR
 |---|---|
 | Keeping the ID token as proof, in an encrypted cookie (the first draft) | Its expiry would have to be ignored, other signed tokens can look like it, and the cookie needs its own encryption. |
 | The same with a session table in the server | A second list of sessions to keep in step with Stellarc Auth's, and still an expired token as proof. |
-| Refresh tokens | The library (`@better-auth/oauth-provider` 1.7.31, read from its source) issues one only with `offline_access`, and that outlives sign-out. Using one twice deletes all of that person's refresh tokens for the App, so one lost reply signs them out on every device. |
-| The library's own `end-session` route | It takes an ID token and no App credential, so anyone who finds one can sign the person out. |
+| Refresh tokens for the server's own sign-in | The library (`@better-auth/oauth-provider` 1.7.31, read from its source) issues one only with `offline_access`, and that outlives sign-out. By default, using one twice deletes all of that person's refresh tokens for the App, so one lost reply signs them out on every device. Outside apps can have them (§6), with a short window for a repeated request. |
+| The library's `end-session` route as it is | It takes an ID token and no App credential, so anyone who finds one can sign the person out. §6 limits it to the browser's own session. |
+| Settings per organization | One sign-in covers all of a person's orgs, so two orgs could ask for different lengths. Can be added as "the shortest wins" if someone needs it. |
 | Tokens in the page's JavaScript, or a hidden page that signs in every 5 minutes | Any injected script could take them away. |
-| An access token that lasts 8 hours | It would also last 8 hours wherever else it is used. |
+| An access token as long as the sign-in | It would last as long wherever else it is used. |
 
 ## Open
 
@@ -261,29 +298,36 @@ Each slice is reviewed separately, once for consistency and once for ways around
 it. A slice that says "refuses" ships with a test that fails when the check is
 removed.
 
-1. **Stellarc Auth:** app sessions, the four routes of §2, and the stricter
-   cookie and browser check of §3. Refuses: an App without app sessions turned on; an
-   expired or already used user token, a machine token or another App's token when
-   opening; another App's key; both or neither; a
-   signed-out, expired or banned person; someone who is not a member; a request from
-   another host under the same domain. Proves: a key works after the token it came
-   from has expired, and stops when the session is deleted by any route; ending twice
-   succeeds twice; the cookie as sent starts with `__Host-`; the runtime role has no
-   more rights than it needs.
+1. **Stellarc Auth:** app sessions, the four routes of §2, the stricter cookie and
+   browser check of §3, and the settings of §6 except those for outside apps, first
+   as an API. Refuses: an App without app sessions turned on; an expired or already
+   used user token, a machine token or another App's token when opening; another
+   App's key; both or neither; a signed-out, expired or banned person; someone who is
+   not a member; a request from another host under the same domain; a setting out of
+   range or from someone who is not a platform owner. Proves: a key works after the
+   token it came from has expired, and stops when the session is deleted by any
+   route; ending twice succeeds twice; a changed length counts for the next sign-in,
+   in the row and in the cookie; the cookie as sent starts with `__Host-`; the
+   runtime role has no more rights than it needs.
 2. **The server:** sign-in, callback, cookie and sign-out, and the one existing data
    route accepts the cookie. Refuses: a wrong, reused or missing `state`; a changed
    cookie, or one kind used as the other; every other `Sec-Fetch-Site`; the sign-in
-   address as a picture or from another site; a wrong `Origin` or host; cookie and header together; each bad return page in §1. Proves:
-   two tabs sign in at once; a bearer token
-   still works without browser headers; no code or key reaches a trace; sign-out beats an answer still on its way and a waiting
-   live read; an unconfirmed sign-out says so and can be tried again.
+   address as a picture or from another site; a wrong `Origin` or host; cookie and
+   header together; each bad return page in §1. Proves: two tabs sign in at once; a
+   bearer token still works without browser headers; no code or key reaches a trace;
+   sign-out beats an answer still on its way and a waiting live read; an unconfirmed
+   sign-out says so and can be tried again; both sign-out settings do what they say.
 3. **The limits of §5**, with measured numbers. Proves: strangers cannot block people
    already signed in; one person cannot fill the queue or the memory; a full queue
    does not open the breaker.
-4. **`apps/web`** signs in and out for real and lists the person's own orgs, proven in
-   a real browser against both servers on disposable data, a second person on the
-   same browser included. The rest of the web app stays on sample data until its
-   routes exist.
+4. **`apps/web`** signs in and out for real, lists the person's own orgs, and gives
+   the platform owner a page for the settings. Proven in a real browser against both
+   servers on disposable data, a second person on the same browser included. The rest
+   of the web app stays on sample data until its routes exist.
+5. **For outside apps, with ADR 0020 slice 4:** refresh tokens and standard sign-out
+   as in §6. Refuses a renewal for a person who is banned, removed or off the open
+   list, and for an app that is switched off; an ID token from another browser ends
+   nothing.
 
 [adr0015]: 0015-apps-clients-and-arclet.md
 [adr0018]: 0018-stellarc-identity-provider.md

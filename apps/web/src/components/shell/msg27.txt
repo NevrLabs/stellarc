@@ -1,6 +1,0 @@
-docs: close the second review's gaps in browser sign-in (ADR 0021)
-
-Only Apps a platform owner turns on may open app sessions, so tokens in people's
-tools cannot become long ones. Ending a session twice succeeds, so a lost answer
-traps nobody. Sign-in is a page load from this origin only. Bearer callers keep
-working without browser headers. Says what a leaked client secret really gives.
