@@ -26,6 +26,16 @@ const FLOOR = new Set(["critical", "serious"]);
  * only the violations the floor gates on.
  */
 async function analyzeAtFloor(page: Page) {
+	// A popup fading in is briefly fainter than it will be, and axe would measure
+	// that. Endless animations (a pulsing dot) never finish, so they don't count.
+	await page.evaluate(() =>
+		Promise.allSettled(
+			document
+				.getAnimations()
+				.filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+				.map((a) => a.finished),
+		),
+	);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	const gated: string[] = [];
 	for (const v of violations) {
