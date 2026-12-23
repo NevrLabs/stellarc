@@ -391,6 +391,100 @@ test("A8 tasks only route to the node their agent is bound to", async () => {
 	).rejects.toThrow(/409/);
 });
 
+// ── admission re-check (NEVR-1138, docs/design/admission-recheck-contracts.md) ─
+
+test("A9 an agent archived while its task sat queued is never claimed: the task stays queued, untouched, never destroyed", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const t = await p.op("POST", "tasks", { agentId, prompt: "echo x" });
+	expect(t.status).toBe(201);
+	// The state change the claim must re-validate: the agent's archive. No
+	// operator surface writes agent.archived_at today (AR2's baseline), so
+	// the test makes the same row write one would — B1's direct-SQL
+	// state-seeding pattern.
+	await p.db.sql`UPDATE agent SET archived_at=now() WHERE id=${agentId}`;
+	// The bound node's claim path re-decides admission: nothing is claimed…
+	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
+	// …and the unstarted task is untouched — still queued (not destroyed,
+	// not failed, not parked), no attempt burn, no failure code.
+	const view = (await p.op("GET", `tasks/${t.body.id}`)).body;
+	expect(view.task.status).toBe("queued");
+	expect(view.task.attempt).toBe(0);
+	expect(view.task.failureCode).toBeNull();
+	// The org log agrees: nothing was ever claimed for the archived agent.
+	const claims = await p.db.sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM event WHERE org='acme' AND plugin_type='agents:task-claimed'`;
+	expect(Number(claims[0].n)).toBe(0);
+});
+
+test("A10 unarchive does not resurrect a parked task: the park status is the gate, only the window reset moves it", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const cfg = {
+		server: p.url,
+		token,
+		workRoot: await workRoot(),
+		concurrency: 1,
+		harnesses: { fake: FAKE },
+	};
+	// B1's shape: the first run spends the daily ceiling, the next task
+	// parks at claim time (budget_exhausted, no attempt burn).
+	const b = await p.op("POST", "budgets", {
+		scope: "agent",
+		agentId,
+		window: "daily",
+		ceilingTokens: 1500,
+	});
+	expect(b.status).toBe(201);
+	const first = await p.op("POST", "tasks", { agentId, prompt: "spend" });
+	const c1 = await claim(client);
+	expect(c1.task.id).toBe(first.body.id);
+	const done1 = await executeClaimed(client, cfg, c1.task);
+	expect(done1.outcome).toBe("completed");
+	const second = await p.op("POST", "tasks", { agentId, prompt: "echo x" });
+	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
+	expect((await p.op("GET", `tasks/${second.body.id}`)).body.task.status).toBe(
+		"budget_exhausted",
+	);
+	// Archive, then unarchive the agent: neither state change may move the
+	// parked task. Parking is state, not death — the park status is the
+	// gate, not the archive flag.
+	await p.db.sql`UPDATE agent SET archived_at=now() WHERE id=${agentId}`;
+	await p.db.sql`UPDATE agent SET archived_at=NULL WHERE id=${agentId}`;
+	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
+	const parked = (await p.op("GET", `tasks/${second.body.id}`)).body;
+	expect(parked.task.status).toBe("budget_exhausted");
+	expect(parked.task.attempt).toBe(0);
+	expect(parked.task.failureCode).toBeNull();
+	// Only the window reset / resume path moves it — and with the agent
+	// live again, the SAME task is claimed (not a sibling): the negatives
+	// above were scope denials of the archive axis, not a dead claim path.
+	await p.db
+		.sql`UPDATE agent_task_usage SET occurred_at = now() - interval '2 days'`;
+	const c2 = await claim(client);
+	expect(c2.task.id).toBe(second.body.id);
+	expect(c2.task.attempt).toBe(1); // first attempt ever — nothing burned
+	const done2 = await executeClaimed(client, cfg, c2.task);
+	expect(done2.outcome).toBe("completed");
+});
+
+test("A9 control: a live agent's queued task IS claimed by its bound node", async () => {
+	// The control that proves A9/A10 are scope denials of the archive
+	// axis, not a broken claim path (the A8 shape, positive direction).
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const t = await p.op("POST", "tasks", { agentId, prompt: "echo x" });
+	const c = await claim(client);
+	expect(c.task.id).toBe(t.body.id);
+	expect(c.task.attempt).toBe(1);
+	expect((await p.op("GET", `tasks/${t.body.id}`)).body.task.status).toBe(
+		"claimed",
+	);
+});
+
 // ── run budgets (NEVR-178) ──────────────────────────────────────────────────
 
 test("B1 budget exhaustion parks the task (no attempt burn) and the window reset resumes it", async () => {
