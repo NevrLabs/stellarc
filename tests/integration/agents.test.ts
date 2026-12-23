@@ -1738,6 +1738,9 @@ test("R1 a lease-expiry retry replays the prior attempt's transcript into the ne
 	expect(resume?.fromAttempt).toBe(1);
 	expect(resume?.failureCode).toBe("platform.lease_expired");
 	expect(resume?.omitted).toBe(0);
+	// NEVR-938: a walk that reaches a legitimate fresh root never claims a
+	// truncation.
+	expect(resume?.truncated).toBeUndefined();
 	// usage is plane bookkeeping — everything else replays, in order.
 	expect(resume?.items.map((i) => i.kind)).toEqual([
 		"message",
@@ -2573,4 +2576,133 @@ test("NEVR-565 E4 the allocation law is pinned in store.ts, naming the second al
 		"must heal on collision, or one drift becomes a permanent write outage",
 	);
 	expect(src).toContain("packages/domain/src/index.ts:128");
+});
+
+// ── truncation honesty (NEVR-938) ────────────────────────────────────────────
+
+test("T1 a resume whose chain is broken by missing items names the broken link — never a short read as the whole record", async () => {
+	// Paseo #11711's read half: attempt 1's items were lost to a swallowed
+	// flush (every append failed) — the pre-NEVR-938 walk silently treated
+	// the missing attempt as the chain's fresh root and replayed only
+	// attempt 2's items as if that were the entire record.
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const t = await p.op("POST", "tasks", {
+		agentId,
+		prompt: "chain work",
+		maxAttempts: 3,
+	});
+	const at = new Date().toISOString();
+	// Attempt 1: items exist, then the node dies of a retryable platform
+	// fault.
+	const c1 = await claim(client);
+	expect(c1.task.attempt).toBe(1);
+	await client.call(`tasks/${c1.task.id}/start`, {
+		attempt: 1,
+		nativeSessionId: "sess-t1a",
+	});
+	await client.call(`tasks/${c1.task.id}/items`, {
+		attempt: 1,
+		items: [
+			{
+				seq: 0,
+				kind: "message",
+				body: { role: "user", content: [{ type: "text", text: "chain work" }] },
+				occurredAt: at,
+			},
+			{
+				seq: 1,
+				kind: "tool_call",
+				body: {
+					call_id: "call-t1a",
+					title: "Do step one",
+					kind: "execute",
+					status: "pending",
+					input: { verb: "chain" },
+				},
+				occurredAt: at,
+			},
+		],
+	});
+	await client.call(`tasks/${c1.task.id}/finish`, {
+		attempt: 1,
+		outcome: "failed",
+		failureCode: "platform.lease_expired",
+		failureMessage: "node went dark",
+	});
+	// Attempt 2: resumes 1 (marker links the chain), adds its own work,
+	// then dies of the same fault.
+	const c2 = await claim(client);
+	expect(c2.task.attempt).toBe(2);
+	await client.call(`tasks/${c2.task.id}/start`, {
+		attempt: 2,
+		nativeSessionId: "sess-t1b",
+	});
+	await client.call(`tasks/${c2.task.id}/items`, {
+		attempt: 2,
+		items: [
+			{
+				seq: 0,
+				kind: "resumed_from",
+				body: {
+					resumedFromAttempt: 1,
+					failureCode: "platform.lease_expired",
+					items: 2,
+					omitted: 0,
+				},
+				occurredAt: at,
+			},
+			{
+				seq: 1,
+				kind: "tool_call",
+				body: {
+					call_id: "call-t1b",
+					title: "Do step two",
+					kind: "execute",
+					status: "pending",
+					input: { verb: "chain" },
+				},
+				occurredAt: at,
+			},
+		],
+	});
+	await client.call(`tasks/${c2.task.id}/finish`, {
+		attempt: 2,
+		outcome: "failed",
+		failureCode: "platform.lease_expired",
+		failureMessage: "node went dark again",
+	});
+	// The write half failing: attempt 1's items vanish — nothing reached
+	// the plane from that attempt (the pre-NEVR-938 runner completed such
+	// a run silently, dropping every item on the floor).
+	await p.db
+		.sql`DELETE FROM agent_task_item WHERE task_id=${t.body.id} AND attempt=1`;
+	// The walk must not pretend attempt 2's items are the whole record: the
+	// broken link is NAMED, on the payload, the event, and the digest.
+	const c3 = await claim(client);
+	expect(c3.task.attempt).toBe(3);
+	const resume = c3.task.resume;
+	expect(resume?.fromAttempt).toBe(2);
+	expect(resume?.truncated).toBe(1);
+	// The chain carries attempt 2's items — the marker plus its work.
+	expect(resume?.items.map((i) => i.kind)).toEqual([
+		"resumed_from",
+		"tool_call",
+	]);
+	expect(resume?.omitted).toBe(0);
+	const [ev] = await p.db.sql<
+		{ payload: Record<string, unknown> }[]
+	>`SELECT payload FROM event WHERE org='acme' AND plugin_type='agents:task-resumed' AND payload->>'attempt'='3'`;
+	expect(ev.payload).toMatchObject({
+		id: t.body.id,
+		attempt: 3,
+		resumedFromAttempt: 2,
+		truncated: 1,
+	});
+	// The digest the next session reads names the gap in its header.
+	const digest = resume ? renderResumeDigest(resume) : "";
+	expect(digest).toContain(
+		"The chain stops at attempt 1 — items before it are missing.",
+	);
 });

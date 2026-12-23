@@ -1377,15 +1377,26 @@ export class AgentStore {
 					// chain's fresh root — an attempt that never resumed.
 					// Attempts outside the chain (an agent_error retry, a
 					// fresh start after a completion) have no marker, so their
-					// stale context never rides a replay.
+					// stale context never rides a replay. An attempt with NO
+					// items is not a root but a broken link (NEVR-938: a
+					// swallowed flush, or a death before the first one) — the
+					// walk stops there and records `truncated`, so the event,
+					// the payload, and the digest all name what the replay
+					// does NOT carry instead of presenting a short read as the
+					// whole record (Paseo #11711's read half: a failed read
+					// resolving as an empty one latches as the record).
 					const chain: ResumeItem[] = [];
 					const linked = new Set<number>();
+					let truncated: number | undefined;
 					for (
 						let cursor: number | undefined = row.attempt;
 						cursor !== undefined && !linked.has(cursor);
 					) {
 						const attemptItems = byAttempt.get(cursor);
-						if (!attemptItems) break;
+						if (!attemptItems) {
+							truncated = cursor;
+							break;
+						}
 						linked.add(cursor);
 						chain.unshift(...attemptItems);
 						const marker = attemptItems.find((i) => i.kind === "resumed_from");
@@ -1409,6 +1420,7 @@ export class AgentStore {
 						failureCode: row.failure_code as FailureCode,
 						items: capped.items,
 						omitted: capped.omitted,
+						...(truncated !== undefined ? { truncated } : {}),
 					};
 				}
 				const [a] = await tx`SELECT * FROM agent WHERE id=${claimed.agent_id}`;
@@ -1428,6 +1440,14 @@ export class AgentStore {
 										failureCode: resume.failureCode,
 										items: resume.items.length,
 										omitted: resume.omitted,
+										// NEVR-938: present only when the chain
+										// walk stopped on a missing attempt —
+										// beside items/omitted, so the log
+										// records what the replay does not
+										// carry.
+										...(resume.truncated !== undefined
+											? { truncated: resume.truncated }
+											: {}),
 									},
 								},
 							]

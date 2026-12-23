@@ -318,9 +318,16 @@ function renderResumeItem(item: ResumeItem): string | null {
  * last, and the model reads the digest as context, not instruction. Pure —
  * unit-tested directly. */
 export function renderResumeDigest(resume: TaskResume): string {
+	// NEVR-938: name a broken chain link explicitly — a resume that stops
+	// early because items are MISSING (a swallowed flush) must not present
+	// a short read as the whole record (Paseo #11711's read half).
+	const truncation =
+		resume.truncated != null
+			? ` The chain stops at attempt ${resume.truncated} — items before it are missing.`
+			: "";
 	const header = `## Prior attempt context (attempt ${resume.fromAttempt})
 
-Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${resume.omitted > 0 ? ` (${resume.omitted} older item(s) omitted for length)` : ""}. Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
+Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${resume.omitted > 0 ? ` (${resume.omitted} older item(s) omitted for length)` : ""}.${truncation} Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
 	const lines = resume.items
 		.map(renderResumeItem)
 		.filter((line): line is string => line !== null);
@@ -556,10 +563,86 @@ export async function runTask(
 	const conn = clientApp.connect(stream);
 	const agent = conn.agent;
 
+	// ── flush retention (NEVR-938) ─────────────────────────────────────────
+	// The write half of the Paseo #11711 / Multica #9999 family: a failure
+	// that resolves as a successful empty latches into the durable record as
+	// if it were the record. folder.take() removes items the moment flush()
+	// runs, so a failed hooks.onItems drained them into a silent permanent
+	// transcript gap — and the rejected `flushing` chain then skipped every
+	// later link, so one bad append took the whole pipeline dark for the
+	// rest of the run. Retention: a failed append keeps its undelivered
+	// items (order preserved, riding the head of the next batch) for retry
+	// on the next 500 ms tick; the backlog is capped with a logged
+	// oldest-drop; a plane REFUSAL (4xx — including the terminal-row 409
+	// appendItems answers after a cancel) is a logged drop, never a retry
+	// loop against a row that can never accept items; and a run that still
+	// holds retained items at the end fails loudly instead of completing
+	// with a hole.
+	const MAX_APPEND_ITEMS = 500; // the plane's Items schema caps one append
+	const RETAINED_ITEM_CAP = 5_000;
+	let retained: Item[] = [];
+	let flushFailures = 0;
+	/** A 4xx from the plane is an assertion about this request or this task
+	 * row (terminal status, lost lease, gone task, bad body) — never
+	 * availability. Every 4xx appendItems can answer is permanent for this
+	 * run, so the undelivered remainder is dropped with a log line, not
+	 * retained; 5xx answers and transport failures carry no status and stay
+	 * retryable. (PlaneError is the only status-carrying error this seam
+	 * sees; duck-typed so runner does not import main back.) */
+	const isPlaneRefusal = (error: unknown): boolean => {
+		const status = (error as { status?: unknown } | null | undefined)?.status;
+		return typeof status === "number" && status >= 400 && status < 500;
+	};
+	/** Deliver one flush's items plus any retained backlog, in order, in
+	 * plane-legal chunks. Rethrows after retaining (or dropping), so every
+	 * existing failure log site keeps firing with the original error. */
+	const deliver = async (items: ReadonlyArray<Item>): Promise<void> => {
+		let pending: ReadonlyArray<Item> =
+			retained.length > 0 ? [...retained, ...items] : items;
+		retained = [];
+		while (pending.length > 0) {
+			const batch = pending.slice(0, MAX_APPEND_ITEMS);
+			pending = pending.slice(MAX_APPEND_ITEMS);
+			try {
+				await hooks.onItems(batch);
+			} catch (error) {
+				flushFailures += 1;
+				const undelivered = [...batch, ...pending];
+				if (isPlaneRefusal(error)) {
+					hooks.log?.(
+						`transcript flush dropped ${undelivered.length} item(s) — the plane refused the append, they will not be retried: ${error}`,
+					);
+				} else {
+					retained = undelivered;
+					if (retained.length > RETAINED_ITEM_CAP) {
+						const dropped = retained.length - RETAINED_ITEM_CAP;
+						retained = retained.slice(-RETAINED_ITEM_CAP);
+						hooks.log?.(
+							`transcript flush retention cap exceeded — dropped the ${dropped} oldest retained item(s)`,
+						);
+					}
+					hooks.log?.(
+						`transcript flush retained ${retained.length} item(s) for retry`,
+					);
+				}
+				throw error;
+			}
+		}
+	};
 	let flushing = Promise.resolve();
 	const flush = (final = false) => {
 		const items = folder.take(final);
-		if (items.length) flushing = flushing.then(() => hooks.onItems(items));
+		// A non-empty folder OR a retained backlog chains a delivery; the
+		// healthy path (retained always empty) chains exactly as before.
+		if (items.length > 0 || retained.length > 0) {
+			const attempt = flushing.then(() => deliver(items));
+			// The chain HEALS: retention already happened inside deliver, so
+			// the next tick's link runs even after this one failed — but the
+			// caller still sees the rejection, keeping the existing failure
+			// log sites (approval flush, final flush) firing unchanged.
+			flushing = attempt.catch(() => undefined);
+			return attempt;
+		}
 		return flushing;
 	};
 	let sessionId: string | undefined;
@@ -587,7 +670,15 @@ export async function runTask(
 		if (v === "denied") deniedRun = true;
 		w?.(v);
 	};
-	const flushTimer = setInterval(() => void flush().catch(() => {}), 500);
+	// NEVR-938: an interval tick's failure is logged (and counted) — it was
+	// swallowed, which is how a dead flush pipeline went unnoticed.
+	const flushTimer = setInterval(() => {
+		void flush().catch((error) => {
+			hooks.log?.(
+				`transcript flush failed (${flushFailures} failed append(s) so far): ${error}`,
+			);
+		});
+	}, 500);
 	const beat = setInterval(async () => {
 		try {
 			const state = await hooks.heartbeat();
@@ -752,6 +843,23 @@ export async function runTask(
 	await flush(true).catch((error) =>
 		hooks.log?.(`final flush failed: ${error}`),
 	);
+	// NEVR-938: items the plane never accepted are a loud platform failure,
+	// never a silent gap. platform.node_error is resumable, so the retry
+	// replays whatever DID persist — and the resume walk's truncation marker
+	// names what did not.
+	if (retained.length > 0) {
+		const lost = retained.length;
+		retained = [];
+		hooks.log?.(
+			`transcript flush failed permanently: ${lost} item(s) never reached the plane`,
+		);
+		outcome = {
+			...outcome,
+			outcome: "failed",
+			failureCode: "platform.node_error",
+			failureMessage: `transcript flush failed: ${lost} item(s) were retained but never reached the plane`,
+		};
+	}
 	child.kill("SIGTERM");
 	const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
 	await Promise.race([exited, new Promise((r) => setTimeout(r, 3500))]);
