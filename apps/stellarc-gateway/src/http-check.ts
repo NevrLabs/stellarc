@@ -168,10 +168,16 @@ try {
 						);
 					}),
 			);
+			// Sign-in routes have two places together, one caller has four.
 			const result = await Promise.all(responses);
-			assert.ok(
-				result.every((text) => /^HTTP\/1\.1 408 /.test(text)),
-				"all slow auth and LLM bodies must hit server deadline",
+			const statuses = result.map((text) => text.slice(9, 12));
+			assert.deepEqual(
+				[statuses.slice(0, 4).sort(), statuses.slice(4)],
+				[
+					["408", "408", "429", "429"],
+					["408", "408", "408", "408"],
+				],
+				"every slow body that got a place must hit the server deadline",
 			);
 			assert.equal((await fetch(`${base}/manage/status`)).status, 401);
 			pass("slow-body-socket-deadlines-release-all-auth-and-llm-slots");
@@ -500,6 +506,35 @@ try {
 		assert.equal(initialized.negotiated, version);
 	}
 	pass("mcp-stateful-protocol-versions-initialize");
+	// One caller keeps its newest 100 sessions, so nobody can use up the 1000
+	// that everyone shares. Their own oldest goes; another caller's stays.
+	{
+		const open = async (bearer: string) => {
+			mcpSession = "";
+			assert.equal((await rpc(initPayload, bearer)).status, 200);
+			return mcpSession;
+		};
+		const alive = async (bearer: string, session: string) => {
+			mcpSession = session;
+			const { status } = await rpc(
+				{ jsonrpc: "2.0", id: 2, method: "tools/list" },
+				bearer,
+			);
+			return status;
+		};
+		const greedy = await app.store
+			.createAgent("operator", ["mcp:status"])
+			.then((id) => app.store.issue("operator", id));
+		const kept = mcpSession;
+		const own: string[] = [];
+		for (let i = 0; i < 101; i++) own.push(await open(greedy.raw));
+		assert.equal(await alive(greedy.raw, own[0]), 404, "their oldest is gone");
+		assert.equal(await alive(greedy.raw, own[1]), 200, "the next is not");
+		assert.equal(await alive(greedy.raw, own[100]), 200, "nor the newest");
+		assert.equal(await alive(raw.raw, kept), 200, "nor another caller's");
+		mcpSession = kept;
+	}
+	pass("mcp-sessions-one-caller-keeps-100");
 	// 2026-07-28 is the stateless protocol: it has no initialize, so a
 	// stateful handshake that offers it is negotiated down to the newest
 	// stateful version. Its own entry is proven by a stateless call being
@@ -1380,6 +1415,94 @@ try {
 			const id = (await minted.json()).id;
 			return { id, key: (await writeApp.store.issue("operator", id)).raw };
 		};
+		// A console session counts for its person too, and a decision reads its
+		// body before anyone is known, so those share two places with sign-in.
+		{
+			const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+			const held: Promise<Response>[] = [];
+			const hold = async (path: string, init: Parameters<typeof send>[1]) => {
+				const taken = Promise.withResolvers<void>();
+				const response = send(path, {
+					...init,
+					method: "POST",
+					body: new ReadableStream<Uint8Array>(
+						{
+							start: (c) => void bodies.push(c),
+							pull: () => taken.resolve(),
+						},
+						{ highWaterMark: 0 },
+					),
+				});
+				held.push(response);
+				await Promise.race([
+					taken.promise,
+					response.then(({ status }) => {
+						throw new Error(`${path} did not wait for its body: ${status}`);
+					}),
+				]);
+			};
+			const bearer = { authorization: `Bearer ${"a".repeat(43)}` };
+			const refused = async (response: Response, error: string) => {
+				assert.equal(response.status, 429);
+				assert.equal(response.headers.get("retry-after"), "1");
+				assert.deepEqual(await response.json(), { error });
+			};
+			try {
+				for (let i = 0; i < 4; i++)
+					await hold("/manage/agents", {
+						// Another cookie beside the session makes it no other person.
+						cookie: `${operatorCookie}; n=${i}`,
+					});
+				await refused(
+					await send("/manage/status", { cookie: operatorCookie }),
+					"caller_capacity",
+				);
+				await hold("/v1/approvals/x/decide", { headers: bearer });
+				await hold("/api/auth/sign-out", { headers: { origin } });
+				for (const path of ["/v1/approvals/x/decide", "/auth/login"])
+					await refused(
+						await send(path, { method: "POST", headers: bearer, body: "{}" }),
+						"capacity",
+					);
+				const other = await send("/manage/status", { cookie: viewerCookie });
+				assert.equal(other.status, 200, "another person's console");
+				await other.text();
+			} finally {
+				for (const body of bodies) body.error(new Error("gone"));
+				for (const response of await Promise.all(held)) await response.text();
+			}
+			// An agent is one caller, whichever of its credentials it sends.
+			const agent = await mintAgent(["mcp:status"]);
+			const second = (await writeApp.store.issue("operator", agent.id)).raw;
+			try {
+				for (const key of [agent.key, agent.key, second, second])
+					await hold("/mcp", { headers: { authorization: `Bearer ${key}` } });
+				const third = (await writeApp.store.issue("operator", agent.id)).raw;
+				for (const [path, body] of [
+					["/mcp", "{}"],
+					[
+						"/v1/approvals/00000000-0000-4000-8000-000000000000/decide",
+						JSON.stringify({ action: "cancel" }),
+					],
+				])
+					await refused(
+						await send(path, {
+							method: "POST",
+							headers: { authorization: `Bearer ${third}` },
+							body,
+						}),
+						"caller_capacity",
+					);
+			} finally {
+				for (const body of bodies.slice(6)) body.error(new Error("gone"));
+				for (const response of await Promise.all(held.slice(6)))
+					await response.text();
+			}
+			const back = await send("/manage/status", { cookie: operatorCookie });
+			assert.equal(back.status, 200, "their places are free again");
+			await back.text();
+			pass("one-person-in-the-console-and-strangers-leave-room-for-others");
+		}
 		const plain = await mintAgent(["mcp:status", create.action]);
 		const accepting = await mintAgent([
 			"mcp:status",

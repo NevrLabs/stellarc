@@ -22,6 +22,7 @@ import {
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
 import {
+	claimedSubject,
 	issuerConfig,
 	issuerTokens,
 } from "../../../packages/core-auth/src/issuer-tokens";
@@ -193,6 +194,7 @@ export async function gatewayApp(
 	const stellarcAuth =
 		stellarcAuthConfig &&
 		issuerTokens(stellarcAuthConfig, issuerFetch, {
+			limits: { atOnce: 4, queued: 0, perPerson: 2 },
 			decisionTtlMs: issuerDecisionTtlMs,
 			verifyDate: issuerVerifyDate,
 		});
@@ -567,14 +569,40 @@ export async function gatewayApp(
 		approved: store.human,
 		audit: store.securityEvent,
 	});
-	let active = 0;
+	// ponytail: 8 requests at once. One caller has at most half of them, so one
+	// person's calls never refuse another's, and the routes that read a body
+	// before anyone is known share 2. Raising 8 is a measured change: see the
+	// memory note below.
+	const places = 8;
+	const callerPlaces = 4;
+	const openPlaces = 2;
+	/** A request that holds a place: whom it counts for, and the bytes of its
+	 * body. Taking it out of `seats` gives back everything it held. */
+	type Seat = { names: Set<string>; bytes: number };
+	const seats = new Set<Seat>();
+	const seatsOf = (name: string) =>
+		[...seats].filter((seat) => seat.names.has(name));
+	const bytesOf = (held: Iterable<Seat>) => {
+		let bytes = 0;
+		for (const seat of held) bytes += seat.bytes;
+		return bytes;
+	};
+	const callerFull = () => new RetryDenied(429, "caller_capacity", "1");
+	/** Counts this request for one more name, or refuses it. It is counted for
+	 * the credential it sent from the start, and for the person or principal
+	 * behind it as soon as that is known. */
+	const countFor = (seat: Seat, name: string) => {
+		if (seat.names.has(name)) return;
+		if (seatsOf(name).length >= callerPlaces) throw callerFull();
+		seat.names.add(name);
+	};
 	// ponytail: process-wide byte budget for large request bodies, held from the
 	// first byte until the response ends (a stream holds it for its lifetime). 8 x 32 MiB measured ~1.1 GiB RSS without it and 465-538 MiB with it
 	// (5-6x the admitted bytes: chunks, text, parsed, re-encoded, upload copy).
 	// Bodies capped at 64 KiB are not charged (8 slots x 64 KiB = 0.5 MiB), so a
 	// held upstream cannot starve chat, MCP or auth. Stream-through removes it.
+	// One caller has at most half: room for one body of the largest size.
 	const bodyBudget = 64 * 1024 * 1024;
-	let buffered = 0;
 	let stopping = false;
 	const controllers = new Set<AbortController>();
 	const finalizers = new Set<Promise<void>>();
@@ -625,7 +653,7 @@ export async function gatewayApp(
 	async function body(
 		request: Request,
 		signal: AbortSignal,
-		lease: { bytes: number },
+		seat: Seat,
 		limit = 64 * 1024,
 	) {
 		if (signal.aborted) throw new Denied(408, "request_deadline");
@@ -638,22 +666,26 @@ export async function gatewayApp(
 		let reserved = 0;
 		// Only observed bytes are charged: a declared length costs nothing, so a
 		// slow sender cannot pin the budget without uploading. The charge stays
-		// on the request's lease, released with the slot: when handle() returns or,
+		// on the request's seat, released with it: when handle() returns or,
 		// for a stream, when it settles (Bun's fetch keeps the upload until the
 		// response ends, oven-sh/bun#47790). A refused body frees its share now.
 		const reserve = (bytes: number) => {
 			if (limit <= 64 * 1024 || bytes <= reserved) return;
-			if (buffered + bytes - reserved > bodyBudget)
+			const more = bytes - reserved;
+			if (
+				bytesOf(seats) + more > bodyBudget ||
+				[...seat.names].some(
+					(name) => bytesOf(seatsOf(name)) + more > bodyBudget / 2,
+				)
+			)
 				throw new RetryDenied(429, "body_capacity", "1");
-			buffered += bytes - reserved;
-			lease.bytes += bytes - reserved;
+			seat.bytes += more;
 			reserved = bytes;
 		};
 		try {
 			return await readBody(signal, limit, reader, reserve);
 		} catch (error) {
-			buffered -= reserved;
-			lease.bytes -= reserved;
+			seat.bytes -= reserved;
 			void reader.cancel().catch(() => {});
 			throw error;
 		}
@@ -700,12 +732,37 @@ export async function gatewayApp(
 			throw new Denied(400, "invalid_json");
 		}
 	}
-	async function browser(request: Request) {
-		if (request.headers.get("origin") !== origin)
-			throw new Denied(403, "origin_denied");
+	async function signedIn(request: Request, seat: Seat) {
 		const session = await auth.session(request.headers);
 		if (!session) throw new Denied(401, "sign_in_required");
-		return store.fromHuman(session.user.id);
+		const p = await store.fromHuman(session.user.id);
+		countFor(seat, `principal:${p.id}`);
+		return p;
+	}
+	async function browser(request: Request, seat: Seat) {
+		if (request.headers.get("origin") !== origin)
+			throw new Denied(403, "origin_denied");
+		return signedIn(request, seat);
+	}
+	/** The first answer about an issuer token. The person is counted before
+	 * anything waits for the issuer. */
+	async function admitPerson(
+		tokens: NonNullable<typeof stellarcAuth>,
+		token: string,
+		request: Request,
+		signal: AbortSignal,
+		seat: Seat,
+	) {
+		const who = await tokens.admit(
+			token,
+			request.headers.get("x-stellarc-org") ?? undefined,
+			signal,
+			(subject) => countFor(seat, `person:${subject}`),
+		);
+		// This Gateway's own refusal, not the issuer's: like the other refusals
+		// for being full, it writes no audit row.
+		if (who.failure instanceof RetryDenied) throw who.failure;
+		return who;
 	}
 	const jwtShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 	const credentialShape = (value: string) =>
@@ -717,6 +774,11 @@ export async function gatewayApp(
 		)?.[1];
 		return value && credentialShape(value) ? value : "";
 	};
+	const signInPath = (path: string) =>
+		path.startsWith("/api/auth/") || path === "/auth/login";
+	/** Routes that read a body before anyone is known. */
+	const readsBeforeAsking = (path: string) =>
+		signInPath(path) || machineDecision.test(path);
 	const approvalId =
 		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 	// Any single path segment matches, so a malformed id takes the same route,
@@ -1030,7 +1092,36 @@ export async function gatewayApp(
 				await Bun.file(new URL("./console.css", import.meta.url)).text(),
 				{ headers: { ...headers, "content-type": "text/css" } },
 			);
-		if (stopping || active >= 8) {
+		const seat: Seat = { names: new Set(), bytes: 0 };
+		const sent =
+			request.headers.get("authorization")?.replace(/^Bearer /, "") ??
+			request.headers.get("x-api-key") ??
+			request.headers.get("cookie");
+		let full: Denied | undefined;
+		if (readsBeforeAsking(url.pathname)) {
+			if (seatsOf("open").length >= openPlaces)
+				full = new RetryDenied(429, "capacity", "1");
+			seat.names.add("open");
+		} else if (sent) {
+			// What a token says of itself can refuse it here, but takes none of
+			// that person's places: anyone can write a name in a token.
+			const subject = claimedSubject(sent);
+			if (
+				seatsOf(`sent:${sent}`).length >= callerPlaces ||
+				(subject !== undefined &&
+					seatsOf(`person:${subject}`).length >= callerPlaces)
+			)
+				full = callerFull();
+			seat.names.add(`sent:${sent}`);
+		}
+		if (full)
+			return errorResponse(
+				url.pathname,
+				full,
+				{ ...headers, "x-request-id": requestId },
+				requestId,
+			);
+		if (stopping || seats.size >= places) {
 			if (
 				adapterChatPath(url.pathname) ||
 				(messagesRoute !== undefined && nativeMessagesPath(url.pathname))
@@ -1046,7 +1137,7 @@ export async function gatewayApp(
 				headers: { ...headers, "x-request-id": requestId },
 			});
 		}
-		active++;
+		seats.add(seat);
 		let transferred = false;
 		const abort = new AbortController();
 		controllers.add(abort);
@@ -1057,14 +1148,8 @@ export async function gatewayApp(
 			() => abort.abort(new Denied(408, "request_deadline")),
 			requestDeadlineMs,
 		);
-		const lease = { bytes: 0 };
-		let released = false;
 		const release = () => {
-			if (released) return;
-			released = true;
-			active--;
-			buffered -= lease.bytes;
-			lease.bytes = 0;
+			seats.delete(seat);
 			clearTimeout(timer);
 			controllers.delete(abort);
 			request.signal.removeEventListener("abort", disconnect);
@@ -1137,12 +1222,9 @@ export async function gatewayApp(
 						requestSpan.run(span, work);
 					return yield* Effect.tryPromise({
 						try: inRequest(async () => {
-							if (
-								url.pathname.startsWith("/api/auth/") ||
-								url.pathname === "/auth/login"
-							) {
+							if (signInPath(url.pathname)) {
 								const data = request.body
-									? await body(request, abort.signal, lease)
+									? await body(request, abort.signal, seat)
 									: undefined;
 								if (abort.signal.aborted)
 									throw new Denied(408, "request_deadline");
@@ -1199,9 +1281,7 @@ export async function gatewayApp(
 									(cursor !== undefined && cursor.length > 200)
 								)
 									throw new Denied(400, "invalid_page");
-								const session = await auth.session(request.headers);
-								if (!session) throw new Denied(401, "sign_in_required");
-								const p = await store.fromHuman(session.user.id);
+								const p = await signedIn(request, seat);
 								// An issuer-synced human is not a local one: the same answer
 								// for every id, listed or not.
 								if (p.origin !== "local")
@@ -1239,9 +1319,7 @@ export async function gatewayApp(
 								// Browser session only. Not configured: the same answer as any unknown
 								// route, before the session is read.
 								if (!connections) throw new Denied(404, "not_found");
-								const session = await auth.session(request.headers);
-								if (!session) throw new Denied(401, "sign_in_required");
-								const p = await store.fromHuman(session.user.id);
+								const p = await signedIn(request, seat);
 								requireManager(p);
 								if (url.pathname === "/manage/connections")
 									return Response.json(
@@ -1268,9 +1346,7 @@ export async function gatewayApp(
 								url.pathname === "/manage/status" &&
 								request.method === "GET"
 							) {
-								const session = await auth.session(request.headers);
-								if (!session) throw new Denied(401, "sign_in_required");
-								const p = await store.fromHuman(session.user.id);
+								const p = await signedIn(request, seat);
 								// Operation grants are minted only by a local operator who
 								// holds `manage`; they are listed to nobody else, neither in
 								// `mcpOperations` nor inside any principal's `permissions`.
@@ -1331,8 +1407,8 @@ export async function gatewayApp(
 								url.pathname.startsWith("/manage/") &&
 								request.method === "POST"
 							) {
-								const p = await browser(request);
-								const data = await body(request, abort.signal, lease);
+								const p = await browser(request, seat);
+								const data = await body(request, abort.signal, seat);
 								let result: unknown;
 								const decision = browserDecision.exec(url.pathname);
 								if (decision) {
@@ -1407,15 +1483,17 @@ export async function gatewayApp(
 									throw new Denied(400, "invalid_request");
 								const bearer = parseBearer(request);
 								if (!bearer) throw new Denied(401, "invalid_credential");
-								const input = await body(request, abort.signal, lease);
+								const input = await body(request, abort.signal, seat);
 								if (!onlyAction(input, ["cancel", "accept"]))
 									throw new Denied(400, "invalid_action");
 								let who: string | VerifiedIdentity = bearer;
 								if (stellarcAuth && jwtShape.test(bearer)) {
-									who = await stellarcAuth.admit(
+									who = await admitPerson(
+										stellarcAuth,
 										bearer,
-										request.headers.get("x-stellarc-org") ?? undefined,
+										request,
 										abort.signal,
+										seat,
 									);
 									abort.signal.throwIfAborted();
 								}
@@ -1431,6 +1509,8 @@ export async function gatewayApp(
 									undefined,
 									false,
 								);
+								if (typeof who === "string")
+									countFor(seat, `principal:${caller.principal.id}`);
 								await approvals.decide(
 									approvalOf(machine[1]),
 									caller.principal.org,
@@ -1485,7 +1565,13 @@ export async function gatewayApp(
 								request.headers.get("x-stellarc-org") ?? undefined;
 							let current = async () => credential;
 							if (issuer && jwtShape.test(raw)) {
-								credential = await issuer.admit(raw, orgHeader, abort.signal);
+								credential = await admitPerson(
+									issuer,
+									raw,
+									request,
+									abort.signal,
+									seat,
+								);
 								// A request whose client left while the issuer was still being
 								// asked has its own outcome: nothing is recorded against
 								// a caller that is gone, only counted. The request's
@@ -1527,6 +1613,8 @@ export async function gatewayApp(
 									delegation,
 									false,
 								);
+								if (typeof credential === "string")
+									countFor(seat, `principal:${decision.principal.id}`);
 								org = decision.principal.org;
 								if (typeof org !== "string")
 									throw new Denied(403, "org_required");
@@ -1534,7 +1622,7 @@ export async function gatewayApp(
 									throw new Denied(405, "method_not_allowed");
 								const payload =
 									request.method === "POST"
-										? await body(request, abort.signal, lease)
+										? await body(request, abort.signal, seat)
 										: undefined;
 								const readableOperationScopes = new Set<string>(
 									delegation
@@ -1634,36 +1722,36 @@ export async function gatewayApp(
 							let chatVisible = !chatShares && !adapterConfig;
 							let messagesVisible = false;
 							const adapterAliases = new Set<string>();
-							const llmOrg = (
-								await store.authorize(
-									credential,
-									org,
-									"llm:stream",
-									requestId,
-									span.traceId,
-									delegation,
-									false,
-									models &&
-										(chatShares || messagesShares || adapterStates.length)
-										? async (run, actor) => {
-												if (chatShares)
-													chatVisible = await chatShares.check(run, actor);
-												if (messagesShares)
-													messagesVisible = await messagesShares.check(
-														run,
-														actor,
-													);
-												for (const state of adapterStates)
-													if (
-														state.binding.org === actor.org &&
-														(await state.shares.check(run, actor))
-													)
-														adapterAliases.add(state.item.alias);
-												return true;
-											}
-										: undefined,
-								)
-							).principal.org;
+							const { principal: caller } = await store.authorize(
+								credential,
+								org,
+								"llm:stream",
+								requestId,
+								span.traceId,
+								delegation,
+								false,
+								models && (chatShares || messagesShares || adapterStates.length)
+									? async (run, actor) => {
+											if (chatShares)
+												chatVisible = await chatShares.check(run, actor);
+											if (messagesShares)
+												messagesVisible = await messagesShares.check(
+													run,
+													actor,
+												);
+											for (const state of adapterStates)
+												if (
+													state.binding.org === actor.org &&
+													(await state.shares.check(run, actor))
+												)
+													adapterAliases.add(state.item.alias);
+											return true;
+										}
+									: undefined,
+							);
+							if (typeof credential === "string")
+								countFor(seat, `principal:${caller.id}`);
+							const llmOrg = caller.org;
 							if (models)
 								return Response.json(
 									catalog({
@@ -1679,7 +1767,7 @@ export async function gatewayApp(
 							const candidate: unknown = await body(
 								request,
 								abort.signal,
-								lease,
+								seat,
 								messages || adapterChatPath(url.pathname)
 									? 32 * 1024 * 1024
 									: 64 * 1024,

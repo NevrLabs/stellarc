@@ -47,6 +47,27 @@ authentication, beta, session or organisation header is forwarded upstream.
 the aliases the caller may use: those covered by a share issued to the caller,
 or, for an issuer-token user, by any current share in the org.
 
+## Who may use how much at once
+
+The Gateway answers 8 requests at a time; a streamed answer holds its place until
+it ends. One caller never fills it:
+
+| What | In all | One caller | Beyond |
+|---|---|---|---|
+| Requests | 8 | 4 | 429 `caller_capacity`, `retry-after: 1`; 429 `capacity` when all 8 are taken |
+| Sign-in (`/api/auth/*`, `/auth/login`) and `POST /v1/approvals/<id>/decide`, which read a body before anyone is known | 2 of the 8 | 2 | 429 `capacity`, `retry-after: 1` |
+| Bytes of request bodies, on the routes that take more than 64 KiB | 64 MiB | 32 MiB, one body of the largest size | 429 `body_capacity`, `retry-after: 1` |
+| Questions waiting on stellarc-auth | 4 | 2 | 503 `issuer_unavailable` |
+| MCP sessions, for an hour each | 1000 | 100 | Their own oldest ends; its client starts a new one |
+
+A caller is the person behind an issuer token, over all their tokens and orgs. An
+agent is a caller of its own, over all its credentials, and so is a local operator
+in the console: someone who is both a person at stellarc-auth and a local operator,
+or who runs agents, counts once for each. A request counts for the credential it
+sent from its first moment, and for the person as soon as the token is verified. A
+refusal for being full asks stellarc-auth nothing and writes no audit row, and it
+never opens the breaker. The numbers are constants in `src/main.ts`, per process.
+
 ## Stellarc-auth issuer tokens
 
 The gateway can accept user access tokens issued by `stellarc-auth` alongside
@@ -99,15 +120,19 @@ all of its calls, the retry below included, and nothing is sent once that
 budget is spent. The token and decision calls also end when the request
 itself ends. (The JWKS fetch is shared by every caller waiting on it, so one
 request ending does not abort it; the bounds above cover it.) At most 4
-admissions wait on the issuer at once, half of the 8 request slots; a fifth
+admissions wait on the issuer at once, half of the 8 request places; a fifth
 is refused at once with 503 `issuer_unavailable`, so a stalled issuer always
-leaves slots for static credentials. The cap and the breaker are taken only
+leaves places for static credentials. One person has at most 2 of the 4, over
+all their tokens and orgs: a third different question gets the same 503. The
+issuer is not asked for either, so neither counts for the breaker. The cap and
+the breaker are taken only
 where a request would wait on the issuer, so a forged token whose key is unknown
 takes neither until the 30 second pause between key fetches is over. Requests
 with the same token and org while its decision is still being fetched share that one call
 and its one place at the cap, and a request that ends stops waiting at once.
-(There is no per-subject limit yet: one subject can hold all four places
-with distinct tokens or orgs.)
+While the signing keys are fetched nobody has checked the token yet, so there
+each request counts for the person its token names: a third at that moment is
+refused, whatever its token, and may simply be sent again.
 
 The breaker counts one verdict per issuer wait, never per leg. A failure is
 a wait that ended without a decision for an issuer-side reason: a timeout, a

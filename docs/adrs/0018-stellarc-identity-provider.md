@@ -342,9 +342,10 @@ not the issuer's raw reason. A request that ended while the issuer was still
 being asked is 408 and writes no audit row.
 
 **Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
-permits per Gateway instance. More requests may wait by joining a decision
-already in flight for the same token and org; each still holds one of the eight
-request slots. A flight already started continues and can be joined. Each
+permits per Gateway instance, at most two of them for one person. More requests
+may wait by joining a decision already in flight for the same token and org;
+each still holds one of the eight request slots, of which one person has at
+most four. A flight already started continues and can be joined. Each
 issuer call: 3 s, at most 64 KiB, no redirects, bounded through the body. One
 admission has 4 s in total, and a cancelled call's permit stays taken until
 its transport has ended and any reply body has been cancelled, a reply whose
@@ -625,9 +626,6 @@ Each item ends with what it blocks or gates.
 - **Revocation and introspection endpoints.** Sign-out ends authority at the
   decision, but a token still verifies until `exp`. **Blocks nothing; revisit
   when a named rollout requires them.**
-- **Per-subject limit** on the Gateway's issuer waits. One subject can hold all
-  four permits with distinct tokens or orgs. **Gate: real traffic. The step 4
-  tracer does not need it.**
 - **Issuer per hosting mode, and federation between installations.**
   **Deferred; blocks nothing.**
 - **Research.** [#311][t311]: a fixture-scoped note read from the pinned

@@ -558,7 +558,10 @@ export function mcpGateway(
 		}),
 	);
 	const tools = metaTools.map((tool) => tool.name);
-	const sessions = new Map<string, { binding: string; expires: number }>();
+	const sessions = new Map<
+		string,
+		{ binding: string; actor: string; expires: number }
+	>();
 	const layer = McpServer.layerHttp({
 		name: "stellarc-gateway",
 		version: "0.1.0",
@@ -608,8 +611,19 @@ export function mcpGateway(
 				handler.handler(request),
 			);
 			const created = response.headers.get("mcp-session-id");
-			if (created)
-				sessions.set(created, { binding, expires: Date.now() + 3600000 });
+			if (created) {
+				// ponytail: 100 of the 1000 per caller, so that one caller cannot
+				// use them up for an hour. Its own oldest goes, and that client
+				// starts a new one, as it does when a session runs out.
+				const { actor } = invocation;
+				const own = [...sessions].filter(([, s]) => s.actor === actor);
+				if (own.length >= 100) sessions.delete(own[0][0]);
+				sessions.set(created, {
+					binding,
+					actor,
+					expires: Date.now() + 3600000,
+				});
+			}
 			if (session && request.method === "DELETE" && response.ok)
 				sessions.delete(session);
 			return response;
