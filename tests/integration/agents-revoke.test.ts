@@ -133,8 +133,31 @@ async function plane(leaseMs?: number) {
 		}
 		return Promise.all(running);
 	};
+	/** Another task's use has reached the budget, so this one is parked. */
+	const parked = async (occurredAt: string) => {
+		const m = await machine("box");
+		const agentId = await agentOn(m.id);
+		const budget = await op("POST", "budgets", {
+			scope: "org",
+			window: "daily",
+			ceilingTokens: 1000,
+		});
+		expect(budget.status).toBe(201);
+		const spent = await newTask(agentId);
+		await m.claim();
+		const usage = { ...item(0, "usage", { tokensTotal: 5000 }), occurredAt };
+		const sent = { attempt: 1, items: [usage] };
+		expect((await m.send(`tasks/${spent}/items`, sent)).status).toBe(200);
+		await m.send(`tasks/${spent}/finish`, { attempt: 1, outcome: "completed" });
+		const id = await newTask(agentId);
+		expect((await m.claim()).status).toBe(204);
+		expect((await task(id)).task.status).toBe("budget_exhausted");
+		return { m, id, budgetId: budget.body.id as string };
+	};
 	return {
 		db,
+		call,
+		parked,
 		store: agents.store,
 		op,
 		machine,
@@ -266,6 +289,10 @@ test("V2 the revoke refuses another organization's machine, an unknown one, a se
 	const before = await p.state();
 	expect((await p.op("POST", path, undefined, "other")).status).toBe(404);
 	expect((await p.op("POST", "nodes/node_none/revoke")).status).toBe(404);
+	const own = await p.call("POST", `/orgs/acme/v1/${path}`, m.token);
+	const move = "/orgs/acme/v1/agents/agt_none/move";
+	const moved = await p.call("POST", move, m.token, { nodeId: m.id });
+	expect([own.status, moved.status]).toEqual([403, 403]);
 	expect(await p.state()).toEqual(before);
 	expect((await m.claim()).status).toBe(204);
 
@@ -421,6 +448,13 @@ test("V7 a last attempt fails, a parked one is settled, and finished work stays 
 	});
 	const [, ask] = reports(parked)[5];
 	expect((await m.send(`tasks/${parked}/permission`, ask)).status).toBe(200);
+	// Revoked after the request was written down, before the task was parked.
+	const asking = await p.newTask(agentId);
+	await m.claim();
+	await m.send(`tasks/${asking}/items`, {
+		attempt: 1,
+		items: [item(0, "approval", { status: "pending" })],
+	});
 
 	const before = await p.task(done);
 	expect((await m.revoke()).status).toBe(200);
@@ -429,12 +463,14 @@ test("V7 a last attempt fails, a parked one is settled, and finished work stays 
 		status: "failed",
 		failureCode: "platform.node_revoked",
 	});
-	const p2 = await p.task(parked);
-	expect(p2.task.status).toBe("queued");
-	expect(p2.items[0].body).toMatchObject({
-		status: "cancelled",
-		decidedBy: "operator",
-	});
+	for (const id of [parked, asking]) {
+		const { task, items } = await p.task(id);
+		expect(task.status).toBe("queued");
+		expect(items[0].body).toMatchObject({
+			status: "cancelled",
+			decidedBy: "operator",
+		});
+	}
 	// Too late to decide: the machine that asked is gone.
 	const grant = await p.op("POST", `tasks/${parked}/permission`, {
 		decision: "grant",
@@ -446,7 +482,7 @@ test("V8 the next machine starts afresh: nothing a revoked machine wrote is put 
 	const p = await plane();
 	const old = await p.machine("old");
 	const agentId = await p.agentOn(old.id);
-	const id = await p.newTask(agentId);
+	const id = await p.newTask(agentId, 3);
 	await old.claim();
 	await old.send(`tasks/${id}/items`, {
 		attempt: 1,
@@ -465,6 +501,21 @@ test("V8 the next machine starts afresh: nothing a revoked machine wrote is put 
 	expect(task).toMatchObject({ id, attempt: 2 });
 	expect(task.resume).toBeUndefined();
 	expect(JSON.stringify(task)).not.toContain("planted");
+
+	// Its own next attempt resumes what it wrote itself, and only that.
+	await fresh.send(`tasks/${id}/items`, {
+		attempt: 2,
+		items: [item(0, "message", { role: "assistant", content: "my own" })],
+	});
+	await fresh.send(`tasks/${id}/finish`, {
+		attempt: 2,
+		outcome: "failed",
+		failureCode: "platform.node_error",
+	});
+	const third = (await fresh.claim()).body.task;
+	expect(third).toMatchObject({ id, attempt: 3 });
+	expect(JSON.stringify(third.resume)).toContain("my own");
+	expect(JSON.stringify(third)).not.toContain("planted");
 });
 
 test("V9 an agent moves only off a revoked machine, and only to one that can run it", async () => {
@@ -504,4 +555,25 @@ test("V9 an agent moves only off a revoked machine, and only to one that can run
 	expect([revoked.status, moved.status, created.status]).toEqual([
 		200, 404, 404,
 	]);
+});
+
+test("V10 use that a machine dates in the future counts today, not in every window to come", async () => {
+	const p = await plane();
+	const { m, id } = await p.parked("9999-12-31T00:00:00.000Z");
+	// The next day.
+	await p.db
+		.sql`UPDATE agent_task_usage SET occurred_at = occurred_at - interval '1 day'`;
+	expect((await m.claim()).body?.task).toMatchObject({ id, attempt: 1 });
+});
+
+test("V11 a parked task that is cancelled while its budget is removed stays cancelled", async () => {
+	const p = await plane();
+	const { id, budgetId } = await p.parked(new Date().toISOString());
+	const [cancelled, removed] = await p.inOrder("counter", [
+		() => p.op("POST", `tasks/${id}/cancel`),
+		() => p.op("POST", `budgets/${budgetId}/delete`),
+	]);
+	expect(cancelled.status).toBe(200);
+	expect(removed).toMatchObject({ status: 200, body: { requeued: 0 } });
+	expect((await p.task(id)).task.status).toBe("cancelled");
 });

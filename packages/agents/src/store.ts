@@ -398,7 +398,8 @@ const usageFromFinish = (u: Usage): UsageInput => ({
 const hasAnyUsage = (u: UsageInput) => Object.values(u).some((v) => v != null);
 
 /** Upsert one typed usage record for (task, attempt). Harness numbers are
- * cumulative for the session, so absent fields keep the stored value. Returns
+ * cumulative for the session, so absent fields keep the stored value. A date in
+ * the future becomes now: it would count in every budget window to come. Returns
  * the merged row, or null when the input carried nothing. */
 async function upsertUsage(
 	tx: TransactionSql,
@@ -416,7 +417,7 @@ async function upsertUsage(
       cost_amount,cost_currency,occurred_at)
     VALUES (${org},${taskId},${agentId},${attempt},${u.tokensTotal},${u.tokensIn},${u.tokensOut},
       ${u.thoughtTokens},${u.cachedReadTokens},${u.cachedWriteTokens},${u.contextTokens},${u.contextWindowSize},
-      ${u.costAmount},${u.costCurrency},${occurredAt})
+      ${u.costAmount},${u.costCurrency},LEAST(${occurredAt}::timestamptz, now()))
     ON CONFLICT (task_id, attempt) DO UPDATE SET
       tokens_total = COALESCE(EXCLUDED.tokens_total, agent_task_usage.tokens_total),
       tokens_in = COALESCE(EXCLUDED.tokens_in, agent_task_usage.tokens_in),
@@ -853,7 +854,10 @@ async function unparkPassing(
 	for (const r of parked) {
 		const blocked = await exhaustedBudgets(tx, org, r.agent_id);
 		if (blocked.length > 0) continue;
-		await tx`UPDATE agent_task SET status='queued', updated_at=now() WHERE id=${r.id}`;
+		// It may have been cancelled or taken since the list was read.
+		const { count } =
+			await tx`UPDATE agent_task SET status='queued', updated_at=now() WHERE id=${r.id} AND status='budget_exhausted'`;
+		if (count === 0) continue;
 		await appendEvents(tx, org, actor, [
 			{ type: "task-requeued", payload: { id: r.id, reason } },
 		]);
@@ -876,17 +880,15 @@ async function releaseTask(
 				permission_decision=NULL,
 				failure_code=${failureCode}, failure_message=${message}, updated_at=now()
 				WHERE id=${r.id}`;
-	// A requeue from needs_permission abandons the parked attempt:
-	// settle its pending approval as cancelled so the audit trail
-	// never shows a request still awaiting an answer (the new
-	// attempt, if the harness re-requests, creates its own item).
-	if (r.status === "needs_permission") {
-		await tx`UPDATE agent_task_item
-						SET body = jsonb_set(body, '{status}', '"cancelled"', true)
-						|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
-						WHERE org=${r.org} AND task_id=${r.id}
-						AND kind='approval' AND body->>'status'='pending'`;
-	}
+	// The attempt is over: settle its pending approval as cancelled so the
+	// audit trail never shows a request still awaiting an answer (the new
+	// attempt, if the harness re-requests, creates its own item). Whatever the
+	// status: a machine writes the item before it parks the task.
+	await tx`UPDATE agent_task_item
+		SET body = jsonb_set(body, '{status}', '"cancelled"', true)
+		|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
+		WHERE org=${r.org} AND task_id=${r.id}
+		AND kind='approval' AND body->>'status'='pending'`;
 	await appendEvents(tx, r.org, actor, [
 		{
 			type: retry ? "task-requeued" : "task-finished",

@@ -54,6 +54,12 @@ curl -XPOST $PLANE/orgs/$ORG/v1/nodes/node_…/revoke -H "authorization: Bearer 
 - The process on the machine is not stopped: the plane cannot reach it. An agent
   that is running there goes on with that machine's own keys, so also withdraw
   those.
+- The machine was also given everything in the `mcpServers` of its agents,
+  credentials included. Withdraw those too. Moving an agent takes the same values
+  to the new machine and nothing can edit them, so create a new agent with new
+  ones instead.
+- Use it had already reported still counts against your budgets until their
+  window ends, also if it made the numbers up.
 
 Its agents and their queued tasks wait until you give each agent a new machine
 that offers the same harness:
