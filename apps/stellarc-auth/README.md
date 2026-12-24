@@ -39,7 +39,7 @@ Add two files, and edit the list and this README:
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
-   the runner finds it by name, and fails if a check has another name.
+   the runner finds it by name, and fails if a check has another name or no cases.
 3. `src/areas.ts`: import the area and put it in the list, after the areas whose
    tables it refers to.
 4. This README: the new tables under Registry and the new routes under Routes,
@@ -52,7 +52,7 @@ routes, goes in `src/issuer.ts`. A new kind of caller goes in `src/area.ts` and
 `main.ts` does the rest for every route, so a new one cannot forget it: an unknown
 path or method is 404, the caller is authenticated, a browser's change needs the
 exact `Origin`, a 401 or 403 is recorded before it is answered, and any other
-failure is a 503. A route that an earlier one would answer refuses to start.
+failure is a 503. Two routes that could answer one request refuse to start.
 
 Run one check, or all of them:
 

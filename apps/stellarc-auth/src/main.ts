@@ -51,17 +51,26 @@ const required = (env: Record<string, string | undefined>, key: string) => {
 const audiences = (value: unknown, audience: string) =>
 	value === audience || (Array.isArray(value) && value.includes(audience));
 
-/** Every area's routes in order, each with the pattern of its path. One that
- * an earlier route would answer instead is a mistake, found at startup. */
+/** Whether some path fits both: every segment is equal, or a name in one. */
+const overlap = (a: string[], b: string[]) =>
+	a.length === b.length &&
+	a.every((s, i) => s === b[i] || s[0] === ":" || b[i]?.[0] === ":");
+
+/** Every area's routes, each with the pattern of its path. Two that could
+ * answer one request are a mistake, found at startup: no route depends on the
+ * order of the areas. */
 function routesOf(server: Server) {
 	const routes: { route: Route; at: RegExp }[] = [];
 	for (const route of areas.flatMap((area) => area.routes?.(server) ?? [])) {
 		const { method, path } = route;
 		if (!/^\/v1(\/(:[a-z]+|[a-z0-9-]+))+$/.test(path))
 			throw new Error(`Bad route path: ${path}`);
-		const example = path.replace(/:[a-z]+/g, "x");
-		if (routes.some((r) => r.route.method === method && r.at.test(example)))
-			throw new Error(`Route already answered: ${method} ${path}`);
+		for (const { route: other } of routes)
+			if (
+				other.method === method &&
+				overlap(other.path.split("/"), path.split("/"))
+			)
+				throw new Error(`Two routes for ${method}: ${other.path}, ${path}`);
 		const at = path.replace(/:([a-z]+)/g, (_, name) =>
 			name === "app"
 				? "(?<app>[a-z0-9-]{1,63})"

@@ -340,23 +340,31 @@ await check(async () => {
 	}
 	pass("entry-point-listens-loopback-pins-host-and-stops-clean");
 
-	// Two areas cannot claim one route: it is found at startup, not by a caller.
-	const claimed: Area = {
-		routes: () => [
-			{
-				method: "GET",
-				path: "/v1/orgs/:org/agents/latest",
-				deny: "manage.deny",
-				caller: "browser",
-				answer: async () => new Response(),
-			},
-		],
-	};
-	(areas as Area[]).push(claimed);
-	try {
-		await assert.rejects(build(), /Route already answered: GET/);
-	} finally {
-		(areas as Area[]).pop();
+	// Two areas cannot claim one request, whichever comes first: it is found at
+	// startup, not by a caller.
+	for (const [method, path] of [
+		["GET", "/v1/settings"],
+		["GET", "/v1/orgs/:org/agents/latest"],
+		["PATCH", "/v1/:kind/:app/settings"],
+		["POST", "/v1/orgs/mine/:kind"],
+	] as const) {
+		const claimed: Area = {
+			routes: () => [
+				{
+					method,
+					path,
+					deny: "manage.deny",
+					caller: "browser",
+					answer: async () => new Response(),
+				},
+			],
+		};
+		(areas as Area[]).push(claimed);
+		try {
+			await assert.rejects(build(), /Two routes for/, path);
+		} finally {
+			(areas as Area[]).pop();
+		}
 	}
-	pass("a-route-already-answered-refuses-to-start");
+	pass("two-routes-for-one-request-refuse-to-start");
 });
