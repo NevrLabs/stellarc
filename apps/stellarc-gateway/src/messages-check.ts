@@ -1294,11 +1294,24 @@ try {
 	const capacityRuns = await countRuns();
 	const capacitySends = sendsTo(messagesEndpoint);
 	const heldCapacity: Response[] = [];
+	// One caller has at most four of the eight places, so two fill them.
+	const secondCaller = await agent();
+	await messagesPolicy.issue("operator", secondCaller.principal, 300, 50);
 	try {
-		for (let i = 0; i < 8; i++) {
-			const response = await messages(messagesOnly);
-			assert.equal(response.status, 200);
-			heldCapacity.push(response);
+		for (const caller of [messagesOnly, secondCaller]) {
+			for (let i = 0; i < 4; i++) {
+				const response = await messages(caller);
+				assert.equal(response.status, 200);
+				heldCapacity.push(response);
+			}
+			if (caller !== messagesOnly) continue;
+			// Another credential of the same agent is no other caller.
+			const fifth = await messages(
+				await store.issue("operator", caller.principal),
+			);
+			assert.equal(fifth.headers.get("retry-after"), "1");
+			const fifthBody = await anthropicError(fifth, 429, "rate_limit_error");
+			assert.equal(fifthBody.error.message, "caller_capacity");
 		}
 		const capacityCountRuns = await countRuns();
 		const capacityCountSends = sendsTo(countTokensEndpoint);
@@ -1311,7 +1324,7 @@ try {
 		assert.equal(capacityCountBody.error.message, "capacity");
 		assert.equal(await countRuns(), capacityCountRuns);
 		assert.equal(sendsTo(countTokensEndpoint), capacityCountSends);
-		const capacity = await messages(messagesOnly);
+		const capacity = await messages(both);
 		const capacityBody = await anthropicError(
 			capacity,
 			429,
@@ -1320,7 +1333,7 @@ try {
 		assert.equal(capacityBody.error.message, "capacity");
 		assert.equal((await countRuns()) - capacityRuns, 8);
 		assert.equal(sendsTo(messagesEndpoint), capacitySends + 8);
-		assert.equal(await remaining(capacityShare), 2);
+		assert.equal(await remaining(capacityShare), 6);
 	} finally {
 		await Promise.all(
 			heldCapacity.map(
@@ -1331,24 +1344,36 @@ try {
 	}
 	console.log("PASS messages-capacity-anthropic-rate-limit-json");
 
-	// Two authenticated bodies held just under 32 MiB each fill the 64 MiB
-	// process-wide body budget; a third body is refused before admission.
+	// Two callers' bodies held just under 32 MiB each fill the 64 MiB
+	// process-wide body budget; a third body is refused before admission. One
+	// caller has at most half of it, which the first of them has used up.
 	const heldBodies: ReadableStreamDefaultController<Uint8Array>[] = [];
-	const heldDrained: Promise<void>[] = [];
 	const heldResponses: Promise<Response>[] = [];
-	const budgetRuns = await countRuns();
-	const budgetSends = sendsTo(messagesEndpoint);
-	for (let h = 0; h < 2; h++) {
+	let budgetRuns = await countRuns();
+	let budgetSends = sendsTo(messagesEndpoint);
+	const oneMiB = messagesPayload({
+		messages: [
+			{
+				role: "user",
+				content: [{ type: "text", text: "x".repeat(1024 * 1024) }],
+			},
+		],
+	});
+	const bodyCapacity = async (response: Response) => {
+		const refused = await anthropicError(response, 429, "rate_limit_error");
+		assert.equal(refused.error.message, "body_capacity");
+		assert.equal(response.headers.get("retry-after"), "1");
+	};
+	for (const caller of [messagesOnly, secondCaller]) {
 		const drained = Promise.withResolvers<void>();
 		let sent = 0;
 		const target = 32 * 1024 * 1024 - 1;
-		heldDrained.push(drained.promise);
 		heldResponses.push(
 			gateway.handler(
 				new Request(`${origin}/v1/messages`, {
 					method: "POST",
 					headers: {
-						authorization: `Bearer ${messagesOnly.raw}`,
+						authorization: `Bearer ${caller.raw}`,
 						"content-type": "application/json",
 					},
 					body: new ReadableStream<Uint8Array>({
@@ -1365,27 +1390,16 @@ try {
 				}),
 			),
 		);
+		await drained.promise;
+		if (caller !== messagesOnly) continue;
+		await bodyCapacity(await messages(messagesOnly, "bearer", oneMiB));
+		const roomForOthers = await messages(secondCaller, "bearer", oneMiB);
+		assert.equal(roomForOthers.status, 200);
+		await roomForOthers.text();
+		budgetRuns++;
+		budgetSends++;
 	}
-	await Promise.all(heldDrained);
-	const overBudget = await messages(
-		messagesOnly,
-		"bearer",
-		messagesPayload({
-			messages: [
-				{
-					role: "user",
-					content: [{ type: "text", text: "x".repeat(1024 * 1024) }],
-				},
-			],
-		}),
-	);
-	const overBudgetBody = await anthropicError(
-		overBudget,
-		429,
-		"rate_limit_error",
-	);
-	assert.equal(overBudgetBody.error.message, "body_capacity");
-	assert.equal(overBudget.headers.get("retry-after"), "1");
+	await bodyCapacity(await messages(both, "bearer", oneMiB));
 	const budgetCountRuns = await countRuns();
 	const budgetCountSends = sendsTo(countTokensEndpoint);
 	const countWhileFull = await countTokens(countAgent);
@@ -1448,6 +1462,8 @@ try {
 			],
 		});
 	await messagesPolicy.issue("operator", messagesOnly.principal, 60, 10);
+	const thirdCaller = await agent();
+	await messagesPolicy.issue("operator", thirdCaller.principal, 300, 50);
 	const holding = messages(messagesOnly, "bearer", bigText(20));
 	// If the 20 MiB request is refused it never reaches the upstream; fail, not hang.
 	await Promise.race([
@@ -1459,8 +1475,8 @@ try {
 	messagesUpstream = () => sse(messagesWire());
 	try {
 		const pair = [
-			messages(messagesOnly, "bearer", bigText(25)),
-			messages(messagesOnly, "bearer", bigText(25)),
+			messages(secondCaller, "bearer", bigText(25)),
+			messages(thirdCaller, "bearer", bigText(25)),
 		];
 		const paired = await Promise.all(pair);
 		const pairStatuses = paired.map((response) => response.status).sort();
@@ -1476,8 +1492,8 @@ try {
 	assert.equal(heldReply.status, 200);
 	await heldReply.text();
 	const after = await Promise.all([
-		messages(messagesOnly, "bearer", bigText(25)),
-		messages(messagesOnly, "bearer", bigText(25)),
+		messages(secondCaller, "bearer", bigText(25)),
+		messages(thirdCaller, "bearer", bigText(25)),
 	]);
 	assert.deepEqual(
 		after.map((response) => response.status),
@@ -1513,8 +1529,8 @@ try {
 			/event: message_start/,
 		);
 		const open = await Promise.all([
-			messages(messagesOnly, "bearer", bigText(25)),
-			messages(messagesOnly, "bearer", bigText(25)),
+			messages(secondCaller, "bearer", bigText(25)),
+			messages(thirdCaller, "bearer", bigText(25)),
 		]);
 		const openStatuses = open.map((response) => response.status).sort();
 		for (const response of open) await response.arrayBuffer();
@@ -1531,8 +1547,8 @@ try {
 	}
 	assert.match(rest, /event: message_stop/);
 	const closed = await Promise.all([
-		messages(messagesOnly, "bearer", bigText(25)),
-		messages(messagesOnly, "bearer", bigText(25)),
+		messages(secondCaller, "bearer", bigText(25)),
+		messages(thirdCaller, "bearer", bigText(25)),
 	]);
 	assert.deepEqual(
 		closed.map((response) => response.status),
@@ -1574,7 +1590,7 @@ try {
 	}
 	await Promise.all(stalledDrained);
 	try {
-		const real = await messages(messagesOnly, "bearer", bigText(30));
+		const real = await messages(secondCaller, "bearer", bigText(30));
 		assert.equal(real.status, 200);
 		await real.text();
 	} finally {

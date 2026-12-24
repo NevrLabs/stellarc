@@ -19,6 +19,7 @@ import {
 	gatewayStore,
 	type Principal,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { migrate } from "../../../packages/db/src/migrate";
 import {
 	Authz,
@@ -235,6 +236,45 @@ async function authCall(method: string, path: string, init: Call = {}) {
 	return live().handler(
 		new Request(`${authOrigin}${path}`, { method, headers, body }),
 	);
+}
+/** Strangers with sign-in and token forms that never end: every place at the
+ * issuer that is not kept for Apps. They hold them for five seconds. */
+function floodIssuer() {
+	const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+	const answers = Array.from({ length: 100 }, (_, i) =>
+		live().handler(
+			new Request(
+				`${authOrigin}${i % 2 ? "/v1/sign-in" : "/api/auth/oauth2/token"}`,
+				{
+					method: "POST",
+					headers: {
+						origin: authOrigin,
+						"content-type": "application/x-www-form-urlencoded",
+					},
+					body: new ReadableStream<Uint8Array>({
+						start: (controller) => void bodies.push(controller),
+					}),
+					duplex: "half",
+				} as RequestInit,
+			),
+		),
+	);
+	return {
+		/** They hold them now. */
+		async full() {
+			await expect(await authCall("GET", "/v1/sign-in"), 429);
+		},
+		async end() {
+			for (const body of bodies)
+				try {
+					body.close();
+				} catch {
+					// Refused at once, so nobody reads it.
+				}
+			await Promise.all(answers);
+			await expect(await authCall("GET", "/v1/sign-in"), 400);
+		},
+	};
 }
 async function expect(r: Response, status: number) {
 	if (r.status !== status)
@@ -615,6 +655,10 @@ let decisionGate: Promise<void> | undefined;
 /** The next decision is made at once and delivered only after this: an
  * answer on its way. */
 let answerGate: Promise<void> | undefined;
+/** The issuer never decides about this person; everyone else is answered. */
+let stallFor: string | undefined;
+/** Keys are handed out only after this. */
+let jwksGate: Promise<void> | undefined;
 /** Pad the next issuer reply with spaces to exactly this many bytes. */
 let bodyBytes: number | undefined;
 let rewriteDecision:
@@ -687,6 +731,7 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 		return Response.json({ keys: [] }, { status: 202 });
 	if (path === "/api/auth/jwks" && issuerFault === "stall-jwks")
 		return stalled(init);
+	if (path === "/api/auth/jwks" && jwksGate) await jwksGate;
 	if (path === "/api/auth/oauth2/token") {
 		if (issuerFault === "stall-token") return stalled(init);
 		if (issuerFault === "token-500")
@@ -711,6 +756,13 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 				return refuseMachine("client_credentials_token_required");
 		}
 		if (issuerFault === "stall-decision") return stalled(init);
+		if (stallFor !== undefined) {
+			const { token } = JSON.parse(String(init?.body)) as { token: string };
+			const { sub } = JSON.parse(
+				Buffer.from(token.split(".")[1], "base64url").toString(),
+			) as { sub: string };
+			if (sub === stallFor) return stalled(init);
+		}
 		if (issuerFault === "chunked-oversized") return chunked(KIB + 1);
 		if (decisionGate) {
 			const gate = decisionGate;
@@ -923,6 +975,22 @@ try {
 			await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='call.deny'`
 		)[0].n;
 
+	// Another person in the same org: what one person does must not reach her.
+	await create(bootstrap, "user", {
+		id: "dora",
+		name: "Dora",
+		email: "dora@identity.invalid",
+		emailVerified: true,
+		createdAt: now,
+		updatedAt: now,
+	});
+	await create(bootstrap, "member", {
+		organizationId: "acme",
+		userId: "dora",
+		role: "engineer",
+		createdAt: now,
+	});
+
 	// ---- r2: the independent review's battery ----
 	// One issuer fault and one rewriter at a time, and every refusal asserts
 	// its reason, not only its status. A case is bounded so a stalled issuer
@@ -961,6 +1029,8 @@ try {
 			rewriteDecision = undefined;
 			decisionAnswer = undefined;
 			bodyBytes = undefined;
+			stallFor = undefined;
+			jwksGate = undefined;
 			slowMs = 1500;
 			resendUpstream = () => resendList();
 		}
@@ -1062,6 +1132,17 @@ try {
 			})
 		).token;
 	};
+
+	/** Tokens of that many different people. Nobody outside this file knows
+	 * them, so they serve only where the issuer never gets to decide. */
+	const crowd = (size: number) =>
+		Promise.all(
+			Array.from({ length: size }, (_, i) =>
+				mint((claims) => {
+					claims.sub = `person-${i}`;
+				}),
+			),
+		);
 
 	await check(
 		"token-streamed-messages-admit-sa-principal",
@@ -2230,8 +2311,7 @@ try {
 				await messagesRequest({ bearer: await mint() }, acmeOrg, slow),
 				"warm",
 			);
-			const bearers: string[] = [];
-			for (let i = 0; i < 8; i++) bearers.push(await mint());
+			const bearers = await crowd(8);
 			issuerFault = "stall-decision";
 			const started = Date.now();
 			const stalledResponses = await Promise.all(
@@ -2638,18 +2718,20 @@ try {
 			try {
 				// The cap is for admissions that wait on the issuer. On an
 				// instance of its own (this one's keys must stay cold), eight
-				// callers answered from the decision cache all run.
+				// requests answered from the decision cache all run: four each of
+				// two people, as many as one person may have.
 				const cached = await gatewayApp(gatewayEnv, { issuerFetch });
 				try {
-					const shared = await mint();
-					await admitted(
-						await messagesRequest({ bearer: shared }, acmeOrg, cached),
-						"warm",
-					);
+					const shared = [await mint(), await userToken(gateway, "dora")];
+					for (const bearer of shared)
+						await admitted(
+							await messagesRequest({ bearer }, acmeOrg, cached),
+							"warm",
+						);
 					const decided = issuerCalls.decision;
 					const served = await Promise.all(
-						Array.from({ length: 8 }, () =>
-							messagesRequest({ bearer: shared }, acmeOrg, cached),
+						Array.from({ length: 8 }, (_, i) =>
+							messagesRequest({ bearer: shared[i % 2] }, acmeOrg, cached),
 						),
 					);
 					for (const response of served)
@@ -2665,8 +2747,7 @@ try {
 				// Anyone can start this one: a JWT-shaped bearer needs no
 				// valid signature to send the gateway to the JWKS endpoint.
 				issuerFault = "stall-jwks";
-				const forged: string[] = [];
-				for (let i = 0; i < 8; i++) forged.push(tamper(await mint()));
+				const forged = (await crowd(8)).map(tamper);
 				outstanding = forged.map((bearer) => ask(bearer));
 				await sleep(300);
 				await staticCall("during a stalled JWKS");
@@ -2676,8 +2757,7 @@ try {
 				issuerFault = false;
 				await admitted((await ask(await mint())).response, "warm");
 				issuerFault = "stall-decision";
-				const valid: string[] = [];
-				for (let i = 0; i < 8; i++) valid.push(await mint());
+				const valid = await crowd(8);
 				outstanding = valid.map((bearer) => ask(bearer));
 				await sleep(300);
 				await staticCall("during stalled decisions");
@@ -3788,7 +3868,8 @@ try {
 						(await issuer.admit(await mint(), "acme")).failure,
 						undefined,
 					);
-					for (let i = 0; i < 4; i++) {
+					// Four people: one of them alone may hold only two permits.
+					for (const token of await crowd(4)) {
 						const entered = Promise.withResolvers<void>();
 						const cancelled = Promise.withResolvers<void>();
 						const caller = new AbortController();
@@ -3817,7 +3898,7 @@ try {
 								),
 							);
 						};
-						const pending = issuer.admit(await mint(), "acme", caller.signal);
+						const pending = issuer.admit(token, "acme", caller.signal);
 						await entered.promise;
 						caller.abort();
 						assert.equal((await pending).failure?.reason, "issuer_unavailable");
@@ -4258,21 +4339,19 @@ try {
 			try {
 				const bearer = await mint();
 				await admitted((await ask(bearer)).response, "warm");
-				// The entry passes its TTL: five requests then arrive cold
-				// together, at the window's edge.
+				// The entry passes its TTL: four requests, as many as one person
+				// may have, then arrive cold together, at the window's edge.
 				await sleep(1100);
 				issuerFault = "stall-decision";
-				// Three other callers already hold places. With the five below
-				// that is eight requests, the gateway's own slot cap.
-				const others: string[] = [];
-				for (let i = 0; i < 3; i++) others.push(await mint());
+				// Three other people already hold places.
+				const others = await crowd(3);
 				outstanding = others.map((other) => ask(other));
 				await sleep(300);
 				const decided = issuerCalls.decision;
-				// One place was left: either the five share it, or all but
+				// One place was left: either the four share it, or all but
 				// one of them are refused at once.
-				const five = Array.from({ length: 5 }, () => ask(bearer));
-				const all = await Promise.all(five);
+				const four = Array.from({ length: 4 }, () => ask(bearer));
+				const all = await Promise.all(four);
 				for (const { response } of all)
 					await refusal(
 						response,
@@ -4282,12 +4361,12 @@ try {
 					);
 				assert.ok(
 					all.every((outcome) => outcome.elapsed >= 2500),
-					`the five all waited on the one call (${all.map((outcome) => outcome.elapsed).join(", ")} ms)`,
+					`the four all waited on the one call (${all.map((outcome) => outcome.elapsed).join(", ")} ms)`,
 				);
 				assert.equal(
 					issuerCalls.decision,
 					decided + 1,
-					"one decision call for the five",
+					"one decision call for the four",
 				);
 				const rest = await Promise.all(outstanding);
 				outstanding = [];
@@ -4363,8 +4442,7 @@ try {
 				// Twice: four callers hold all four places, a fifth is refused
 				// at once, then the four leave. Eight callers in all.
 				for (let round = 1; round <= 2; round++) {
-					const bearers: string[] = [];
-					for (let i = 0; i < 5; i++) bearers.push(await mint());
+					const bearers = await crowd(5);
 					const callers = bearers.slice(0, 4).map(() => new AbortController());
 					outstanding = bearers
 						.slice(0, 4)
@@ -4399,8 +4477,7 @@ try {
 				}
 				issuerFault = false;
 				// All four places are free: four wait again, and no more.
-				const bearers: string[] = [];
-				for (let i = 0; i < 5; i++) bearers.push(await mint());
+				const bearers = await crowd(5);
 				issuerFault = "stall-decision";
 				outstanding = bearers.slice(0, 4).map((bearer) => ask(bearer));
 				await sleep(300);
@@ -4611,6 +4688,768 @@ try {
 				"no claim or token is echoed",
 			);
 		},
+	);
+
+	// ---- One person cannot fill the Gateway ----------------------------------
+
+	const callerFull = async (response: Response, name: string) => {
+		assert.equal(response.headers.get("retry-after"), "1", name);
+		assert.match(response.headers.get("x-request-id") ?? "", /^[0-9a-f-]{36}$/);
+		await refusal(response, 429, "caller_capacity", name);
+	};
+	/** A reply that has begun and never ends by itself. */
+	const openStream = async (
+		via: typeof gw,
+		bearer: string,
+		signal?: AbortSignal,
+	) => {
+		nextUpstream = new ReadableStream<Uint8Array>({
+			start: (c) =>
+				c.enqueue(
+					new TextEncoder().encode(
+						messagesWire.slice(0, messagesWire.indexOf("\n\n") + 2),
+					),
+				),
+		});
+		const response = await messagesRequest({ bearer }, acmeOrg, via, {
+			signal,
+		});
+		if (response.status !== 200) nextUpstream = undefined;
+		return response;
+	};
+	const close = (responses: Response[]) =>
+		Promise.all(
+			responses.map((response) =>
+				response.body?.locked ? undefined : response.body?.cancel(),
+			),
+		);
+	/** A request whose body stops halfway: it has its place and keeps it. */
+	const stuck = async (
+		via: typeof gw,
+		path: string,
+		headers: Headers2,
+		signal?: AbortSignal,
+	) => {
+		const body = slowBody(JSON.stringify({ stuck: true }));
+		const response = via.handler(
+			new Request(`${gatewayOrigin}${path}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...headers },
+				body: body.body,
+				signal,
+			}),
+		);
+		await Promise.race([
+			body.taken,
+			response.then(({ status }) => {
+				throw new Error(`${path} did not wait for its body: ${status}`);
+			}),
+		]);
+		return { response, release: body.release };
+	};
+	const alice = (bearer: string, org = "acme") => ({
+		authorization: `Bearer ${bearer}`,
+		"x-stellarc-org": org,
+	});
+	/** Asks for a place and gives it back: this admits no run. */
+	const listModels = async (via: typeof gw, bearer: string) => {
+		const response = await via.handler(
+			new Request(`${gatewayOrigin}/v1/models`, { headers: alice(bearer) }),
+		);
+		await response.text();
+		return response.status;
+	};
+
+	await check(
+		"one-person-at-every-limit-leaves-room-for-another-and-for-a-static-credential",
+		async () => {
+			const fair = await gatewayApp(gatewayEnv, { issuerFetch });
+			const streams: Response[] = [];
+			const waiting: Awaited<ReturnType<typeof stuck>>[] = [];
+			try {
+				// Four places with two tokens in two orgs: two principals here, but
+				// one person.
+				const [one, two] = [await mint(), await mint()];
+				for (const bearer of [one, two])
+					streams.push(await openStream(fair, bearer));
+				for (const response of streams) assert.equal(response.status, 200);
+				for (const bearer of [one, two])
+					waiting.push(
+						await stuck(fair, "/v1/messages", alice(bearer, "beta")),
+					);
+				const before = {
+					calls: calls(),
+					sends: countSends(),
+					runs: await countRuns(),
+					denies: await countDenies(),
+				};
+				for (const [name, bearer, org] of [
+					["the first token", one, "acme"],
+					["the second token, the other org", two, "beta"],
+					["a token never seen", await mint(), "acme"],
+				] as const)
+					await callerFull(
+						await messagesRequest({ bearer }, { "x-stellarc-org": org }, fair),
+						name,
+					);
+				await callerFull(
+					await messagesRequest({ apiKey: one }, acmeOrg, fair),
+					"the same token as an API key",
+				);
+				for (const [path, method] of [
+					["/mcp", "POST"],
+					["/v1/models", "GET"],
+				])
+					await callerFull(
+						await fair.handler(
+							new Request(`${gatewayOrigin}${path}`, {
+								method,
+								headers: alice(one),
+							}),
+						),
+						path,
+					);
+				// And as somebody else, by name only: no body is waited for.
+				for (let i = 0; i < 3; i++)
+					assert.equal(
+						(
+							await fair.handler(
+								new Request(`${gatewayOrigin}/api/auth/sign-out`, {
+									method: "POST",
+									headers: { origin: gatewayOrigin },
+									body: slowBody("{}").body,
+								}),
+							)
+						).status,
+						200,
+					);
+				assert.deepEqual(
+					{
+						calls: calls(),
+						sends: countSends(),
+						runs: await countRuns(),
+						denies: await countDenies(),
+					},
+					before,
+					"a refusal for being full asks, sends, runs and records nothing",
+				);
+				// Eight more of their tokens and another person's request arrive
+				// together: four places are held, and none of the eight takes one.
+				const crowded = await Promise.all(
+					Array.from({ length: 8 }, () => mint()),
+				);
+				const dora = await userToken(gateway, "dora");
+				assert.deepEqual(
+					await Promise.all(
+						[...crowded, dora].map((bearer) => listModels(fair, bearer)),
+					),
+					[...crowded.map(() => 429), 200],
+				);
+				// Everyone else, for the first time, while all of that is held.
+				await admitted(
+					await messagesRequest(
+						{ bearer: await userToken(gateway, "dora") },
+						acmeOrg,
+						fair,
+					),
+					"another person's first call",
+				);
+				await admitted(
+					await messagesRequest({ bearer: agentKey.raw }, {}, fair),
+					"a static credential",
+				);
+			} finally {
+				await close(streams);
+				for (const { release } of waiting) release();
+				await Promise.all(waiting.map(({ response }) => response));
+				await fair.dispose();
+			}
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"a-burst-of-one-caller-leaves-room-for-the-request-behind-it",
+		async () => {
+			const burst = await gatewayApp(gatewayEnv, { issuerFetch });
+			try {
+				const dora = await userToken(gateway, "dora");
+				const one = await mint();
+				for (const bearer of [one, dora])
+					assert.equal(await listModels(burst, bearer), 200, "warm");
+				for (const bearer of [one, agentKey.raw]) {
+					// All nine are here before any has been looked at.
+					const all = await Promise.all([
+						...Array.from({ length: 8 }, () => listModels(burst, bearer)),
+						listModels(burst, dora),
+					]);
+					assert.deepEqual(all, [200, 200, 200, 200, 429, 429, 429, 429, 200]);
+				}
+				// Eight tokens of one person: each looks like someone else until it
+				// is verified. Four places, two of them with a question.
+				const denies = await countDenies();
+				const tokens = await Promise.all(
+					Array.from({ length: 8 }, () => mint()),
+				);
+				const all = await Promise.all(
+					tokens.map((bearer) => listModels(burst, bearer)),
+				);
+				assert.deepEqual(all.sort(), [200, 200, 429, 429, 429, 429, 503, 503]);
+				assert.equal(
+					await countDenies(),
+					denies + 2,
+					"only what stellarc-auth could not answer is recorded",
+				);
+			} finally {
+				await burst.dispose();
+			}
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"a-place-comes-back-however-the-request-ends",
+		async () => {
+			const fair = await gatewayApp(gatewayEnv, { issuerFetch });
+			const { finish, authorize } = fair.store;
+			const bearer = await mint();
+			const ask = (body: string, more: Headers2 = {}, signal?: AbortSignal) =>
+				fair.handler(
+					new Request(`${gatewayOrigin}/v1/messages`, {
+						method: "POST",
+						headers: {
+							...alice(bearer),
+							"content-type": "application/json",
+							...more,
+						},
+						body,
+						signal,
+					}),
+				);
+			const upstreamOnce = (body: () => ReadableStream<Uint8Array>) => {
+				nextUpstream = body();
+			};
+			const ways: Record<string, () => Promise<number | string>> = {
+				"answered to the end": async () => {
+					const response = await messagesRequest({ bearer }, acmeOrg, fair);
+					assert.match(await response.text(), /message_stop/);
+					return response.status;
+				},
+				"the reader stops": async () => {
+					const response = await openStream(fair, bearer);
+					await response.body?.cancel();
+					return response.status;
+				},
+				"disconnected during the answer": async () => {
+					const caller = new AbortController();
+					const response = await openStream(fair, bearer, caller.signal);
+					caller.abort();
+					return response.status;
+				},
+				"disconnected during the body": async () => {
+					const caller = new AbortController();
+					const sending = await stuck(
+						fair,
+						"/v1/messages",
+						alice(bearer),
+						caller.signal,
+					);
+					caller.abort();
+					return (await sending.response).status;
+				},
+				"disconnected while the issuer is asked": async () => {
+					stallFor = "alice";
+					const caller = new AbortController();
+					const asked = issuerCalls.decision;
+					const pending = messagesRequest(
+						{ bearer: await mint() },
+						acmeOrg,
+						fair,
+						{ signal: caller.signal },
+					);
+					while (issuerCalls.decision === asked) await sleep(5);
+					caller.abort();
+					stallFor = undefined;
+					return (await pending).status;
+				},
+				"a body that is no JSON": async () => (await ask("{")).status,
+				"a body that is too large": async () =>
+					(await ask("{}", { "content-length": String(33 * 1024 * 1024) }))
+						.status,
+				"a body that breaks off": async () =>
+					(
+						await fair.handler(
+							new Request(`${gatewayOrigin}/v1/messages`, {
+								method: "POST",
+								headers: alice(bearer),
+								body: new ReadableStream({
+									pull: (c) => c.error(new Error("gone")),
+								}),
+							}),
+						)
+					).status,
+				"the issuer refuses": async () => {
+					decisionAnswer = { status: 403, error: "not_a_member", left: 1 };
+					const response = await messagesRequest(
+						{ bearer: await mint() },
+						acmeOrg,
+						fair,
+					);
+					return response.status;
+				},
+				"the upstream breaks off": async () => {
+					upstreamOnce(
+						() =>
+							new ReadableStream({
+								pull: (c) => c.error(new Error("upstream gone")),
+							}),
+					);
+					const response = await messagesRequest({ bearer }, acmeOrg, fair);
+					await response.text().catch(() => {});
+					return response.status;
+				},
+				"the upstream cannot be reached": async () => {
+					const before = globalThis.fetch;
+					globalThis.fetch = (() =>
+						Promise.reject(
+							new Error("unreachable"),
+						)) as unknown as typeof fetch;
+					try {
+						return (await messagesRequest({ bearer }, acmeOrg, fair)).status;
+					} finally {
+						globalThis.fetch = before;
+					}
+				},
+				"the upstream answers 500": async () => {
+					const before = globalThis.fetch;
+					globalThis.fetch = (() =>
+						Promise.resolve(
+							new Response("down", { status: 500 }),
+						)) as unknown as typeof fetch;
+					try {
+						return (await messagesRequest({ bearer }, acmeOrg, fair)).status;
+					} finally {
+						globalThis.fetch = before;
+					}
+				},
+				"the handler crashes at once": async () => {
+					fair.store.authorize = () => {
+						throw new TypeError("a bug");
+					};
+					return (await messagesRequest({ bearer }, acmeOrg, fair)).status;
+				},
+				"the handler crashes once the run is admitted": async () => {
+					let runId: string | undefined;
+					fair.store.authorize = async (...args) => {
+						const admitted = await authorize(...args);
+						runId = admitted.runId ?? runId;
+						if (runId && !admitted.runId) throw new TypeError("a bug");
+						return admitted;
+					};
+					const { status } = await messagesRequest({ bearer }, acmeOrg, fair);
+					assert.ok(runId, "the run was admitted");
+					return status;
+				},
+				"the end of the run cannot be recorded": async () => {
+					fair.store.finish = async (id, outcome) => {
+						await finish(id, outcome).catch(() => {});
+						throw new Error("database gone");
+					};
+					const response = await messagesRequest({ bearer }, acmeOrg, fair);
+					await response.text().catch(() => {});
+					return response.status;
+				},
+			};
+			// A stream settles a moment after its reader has gone; a place that
+			// never comes back refuses for good.
+			const placeFree = async (name: string) => {
+				const until = Date.now() + 3000;
+				while ((await listModels(fair, bearer)) === 429) {
+					assert.ok(Date.now() < until, `${name}: its place never came back`);
+					await sleep(20);
+				}
+			};
+			const streams: Response[] = [];
+			try {
+				for (let i = 0; i < 3; i++)
+					streams.push(await openStream(fair, bearer));
+				for (const response of streams) assert.equal(response.status, 200);
+				const ended: string[] = [];
+				for (const [name, run] of Object.entries(ways)) {
+					const status = await run().finally(() => {
+						fair.store.authorize = authorize;
+						fair.store.finish = finish;
+						decisionAnswer = undefined;
+					});
+					assert.notEqual(status, 429, `${name}: it had the fourth place`);
+					await placeFree(name);
+					const fourth = await openStream(fair, bearer);
+					assert.equal(fourth.status, 200, `${name}: a fourth again`);
+					// Exactly one place came back, not two.
+					await callerFull(await openStream(fair, bearer), name);
+					await fourth.body?.cancel();
+					await placeFree(`the stream after ${name}`);
+					ended.push(`${name} ${status}`);
+				}
+				console.log(`     ${ended.join(", ")}`);
+			} finally {
+				await close(streams);
+				await fair.dispose();
+			}
+			// The deadline ends four that hang, and four fit again.
+			const hasty = await gatewayApp(gatewayEnv, {
+				issuerFetch,
+				requestDeadlineMs: 700,
+			});
+			try {
+				assert.equal(await listModels(hasty, bearer), 200, "warm");
+				for (let round = 1; round <= 2; round++) {
+					const hanging = await Promise.all(
+						Array.from({ length: 4 }, () =>
+							stuck(hasty, "/v1/messages", alice(bearer)),
+						),
+					);
+					await callerFull(
+						await messagesRequest({ bearer }, acmeOrg, hasty),
+						`round ${round}: a fifth`,
+					);
+					for (const { response } of hanging)
+						await refusal(
+							await response,
+							408,
+							"request_deadline",
+							`round ${round}`,
+						);
+					for (const { release } of hanging) release();
+				}
+			} finally {
+				await hasty.dispose();
+			}
+		},
+		60000,
+		"s3",
+	);
+
+	await check(
+		"one-person-asks-two-questions-at-once-and-their-refusals-leave-the-breaker-closed",
+		async () => {
+			const fair = await gatewayApp(gatewayEnv, { issuerFetch });
+			const caller = new AbortController();
+			let outstanding: Promise<Response>[] = [];
+			const others = [
+				await userToken(gateway, "dora"),
+				await userToken(gateway, "dora"),
+			];
+			try {
+				await admitted(
+					await messagesRequest({ bearer: await mint() }, acmeOrg, fair),
+					"warm",
+				);
+				stallFor = "alice";
+				const asked = issuerCalls.decision;
+				const [one, two] = [await mint(), await mint()];
+				// Two questions, one of them for two requests.
+				outstanding = [one, one, two].map((bearer) =>
+					messagesRequest({ bearer }, acmeOrg, fair, {
+						signal: caller.signal,
+					}),
+				);
+				while (issuerCalls.decision < asked + 2) await sleep(5);
+				const before = calls();
+				for (let i = 1; i <= 10; i++)
+					await refusal(
+						await messagesRequest({ bearer: await mint() }, acmeOrg, fair),
+						503,
+						"issuer_unavailable",
+						`a third question, refusal ${i}`,
+					);
+				assert.deepEqual(calls(), before, "the issuer was not asked");
+				await admitted(
+					await messagesRequest({ bearer: others[0] }, acmeOrg, fair),
+					"another person's first call",
+				);
+				await admitted(
+					await messagesRequest({ bearer: agentKey.raw }, {}, fair),
+					"a static credential",
+				);
+				// And ten for having no place left.
+				outstanding.push(
+					messagesRequest({ bearer: two }, acmeOrg, fair, {
+						signal: caller.signal,
+					}),
+				);
+				await sleep(50);
+				for (let i = 1; i <= 10; i++)
+					await callerFull(
+						await messagesRequest({ bearer: await mint() }, acmeOrg, fair),
+						`a fifth request, refusal ${i}`,
+					);
+				const cold = issuerCalls.decision;
+				await admitted(
+					await messagesRequest({ bearer: others[1] }, acmeOrg, fair),
+					"the breaker is closed",
+				);
+				assert.equal(issuerCalls.decision, cold + 1, "the issuer was asked");
+				// Leaving is not the issuer failing either, and gives both back.
+				caller.abort();
+				for (const response of await Promise.all(outstanding))
+					await refusal(response, 408, "request_deadline", "left");
+				stallFor = undefined;
+				await Promise.all(
+					[await mint(), await mint()].map(async (bearer) =>
+						admitted(
+							await messagesRequest({ bearer }, acmeOrg, fair),
+							"both questions are free again",
+						),
+					),
+				);
+			} finally {
+				caller.abort();
+				await Promise.allSettled(outstanding);
+				await fair.dispose();
+			}
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"a-flood-of-strangers-at-the-issuer-leaves-the-gateway-working",
+		async () => {
+			// Once, its machine token has gone bad on the way.
+			let spoil = false;
+			const fair = await gatewayApp(gatewayEnv, {
+				issuerFetch: (input, init) => {
+					const headers = new Headers(init?.headers);
+					if (spoil && String(input).endsWith("/v1/decisions/authorization")) {
+						spoil = false;
+						headers.set(
+							"authorization",
+							`Bearer ${tamper((headers.get("authorization") ?? "").slice(7))}`,
+						);
+					}
+					return issuerFetch(input, { ...init, headers });
+				},
+			});
+			const people = [
+				await mint(),
+				await userToken(gateway, "dora"),
+				await mint(),
+				await userToken(gateway, "dora"),
+			];
+			const flood = floodIssuer();
+			try {
+				await flood.full();
+				// Nothing is cached: the keys, a machine token and each decision
+				// are asked for now.
+				const [jwks, token, decision] = calls();
+				for (const bearer of people.slice(0, 3))
+					await admitted(
+						await messagesRequest({ bearer }, acmeOrg, fair),
+						"a first call",
+					);
+				assert.deepEqual(calls(), [jwks + 1, token + 1, decision + 3]);
+				// A token refused is a 401 even now, so it gets a new one.
+				spoil = true;
+				await admitted(
+					await messagesRequest({ bearer: people[3] }, acmeOrg, fair),
+					"a call after its own token went bad",
+				);
+				assert.deepEqual(calls(), [jwks + 1, token + 2, decision + 5]);
+				// Theirs last minutes, so people get new ones during a flood too.
+				await admitted(
+					await messagesRequest(
+						{ bearer: await userToken(gateway, "dora") },
+						acmeOrg,
+						fair,
+					),
+					"a call with a token from during the flood",
+				);
+				await flood.full();
+			} finally {
+				await flood.end();
+				await fair.dispose();
+			}
+		},
+		60000,
+		"s3",
+	);
+
+	await check(
+		"one-persons-tokens-leave-room-while-the-keys-are-fetched",
+		async () => {
+			const cold = await gatewayApp(gatewayEnv, { issuerFetch });
+			const keys = Promise.withResolvers<void>();
+			let outstanding: Promise<Response>[] = [];
+			try {
+				const fetched = issuerCalls.jwks;
+				jwksGate = keys.promise;
+				// One at a time, so that each finds the ones before it waiting.
+				const first = await mint();
+				outstanding = [first, await mint()].map((bearer) =>
+					messagesRequest({ bearer }, acmeOrg, cold),
+				);
+				while (issuerCalls.jwks === fetched) await sleep(5);
+				for (let i = 1; i <= 2; i++)
+					await refusal(
+						await messagesRequest({ bearer: await mint() }, acmeOrg, cold),
+						503,
+						"issuer_unavailable",
+						`one person's request ${i + 2} for the keys`,
+					);
+				const dora = messagesRequest(
+					{ bearer: await userToken(gateway, "dora") },
+					acmeOrg,
+					cold,
+				);
+				await admitted(
+					await messagesRequest({ bearer: agentKey.raw }, {}, cold),
+					"a static credential meanwhile",
+				);
+				keys.resolve();
+				await admitted(await dora, "another person's first call");
+				for (const response of await Promise.all(outstanding))
+					await admitted(response, "the two that waited");
+				assert.equal(issuerCalls.jwks, fetched + 1, "one fetch for all");
+			} finally {
+				keys.resolve();
+				await Promise.allSettled(outstanding);
+				await cold.dispose();
+			}
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"one-persons-mcp-sessions-count-together-in-every-org",
+		async () => {
+			const mcp = async (
+				bearer: string,
+				org: string,
+				method: string,
+				session?: string,
+			) => {
+				const response = await gw.handler(
+					new Request(`${gatewayOrigin}/mcp`, {
+						method: "POST",
+						headers: {
+							...alice(bearer, org),
+							accept: "application/json, text/event-stream",
+							"mcp-protocol-version": "2025-11-25",
+							"content-type": "application/json",
+							...(session ? { "mcp-session-id": session } : {}),
+						},
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: 1,
+							method,
+							params: session
+								? {}
+								: {
+										protocolVersion: "2025-11-25",
+										capabilities: {},
+										clientInfo: { name: "issuer-fixture", version: "1" },
+									},
+						}),
+					}),
+				);
+				await response.text();
+				return response;
+			};
+			const bearer = await mint();
+			const open = async (org: string) => {
+				const response = await mcp(bearer, org, "initialize");
+				assert.equal(response.status, 200);
+				return response.headers.get("mcp-session-id") ?? "";
+			};
+			const both = ["gateway:llm:stream", "gateway:mcp:status"];
+			await apps.setCeiling("owner-user", "beta", both);
+			await apps.setRoleGrants("owner-user", "beta", "engineer", both);
+			const first = await open("acme");
+			for (let i = 1; i < 100; i++) await open("beta");
+			const again = () => mcp(bearer, "acme", "tools/list", first);
+			assert.equal((await again()).status, 200, "a hundred fit");
+			for (let i = 0; i < 100; i++) await open("beta");
+			assert.equal((await again()).status, 404, "a hundred newer ones");
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"a-persons-approval-decision-is-judged-after-its-body-and-records-nothing-before",
+		async () => {
+			await create(bootstrap, "user", {
+				id: "gail",
+				name: "Gail",
+				email: "gail@identity.invalid",
+				emailVerified: true,
+				createdAt: now,
+				updatedAt: now,
+			});
+			await create(bootstrap, "member", {
+				organizationId: "acme",
+				userId: "gail",
+				role: "engineer",
+				createdAt: now,
+			});
+			await owner.unsafe(toolApprovalSchema);
+			await owner`GRANT SELECT,INSERT,UPDATE ON gw_tool_approval TO gateway_runtime`;
+			const deciding = await gatewayApp(
+				{
+					...gatewayEnv,
+					GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
+				},
+				{ issuerFetch, issuerDecisionTtlMs: 1 },
+			);
+			const decide = (bearer: string, body: BodyInit) =>
+				deciding.handler(
+					new Request(
+						`${gatewayOrigin}/v1/approvals/00000000-0000-4000-8000-000000000000/decide`,
+						{
+							method: "POST",
+							headers: {
+								...alice(bearer),
+								"content-type": "application/json",
+							},
+							body,
+						},
+					),
+				);
+			const recorded = async () =>
+				(
+					await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind LIKE 'principal.%' OR kind='call.deny'`
+				)[0].n;
+			try {
+				const gail = await userToken(gateway, "gail");
+				const before = await recorded();
+				await refusal(await decide(gail, "{}"), 400, "invalid_action", "{}");
+				assert.equal(await recorded(), before, "nothing is recorded");
+				const cancel = JSON.stringify({ action: "cancel" });
+				await refusal(await decide(gail, cancel), 404, "not_found", "unknown");
+				// They lose their access while the body is on its way.
+				const slow = slowBody(cancel);
+				const pending = decide(gail, slow.body);
+				await slow.taken;
+				await sleep(20);
+				decisionAnswer = { status: 403, error: "not_a_member", left: 1 };
+				slow.release();
+				await refusal(await pending, 403, "issuer_decision_denied", "slow");
+				// A token nobody signed is refused without its body.
+				const denies = await countDenies();
+				const forged = await decide(tamper(gail), slowBody(cancel).body);
+				assert.equal(forged.status, 401);
+				await forged.text();
+				assert.equal(await countDenies(), denies + 1, "and recorded");
+			} finally {
+				await deciding.dispose();
+			}
+		},
+		20000,
+		"s3",
 	);
 
 	// ---- The kernel, a second App of the same issuer (ADR 0018 step 8) ----
@@ -5359,6 +6198,27 @@ try {
 				await settings({ sign_out: "all" });
 				// As it was when this one signed in.
 				await ends(await only.signOut(), "app", APP_ONLY);
+
+				// While strangers hold every place of theirs at Stellarc Auth, nobody
+				// gets to its sign-in page; everyone signed in here goes on, and so
+				// does a sign-in that is past it.
+				const calm = await as("bea");
+				await calm.signIn();
+				const past = await as("bea");
+				const landed = await past.begin();
+				const flood = floodIssuer();
+				try {
+					await flood.full();
+					tokens.resetCaches();
+					await expect(await calm.read(), 200);
+					await expect(await calm.send("/auth/session"), 200);
+					await expect(await past.land(landed), 303);
+					await expect(await past.read(), 200);
+					await ends(await calm.signOut(), "all");
+					await flood.full();
+				} finally {
+					await flood.end();
+				}
 
 				// An answer about someone else is no answer.
 				const mixed = await as("bea");

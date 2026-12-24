@@ -83,6 +83,16 @@ const SESSION_REASONS = new Set([
 	"token_already_used",
 ]);
 
+/** Who a token says it is for. Nobody has checked it: never authority. */
+export const claimedSubject = (token: string): string | undefined => {
+	try {
+		const { sub } = decodeJwt(token);
+		return typeof sub === "string" ? sub : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
 const isStrings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((item) => typeof item === "string");
 
@@ -600,9 +610,21 @@ export function issuerTokens(
 	let keyWaits = 0;
 	/** A place while the keys are fetched. That is one call, shared by everyone
 	 * waiting on it, and nobody knows yet who sent the token. So where people
-	 * queue, these wait apart: a flood of made-up tokens takes no one's turn. */
-	const enterForKeys = (): (() => void) => {
-		if (!limits.queued) return enter().release;
+	 * queue, these wait apart: a flood of made-up tokens takes no one's turn.
+	 * Elsewhere each counts for the name it gives, so that one person's tokens
+	 * leave room for another's, and apart from that person: a made-up token must
+	 * not refuse their questions. It can refuse their wait here, for as long as
+	 * the one call takes. */
+	const enterForKeys = (claimed: string | undefined): (() => void) => {
+		if (!limits.queued) {
+			if (claimed === undefined) return enter().release;
+			const name = `claimed:${claimed}`;
+			// That person's questions count here, so that the two together leave
+			// room for others; this wait does not count against theirs.
+			const held = (people.get(claimed) ?? 0) + (people.get(name) ?? 0);
+			if (held >= limits.perPerson) throw unavailable();
+			return enter(name).release;
+		}
 		if (probing || Date.now() < openUntil || keyWaits >= limits.queued)
 			throw unavailable();
 		keyWaits++;
@@ -640,9 +662,6 @@ export function issuerTokens(
 					flights.delete(key);
 				}
 	};
-	// ponytail: the Gateway sets no limit per person. Decisions are shared per
-	// (token, org), but one subject can still hold all four places with distinct
-	// tokens or orgs; set `perPerson` there before real traffic.
 	/** One question about a person, shared by everyone who asks it meanwhile. */
 	const share = <T>(
 		flights: Map<string, Flight<T>>,
@@ -872,6 +891,7 @@ export function issuerTokens(
 		token: string,
 		orgHeader: string | undefined,
 		signal?: AbortSignal,
+		named?: (subject: string) => void,
 	): Promise<VerifiedIdentity> {
 		if (orgHeader !== undefined && !ORG.test(orgHeader))
 			throw new Denied(400, "invalid_org");
@@ -893,8 +913,9 @@ export function issuerTokens(
 			}
 			if (typeof kid !== "string" || !kid) throw invalid();
 			const known = keys.jwks()?.keys.some((key) => key.kid === kid);
-			if (!keys.fresh || (!known && !keys.coolingDown))
-				releaseKeys = enterForKeys();
+			if (!keys.fresh || (!known && !keys.coolingDown)) {
+				releaseKeys = enterForKeys(claimedSubject(token));
+			}
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 			try {
 				const currentDate = options.verifyDate?.();
@@ -941,6 +962,7 @@ export function issuerTokens(
 				!payload.jti
 			)
 				throw invalid();
+			named?.(payload.sub);
 			let org = orgHeader;
 			if (!org) {
 				const entries = Array.isArray(payload.orgs)
@@ -978,13 +1000,16 @@ export function issuerTokens(
 	}
 
 	return {
+		/** `named` is told whose token it is once that is verified, before the
+		 * decision is asked for. It may refuse with `Denied`. */
 		async admit(
 			token: string,
 			orgHeader?: string,
 			signal?: AbortSignal,
+			named?: (subject: string) => void,
 		): Promise<VerifiedIdentity> {
 			try {
-				return await admitUnchecked(token, orgHeader, signal);
+				return await admitUnchecked(token, orgHeader, signal, named);
 			} catch (error) {
 				return failure(error instanceof Denied ? error : unavailable());
 			}

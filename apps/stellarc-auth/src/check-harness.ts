@@ -295,7 +295,13 @@ export async function authorize(
 		...options.query,
 	}).toString();
 	const r = await call("GET", `${url.pathname}${url.search}`, {
-		headers: { cookie: session },
+		// An app on another site sends the browser here.
+		headers: {
+			cookie: session,
+			"sec-fetch-site": "cross-site",
+			"sec-fetch-mode": "navigate",
+			"sec-fetch-dest": "document",
+		},
 	});
 	await expect(r, 302);
 	const location = r.headers.get("location");

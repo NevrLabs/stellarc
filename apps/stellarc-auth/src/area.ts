@@ -69,7 +69,7 @@ export type Ask = {
 	 * under a deadline. */
 	body: () => Promise<Record<string, unknown>>;
 	/** A form of at most 16 KiB, or the route's `body` and `types`, read under
-	 * the same deadline. */
+	 * a shorter deadline. */
 	form: () => Promise<URLSearchParams>;
 };
 

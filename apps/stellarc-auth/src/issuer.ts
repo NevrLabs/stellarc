@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
+import { constantTimeEqual, makeSignature } from "better-auth/crypto";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
@@ -55,6 +56,7 @@ const SECURITY = {
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
 };
+const UNFRAMED = { "content-security-policy": "frame-ancestors 'none'" };
 /** The only paths that reach Better Auth. Everything else is 404: no
  * sign-up, Better Auth's own sign-in (the issuer's page is `/v1/sign-in`),
  * session JWT (`/token`), client or resource CRUD, dynamic client
@@ -132,6 +134,11 @@ export function stellarcIssuer(config: {
 			},
 		},
 		trustedOrigins: [origin],
+		// Better Auth would turn its own on in production. It counts by
+		// `x-forwarded-for`: without that header everyone shares 20 token
+		// requests a minute, and whoever sets it has no limit. `places.ts` keeps
+		// strangers from Apps; requests per address are the proxy's to limit.
+		rateLimit: { enabled: false },
 		advanced: {
 			// `__Host-`: no other host under the same domain can plant this
 			// cookie. Better Auth would put `__Secure-` in front of it, which
@@ -213,9 +220,29 @@ export function stellarcIssuer(config: {
 				status: 403,
 				headers: SECURITY,
 			});
+		const authorizing = url.pathname === `${BASE}/oauth2/authorize`;
+		// Only as a page: as a picture, a frame or a script's request, another
+		// host under the same domain could use it with the person's session. A
+		// redirect from any site, a reload and a restored tab are page loads too.
+		// Each header counts only when sent: older browsers know neither. A page
+		// loaded ahead, which nobody sees, is not one; the browser loads it again.
+		const { headers } = request;
+		if (
+			authorizing &&
+			(headers.has("sec-purpose") ||
+				(headers.get("sec-fetch-dest") ?? "document") !== "document" ||
+				(headers.get("sec-fetch-mode") ?? "navigate") !== "navigate")
+		)
+			return Response.json(
+				{ error: "page_load_required" },
+				{ status: 403, headers: { ...SECURITY, ...UNFRAMED } },
+			);
 		const response = await auth.handler(request);
 		const secured = new Response(response.body, response);
-		for (const [key, value] of Object.entries(SECURITY))
+		for (const [key, value] of Object.entries({
+			...SECURITY,
+			...(authorizing ? UNFRAMED : {}),
+		}))
 			secured.headers.set(key, value);
 		return secured;
 	}
@@ -246,5 +273,31 @@ export function stellarcIssuer(config: {
 		return payload;
 	}
 
-	return { auth, handler, verifyAccessToken };
+	/** The session a request's cookie names, when this issuer signed it. The
+	 * session may have ended: this decides whose place a request takes, without
+	 * asking the database, and nothing else. Only what looks like a session's
+	 * token: the provider signs every visitor's authorize request with the same
+	 * secret, and that must not pass for one. */
+	async function signedSession(request: Request) {
+		const sent = request.headers
+			.get("cookie")
+			?.split("; ")
+			.find((cookie) => cookie.startsWith(`${SESSION_COOKIE}=`))
+			?.slice(SESSION_COOKIE.length + 1);
+		if (!sent) return undefined;
+		try {
+			const value = decodeURIComponent(sent);
+			const dot = value.lastIndexOf(".");
+			const token = value.slice(0, Math.max(dot, 0));
+			const signature = await makeSignature(token, config.secret);
+			return /^[A-Za-z0-9]{32}$/.test(token) &&
+				constantTimeEqual(value.slice(dot + 1), signature)
+				? token
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	return { auth, handler, verifyAccessToken, signedSession };
 }

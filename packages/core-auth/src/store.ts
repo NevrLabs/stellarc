@@ -43,6 +43,14 @@ export class Denied extends Error {
 		super(reason);
 	}
 }
+/** A lost connection or a lock wait that ran out rolls everything back, also
+ * what had been decided. One more try; not after a refusal. Only for work that
+ * may run twice, because the first commit may have arrived. */
+export const twice = <A>(work: () => Promise<A>): Promise<A> =>
+	work().catch((error) => {
+		if (error instanceof Denied && error.status < 500) throw error;
+		return work();
+	});
 const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 export const gatewaySchema = `
 CREATE TABLE IF NOT EXISTS gw_installation(id uuid PRIMARY KEY);
@@ -133,6 +141,7 @@ export function gatewayStore(
 	);
 	// ponytail: one short global authorization lock; shard by org after measured contention.
 	// Every grant/policy/credential mutation and admission uses this lock. Never hold it over I/O.
+	// It also hides that approvals lock gw_audit_state before gw_run and finish() the reverse: agree first.
 	async function audit(
 		tx: AdmissionQuery,
 		org: string,
@@ -248,6 +257,9 @@ export function gatewayStore(
 				}
 			: null;
 	}
+	/** Who a static credential belongs to, before anything is asked of it.
+	 * Records nothing: a refusal is `authorize`'s to give and to record. */
+	const holder = (raw: string) => transaction((tx) => credential(tx, raw));
 	async function fromHuman(id: string) {
 		return transaction(async (tx) => {
 			const p = await principal(tx, id);
@@ -721,22 +733,53 @@ export function gatewayStore(
 		});
 	}
 	// Caller must use this store's advisory-locked transaction. Records the
-	// terminal outcome a run will take, so a crash before `finish` cannot turn a
-	// decided outcome into a lease-expiry interruption.
-	async function chooseTerminal(
-		tx: AdmissionQuery,
+	// outcome a run will take and closes it, in that one transaction: a decided
+	// run that is still open is visible to admission only when closing it really
+	// failed. That failure is returned, not thrown, so the caller's transaction
+	// commits the decision alone and `recover` closes the run with it.
+	async function closeRun(
+		tx: TransactionSql,
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
-	) {
-		const [run] =
-			await tx`SELECT outcome,terminal_choice FROM gw_run WHERE id=${id} FOR UPDATE`;
+	): Promise<{ failure?: unknown }> {
+		await requireLock(tx);
+		const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
 		if (!run) throw new Denied(404, "run_not_found");
 		if (
 			(run.terminal_choice && run.terminal_choice !== outcome) ||
 			(run.outcome !== "running" && run.outcome !== outcome)
 		)
 			throw new Denied(409, "run_already_finished");
+		if (run.outcome !== "running") return {};
 		await tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND terminal_choice IS NULL`;
+		try {
+			await tx.savepoint(async (closing) => {
+				await audit(
+					closing,
+					run.org,
+					`call.${outcome}`,
+					run.actor,
+					run.subject,
+					run.request,
+					run.trace,
+					{
+						run: id,
+						action: run.action,
+						delegation: run.delegation ?? "",
+						usage: "unavailable",
+						...(outcome === "interrupted" ? { externalEffect: "unknown" } : {}),
+					},
+					true,
+				);
+				await closing`UPDATE gw_run SET outcome=${outcome},ended_at=clock_timestamp() WHERE id=${id}`;
+			});
+			return {};
+		} catch (failure) {
+			// Throws if the transaction did not survive: PostgreSQL would answer
+			// its commit with a silent rollback.
+			await tx`SELECT 1`;
+			return { failure };
+		}
 	}
 	const requireLock = async (tx: AdmissionQuery) => {
 		// bigint advisory key: classid 0, objid = the key, objsubid 1.
@@ -826,35 +869,12 @@ export function gatewayStore(
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
 	) {
-		// Persist the decision independently of the audit append. No success is
-		// published until the second transaction commits; recovery retains intent.
-		await transaction((tx) => chooseTerminal(tx, id, outcome));
-		return transaction(async (tx) => {
-			const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
-			if (!run) throw new Denied(404, "run_not_found");
-			if (run.outcome !== "running") {
-				if (run.outcome !== outcome)
-					throw new Denied(409, "run_already_finished");
-				return;
-			}
-			await audit(
-				tx,
-				run.org,
-				`call.${outcome}`,
-				run.actor,
-				run.subject,
-				run.request,
-				run.trace,
-				{
-					run: id,
-					action: run.action,
-					delegation: run.delegation ?? "",
-					usage: "unavailable",
-					...(outcome === "interrupted" ? { externalEffect: "unknown" } : {}),
-				},
-				true,
+		// No success is published until the closing has committed.
+		return withAuditGap(async () => {
+			const closed = await twice(() =>
+				transaction((tx) => closeRun(tx, id, outcome)),
 			);
-			await tx`UPDATE gw_run SET outcome=${outcome},ended_at=clock_timestamp() WHERE id=${id}`;
+			if ("failure" in closed) throw closed.failure;
 		});
 	}
 	async function recover() {
@@ -906,6 +926,7 @@ export function gatewayStore(
 		bootstrap,
 		human,
 		fromHuman,
+		holder,
 		createAgent,
 		issue,
 		revoke,
@@ -914,7 +935,7 @@ export function gatewayStore(
 		recheckRun,
 		recheckAuthority,
 		startRunInTransaction,
-		chooseTerminal,
+		closeRun,
 		finish,
 		recover,
 		securityEvent,

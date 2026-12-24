@@ -198,7 +198,9 @@ A person who is removed or banned loses access within about a minute, as today.
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
-  signed in. Limits per address belong to the proxy in front.
+  signed in: at Stellarc Auth too, where Apps and signed-in browsers have places of
+  their own ([ADR 0018][adr0018] §10). Limits per address belong to the proxy in
+  front.
 - Until the signing keys are loaded nobody knows whose a token is, so requests that
   wait for them are counted apart, 64 at most. They share one call, and made-up
   tokens take no one's place in the queue.
@@ -212,8 +214,8 @@ A person who is removed or banned loses access within about a minute, as today.
 - 8 snapshots, not the 4 first planned: with fewer than the 6 live reads allowed,
   a person's own tabs would push each other out in turns.
 
-The Gateway keeps its own limit of 4. Measured on one machine, with
-72 people's answers expiring together and Stellarc Auth on its four database
+The Gateway keeps its own limit of 4, also with 2 per person. Measured on one
+machine, with 72 people's answers expiring together and Stellarc Auth on its four database
 connections, three rounds each:
 
 | At once | Last of the 72 answered after |
@@ -340,8 +342,7 @@ flowchart LR
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
 - **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
-  deleted; `authorize` can be loaded as a picture or in a frame by another host under
-  the same domain; the runtime role may change every column of `auth_app`, not only
+  deleted; the runtime role may change every column of `auth_app`, not only
   the ones it needs. **Blocks deployment.**
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a
   record of who read what, and a narrower database role. **Block real data.**

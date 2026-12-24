@@ -370,6 +370,8 @@ async function journey() {
 		],
 		{ stdio: "ignore" },
 	);
+	/** What Stellarc Auth answered to authorize: a page can't see it. */
+	const authorized: number[] = [];
 	// What a proxy in front does: TLS, and the Host the browser sent.
 	const ports: Record<string, number> = {
 		[APP]: 3000,
@@ -388,12 +390,18 @@ async function journey() {
 			const { origin, pathname, search, searchParams } = new URL(request.url);
 			keepSecrets(request, searchParams);
 			if (origin === TOOL) return new Response("Back in your tool.");
-			return fetch(`http://127.0.0.1:${ports[origin]}${pathname}${search}`, {
-				method: request.method,
-				headers: request.headers,
-				body: request.body ? await request.arrayBuffer() : undefined,
-				redirect: "manual",
-			}).catch(() => new Response("Bad gateway", { status: 502 }));
+			const answer = await fetch(
+				`http://127.0.0.1:${ports[origin]}${pathname}${search}`,
+				{
+					method: request.method,
+					headers: request.headers,
+					body: request.body ? await request.arrayBuffer() : undefined,
+					redirect: "manual",
+				},
+			).catch(() => new Response("Bad gateway", { status: 502 }));
+			if (pathname === "/api/auth/oauth2/authorize")
+				authorized.push(answer.status);
+			return answer;
 		},
 	});
 	/** Where telemetry and the Gateway's audit export go. */
@@ -694,8 +702,8 @@ async function journey() {
 
 			const verifier = secret();
 			const state = secret();
-			await page.goto(
-				`${AUTH}/api/auth/oauth2/authorize?${new URLSearchParams({
+			const authorize = `${AUTH}/api/auth/oauth2/authorize?${new URLSearchParams(
+				{
 					response_type: "code",
 					client_id: gatewayApp.client_id,
 					redirect_uri: `${TOOL}/callback`,
@@ -706,10 +714,31 @@ async function journey() {
 						.digest("base64url"),
 					code_challenge_method: "S256",
 					resource: gatewayApp.audience,
-				})}`,
-			);
+				},
+			)}`;
+			await page.goto(authorize);
 			const back = new URL(page.url());
 			assert.equal(back.origin, TOOL, "back in the tool, with no password");
+			// The same address again, but not as a page: the tool is a host under
+			// the same domain, so the browser sends her cookie along.
+			if (someone === mira)
+				for (const how of ["img", "iframe", "fetch"]) {
+					authorized.length = 0;
+					await page.evaluate(
+						([how, src]) => {
+							if (how === "fetch")
+								fetch(src, { mode: "no-cors", credentials: "include" });
+							else
+								document.body.append(
+									Object.assign(document.createElement(how), { src }),
+								);
+						},
+						[how, authorize],
+					);
+					for (let i = 0; i < 50 && !authorized.length; i++)
+						await Bun.sleep(100);
+					assert.deepEqual(authorized, [403], `authorize as ${how}`);
+				}
 			assert.equal(back.searchParams.get("state"), state);
 			someone.bearer = await token(gatewayApp, {
 				grant_type: "authorization_code",

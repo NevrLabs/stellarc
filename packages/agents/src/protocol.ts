@@ -19,6 +19,7 @@ export const FAILURE_CODES = [
 	"platform.protocol_error",
 	"platform.lease_expired",
 	"platform.node_error",
+	"platform.node_revoked",
 	"agent_error.refusal",
 	"agent_error.max_tokens",
 	"agent_error.max_turn_requests",
@@ -162,6 +163,7 @@ export const CreateAgent = Schema.Struct({
 	permissionPolicy: Schema.optional(PermissionPolicy),
 });
 export type CreateAgent = typeof CreateAgent.Type;
+export const MoveAgent = Schema.Struct({ nodeId: Id });
 export const CreateTask = Schema.Struct({
 	agentId: Id,
 	prompt: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(100000))),

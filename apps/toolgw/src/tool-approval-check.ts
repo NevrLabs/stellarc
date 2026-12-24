@@ -1650,6 +1650,32 @@ try {
 		});
 	const runOutcome = async (id: string) =>
 		(await owner`SELECT outcome,terminal_choice FROM gw_run WHERE id=${id}`)[0];
+	// The run cannot be closed (its call.* audit row is refused) while every
+	// other audit row still lands: the only way a decision is left waiting.
+	const whileClosingFails = async <A>(work: () => Promise<A>) => {
+		await owner.unsafe(`CREATE FUNCTION fixture_no_closing() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'fixture closing outage'; END $$;
+			CREATE TRIGGER fixture_no_closing BEFORE INSERT ON gw_audit FOR EACH ROW
+			WHEN (NEW.kind IN ('call.completed','call.failed','call.interrupted'))
+			EXECUTE FUNCTION fixture_no_closing()`);
+		try {
+			return await work();
+		} finally {
+			await owner.unsafe(
+				"DROP TRIGGER fixture_no_closing ON gw_audit; DROP FUNCTION fixture_no_closing()",
+			);
+		}
+	};
+	const admits = async () => {
+		const { runId } = await store.authorize(
+			agentCred.raw,
+			"alpha",
+			"mcp:status",
+			"beside",
+			"",
+		);
+		await store.finish(String(runId), "completed");
+	};
 	const runCount = async () =>
 		(await owner`SELECT count(*)::int AS n FROM gw_run`)[0].n as number;
 
@@ -1735,8 +1761,7 @@ try {
 			);
 			assert.equal(await runCount(), before + 1);
 			await approvals.report(made.id, "alpha", "w-win", "succeeded");
-			// A reported-but-unfinished run holds the org's admission (terminal
-			// backlog) until the executor settles it, as approvedWrite's finally does.
+			// approvedWrite's finally finishes the run the report already closed.
 			await store.finish(String(won.dispatchRunId), "completed");
 		},
 	);
@@ -1781,11 +1806,14 @@ try {
 					async () => true,
 					async (tx, r) => dispatchRun(tx, r),
 				);
-				await approvals.report(made.id, "alpha", `w-${outcome}`, outcome);
+				await whileClosingFails(() =>
+					approvals.report(made.id, "alpha", `w-${outcome}`, outcome),
+				);
 				// Crash here: nothing called store.finish. The choice is already durable.
 				const crashed = await runOutcome(String(won.dispatchRunId));
 				assert.equal(crashed.outcome, "running");
 				assert.equal(crashed.terminal_choice, choice);
+				await rejects(admits(), "terminal_backlog");
 				await store.recover();
 				assert.equal(
 					(await runOutcome(String(won.dispatchRunId))).outcome,
@@ -1851,7 +1879,9 @@ try {
 					throw new Error("crash after the recovery transaction");
 				},
 			};
-			await createToolApprovals(dying, fixtureKey(), tightLease).recover();
+			await whileClosingFails(() =>
+				createToolApprovals(dying, fixtureKey(), tightLease).recover(),
+			);
 			const left = await runOutcome(String(won.dispatchRunId));
 			assert.equal(left.outcome, "running");
 			assert.equal(left.terminal_choice, "interrupted");
@@ -1860,6 +1890,81 @@ try {
 				(await runOutcome(String(won.dispatchRunId))).outcome,
 				"interrupted",
 			);
+		},
+	);
+
+	// Between the report (or recovery) and the finish() that follows it, the run
+	// is already closed: nobody else in the organization is refused.
+	await attempt(
+		"s2b-report-and-recovery-close-the-dispatch-run-and-refuse-nobody",
+		async () => {
+			const claimed = async (from: typeof approvals, worker: string) => {
+				const made = await enqueue();
+				await approvals.decide(made.id, "alpha", human, "accept", "browser");
+				const won = await from.claim(
+					made.id,
+					"alpha",
+					worker,
+					async () => true,
+					async (tx, r) => dispatchRun(tx, r),
+				);
+				return { id: made.id, run: String(won.dispatchRunId) };
+			};
+			for (const [outcome, closed] of [
+				["succeeded", "completed"],
+				["failed", "failed"],
+				["outcome_unknown", "interrupted"],
+			] as const) {
+				const { id, run } = await claimed(approvals, "w-close");
+				await approvals.report(id, "alpha", "w-close", outcome);
+				await admits();
+				assert.equal((await runOutcome(run)).outcome, closed);
+				const events =
+					await owner`SELECT kind FROM gw_audit WHERE payload->>'run'=${run} AND kind<>'call.admit'`;
+				assert.deepEqual(
+					events.map((e) => e.kind),
+					[`call.${closed}`],
+				);
+			}
+			// The effect has happened when the connection is lost: its outcome is
+			// reported by the second try, not recovered as unknown.
+			const torn = await claimed(approvals, "w-torn");
+			const held = await owner.begin(async (tx) => {
+				await tx`SELECT 1 FROM gw_audit_state WHERE org='alpha' FOR UPDATE`;
+				const settled = Promise.allSettled([
+					approvals.report(torn.id, "alpha", "w-torn", "succeeded"),
+				]);
+				for (let i = 0; ; i++) {
+					const killed =
+						await tx`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='gateway_runtime' AND wait_event_type='Lock' AND wait_event<>'advisory'`;
+					if (killed.length === 1) break;
+					assert.ok(i < 1000, "report must wait on the audit row");
+					await new Promise((resolve) => setTimeout(resolve, 5));
+				}
+				return { settled };
+			});
+			assert.equal((await held.settled)[0].status, "fulfilled");
+			assert.equal((await runOutcome(torn.run)).outcome, "completed");
+			// A second try after a commit that did arrive records nothing more.
+			await approvals.report(torn.id, "alpha", "w-torn", "succeeded");
+			const reported =
+				await owner`SELECT kind FROM gw_audit WHERE (payload->>'approval'=${torn.id} AND kind='tool.approval.succeeded') OR (payload->>'run'=${torn.run} AND kind='call.completed') ORDER BY kind`;
+			assert.deepEqual(
+				reported.map((e) => e.kind),
+				["call.completed", "tool.approval.succeeded"],
+			);
+			await admits();
+			const { run } = await claimed(tightApprovals, "w-close-stale");
+			await new Promise((resolve) => setTimeout(resolve, 1300));
+			const dying: GatewayStore = {
+				...store,
+				finish: async () => {
+					throw new Error("crash after the recovery transaction");
+				},
+			};
+			await createToolApprovals(dying, fixtureKey(), tightLease).recover();
+			await admits();
+			assert.equal((await runOutcome(run)).outcome, "interrupted");
 		},
 	);
 
