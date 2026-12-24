@@ -312,6 +312,9 @@ await check(async () => {
 				// Someone signed in gets a new token, which the Gateway needs every
 				// few minutes, and manages; a cookie nobody signed is a stranger's.
 				await userToken(gateway, alice);
+				// An older browser does not say where a request comes from.
+				const old = await get("/api/auth/oauth2/authorize", { cookie: alice });
+				assert.notEqual(old.status, 429);
 				const settings = (who: string) =>
 					get("/v1/settings", { cookie: who, "sec-fetch-site": "same-origin" });
 				await expect(await settings(ownerCookie), 200);

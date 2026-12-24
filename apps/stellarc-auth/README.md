@@ -247,8 +247,8 @@ need:
   enough, old ones too. Requests per second and per address, connections, and slow
   headers are for the proxy in front to limit. **Exempt the Gateway and the server
   there**: they ask on behalf of everybody.
-- Better Auth's queries, the shared read of the keys included, end after 4 seconds
-  without an answer. A connection that died silently is replaced within about a
+- Each of Better Auth's queries, the shared read of the keys included, ends after 4
+  seconds without an answer. A connection that died silently is replaced within about a
   minute. The issuer's own queries have no such limit when the network is gone.
 
 ## App sessions
