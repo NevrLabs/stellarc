@@ -51,15 +51,19 @@ curl -XPOST $PLANE/orgs/$ORG/v1/nodes/node_…/revoke -H "authorization: Bearer 
 - The tasks it held go back to the queue (`platform.node_revoked`), or fail if
   that was their last attempt. Results it had already reported stay.
 - `404`: no such machine in this organization. `409`: already revoked.
-- The process on the machine is not stopped: the plane cannot reach it. An agent
-  that is running there goes on with that machine's own keys, so also withdraw
-  those.
+- An agent running there is told to stop at the machine's next heartbeat, within
+  a third of the lease. Don't count on it: the plane cannot reach the machine,
+  and a stolen one need not obey. The agent uses that machine's own keys, so also
+  withdraw those.
 - The machine was also given everything in the `mcpServers` of its agents,
   credentials included. Withdraw those too. Moving an agent takes the same values
   to the new machine and nothing can edit them, so create a new agent with new
   ones instead.
-- Use it had already reported still counts against your budgets until their
-  window ends, also if it made the numbers up.
+- Usage the machine had already reported still counts against your budgets until
+  their window ends, even if it made the numbers up.
+- To register the same computer again, empty its `workRoot` first (by default
+  `~/.local/share/stellarc-node/work`). A moved agent's tasks use the same folders
+  there, with whatever the old machine left in them.
 
 Its agents and their queued tasks wait until you give each agent a new machine
 that offers the same harness:

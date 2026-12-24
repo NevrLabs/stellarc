@@ -783,7 +783,9 @@ interface GateRow {
 
 /** Applicable budgets for an agent (org + agent-principal + node scopes) that
  * are exhausted inside their window, most specific first. Run inside the
- * caller's transaction so enforcement is consistent with the claim write. */
+ * caller's transaction so enforcement is consistent with the claim write. Use
+ * dated in the future, stored before `upsertUsage` refused that, counts in no
+ * window yet; `now()` is this transaction's start, and could miss newer use. */
 async function exhaustedBudgets(
 	exec: ISql,
 	org: string,
@@ -813,6 +815,7 @@ async function exhaustedBudgets(
           WHEN 'daily' THEN date_trunc('day', now())
           WHEN 'weekly' THEN date_trunc('week', now())
           ELSE date_trunc('month', now()) END)
+        AND u.occurred_at <= clock_timestamp()
         AND ((b.scope = 'org')
           OR (b.scope = 'agent' AND u.agent_id = b.agent_id)
           OR (b.scope = 'node' AND u.agent_id IN (SELECT id FROM agent WHERE node_id = b.node_id)))
@@ -1455,34 +1458,31 @@ export class AgentStore {
 				// cleared it.
 				let resume: TaskResume | undefined;
 				if (resumingFrom !== null) {
-					const rows =
-						await tx`SELECT attempt,seq,kind,body,occurred_at FROM agent_task_item
-							WHERE task_id=${row.id} AND attempt<=${row.attempt} ORDER BY attempt,seq`;
-					const byAttempt = new Map<number, ResumeItem[]>();
-					for (const r of rows as Row[]) {
-						const list = byAttempt.get(r.attempt) ?? [];
-						list.push({
-							seq: r.seq,
-							kind: r.kind,
-							body: r.body,
-							occurredAt: iso(r.occurred_at) as string,
-						});
-						byAttempt.set(r.attempt, list);
-					}
 					// Walk the chain backwards from the dead attempt through
 					// each attempt's resumed_from marker, stopping at the
 					// chain's fresh root — an attempt that never resumed.
 					// Attempts outside the chain (an agent_error retry, a
 					// fresh start after a completion) have no marker, so their
-					// stale context never rides a replay.
+					// stale context never rides a replay, and is not even
+					// read: a revoked machine may have left a lot of it.
 					const chain: ResumeItem[] = [];
 					const linked = new Set<number>();
 					for (
 						let cursor: number | undefined = row.attempt;
 						cursor !== undefined && !linked.has(cursor);
 					) {
-						const attemptItems = byAttempt.get(cursor);
-						if (!attemptItems) break;
+						const rows: Row[] =
+							await tx`SELECT seq,kind,body,occurred_at FROM agent_task_item
+								WHERE task_id=${row.id} AND attempt=${cursor} ORDER BY seq`;
+						if (rows.length === 0) break;
+						const attemptItems = rows.map(
+							(r): ResumeItem => ({
+								seq: r.seq,
+								kind: r.kind,
+								body: r.body,
+								occurredAt: iso(r.occurred_at) as string,
+							}),
+						);
 						linked.add(cursor);
 						chain.unshift(...attemptItems);
 						const marker = attemptItems.find((i) => i.kind === "resumed_from");

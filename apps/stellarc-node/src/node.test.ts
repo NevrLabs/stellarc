@@ -151,6 +151,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	const calls: Array<{ path: string; body: any }> = [];
 	const claimQueue: (typeof TASK)[] = [];
 	let heartbeatCancelled = false;
+	let revoked = false;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -163,6 +164,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 				const path = new URL(req.url).pathname.replace(/^\/v1\/node\//, "");
 				const body = await req.json().catch(() => ({}));
 				calls.push({ path, body });
+				if (revoked && path !== "tasks/t1/start")
+					return new Response("revoked", { status: 401 });
 				switch (path) {
 					case "hello":
 						return Response.json({ ok: true });
@@ -240,6 +243,21 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			expect(calls.some((c) => c.path === "tasks/t1/heartbeat")).toBe(true);
 		} finally {
 			heartbeatCancelled = false;
+		}
+	});
+
+	test("a machine that was revoked stops the agent it is running", async () => {
+		revoked = true;
+		try {
+			await expect(
+				executeClaimed(
+					new PlaneClient(url, "test-token"),
+					await config({ fake: FAKE }),
+					{ ...TASK, prompt: "hang", leaseMs: 1500 },
+				),
+			).rejects.toThrow("plane 401");
+		} finally {
+			revoked = false;
 		}
 	});
 

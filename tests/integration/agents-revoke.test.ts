@@ -566,6 +566,14 @@ test("V10 use that a machine dates in the future counts today, not in every wind
 	expect((await m.claim()).body?.task).toMatchObject({ id, attempt: 1 });
 });
 
+test("V10b use dated in the future that is already stored doesn't count until then", async () => {
+	const p = await plane();
+	const { m, id } = await p.parked(new Date().toISOString());
+	await p.db
+		.sql`UPDATE agent_task_usage SET occurred_at = now() + interval '400 days'`;
+	expect((await m.claim()).body?.task).toMatchObject({ id, attempt: 1 });
+});
+
 test("V11 a parked task that is cancelled while its budget is removed stays cancelled", async () => {
 	const p = await plane();
 	const { id, budgetId } = await p.parked(new Date().toISOString());

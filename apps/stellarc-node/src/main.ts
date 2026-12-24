@@ -150,10 +150,17 @@ export async function executeClaimed(
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
 			},
 			heartbeat: async () => {
-				const state = await plane.call<{
-					cancelled: boolean;
-					permission?: "granted" | "denied";
-				}>(`tasks/${task.id}/heartbeat`, base);
+				const state = await plane
+					.call<{
+						cancelled: boolean;
+						permission?: "granted" | "denied";
+					}>(`tasks/${task.id}/heartbeat`, base)
+					.catch((error) => {
+						// This machine was revoked: nothing it does counts any more.
+						if (error instanceof PlaneError && error.status === 401)
+							return { cancelled: true };
+						throw error;
+					});
 				return state ?? { cancelled: false };
 			},
 			onPermissionRequest: async (request) => {
