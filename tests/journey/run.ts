@@ -1,0 +1,764 @@
+/** One journey through the whole product: Stellarc Auth, the server and the
+ * Gateway as separate production processes over HTTPS, in a real browser, on a
+ * PostgreSQL that is deleted afterwards. See README.md beside this file. */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type BrowserContext, chromium, type Page } from "@playwright/test";
+import { hashPassword } from "better-auth/crypto";
+import postgres from "postgres";
+import { authApps } from "../../apps/stellarc-auth/src/apps";
+import { hashClientSecret } from "../../apps/stellarc-auth/src/issuer";
+
+/** The whole journey. Each step is walked, or a shortcut says why not. */
+const PLAN = [
+	"set up empty databases, start every service, the first owner signs in",
+	"a second factor",
+	"create an organization",
+	"invite a person",
+	"give them a role",
+	"they read data and call the Gateway",
+	"take the role away",
+	"remove, deactivate, sign out",
+	"back up, restore, sign in again",
+];
+/** What a person can't do yet, by step. Printed after every run. Make one real:
+ * delete its line and what the script did instead. Never add one for something
+ * that works today. */
+const SHORTCUTS = {
+	"first-app": [
+		1,
+		"the first app is registered with the owner's database login: signing in needs an app, and registering one needs a sign-in",
+	],
+	catalog: [
+		1,
+		"the script registers each app's permissions with that app's secret: neither service does it itself",
+	],
+	"server-login": [
+		1,
+		"the server's database login owns its tables, because it migrates when it starts: there is no runtime role for it",
+	],
+	kaneo: [1, "the server runs without Kaneo (STELLARC_KANEO=off)"],
+	"gateway-console": [
+		1,
+		"the Gateway's own console sign-in is not walked: it needs Zitadel, and gets addresses that don't exist",
+	],
+	"second-factor": [2, "there is no second factor"],
+	organization: [3, "an organization is created with SQL"],
+	invitation: [
+		4,
+		"people are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
+	],
+	role: [
+		5,
+		"what a role grants is set with the owner's database login, and who has it with SQL",
+	],
+	"web-app": [
+		6,
+		"the page reads the server directly: the web app can't sign in yet",
+	],
+	data: [6, "the data they read is written with SQL"],
+	"gateway-token": [
+		6,
+		"the script gets their Gateway token with the Gateway's own secret: no tool can sign a person in yet",
+	],
+	model: [
+		6,
+		"the Gateway answers from its built-in fixture: no model provider is set",
+	],
+	"take-role": [7, "a role is taken away with SQL"],
+	leave: [8, "people are removed and deactivated with SQL"],
+	backup: [9, "there is no backup or restore command"],
+} as const satisfies Record<string, readonly [number, string]>;
+const taken = new Set<string>();
+const shortcut = (name: keyof typeof SHORTCUTS) => void taken.add(name);
+
+const walked = new Set<number>();
+async function step(number: number, run: () => Promise<unknown>) {
+	const began = Date.now();
+	const name = `${number}. ${PLAN[number - 1]}`;
+	try {
+		await run();
+	} catch (error) {
+		console.error(`FAIL ${name}`);
+		throw error;
+	}
+	walked.add(number);
+	console.log(`PASS ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`);
+}
+
+const REPO = resolve(import.meta.dir, "../..");
+const PG = process.env.PG_BIN ?? "/usr/lib/postgresql/16/bin";
+const root = mkdtempSync(join(tmpdir(), "stellarc-journey-"));
+const address = (name: string) => `https://${name}.stellarc.test:14443`;
+const [APP, AUTH, GATEWAY, TOOL] = ["app", "auth", "gateway", "tool"].map(
+	address,
+);
+const ORG = "lantern";
+/** Every one is new for this run, and none may turn up in a log. */
+const secrets: string[] = [];
+const secret = () => {
+	const value = randomBytes(24).toString("hex");
+	secrets.push(value);
+	return value;
+};
+
+const children: Bun.Subprocess[] = [];
+process.on("exit", () => {
+	// Each is its own process group: `bun run` starts another process.
+	for (const { pid } of children)
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {}
+	try {
+		execFileSync(
+			`${PG}/pg_ctl`,
+			["-D", `${root}/data`, "-m", "immediate", "stop"],
+			{ stdio: "ignore" },
+		);
+	} catch {}
+	rmSync(root, { recursive: true, force: true });
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+	process.on(signal, () => process.exit(1));
+
+/** A command as an operator types it, in its package, with only this
+ * environment. */
+function run(
+	name: string,
+	cwd: string,
+	command: string[],
+	env: Record<string, string>,
+	stdin = "",
+) {
+	const child = Bun.spawn([process.execPath, ...command], {
+		cwd: join(REPO, cwd),
+		env: {
+			PATH: process.env.PATH,
+			HOME: root,
+			NODE_ENV: "production",
+			NODE_EXTRA_CA_CERTS: `${root}/cert.pem`,
+			...env,
+		},
+		detached: true,
+		stdin: new Blob([stdin]),
+		stdout: Bun.file(join(root, `${name}.log`)),
+		stderr: Bun.file(join(root, `${name}.err`)),
+	});
+	children.push(child);
+	return child;
+}
+async function finished(name: string, child: Bun.Subprocess) {
+	assert.equal(await child.exited, 0, `${name} failed`);
+}
+async function up(name: string, child: Bun.Subprocess, origin: string) {
+	for (let i = 0; i < 150; i++) {
+		assert.equal(child.exitCode, null, `${name} stopped while starting`);
+		if (
+			await call(`${origin}/health`).then(
+				(r) => r.ok,
+				() => false,
+			)
+		)
+			return;
+		await Bun.sleep(200);
+	}
+	throw new Error(`${name} did not start`);
+}
+/** From outside, through the front, trusting only its certificate. */
+const call = (url: string, init: RequestInit = {}) =>
+	fetch(url, {
+		redirect: "manual",
+		signal: AbortSignal.timeout(15_000),
+		tls: { ca: readFileSync(`${root}/cert.pem`, "utf8") },
+		...init,
+	});
+async function ok(response: Response) {
+	const text = await response.text();
+	assert(response.ok, `${response.status} ${text.slice(0, 200)}`);
+	return JSON.parse(text);
+}
+
+type App = { client_id: string; client_secret: string; audience: string };
+const token = async (app: App, form: Record<string, string>) => {
+	const { access_token } = await ok(
+		await call(`${AUTH}/api/auth/oauth2/token`, {
+			method: "POST",
+			headers: {
+				authorization: `Basic ${btoa(`${app.client_id}:${app.client_secret}`)}`,
+			},
+			body: new URLSearchParams({ ...form, resource: app.audience }),
+		}),
+	);
+	secrets.push(access_token);
+	return access_token as string;
+};
+async function registerCatalog(name: string, app: App, permission: string) {
+	shortcut("catalog");
+	const bearer = await token(app, {
+		grant_type: "client_credentials",
+		scope: "apps:register",
+	});
+	await ok(
+		await call(`${AUTH}/v1/apps/${name}/manifest`, {
+			method: "PUT",
+			headers: {
+				authorization: `Bearer ${bearer}`,
+				"content-type": "application/json",
+				"if-match": "*",
+			},
+			body: JSON.stringify({ permissions: [permission] }),
+		}),
+	);
+}
+
+/** Someone with a browser of their own. */
+type Person = {
+	id: string;
+	password: string;
+	context: BrowserContext;
+	page: Page;
+	/** What they held once: kept, as a thief would. */
+	cookie: string;
+	bearer: string;
+};
+const email = (id: string) => `${id}@identity.invalid`;
+async function submitPassword({ id, page, password }: Person) {
+	await page.goto(`${APP}/auth/sign-in?return=/health`);
+	assert.equal(new URL(page.url()).origin, AUTH, "asked for a password");
+	await page.getByLabel("Email").fill(email(id));
+	await page.getByLabel("Password").fill(password);
+	const [answer] = await Promise.all([
+		page.waitForResponse((r) => r.request().method() === "POST"),
+		page.getByRole("button", { name: "Sign in" }).click(),
+	]);
+	return answer.status();
+}
+/** Asks the server for the org's data, with the cookie they had. */
+async function readData({ cookie }: Person) {
+	const response = await call(`${APP}${SHAPE}`, {
+		headers: { cookie, "sec-fetch-site": "same-origin" },
+	});
+	const text = await response.text();
+	if (response.ok) assert(text.includes(row), "the data they should see");
+	return response.status;
+}
+/** Asks the Gateway for a completion, with the token they had. */
+async function callGateway({ bearer }: Person) {
+	const response = await call(`${GATEWAY}/v1/chat/completions`, {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${bearer}`,
+			"content-type": "application/json",
+		},
+		body: JSON.stringify({
+			model: "local-fixture",
+			stream: true,
+			messages: [{ role: "user", content: "hello" }],
+		}),
+	});
+	const text = await response.text();
+	if (response.ok) assert(text.includes("[DONE]"), "a finished completion");
+	return response.status;
+}
+/** The same permission, asked again and again. Not a call: while one call is
+ * being closed, the Gateway answers another in that org 503
+ * (`terminal_backlog`), and an outage must not look like a refusal. */
+const listModels = async ({ bearer }: Person) =>
+	(
+		await call(`${GATEWAY}/v1/models`, {
+			headers: { authorization: `Bearer ${bearer}` },
+		})
+	).status;
+const SHAPE = `/orgs/${ORG}/v1/shape?table=sync_probe&offset=-1`;
+const row = `row ${randomBytes(8).toString("hex")}`;
+
+/** From now on both services must refuse them, within 70 seconds and with
+ * exactly this answer: an outage is not a refusal. */
+async function cutOff(person: Person, server: number, gateway: number) {
+	const began = Date.now();
+	const refused = async (
+		name: string,
+		ask: (person: Person) => Promise<number>,
+		expected: number,
+	) => {
+		for (;;) {
+			const status = await ask(person);
+			const seconds = Math.round((Date.now() - began) / 1000);
+			if (status === expected)
+				return console.log(
+					`     ${person.id}: ${name} answers ${status} after ${seconds} s`,
+				);
+			assert.equal(status, 200, `${name}, asked by ${person.id}`);
+			assert(seconds < 70, `${name} still answers ${person.id}`);
+			await Bun.sleep(2000);
+		}
+	};
+	await Promise.all([
+		refused("the server", readData, server),
+		refused("the Gateway", listModels, gateway),
+	]);
+	assert.equal(await callGateway(person), gateway, `${person.id}'s call`);
+}
+
+async function journey() {
+	for (const origin of [APP, AUTH, GATEWAY, TOOL]) {
+		const { hostname } = new URL(origin);
+		const found = await lookup(hostname).catch(() => undefined);
+		assert.equal(
+			found?.address,
+			"127.0.0.1",
+			`${hostname} must be 127.0.0.1 in /etc/hosts (see tests/journey/README.md)`,
+		);
+	}
+	execFileSync(
+		"openssl",
+		[
+			...["req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"],
+			...["-pkeyopt", "ec_paramgen_curve:prime256v1"],
+			...["-subj", "/CN=stellarc.test"],
+			...["-addext", "subjectAltName=DNS:*.stellarc.test"],
+			...["-keyout", `${root}/key.pem`, "-out", `${root}/cert.pem`],
+		],
+		{ stdio: "ignore" },
+	);
+	// What a proxy in front does: TLS, and the Host the browser sent.
+	const ports: Record<string, number> = {
+		[APP]: 3000,
+		[AUTH]: 1439,
+		[GATEWAY]: 1438,
+	};
+	Bun.serve({
+		port: 14443,
+		hostname: "127.0.0.1",
+		idleTimeout: 60,
+		tls: {
+			key: Bun.file(`${root}/key.pem`),
+			cert: Bun.file(`${root}/cert.pem`),
+		},
+		async fetch(request) {
+			const { origin, pathname, search } = new URL(request.url);
+			if (origin === TOOL) return new Response("Back in your tool.");
+			return fetch(`http://127.0.0.1:${ports[origin]}${pathname}${search}`, {
+				method: request.method,
+				headers: request.headers,
+				body: request.body ? await request.arrayBuffer() : undefined,
+				redirect: "manual",
+			}).catch(() => new Response("Bad gateway", { status: 502 }));
+		},
+	});
+	/** Where telemetry and the Gateway's audit export go. */
+	let telemetry = "";
+	const collector = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(request) {
+			telemetry += await request.text();
+			return Response.json({});
+		},
+	});
+	const OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${collector.port}`;
+
+	const logins = {
+		owner: secret(),
+		stellarc_auth_runtime: secret(),
+		stellarc_gateway_runtime: secret(),
+		stellarc_api: secret(),
+	};
+	const dsn = (login: keyof typeof logins, database: string) =>
+		`postgres://${login}:${logins[login]}@127.0.0.1:5439/${database}`;
+	const asOwner = (database: string) =>
+		postgres(dsn("owner", database), {
+			max: 2,
+			onnotice: () => {},
+			connection: { application_name: "journey" },
+		});
+	const authSecret = secret();
+	const authEnv = {
+		STELLARC_AUTH_ORIGIN: AUTH,
+		STELLARC_AUTH_SECRET: authSecret,
+	};
+	const browser = await chromium.launch({
+		// Playwright's own, or else the machine's.
+		executablePath: existsSync(chromium.executablePath())
+			? undefined
+			: "/usr/bin/chromium",
+		args: ["--no-sandbox"],
+	});
+	const person = async (id: string): Promise<Person> => {
+		const context = await browser.newContext({ ignoreHTTPSErrors: true });
+		const page = await context.newPage();
+		return { id, password: secret(), context, page, cookie: "", bearer: "" };
+	};
+	const owner = await person("owner");
+	/** What the owner's own page at Stellarc Auth would send. */
+	const manage = async (method: string, path: string, body: unknown) => {
+		await owner.page.goto(`${AUTH}/health`);
+		const answer = await owner.page.evaluate(
+			async ([method, path, body]) => {
+				const r = await fetch(path, {
+					method,
+					headers: { "content-type": "application/json" },
+					body,
+				});
+				return { ok: r.ok, status: r.status, text: await r.text() };
+			},
+			[method, path, JSON.stringify(body)],
+		);
+		assert(answer.ok, `${method} ${path}: ${answer.status} ${answer.text}`);
+		return JSON.parse(answer.text);
+	};
+	let auth!: postgres.Sql;
+	let store!: ReturnType<typeof authApps>;
+	let ownerId = "";
+	let gatewayApp!: App;
+
+	await step(1, async () => {
+		await Bun.write(`${root}/password`, logins.owner);
+		execFileSync(
+			`${PG}/initdb`,
+			[
+				...["-D", `${root}/data`, "-U", "owner", "-A", "scram-sha-256"],
+				...["--pwfile", `${root}/password`, "--no-locale", "-E", "UTF8"],
+				"--no-sync",
+			],
+			{ stdio: "ignore" },
+		);
+		execFileSync(
+			`${PG}/pg_ctl`,
+			[
+				...["-D", `${root}/data`, "-l", `${root}/postgres.log`, "-w"],
+				...["-o", `-p 5439 -k ${root} -h 127.0.0.1`, "start"],
+			],
+			{ stdio: "ignore" },
+		);
+		shortcut("server-login");
+		const setup = asOwner("postgres");
+		for (const [login, password] of Object.entries(logins))
+			if (login !== "owner")
+				await setup.unsafe(`CREATE ROLE ${login} LOGIN PASSWORD '${password}'`);
+		await setup`CREATE DATABASE auth`;
+		await setup`CREATE DATABASE gateway`;
+		await setup`CREATE DATABASE kernel OWNER stellarc_api`;
+		await setup.end();
+
+		shortcut("gateway-console");
+		const gatewayEnv = {
+			GATEWAY_ORIGIN: GATEWAY,
+			GATEWAY_AUTH_SECRET: secret(),
+			GATEWAY_OIDC_ISSUER: "https://zitadel.invalid",
+			GATEWAY_OIDC_CLIENT: "journey",
+			GATEWAY_OIDC_SECRET: secret(),
+			GATEWAY_OIDC_AUTHORIZE: "https://zitadel.invalid/authorize",
+			GATEWAY_OIDC_TOKEN: "https://zitadel.invalid/token",
+			GATEWAY_OIDC_JWKS: "https://zitadel.invalid/keys",
+		};
+		await Promise.all([
+			finished(
+				"Stellarc Auth's migration",
+				run(
+					"auth-migrate",
+					"apps/stellarc-auth",
+					["src/migrate.ts"],
+					{
+						...authEnv,
+						STELLARC_AUTH_OWNER_DATABASE_URL: dsn("owner", "auth"),
+						STELLARC_AUTH_PLATFORM_ORG: "platform",
+						STELLARC_AUTH_RUNTIME_ROLE: "stellarc_auth_runtime",
+						STELLARC_AUTH_OWNER_EMAIL: email("owner"),
+					},
+					owner.password,
+				),
+			),
+			finished(
+				"the Gateway's migration",
+				run(
+					"gateway-migrate",
+					"apps/stellarc-gateway",
+					["../../packages/core-auth/src/migrate.ts"],
+					{
+						...gatewayEnv,
+						GATEWAY_OWNER_DATABASE_URL: dsn("owner", "gateway"),
+						GATEWAY_BOOTSTRAP_SUBJECT: "journey-operator",
+						GATEWAY_RUNTIME_ROLE: "stellarc_gateway_runtime",
+					},
+				),
+			),
+		]);
+
+		auth = asOwner("auth");
+		[{ id: ownerId }] = await auth`
+			SELECT id FROM "user" WHERE email = ${email("owner")}`;
+		store = authApps(auth, {
+			issuerOrigin: AUTH,
+			hashSecret: async (value) => hashClientSecret(authSecret, value),
+		});
+		shortcut("first-app");
+		const kernel: App = await store.provisionApp(ownerId, "kernel", {
+			audience: "https://kernel.stellarc.test",
+			redirects: [`${APP}/auth/callback`],
+		});
+		secrets.push(kernel.client_secret);
+
+		await up(
+			"Stellarc Auth",
+			run("auth", "apps/stellarc-auth", ["src/main.ts"], {
+				...authEnv,
+				STELLARC_AUTH_DATABASE_URL: dsn("stellarc_auth_runtime", "auth"),
+			}),
+			AUTH,
+		);
+		shortcut("kaneo");
+		await up(
+			"the server",
+			run("server", "apps/stellarc-api", ["run", "start"], {
+				DATABASE_URL: dsn("stellarc_api", "kernel"),
+				KERNEL_ORIGIN: APP,
+				KERNEL_STELLARC_AUTH_ORIGIN: AUTH,
+				KERNEL_STELLARC_AUTH_AUDIENCE: kernel.audience,
+				KERNEL_STELLARC_AUTH_CLIENT_ID: kernel.client_id,
+				KERNEL_STELLARC_AUTH_CLIENT_SECRET: kernel.client_secret,
+				STELLARC_KANEO: "off",
+				OTEL_EXPORTER_OTLP_ENDPOINT,
+			}),
+			APP,
+		);
+
+		// The owner is signed in at Stellarc Auth from here on. The server lets
+		// nobody in before the app is allowed to keep browser sessions.
+		assert.equal(await submitPassword(owner), 303);
+		await owner.page.waitForURL(`${APP}/auth/callback?**`);
+		await manage("PATCH", "/v1/apps/kernel/settings", { app_sessions: true });
+		await owner.page.goto(`${APP}/auth/sign-in?return=/health`);
+		assert.equal(owner.page.url(), `${APP}/health`, "the owner is signed in");
+
+		gatewayApp = await manage("POST", "/v1/apps", {
+			app: "gateway",
+			audience: "https://gateway.stellarc.test",
+			redirects: [`${TOOL}/callback`],
+		});
+		secrets.push(gatewayApp.client_secret);
+		await registerCatalog("kernel", kernel, "kernel:shape:read");
+		await registerCatalog("gateway", gatewayApp, "gateway:llm:stream");
+		await up(
+			"the Gateway",
+			run("gateway", "apps/stellarc-gateway", ["run", "start"], {
+				...gatewayEnv,
+				GATEWAY_DATABASE_URL: dsn("stellarc_gateway_runtime", "gateway"),
+				GATEWAY_STELLARC_AUTH_ORIGIN: AUTH,
+				GATEWAY_STELLARC_AUTH_AUDIENCE: gatewayApp.audience,
+				GATEWAY_STELLARC_AUTH_CLIENT_ID: gatewayApp.client_id,
+				GATEWAY_STELLARC_AUTH_CLIENT_SECRET: gatewayApp.client_secret,
+				OTEL_EXPORTER_OTLP_ENDPOINT,
+			}),
+			GATEWAY,
+		);
+
+		const connected = await auth`
+			SELECT DISTINCT datname, usename FROM pg_stat_activity
+			WHERE backend_type = 'client backend' AND application_name <> 'journey'
+			ORDER BY datname`;
+		assert.deepEqual(
+			connected.map((c) => `${c.usename} in ${c.datname}`),
+			[
+				"stellarc_auth_runtime in auth",
+				"stellarc_gateway_runtime in gateway",
+				"stellarc_api in kernel",
+			],
+			"each service uses its own database login, and never the owner's",
+		);
+	});
+
+	shortcut("second-factor");
+
+	await step(3, async () => {
+		shortcut("organization");
+		await auth`
+			INSERT INTO organization(id, name, slug, "createdAt")
+			VALUES (${ORG}, 'Lantern Works', ${ORG}, now())`;
+		await manage("PUT", `/v1/orgs/${ORG}/ceiling`, {
+			permissions: ["gateway:llm:stream", "kernel:shape:read"],
+		});
+	});
+
+	// One loses the role, one the membership, one the account, one signs out;
+	// one keeps everything, or a service that refuses everyone would pass.
+	const people = await Promise.all(
+		["mira", "theo", "nadia", "omar", "ines"].map(person),
+	);
+	const [mira, theo, nadia, omar, ines] = people;
+	await step(4, async () => {
+		shortcut("invitation");
+		for (const { id, password } of people) {
+			await auth`
+				INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+				VALUES (${id}, ${id}, ${email(id)}, true, now(), now())`;
+			await auth`
+				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+				VALUES (${id}, ${id}, 'credential', ${id}, ${await hashPassword(password)}, now(), now())`;
+		}
+	});
+
+	await step(5, async () => {
+		shortcut("role");
+		await store.setRoleGrants(ownerId, ORG, "crew", [
+			"gateway:llm:stream",
+			"kernel:shape:read",
+		]);
+		for (const { id } of people)
+			await auth`
+				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+				VALUES (${id}, ${ORG}, ${id}, 'crew', now())`;
+	});
+
+	await step(6, async () => {
+		shortcut("data");
+		const kernel = asOwner("kernel");
+		await kernel.begin(async (tx) => {
+			await tx`SET LOCAL search_path = stellarc`;
+			await tx`INSERT INTO org_event_counter(org, seq) VALUES (${ORG}, 1)`;
+			await tx`
+				INSERT INTO event(org, seq, plugin_type, actor, payload, schema_version, txid)
+				VALUES (${ORG}, 1, 'journey:row', 'journey', '{}', 1, pg_current_xact_id()::text::bigint)`;
+			await tx`INSERT INTO sync_probe VALUES (${ORG}, 'first', ${row}, 1)`;
+		});
+		await kernel.end();
+
+		shortcut("web-app");
+		shortcut("gateway-token");
+		shortcut("model");
+		for (const someone of people) {
+			const { id, page, context } = someone;
+			assert.equal(await submitPassword(someone), 303);
+			await page.waitForURL(`${APP}/health`);
+			const seen = await page.evaluate(
+				async (paths) =>
+					Promise.all(paths.map((path) => fetch(path).then((r) => r.text()))),
+				["/auth/session", SHAPE],
+			);
+			const session = JSON.parse(seen[0]);
+			assert.deepEqual(
+				[session.id, session.orgs],
+				[id, [{ id: ORG, name: "Lantern Works" }]],
+				"who they are, and their one organization",
+			);
+			assert(seen[1].includes(row), "their page shows the data");
+			const cookie = (await context.cookies(APP)).find(
+				({ name }) => name === "__Host-stellarc",
+			);
+			assert(cookie, "a session cookie");
+			secrets.push(cookie.value);
+			someone.cookie = `${cookie.name}=${cookie.value}`;
+
+			const verifier = secret();
+			const state = secret();
+			await page.goto(
+				`${AUTH}/api/auth/oauth2/authorize?${new URLSearchParams({
+					response_type: "code",
+					client_id: gatewayApp.client_id,
+					redirect_uri: `${TOOL}/callback`,
+					scope: "openid",
+					state,
+					code_challenge: createHash("sha256")
+						.update(verifier)
+						.digest("base64url"),
+					code_challenge_method: "S256",
+					resource: gatewayApp.audience,
+				})}`,
+			);
+			const back = new URL(page.url());
+			assert.equal(back.origin, TOOL, "back in the tool, with no password");
+			assert.equal(back.searchParams.get("state"), state);
+			someone.bearer = await token(gatewayApp, {
+				grant_type: "authorization_code",
+				code: back.searchParams.get("code") ?? "",
+				redirect_uri: `${TOOL}/callback`,
+				code_verifier: verifier,
+			});
+		}
+		for (const someone of people) {
+			assert.equal(await readData(someone), 200, `${someone.id}'s data`);
+			assert.equal(await callGateway(someone), 200, `${someone.id}'s call`);
+		}
+	});
+
+	// Both at once: a service may reuse an answer for a minute, and one wait is
+	// enough for all four.
+	await Promise.all([
+		step(7, async () => {
+			shortcut("take-role");
+			await auth`UPDATE member SET role = 'member' WHERE "userId" = 'mira'`;
+			await cutOff(mira, 403, 403);
+		}),
+		step(8, async () => {
+			shortcut("leave");
+			await auth`DELETE FROM member WHERE "userId" = 'theo'`;
+			await auth`UPDATE "user" SET banned = true WHERE id = 'nadia'`;
+			await omar.page.goto(`${APP}/health`);
+			const ended = await omar.page.evaluate(() =>
+				fetch("/auth/sign-out", { method: "POST" }).then((r) => r.text()),
+			);
+			assert.deepEqual(JSON.parse(ended), { ended: "all" });
+			await Promise.all([
+				cutOff(theo, 403, 403),
+				cutOff(nadia, 401, 403),
+				cutOff(omar, 401, 403),
+			]);
+			await nadia.context.clearCookies();
+			assert.equal(await submitPassword(nadia), 403, "nadia can't sign in");
+			assert.equal(
+				await submitPassword(omar),
+				303,
+				"omar can, with a password",
+			);
+		}),
+	]);
+	assert.equal(await readData(ines), 200, "ines still reads the data");
+	assert.equal(await callGateway(ines), 200, "ines still calls the Gateway");
+
+	shortcut("backup");
+
+	const written = readdirSync(root)
+		.filter((name) => /\.(log|err)$/.test(name))
+		.map((name) => [name, readFileSync(join(root, name), "utf8")]);
+	for (const [where, text] of [...written, ["telemetry", telemetry]])
+		assert(!secrets.some((s) => text.includes(s)), `a secret in ${where}`);
+
+	const unused = Object.keys(SHORTCUTS).filter((name) => !taken.has(name));
+	assert.deepEqual(unused, [], "shortcuts no longer taken: delete their lines");
+	const listed = new Set(Object.values(SHORTCUTS).map(([number]) => number));
+	const skipped = PLAN.filter(
+		(_, i) => !walked.has(i + 1) && !listed.has((i + 1) as never),
+	);
+	assert.deepEqual(skipped, [], "steps neither walked nor on the list");
+}
+
+const began = Date.now();
+let code = 0;
+try {
+	await journey();
+} catch (error) {
+	code = 1;
+	console.error(error);
+	for (const name of readdirSync(root).filter((n) => /\.(log|err)$/.test(n))) {
+		const text = readFileSync(join(root, name), "utf8").slice(-1500);
+		if (text) console.error(`--- ${name}\n${text}`);
+	}
+}
+const list = Object.values(SHORTCUTS);
+console.log(`\n${list.length} shortcuts remain:`);
+for (const [number, text] of list) console.log(`  step ${number}: ${text}`);
+console.log(
+	`\n${code ? "FAILED" : "PASSED"}: ${walked.size} of ${PLAN.length} steps walked in ${Math.round((Date.now() - began) / 1000)} s`,
+);
+process.exit(code);

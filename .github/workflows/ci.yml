@@ -70,6 +70,29 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: tools/spikes/auth-llmgw/run-checks.sh
 
+  # One journey through the whole product: Stellarc Auth, the server and the
+  # Gateway as real processes, in a real browser (tests/journey/README.md).
+  # Not a required check. The end of its log lists the shortcuts that remain.
+  journey:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install PostgreSQL 16 binaries
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+      - run: bun install --frozen-lockfile
+      - run: bun x playwright install --with-deps chromium
+      - run: echo "127.0.0.1 app.stellarc.test auth.stellarc.test gateway.stellarc.test tool.stellarc.test" | sudo tee -a /etc/hosts
+      - run: bun run journey
+
   ui-typecheck-budget:
     runs-on: ubuntu-22.04
     steps:
