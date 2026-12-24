@@ -223,7 +223,7 @@ need:
 | Who | Places | Told by |
 |---|---|---|
 | Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
-| Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"` |
+| Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
 | Everyone else | 24 | the rest, wrong secrets and bad tokens too |
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
 
@@ -243,11 +243,13 @@ need:
   20 token requests a minute, or nobody a limit.
 - A flood can still stop sign-ins with a password while it lasts, and a fast one
   slows every answer. People who are signed in get new tokens and manage as before,
-  unless others who have signed in here before hold those 8 places. Requests per second and per address, connections, and slow
+  unless other people with an account here hold those 8 places: two sessions are
+  enough, old ones too. Requests per second and per address, connections, and slow
   headers are for the proxy in front to limit. **Exempt the Gateway and the server
   there**: they ask on behalf of everybody.
-- A database that stops answering costs a request 4 seconds, and the shared read of a
-  document too: the next one starts afresh.
+- Better Auth's queries, the shared read of the keys included, end after 4 seconds
+  without an answer. A connection that died silently is replaced within about a
+  minute. The issuer's own queries have no such limit when the network is gone.
 
 ## App sessions
 

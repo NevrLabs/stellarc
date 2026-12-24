@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { connect, type Socket } from "node:net";
+import { makeSignature } from "better-auth/crypto";
 import {
 	type IssuerTokenConfig,
 	issuerTokens,
@@ -264,6 +265,7 @@ await check(async () => {
 		async () => {
 			// A person's sign-in that has come as far as the App's own part.
 			const sent = await code(gateway, alice);
+			const visitor = await authorize(gateway, "");
 			const stalled = [
 				...many(100, () => stall(SIGN_IN)),
 				...many(100, () => stall(TOKEN)),
@@ -315,7 +317,18 @@ await check(async () => {
 				await expect(await settings(ownerCookie), 200);
 				const signed = decodeURIComponent(alice);
 				const dot = signed.lastIndexOf(".");
+				// Nor is the request that every visitor gets signed, with the same
+				// secret, for the sign-in page.
+				const { searchParams } = visitor.target;
+				const sig = searchParams.get("sig");
+				searchParams.delete("sig");
+				searchParams.sort();
+				assert.equal(
+					await makeSignature(`${searchParams}`, env.STELLARC_AUTH_SECRET),
+					sig,
+				);
 				for (const forged of [
+					`${signed.slice(0, signed.indexOf("=") + 1)}${encodeURIComponent(`${searchParams}.${sig}`)}`,
 					"",
 					`${signed.slice(0, dot)}x${signed.slice(dot)}`,
 					`${signed.slice(0, dot)}.${"A".repeat(43)}=`,
@@ -323,6 +336,15 @@ await check(async () => {
 					`${signed.slice(0, signed.indexOf("=") + 1)}%`,
 				])
 					assert.equal(await why(await settings(forged), 429), "capacity");
+				// A picture on another host under the same domain sends the cookie
+				// too, and must not take this person's places.
+				const picture = await get("/v1/settings", {
+					cookie: ownerCookie,
+					"sec-fetch-site": "same-site",
+					"sec-fetch-mode": "no-cors",
+					"sec-fetch-dest": "image",
+				});
+				assert.equal(await why(picture, 429), "capacity");
 				assert.equal(await stranger(), 429, "and it was full all along");
 			} finally {
 				await end(stalled);
@@ -513,21 +535,29 @@ await check(async () => {
 			)) as Client;
 			const tryIt = async () =>
 				(await askToken(basic(late), forMachine(late))).status;
-			const stalled = many(24, () => stall(SIGN_IN));
-			try {
+			// Twice, because a form may take no more than five seconds.
+			const whileFull = async (run: () => Promise<void>) => {
+				const stalled = many(24, () => stall(SIGN_IN));
+				try {
+					await run();
+					assert.equal(await stranger(), 429, "and it was full all along");
+				} finally {
+					await end(stalled);
+				}
+			};
+			await whileFull(async () => {
 				await Bun.sleep(1100);
 				assert.equal(await tryIt(), 429, "not known yet");
 				await Bun.sleep(500);
 				assert.equal(await tryIt(), 200);
-				await owner`UPDATE "oauthClient" SET disabled=true WHERE "clientId"=${late.client_id}`;
+			});
+			await owner`UPDATE "oauthClient" SET disabled=true WHERE "clientId"=${late.client_id}`;
+			await whileFull(async () => {
 				await Bun.sleep(1100);
 				await askToken(wrongSecret(late), "");
 				await Bun.sleep(500);
 				assert.equal(await tryIt(), 429, "forgotten");
-				assert.equal(await stranger(), 429, "and it was full all along");
-			} finally {
-				await end(stalled);
-			}
+			});
 		},
 	);
 
@@ -656,7 +686,7 @@ await check(async () => {
 				}),
 			);
 			await expect(head, 200);
-			// A read that gets no answer ends, and the next one is a new one.
+			// A read that has to wait ends, and the next one is a new one.
 			await owner.begin(async (tx) => {
 				await tx`LOCK TABLE jwks IN ACCESS EXCLUSIVE MODE`;
 				const stuck = await Promise.race([

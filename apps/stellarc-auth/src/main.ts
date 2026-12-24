@@ -211,6 +211,9 @@ export async function stellarcAuthApp(
 		// For a database that is gone without a word. Everyone who asks for the
 		// keys shares one read, so it must end.
 		query_timeout: 4000,
+		// A query that timed out stays on its connection, which goes back into the
+		// pool; steady use would keep a dead one there.
+		maxLifetimeSeconds: 60,
 	});
 	// Without a listener, a connection the database closes while idle (a
 	// restart does) ends the process. The pool replaces it.
@@ -573,9 +576,14 @@ export async function stellarcAuthApp(
 				? await apps.clientWithSecret(request.headers.get("authorization"))
 				: token?.clientId;
 			// The cookie may be of a session that has ended, so not where a body is
-			// read without asking: a slow one would hold the place.
+			// read without asking: a slow one would hold the place. Nor for what
+			// another host's page loads with it, a picture or a frame.
+			const { headers } = request;
+			const byThem =
+				headers.get("sec-fetch-site") === "same-origin" ||
+				(headers.get("sec-fetch-dest") ?? "document") === "document";
 			const person =
-				method === "GET" || found.route?.caller === "person"
+				byThem && (method === "GET" || found.route?.caller === "person")
 					? await issuer.signedSession(request)
 					: undefined;
 			// Someone with many tabs open goes on in the strangers' places.

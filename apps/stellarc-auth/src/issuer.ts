@@ -257,7 +257,9 @@ export function stellarcIssuer(config: {
 
 	/** The session a request's cookie names, when this issuer signed it. The
 	 * session may have ended: this decides whose place a request takes, without
-	 * asking the database, and nothing else. */
+	 * asking the database, and nothing else. Only what looks like a session's
+	 * token: the provider signs every visitor's authorize request with the same
+	 * secret, and that must not pass for one. */
 	async function signedSession(request: Request) {
 		const sent = request.headers
 			.get("cookie")
@@ -270,7 +272,8 @@ export function stellarcIssuer(config: {
 			const dot = value.lastIndexOf(".");
 			const token = value.slice(0, Math.max(dot, 0));
 			const signature = await makeSignature(token, config.secret);
-			return constantTimeEqual(value.slice(dot + 1), signature)
+			return /^[A-Za-z0-9]{32}$/.test(token) &&
+				constantTimeEqual(value.slice(dot + 1), signature)
 				? token
 				: undefined;
 		} catch {
