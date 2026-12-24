@@ -262,9 +262,10 @@ every route the request URL's origin must equal the configured origin. `/v1`
 bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. The token and sign-in forms are capped at 16 KiB
 and read in 5 s. At most 32 requests of Apps that have proven who they are may
 be in flight, 24 of them one client's; 8 of browsers with a session cookie signed
-here, 4 of them one session's; and 24 of everyone else. No share lends its places,
-so strangers cannot stop the Gateway or the server asking, or a signed-in person
-getting the next token.
+here, 4 of them one session's; and 24 of everyone else. A signed-in browser beyond
+its share takes one of those 24; nobody else gets a place outside their own share. So
+strangers cannot stop the Gateway or the server asking, or a signed-in person getting
+the next token.
 The published documents take no place: all who ask at once share one read.
 
 The browser guards are route-specific. The `/v1` session routes and

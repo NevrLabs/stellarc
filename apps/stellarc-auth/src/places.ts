@@ -1,6 +1,6 @@
 /** Requests answered at once, by who asks: together, and for one of them. Fixed
- * shares, not borrowed: strangers must not reach the places of Apps or of people
- * who are signed in, nor a busy App the way to sign in.
+ * shares: strangers must not reach the places of Apps or of people who are signed
+ * in, nor a busy App the way to sign in.
  * ponytail: constants, per process. Each request may want one of eight database
  * connections; measure that before raising them. */
 const SHARES = {

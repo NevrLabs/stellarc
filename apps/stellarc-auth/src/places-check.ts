@@ -109,7 +109,7 @@ async function exactly(n: number, make: () => Stalled, name: string) {
 	}
 }
 const wrongSecret = (client: Client) =>
-	basic({ ...client, client_secret: `x${client.client_secret.slice(1)}` });
+	basic({ ...client, client_secret: `${client.client_secret}x` });
 const forMachine = ({ audience }: Client) =>
 	form({
 		grant_type: "client_credentials",
