@@ -81,6 +81,8 @@ export const requestTelemetry = <
 			403: "Forbidden",
 			404: "NotFound",
 			409: "Conflict",
+			413: "TooLarge",
+			429: "TooManyRequests",
 			500: "InternalError",
 			503: "Unavailable",
 		};
@@ -129,6 +131,7 @@ export function foundationHandler(
 							params.org,
 							new URL(request.url, "http://localhost"),
 							ended,
+							decision === "ok" ? undefined : decision,
 						)
 						.pipe(
 							Effect.catch((error) =>
