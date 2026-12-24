@@ -19,6 +19,8 @@ const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
 /** The token and sign-in forms are short; Better Auth reads them unbounded. */
 const TOKEN_BODY_LIMIT = 16 * 1024;
+/** The most a route may ask for. */
+const MAX_BODY_LIMIT = 1024 * 1024;
 const MAX_ACTIVE = 64;
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
@@ -51,35 +53,107 @@ const required = (env: Record<string, string | undefined>, key: string) => {
 const audiences = (value: unknown, audience: string) =>
 	value === audience || (Array.isArray(value) && value.includes(audience));
 
-/** Whether some path fits both: every segment is equal, or a name in one. */
-const overlap = (a: string[], b: string[]) =>
+/** One segment of a route's path: the values it takes, and one or more that
+ * stand for all of them. A literal and a `:file` list every value. A pattern
+ * needs one value that every pattern it shares any with takes too. So two
+ * segments share a value exactly when one takes a value listed by the other. */
+type Segment = {
+	name?: string;
+	takes: (value: string) => boolean;
+	like: readonly string[];
+};
+/** What a route says about its body. */
+type Limits = Pick<Route, "body" | "types">;
+const LITERAL = /^(?!\.{1,2}$)[A-Za-z0-9.-]+$/;
+const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const ID = { is: /^[A-Za-z0-9_-]{1,64}$/, like: "a" };
+const NAMED = new Map([
+	["app", { is: /^[a-z0-9-]{1,63}$/, like: "a" }],
+	// Two labels at least, and no IP address: the last is not a number, which
+	// for a URL parser includes `0x1` and a bare `0x`.
+	[
+		"domain",
+		{
+			is: new RegExp(
+				`^(?=.{1,253}$)(?:${LABEL}\\.)+(?!(?:\\d+|0x[0-9a-f]*)$)${LABEL}$`,
+			),
+			like: "a.a",
+		},
+	],
+	["hash", { is: /^[0-9a-f]{64}$/, like: "0".repeat(64) }],
+]);
+/** A segment, or nothing when a path may not hold it. */
+function segment(text: string, files: readonly string[]): Segment | undefined {
+	if (text[0] !== ":")
+		return LITERAL.test(text)
+			? { takes: (value) => value === text, like: [text] }
+			: undefined;
+	const name = text.slice(1);
+	if (!/^[a-z]+$/.test(name)) return undefined;
+	if (name === "file")
+		return files.length > 0 && files.every((file) => LITERAL.test(file))
+			? { name, takes: (value) => files.includes(value), like: files }
+			: undefined;
+	const { is, like } = NAMED.get(name) ?? ID;
+	return { name, takes: (value) => is.test(value), like: [like] };
+}
+/** Whether some path fits both. */
+const overlap = (a: Segment[], b: Segment[]) =>
 	a.length === b.length &&
-	a.every((s, i) => s === b[i] || s[0] === ":" || b[i]?.[0] === ":");
+	a.every((s, i) => s.like.some(b[i].takes) || b[i].like.some(s.takes));
 
-/** Every area's routes, each with the pattern of its path. Two that could
- * answer one request are a mistake, found at startup: no route depends on the
- * order of the areas. */
-function routesOf(server: Server) {
-	const routes: { route: Route; at: RegExp }[] = [];
-	for (const route of areas.flatMap((area) => area.routes?.(server) ?? [])) {
-		const { method, path } = route;
-		if (!/^\/v1(\/(:[a-z]+|[a-z0-9-]+))+$/.test(path))
+/** The routes, each with what finds it: the values of its `:names` when a path
+ * is its own. Two that could answer one request are a mistake, found at
+ * startup: no route depends on the order of the areas. */
+export function routeTable(list: readonly Route[]) {
+	const routes: {
+		route: Route;
+		segments: Segment[];
+		/** Of a path under `/v1/`. */
+		match: (path: string) => Record<string, string> | undefined;
+	}[] = [];
+	for (const route of list) {
+		const { method, path, files = [], body } = route;
+		const segments = path
+			.split("/")
+			.slice(2)
+			.map((text) => segment(text, files));
+		const names = segments.flatMap((s) => s?.name ?? []);
+		if (
+			!path.startsWith("/v1/") ||
+			!segments.every((s) => s !== undefined) ||
+			new Set(names).size < names.length ||
+			(route.files && !names.includes("file"))
+		)
 			throw new Error(`Bad route path: ${path}`);
-		for (const { route: other } of routes)
-			if (
-				other.method === method &&
-				overlap(other.path.split("/"), path.split("/"))
-			)
-				throw new Error(`Two routes for ${method}: ${other.path}, ${path}`);
-		const at = path.replace(/:([a-z]+)/g, (_, name) =>
-			name === "app"
-				? "(?<app>[a-z0-9-]{1,63})"
-				: `(?<${name}>[A-Za-z0-9_-]{1,64})`,
-		);
-		routes.push({ route, at: new RegExp(`^${at}$`) });
+		if (
+			body !== undefined &&
+			!(Number.isInteger(body) && body > 0 && body <= MAX_BODY_LIMIT)
+		)
+			throw new Error(`Bad body limit: ${path}`);
+		for (const other of routes)
+			if (other.route.method === method && overlap(other.segments, segments))
+				throw new Error(
+					`Two routes for ${method}: ${other.route.path}, ${path}`,
+				);
+		routes.push({
+			route,
+			segments,
+			match(asked) {
+				const values = asked.split("/").slice(2);
+				return values.length === segments.length &&
+					segments.every((s, i) => s.takes(values[i]))
+					? Object.fromEntries(
+							segments.flatMap((s, i) => (s.name ? [[s.name, values[i]]] : [])),
+						)
+					: undefined;
+			},
+		});
 	}
 	return routes;
 }
+const routesOf = (server: Server) =>
+	routeTable(areas.flatMap((area) => area.routes?.(server) ?? []));
 
 /** Stellarc's issuer: the App registry and its HTTP surface. An
  * unauthenticated authorize request is redirected to the sign-in page at
@@ -250,16 +324,35 @@ export async function stellarcAuthApp(
 		}
 		return Buffer.concat(chunks);
 	}
-	/** A JSON object of at most 64 KiB, read under a deadline. */
-	async function body(request: Request): Promise<Record<string, unknown>> {
-		if (
-			request.headers.get("content-type")?.split(";")[0] !== "application/json"
-		)
-			throw new Refused(415, "json_required");
-		const text = (await bytes(request, BODY_LIMIT)).toString("utf8");
+	/** A body as text: of the route's own size and media types when it names
+	 * them, else at most `limit` bytes, and of `type` when there is one. */
+	async function text(
+		request: Request,
+		{ body: most, types }: Limits,
+		limit: number,
+		type?: string,
+	) {
+		// Media types ignore case, and allow a space before the parameters.
+		const sent = (request.headers.get("content-type") ?? "")
+			.split(";")[0]
+			.trim()
+			.toLowerCase();
+		if (types ? !types.some((t) => t === sent) : type && sent !== type)
+			throw new Refused(
+				415,
+				types ? "unsupported_media_type" : "json_required",
+			);
+		return (await bytes(request, most ?? limit)).toString("utf8");
+	}
+	/** A JSON object of at most 64 KiB, or what the route says. */
+	async function body(
+		request: Request,
+		limits: Limits,
+	): Promise<Record<string, unknown>> {
+		const sent = await text(request, limits, BODY_LIMIT, "application/json");
 		let parsed: unknown;
 		try {
-			parsed = text ? JSON.parse(text) : {};
+			parsed = sent ? JSON.parse(sent) : {};
 		} catch {
 			throw new Refused(400, "invalid_json");
 		}
@@ -329,10 +422,10 @@ export async function stellarcAuthApp(
 		let params: Record<string, string> = {};
 		// ponytail: a scan of every route; index them by method if it ever shows.
 		for (const each of routes) {
-			const found = each.route.method === request.method && each.at.exec(path);
+			const found = each.route.method === request.method && each.match(path);
 			if (!found) continue;
 			route = each.route;
-			params = { ...found.groups };
+			params = found;
 			break;
 		}
 		if (!route) return refuse(new Refused(404, "not_found"));
@@ -342,17 +435,29 @@ export async function stellarcAuthApp(
 			org: "",
 			...route.about?.(params),
 		};
+		const limits: Limits = route;
 		const ask = {
 			request,
 			params,
 			context,
-			body: () => body(request),
+			body: () => body(request, limits),
 			form: async () =>
-				new URLSearchParams(
-					(await bytes(request, TOKEN_BODY_LIMIT)).toString("utf8"),
-				),
+				new URLSearchParams(await text(request, limits, TOKEN_BODY_LIMIT)),
 		};
 		try {
+			if (route.caller === "public") {
+				// Its own copy: no cookie, so nothing it calls can find the session,
+				// and no body, which only body() and form() read, within the limits.
+				const headers = new Headers(request.headers);
+				headers.delete("cookie");
+				headers.delete("content-length");
+				headers.delete("transfer-encoding");
+				const { method, signal, url } = request;
+				return await route.answer({
+					...ask,
+					request: new Request(url, { method, headers, signal }),
+				});
+			}
 			if (route.caller === "app") {
 				const client = await machine(request);
 				context.actor = `client:${client.clientId}`;

@@ -37,6 +37,13 @@ Add two files, and edit the list and this README:
      tables needs one: without it the issuer starts on a database that the new
      migration has not reached, and nothing says so.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
+     A path is literal segments (letters, digits, `-`, `.`) and named values:
+     `:app`, `:domain`, `:hash` (SHA-256 in hex), `:file` (one of the route's
+     `files`), or any other `:name` for a plain id. An email address never goes
+     in a path. `body` and `types` replace the usual body limit and media type.
+     The caller is a `person`, a `browser` not signed in yet, an `app`, or
+     `public`: anyone, from anywhere, with no `Origin` check. A `public` route
+     is never told who is signed in: its request has no cookie.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
    the runner finds it by name, and fails if a check has another name or no cases.
@@ -145,7 +152,7 @@ admin routes.
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
-| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
+| `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
@@ -203,7 +210,7 @@ Provisioned apps are first-party: the signed-in user is not asked to consent.
 An app can request only its own audience; another app's audience is
 `invalid_target`.
 
-`/v1` bodies are JSON of at most 64 KiB, read under a 10 s deadline (408 on
+`/v1` bodies are JSON of at most 64 KiB unless a route names its own limit (up to 1 MiB), read under a 10 s deadline (408 on
 expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
 
 ## App sessions

@@ -61,9 +61,11 @@ export type Ask = {
 	/** The `:names` in the route's path. */
 	params: Record<string, string>;
 	context: Context;
-	/** A JSON object of at most 64 KiB, read under a deadline. */
+	/** A JSON object of at most 64 KiB, or the route's `body` and `types`, read
+	 * under a deadline. */
 	body: () => Promise<Record<string, unknown>>;
-	/** A form of at most 16 KiB, read under the same deadline. */
+	/** A form of at most 16 KiB, or the route's `body` and `types`, read under
+	 * the same deadline. */
 	form: () => Promise<URLSearchParams>;
 };
 
@@ -72,14 +74,32 @@ export type Ask = {
  * route has only its own work to do. */
 export type Route = {
 	method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-	/** Under `/v1/`. `:app` is an app id; any other `:name` is one id of at
-	 * most 64 characters. */
+	/** Under `/v1/`. `:app` is an app id, `:domain` a lower-case host name,
+	 * `:hash` 64 lower-case hex digits and `:file` one of `files`; any other
+	 * `:name` is one id of at most 64 characters. Never an email address: logs
+	 * keep paths. */
 	path: string;
+	/** Every value `:file` may have. */
+	files?: readonly string[];
+	/** The most bytes a body may have, up to 1 MiB, when the usual 64 KiB of
+	 * JSON or 16 KiB of form is not right. */
+	body?: number;
+	/** The media types a body may have, instead of `application/json`; a form's
+	 * is not looked at unless this names it. */
+	types?: readonly Lowercase<string>[];
 	/** The audit kind of a refusal here. */
 	deny: string;
 	/** What the path alone says a refusal is about, before the caller is known. */
 	about?: (params: Record<string, string>) => Partial<Context>;
 } & (
+	| {
+			/** Anyone, from anywhere: no session is read and no `Origin` is needed.
+			 * The request it gets has no cookie, and no body but through `body` and
+			 * `form`. A credential in the body or in `Authorization` is the
+			 * route's own to check. */
+			caller: "public";
+			answer: (ask: Ask) => Promise<Response>;
+	  }
 	| {
 			/** A browser that need not be signed in. As for a person, anything
 			 * but a GET needs the issuer's exact `Origin`. */
