@@ -4,14 +4,19 @@ import { Refused } from "./area";
 import {
 	aliceRole,
 	check,
+	during,
 	origin,
+	overlap,
+	owner,
 	pass,
 	runtime,
+	scenario,
 	secret,
 	start,
 	withGateway,
 } from "./check-harness";
 import { hashClientSecret } from "./issuer";
+import { lockOrg } from "./orgs";
 
 await check(async () => {
 	const { apps } = await start();
@@ -159,4 +164,49 @@ await check(async () => {
 	);
 	await refused(apps.setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
 	pass("grants-role-intersected-by-catalog-and-ceiling");
+
+	const stream = "gateway:llm:stream";
+	const status = "gateway:mcp:status";
+	for (const [name, set, stored] of [
+		[
+			"ceiling",
+			(list: string[]) => apps.setCeiling("owner-user", "acme", list),
+			() => owner`SELECT permission FROM auth_org_ceiling WHERE org_id='acme'`,
+		],
+		[
+			"role-grants",
+			(list: string[]) =>
+				apps.setRoleGrants("owner-user", "acme", "crew", list),
+			() =>
+				owner`SELECT permission FROM auth_role_grant WHERE org_id='acme' AND role='crew'`,
+		],
+	] as const) {
+		const now = async () => (await stored()).map((row) => row.permission);
+
+		await scenario(`${name}-set-twice-at-once-is-the-later-one`, async () => {
+			await set([]);
+			// Never both lists together: neither owner asked for that.
+			await overlap("auth_audit", [() => set([stream]), () => set([status])]);
+			assert.deepEqual(await now(), [status]);
+		});
+
+		await scenario(`${name}-refuses-an-owner-demoted-meanwhile`, async () => {
+			await set([stream]);
+			try {
+				await assert.rejects(
+					during(
+						(tx) => lockOrg(tx, "acme"),
+						() => set([status]),
+						() =>
+							owner`UPDATE member SET role='member' WHERE "userId"='owner-user'`,
+					),
+					(e: unknown) =>
+						e instanceof Refused && e.reason === "platform_owner_required",
+				);
+			} finally {
+				await owner`UPDATE member SET role='owner' WHERE "userId"='owner-user'`;
+			}
+			assert.deepEqual(await now(), [stream], "nothing written");
+		});
+	}
 });

@@ -14,6 +14,7 @@ import {
 	machine,
 	manifest,
 	origin,
+	overlap,
 	owner,
 	pass,
 	provision,
@@ -361,21 +362,16 @@ await check(async () => {
 	);
 
 	// Two writers presenting the same precondition: exactly one lands.
-	const [writerA, writerB] = await Promise.all([
-		manifest(
-			gatewayToken,
-			"gateway",
-			{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
-			'"3"',
-		),
-		manifest(
-			gatewayToken,
-			"gateway",
-			{ permissions: ["gateway:llm:stream"] },
-			'"3"',
-		),
+	const write = (permissions: string[]) => () =>
+		manifest(gatewayToken, "gateway", { permissions }, '"3"');
+	const writers = await overlap("auth_audit", [
+		write(["gateway:llm:stream", "gateway:mcp:status"]),
+		write(["gateway:llm:stream"]),
 	]);
-	assert.deepEqual([writerA.status, writerB.status].sort(), [200, 412]);
+	assert.deepEqual(
+		writers.map((r) => r.status),
+		[200, 412],
+	);
 	assert.equal(
 		Number(
 			(await owner`SELECT version FROM auth_app WHERE app='gateway'`)[0]

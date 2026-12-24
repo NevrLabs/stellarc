@@ -45,6 +45,24 @@ Add two files, and edit the list and this README:
 4. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
 
+If two people can make the change at once and only one may win (one name, one
+version, "at least one must remain"), prove it with the harness's `overlap`.
+`Promise.all` does not: usually the second starts after the first is done.
+
+```ts
+const answers = await overlap("auth_audit", [change, otherChange]);
+assert.deepEqual(answers.map((r) => r.status), [200, 409]);
+```
+
+It stops every change after its checks and before its commit, so without a lock
+all of them succeed, every time. A 401 or 403 is written to `auth_audit` too, so
+one that came too early also waits: if the loser gets one, assert its `error` as
+well. `during(lock, call, change)` is for a right that
+is taken away while the call waits for `lock`. Take the lock first and read in
+the next statement: what was read before the wait is old. A change to an org
+takes `lockOrg` (`src/orgs.ts`). A case that hangs ends the file, after printing
+which statement waits and who holds the lock.
+
 Three things are not an area's to add. A Better Auth plugin, or one of its own
 routes, goes in `src/issuer.ts`. A new kind of caller goes in `src/area.ts` and
 `v1()` in `src/main.ts`. So does a path outside `/v1/`.
@@ -347,6 +365,9 @@ in another order than some of them do, so either could be aborted.
 An issuer migrated before app sessions existed needs the owner migration again
 too. That part is
 a transaction of its own, after the schema one below; if it fails, run it again. The session cookie has a new name, so everyone signs in once more.
+
+Changes to one org's ceiling and role grants run one at a time; the later one
+replaces the earlier one whole.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.

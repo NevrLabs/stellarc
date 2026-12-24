@@ -186,8 +186,10 @@ export async function audit(
 	await tx`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${tx.json(detail as never)})`;
 }
 /** Platform authority is membership of the pinned org with the `owner`
- * role, read in the caller's transaction so a revoked owner cannot race a
- * change through. */
+ * role, read in the caller's transaction. An owner demoted after this read and
+ * before the commit still gets that one change through: no route demotes yet,
+ * and the first one must take a lock that this read shares. Not a row lock:
+ * the runtime role may only read `member`. */
 export async function requirePlatformOwner(
 	tx: Tx,
 	userId: unknown,
