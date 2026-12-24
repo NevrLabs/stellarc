@@ -106,8 +106,8 @@ that both add a step conflict on that line, which is wanted: the second goes las
    audit row. It never guesses.
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
    index. A `SECURITY DEFINER` function sets its `search_path`.
-6. No `COMMIT`, and nothing that cannot run in a transaction. The migration stops at
-   a step that ends its transaction, so the checks fail before it is merged.
+6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
+   and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`.
 
 `restore` says what a restored backup must not bring back. `clear` what a person

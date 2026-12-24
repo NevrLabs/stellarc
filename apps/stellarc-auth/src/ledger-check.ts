@@ -284,8 +284,9 @@ await check(async () => {
 		);
 		// A step that commits would leave half an upgrade.
 		for (const end of ["COMMIT", "END", "ROLLBACK", "COMMIT; BEGIN"])
-			await having([...real, planted("ends", `SELECT 1; ${end}`)], () =>
-				refused(migrate, /migration_ends_the_transaction: ends/),
+			await having(
+				[...real, a, planted("ends", `CREATE TABLE half(i integer); ${end}`)],
+				() => refused(migrate, /EXECUTE of transaction commands/),
 			);
 		// Nor when only the grants after the steps fail.
 		const area: Area = {
