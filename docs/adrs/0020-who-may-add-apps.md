@@ -234,7 +234,7 @@ App that exists today.
 - **Fixed for good.** Owner org, id and audience cannot change after the app is
   created. A database trigger enforces it, as one already does for disabled
   agents. The runtime role loses the right it has today to update any column of
-  `auth_app` (`apps/stellarc-auth/src/migrate.ts`) and keeps only the ones it
+  `auth_app` (`apps/stellarc-auth/src/apps.ts`) and keeps only the ones it
   needs. Moving an app to another org
   means adding it again there.
 - **Id.** The issuer generates it, at random. A chosen id would let one org take a
@@ -294,7 +294,7 @@ opaque token and an ID token, and skips the code that adds permissions to a JWT
 
 - **One org.** For an org-owned app, a live decision is answered for the owner org
   only, and any other org is refused before membership is looked up. Today's
-  `decide()` (`apps/stellarc-auth/src/main.ts`) looks up whichever org the caller
+  `decide()` (`apps/stellarc-auth/src/decisions.ts`) looks up whichever org the caller
   names, so an app could ask "is Alice in org B?" for every org there is.
 - **What stays visible.** A person has the same `sub` in every app. Two
   organizations that compare notes can tell it is the same person. Accepted for
@@ -323,7 +323,7 @@ for each one adds a step and protects nothing.
 
 **An outside app's roles are its own.** Today a role is a name in `member.role`,
 one list for the whole org, and the same list decides who is an org admin
-(`apps/stellarc-auth/src/apps.ts`). Used for outside apps, making someone `admin`
+(`apps/stellarc-auth/src/area.ts`). Used for outside apps, making someone `admin`
 in a wiki would make them an org admin, and `editor` in one app would mean
 `editor` in all of them. So org-owned apps do not use `member.role` or
 `auth_role_grant` at all:

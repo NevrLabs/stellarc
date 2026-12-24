@@ -1,51 +1,13 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { appSessionSchema } from "./app-sessions";
-import { authApps, authSchema, ORG, Refused, roles, signInEmail } from "./apps";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { ORG, Refused, roles } from "./area";
+import { areas } from "./areas";
+import { stellarcIssuer } from "./issuer";
+import { platformStore } from "./platform";
+import { signInEmail } from "./sign-in";
 
-/** What the runtime role gets, by table: the least the issuer needs. Every
- * other table is unreadable to it. The audit trail is insert-only; the
- * platform pin, the signing keys and password credentials are read-only. */
-const RUNTIME = {
-	"SELECT,INSERT,UPDATE,DELETE": [
-		"session",
-		"verification",
-		'"oauthRefreshToken"',
-		'"oauthAccessToken"',
-		"auth_permission",
-		"auth_org_ceiling",
-		"auth_role_grant",
-	],
-	"SELECT,INSERT,UPDATE": ["auth_app"],
-	"SELECT,INSERT": [
-		'"oauthClient"',
-		'"oauthResource"',
-		'"oauthClientResource"',
-		"auth_audit",
-		"auth_agent",
-		"auth_app_session_token",
-	],
-	// An agent is never deleted, renamed or moved: only disabled.
-	"UPDATE (status, disabled_by, disabled_at)": ["auth_agent"],
-	// An agent's role names are replaced whole, never rewritten in place.
-	// An app session is opened and ended, never changed.
-	"SELECT,INSERT,DELETE": ["auth_agent_role", "auth_app_session"],
-	'UPDATE ("accessTokenTtl", "updatedAt")': ['"oauthResource"'],
-	"SELECT,UPDATE": ["auth_settings"],
-	SELECT: [
-		'"user"',
-		"account",
-		"organization",
-		"member",
-		'"oauthConsent"',
-		"jwks",
-		"auth_platform",
-	],
-} as const;
-
-/** Owner-only. Creates the registry tables, runs the Better Auth migrations,
+/** Owner-only. Creates every area's tables around the Better Auth migrations,
  * provisions the first signing key (the runtime role cannot), bootstraps the
  * first platform owner, pins the platform org and grants the runtime role.
  * Safe to re-run. */
@@ -105,7 +67,8 @@ export async function migrateAuth(config: {
 		if (privileged)
 			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: a privileged role");
 	}
-	await sql.unsafe(authSchema);
+	// One transaction: a refused upgrade leaves no part of it.
+	await sql.unsafe(areas.map((area) => area.schema ?? "").join(""));
 	const issuer = stellarcIssuer({
 		origin,
 		secret,
@@ -115,28 +78,22 @@ export async function migrateAuth(config: {
 		effectivePermissions: async () => [],
 	});
 	await (await getMigrations(issuer.auth.options)).runMigrations();
-	await sql.unsafe(appSessionSchema);
+	await sql.unsafe(areas.map((area) => area.schemaAfterAuth ?? "").join(""));
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })
 		: undefined;
 	if (!set?.keys?.length) throw new Error("Signing key was not provisioned");
-	const apps = authApps(sql, {
-		issuerOrigin: origin,
-		hashSecret: (clientSecret) =>
-			Promise.resolve(hashClientSecret(secret, clientSecret)),
-	});
 	// With an owner, the pin is taken inside the bootstrap's transaction.
 	if (org)
 		await (owner
 			? bootstrapOwner(issuer, sql, org, owner)
-			: apps.pinPlatformOrg(org));
+			: platformStore(sql).pinPlatformOrg(org));
 	if (role) {
 		await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-		for (const [privilege, tables] of Object.entries(RUNTIME))
-			await sql.unsafe(
-				`GRANT ${privilege} ON ${tables.join(", ")} TO "${role}"`,
-			);
+		for (const area of areas)
+			for (const [table, privileges] of Object.entries(area.grants ?? {}))
+				await sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
 	}
 }
 

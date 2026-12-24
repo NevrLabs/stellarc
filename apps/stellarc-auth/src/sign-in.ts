@@ -1,0 +1,217 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
+import { z } from "zod";
+import { type Area, Refused, SECURITY, type Server } from "./area";
+import { SESSION_COOKIE } from "./issuer";
+
+/** Sign-ins hashing a password at once: scrypt must not starve the rest. */
+const MAX_SIGNIN_ACTIVE = 4;
+
+/** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
+ * form itself accepts. */
+const HTML_EMAIL =
+	/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+/** One sign-in email rule for the owner CLI and the sign-in page: at most
+ * 254 bytes, as given (padding is refused, not trimmed), valid both to the
+ * browser's form and to Better Auth's own check, lowercased as Better Auth
+ * stores and looks it up. Anything else is null. */
+export const signInEmail = (value: string) =>
+	Buffer.byteLength(value) <= 254 &&
+	HTML_EMAIL.test(value) &&
+	z.email().safeParse(value).success
+		? value.toLowerCase()
+		: null;
+
+const escapeHtml = (text: string) =>
+	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** In the largest unit that says it exactly. */
+const duration = (seconds: number) => {
+	const [size, unit] = (
+		[
+			[86_400, "day"],
+			[3600, "hour"],
+			[60, "minute"],
+			[1, "second"],
+		] as const
+	).find(([size]) => seconds % size === 0) ?? [1, "second"];
+	const n = seconds / size;
+	return `${n} ${unit}${n === 1 ? "" : "s"}`;
+};
+/** The sign-in page. `query` is the signed authorize request it resumes;
+ * `stay` is how long "Stay signed in" lasts, null for no box. */
+const signInPage = (query: string, stay: number | null, status = 200) =>
+	new Response(
+		`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Stellarc</title></head>
+<body><main>
+<h1>Sign in to Stellarc</h1>
+${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
+<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
+<p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
+<p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
+${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in for ${duration(stay)}</label></p>\n` : ""}<p><button type="submit">Sign in</button></p>
+</form>
+</main></body>
+</html>
+`,
+		{
+			status,
+			headers: {
+				...SECURITY,
+				// No form-action: the post-submit redirect goes to the App's
+				// callback on another origin, which form-action would block.
+				"content-security-policy":
+					"default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+				"content-type": "text/html; charset=utf-8",
+			},
+		},
+	);
+
+/** Sign-in attempts per key: at most `limit` in `windowMs`. Returns 0 and
+ * records the attempt, or the seconds until one is allowed.
+ * ponytail: per-process memory only; per-IP limiting comes when the trusted
+ * ingress IP is wired. */
+export function signInWindow(
+	limit = 10,
+	windowMs = 15 * 60_000,
+	maxKeys = 10_000,
+) {
+	const attempts = new Map<string, number[]>();
+	return (key: string, now = Date.now()) => {
+		const recent = (attempts.get(key) ?? []).filter(
+			(at) => at >= now - windowMs,
+		);
+		attempts.set(key, recent);
+		if (recent.length >= limit)
+			return Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+		recent.push(now);
+		if (attempts.size > maxKeys)
+			attempts.delete(attempts.keys().next().value as string);
+		return 0;
+	};
+}
+
+/** This sign-in's "Stay signed in", and the length it was given. */
+const signingInAs = new AsyncLocalStorage<{ stay: boolean; seconds: number }>();
+/** How long the session being created lasts. */
+export async function sessionSeconds(apps: Server["apps"]) {
+	const set = await apps.settings();
+	const chosen = signingInAs.getStore();
+	const seconds =
+		(chosen?.stay && set.stay_signed_in_seconds) || set.session_seconds;
+	if (chosen) chosen.seconds = seconds;
+	return seconds;
+}
+
+/** The sign-in page and what it posts. */
+export const area: Area = {
+	routes({ apps, issuer, secret, sql }) {
+		/** The signed authorize request the sign-in page resumes, or 400. */
+		async function signedQuery(query: string) {
+			if (!(await verifyOAuthQueryParams(query, secret)))
+				throw new Refused(400, "invalid_request");
+			return query;
+		}
+		let signingIn = 0;
+		const attempts = signInWindow();
+		/** Email and password sign-in for the signed authorize request it
+		 * resumes. Only these three fields reach Better Auth, whose JSON reply is
+		 * never forwarded: the browser gets the session cookie and a redirect to
+		 * the authorize result. Malformed input never reaches it; the concurrency
+		 * cap and the per-email window are checked before the password hash,
+		 * which runs here, in the request, outside any transaction. */
+		async function signIn(form: URLSearchParams, query: string) {
+			const email = signInEmail(form.get("email") ?? "");
+			const password = form.get("password") ?? "";
+			if (!email || password.length > 128)
+				throw new Refused(401, "invalid_credentials");
+			if (signingIn >= MAX_SIGNIN_ACTIVE)
+				throw new Refused(429, "sign_in_busy", { retry_after: 1 });
+			const wait = attempts(email);
+			if (wait)
+				throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+			const chosen = { stay: form.get("stay") === "1", seconds: 0 };
+			signingIn++;
+			let result: Response;
+			try {
+				// `oauth_query` is read by the provider's hook, not typed on the route.
+				const body = { email, password, oauth_query: query };
+				result = await signingInAs
+					.run(chosen, () =>
+						issuer.auth.api.signInEmail({
+							body,
+							headers: new Headers({ accept: "application/json" }),
+							asResponse: true,
+						}),
+					)
+					// An expired ban is lifted by a write to `user`, which the
+					// runtime role cannot make: refuse it like an active ban.
+					.catch(async (error: unknown) => {
+						const [banned] = await sql`
+							SELECT 1 FROM "user" WHERE email = ${email} AND banned`;
+						if (banned) throw new Refused(403, "sign_in_refused");
+						throw error;
+					});
+			} finally {
+				signingIn--;
+			}
+			if (result.status === 401) throw new Refused(401, "invalid_credentials");
+			if (result.status === 403) throw new Refused(403, "sign_in_refused");
+			const next = (result.ok ? await result.json() : null) as {
+				redirect?: unknown;
+				url?: unknown;
+			} | null;
+			if (next?.redirect !== true || typeof next.url !== "string")
+				throw new Error("Sign-in did not resume the authorize request");
+			const response = new Response(null, {
+				status: 303,
+				headers: { ...SECURITY, location: next.url },
+			});
+			// Better Auth always writes its one configured length; the session
+			// cookie must end with the session row.
+			let dated = false;
+			for (const cookie of result.headers.getSetCookie()) {
+				const mine = cookie.startsWith(`${SESSION_COOKIE}=`);
+				const line = mine
+					? cookie.replace(/; Max-Age=\d+/i, `; Max-Age=${chosen.seconds}`)
+					: cookie;
+				dated ||= mine && chosen.seconds > 0 && /; Max-Age=/i.test(cookie);
+				response.headers.append("set-cookie", line);
+			}
+			if (!dated) throw new Error("Sign-in set no session cookie to date");
+			return response;
+		}
+		const page = async (query: string, status = 200) =>
+			signInPage(query, (await apps.settings()).stay_signed_in_seconds, status);
+		return [
+			{
+				method: "GET",
+				path: "/v1/sign-in",
+				deny: "signin.deny",
+				caller: "browser",
+				answer: async ({ request }) =>
+					page(await signedQuery(new URL(request.url).search.slice(1))),
+			},
+			{
+				method: "POST",
+				path: "/v1/sign-in",
+				deny: "signin.deny",
+				caller: "browser",
+				async answer({ context, form }) {
+					const fields = await form();
+					// Never raw input: a NUL cannot reach a text column.
+					context.subject = `email:${signInEmail(fields.get("email") ?? "") ?? "invalid"}`;
+					const query = fields.get("oauth_query") ?? "";
+					if (!query) throw new Refused(400, "oauth_query_required");
+					// A wrong password gets the page again, still resuming the request.
+					context.page = (error) =>
+						error.reason === "invalid_credentials"
+							? page(query, 401)
+							: undefined;
+					return await signIn(fields, await signedQuery(query));
+				},
+			},
+		];
+	},
+};

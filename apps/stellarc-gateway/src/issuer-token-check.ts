@@ -98,7 +98,7 @@ const ownerAuthPool = new Pool({
 	max: 2,
 });
 
-// ---- Issuer bootstrap (the issuer-check pattern) ----
+// ---- Issuer bootstrap (as in the Stellarc Auth check-harness) ----
 const fixture = {
 	id: "issuer-token-check-fixture",
 	endpoints: {

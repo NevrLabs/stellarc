@@ -1,9 +1,14 @@
-// Imported only by issuer-check. No issuer route, production DDL or configuration.
+// Used only by run-grants-check. No issuer route, production DDL or configuration.
+import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
 import type { JWTPayload } from "jose";
-import type { Sql, TransactionSql } from "postgres";
+import { Pool } from "pg";
+import postgres, { type Sql, type TransactionSql } from "postgres";
 import { z } from "zod";
-import { type authApps, Refused, readActiveAgent, roles } from "./apps";
+import { readActiveAgent } from "./agents";
+import { authApps } from "./apps";
+import { Refused, roles } from "./area";
+import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const jwt = z.string().min(1).max(4096);
 const command = z.discriminatedUnion("action", [
@@ -269,4 +274,42 @@ export function fixtureRunGrants(
 			throw error;
 		}
 	};
+}
+
+// A fresh process, verifier and connections: one command, from stdin, replayed
+// after a restart. Only the disposable database survives.
+if (import.meta.main) {
+	const [origin, secret, dsn] = ["ORIGIN", "SECRET", "DATABASE_URL"].map(
+		(name) => String(process.env[`STELLARC_AUTH_${name}`]),
+	);
+	const db = postgres(dsn, { max: 1 });
+	const pool = new Pool({ connectionString: dsn, max: 1 });
+	try {
+		const apps = authApps(db, {
+			issuerOrigin: origin,
+			hashSecret: async (v) => hashClientSecret(secret, v),
+		});
+		const issuer = stellarcIssuer({
+			origin,
+			secret,
+			database: pool,
+			resources: await apps.audiences(),
+			isPlatformOwner: apps.isPlatformOwner,
+			effectivePermissions: apps.effectivePermissions,
+		});
+		const execute = fixtureRunGrants(db, apps, issuer.verifyAccessToken, {
+			fixture: true,
+			origin,
+		});
+		const input = JSON.parse(await Bun.stdin.text());
+		assert.equal(input.action, "consume");
+		const result = await execute(input).then(
+			() => "allow",
+			(e: unknown) => (e instanceof Refused ? e.reason : "error"),
+		);
+		console.log(result);
+	} finally {
+		await db.end();
+		await pool.end();
+	}
 }
