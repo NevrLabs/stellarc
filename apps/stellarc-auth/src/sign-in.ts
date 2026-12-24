@@ -22,7 +22,7 @@ export const signInEmail = (value: string) =>
 		? value.toLowerCase()
 		: null;
 
-const escapeHtml = (text: string) =>
+export const escapeHtml = (text: string) =>
 	text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** In the largest unit that says it exactly. */
 const duration = (seconds: number) => {
