@@ -206,6 +206,11 @@ export async function stellarcAuthApp(
 		max: 4,
 		connectionTimeoutMillis: 3000,
 		idleTimeoutMillis: 10000,
+		statement_timeout: 3000,
+		lock_timeout: 2000,
+		// For a database that is gone without a word. Everyone who asks for the
+		// keys shares one read, so it must end.
+		query_timeout: 4000,
 	});
 	// Without a listener, a connection the database closes while idle (a
 	// restart does) ends the process. The pool replaces it.
@@ -386,7 +391,8 @@ export async function stellarcAuthApp(
 	}
 	/** A client_credentials token this issuer signed: its subject is the client
 	 * itself, and it has no session. Anyone can make this run, so it asks the
-	 * database nothing but the keys, once for everyone and every 30 s at most. */
+	 * database nothing but the keys: one read at a time for everyone, and none for
+	 * 30 s after one that worked. */
 	async function machineToken(request: Request) {
 		const bearer =
 			/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(
@@ -563,11 +569,19 @@ export async function stellarcAuthApp(
 			const found: Found = isV1 ? find(method, url.pathname) : { params: {} };
 			const forApp = found.route?.caller === "app";
 			const token = forApp ? await machineToken(request) : undefined;
-			const release = take(
-				isToken
-					? await apps.clientWithSecret(request.headers.get("authorization"))
-					: token?.clientId,
-			);
+			const client = isToken
+				? await apps.clientWithSecret(request.headers.get("authorization"))
+				: token?.clientId;
+			// The cookie may be of a session that has ended, so not where a body is
+			// read without asking: a slow one would hold the place.
+			const person =
+				method === "GET" || found.route?.caller === "person"
+					? await issuer.signedSession(request)
+					: undefined;
+			// Someone with many tabs open goes on in the strangers' places.
+			const release = client
+				? take("app", client)
+				: (person && take("person", person)) || take("stranger");
 			if (!release)
 				// Not recorded, for want of a place, but the same 401 as always: it is
 				// what tells an App to get a new token, and 429 would not.
@@ -576,17 +590,16 @@ export async function stellarcAuthApp(
 					: new Refused(429, "capacity", { retry_after: 1 });
 			try {
 				if (isV1) return await v1(request, url.pathname, found, token);
-				if (!isToken) return await issuer.handler(request);
 				const headers = new Headers(request.headers);
 				headers.delete("content-length");
 				headers.delete("transfer-encoding");
-				const body = await bytes(request, FORM_LIMIT, FORM_MILLIS);
+				// Better Auth reads a body without a limit, a GET's too. Only the
+				// token route needs one.
+				const body = isToken
+					? new Uint8Array(await bytes(request, FORM_LIMIT, FORM_MILLIS))
+					: undefined;
 				return await issuer.handler(
-					new Request(request.url, {
-						method,
-						headers,
-						body: new Uint8Array(body),
-					}),
+					new Request(request.url, { method, headers, body }),
 				);
 			} finally {
 				release();

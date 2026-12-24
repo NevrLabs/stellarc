@@ -51,12 +51,16 @@ const handler: Handler = (request) => live().handler(request);
 function stall(
 	path: string,
 	headers: Named = {},
-	{ via = handler, signal }: { via?: Handler; signal?: AbortSignal } = {},
+	{
+		via = handler,
+		signal,
+		method = "POST",
+	}: { via?: Handler; signal?: AbortSignal; method?: string } = {},
 ) {
 	let body!: ReadableStreamDefaultController<Uint8Array>;
 	const answer = via(
 		new Request(`${origin}${path}`, {
-			method: "POST",
+			method,
 			headers: { ...FORM, origin, ...headers },
 			body: new ReadableStream<Uint8Array>({
 				start(controller) {
@@ -215,28 +219,43 @@ await check(async () => {
 
 	await scenario("a-place-is-one-record-and-the-shares-are-fixed", async () => {
 		const take = places();
-		const fill = (n: number, client?: string) =>
+		type Who = Parameters<typeof take>;
+		const fill = (n: number, ...who: Who) =>
 			Array.from({ length: n }, () => {
-				const release = take(client);
-				assert.ok(release, `room for ${client ?? "a stranger"}`);
+				const release = take(...who);
+				assert.ok(release, `room for ${who}`);
 				return release;
 			});
-		const [first] = fill(24);
-		assert.equal(take(), undefined, "a 25th stranger");
-		const [one] = fill(24, "one");
-		assert.equal(take("one"), undefined, "a 25th of one client");
-		const [two] = fill(8, "two");
-		assert.equal(take("two"), undefined, "a 33rd of all Apps");
-		for (const [release, who, other] of [
-			[first, undefined, "one"],
-			[one, "one", undefined],
-			[two, "two", undefined],
-		] as const) {
+		const strangers: Who = ["stranger"];
+		const [first] = fill(24, ...strangers);
+		assert.equal(take(...strangers), undefined, "a 25th stranger");
+		const [one] = fill(24, "app", "one");
+		assert.equal(take("app", "one"), undefined, "a 25th of one client");
+		const [two] = fill(8, "app", "two");
+		assert.equal(take("app", "two"), undefined, "a 33rd of all Apps");
+		const [ann] = fill(4, "person", "one");
+		assert.equal(take("person", "one"), undefined, "a 5th of one person");
+		const [bob] = fill(4, "person", "two");
+		assert.equal(take("person", "three"), undefined, "a 9th of all people");
+		const everyone: Who[] = [
+			strangers,
+			["app", "one"],
+			["app", "two"],
+			["person", "one"],
+			["person", "two"],
+		];
+		for (const [i, release] of [first, one, two, ann, bob].entries()) {
 			release();
 			release();
-			assert.equal(take(other), undefined, "nobody else's place");
-			fill(1, who);
-			assert.equal(take(who), undefined, "given back twice, free once");
+			for (const other of everyone)
+				if (other !== everyone[i] && other[0] !== everyone[i][0])
+					assert.equal(take(...other), undefined, "nobody else's place");
+			fill(1, ...everyone[i]);
+			assert.equal(
+				take(...everyone[i]),
+				undefined,
+				"given back twice, free once",
+			);
 		}
 	});
 
@@ -288,11 +307,63 @@ await check(async () => {
 					"/.well-known/oauth-authorization-server",
 				])
 					await expect(await get(path), 200);
+				// Someone signed in gets a new token, which the Gateway needs every
+				// few minutes, and manages; a cookie nobody signed is a stranger's.
+				await userToken(gateway, alice);
+				const settings = (who: string) =>
+					get("/v1/settings", { cookie: who, "sec-fetch-site": "same-origin" });
+				await expect(await settings(ownerCookie), 200);
+				const signed = decodeURIComponent(alice);
+				const dot = signed.lastIndexOf(".");
+				for (const forged of [
+					"",
+					`${signed.slice(0, dot)}x${signed.slice(dot)}`,
+					`${signed.slice(0, dot)}.${"A".repeat(43)}=`,
+					signed.slice(0, dot),
+					`${signed.slice(0, signed.indexOf("=") + 1)}%`,
+				])
+					assert.equal(await why(await settings(forged), 429), "capacity");
 				assert.equal(await stranger(), 429, "and it was full all along");
 			} finally {
 				await end(stalled);
 			}
 			assert.equal(await stranger(), 400, "sign-ins go on");
+		},
+	);
+
+	await scenario(
+		"one-person-at-their-limit-leaves-room-for-others",
+		async () => {
+			const strangers = many(24, () => stall(SIGN_IN));
+			const saves = (who: string) => () =>
+				stall(
+					"/v1/settings",
+					{
+						cookie: who,
+						"sec-fetch-site": "same-origin",
+						"content-type": "application/json",
+					},
+					{ method: "PATCH" },
+				);
+			const [one, two] = [
+				await cookie("owner-user"),
+				await cookie("owner-user"),
+			];
+			const busy: Stalled[] = [];
+			try {
+				assert.deepEqual(await answered(strangers, 0), []);
+				// Not for a slow form that is read without asking for a session.
+				assert.equal(await stall(SIGN_IN, { cookie: one }).end(), 429);
+				await exactly(4, saves(one), "one person");
+				busy.push(...many(4, saves(one)));
+				assert.deepEqual(await answered(busy, 0), []);
+				await userToken(kernel, await cookie("sam"));
+				await exactly(4, saves(two), "all people");
+			} finally {
+				await end([...strangers, ...busy]);
+			}
+			// With room elsewhere, many tabs are no reason to refuse someone.
+			await exactly(28, saves(one), "their own and the strangers'");
 		},
 	);
 
@@ -341,6 +412,11 @@ await check(async () => {
 					assert.ok(answers, "answered without the database");
 					assert.equal(answers[0][0], 429);
 					for (const answer of answers) assert.deepEqual(answer, answers[0]);
+					// Reads that take long do not pile up on the Apps' connections.
+					await Bun.sleep(1100);
+					await askToken(wrongSecret(gateway), "");
+					await Bun.sleep(200);
+					assert.equal(await lockWaiters(1), 1, "one read at a time");
 				});
 			} finally {
 				await end(guesses);
@@ -441,12 +517,12 @@ await check(async () => {
 			try {
 				await Bun.sleep(1100);
 				assert.equal(await tryIt(), 429, "not known yet");
-				await Bun.sleep(200);
+				await Bun.sleep(500);
 				assert.equal(await tryIt(), 200);
 				await owner`UPDATE "oauthClient" SET disabled=true WHERE "clientId"=${late.client_id}`;
 				await Bun.sleep(1100);
 				await askToken(wrongSecret(late), "");
-				await Bun.sleep(200);
+				await Bun.sleep(500);
 				assert.equal(await tryIt(), 429, "forgotten");
 				assert.equal(await stranger(), 429, "and it was full all along");
 			} finally {
@@ -563,7 +639,9 @@ await check(async () => {
 						authorization: "Basic x",
 					}),
 				);
-				assert.equal(await lockWaiters(2), 1, "one read");
+				assert.equal(await lockWaiters(1), 1);
+				await Bun.sleep(200);
+				assert.equal(await lockWaiters(1), 1, "one read");
 			});
 			const bodies = new Set<string>();
 			for (const answer of await Promise.all(asked))
@@ -578,6 +656,16 @@ await check(async () => {
 				}),
 			);
 			await expect(head, 200);
+			// A read that gets no answer ends, and the next one is a new one.
+			await owner.begin(async (tx) => {
+				await tx`LOCK TABLE jwks IN ACCESS EXCLUSIVE MODE`;
+				const stuck = await Promise.race([
+					get("/api/auth/jwks").then((r) => r.status),
+					Bun.sleep(4000),
+				]);
+				assert.equal(stuck, 500, "ended while the table is locked");
+			});
+			await expect(await get("/api/auth/jwks"), 200);
 		},
 	);
 
@@ -607,7 +695,7 @@ await check(async () => {
 				...page,
 				"sec-fetch-site": site,
 			})),
-			{ ...page, "sec-fetch-user": "?1", "sec-purpose": "prefetch;prerender" },
+			{ ...page, "sec-fetch-user": "?1" },
 			{},
 			{ "sec-fetch-site": "cross-site" },
 			{ "sec-fetch-mode": "navigate" },
@@ -640,6 +728,9 @@ await check(async () => {
 			{ "sec-fetch-mode": "no-cors", "sec-fetch-dest": "script" },
 			{ "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
 			{ "sec-fetch-mode": "no-cors", "sec-fetch-dest": "empty" },
+			// Loaded ahead by another page's rules, where nobody sees it.
+			{ ...page, "sec-purpose": "prefetch" },
+			{ ...page, "sec-purpose": "prefetch;prerender" },
 			// Each header counts by itself.
 			{ "sec-fetch-dest": "iframe" },
 			{ "sec-fetch-dest": "image" },

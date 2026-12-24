@@ -152,7 +152,7 @@ admin routes.
 | `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
-| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame or a script's request, by `Sec-Fetch-Dest` and `Sec-Fetch-Mode` when the browser sends them |
+| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame, a script's request or a page loaded ahead, by `Sec-Fetch-Dest`, `Sec-Fetch-Mode` and `Sec-Purpose` when the browser sends them |
 | `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
@@ -217,12 +217,14 @@ expiry, 413 over the limit). The token and sign-in forms have 5 s.
 ## Limits
 
 A request holds a place until it is answered. Fixed shares, per process, so that
-strangers cannot use up what the Gateway and the server need:
+strangers cannot use up what the Gateway, the server and people who are signed in
+need:
 
 | Who | Places | Told by |
 |---|---|---|
 | Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
-| Everyone else, management included | 24 | the rest, wrong secrets and bad tokens too |
+| Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"` |
+| Everyone else | 24 | the rest, wrong secrets and bad tokens too |
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
 
 - Beyond a share the answer is 429 `capacity` with `Retry-After: 1`. The Gateway
@@ -232,15 +234,20 @@ strangers cannot use up what the Gateway and the server need:
 - A place is taken before the body is read. Until then no request asks the
   database anything of its own: client secrets are compared with hashes in memory,
   which a try with an unknown one reads again, once a second at most. So an app's
-  new secret counts as a stranger's for its first second.
+  new secret counts as a stranger's for its first second. The cookie's signature is
+  checked in memory too, so one of a session that has ended still counts here, and
+  nowhere else.
 - A bad token on an app's route is a 401 even when there is no place, because that
   is what makes an app get a new one. It is recorded only when there is a place.
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
   20 token requests a minute, or nobody a limit.
-- A flood can still stop sign-ins and management while it lasts, and a fast one
-  slows every answer. Requests per second and per address, connections, and slow
+- A flood can still stop sign-ins with a password while it lasts, and a fast one
+  slows every answer. People who are signed in get new tokens and manage as before,
+  unless others who have signed in here before hold those 8 places. Requests per second and per address, connections, and slow
   headers are for the proxy in front to limit. **Exempt the Gateway and the server
   there**: they ask on behalf of everybody.
+- A database that stops answering costs a request 4 seconds, and the shared read of a
+  document too: the next one starts afresh.
 
 ## App sessions
 

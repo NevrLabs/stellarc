@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
+import { constantTimeEqual, makeSignature } from "better-auth/crypto";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
@@ -205,11 +206,13 @@ export function stellarcIssuer(config: {
 		// Only as a page: as a picture, a frame or a script's request, another
 		// host under the same domain could use it with the person's session. A
 		// redirect from any site, a reload and a restored tab are page loads too.
-		// Each header counts only when sent: older browsers know neither.
+		// Each header counts only when sent: older browsers know neither. A page
+		// loaded ahead, which nobody sees, is not one; the browser loads it again.
 		const { headers } = request;
 		if (
 			authorizing &&
-			((headers.get("sec-fetch-dest") ?? "document") !== "document" ||
+			(headers.has("sec-purpose") ||
+				(headers.get("sec-fetch-dest") ?? "document") !== "document" ||
 				(headers.get("sec-fetch-mode") ?? "navigate") !== "navigate")
 		)
 			return Response.json(
@@ -252,5 +255,28 @@ export function stellarcIssuer(config: {
 		return payload;
 	}
 
-	return { auth, handler, verifyAccessToken };
+	/** The session a request's cookie names, when this issuer signed it. The
+	 * session may have ended: this decides whose place a request takes, without
+	 * asking the database, and nothing else. */
+	async function signedSession(request: Request) {
+		const sent = request.headers
+			.get("cookie")
+			?.split("; ")
+			.find((cookie) => cookie.startsWith(`${SESSION_COOKIE}=`))
+			?.slice(SESSION_COOKIE.length + 1);
+		if (!sent) return undefined;
+		try {
+			const value = decodeURIComponent(sent);
+			const dot = value.lastIndexOf(".");
+			const token = value.slice(0, Math.max(dot, 0));
+			const signature = await makeSignature(token, config.secret);
+			return constantTimeEqual(value.slice(dot + 1), signature)
+				? token
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	return { auth, handler, verifyAccessToken, signedSession };
 }

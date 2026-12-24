@@ -5258,6 +5258,15 @@ try {
 					"a call after its own token went bad",
 				);
 				assert.deepEqual(calls(), [jwks + 1, token + 2, decision + 5]);
+				// Theirs last minutes, so people get new ones during a flood too.
+				await admitted(
+					await messagesRequest(
+						{ bearer: await userToken(gateway, "dora") },
+						acmeOrg,
+						fair,
+					),
+					"a call with a token from during the flood",
+				);
 				await flood.full();
 			} finally {
 				await flood.end();

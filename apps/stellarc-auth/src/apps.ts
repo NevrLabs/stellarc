@@ -117,13 +117,24 @@ const appStore = (
 	/** Each app's stored secret hash, by client id, as last read. */
 	let secrets = new Map<string, string>();
 	let secretsReadAt = 0;
-	const readClientSecrets = async () => {
+	let secretsStale = true;
+	let secretsReading: Promise<void> | undefined;
+	const readClientSecrets = () => {
+		// One at a time, or slow ones pile up on the connections Apps need.
+		secretsReading ??= readSecrets().finally(() => {
+			secretsReading = undefined;
+		});
+		return secretsReading;
+	};
+	const readSecrets = async () => {
 		secretsReadAt = Date.now();
+		secretsStale = true;
 		const found = await sql`
 			SELECT c."clientId", c."clientSecret" FROM auth_app a
 			JOIN "oauthClient" c ON c."clientId" = a.client_id
 			WHERE c.disabled IS NOT TRUE AND c."clientSecret" IS NOT NULL`;
 		secrets = new Map(found.map((row) => [row.clientId, row.clientSecret]));
+		secretsStale = false;
 	};
 	return {
 		readClientSecrets,
@@ -145,7 +156,8 @@ const appStore = (
 			const stored = Buffer.from(secrets.get(sent.clientId) ?? "");
 			const right =
 				stored.length === hash.length && timingSafeEqual(stored, hash);
-			if (Date.now() - secretsReadAt >= (right ? 60_000 : 1000))
+			const enough = right && !secretsStale ? 60_000 : 1000;
+			if (Date.now() - secretsReadAt >= enough)
 				void readClientSecrets().catch(() => {});
 			return right ? sent.clientId : undefined;
 		},
