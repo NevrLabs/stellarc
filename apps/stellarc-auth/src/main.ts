@@ -12,7 +12,8 @@ import {
 	type Server,
 } from "./area";
 import { areas } from "./areas";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
+import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { places } from "./places";
 import { sessionSeconds } from "./sign-in";
@@ -34,7 +35,7 @@ const PUBLISHED = [
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
  * membership that reaches the owner, no DDL, and no way to rewrite the audit
- * trail, the platform pin or the signing keys. Then each area's own rules. */
+ * trail. Then each area's own rules. */
 export async function assertAuthRuntimeDatabase(sql: Sql) {
 	const [role] = await sql`
 		SELECT r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
@@ -44,8 +45,6 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 			OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
 			OR has_table_privilege('auth_audit', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
 			OR has_any_column_privilege('auth_audit', 'UPDATE')
-			OR has_table_privilege('auth_platform', 'INSERT,UPDATE,DELETE,TRUNCATE')
-			OR has_table_privilege('jwks', 'INSERT,UPDATE,DELETE,TRUNCATE')
 			OR current_schemas(false) <> ARRAY['public']::name[]
 		AS unsafe
 		FROM pg_roles r WHERE r.rolname = current_user`;
@@ -178,6 +177,7 @@ export async function stellarcAuthApp(
 		afterEligibilityRead?: () => Promise<void>;
 	} = {},
 ) {
+	assertNoOverrides();
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
 	const secret = required(env, "STELLARC_AUTH_SECRET");
 	const databaseUrl = required(env, "STELLARC_AUTH_DATABASE_URL");
@@ -251,6 +251,7 @@ export async function stellarcAuthApp(
 			sessionSeconds: () => sessionSeconds(apps),
 			plugins,
 		});
+		await assertSigns(issuer, origin);
 		routes = routesOf({
 			origin,
 			secret,
@@ -262,7 +263,8 @@ export async function stellarcAuthApp(
 			afterEligibilityRead,
 		});
 	} catch (error) {
-		await sql.end();
+		// A database that went silent never says goodbye: do not wait for it.
+		await sql.end({ timeout: 1 });
 		await pool.end();
 		throw error;
 	}

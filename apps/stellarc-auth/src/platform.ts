@@ -8,7 +8,8 @@ import {
 } from "./area";
 
 /** The platform org pin and the audit trail. What the runtime role must never
- * do to them is asserted with its own attributes, in `main.ts`. */
+ * do is asserted in `keys.ts` for the pin, and with the role's own attributes
+ * in `main.ts` for the trail. */
 export const area: Area = {
 	schema: `
 CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), org_id text UNIQUE NOT NULL);
