@@ -237,6 +237,45 @@ async function authCall(method: string, path: string, init: Call = {}) {
 		new Request(`${authOrigin}${path}`, { method, headers, body }),
 	);
 }
+/** Strangers with sign-in and token forms that never end: every place at the
+ * issuer that is not kept for Apps. They hold them for five seconds. */
+function floodIssuer() {
+	const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+	const answers = Array.from({ length: 100 }, (_, i) =>
+		live().handler(
+			new Request(
+				`${authOrigin}${i % 2 ? "/v1/sign-in" : "/api/auth/oauth2/token"}`,
+				{
+					method: "POST",
+					headers: {
+						origin: authOrigin,
+						"content-type": "application/x-www-form-urlencoded",
+					},
+					body: new ReadableStream<Uint8Array>({
+						start: (controller) => void bodies.push(controller),
+					}),
+					duplex: "half",
+				} as RequestInit,
+			),
+		),
+	);
+	return {
+		/** They hold them now. */
+		async full() {
+			await expect(await authCall("GET", "/v1/sign-in"), 429);
+		},
+		async end() {
+			for (const body of bodies)
+				try {
+					body.close();
+				} catch {
+					// Refused at once, so nobody reads it.
+				}
+			await Promise.all(answers);
+			await expect(await authCall("GET", "/v1/sign-in"), 400);
+		},
+	};
+}
 async function expect(r: Response, status: number) {
 	if (r.status !== status)
 		throw new assert.AssertionError({
@@ -5177,6 +5216,68 @@ try {
 	);
 
 	await check(
+		"a-flood-of-strangers-at-the-issuer-leaves-the-gateway-working",
+		async () => {
+			// Once, its machine token has gone bad on the way.
+			let spoil = false;
+			const fair = await gatewayApp(gatewayEnv, {
+				issuerFetch: (input, init) => {
+					const headers = new Headers(init?.headers);
+					if (spoil && String(input).endsWith("/v1/decisions/authorization")) {
+						spoil = false;
+						headers.set(
+							"authorization",
+							`Bearer ${tamper((headers.get("authorization") ?? "").slice(7))}`,
+						);
+					}
+					return issuerFetch(input, { ...init, headers });
+				},
+			});
+			const people = [
+				await mint(),
+				await userToken(gateway, "dora"),
+				await mint(),
+				await userToken(gateway, "dora"),
+			];
+			const flood = floodIssuer();
+			try {
+				await flood.full();
+				// Nothing is cached: the keys, a machine token and each decision
+				// are asked for now.
+				const [jwks, token, decision] = calls();
+				for (const bearer of people.slice(0, 3))
+					await admitted(
+						await messagesRequest({ bearer }, acmeOrg, fair),
+						"a first call",
+					);
+				assert.deepEqual(calls(), [jwks + 1, token + 1, decision + 3]);
+				// A token refused is a 401 even now, so it gets a new one.
+				spoil = true;
+				await admitted(
+					await messagesRequest({ bearer: people[3] }, acmeOrg, fair),
+					"a call after its own token went bad",
+				);
+				assert.deepEqual(calls(), [jwks + 1, token + 2, decision + 5]);
+				// Theirs last minutes, so people get new ones during a flood too.
+				await admitted(
+					await messagesRequest(
+						{ bearer: await userToken(gateway, "dora") },
+						acmeOrg,
+						fair,
+					),
+					"a call with a token from during the flood",
+				);
+				await flood.full();
+			} finally {
+				await flood.end();
+				await fair.dispose();
+			}
+		},
+		60000,
+		"s3",
+	);
+
+	await check(
 		"one-persons-tokens-leave-room-while-the-keys-are-fetched",
 		async () => {
 			const cold = await gatewayApp(gatewayEnv, { issuerFetch });
@@ -6097,6 +6198,27 @@ try {
 				await settings({ sign_out: "all" });
 				// As it was when this one signed in.
 				await ends(await only.signOut(), "app", APP_ONLY);
+
+				// While strangers hold every place of theirs at Stellarc Auth, nobody
+				// gets to its sign-in page; everyone signed in here goes on, and so
+				// does a sign-in that is past it.
+				const calm = await as("bea");
+				await calm.signIn();
+				const past = await as("bea");
+				const landed = await past.begin();
+				const flood = floodIssuer();
+				try {
+					await flood.full();
+					tokens.resetCaches();
+					await expect(await calm.read(), 200);
+					await expect(await calm.send("/auth/session"), 200);
+					await expect(await past.land(landed), 303);
+					await expect(await past.read(), 200);
+					await ends(await calm.signOut(), "all");
+					await flood.full();
+				} finally {
+					await flood.end();
+				}
 
 				// An answer about someone else is no answer.
 				const mixed = await as("bea");
