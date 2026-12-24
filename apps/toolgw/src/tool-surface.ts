@@ -432,10 +432,9 @@ export async function callTool(
 			return failure(request.path, "ToolFailure", "Tool denied or unavailable");
 		}
 	};
-	// In order, one at a time. ponytail: Executor runs a batch concurrently, but
-	// admission refuses a second run while the org has a terminal choice being
-	// persisted (`terminal_backlog`), so concurrent reads would fail spuriously.
-	// Revisit when admission no longer serializes per org.
+	// In order, one at a time, and a call that needs approval stops the rest.
+	// ponytail: Executor runs a batch concurrently; do that for reads when a
+	// batch is too slow. Admission no longer refuses one because another ends.
 	const outcomes: CallOutcome[] = [];
 	for (const [index, request] of requests.entries()) {
 		try {
