@@ -11,7 +11,7 @@ import {
 	SetWindowRequiresOrderByError,
 } from "@tanstack/db";
 import { electricCollectionOptions } from "@tanstack/electric-db-collection";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { startTestServer } from "./test-server";
 
 type ProbeValue = {
@@ -1250,6 +1250,250 @@ test("T12 an expired snapshot is dropped when the next one is taken", async () =
 	}
 });
 
+test("T12 one person's reads, snapshots and memory are bounded, and never at another's cost", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	const big = "x".repeat(10_000);
+	for (const org of ["big", "small"])
+		await writeProbe(db.sql, org, "actor", "one", org === "big" ? big : "y");
+	// Room for four of the big ones.
+	const engine = new ShapeEngine(db.sql, undefined, undefined, 45_000);
+	const as = (principal: string, signIn = principal) => {
+		const reader = { principal, signIn };
+		const ask = (org: string, query: string, signal?: AbortSignal) =>
+			engine.shape(
+				org,
+				new URL(`http://test/?table=sync_probe&${query}`),
+				signal,
+				reader,
+			);
+		return {
+			ask,
+			start: async (org: string) => {
+				const { headers, status } = await ask(org, "offset=-1");
+				return {
+					status,
+					at: `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`,
+				};
+			},
+		};
+	};
+	const ann = as("ann");
+	const bob = as("bob");
+
+	// A handle belongs to the sign-in that got it, even for the same person.
+	const mine = await bob.start("small");
+	expect((await bob.ask("small", mine.at)).status).toBe(200);
+	for (const other of [ann, as("bob", "another browser")])
+		expect((await other.ask("small", mine.at)).status).toBe(409);
+
+	// Memory: whoever holds the most makes room.
+	const large = [];
+	for (let i = 0; i < 6; i++) large.push(await ann.start("big"));
+	expect(large.map(({ status }) => status)).toEqual(Array(6).fill(200));
+	expect((await ann.ask("big", large[0].at)).status).toBe(409);
+	expect((await ann.ask("big", large[5].at)).status).toBe(200);
+	expect((await bob.ask("small", mine.at)).status).toBe(200);
+	// One that can never fit is refused for good.
+	const tiny = new ShapeEngine(db.sql, undefined, undefined, 5_000);
+	const never = await tiny.shape(
+		"big",
+		new URL("http://test/?table=sync_probe&offset=-1"),
+	);
+	expect(never.status).toBe(413);
+
+	// Count: the one used least recently goes.
+	const cat = as("cat");
+	const many = [];
+	for (let i = 0; i < 8; i++) many.push(await cat.start("small"));
+	expect((await cat.ask("small", many[0].at)).status).toBe(200);
+	await cat.start("small");
+	expect((await cat.ask("small", many[0].at)).status).toBe(200);
+	expect((await cat.ask("small", many[1].at)).status).toBe(409);
+
+	// Live reads: six each, one question to the database for all of them.
+	const live = new AbortController();
+	const at = `${(await ann.start("small")).at}&live=true`;
+	const waiting = Array.from({ length: 6 }, () =>
+		ann.ask("small", at, live.signal),
+	);
+	const over = await ann.ask("small", at);
+	expect(over.status).toBe(429);
+	expect(over.headers.get("retry-after")).toBe("1");
+	expect((await ann.start("small")).status).toBe(200);
+	const other = bob.ask("small", `${mine.at}&live=true`, live.signal);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	const page = vi.spyOn(
+		engine as unknown as { page: () => Promise<Response> },
+		"page",
+	);
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	// Another org's news wakes nobody here; their own wakes everyone.
+	await writeProbe(db.sql, "big", "actor", "two", "z");
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	expect(page).not.toHaveBeenCalled();
+	await writeProbe(db.sql, "small", "actor", "two", "news");
+	for (const read of [...waiting, other]) {
+		const response = await read;
+		expect(response.status).toBe(200);
+		expect(await response.text()).toContain("news");
+	}
+	// And the places are free again.
+	const again = ann.ask("small", at, live.signal);
+	expect((await again).status).toBe(200);
+});
+
+test("T12 an expired snapshot takes no room from a live one", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	await writeProbe(db.sql, "big", "actor", "one", "x".repeat(10_000));
+	// Room for four.
+	const engine = new ShapeEngine(db.sql, undefined, undefined, 45_000);
+	const ask = (person: string, query: string) =>
+		engine.shape(
+			"big",
+			new URL(`http://test/?table=sync_probe&${query}`),
+			undefined,
+			{ principal: person, signIn: person },
+		);
+	const start = async (person: string) => {
+		const { headers } = await ask(person, "offset=-1");
+		return `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`;
+	};
+	const now = Date.now();
+	const clock = vi.spyOn(Date, "now");
+	try {
+		clock.mockImplementation(() => now);
+		await start("bob");
+		await start("bob");
+		clock.mockImplementation(() => now + 4 * 60_000);
+		const mine = [await start("ann"), await start("ann")];
+		clock.mockImplementation(() => now + 6 * 60_000);
+		mine.push(await start("ann"));
+		for (const at of mine) expect((await ask("ann", at)).status).toBe(200);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("T12 what is let in can also be followed: no size starts over for ever", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	const seen = new Set<string>();
+	// Around the limit, in one row and in three pages of them.
+	for (const [org, rows, from, step] of [
+		["one", 1, 4_000, 50],
+		["many", 250, 40, 5],
+	] as const)
+		for (let size = from; size < from + 20 * step; size += step) {
+			await writeProbe(db.sql, org, "actor", "r1", "x");
+			await db.sql`DELETE FROM sync_probe WHERE org = ${org}`;
+			await db.sql`INSERT INTO sync_probe (org, id, value, last_seq) SELECT ${org}, 'r' || n, ${"x".repeat(size)}, 1 FROM generate_series(1, ${rows}::int) n`;
+			const engine = new ShapeEngine(
+				db.sql,
+				undefined,
+				undefined,
+				rows === 1 ? 5_000 : 75_000,
+			);
+			const answers = [];
+			let at = "offset=-1";
+			for (let page = 0; page < 5; page++) {
+				const { status, headers } = await engine.shape(
+					org,
+					new URL(`http://test/?table=sync_probe&${at}`),
+				);
+				answers.push(status);
+				if (status !== 200) break;
+				at = `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`;
+			}
+			seen.add(`${org} ${answers}`);
+		}
+	expect(seen).toEqual(
+		new Set(
+			["one", "many"].flatMap((org) => [
+				`${org} 200,200,200,200,200`,
+				`${org} 413`,
+			]),
+		),
+	);
+});
+
+test("T12 a waiting read outlives a failed look for news, and hears at once that its snapshot is gone", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { migrate } = await import("../../packages/db/src/migrate");
+	const { writeProbe } = await import("../../packages/domain/src/index");
+	const { ShapeEngine } = await import("../../packages/sync/src/index");
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	await writeProbe(db.sql, "acme", "actor", "one", "x");
+	let failures = 0;
+	let down = false;
+	const engine = new ShapeEngine(
+		new Proxy(db.sql, {
+			apply(target, self, args) {
+				if (down) return Promise.reject(new Error("database down"));
+				if (failures === 0 && String(args[0]).includes("ANY(")) {
+					failures++;
+					return Promise.reject(new Error("connection lost"));
+				}
+				return Reflect.apply(target, self, args);
+			},
+		}),
+	);
+	const ask = (query: string) =>
+		engine.shape(
+			"acme",
+			new URL(`http://test/?table=sync_probe&${query}`),
+			undefined,
+			{ principal: "ann", signIn: "ann" },
+		);
+	const start = async () => {
+		const { headers } = await ask("offset=-1");
+		return `offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`;
+	};
+	const waiting = ask(`${await start()}&live=true`);
+	await new Promise((resolve) => setTimeout(resolve, 400));
+	expect(failures).toBe(1);
+	await writeProbe(db.sql, "acme", "actor", "two", "news");
+	const response = await waiting;
+	expect(response.status).toBe(200);
+	expect(await response.text()).toContain("news");
+
+	const lost = ask(`${await start()}&live=true`);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	const began = performance.now();
+	for (let i = 0; i < 8; i++) await start();
+	expect((await lost).status).toBe(409);
+	expect(performance.now() - began).toBeLessThan(5000);
+
+	// One that lasts is reported, not waited out.
+	const stuck = ask(`${await start()}&live=true`).then(
+		() => "answered",
+		() => "failed",
+	);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	down = true;
+	const since = performance.now();
+	expect(await stuck).toBe("failed");
+	expect(performance.now() - since).toBeLessThan(5000);
+}, 30000);
+
 test("T17 SqlLive owns and closes its PostgreSQL pool", async () => {
 	const { Effect, Exit, Layer, Redacted, Scope } = await import("effect");
 	const { PgClient } = await import("@effect/sql-pg");
@@ -2405,7 +2649,7 @@ test("successful shape requests export principal context on the server span", as
 		(org, headers) =>
 			org === "audited" &&
 			testPrincipalFrom(org, headers.authorization) === "actor-7"
-				? { principal: "actor-7" }
+				? { principal: "actor-7", signIn: headers["x-sign-in"] ?? "one" }
 				: "forbidden",
 		undefined,
 		telemetry.layer,
@@ -2451,6 +2695,25 @@ test("successful shape requests export principal context on the server span", as
 		expect(
 			(deniedSpans[1].attributes as Record<string, unknown>)["error.type"],
 		).toBe("Forbidden");
+		// The engine is told who reads: another sign-in's handle is refused.
+		for (const [signIn, status] of [
+			["one", 200],
+			["two", 409],
+		] as const) {
+			const replay = await web.handler(
+				new Request(
+					`http://test/orgs/audited/v1/shape?table=sync_probe&offset=${response.headers.get("electric-offset")}&handle=${response.headers.get("electric-handle")}`,
+					{
+						headers: {
+							authorization: "Bearer audited actor-7",
+							"x-sign-in": signIn,
+						},
+					},
+				),
+			);
+			expect(replay.status).toBe(status);
+			await replay.text();
+		}
 		// Denied requests must not carry principal identity attributes.
 		expect(
 			(deniedSpans[1].attributes as Record<string, unknown>)[

@@ -17,10 +17,7 @@ import {
 	staticOperatorAuth,
 } from "../../../packages/agents/src/index";
 import { appsHttp, installApps } from "../../../packages/apps/src/index";
-import {
-	issuerConfig,
-	issuerTokens,
-} from "../../../packages/core-auth/src/issuer-tokens";
+import { issuerConfig } from "../../../packages/core-auth/src/issuer-tokens";
 import { SqlLive } from "../../../packages/db/src/index";
 import { migrate } from "../../../packages/db/src/migrate";
 import {
@@ -28,6 +25,7 @@ import {
 	AuthzLive,
 	authzIssuer,
 	KERNEL_APP,
+	kernelIssuer,
 } from "../../../packages/domain/src/authz";
 import { isNative, kaneoNativeHandler } from "../../../packages/kaneo/src/http";
 import { ShapeEngine } from "../../../packages/sync/src/index";
@@ -115,7 +113,7 @@ const AuthzConfigured = Layer.unwrap(
 					throw new Error("KERNEL_ORIGIN needs KERNEL_STELLARC_AUTH_*");
 				return AuthzLive;
 			}
-			const issuer = issuerTokens(config);
+			const issuer = kernelIssuer(config);
 			return authzIssuer(
 				issuer,
 				origin ? browserSignIn(origin, config, issuer) : undefined,
