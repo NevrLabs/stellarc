@@ -330,16 +330,14 @@ test("M5 termination interrupts in-flight tool calls AND aborts the upstream fet
 	expect(upstreamSignalAborted).toBe(true);
 }, 30_000);
 
-test("M6 token gate: no token → 401 with WWW-Authenticate resource_metadata", async () => {
+test("M6 token gate: no token → 401 with a bare WWW-Authenticate Bearer", async () => {
 	const r = await fetch(`${effBase}/api/mcp`, {
 		method: "POST",
 		headers: j,
 		body: initBody("2025-06-18"),
 	});
 	expect(r.status).toBe(401);
-	expect(r.headers.get("www-authenticate")).toMatch(
-		/^Bearer resource_metadata="/,
-	);
+	expect(r.headers.get("www-authenticate")).toBe("Bearer");
 	const body = await r.json();
 	expect(body.error).toBe("invalid_token");
 });
@@ -634,9 +632,7 @@ test("M18 cookie-only session: 401 + WWW-Authenticate, not an empty-Bearer sessi
 		body: initBody("2025-06-18"),
 	});
 	expect(r.status).toBe(401);
-	expect(r.headers.get("www-authenticate")).toMatch(
-		/^Bearer resource_metadata/,
-	);
+	expect(r.headers.get("www-authenticate")).toBe("Bearer");
 	const body = await r.json();
 	expect(body.error).toBe("invalid_token");
 });

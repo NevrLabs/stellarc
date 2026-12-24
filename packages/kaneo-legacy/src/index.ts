@@ -49,7 +49,6 @@ import githubIntegration, {
 import getInstanceStatus from "./instance/controllers/get-instance-status";
 import invitation from "./invitation";
 import label from "./label";
-import mcpRoutes, { mcpWellKnownRoutes } from "./mcp";
 import { migrateColumns } from "./migrations/column-migration";
 import milestone from "./milestone";
 import notification from "./notification";
@@ -663,12 +662,12 @@ export function createApp() {
     return auth.handler(c.req.raw);
   });
 
-  api.route("/", mcpRoutes);
-
   api.use("*", async (c, next) => {
     const path = c.req.path;
+    // Nothing here answers these: this server is no sign-in for tools, and
+    // `/api/mcp` itself is native (packages/kaneo/src/mcp).
     if (path.startsWith("/api/mcp") || path.startsWith("/api/.well-known/")) {
-      return next();
+      return c.notFound();
     }
     try {
       await authenticateApiRequest(c);
@@ -751,16 +750,6 @@ export function createApp() {
   const organizationGithubApi = api.route(
     "/organization-github",
     organizationGithub,
-  );
-
-  app.route(
-    "/",
-    mcpWellKnownRoutes(
-      (process.env.KANEO_API_URL || "http://localhost:1337").replace(
-        /\/api\/?$/,
-        "",
-      ),
-    ),
   );
 
   // User-scoped WebSocket endpoint — MUST be registered before /ws/:boardId
