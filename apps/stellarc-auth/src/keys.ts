@@ -3,7 +3,9 @@ import { type Area, unready } from "./area";
 import type { stellarcIssuer } from "./issuer";
 
 /** What the issuer believes without asking anyone else: which keys are its own
- * and which org runs it. The runtime role reads these tables and no more. */
+ * and which org runs it. The runtime role reads these tables and no more.
+ * ponytail: its direct rights; a view or function that the owner makes to write
+ * them is the owner's doing and not looked for. */
 export const READ_ONLY = ["auth_platform", "jwks"] as const;
 
 /** The signing keys. Only the owner migration makes one. */
@@ -19,7 +21,7 @@ export const area: Area = {
 				SELECT has_table_privilege(c.oid, 'SELECT') AND NOT EXISTS (
 					SELECT 1 FROM (
 						SELECT c.relacl AS acl
-						UNION ALL SELECT a.attacl FROM pg_attribute a WHERE a.attrelid = c.oid
+						UNION ALL SELECT a.attacl FROM pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped
 					) held, aclexplode(held.acl) r
 					WHERE r.grantee IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user))
 						AND (r.privilege_type <> 'SELECT' OR r.is_grantable)
@@ -60,7 +62,7 @@ export async function assertSigns(
 		);
 	if (!signed)
 		throw new Error(
-			"Cannot sign: STELLARC_AUTH_SECRET is not the one the signing key was made with, or the private key in jwks is damaged or past its end",
+			"Cannot sign: STELLARC_AUTH_SECRET is not the one the signing key was made with, or the private key in jwks is damaged or past its end, or the database was too slow to read it",
 		);
 	try {
 		// The signature alone: the probe has run out.
@@ -69,7 +71,7 @@ export async function assertSigns(
 		});
 	} catch {
 		throw new Error(
-			"Signatures do not verify: the private and the public half of the signing key in jwks do not belong together",
+			"Signatures do not verify: the private and the public half of the signing key in jwks do not belong together, or it is not an EdDSA key",
 		);
 	}
 }

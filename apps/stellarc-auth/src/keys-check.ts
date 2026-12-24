@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { connect, createServer, type Socket } from "node:net";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { decodeJwt, exportJWK, generateKeyPair } from "jose";
+import postgres from "postgres";
 import {
 	basic,
 	build,
@@ -20,6 +21,7 @@ import {
 	mint,
 	origin,
 	owner,
+	ownerDsn,
 	ownerPool,
 	roleName,
 	rows,
@@ -32,7 +34,8 @@ import {
 	withGateway,
 } from "./check-harness";
 import { stellarcIssuer } from "./issuer";
-import { assertSigns, PROBE, READ_ONLY } from "./keys";
+import { assertSigns, PROBE } from "./keys";
+import { migrateAuth } from "./migrate";
 
 type Env = Record<string, string | undefined>;
 /** `bun main.ts` itself, and everything it says. */
@@ -82,7 +85,8 @@ await check(async () => {
 	const { gateway, gatewayToken } = await withGateway();
 	await grantAlice(apps);
 	const alice = await cookie("alice");
-	const [key] = await owner`SELECT id, "publicKey", "privateKey" FROM jwks`;
+	const [key] =
+		await owner`SELECT id, "publicKey", "privateKey", alg, crv FROM jwks`;
 	assert.ok(key, "the owner migration made the signing key");
 	const stored = String(key.privateKey);
 	const plain = await symmetricDecrypt({
@@ -105,7 +109,7 @@ await check(async () => {
 	const seal = async (text: string) =>
 		JSON.stringify(await symmetricEncrypt({ key: secret, data: text }));
 	const restoreKey = () =>
-		owner`UPDATE jwks SET "publicKey" = ${key.publicKey}, "privateKey" = ${stored}, "expiresAt" = NULL`;
+		owner`UPDATE jwks SET "publicKey" = ${key.publicKey}, "privateKey" = ${stored}, alg = ${key.alg}, crv = ${key.crv}, "expiresAt" = NULL`;
 	const refused = async (why: RegExp, change: Env = {}, more?: string[]) => {
 		const one = run(change);
 		// One that starts after all is stopped, and fails here.
@@ -163,6 +167,20 @@ await check(async () => {
 	await scenario("another-secret-does-not-start", async () => {
 		const other = { STELLARC_AUTH_SECRET: otherSecret };
 		await refused(/Cannot sign: STELLARC_AUTH_SECRET is not the one/, other);
+		// The library finds our key with ours and signs sessions with the other.
+		for (const [name, value] of [
+			["BETTER_AUTH_SECRETS", `1:${otherSecret}`],
+			["BETTER_AUTH_TRUSTED_ORIGINS", "https://x.auth.invalid"],
+		]) {
+			const why = new RegExp(`${name} must not be set`);
+			await refused(why, { [name]: value });
+			process.env[name] = value;
+			try {
+				await assert.rejects(migrate(), why);
+			} finally {
+				delete process.env[name];
+			}
+		}
 		// Nothing of it stays behind for the right one.
 		await (await build()).dispose();
 	});
@@ -199,6 +217,21 @@ await check(async () => {
 					await restoreKey();
 				}
 			}
+			// It signs and verifies, but nobody takes it: tokens here are EdDSA.
+			const other = await generateKeyPair("ES256", { extractable: true });
+			await owner`UPDATE jwks SET ${owner({
+				publicKey: JSON.stringify(await exportJWK(other.publicKey)),
+				privateKey: await seal(
+					JSON.stringify(await exportJWK(other.privateKey)),
+				),
+				alg: "ES256",
+				crv: "P-256",
+			})}`;
+			try {
+				await refused(/or it is not an EdDSA key/);
+			} finally {
+				await restoreKey();
+			}
 			// The library would make a new one. The runtime role cannot.
 			await owner`UPDATE jwks SET "expiresAt" = now() - interval '1 day'`;
 			try {
@@ -231,7 +264,8 @@ await check(async () => {
 			const [server] =
 				await owner`SELECT current_setting('server_version_num')::int >= 170000 AS maintain`;
 			const columns = { jwks: '"privateKey"', auth_platform: "org_id" };
-			for (const table of READ_ONLY)
+			// Written out: a table that left the code's own list would not be missed.
+			for (const table of ["jwks", "auth_platform"] as const)
 				for (const grant of [
 					...["INSERT", "UPDATE", "REFERENCES"].flatMap((right) => [
 						`GRANT ${right} ON ${table} TO ${role}`,
@@ -258,6 +292,26 @@ await check(async () => {
 					await migrate();
 					await (await build()).dispose();
 				}
+			// Not the owner itself, who would lose the right to write them.
+			await owner`CREATE ROLE ordinary NOLOGIN`;
+			const ordinary = postgres(ownerDsn, {
+				max: 1,
+				connection: { role: "ordinary" },
+			});
+			try {
+				await assert.rejects(
+					migrateAuth({
+						origin,
+						secret,
+						database: ownerPool,
+						sql: ordinary,
+						runtimeRole: "ordinary",
+					}),
+					/a privileged role, or the owner/,
+				);
+			} finally {
+				await ordinary.end();
+			}
 			// What the role passed on goes with it.
 			await owner.unsafe(`CREATE ROLE passed_on NOLOGIN;
 				GRANT SELECT ON jwks TO ${role} WITH GRANT OPTION`);

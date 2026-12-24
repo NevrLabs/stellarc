@@ -402,9 +402,10 @@ during the proof ends it within about 15 seconds.
 
 | It says | Do |
 |---|---|
-| `Cannot sign: ...` | Start it with the secret of the migration that made the key |
+| `Cannot sign: ...` | Start it with the secret of the migration that made the key. If it is that one, try again, in case the database was slow; else the key is damaged or past its end: restore `jwks` as below |
+| `BETTER_AUTH_... must not be set` | Take it out of the environment: the library would use it instead of the issuer's own secret or origin |
 | `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | Restore `jwks` from a backup, with the secret of that time |
-| `Unsafe or incomplete stellarc-auth jwks privileges` (or `auth_platform`) | Run the owner migration again: it takes back every other right on these two tables, `PUBLIC`'s included, and grants reading |
+| `Unsafe or incomplete stellarc-auth jwks privileges` (or `auth_platform`) | Run the owner migration again: it takes back every other right that the owner gave on these two tables, `PUBLIC`'s included, and grants reading. One that another role gave, that role must revoke |
 | `No signing key` | Run the owner migration: only it makes one |
 
 **After every deployment**, make one Gateway call with a real user's token and

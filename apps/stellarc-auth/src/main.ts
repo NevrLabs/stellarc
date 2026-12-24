@@ -12,7 +12,7 @@ import {
 	type Server,
 } from "./area";
 import { areas } from "./areas";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { places } from "./places";
 import { sessionSeconds } from "./sign-in";
@@ -176,6 +176,7 @@ export async function stellarcAuthApp(
 		afterEligibilityRead?: () => Promise<void>;
 	} = {},
 ) {
+	assertNoOverrides();
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
 	const secret = required(env, "STELLARC_AUTH_SECRET");
 	const databaseUrl = required(env, "STELLARC_AUTH_DATABASE_URL");
