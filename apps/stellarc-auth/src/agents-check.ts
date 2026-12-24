@@ -18,6 +18,7 @@ import {
 	manifest,
 	migrate,
 	origin,
+	overlap,
 	owner,
 	ownerDsn,
 	pass,
@@ -151,12 +152,11 @@ await check(async () => {
 			await expect(elsewhere, 201);
 			assert.notEqual((await json(elsewhere)).id, builderId, "a distinct id");
 			// Two creates racing for one name: exactly one lands.
-			const raced = await Promise.all([
-				createAgent("acme", { name: "racer" }, as({ cookie: agentOwner })),
-				createAgent("acme", { name: "racer" }, as({ cookie: agentOwner })),
-			]);
+			const create = () =>
+				createAgent("acme", { name: "racer" }, as({ cookie: agentOwner }));
+			const raced = await overlap("auth_audit", [create, create]);
 			assert.deepEqual(
-				raced.map((r) => r.status).sort(),
+				raced.map((r) => r.status),
 				[201, 409],
 				"one racing create lands",
 			);

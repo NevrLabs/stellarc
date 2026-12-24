@@ -110,8 +110,9 @@ export async function expect(r: Response, status: number) {
 		});
 	return r;
 }
-/** Collected cases: one run reports every failing case, and a hang fails its
- *  case instead of the run. The list is asserted empty after them. */
+/** Collected cases: one run reports every failing case, and the list is
+ *  asserted empty after them. A hang ends the file instead: what it left
+ *  running would spoil the cases after it. */
 export const failures: string[] = [];
 let passed = 0;
 export function pass(name: string) {
@@ -125,15 +126,17 @@ export async function scenario(
 ) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		await Promise.race([
-			run(),
-			new Promise<never>((_, reject) => {
-				timer = setTimeout(
-					() => reject(new Error(`timed out after ${ms} ms`)),
-					ms,
-				);
+		const inTime = await Promise.race([
+			run().then(() => true),
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), ms);
 			}),
 		]);
+		if (!inTime) {
+			console.log(`FAIL ${name}: timed out after ${ms} ms`);
+			await printWaiting();
+			process.exit(1);
+		}
 		pass(name);
 	} catch (error) {
 		failures.push(name);
@@ -402,10 +405,11 @@ export const signedIn = async (session: string) =>
 			200,
 		),
 	).catch(() => null)) !== null;
-/** Runtime-role backends of this database waiting on a lock. */
-export const lockWaiters = async (n: number) => {
+/** Runtime-role backends of this database waiting on a lock: at least `n`, or
+ * how many there were when `stop` said so or the time was up. */
+export const lockWaiters = async (n: number, stop = () => false) => {
 	let seen = 0;
-	for (let i = 0; i < 50 && seen < n; i++) {
+	for (let i = 0; i < 50 && seen < n && !stop(); i++) {
 		seen = await rows(owner`
 			SELECT count(*)::int AS n FROM pg_stat_activity
 			WHERE usename=${roleName} AND datname=current_database()
@@ -414,6 +418,99 @@ export const lockWaiters = async (n: number) => {
 	}
 	return seen;
 };
+type Hold = (tx: postgres.TransactionSql) => PromiseLike<unknown>;
+/** Runs the calls while the owner connection holds `lock`: each starts once
+ * the one before it waits, and all go on when `change` is done and the lock is
+ * released. Never returns or throws while a call still runs. */
+async function whileHeld<T>(
+	lock: Hold,
+	calls: (() => PromiseLike<T>)[],
+	change: Hold = async () => {},
+): Promise<T[]> {
+	const running: Promise<T>[] = [];
+	const early: string[] = [];
+	const allWait = async () => {
+		const n = await lockWaiters(running.length, () => early.length > 0);
+		if (early.length)
+			throw new Error(`finished before the release: ${early.join(", ")}`);
+		if (n !== running.length)
+			throw new Error(`${n} of ${running.length} calls wait for a lock`);
+	};
+	try {
+		await owner.begin(async (tx) => {
+			await lock(tx);
+			for (const call of calls) {
+				const n = running.push(Promise.resolve().then(call));
+				// Only the status: an answer can hold a secret.
+				running[n - 1].then(
+					(r) =>
+						early.push(
+							`call ${n}: ${r instanceof Response ? r.status : "done"}`,
+						),
+					(e) => early.push(`call ${n}: ${e?.code ?? e}`),
+				);
+				await allWait();
+			}
+			await change(tx);
+			await allWait();
+		});
+	} finally {
+		await Promise.allSettled(running);
+	}
+	return Promise.all(running);
+}
+/** Two or three changes at the same moment; their answers, in order. Writes to
+ * `table` wait until every call has done its checks, so without a lock of
+ * their own all of them pass. Every audited change writes `auth_audit` last:
+ * hold that. For a write by Better Auth, hold its own table (`session`). Fails
+ * if a call never waits. At most three, because the issuer has four
+ * connections and recording a refusal takes one. */
+export async function overlap<T>(
+	table: string,
+	calls: (() => PromiseLike<T>)[],
+) {
+	assert.ok(calls.length === 2 || calls.length === 3, "two or three calls");
+	return whileHeld(
+		(tx) => tx`LOCK TABLE ${tx(table)} IN SHARE ROW EXCLUSIVE MODE`,
+		calls,
+	);
+}
+/** One call whose right is taken away while it waits for `lock`; its answer.
+ * `change` is committed before the call goes on: with the lock if it uses the
+ * `tx` it is given (it must for a row that is locked), or by itself. */
+export async function during<T>(
+	lock: Hold,
+	call: () => PromiseLike<T>,
+	change: Hold,
+) {
+	const [answer] = await whileHeld(lock, [call], change);
+	return answer;
+}
+/** Who waits for whom, for a case that hangs. On a connection of its own: the
+ * others may be what hangs. PostgreSQL keeps `$1` in a statement's text, never
+ * its value. */
+async function printWaiting() {
+	const sql = postgres(ownerDsn, {
+		max: 1,
+		connect_timeout: 2,
+		connection: { statement_timeout: 2000 },
+	});
+	try {
+		const waiting = await sql`
+			SELECT w.pid, w.query, b.pid AS by, b.state, b.query AS holder
+			FROM pg_stat_activity w CROSS JOIN unnest(pg_blocking_pids(w.pid)) AS p(pid)
+				LEFT JOIN pg_stat_activity b ON b.pid = p.pid
+			WHERE w.datname = current_database() ORDER BY w.pid, b.pid`;
+		const line = (text: unknown) => String(text).replace(/\s+/g, " ").trim();
+		for (const w of waiting)
+			console.log(
+				`  ${w.pid} waits: ${line(w.query)}\n    for ${w.by} (${w.state}): ${line(w.holder)}`,
+			);
+		if (!waiting.length) console.log("  no statement waits for a lock");
+	} catch (error) {
+		console.log(`  what waits is unknown: ${error}`);
+	}
+}
 export const aliceRole = (role: string) =>
 	owner`UPDATE member SET role=${role} WHERE "userId"='alice' AND "organizationId"='acme'`;
 

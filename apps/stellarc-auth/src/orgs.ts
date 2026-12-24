@@ -1,9 +1,10 @@
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 import {
 	type Area,
 	audit,
 	existingOrg,
 	json,
+	ORG,
 	permissions,
 	Refused,
 	ROLE,
@@ -65,6 +66,15 @@ export async function granted(
 	}));
 }
 
+/** One change to an org at a time, until the transaction ends. Take it first:
+ * what is read before the wait is old, the caller's authority included. An
+ * advisory lock, because the runtime role may only read `organization`. What
+ * is not an org id is left for the caller's own checks to refuse. */
+export async function lockOrg(tx: TransactionSql, org: unknown) {
+	if (typeof org === "string" && ORG.test(org))
+		await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
+}
+
 export const orgStore = (
 	sql: Sql,
 	deps: {
@@ -77,6 +87,7 @@ export const orgStore = (
 	async setCeiling(actor: unknown, org: unknown, list: unknown) {
 		const ceiling = permissions(list);
 		return sql.begin(async (tx) => {
+			await lockOrg(tx, org);
 			const owner = await requirePlatformOwner(tx, actor);
 			const orgId = await existingOrg(tx, org);
 			await tx`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
@@ -99,6 +110,7 @@ export const orgStore = (
 			throw new Refused(400, "invalid_role");
 		const grants = permissions(list);
 		return sql.begin(async (tx) => {
+			await lockOrg(tx, org);
 			const owner = await requirePlatformOwner(tx, actor);
 			const orgId = await existingOrg(tx, org);
 			await tx`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
