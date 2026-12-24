@@ -16,13 +16,12 @@ Local edits (keep minimal):
   the native Effect handlers.
 - `drizzle/0026_*.sql`: existence-guarded. Upstream applies 0026 before 0025
   creates the table, so a fresh database could never boot.
+- `mcp/` is removed: upstream's sign-in for tools, where anyone could register
+  a program and a code became a session. `/api/mcp` is native
+  (`packages/kaneo/src/mcp`) and takes a key in a header. Do not lift it back.
 
 Known upstream defects (inherited, typecheck-visible, not fixed here):
 - `auth.ts` calls `deleteAccountData` without importing it, so BetterAuth
   user deletion throws a ReferenceError.
 - `billing/**` and `user/controllers/delete-account-data.ts` reference tables
   that do not exist in `database/schema.ts` (dead cloud-billing code).
-- `mcp/oauth-store.ts` references `mcpOauthStateTable`, which does not exist
-  (dead: the OAuth consent flow's only consumer, the SDK transport, is gone —
-  NEVR-185 moved the MCP transport to effect/ai; `mcp/index.ts` keeps only the
-  consent endpoints).

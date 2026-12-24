@@ -1,12 +1,12 @@
 /**
  * Effect-v4 MCP HTTP surface: `effect/ai` McpServer.layerHttp behind the
- * legacy token gate (port of kaneo-legacy src/mcp/index.ts transport part).
+ * legacy token gate (port of the transport part of the legacy MCP routes).
  *
  * Auth stays host-side, as effect/ai expects: the wrapper resolves the caller
  * (BetterAuth session bearer or agent API key, both header forms) exactly ONCE
  * per request (REWORK defect 5), hands it to the transport through an
- * AsyncLocalStorage slot, and rejects with the same 401 +
- * WWW-Authenticate resource-metadata shape as the legacy tree. Session
+ * AsyncLocalStorage slot, and rejects with a 401 whose `WWW-Authenticate` is a
+ * bare `Bearer`: there is no sign-in to point a program to, only a key. Session
  * ownership is enforced per request — a session id minted for user A answers
  * 404, never 200, for user B (same anti-enumeration posture as legacy
  * isMcpSessionOwner). A resolved principal with an empty token does not
@@ -34,16 +34,12 @@
  * All HTTP methods on /api/mcp route here (REWORK defect 4): the transport
  * itself answers GET/PUT/PATCH with 405, matching the legacy
  * `mcp.all("/mcp")` fall-through, and OPTIONS is the CORS preflight above.
- *
- * OAuth consent endpoints (/mcp/register, /mcp/authorize*, /mcp/token,
- * well-knowns) are NOT part of this port: they stay in the legacy Hono tree
- * untouched (issue scope: transport + tools only).
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Context, Effect, Layer } from "effect";
 import { McpServer as EMcp, McpProtocol, McpSchema } from "effect/ai";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 import {
 	type McpPrincipal,
 	McpRequestPrincipal,
@@ -74,15 +70,10 @@ export const __testSessionOwners = sessionOwners;
  * middleware (via McpRequestPrincipal) and the tool guards. */
 const requestPrincipal = new AsyncLocalStorage<McpPrincipal>();
 
-const unauthenticated = (apiRoot: string) =>
+const unauthenticated = () =>
 	Response.json(
 		{ error: "invalid_token", error_description: "Missing or invalid token" },
-		{
-			status: 401,
-			headers: {
-				"www-authenticate": `Bearer resource_metadata="${apiRoot}/api/.well-known/oauth-protected-resource/api/mcp"`,
-			},
-		},
+		{ status: 401, headers: { "www-authenticate": "Bearer" } },
 	);
 
 const sessionNotFound = Response.json(
@@ -293,7 +284,7 @@ export function mcpHttpHandler(options: McpHttpOptions) {
 			.catch(() => null);
 		// Defect 3 (cycle 2): a principal without a token (cookie-only
 		// session) does NOT authenticate — legacy required a bearer/api key.
-		if (!principal || principal.token === "") return unauthenticated(apiRoot);
+		if (!principal || principal.token === "") return unauthenticated();
 		const sid = request.headers.get("mcp-session-id");
 		if (sid !== null) {
 			const owner = sessionOwners.get(sid);
@@ -346,19 +337,12 @@ const gate = (app: Effect.Effect<never, never, never>) =>
 		if (store === undefined) {
 			// Unreachable via the wrapper (it always authenticates first) —
 			// kept as a fail-closed guard for any other mount point.
-			const request = yield* HttpServerRequest.HttpServerRequest;
-			const origin = new URL(request.url).origin;
 			return HttpServerResponse.jsonUnsafe(
 				{
 					error: "invalid_token",
 					error_description: "Missing or invalid token",
 				},
-				{
-					status: 401,
-					headers: {
-						"www-authenticate": `Bearer resource_metadata="${origin}/api/.well-known/oauth-protected-resource/api/mcp"`,
-					},
-				},
+				{ status: 401, headers: { "www-authenticate": "Bearer" } },
 			) as never;
 		}
 		return (yield* Effect.provideService(
