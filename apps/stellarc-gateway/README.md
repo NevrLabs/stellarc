@@ -64,9 +64,9 @@ A caller is the person behind an issuer token, over all their tokens and orgs. A
 agent is a caller of its own, over all its credentials, and so is a local operator
 in the console: someone who is both a person at stellarc-auth and a local operator,
 or who runs agents, counts once for each. A request counts for the credential it
-sent from its first moment, and for the person as soon as the token is verified. A
-refusal for being full asks stellarc-auth nothing and writes no audit row, and it
-never opens the breaker. The numbers are constants in `src/main.ts`, per process.
+sent from its first moment, and for the person as soon as the token is verified.
+None of these refusals asks stellarc-auth anything or opens the breaker. The 429s
+write no audit row; the 503 is recorded as a denied call, like any other. The numbers are constants in `src/main.ts`, per process.
 
 ## Stellarc-auth issuer tokens
 
