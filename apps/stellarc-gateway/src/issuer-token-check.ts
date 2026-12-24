@@ -19,6 +19,7 @@ import {
 	gatewayStore,
 	type Principal,
 } from "../../../packages/core-auth/src/store";
+import { toolApprovalSchema } from "../../../packages/core-auth/src/tool-approval-schema";
 import { migrate } from "../../../packages/db/src/migrate";
 import {
 	Authz,
@@ -5215,6 +5216,135 @@ try {
 				keys.resolve();
 				await Promise.allSettled(outstanding);
 				await cold.dispose();
+			}
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"one-persons-mcp-sessions-count-together-in-every-org",
+		async () => {
+			const mcp = async (
+				bearer: string,
+				org: string,
+				method: string,
+				session?: string,
+			) => {
+				const response = await gw.handler(
+					new Request(`${gatewayOrigin}/mcp`, {
+						method: "POST",
+						headers: {
+							...alice(bearer, org),
+							accept: "application/json, text/event-stream",
+							"mcp-protocol-version": "2025-11-25",
+							"content-type": "application/json",
+							...(session ? { "mcp-session-id": session } : {}),
+						},
+						body: JSON.stringify({
+							jsonrpc: "2.0",
+							id: 1,
+							method,
+							params: session
+								? {}
+								: {
+										protocolVersion: "2025-11-25",
+										capabilities: {},
+										clientInfo: { name: "issuer-fixture", version: "1" },
+									},
+						}),
+					}),
+				);
+				await response.text();
+				return response;
+			};
+			const bearer = await mint();
+			const open = async (org: string) => {
+				const response = await mcp(bearer, org, "initialize");
+				assert.equal(response.status, 200);
+				return response.headers.get("mcp-session-id") ?? "";
+			};
+			const both = ["gateway:llm:stream", "gateway:mcp:status"];
+			await apps.setCeiling("owner-user", "beta", both);
+			await apps.setRoleGrants("owner-user", "beta", "engineer", both);
+			const first = await open("acme");
+			for (let i = 1; i < 100; i++) await open("beta");
+			const again = () => mcp(bearer, "acme", "tools/list", first);
+			assert.equal((await again()).status, 200, "a hundred fit");
+			for (let i = 0; i < 100; i++) await open("beta");
+			assert.equal((await again()).status, 404, "a hundred newer ones");
+		},
+		20000,
+		"s3",
+	);
+
+	await check(
+		"a-persons-approval-decision-is-judged-after-its-body-and-records-nothing-before",
+		async () => {
+			await create(bootstrap, "user", {
+				id: "gail",
+				name: "Gail",
+				email: "gail@identity.invalid",
+				emailVerified: true,
+				createdAt: now,
+				updatedAt: now,
+			});
+			await create(bootstrap, "member", {
+				organizationId: "acme",
+				userId: "gail",
+				role: "engineer",
+				createdAt: now,
+			});
+			await owner.unsafe(toolApprovalSchema);
+			await owner`GRANT SELECT,INSERT,UPDATE ON gw_tool_approval TO gateway_runtime`;
+			const deciding = await gatewayApp(
+				{
+					...gatewayEnv,
+					GATEWAY_APPROVAL_KEY: Buffer.alloc(32, 7).toString("base64"),
+				},
+				{ issuerFetch, issuerDecisionTtlMs: 1 },
+			);
+			const decide = (bearer: string, body: BodyInit) =>
+				deciding.handler(
+					new Request(
+						`${gatewayOrigin}/v1/approvals/00000000-0000-4000-8000-000000000000/decide`,
+						{
+							method: "POST",
+							headers: {
+								...alice(bearer),
+								"content-type": "application/json",
+							},
+							body,
+						},
+					),
+				);
+			const recorded = async () =>
+				(
+					await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind LIKE 'principal.%' OR kind='call.deny'`
+				)[0].n;
+			try {
+				const gail = await userToken(gateway, "gail");
+				const before = await recorded();
+				await refusal(await decide(gail, "{}"), 400, "invalid_action", "{}");
+				assert.equal(await recorded(), before, "nothing is recorded");
+				const cancel = JSON.stringify({ action: "cancel" });
+				await refusal(await decide(gail, cancel), 404, "not_found", "unknown");
+				// They lose their access while the body is on its way.
+				const slow = slowBody(cancel);
+				const pending = decide(gail, slow.body);
+				await slow.taken;
+				await sleep(20);
+				decisionAnswer = { status: 403, error: "not_a_member", left: 1 };
+				slow.release();
+				await refusal(await pending, 403, "issuer_decision_denied", "slow");
+				// A token nobody signed is refused without its body.
+				const denies = await countDenies();
+				const forged = await decide(tamper(gail), slowBody(cancel).body);
+				assert.equal(forged.status, 401);
+				await forged.text();
+				assert.equal(await countDenies(), denies + 1, "and recorded");
+			} finally {
+				await deciding.dispose();
 			}
 		},
 		20000,

@@ -765,8 +765,18 @@ try {
 		// An hour after its last use a session is over.
 		const now = Date.now;
 		try {
-			Date.now = () => now() + 3600001;
-			assert.equal(await use("person:dora", "dora", other), 404);
+			for (const [minutes, status] of [
+				[40, 200],
+				[80, 200],
+				[141, 404],
+			]) {
+				Date.now = () => now() + minutes * 60000;
+				assert.equal(
+					await use("person:dora", "dora", other),
+					status,
+					`after ${minutes} minutes`,
+				);
+			}
 		} finally {
 			Date.now = now;
 		}

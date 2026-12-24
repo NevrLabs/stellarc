@@ -1476,9 +1476,9 @@ export async function gatewayApp(
 									throw new Denied(400, "invalid_request");
 								const bearer = parseBearer(request);
 								if (!bearer) throw new Denied(401, "invalid_credential");
-								let who: string | VerifiedIdentity = bearer;
-								if (stellarcAuth && jwtShape.test(bearer)) {
-									who = await admitPerson(
+								const identified = async () => {
+									if (!stellarcAuth || !jwtShape.test(bearer)) return bearer;
+									const person = await admitPerson(
 										stellarcAuth,
 										bearer,
 										request,
@@ -1486,7 +1486,9 @@ export async function gatewayApp(
 										seat,
 									);
 									abort.signal.throwIfAborted();
-								}
+									return person;
+								};
+								let who: string | VerifiedIdentity = await identified();
 								// Authenticate only (admit=false: no run). Cancel needs the
 								// ordinary caller authority; accept needs the exact grant.
 								// The final decision is decide()'s, under the row lock.
@@ -1500,17 +1502,21 @@ export async function gatewayApp(
 										undefined,
 										false,
 									);
-								// A credential nobody holds is refused and recorded there.
-								const holder = await store
-									.holder(who)
-									.catch(
-										async () => (await authorized("mcp:status")).principal,
-									);
-								if (typeof who === "string")
+								// Whoever is nobody is refused and recorded by `authorized`.
+								if (typeof who === "string") {
+									const holder = await store
+										.holder(who)
+										.catch(
+											async () => (await authorized("mcp:status")).principal,
+										);
 									countFor(seat, `principal:${holder.id}`);
+								} else if (who.failure) await authorized("mcp:status");
 								const input = await body(request, abort.signal, seat);
 								if (!onlyAction(input, ["cancel", "accept"]))
 									throw new Denied(400, "invalid_action");
+								// The body may have taken a while: what they may do now. A
+								// static credential is read again by `authorized` anyway.
+								who = await identified();
 								const caller = await authorized(
 									input.action === "accept" ? "approvals:accept" : "mcp:status",
 								);

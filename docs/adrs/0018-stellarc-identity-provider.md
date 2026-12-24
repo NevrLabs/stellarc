@@ -342,7 +342,7 @@ not the issuer's raw reason. A request that ended while the issuer was still
 being asked is 408 and writes no audit row.
 
 **Waiting on the issuer** ([issuer-tokens.ts][issuer-tokens]). Four issuer-wait
-permits per Gateway instance, at most two of them for one person. More requests
+permits per Gateway instance, at most two of them for one verified person. More requests
 may wait by joining a decision already in flight for the same token and org;
 each still holds one of the eight request slots, of which one person has at
 most four. A flight already started continues and can be joined. Each

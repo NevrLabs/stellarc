@@ -58,7 +58,7 @@ it ends. Once a caller is known, it has at most half:
 | Sign-in (`/api/auth/*`, `/auth/login`), where nobody is known yet | 2 of the 8 | 2 | 429 `capacity`, `retry-after: 1` |
 | Bytes of request bodies, on the routes that take more than 64 KiB | 64 MiB | 32 MiB, one body of the largest size | 429 `body_capacity`, `retry-after: 1` |
 | Questions waiting on stellarc-auth | 4 | 2 | 503 `issuer_unavailable` |
-| MCP sessions, until an hour after their last use | 1000 | 100 | Their own longest unused ends; its client starts a new one |
+| MCP sessions, until an hour after their last use | 1000 | 100 | Their own longest unused ends, with any call still running in it; its client starts a new one |
 
 A caller is the person behind an issuer token, over all their tokens and orgs. An
 agent is a caller of its own, over all its credentials, and so is a local operator
@@ -134,9 +134,11 @@ takes neither until the 30 second pause between key fetches is over. Requests
 with the same token and org while its decision is still being fetched share that one call
 and its one place at the cap, and a request that ends stops waiting at once.
 While the signing keys are fetched nobody has checked the token yet, so there
-each request counts for the name its token gives, apart from what that person
-has open: a third at that moment is refused, whatever its token, and may simply be
-sent again.
+each request counts for the name its token gives, together with the questions that
+person has open: a third is refused, whatever its token, and may simply be sent
+again. It doesn't count against that person's own questions, or anybody could use
+those up by naming them. So for that moment, a few seconds at most, tokens with
+unknown keys can still take more than 2 of the 4.
 
 The breaker counts one verdict per issuer wait, never per leg. A failure is
 a wait that ended without a decision for an issuer-side reason: a timeout, a

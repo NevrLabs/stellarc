@@ -150,6 +150,23 @@ test("a made-up token takes neither a place nor a question of the person it name
 	expect(named).toEqual([]);
 });
 
+test("one person's questions and waits for the keys together leave room for others", async () => {
+	const { read, issuer, held, release } = fixture({
+		limits: { atOnce: 4, queued: 0, perPerson: 2 },
+	});
+	const ann = [read("ann", "one"), read("ann", "two")];
+	await wait(20);
+	expect(held).toHaveLength(2);
+	const token = `${part({ alg: "EdDSA", kid: "x" })}.${part({ sub: "ann" })}.x`;
+	const waits = [issuer.admit(token, "acme"), issuer.admit(token, "acme")];
+	const others = [read("bob"), read("cat")];
+	await wait(20);
+	release();
+	expect(await Promise.all([...ann, ...others])).toEqual([200, 200, 200, 200]);
+	for (const { failure } of await Promise.all(waits))
+		expect(failure?.status).toBe(503);
+});
+
 test("an outage empties the line, and nobody joins it until it is over", async () => {
 	const { read, held } = fixture();
 	const people = Array.from({ length: 20 }, (_, i) => read(`p${i}`));

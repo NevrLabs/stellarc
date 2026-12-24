@@ -615,9 +615,15 @@ export function issuerTokens(
 	 * leave room for another's, and apart from that person, whose own questions
 	 * a made-up token must not refuse. */
 	const enterForKeys = (claimed: string | undefined): (() => void) => {
-		if (!limits.queued)
-			return enter(claimed === undefined ? claimed : `claimed:${claimed}`)
-				.release;
+		if (!limits.queued) {
+			if (claimed === undefined) return enter().release;
+			const name = `claimed:${claimed}`;
+			// That person's questions count here, so that the two together leave
+			// room for others; this wait does not count against theirs.
+			const held = (people.get(claimed) ?? 0) + (people.get(name) ?? 0);
+			if (held >= limits.perPerson) throw unavailable();
+			return enter(name).release;
+		}
 		if (probing || Date.now() < openUntil || keyWaits >= limits.queued)
 			throw unavailable();
 		keyWaits++;
