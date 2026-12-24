@@ -33,7 +33,10 @@ not an exception to ADR 0010 or a production adapter choice.
 For the foundation database, keep the [checksum-registered SQL ledger][ledger].
 Do not add another ledger for that database, alter applied migrations, or use
 `drizzle-kit push` against deployed schemas. Leave the existing Kaneo and
-Gateway migration mechanisms unchanged. For each new store, run its typed
+Gateway migration mechanisms unchanged. Stellarc Auth is an exception to this
+rule and to the Effect path above: its tables are plain SQL steps and its queries
+postgres.js, because half of them belong to Better Auth, and what the rest needs
+is locks, snapshots, triggers and column rights. For each new store, run its typed
 queries against the SQL-migrated schema in CI to catch mapping drift.
 
 ## Proposed live DDL scope

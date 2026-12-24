@@ -12,6 +12,7 @@ import {
 /** What a person may do now, asked by the app that holds their user token or
  * session key. */
 export const area: Area = {
+	restore: {},
 	routes: (server) => [
 		{
 			method: "POST",

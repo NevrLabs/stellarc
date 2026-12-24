@@ -1,16 +1,43 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
-import { ORG, Refused, roles } from "./area";
+import { audit, ORG, Refused, roles } from "./area";
 import { areas } from "./areas";
 import { stellarcIssuer } from "./issuer";
+import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
 import { signInEmail } from "./sign-in";
 
-/** Owner-only. Creates every area's tables around the Better Auth migrations,
- * provisions the first signing key (the runtime role cannot), bootstraps the
- * first platform owner, pins the platform org and grants the runtime role.
- * Safe to re-run. */
+type Database = { origin: string; secret: string; database: Pool };
+const ownerIssuer = ({ origin, secret, database }: Database) =>
+	stellarcIssuer({
+		origin,
+		secret,
+		database,
+		resources: [],
+		isPlatformOwner: async () => false,
+		effectivePermissions: async () => [],
+	});
+
+/** Owner-only. What Better Auth would still change in this database, as SQL
+ * to copy into a new step, and what it would refuse to. Nothing is changed:
+ * only the steps in `migrations/` ever run. */
+export async function libraryPlan(config: Database) {
+	const plan = await getMigrations(ownerIssuer(config).auth.options, {
+		throwOnUnsafe: false,
+	});
+	const sql = await plan.compileMigrations();
+	return {
+		// Nothing to do is a lone semicolon.
+		sql: sql === ";" ? "" : sql,
+		problems: [...plan.unsafeChanges, ...plan.schemaProblems],
+	};
+}
+
+/** Owner-only. In one transaction: runs the missing steps, grants the runtime
+ * role what the areas name, and records it. Then provisions the first signing
+ * key (the runtime role cannot), bootstraps the first platform owner and pins
+ * the platform org. Safe to re-run. */
 export async function migrateAuth(config: {
 	origin: string;
 	secret: string;
@@ -21,7 +48,7 @@ export async function migrateAuth(config: {
 	/** The first platform owner, with an email and password credential. */
 	owner?: { email: string; password: string };
 }) {
-	const { origin, secret, sql } = config;
+	const { origin, sql } = config;
 	// Every input is checked before anything is written.
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
@@ -67,18 +94,22 @@ export async function migrateAuth(config: {
 		if (privileged)
 			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: a privileged role");
 	}
-	// One transaction: a refused upgrade leaves no part of it.
-	await sql.unsafe(areas.map((area) => area.schema ?? "").join(""));
-	const issuer = stellarcIssuer({
-		origin,
-		secret,
-		database: config.database,
-		resources: [],
-		isPlatformOwner: async () => false,
-		effectivePermissions: async () => [],
+	// A refused upgrade leaves no part of it.
+	await sql.begin(async (tx) => {
+		const { from, to } = await applySteps(tx);
+		if (role) {
+			await tx.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+			for (const area of areas)
+				for (const [table, privileges] of Object.entries(area.grants ?? {}))
+					await tx.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
+		}
+		if (to)
+			await audit(tx, "owner-migration", "platform.migrate", "platform", {
+				from,
+				to,
+			});
 	});
-	await (await getMigrations(issuer.auth.options)).runMigrations();
-	await sql.unsafe(areas.map((area) => area.schemaAfterAuth ?? "").join(""));
+	const issuer = ownerIssuer(config);
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })
@@ -89,12 +120,6 @@ export async function migrateAuth(config: {
 		await (owner
 			? bootstrapOwner(issuer, sql, org, owner)
 			: platformStore(sql).pinPlatformOrg(org));
-	if (role) {
-		await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-		for (const area of areas)
-			for (const [table, privileges] of Object.entries(area.grants ?? {}))
-				await sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
-	}
 }
 
 /** The first platform owner, and only the first: the platform org and its
@@ -164,23 +189,32 @@ if (import.meta.main) {
 	const url = env("STELLARC_AUTH_OWNER_DATABASE_URL");
 	const sql = postgres(url, { max: 2, onnotice: () => {} });
 	const pool = new Pool({ connectionString: url, max: 2 });
+	const database = {
+		origin: env("STELLARC_AUTH_ORIGIN"),
+		secret: env("STELLARC_AUTH_SECRET"),
+		database: pool,
+	};
 	try {
-		await migrateAuth({
-			origin: env("STELLARC_AUTH_ORIGIN"),
-			secret: env("STELLARC_AUTH_SECRET"),
-			database: pool,
-			sql,
-			runtimeRole: process.env.STELLARC_AUTH_RUNTIME_ROLE,
-			platformOrg: process.env.STELLARC_AUTH_PLATFORM_ORG,
-			// The password comes on stdin, never from the environment or argv.
-			owner: process.env.STELLARC_AUTH_OWNER_EMAIL
-				? {
-						email: process.env.STELLARC_AUTH_OWNER_EMAIL,
-						password: (await Bun.stdin.text()).replace(/\r?\n$/, ""),
-					}
-				: undefined,
-		});
-		console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
+		if (process.argv.includes("--plan")) {
+			const { sql, problems } = await libraryPlan(database);
+			for (const problem of problems) console.log(`-- ${problem}`);
+			console.log(sql || "-- Better Auth wants nothing more");
+		} else {
+			await migrateAuth({
+				...database,
+				sql,
+				runtimeRole: process.env.STELLARC_AUTH_RUNTIME_ROLE,
+				platformOrg: process.env.STELLARC_AUTH_PLATFORM_ORG,
+				// The password comes on stdin, never from the environment or argv.
+				owner: process.env.STELLARC_AUTH_OWNER_EMAIL
+					? {
+							email: process.env.STELLARC_AUTH_OWNER_EMAIL,
+							password: (await Bun.stdin.text()).replace(/\r?\n$/, ""),
+						}
+					: undefined,
+			});
+			console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
+		}
 	} finally {
 		await sql.end();
 		await pool.end();

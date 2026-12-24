@@ -349,6 +349,7 @@ await check(async () => {
 		["POST", "/v1/orgs/mine/:kind"],
 	] as const) {
 		const claimed: Area = {
+			restore: {},
 			routes: () => [
 				{
 					method,
@@ -367,4 +368,39 @@ await check(async () => {
 		}
 	}
 	pass("two-routes-for-one-request-refuse-to-start");
+
+	// What a path is about never says who is calling.
+	const claiming: Area = {
+		restore: {},
+		routes: () => [
+			{
+				method: "GET",
+				path: "/v1/claims",
+				deny: "claims.deny",
+				about: () => ({ actor: "owner-user", subject: "claims", org: "acme" }),
+				caller: "person",
+				answer: async () => new Response(),
+			},
+		],
+	} as Area;
+	(areas as Area[]).push(claiming);
+	try {
+		const app = await build();
+		const answer = await app.handler(new Request(`${origin}/v1/claims`));
+		await app.dispose();
+		await expect(answer, 403);
+		const [row] = await owner`
+			SELECT actor, subject, detail FROM auth_audit WHERE kind='claims.deny'`;
+		assert.deepEqual(
+			{ ...row },
+			{
+				actor: "anonymous",
+				subject: "claims",
+				detail: { reason: "cross_site_refused", org: "acme" },
+			},
+		);
+	} finally {
+		(areas as Area[]).pop();
+	}
+	pass("a-route-says-what-a-refusal-is-about-never-who-asked");
 });

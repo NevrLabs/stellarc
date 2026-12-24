@@ -3,15 +3,19 @@ import type { Sql, TransactionSql } from "postgres";
 import type { authApps } from "./apps";
 import type { stellarcIssuer } from "./issuer";
 
+/** A restored backup brings back what was taken away since it was made.
+ * `clear`: delete the rows, because a person or program gets them back by
+ * itself or with one click. `keep`: the operator checks them by hand. `sql`:
+ * statements that keep the rows and end what must stay ended. */
+export type Restore = "keep" | "clear" | { sql: string };
+
 /** One area of the issuer: its tables and its routes, in one module.
  * `areas.ts` lists them all; nothing else knows which ones exist. */
 export type Area = {
-	/** DDL, safe to re-run, for the owner migration. All of it runs in list
-	 * order as one transaction, before Better Auth's own tables exist. */
-	schema?: string;
-	/** The same, for what refers to Better Auth's tables: a second
-	 * transaction, after they exist. */
-	schemaAfterAuth?: string;
+	/** Its tables, which the steps in `migrations/` create, and what happens to
+	 * the rows of each after a backup is restored. A check refuses a table
+	 * that no area names here. */
+	restore: Record<string, Restore>;
 	/** What the runtime role gets, by table: the least the issuer needs. It
 	 * cannot read a table that no area names here. */
 	grants?: Record<string, string>;
@@ -77,8 +81,11 @@ export type Route = {
 	path: string;
 	/** The audit kind of a refusal here. */
 	deny: string;
-	/** What the path alone says a refusal is about, before the caller is known. */
-	about?: (params: Record<string, string>) => Partial<Context>;
+	/** What the path alone says a refusal is about, before the caller is known.
+	 * Never who the caller is: `main.ts` takes nothing else from it. */
+	about?: (
+		params: Record<string, string>,
+	) => Partial<Pick<Context, "subject" | "org">>;
 } & (
 	| {
 			/** A browser that need not be signed in. As for a person, anything
@@ -87,8 +94,8 @@ export type Route = {
 			answer: (ask: Ask) => Promise<Response>;
 	  }
 	| {
-			/** Someone signed in, not banned. Being allowed to is the store's
-			 * check, in the transaction of the change. */
+			/** Someone signed in, not banned: not someone allowed to. That is the
+			 * store's check, in the transaction of the change. */
 			caller: "person";
 			answer: (ask: Ask & { userId: string }) => Promise<Response>;
 	  }
@@ -113,7 +120,7 @@ export class Refused extends Error {
 /** An area's startup refusal. */
 export const unready = (what: string) =>
 	new Error(
-		`Unsafe or incomplete stellarc-auth ${what} privileges: run the owner migration`,
+		`Unsafe or incomplete stellarc-auth ${what} privileges: run the owner migration. It restores a missing grant, not a changed table`,
 	);
 
 export const SECURITY = {

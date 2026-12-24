@@ -54,15 +54,7 @@ async function settings(tx: Tx) {
 /** How long sign-ins and tokens last. Every audience has its own token
  * lifetime: without one, the provider's limit of an hour would apply instead. */
 export const area: Area = {
-	schema: `
-CREATE TABLE IF NOT EXISTS auth_settings(one boolean PRIMARY KEY CHECK (one), session_seconds integer NOT NULL DEFAULT ${DEFAULTS.session} CHECK (session_seconds BETWEEN 300 AND 2592000), stay_signed_in_seconds integer CHECK (stay_signed_in_seconds BETWEEN session_seconds AND 7776000));
-INSERT INTO auth_settings(one) VALUES (true) ON CONFLICT (one) DO NOTHING;
-`,
-	schemaAfterAuth: `
-UPDATE "oauthResource" SET "accessTokenTtl" = ${DEFAULTS.accessToken} WHERE "accessTokenTtl" IS NULL;
-ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" SET DEFAULT ${DEFAULTS.accessToken}, ALTER COLUMN "accessTokenTtl" SET NOT NULL;
-ALTER TABLE "oauthResource" DROP CONSTRAINT IF EXISTS auth_token_lifetime, ADD CONSTRAINT auth_token_lifetime CHECK ("accessTokenTtl" BETWEEN 60 AND ${MAX_ACCESS_TOKEN_SECONDS});
-`,
+	restore: { auth_settings: "keep" },
 	grants: {
 		auth_settings: "SELECT, UPDATE",
 		'"oauthResource"': 'UPDATE ("accessTokenTtl", "updatedAt")',

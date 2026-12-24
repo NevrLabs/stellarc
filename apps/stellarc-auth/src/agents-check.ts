@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { Pool } from "pg";
 import postgres from "postgres";
 import { authApps } from "./apps";
 import {
@@ -19,7 +18,6 @@ import {
 	migrate,
 	origin,
 	owner,
-	ownerDsn,
 	pass,
 	provision,
 	roleName,
@@ -34,7 +32,6 @@ import {
 } from "./check-harness";
 import { hashClientSecret } from "./issuer";
 import { assertAuthRuntimeDatabase } from "./main";
-import { migrateAuth } from "./migrate";
 
 await check(async () => {
 	await start();
@@ -1228,6 +1225,14 @@ await check(async () => {
 				"a migrated database is ready",
 			);
 			const r = `"${roleName}"`;
+			// The migration runs each step once, so it repairs none of these.
+			const [made] = await owner`
+				SELECT pg_get_functiondef('auth_agent_final()'::regprocedure) AS body, pg_get_constraintdef(oid) AS paired
+				FROM pg_constraint WHERE conname='auth_agent_disabled_paired'`;
+			const repair = `${made?.body};
+				CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_final();
+				ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
+				ALTER TABLE auth_agent DROP CONSTRAINT IF EXISTS auth_agent_disabled_paired, ADD CONSTRAINT auth_agent_disabled_paired ${made?.paired}`;
 			await owner.unsafe(
 				`ALTER ROLE ${r} SET session_replication_role = replica`,
 			);
@@ -1347,9 +1352,7 @@ await check(async () => {
 						`readiness refuses ${label}`,
 					);
 				} finally {
-					// The owner migration restores what it owns.
-					if (undo) await owner.unsafe(undo);
-					else await migrate();
+					await owner.unsafe(undo || repair);
 				}
 				assert.equal(
 					await readiness(runtime),
@@ -1405,121 +1408,6 @@ await check(async () => {
 		30_000,
 	);
 
-	await scenario(
-		"agent-schema-upgrades-a-554-database-in-place",
-		async () => {
-			const name = `agent_upgrade_${crypto.randomUUID().replaceAll("-", "")}`;
-			const at = (dsn: string) => {
-				const url = new URL(dsn);
-				url.pathname = `/${name}`;
-				return url.toString();
-			};
-			await owner.unsafe(`CREATE DATABASE ${name}`);
-			const owner2 = postgres(at(ownerDsn), { max: 2, onnotice: () => {} });
-			const runtime2 = postgres(at(runtimeDsn), { max: 2, onnotice: () => {} });
-			const pool2 = new Pool({ connectionString: at(ownerDsn), max: 2 });
-			// The forced drop below can reach a connection still closing.
-			pool2.on("error", () => {});
-			try {
-				// The table and runtime grants exactly as #554 shipped them.
-				await owner2.unsafe(`
-					CREATE TABLE auth_agent(id text PRIMARY KEY CHECK (id ~ '^agent_[0-9a-f]{32}$'), org_id text NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), disabled_by text, disabled_at timestamptz, CHECK ((status = 'disabled') = (disabled_by IS NOT NULL AND disabled_at IS NOT NULL)), UNIQUE (org_id, name));
-					GRANT USAGE ON SCHEMA public TO "${roleName}";
-					GRANT SELECT, INSERT ON auth_agent TO "${roleName}";
-					GRANT UPDATE (status, disabled_by, disabled_at) ON auth_agent TO "${roleName}";`);
-				const kept = `agent_${"a".repeat(32)}`;
-				const gone = `agent_${"b".repeat(32)}`;
-				const split = `agent_${"c".repeat(32)}`;
-				await runtime2`
-					INSERT INTO auth_agent(id, org_id, name, created_by)
-					VALUES (${kept}, 'acme', 'kept', 'owner-user'), (${gone}, 'acme', 'gone', 'owner-user'), (${split}, 'acme', 'split', 'owner-user')`;
-				await runtime2`
-					UPDATE auth_agent SET status='disabled', disabled_by='owner-user', disabled_at=clock_timestamp()
-					WHERE id=${gone}`;
-				// #554 let the runtime role set one disable field on an active agent.
-				await runtime2`UPDATE auth_agent SET disabled_by='mallory' WHERE id=${split}`;
-				const upgrade = () =>
-					migrateAuth({
-						origin,
-						secret,
-						database: pool2,
-						sql: owner2,
-						runtimeRole: roleName,
-					});
-				assert.equal(
-					await sqlState(upgrade),
-					"23514",
-					"the upgrade refuses an agent with split disable metadata",
-				);
-				assert.equal(
-					await rows(
-						owner2`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('auth_agent_role', 'auth_app')`,
-					),
-					0,
-					"a refused upgrade leaves no part of the schema",
-				);
-				// The operator repairs the row; the upgrade then lands, and again.
-				await owner2`UPDATE auth_agent SET disabled_by=NULL WHERE id=${split}`;
-				await upgrade();
-				await replicationGuard(runtime2, gone);
-				const granted = await agentGrants(owner2);
-				await upgrade();
-				assert.deepEqual(
-					await agentGrants(owner2),
-					granted,
-					"a second upgrade changes no agent grant",
-				);
-				assert.equal(
-					await rows(owner2`
-						SELECT count(*)::int AS n FROM pg_constraint
-						WHERE conrelid='auth_agent'::regclass AND conname='auth_agent_disabled_paired'`),
-					1,
-					"one paired-metadata constraint after two upgrades",
-				);
-				assert.equal(
-					await rows(owner2`
-						SELECT count(*)::int AS n FROM pg_trigger
-						WHERE tgrelid='auth_agent'::regclass AND tgname='auth_agent_final'`),
-					1,
-					"one final-disable trigger after two upgrades",
-				);
-				assert.equal(
-					await readiness(runtime2),
-					"ready",
-					"the upgraded database is ready",
-				);
-				assert.equal(
-					await sqlState(
-						() =>
-							runtime2`UPDATE auth_agent SET status='active', disabled_by=NULL, disabled_at=NULL WHERE id=${gone}`,
-					),
-					"23001",
-					"runtime role cannot reactivate an agent disabled before the upgrade",
-				);
-				assert.equal(
-					await sqlState(
-						() =>
-							runtime2`UPDATE auth_agent SET disabled_by='mallory' WHERE id=${kept}`,
-					),
-					"23514",
-					"runtime role cannot split disable metadata after the upgrade",
-				);
-				assert.deepEqual(
-					(await owner2`SELECT name, status FROM auth_agent ORDER BY name`).map(
-						(r) => `${r.name}:${r.status}`,
-					),
-					["gone:disabled", "kept:active", "split:active"],
-					"the upgrade keeps every agent",
-				);
-			} finally {
-				await owner2.end();
-				await runtime2.end();
-				await pool2.end();
-				await owner.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-			}
-		},
-		60_000,
-	);
 	assert.deepEqual(failures, [], "agent role cases");
 	pass("agent-roles-resolution-and-final-disable");
 });

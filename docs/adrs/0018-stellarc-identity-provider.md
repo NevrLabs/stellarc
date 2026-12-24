@@ -31,7 +31,7 @@ How this relates to earlier decisions:
 - **Confirms one principle of [ADR 0016][adr0016]:** a new store gets an
   owner-run migration and a least-privilege runtime role. It follows neither
   that ADR's Drizzle rule for new Stellarc-owned persistence nor its Effect
-  path for queries (*Open*).
+  path for queries; ADR 0016 names it as an exception.
 - **Crosses two charter boundaries**, by decisions 1 and 3 below.
   [D6][charter] puts authn/z in the kernel; sign-in and app-token issuance move
   to a separate service. [D3][charter] defers RBAC behind a flat org allowlist;
@@ -119,9 +119,10 @@ the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
 postgres.js queries ([platform.ts][platform], [apps.ts][apps], [orgs.ts][orgs]).
 
 **Owner and runtime are different database roles.**
-[`src/migrate.ts`][auth-migrate] is owner-only: it creates the registry tables,
-runs Better Auth's schema, provisions the first signing key, pins the platform
-org and grants the runtime role.
+[`src/migrate.ts`][auth-migrate] is owner-only: it runs the numbered SQL
+steps the database has not had, Better Auth's tables included, and grants the
+runtime role in one transaction; then it provisions the first signing key and
+pins the platform org.
 
 **What startup checks today** ([main.ts][auth-main]), on the runtime
 connection. It refuses a role that:
@@ -586,11 +587,10 @@ Each item ends with what it blocks or gates.
   the issuer's runtime role can sign with the provisioned key and that the
   Gateway verifies the result. A `jwks` row, or a successful read of the
   public JWKS, is not that proof. **Gate: before persistent use.**
-- **Persistence differs from ADR 0016.** The registry tables are raw SQL DDL
-  and postgres.js queries, not Drizzle, and run outside Effect;
-  [ADR 0016][adr0016-adoption] asks for Drizzle for new Stellarc-owned
-  persistence and Effect for its queries. **Gate: a disposition is needed
-  before the registry is first deployed.**
+- **Persistence differs from ADR 0016.** Settled: the tables are numbered SQL
+  steps that run once ([README][auth-readme]) and the queries postgres.js, and
+  [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Blocks
+  nothing. The operator, who asked for Drizzle, has still to confirm it.**
 - **Gateway console management through the issuer.** An issuer token cannot
   carry `manage`, so a console that signs in at the issuer needs a reviewed
   contract first. It must name who grants and revokes org-bound management
@@ -619,9 +619,10 @@ Each item ends with what it blocks or gates.
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and
-  [ADR 0016][adr0016-d9] leaves an App's internal layout open. Whether D9
-  reaches these stores is undecided. **Blocks nothing until a multi-tenant
-  deployment is planned.**
+  [ADR 0016][adr0016-d9] leaves an App's internal layout open. D9 does not reach
+  the issuer: a person belongs to several orgs and signs in once, so identity has
+  one set of tables, in a database of its own. For the Gateway it is undecided.
+  **Blocks nothing until a multi-tenant deployment is planned.**
 - **Revocation and introspection endpoints.** Sign-out ends authority at the
   decision, but a token still verifies until `exp`. **Blocks nothing; revisit
   when a named rollout requires them.**
