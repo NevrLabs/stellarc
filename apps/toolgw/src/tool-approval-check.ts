@@ -1945,6 +1945,14 @@ try {
 			});
 			assert.equal((await held.settled)[0].status, "fulfilled");
 			assert.equal((await runOutcome(torn.run)).outcome, "completed");
+			// A second try after a commit that did arrive records nothing more.
+			await approvals.report(torn.id, "alpha", "w-torn", "succeeded");
+			const reported =
+				await owner`SELECT kind FROM gw_audit WHERE (payload->>'approval'=${torn.id} AND kind='tool.approval.succeeded') OR (payload->>'run'=${torn.run} AND kind='call.completed') ORDER BY kind`;
+			assert.deepEqual(
+				reported.map((e) => e.kind),
+				["call.completed", "tool.approval.succeeded"],
+			);
 			await admits();
 			const { run } = await claimed(tightApprovals, "w-close-stale");
 			await new Promise((resolve) => setTimeout(resolve, 1300));

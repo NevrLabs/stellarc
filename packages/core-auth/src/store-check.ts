@@ -1323,6 +1323,12 @@ try {
 				sql.begin((tx) => store.recheckRun(tx, coreCred.raw, plainCtx)),
 				/caller_lock_required/,
 			);
+			await assert.rejects(
+				sql.begin((tx) =>
+					store.closeRun(tx, overdueRun.runId as string, "interrupted"),
+				),
+				/caller_lock_required/,
+			);
 		},
 	);
 	if (failures.length) {

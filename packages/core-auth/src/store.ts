@@ -141,6 +141,7 @@ export function gatewayStore(
 	);
 	// ponytail: one short global authorization lock; shard by org after measured contention.
 	// Every grant/policy/credential mutation and admission uses this lock. Never hold it over I/O.
+	// It also hides that approvals lock gw_audit_state before gw_run and finish() the reverse: agree first.
 	async function audit(
 		tx: AdmissionQuery,
 		org: string,
@@ -738,6 +739,7 @@ export function gatewayStore(
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
 	): Promise<{ failure?: unknown }> {
+		await requireLock(tx);
 		const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
 		if (!run) throw new Denied(404, "run_not_found");
 		if (
