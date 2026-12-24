@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
 import type { authApps } from "./apps";
 import type { stellarcIssuer } from "./issuer";
+import type { Send } from "./mail";
 
 /** One area of the issuer: its tables and its routes, in one module.
  * `areas.ts` lists them all; nothing else knows which ones exist. */
@@ -28,6 +29,8 @@ export type Server = {
 	sql: Sql;
 	issuer: ReturnType<typeof stellarcIssuer>;
 	apps: ReturnType<typeof authApps>;
+	/** Sends one mail; absent while mail is off. */
+	send?: Send;
 	/** A user token the calling app holds: issued to its own client and
 	 * audience, unexpired, for a user and bound to a session. */
 	userToken: (

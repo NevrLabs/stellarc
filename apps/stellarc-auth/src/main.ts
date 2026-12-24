@@ -13,6 +13,7 @@ import {
 } from "./area";
 import { areas } from "./areas";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { smtp } from "./mail";
 import { places } from "./places";
 import { sessionSeconds } from "./sign-in";
 
@@ -193,6 +194,7 @@ export async function stellarcAuthApp(
 		throw new Error("STELLARC_AUTH_ORIGIN must be an exact origin");
 	if (secret.length < 32)
 		throw new Error("STELLARC_AUTH_SECRET must be at least 32 characters");
+	const send = smtp(env, origin);
 
 	const sql = postgres(databaseUrl, {
 		max: 4,
@@ -255,6 +257,7 @@ export async function stellarcAuthApp(
 			sql,
 			issuer,
 			apps,
+			send,
 			userToken,
 			afterEligibilityRead,
 		});
