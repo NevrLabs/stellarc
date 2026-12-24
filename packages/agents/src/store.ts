@@ -398,7 +398,8 @@ const usageFromFinish = (u: Usage): UsageInput => ({
 const hasAnyUsage = (u: UsageInput) => Object.values(u).some((v) => v != null);
 
 /** Upsert one typed usage record for (task, attempt). Harness numbers are
- * cumulative for the session, so absent fields keep the stored value. Returns
+ * cumulative for the session, so absent fields keep the stored value. A date in
+ * the future becomes now: it would count in every budget window to come. Returns
  * the merged row, or null when the input carried nothing. */
 async function upsertUsage(
 	tx: TransactionSql,
@@ -416,7 +417,7 @@ async function upsertUsage(
       cost_amount,cost_currency,occurred_at)
     VALUES (${org},${taskId},${agentId},${attempt},${u.tokensTotal},${u.tokensIn},${u.tokensOut},
       ${u.thoughtTokens},${u.cachedReadTokens},${u.cachedWriteTokens},${u.contextTokens},${u.contextWindowSize},
-      ${u.costAmount},${u.costCurrency},${occurredAt})
+      ${u.costAmount},${u.costCurrency},LEAST(${occurredAt}::timestamptz, now()))
     ON CONFLICT (task_id, attempt) DO UPDATE SET
       tokens_total = COALESCE(EXCLUDED.tokens_total, agent_task_usage.tokens_total),
       tokens_in = COALESCE(EXCLUDED.tokens_in, agent_task_usage.tokens_in),
@@ -782,7 +783,9 @@ interface GateRow {
 
 /** Applicable budgets for an agent (org + agent-principal + node scopes) that
  * are exhausted inside their window, most specific first. Run inside the
- * caller's transaction so enforcement is consistent with the claim write. */
+ * caller's transaction so enforcement is consistent with the claim write. Use
+ * dated in the future, stored before `upsertUsage` refused that, counts in no
+ * window yet; `now()` is this transaction's start, and could miss newer use. */
 async function exhaustedBudgets(
 	exec: ISql,
 	org: string,
@@ -812,6 +815,7 @@ async function exhaustedBudgets(
           WHEN 'daily' THEN date_trunc('day', now())
           WHEN 'weekly' THEN date_trunc('week', now())
           ELSE date_trunc('month', now()) END)
+        AND u.occurred_at <= clock_timestamp()
         AND ((b.scope = 'org')
           OR (b.scope = 'agent' AND u.agent_id = b.agent_id)
           OR (b.scope = 'node' AND u.agent_id IN (SELECT id FROM agent WHERE node_id = b.node_id)))
@@ -853,13 +857,70 @@ async function unparkPassing(
 	for (const r of parked) {
 		const blocked = await exhaustedBudgets(tx, org, r.agent_id);
 		if (blocked.length > 0) continue;
-		await tx`UPDATE agent_task SET status='queued', updated_at=now() WHERE id=${r.id}`;
+		// It may have been cancelled or taken since the list was read.
+		const { count } =
+			await tx`UPDATE agent_task SET status='queued', updated_at=now() WHERE id=${r.id} AND status='budget_exhausted'`;
+		if (count === 0) continue;
 		await appendEvents(tx, org, actor, [
 			{ type: "task-requeued", payload: { id: r.id, reason } },
 		]);
 		requeued++;
 	}
 	return requeued;
+}
+
+/** Take a held attempt away from its machine: back to the queue, or failed if
+ * it was the last one. The caller holds the task's row. */
+async function releaseTask(
+	tx: TransactionSql,
+	r: Row,
+	actor: string,
+	failureCode: FailureCode,
+	message: string,
+) {
+	const retry = r.attempt < r.max_attempts;
+	await tx`UPDATE agent_task SET status=${retry ? "queued" : "failed"}, lease_until=NULL,
+				permission_decision=NULL,
+				failure_code=${failureCode}, failure_message=${message}, updated_at=now()
+				WHERE id=${r.id}`;
+	// The attempt is over: settle its pending approval as cancelled so the
+	// audit trail never shows a request still awaiting an answer (the new
+	// attempt, if the harness re-requests, creates its own item). Whatever the
+	// status: a machine writes the item before it parks the task.
+	await tx`UPDATE agent_task_item
+		SET body = jsonb_set(body, '{status}', '"cancelled"', true)
+		|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
+		WHERE org=${r.org} AND task_id=${r.id}
+		AND kind='approval' AND body->>'status'='pending'`;
+	await appendEvents(tx, r.org, actor, [
+		{
+			type: retry ? "task-requeued" : "task-finished",
+			payload: {
+				id: r.id,
+				attempt: r.attempt,
+				...(retry ? {} : { outcome: "failed" }),
+				failureCode,
+			},
+		},
+	]);
+}
+
+/** The machine an agent is to run on: this org's, not revoked, and offering the
+ * harness. Held until the caller commits, so a revoke comes before or after. */
+async function hostFor(
+	tx: TransactionSql,
+	org: string,
+	nodeId: string,
+	harness: string,
+) {
+	const [n] =
+		await tx`SELECT * FROM agent_node WHERE id=${nodeId} AND org=${org} AND revoked_at IS NULL FOR SHARE`;
+	if (!n) throw new NotFound({ message: "Node not found" });
+	const harnesses: string[] = n.harnesses ?? [];
+	if (!harnesses.includes(harness))
+		throw new BadRequest({
+			message: `Node "${n.name}" does not offer harness "${harness}" (offers: ${harnesses.join(", ") || "none — node has not connected"})`,
+		});
 }
 
 export class AgentStore {
@@ -917,8 +978,53 @@ export class AgentStore {
 		}).pipe(Effect.withSpan("Agents.authenticateNode"));
 	}
 
+	/** One change by a machine. The token was checked before this transaction,
+	 * so the machine's row is read again here and held: a revoke comes wholly
+	 * before the change, which is then refused, or wholly after it. The lock is
+	 * the one a write to the row takes: with a weaker one, two claims at once
+	 * would each wait for the other. Locks go machine, task, event counter. */
+	private byNode<A>(
+		n: NodeRow,
+		name: string,
+		body: (tx: TransactionSql) => Promise<A>,
+	) {
+		return txn(this.sql, name, async (tx) => {
+			const [live] =
+				await tx`SELECT 1 FROM agent_node WHERE id=${n.id} AND revoked_at IS NULL FOR NO KEY UPDATE`;
+			if (!live) throw new Unauthenticated({ message: "Invalid node token" });
+			return body(tx);
+		});
+	}
+
+	/** Stop a machine for good and take back what it holds. There is no way to
+	 * undo it, and the name stays taken. */
+	revokeNode(org: string, actor: string, id: string) {
+		return txn(this.sql, "revokeNode", async (tx) => {
+			const [n] =
+				await tx`SELECT * FROM agent_node WHERE id=${id} AND org=${org} FOR NO KEY UPDATE`;
+			if (!n) throw new NotFound({ message: "Node not found" });
+			if (n.revoked_at)
+				throw new Conflict({ message: "Node is already revoked" });
+			await tx`UPDATE agent_node SET revoked_at=now() WHERE id=${id}`;
+			const held =
+				await tx`SELECT * FROM agent_task WHERE node_id=${id} AND status IN ('claimed','running','needs_permission') ORDER BY id FOR UPDATE`;
+			await appendEvents(tx, org, actor, [
+				{ type: "node-revoked", payload: { id, name: n.name } },
+			]);
+			for (const r of held)
+				await releaseTask(
+					tx,
+					r,
+					actor,
+					"platform.node_revoked",
+					"Node was revoked",
+				);
+			return { id, revoked: true as const };
+		});
+	}
+
 	hello(n: NodeRow, version: string, harnesses: ReadonlyArray<string>) {
-		return txn(this.sql, "hello", async (tx) => {
+		return this.byNode(n, "hello", async (tx) => {
 			const [row] = await tx`UPDATE agent_node SET version=${version},
         harnesses=${tx.json([...harnesses])}, last_seen_at=now() WHERE id=${n.id} RETURNING *`;
 			await appendEvents(tx, n.org, `node:${n.id}`, [
@@ -931,14 +1037,7 @@ export class AgentStore {
 	// ── agents ───────────────────────────────────────────────────────────────
 	createAgent(org: string, actor: string, input: CreateAgent) {
 		return txn(this.sql, "createAgent", async (tx) => {
-			const [n] =
-				await tx`SELECT * FROM agent_node WHERE id=${input.nodeId} AND org=${org} AND revoked_at IS NULL`;
-			if (!n) throw new NotFound({ message: "Node not found" });
-			const harnesses: string[] = n.harnesses ?? [];
-			if (!harnesses.includes(input.harness))
-				throw new BadRequest({
-					message: `Node "${n.name}" does not offer harness "${input.harness}" (offers: ${harnesses.join(", ") || "none — node has not connected"})`,
-				});
+			await hostFor(tx, org, input.nodeId, input.harness);
 			const [dup] =
 				await tx`SELECT 1 FROM agent WHERE org=${org} AND name=${input.name}`;
 			if (dup)
@@ -959,6 +1058,30 @@ export class AgentStore {
 						model: input.model ?? null,
 					},
 				},
+			]);
+			return agent(row);
+		});
+	}
+
+	/** Give a revoked machine's agent, and with it the queued tasks, to another
+	 * machine. Not off a live one: every attempt since the last move is then the
+	 * present machine's own, which the resume gate in `claimOnce` relies on. */
+	moveAgent(org: string, actor: string, id: string, nodeId: string) {
+		return txn(this.sql, "moveAgent", async (tx) => {
+			const [a] =
+				await tx`SELECT * FROM agent WHERE id=${id} AND org=${org} AND archived_at IS NULL FOR NO KEY UPDATE`;
+			if (!a) throw new NotFound({ message: "Agent not found" });
+			const [from] =
+				await tx`SELECT revoked_at FROM agent_node WHERE id=${a.node_id}`;
+			if (!from.revoked_at)
+				throw new Conflict({
+					message: "Agent is on a live node; revoke that node first",
+				});
+			await hostFor(tx, org, nodeId, a.harness);
+			const [row] =
+				await tx`UPDATE agent SET node_id=${nodeId} WHERE id=${id} RETURNING *`;
+			await appendEvents(tx, org, actor, [
+				{ type: "agent-moved", payload: { id, from: a.node_id, to: nodeId } },
 			]);
 			return agent(row);
 		});
@@ -1246,49 +1369,23 @@ export class AgentStore {
 
 	// ── tasks (node side) ────────────────────────────────────────────────────
 	/** Return expired leases to the queue (platform fault) or fail them out,
-	 * and resume tasks parked by an exhausted budget whose window rolled over. */
-	reapExpired() {
-		return txn(this.sql, "reapExpired", async (tx) => {
+	 * and resume tasks parked by an exhausted budget whose window rolled over.
+	 * Runs for every machine's tasks, but only when a live machine claims. */
+	reapExpired(n: NodeRow) {
+		return this.byNode(n, "reapExpired", async (tx) => {
 			// needs_permission keeps its lease only while the holding node
 			// heartbeats; a node that went dark mid-park loses the held session,
 			// so expiry requeues (fresh attempt) like any platform fault.
 			const expired =
 				await tx`SELECT * FROM agent_task WHERE status IN ('claimed','running','needs_permission') AND lease_until < now() FOR UPDATE SKIP LOCKED`;
-			for (const r of expired) {
-				const retry = r.attempt < r.max_attempts;
-				await tx`UPDATE agent_task SET status=${retry ? "queued" : "failed"}, lease_until=NULL,
-				permission_decision=NULL,
-				failure_code='platform.lease_expired', failure_message='Node stopped heartbeating', updated_at=now()
-				WHERE id=${r.id}`;
-				// A requeue from needs_permission abandons the parked attempt:
-				// settle its pending approval as cancelled so the audit trail
-				// never shows a request still awaiting an answer (the new
-				// attempt, if the harness re-requests, creates its own item).
-				if (r.status === "needs_permission") {
-					await tx`UPDATE agent_task_item
-						SET body = jsonb_set(body, '{status}', '"cancelled"', true)
-						|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', 'plane')
-						WHERE org=${r.org} AND task_id=${r.id}
-						AND kind='approval' AND body->>'status'='pending'`;
-				}
-				await appendEvents(tx, r.org, "plane", [
-					{
-						type: retry ? "task-requeued" : "task-finished",
-						payload: retry
-							? {
-									id: r.id,
-									attempt: r.attempt,
-									failureCode: "platform.lease_expired",
-								}
-							: {
-									id: r.id,
-									attempt: r.attempt,
-									outcome: "failed",
-									failureCode: "platform.lease_expired",
-								},
-					},
-				]);
-			}
+			for (const r of expired)
+				await releaseTask(
+					tx,
+					r,
+					"plane",
+					"platform.lease_expired",
+					"Node stopped heartbeating",
+				);
 			const orgs =
 				await tx`SELECT DISTINCT org FROM agent_task WHERE status = 'budget_exhausted'`;
 			for (const { org } of orgs)
@@ -1299,7 +1396,7 @@ export class AgentStore {
 
 	claimOnce(n: NodeRow) {
 		const leaseMs = this.leaseMs;
-		return txn(this.sql, "claim", async (tx) => {
+		return this.byNode(n, "claim", async (tx) => {
 			await tx`UPDATE agent_node SET last_seen_at=now() WHERE id=${n.id}`;
 			// Park budget-blocked tasks (no attempt burn, no failure_code) and
 			// keep scanning; bound the work per call, the claim loop retries.
@@ -1337,7 +1434,10 @@ export class AgentStore {
 				}
 				// Resume gate (NEVR-415): only a retry whose QUEUED row still
 				// carries a resumable failure code — attempt > 1 by construction.
+				// And only what this machine wrote itself: an agent moves only off
+				// a revoked machine, whose transcript may be an attacker's text.
 				const resumingFrom =
+					row.node_id === n.id &&
 					row.attempt >= 1 &&
 					row.failure_code != null &&
 					RESUMABLE_FAILURE_CODES.has(row.failure_code)
@@ -1358,34 +1458,31 @@ export class AgentStore {
 				// cleared it.
 				let resume: TaskResume | undefined;
 				if (resumingFrom !== null) {
-					const rows =
-						await tx`SELECT attempt,seq,kind,body,occurred_at FROM agent_task_item
-							WHERE task_id=${row.id} AND attempt<=${row.attempt} ORDER BY attempt,seq`;
-					const byAttempt = new Map<number, ResumeItem[]>();
-					for (const r of rows as Row[]) {
-						const list = byAttempt.get(r.attempt) ?? [];
-						list.push({
-							seq: r.seq,
-							kind: r.kind,
-							body: r.body,
-							occurredAt: iso(r.occurred_at) as string,
-						});
-						byAttempt.set(r.attempt, list);
-					}
 					// Walk the chain backwards from the dead attempt through
 					// each attempt's resumed_from marker, stopping at the
 					// chain's fresh root — an attempt that never resumed.
 					// Attempts outside the chain (an agent_error retry, a
 					// fresh start after a completion) have no marker, so their
-					// stale context never rides a replay.
+					// stale context never rides a replay, and is not even
+					// read: a revoked machine may have left a lot of it.
 					const chain: ResumeItem[] = [];
 					const linked = new Set<number>();
 					for (
 						let cursor: number | undefined = row.attempt;
 						cursor !== undefined && !linked.has(cursor);
 					) {
-						const attemptItems = byAttempt.get(cursor);
-						if (!attemptItems) break;
+						const rows: Row[] =
+							await tx`SELECT seq,kind,body,occurred_at FROM agent_task_item
+								WHERE task_id=${row.id} AND attempt=${cursor} ORDER BY seq`;
+						if (rows.length === 0) break;
+						const attemptItems = rows.map(
+							(r): ResumeItem => ({
+								seq: r.seq,
+								kind: r.kind,
+								body: r.body,
+								occurredAt: iso(r.occurred_at) as string,
+							}),
+						);
 						linked.add(cursor);
 						chain.unshift(...attemptItems);
 						const marker = attemptItems.find((i) => i.kind === "resumed_from");
@@ -1464,7 +1561,7 @@ export class AgentStore {
 	claim(n: NodeRow, waitMs: number) {
 		const self = this;
 		return Effect.gen(function* () {
-			yield* self.reapExpired();
+			yield* self.reapExpired(n);
 			const deadline = Date.now() + waitMs;
 			for (;;) {
 				const d = yield* self.claimOnce(n);
@@ -1493,7 +1590,7 @@ export class AgentStore {
 		contextReceipt?: ReadonlyArray<ContextReceiptRow>,
 	) {
 		const leaseMs = this.leaseMs;
-		return txn(this.sql, "start", async (tx) => {
+		return this.byNode(n, "start", async (tx) => {
 			const row = await this.owned(tx, n, id, attempt);
 			if (row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
@@ -1523,7 +1620,7 @@ export class AgentStore {
 	 * permission request (the marker is consumed on delivery). */
 	heartbeat(n: NodeRow, id: string, attempt: number) {
 		const leaseMs = this.leaseMs;
-		return txn(this.sql, "heartbeat", async (tx) => {
+		return this.byNode(n, "heartbeat", async (tx) => {
 			const row = await this.owned(tx, n, id, attempt);
 			await tx`UPDATE agent_node SET last_seen_at=now() WHERE id=${n.id}`;
 			if (row.status === "cancelled") return { cancelled: true };
@@ -1558,7 +1655,7 @@ export class AgentStore {
 	 * Attempt, lease, and native session are preserved — the node holds the
 	 * ACP session open and resumes it on the operator's grant. */
 	permissionRequest(n: NodeRow, id: string, input: PermissionPark) {
-		return txn(this.sql, "permissionRequest", async (tx) => {
+		return this.byNode(n, "permissionRequest", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
 			if (row.status !== "running" && row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
@@ -1634,7 +1731,7 @@ export class AgentStore {
 		attempt: number,
 		items: ReadonlyArray<Item>,
 	) {
-		return txn(this.sql, "appendItems", async (tx) => {
+		return this.byNode(n, "appendItems", async (tx) => {
 			const row = await this.owned(tx, n, id, attempt);
 			if (
 				row.status !== "running" &&
@@ -1673,7 +1770,7 @@ export class AgentStore {
 	}
 
 	finish(n: NodeRow, id: string, input: Finish) {
-		return txn(this.sql, "finish", async (tx) => {
+		return this.byNode(n, "finish", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
 			// Pushes are recorded even on a cancelled task: a push the harness
 			// already made is a durable fact regardless of how the run ended

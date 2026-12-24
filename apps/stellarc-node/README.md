@@ -35,3 +35,44 @@ curl $PLANE/orgs/$ORG/v1/tasks/task_…    # status + transcript items
 The built-in harness names are `hermes`, `goose`, `claude-code`, `codex`,
 `gemini` and `opencode`. Any other ACP-over-stdio agent works through
 `command` + `args`. See `docs/adrs/0011-byo-agent-runtime.md`.
+
+## Stop a machine for good
+
+For a machine that is lost, stolen or retired:
+
+```bash
+curl -XPOST $PLANE/orgs/$ORG/v1/nodes/node_…/revoke -H "authorization: Bearer $OPERATOR"
+# {"id":"node_…","revoked":true}
+```
+
+- Once this has answered, nothing the machine's token sends changes anything:
+  every request gets `401`, also one that was already on its way or waiting for
+  work. It cannot be undone, and the machine's name stays taken.
+- The tasks it held go back to the queue (`platform.node_revoked`), or fail if
+  that was their last attempt. Results it had already reported stay.
+- `404`: no such machine in this organization. `409`: already revoked.
+- An agent running there is told to stop at the machine's next heartbeat, within
+  a third of the lease. Don't count on it: the plane cannot reach the machine,
+  and a stolen one need not obey. The agent uses that machine's own keys, so also
+  withdraw those.
+- The machine was also given everything in the `mcpServers` of its agents,
+  credentials included. Withdraw those too. Moving an agent takes the same values
+  to the new machine and nothing can edit them, so create a new agent with new
+  ones instead.
+- Usage the machine had already reported still counts against your budgets until
+  their window ends, even if it made the numbers up.
+- To register the same computer again, empty its `workRoot` first (by default
+  `~/.local/share/stellarc-node/work`). A moved agent's tasks use the same folders
+  there, with whatever the old machine left in them.
+
+Its agents and their queued tasks wait until you give each agent a new machine
+that offers the same harness:
+
+```bash
+curl -XPOST $PLANE/orgs/$ORG/v1/agents/agt_…/move -H "authorization: Bearer $OPERATOR" \
+  -H 'content-type: application/json' -d '{"nodeId":"node_…"}'
+```
+
+The new machine starts those tasks from the beginning. It is not given what the
+old one wrote, because that could be an attacker's text. `409`: the agent's
+machine is not revoked.

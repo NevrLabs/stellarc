@@ -69,8 +69,14 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
   the node heartbeats every lease/3). An expired lease is reaped back to
   `queued` with `platform.lease_expired`. A node that went dark cannot report
   on a re-claimed attempt (`409`): reports are keyed `(task, attempt, node)`.
+- **Revoke:** `POST /orgs/:org/v1/nodes/:node/revoke` ends a node for good and
+  releases what it holds with `platform.node_revoked`, like an expired lease.
+  Every node request locks the node's row in the transaction of its change, so a
+  request that passed the token check before the revoke is refused after it
+  (`401`). Its agents move with `POST …/agents/:agent/move`; an attempt on
+  another node never replays the revoked node's transcript.
 - **Two-tier failure taxonomy:** `platform.*` (harness unavailable or exited,
-  protocol error, lease expired, node error) is retried. `agent_error.*`
+  protocol error, lease expired, node error, node revoked) is retried. `agent_error.*`
   (refusal, max_tokens, max_turn_requests, prompt failed) is **never**
   retried, because retrying a refusal is how you burn money.
 - **Cancel:** an operator cancel flips the row. The node learns of it on the

@@ -20,6 +20,7 @@ import {
 	Finish,
 	Hello,
 	Items,
+	MoveAgent,
 	PermissionDecision,
 	PermissionPark,
 	Start,
@@ -185,6 +186,12 @@ export function agentsHttp(
 				}
 				if (m === "GET")
 					return json(200, { nodes: yield* store.listNodes(org) });
+			}
+			if (kind === "nodes" && id && action === "revoke" && m === "POST")
+				return json(200, yield* store.revokeNode(org, actor, id));
+			if (kind === "agents" && id && action === "move" && m === "POST") {
+				const b = yield* body(MoveAgent, request);
+				return json(200, yield* store.moveAgent(org, actor, id, b.nodeId));
 			}
 			if (kind === "agents" && !id) {
 				if (m === "POST") {
