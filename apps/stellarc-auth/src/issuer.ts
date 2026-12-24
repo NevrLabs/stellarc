@@ -10,8 +10,8 @@ import type { Area } from "./area";
 import type { OrgPermissions } from "./orgs";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
-/** Better Auth's own tables, as `migrations/` creates them. The signing keys and
- * password credentials are read-only. */
+/** Better Auth's own tables, as `migrations/` creates them. Password credentials
+ * are read-only; the signing keys are in `keys.ts`. */
 export const area: Area = {
 	restore: {
 		'"user"': "keep",
@@ -28,8 +28,6 @@ export const area: Area = {
 		invitation: "clear",
 		// A used one stays used until it expires.
 		'"oauthClientAssertion"': "keep",
-		// A key replaced after a leak stays dead: the restore makes a new one.
-		jwks: "clear",
 	},
 	grants: {
 		session: "SELECT, INSERT, UPDATE, DELETE",
@@ -41,7 +39,6 @@ export const area: Area = {
 		organization: "SELECT",
 		member: "SELECT",
 		'"oauthConsent"': "SELECT",
-		jwks: "SELECT",
 	},
 };
 
@@ -78,6 +75,18 @@ export const hashClientSecret = (secret: string, clientSecret: string) =>
 		.update("stellarc-auth client secret: ")
 		.update(clientSecret)
 		.digest("base64url");
+
+/** Better Auth reads these from the environment past its options. With other
+ * secrets it signs sessions that the rest of the issuer does not know, and still
+ * finds the signing key with ours, so the service would start and refuse every
+ * sign-in; other origins could send its requests. */
+export function assertNoOverrides() {
+	for (const name of ["BETTER_AUTH_SECRETS", "BETTER_AUTH_TRUSTED_ORIGINS"])
+		if (process.env[name])
+			throw new Error(
+				`${name} must not be set: it overrides Stellarc Auth's own`,
+			);
+}
 
 export function stellarcIssuer(config: {
 	origin: string;

@@ -16,10 +16,12 @@ and issuing a token never activates an app in the kernel registry
 | `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
-| `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
+| `src/keys.ts` | An area without routes: nothing but reading for the runtime role on the signing keys and the platform pin, and the proof at startup that the service can sign |
 | `migrations/*.sql`, `src/migrations.ts` | The numbered steps that make the tables, Better Auth's included; their order; running and comparing them |
 | `src/migrate.ts` | Owner-only migrate: the missing steps and every area's runtime grants in one transaction, then first signing key, first platform owner, platform pin |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
+| `src/mail-templates.ts` | What mails say, and their one layout |
 | `src/places.ts` | How many requests are answered at once, by who asks |
 | `src/*-check.ts` | The fixture checks, one per area, each on its own disposable PostgreSQL cluster |
 | `src/check-harness.ts` | What the checks share |
@@ -145,7 +147,7 @@ put the rows in, `migrate()`, look at them.
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, migrations, every deny |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, test mails, migrations, every deny |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
@@ -207,6 +209,7 @@ admin routes.
 | `GET /v1/apps` | platform owner |
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
 | `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
+| `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at }` |
@@ -323,6 +326,45 @@ A settings change replaces only the fields it names, so a stale form cannot undo
 another owner's change; the audit row keeps the previous values. Settings count
 for the next sign-in, token or app session, not for existing ones.
 Turning `app_sessions` off is the exception: it stops the app's keys at once.
+
+## Mail
+
+Stellarc Auth sends mail through one SMTP server, which its environment names.
+There is no page for it: the password stays out of the database, and nobody can
+make the issuer connect to a host of their choice.
+
+| Variable | Value |
+|---|---|
+| `STELLARC_AUTH_SMTP_URL` | `smtps://user:password@host:465`, or `smtp://user:password@host:587`, where STARTTLS is required. User and password percent-encoded, or both left out |
+| `STELLARC_AUTH_MAIL_FROM` | The one sender, a plain address |
+
+- Neither set: mail is off. Only one, or a value that is not exactly right, a query
+  included: the issuer does not start, and says which, without the value.
+- The certificate is always checked, also under `NODE_TLS_REJECT_UNAUTHORIZED=0`. For
+  a private authority, start the issuer with `NODE_EXTRA_CA_CERTS=<file>`. Only with
+  `STELLARC_AUTH_LOOPBACK_DEV=1` does `smtp://` to `127.0.0.1` or `[::1]` go without
+  TLS, for a development mailbox; not to `localhost`, which DNS can answer.
+- With a user and password it always logs in, offered or not, and a server that
+  refuses that gets no mail.
+
+`POST /v1/mail/test` proves that it works. It mails the platform owner who asks, at
+the address of their own account, and nobody else: a body that names anything is
+400 `invalid_request`. It waits for the mail server, at most 20 seconds. Then it is
+recorded as `mail.test`, with the result and no address. When the database fails in
+between, the answer is 503 and the mail is sent but not recorded.
+
+| Answer | When |
+|---|---|
+| 200 `{ sent: true }` | The mail server took it. That it arrives is for the owner to see in their mailbox: SPF, DKIM and DMARC are set up at the domain, not here |
+| 409 `mail_not_configured` | Mail is off |
+| 409 `email_unverified` | The owner's address was never proven to be theirs, so it may be a stranger's. The first owner's counts as proven |
+| 409 `email_undeliverable` | The address ends in `.invalid`, or is not one people can sign in with |
+| 429 `mail_test_busy` | Another test is waiting. One at a time, for everyone, so that a slow mail server never holds more than one of the 8 places of people who are signed in |
+| 429 `mail_test_limited` | An owner's sixth in an hour, failed ones included. Counted in memory, per process: a restart forgets it |
+| 502 `mail_failed` | `code` is `certificate`, `tls` (no STARTTLS, or the wrong port, for example), `connection`, `dns`, `timeout` (the mail may still arrive), `login`, `refused` (the sender, the recipient or the message), `protocol` or `unknown`; `smtp_status` is the server's number, or `null`. Its words are not passed on or logged: they can hold the address |
+
+Mail has no images, links or tracking of its own. Turn click and open tracking off
+at the mail provider too: it rewrites links.
 
 ## Agents
 
@@ -452,9 +494,32 @@ before the upgrade. There are no steps back.
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
 origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
-pinned platform org, or on a database role that can create objects, reach the
-owner role, or rewrite the audit trail, the platform pin, signing keys or the
-record of migrations.
+pinned platform org, with half or bad mail settings (*Mail*), or on a database
+role that can create objects, reach the owner role, rewrite the audit trail or the
+record of migrations, or do anything but read the platform pin (`auth_platform`)
+and the signing keys (`jwks`), by column and through `PUBLIC` too.
+
+It also refuses to start when it cannot sign. It signs a probe and verifies it
+against the keys exactly as `GET /api/auth/jwks` answers them, so another
+`STELLARC_AUTH_SECRET` than the one the key was made with, a damaged key, or
+halves of two keys stop it here and not at the first sign-in. The probe is no
+token for anyone: it expired in 1970 and names no client, user or session. The
+error says what is wrong, without the secret or a key. A running service has
+passed this; it does not look again, so a key that is lost later shows as failing
+sign-ins and token requests, not in `/health`. A database that stops answering
+during the proof ends it within about 15 seconds.
+
+| It says | Do |
+|---|---|
+| `Cannot sign: ...` | Start it with the secret of the migration that made the key. If it is that one, try again, in case the database was slow; else the key is damaged or past its end: restore `jwks` as below |
+| `BETTER_AUTH_... must not be set` | Take it out of the environment: the library would use it instead of the issuer's own secret or origin |
+| `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | Restore `jwks` from a backup, with the secret of that time |
+| `Unsafe or incomplete stellarc-auth jwks privileges` (or `auth_platform`) | Run the owner migration again: it takes back every other right that the owner gave on these two tables, `PUBLIC`'s included, and grants reading. One that another role gave, that role must revoke |
+| `No signing key` | Run the owner migration: only it makes one |
+
+**After every deployment**, make one Gateway call with a real user's token and
+see it succeed. The service proves its own half; only that call proves that the
+Gateway reaches these keys and accepts the signature.
 
 Every input is checked before any table is created: the org id, the owner
 email and password (no line breaks; a browser password field strips them),
@@ -487,11 +552,12 @@ A database made before there was a record of steps is refused
 
 ## Not built
 
-A consent page, a settings page, sign-out without an app, refresh tokens and
-standard sign-out for outside apps, creating users other than the first owner,
-account recovery, MFA and passkeys. Also signing-key rotation, token
-revocation and introspection endpoints, per-IP and cross-process limits on
-sign-in, and client-IP detection behind a proxy.
+Any mail but the test, a queue and retries for mail, a consent page, a settings
+page, sign-out without an app, refresh tokens and standard sign-out for outside
+apps, creating users other than the first owner, account recovery, MFA and
+passkeys. Also signing-key rotation, token revocation and introspection
+endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
+behind a proxy.
 
 ## What the gateway needs (S2)
 

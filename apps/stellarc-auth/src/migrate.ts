@@ -3,7 +3,8 @@ import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
 import { audit, ORG, Refused, roles } from "./area";
 import { areas } from "./areas";
-import { stellarcIssuer } from "./issuer";
+import { assertNoOverrides, stellarcIssuer } from "./issuer";
+import { READ_ONLY } from "./keys";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
 import { signInEmail } from "./sign-in";
@@ -50,6 +51,7 @@ export async function migrateAuth(config: {
 }) {
 	const { origin, sql } = config;
 	// Every input is checked before anything is written.
+	assertNoOverrides();
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
@@ -84,21 +86,29 @@ export async function migrateAuth(config: {
 			await sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`;
 		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
 		// Neither the role nor any role it is a member of, however nested (a
-		// superuser is a member of every role), may be privileged.
+		// superuser is a member of every role), may be privileged, or be the owner
+		// who runs this: the revoke below would take the owner's own rights.
 		const [privileged] = await sql`
 			SELECT 1 FROM pg_catalog.pg_roles r
 			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
 				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
-					OR r.rolcreatedb OR r.rolreplication
+					OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
 					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`;
 		if (privileged)
-			throw new Error("STELLARC_AUTH_RUNTIME_ROLE: a privileged role");
+			throw new Error(
+				"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
+			);
 	}
 	// A refused upgrade leaves no part of it.
 	await sql.begin(async (tx) => {
 		const { from, to } = await applySteps(tx);
 		if (role) {
 			await tx.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+			// Takes back what is wider than the grants below, by column too, and
+			// what the role passed on.
+			await tx.unsafe(
+				`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
+			);
 			for (const area of areas)
 				for (const [table, privileges] of Object.entries(area.grants ?? {}))
 					await tx.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);

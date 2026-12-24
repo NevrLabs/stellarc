@@ -7,8 +7,9 @@ import {
 	requirePlatformOwner,
 } from "./area";
 
-/** The record of migrations, the platform org pin and the audit trail. What the runtime role must never
- * do to them is asserted with its own attributes, in `main.ts`. */
+/** The record of migrations, the platform org pin and the audit trail. What the
+ * runtime role must never do is asserted in `keys.ts` for the pin, and with the
+ * role's own attributes in `main.ts` for the others. */
 export const area: Area = {
 	restore: {
 		auth_migration: "keep",

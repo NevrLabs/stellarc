@@ -137,8 +137,9 @@ connection. It refuses a role that:
   (`current_schemas(false)`);
 - can update, delete, truncate or trigger `auth_audit`, or update any column
   of it; inserting into it is what the runtime role is for;
-- has a table-level write on `auth_platform` or `jwks`;
-- can write `auth_migration`, the record of the steps, or any column of it.
+- can write `auth_migration`, the record of the steps, or any column of it;
+- can do anything but read `auth_platform` or `jwks`, on a column or through
+  `PUBLIC` too.
 
 Before that it compares that record with its own steps, and refuses a database
 with a missing, changed or reordered one, or with a later one that it cannot run
@@ -146,10 +147,10 @@ with. It also refuses a pinned platform org that no longer exists, a database wi
 `jwks` row, and an origin that is not exact and `https:` (loopback development
 excepted).
 
-It does **not** refuse column-level writes on `auth_platform` or `jwks`; the
-Gateway's check does that for its own immutable tables
-([database.ts][core-auth-database]). Neither service proves its signing key
-usable at startup (*Open*).
+It then signs a probe that is no token for anyone and verifies it against the
+keys as its own key route publishes them ([keys.ts][auth-keys]). A wrong secret, or a
+damaged or mismatched key, does not start. That the Gateway accepts the result is
+shown by one call after each deployment ([README][auth-readme], *Running*).
 
 ### 9. An App is provisioned, then registers what it may ask for
 
@@ -591,12 +592,11 @@ Each item ends with what it blocks or gates.
   check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
-  so run it in a quiet window. The issuer's startup check should also refuse
-  column-level writes on `auth_platform` and `jwks`, as the Gateway's does for
-  its immutable tables. Before persistent use there must also be a proof that
-  the issuer's runtime role can sign with the provisioned key and that the
-  Gateway verifies the result. A `jwks` row, or a successful read of the
-  public JWKS, is not that proof. **Gate: before persistent use.**
+  so run it in a quiet window. The issuer proves at every start that its
+  runtime role can sign with the provisioned key and only read it (§8). That the
+  Gateway verifies the result must be shown on the deployment itself, by one call
+  with a real user token: a `jwks` row, or a successful read of the public JWKS,
+  is not that proof. **Gate: before persistent use.**
 - **Persistence differs from ADR 0016.** The tables are numbered SQL steps that
   run once ([README][auth-readme]) and the queries postgres.js;
   [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Gate: the
@@ -881,6 +881,7 @@ claim; whether it is closed is the reviewer's to judge.
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts
 [sign-in]: ../../apps/stellarc-auth/src/sign-in.ts
 [issuer]: ../../apps/stellarc-auth/src/issuer.ts
+[auth-keys]: ../../apps/stellarc-auth/src/keys.ts
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
