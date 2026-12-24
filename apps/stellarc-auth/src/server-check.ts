@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { connect } from "node:net";
-import type { Area } from "./area";
+import {
+	type Area,
+	Refused,
+	type Route,
+	json as reply,
+	type Server,
+} from "./area";
 import { areas } from "./areas";
 import {
 	build,
@@ -21,6 +27,42 @@ import {
 	userToken,
 	withGateway,
 } from "./check-harness";
+import { routeTable } from "./main";
+
+/** An issuer that also has these routes, for as long as `run` takes. */
+async function withRoutes(
+	routes: (server: Server) => readonly Route[],
+	run: (
+		ask: (path: string, init?: RequestInit) => Promise<Response>,
+	) => Promise<void>,
+) {
+	const extra = { routes } as Area;
+	(areas as Area[]).push(extra);
+	try {
+		const app = await build();
+		try {
+			await run((path, init) =>
+				app.handler(new Request(`${origin}${path}`, init)),
+			);
+		} finally {
+			await app.dispose();
+		}
+	} finally {
+		(areas as Area[]).splice(areas.indexOf(extra), 1);
+	}
+}
+/** A route that does nothing, for its path. */
+const at = (
+	path: string,
+	more: Partial<Pick<Route, "method" | "files" | "body">> = {},
+): Route => ({
+	method: "GET",
+	path,
+	deny: "fixture.deny",
+	caller: "public",
+	answer: async () => new Response(),
+	...more,
+});
 
 await check(async () => {
 	const { apps } = await start();
@@ -367,4 +409,431 @@ await check(async () => {
 		}
 	}
 	pass("two-routes-for-one-request-refuse-to-start");
+
+	// The same rule for every kind of segment, exact both ways: it neither lets
+	// an overlap start nor refuses two routes that share no path.
+	const hash = "0123456789abcdef".repeat(4);
+	const a = ["a.css", "b.css"];
+	for (const [one, two, both, files = a, others = a] of [
+		// A literal against each kind.
+		["auth.css", "auth.css", true],
+		["auth.css", "authxcss", false],
+		["Users", "users", false],
+		["gateway", ":app", true],
+		["Gateway", ":app", false],
+		["Users", ":id", true],
+		["auth.css", ":id", false],
+		["x".repeat(64), ":id", true],
+		["x".repeat(65), ":id", false],
+		["x".repeat(64), ":app", false],
+		["auth.css", ":domain", true],
+		["Auth.css", ":domain", false],
+		["example", ":domain", false],
+		["10.0.0.1", ":domain", false],
+		[hash, ":hash", true],
+		[hash.toUpperCase(), ":hash", false],
+		[hash.slice(1), ":hash", false],
+		["b.css", ":file", true],
+		["c.css", ":file", false],
+		// Each kind against each kind.
+		[":id", ":other", true],
+		[":id", ":app", true],
+		[":id", ":hash", true],
+		[":id", ":domain", false],
+		[":app", ":app", true],
+		[":app", ":hash", false],
+		[":app", ":domain", false],
+		[":hash", ":hash", true],
+		[":hash", ":domain", false],
+		[":domain", ":domain", true],
+		// A list, by what is on it: its second name counts too.
+		[":file", ":file", true, a, ["c.css", "b.css"]],
+		[":file", ":file", false, a, ["c.css", "d.css"]],
+		[":file", ":domain", true, ["LOGO", "auth.css"]],
+		[":file", ":domain", false, ["LOGO", "Auth.css"]],
+		[":file", ":id", true, ["auth.css", "logo"]],
+		[":file", ":id", false, ["auth.css"]],
+		[":file", ":app", true, ["LOGO", "logo"]],
+		[":file", ":app", false, ["LOGO"]],
+		[":file", ":hash", true, ["logo", hash]],
+		[":file", ":hash", false, ["logo"]],
+	] as [string, string, boolean, string[]?, string[]?][]) {
+		const left = at(`/v1/x/${one}/end`, one === ":file" ? { files } : {});
+		const right = at(
+			`/v1/x/${two}/end`,
+			two === ":file" ? { files: others } : {},
+		);
+		for (const pair of [
+			[left, right],
+			[right, left],
+		])
+			if (both)
+				assert.throws(
+					() => routeTable(pair),
+					/Two routes for GET/,
+					`${one} and ${two} share a path`,
+				);
+			else assert.equal(routeTable(pair).length, 2, `${one} and ${two}`);
+	}
+	// One segment apart, one longer, or another method: no path fits both.
+	routeTable([
+		at("/v1/x/:domain/a"),
+		at("/v1/x/:domain/b"),
+		at("/v1/x/:domain/a/:hash"),
+		at("/v1/x/:domain/a", { method: "POST" }),
+	]);
+	pass("overlap-is-exact-for-every-kind-of-segment");
+
+	// What a route may not say about itself.
+	for (const path of [
+		"/v1",
+		"/v1/",
+		"/v2/a",
+		"/api/v1/a",
+		"/v1/a/",
+		"/v1/a//b",
+		"/v1/a/../b",
+		"/v1/a/./b",
+		"/v1/..",
+		"/v1/%2e%2e/b",
+		"/v1/a%2eb",
+		"/v1/a%2fb",
+		"/v1/a_b",
+		"/v1/a@b",
+		"/v1/a.*",
+		"/v1/a\n",
+		"/v1/:",
+		"/v1/:Org",
+		"/v1/:org.css",
+		"/v1/:id/:id",
+		"/v1/:file",
+	])
+		assert.throws(() => routeTable([at(path)]), /Bad route path/, path);
+	for (const [path, files] of [
+		["/v1/ui/:file", []],
+		["/v1/ui/:file", ["a.css", ".."]],
+		["/v1/ui/:file", ["."]],
+		["/v1/ui/:file", ["a/b"]],
+		["/v1/ui/:file", ["%2e"]],
+		["/v1/ui/:file", [""]],
+		["/v1/ui/:name", ["a.css"]],
+		["/v1/ui/a.css", ["a.css"]],
+	] as [string, string[]][])
+		assert.throws(
+			() => routeTable([at(path, { files })]),
+			/Bad route path/,
+			`${path} ${files}`,
+		);
+	for (const body of [0, -1, 1.5, Number.NaN, 1024 * 1024 + 1])
+		assert.throws(
+			() => routeTable([at("/v1/a", { body })]),
+			/Bad body limit/,
+			String(body),
+		);
+	routeTable([at("/v1/a", { body: 1024 * 1024 })]);
+	pass("a-route-that-names-a-bad-path-list-or-limit-refuses-to-start");
+
+	// What each kind of value takes, and nothing near it.
+	const label = "a".repeat(63);
+	const longest = `${label}.${label}.${label}.${"a".repeat(61)}`;
+	for (const [path, taken, refused] of [
+		["/v1/ui/auth.css", ["auth.css"], ["authxcss", "auth.CSS", "auth.css."]],
+		["/v1/ui/:file", a, ["c.css", "axcss", "a.css.", "A.css", "a", ""]],
+		[
+			"/v1/ui/:domain",
+			[
+				"acme.com",
+				"eu.acme.com",
+				"xn--bcher-kva.example",
+				"1.example",
+				longest,
+			],
+			[
+				"acme.com.",
+				".acme.com",
+				"acme..com",
+				"Acme.com",
+				"acme",
+				"localhost",
+				"10.0.0.1",
+				"*.acme.com",
+				"-acme.com",
+				"acme-.com",
+				"a_b.com",
+				"a@acme.com",
+				"acme.com%2f",
+				"acme.com\n",
+				`${label}a.com`,
+				`a${longest}`,
+				`${longest}a`,
+				"",
+			],
+		],
+		[
+			"/v1/ui/:hash",
+			[hash],
+			[hash.toUpperCase(), hash.slice(1), `${hash}0`, `g${hash.slice(1)}`, ""],
+		],
+		["/v1/ui/:app", ["gateway"], ["Gateway", "a.b", "a_b", `${label}a`, ""]],
+		["/v1/ui/:id", ["Az_-09", `${label}a`], ["a.b", `${label}aa`, "%61", ""]],
+	] as [string, string[], string[]][]) {
+		const [found] = routeTable([
+			at(path, path.endsWith(":file") ? { files: a } : {}),
+		]);
+		const name = /:([a-z]+)$/.exec(path)?.[1];
+		for (const value of taken)
+			assert.deepEqual(
+				found.match(`/v1/ui/${value}`),
+				name ? { [name]: value } : {},
+				`${path} takes ${value}`,
+			);
+		for (const value of refused)
+			assert.equal(
+				found.match(`/v1/ui/${value}`),
+				undefined,
+				`${path} refuses ${JSON.stringify(value)}`,
+			);
+		assert.equal(found.match(`/v1/ui/${taken[0]}/more`), undefined);
+	}
+	assert.ok(longest.length === 253);
+	pass("a-named-value-takes-only-its-own-kind");
+
+	// An escaped slash or dot is no other route's path. (`/../` and `/%2e%2e/`
+	// are resolved by the URL parser, before anything here sees them.)
+	for (const path of ["/v1/settings%2f", "/v1%2fsettings", "/v1/%73ettings"])
+		await expect(
+			await call("GET", path, { headers: { cookie: ownerCookie } }),
+			404,
+		);
+
+	// Who may call. One browser session, sent to each kind of route: a public
+	// one cannot find it, and is the only one that needs no `Origin`.
+	const saw = async (server: Server, request: Request) =>
+		reply({
+			cookie: request.headers.get("cookie"),
+			user:
+				(await server.issuer.auth.api.getSession({ headers: request.headers }))
+					?.user.id ?? null,
+			body: request.body !== null,
+		});
+	const alice: Record<string, string> = {
+		cookie: aliceCookie,
+		"sec-fetch-site": "same-origin",
+		"content-type": "application/json",
+	};
+	await withRoutes(
+		(server) => [
+			...(["GET", "POST"] as const).flatMap((method): Route[] => [
+				{
+					method,
+					path: "/v1/kinds/public",
+					deny: "fixture.deny",
+					caller: "public",
+					answer: async (ask) => {
+						assert.ok(!("userId" in ask) && !("client" in ask));
+						return saw(server, ask.request);
+					},
+				},
+				{
+					method,
+					path: "/v1/kinds/browser",
+					deny: "fixture.deny",
+					caller: "browser",
+					answer: async ({ request }) => saw(server, request),
+				},
+				{
+					method,
+					path: "/v1/kinds/person",
+					deny: "fixture.deny",
+					caller: "person",
+					answer: async ({ userId }) => reply({ user: userId }),
+				},
+			]),
+			{
+				method: "POST",
+				path: "/v1/kinds/public/echo",
+				deny: "fixture.deny",
+				caller: "public",
+				answer: async ({ body }) => reply(await body()),
+			},
+			{
+				method: "POST",
+				path: "/v1/kinds/public/refuse",
+				deny: "fixture.deny",
+				caller: "public",
+				// @ts-expect-error a public route has no user to ask for
+				answer: async ({ userId }) => {
+					throw new Refused(403, `user_${userId}`);
+				},
+			},
+		],
+		async (ask) => {
+			// The control: this session is real, and a browser route sees it.
+			const browser = await json(
+				await ask("/v1/kinds/browser", { headers: alice }),
+			);
+			assert.equal(browser.user, "alice");
+			assert.ok(String(browser.cookie).includes("session_token="));
+			assert.equal(
+				(await json(await ask("/v1/kinds/person", { headers: alice }))).user,
+				"alice",
+			);
+			for (const method of ["GET", "POST"])
+				for (const from of [undefined, origin, "https://evil.test"]) {
+					const answer = await ask("/v1/kinds/public", {
+						method,
+						headers: from ? { ...alice, origin: from } : alice,
+						...(method === "POST" ? { body: "{}" } : {}),
+					});
+					assert.deepEqual(
+						await json(await expect(answer, 200)),
+						{ cookie: null, user: null, body: false },
+						`${method} from ${from}`,
+					);
+				}
+			assert.deepEqual(
+				await json(
+					await ask("/v1/kinds/public/echo", {
+						method: "POST",
+						headers: alice,
+						body: '{"read":"by body()"}',
+					}),
+				),
+				{ read: "by body()" },
+			);
+			for (const kind of ["browser", "person"])
+				for (const from of [undefined, "https://evil.test"]) {
+					const refused = await ask(`/v1/kinds/${kind}`, {
+						method: "POST",
+						headers: from ? { ...alice, origin: from } : alice,
+						body: "{}",
+					});
+					assert.equal(
+						(await json(await expect(refused, 403))).error,
+						"origin_denied",
+						kind,
+					);
+				}
+			// Its refusals are recorded, against nobody.
+			await expect(
+				await ask("/v1/kinds/public/refuse", {
+					method: "POST",
+					headers: alice,
+				}),
+				403,
+			);
+			const [refusal] = await owner`
+				SELECT actor, subject, detail->>'reason' AS reason FROM auth_audit
+				WHERE kind='fixture.deny' ORDER BY id DESC LIMIT 1`;
+			assert.deepEqual(
+				{ ...refusal },
+				{
+					actor: "anonymous",
+					subject: "/v1/kinds/public/refuse",
+					reason: "user_undefined",
+				},
+			);
+		},
+	);
+	pass("a-public-route-cannot-see-the-session-and-needs-no-origin");
+
+	// A route's own limit and media types are its own.
+	const KIB = 1024;
+	const read = (
+		path: string,
+		more: Partial<Pick<Route, "body" | "types">>,
+		how: "body" | "form" = "body",
+	): Route => ({
+		method: "POST",
+		path,
+		deny: "fixture.deny",
+		caller: "public",
+		answer: async (ask) => {
+			const value = await ask[how]();
+			return reply({ keys: [...Object.keys(value)].length });
+		},
+		...more,
+	});
+	const scim = "application/scim+json";
+	const formType = "application/x-www-form-urlencoded";
+	await withRoutes(
+		() => [
+			read("/v1/limits/usual", {}),
+			read("/v1/limits/usual-form", {}, "form"),
+			read("/v1/limits/large", { body: 1024 * KIB, types: [scim] }),
+			read("/v1/limits/small", { body: KIB }),
+			read(
+				"/v1/limits/large-form",
+				{ body: 256 * KIB, types: [formType] },
+				"form",
+			),
+		],
+		async (ask) => {
+			for (const [name, size, type, status] of [
+				["usual", 64 * KIB, "application/json", 200],
+				["usual", 64 * KIB + 1, "application/json", 413],
+				["usual", 2, scim, 415],
+				["usual-form", 16 * KIB, formType, 200],
+				["usual-form", 16 * KIB + 1, formType, 413],
+				["usual-form", 2, "text/plain", 200],
+				["large", 1024 * KIB, scim, 200],
+				["large", 1024 * KIB, `${scim}; charset=utf-8`, 200],
+				["large", 1024 * KIB + 1, scim, 413],
+				["large", 2, "application/json", 415],
+				["large", 2, "", 415],
+				["small", KIB, "application/json", 200],
+				["small", KIB + 1, "application/json", 413],
+				["large-form", 256 * KIB, formType, 200],
+				["large-form", 256 * KIB + 1, formType, 413],
+				["large-form", 2, "text/plain", 415],
+			] as const) {
+				const answer = await ask(`/v1/limits/${name}`, {
+					method: "POST",
+					headers: { "content-type": type },
+					body: `{}${" ".repeat(size - 2)}`,
+				});
+				assert.equal(answer.status, status, `${name} ${size} ${type}`);
+			}
+		},
+	);
+	// Every route there is: 65 KiB is too much for it, or it reads none of it.
+	const callers: Record<Route["caller"], Record<string, string>> = {
+		public: {},
+		browser: { origin },
+		person: { origin, cookie: ownerCookie, "sec-fetch-site": "same-origin" },
+		app: { authorization: `Bearer ${gatewayToken}` },
+	};
+	const named: Record<string, string> = {
+		app: "gateway",
+		org: "acme",
+		domain: "acme.example",
+		hash,
+	};
+	let tooMuch = 0;
+	for (const { method, path, caller, files, body } of areas.flatMap(
+		(area) => area.routes?.({} as Server) ?? [],
+	)) {
+		if (method === "GET" || body !== undefined) continue;
+		const to = path.replace(/:([a-z]+)/g, (_, name) =>
+			name === "file" ? (files?.[0] ?? "") : (named[name] ?? "x"),
+		);
+		let left = 65;
+		const { status } = await live().handler(
+			new Request(`${origin}${to}`, {
+				method,
+				headers: { "content-type": "application/json", ...callers[caller] },
+				body: new ReadableStream<Uint8Array>({
+					pull(controller) {
+						if (left-- > 0) controller.enqueue(new Uint8Array(KIB).fill(32));
+						else controller.close();
+					},
+				}),
+				duplex: "half",
+			} as RequestInit),
+		);
+		if (status === 413) tooMuch++;
+		else assert.ok(left >= 63, `${method} ${path} read ${65 - left} KiB`);
+	}
+	assert.ok(tooMuch >= 12, `${tooMuch} routes refused 65 KiB`);
+	pass("a-route-has-its-own-body-limit-and-types-and-no-other-gets-them");
 });
