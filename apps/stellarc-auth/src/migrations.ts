@@ -43,7 +43,10 @@ function compare(rows: Awaited<ReturnType<typeof applied>>) {
 			throw new Error(
 				`migration_out_of_order: the database has ${row.id} as step ${row.position}, this build has ${step?.id ?? "nothing"} as step ${i + 1}`,
 			);
-		if (step && checksum(step) !== row.checksum)
+		if (
+			step &&
+			(checksum(step) !== row.checksum || step.old_code_ok !== row.old_code_ok)
+		)
 			throw new Error(`migration_changed: ${step.id}`);
 	});
 }
@@ -78,8 +81,14 @@ export async function applySteps(tx: TransactionSql, last?: string) {
 			);
 	}
 	const missing = steps.slice(rows.length, end);
+	const transaction = async () =>
+		(await tx`SELECT pg_current_xact_id()::text AS id`)[0]?.id;
+	const ours = await transaction();
 	for (const [i, step] of missing.entries()) {
 		await tx.unsafe(step.sql);
+		// Too late to undo it here, but the checks run every step before a merge.
+		if ((await transaction()) !== ours)
+			throw new Error(`migration_ends_the_transaction: ${step.id}`);
 		await tx`
 			INSERT INTO auth_migration(position, id, checksum, old_code_ok)
 			VALUES (${rows.length + i + 1}, ${step.id}, ${checksum(step)}, ${step.old_code_ok})`;

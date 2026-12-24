@@ -268,9 +268,6 @@ await check(async () => {
 			assert.equal(sql, readFileSync(new URL(`${id}.sql`, folder), "utf8"), id);
 			assert.ok(!sql.includes("\r"), `${id}: one checksum on every machine`);
 		}
-		// A step that commits would leave half an upgrade.
-		for (const { id, sql } of steps)
-			assert.doesNotMatch(sql, /^\s*(commit|rollback|abort)\b/im, id);
 	});
 
 	const real = [...steps];
@@ -285,6 +282,11 @@ await check(async () => {
 		await having([...real, a, planted("bad", "SELECT 1/0")], () =>
 			refused(migrate, /division by zero/),
 		);
+		// A step that commits would leave half an upgrade.
+		for (const end of ["COMMIT", "END", "ROLLBACK", "COMMIT; BEGIN"])
+			await having([...real, planted("ends", `SELECT 1; ${end}`)], () =>
+				refused(migrate, /migration_ends_the_transaction: ends/),
+			);
 		// Nor when only the grants after the steps fail.
 		const area: Area = {
 			restore: {},
@@ -346,6 +348,7 @@ await check(async () => {
 		await owner`UPDATE auth_migration SET old_code_ok=true WHERE id='a'`;
 		for (const [list, reason] of [
 			[[...real, { ...a, sql: `${a.sql}.` }, b], /migration_changed: a/],
+			[[...real, { ...a, old_code_ok: false }, b], /migration_changed: a/],
 			[[...real, planted("new", "SELECT 1"), a, b], /migration_out_of_order/],
 			[[...real, b, a], /migration_out_of_order/],
 		] as const)

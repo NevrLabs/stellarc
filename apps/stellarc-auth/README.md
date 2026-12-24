@@ -96,8 +96,8 @@ Every change is one SQL file, `migrations/<area>-<what>.sql`, its import and one
 line at the end of the list in `src/migrations.ts`. It runs once per database. Two branches
 that both add a step conflict on that line, which is wanted: the second goes last.
 
-1. Never edit, move or remove a merged step. Its checksum is in every database,
-   which then refuses the build.
+1. Never edit, move or remove a merged step. Its checksum and its `old_code_ok` are
+   in every database, which then refuses the build.
 2. Literals only, no constants from the code: a step means the same in a year.
 3. Add; do not remove. `old_code_ok: true` promises that **every** build since the
    last `false` step still works on the result, not only the one before. So a drop
@@ -106,7 +106,8 @@ that both add a step conflict on that line, which is wanted: the second goes las
    audit row. It never guesses.
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
    index. A `SECURITY DEFINER` function sets its `search_path`.
-6. No `COMMIT`, and nothing that cannot run in a transaction.
+6. No `COMMIT`, and nothing that cannot run in a transaction. The migration stops at
+   a step that ends its transaction, so the checks fail before it is merged.
 7. Name the table in its area's `restore` and `grants`.
 
 `restore` says what a restored backup must not bring back. `clear` what a person
@@ -114,6 +115,12 @@ or program gets back by itself or with one click: sessions, tokens, consents, op
 invitations. `keep` the rest: people, roles, clients, settings. A table that is
 cleared may not take kept rows with it. The check fails on a table that no area
 names. Nothing uses the field yet: there is no restore command.
+
+**A kept table comes back as it was when the backup was made.** Whoever was banned,
+removed, demoted or given a new password since is as before, and an agent disabled
+since is active again. The database cannot list them: its audit rows since then are
+gone too. After a restore, the operator does those changes again by hand, before
+the issuer starts.
 
 **Upgrading Better Auth, or adding one of its plugins:** it never changes the
 database by itself. `bun src/migrate.ts --plan`, with the owner's settings below,
