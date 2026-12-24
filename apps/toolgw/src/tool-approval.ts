@@ -690,10 +690,11 @@ export function createToolApprovals(
 				},
 			);
 			await tx`UPDATE gw_tool_approval SET state=${outcome}, updated_at=clock_timestamp() WHERE id=${id} AND state='dispatching'`;
-			// Persist the run's terminal choice with the report, so a crash
-			// after this commit settles it as reported, not as a lease expiry.
+			// Close the run with the report. If that fails its outcome is still
+			// committed here, so a crash after this commit settles it as reported,
+			// not as a lease expiry; the caller's finish() retries the closing.
 			if (dispatchRunId)
-				await store.chooseTerminal(
+				await store.closeRun(
 					tx,
 					dispatchRunId,
 					outcome === "succeeded"
@@ -751,10 +752,11 @@ export function createToolApprovals(
 						dispatch_run_id: dispatch ?? "",
 					},
 				);
-				// The effect is unknown: the dispatch run is interrupted, and
-				// that choice commits with the row so a crash below still
-				// settles it (store.recover finishes a chosen terminal at once).
-				if (dispatch) await store.chooseTerminal(tx, dispatch, "interrupted");
+				// The effect is unknown: the dispatch run is closed as interrupted
+				// with the row. If closing fails the choice still commits, so a
+				// crash below still settles it (store.recover finishes a chosen
+				// terminal at once).
+				if (dispatch) await store.closeRun(tx, dispatch, "interrupted");
 				return dispatch;
 			});
 			if (dispatchRunId)

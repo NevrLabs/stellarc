@@ -485,6 +485,18 @@ try {
 			"interrupted",
 			"an exhausted org must not monopolize every recovery batch",
 		);
+		assert.equal(
+			(await owner`SELECT gap FROM gw_audit_state WHERE org='system'`)[0].gap,
+			true,
+			"a closing refused for audit capacity must record the gap",
+		);
+		assert.equal(
+			(
+				await owner`SELECT count(*)::int AS n FROM gw_run WHERE id IN ${owner(blockedRuns)} AND outcome='running' AND terminal_choice='interrupted'`
+			)[0].n,
+			16,
+			"a closing refused for audit capacity must keep its decision",
+		);
 	} finally {
 		await owner`UPDATE gw_audit_state SET delivered=${alphaAudit.delivered} WHERE org='alpha'`;
 		await store.recover();
@@ -549,6 +561,127 @@ try {
 		await owner`SELECT kind FROM gw_audit WHERE payload->>'run'=${killedRun.runId as string} AND kind='call.cancelled'`;
 	assert.equal(killEvents.length, 1);
 	pass("sigkill-after-terminal-choice-fresh-process-recovers-one-event");
+	// The end of one call never refuses another: both queue on the global lock,
+	// so the admission lands exactly behind the first transaction of finish().
+	const queued = async (n: number) => {
+		for (let i = 0; i < 1000; i++) {
+			const [row] =
+				await owner`SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND objid=719324821 AND NOT granted`;
+			if (row.n === n) return;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		throw new Error(`missing lock barrier: ${n}`);
+	};
+	const admit = (request: string) =>
+		store.authorize(second.raw, "alpha", "mcp:status", request, "trace");
+	// Starts the steps one behind the other on the lock, then lets them run.
+	const inOrder = async <A>(steps: (() => Promise<A>)[]) => {
+		const running: Promise<PromiseSettledResult<A>[]>[] = [];
+		await owner.begin(async (tx) => {
+			await tx`SELECT pg_advisory_xact_lock(719324821)`;
+			for (const step of steps) {
+				running.push(Promise.allSettled([step()]));
+				await queued(running.length);
+			}
+		});
+		return (await Promise.all(running)).flat();
+	};
+	for (const order of ["finish-first", "admission-first"] as const) {
+		const ending = await admit(`ending-${order}`);
+		const id = ending.runId as string;
+		const finishing = () => store.finish(id, "completed");
+		const admitting = () => admit(`beside-${order}`);
+		// The admission behind finish() is the one that used to be refused.
+		const results = await inOrder<unknown>(
+			order === "finish-first"
+				? [finishing, admitting]
+				: [admitting, finishing, admitting],
+		);
+		assert.deepEqual(
+			results.map((r) => (r.status === "rejected" ? r.reason.message : "ok")),
+			results.map(() => "ok"),
+			`${order}: a call ending normally must not refuse another`,
+		);
+		assert.equal(
+			(await owner`SELECT outcome FROM gw_run WHERE id=${id}`)[0].outcome,
+			"completed",
+		);
+		for (const r of results)
+			if (r.status === "fulfilled" && r.value)
+				await store.finish((r.value as { runId: string }).runId, "completed");
+	}
+	pass("a-run-that-closes-normally-never-refuses-an-admission-in-either-order");
+	// A connection lost while closing takes the whole transaction with it: the
+	// decision is saved again by itself, and admission stops until recovery.
+	const lost = (await admit("lost-connection")).runId as string;
+	const closing = await owner.begin(async (tx) => {
+		await tx`SELECT 1 FROM gw_audit_state WHERE org='alpha' FOR UPDATE`;
+		const settled = Promise.allSettled([store.finish(lost, "completed")]);
+		for (let i = 0; ; i++) {
+			const killed =
+				await tx`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='gateway_runtime' AND wait_event_type='Lock' AND wait_event<>'advisory'`;
+			if (killed.length === 1) break;
+			assert.ok(i < 1000, "finish must wait on the audit row");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		return { settled };
+	});
+	assert.equal((await closing.settled)[0].status, "rejected");
+	assert.deepEqual(
+		{
+			...(
+				await owner`SELECT outcome,terminal_choice FROM gw_run WHERE id=${lost}`
+			)[0],
+		},
+		{ outcome: "running", terminal_choice: "completed" },
+	);
+	await assert.rejects(admit("deny-after-lost-connection"), /terminal_backlog/);
+	await store.recover();
+	assert.equal(
+		(await owner`SELECT outcome FROM gw_run WHERE id=${lost}`)[0].outcome,
+		"completed",
+	);
+	pass("connection-lost-while-closing-keeps-the-decision-and-the-backlog");
+	// Real load, not a forced order: eight callers, one organization.
+	await store.bootstrap("human-busy", "approved-busy-sub", "busy");
+	const busyAgent = await store.createAgent("human-busy", ["mcp:status"]);
+	const busyKey = await store.issue("human-busy", busyAgent);
+	const busySql = postgres(runtimeDsn, { max: 8, onnotice: () => {} });
+	try {
+		const busy = gatewayStore(busySql);
+		const refused: string[] = [];
+		await Promise.all(
+			Array.from({ length: 8 }, async () => {
+				for (let n = 0; n < 60; n++)
+					try {
+						const { runId } = await busy.authorize(
+							busyKey.raw,
+							"busy",
+							"mcp:status",
+							"busy",
+							"",
+						);
+						await busy.finish(runId as string, "completed");
+					} catch (error) {
+						refused.push(String(error));
+					}
+			}),
+		);
+		assert.deepEqual(
+			refused.slice(0, 1),
+			[],
+			`${refused.length} of 480 calls were refused`,
+		);
+		assert.equal(
+			(
+				await owner`SELECT count(*)::int AS n FROM gw_run WHERE org='busy' AND outcome='completed'`
+			)[0].n,
+			480,
+		);
+	} finally {
+		await busySql.end();
+	}
+	pass("480-calls-with-eight-callers-in-one-org-without-a-refusal");
 	const backlogRun = await store.authorize(
 		second.raw,
 		"alpha",

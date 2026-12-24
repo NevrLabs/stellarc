@@ -721,22 +721,49 @@ export function gatewayStore(
 		});
 	}
 	// Caller must use this store's advisory-locked transaction. Records the
-	// terminal outcome a run will take, so a crash before `finish` cannot turn a
-	// decided outcome into a lease-expiry interruption.
-	async function chooseTerminal(
-		tx: AdmissionQuery,
+	// outcome a run will take and closes it, in that one transaction: a decided
+	// run that is still open is visible to admission only when closing it really
+	// failed. That failure is returned, not thrown, so the caller's transaction
+	// commits the decision alone and `recover` closes the run with it.
+	async function closeRun(
+		tx: TransactionSql,
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
-	) {
-		const [run] =
-			await tx`SELECT outcome,terminal_choice FROM gw_run WHERE id=${id} FOR UPDATE`;
+	): Promise<{ failure?: unknown }> {
+		const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
 		if (!run) throw new Denied(404, "run_not_found");
 		if (
 			(run.terminal_choice && run.terminal_choice !== outcome) ||
 			(run.outcome !== "running" && run.outcome !== outcome)
 		)
 			throw new Denied(409, "run_already_finished");
+		if (run.outcome !== "running") return {};
 		await tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND terminal_choice IS NULL`;
+		try {
+			await tx.savepoint(async (closing) => {
+				await audit(
+					closing,
+					run.org,
+					`call.${outcome}`,
+					run.actor,
+					run.subject,
+					run.request,
+					run.trace,
+					{
+						run: id,
+						action: run.action,
+						delegation: run.delegation ?? "",
+						usage: "unavailable",
+						...(outcome === "interrupted" ? { externalEffect: "unknown" } : {}),
+					},
+					true,
+				);
+				await closing`UPDATE gw_run SET outcome=${outcome},ended_at=clock_timestamp() WHERE id=${id}`;
+			});
+			return {};
+		} catch (failure) {
+			return { failure };
+		}
 	}
 	const requireLock = async (tx: AdmissionQuery) => {
 		// bigint advisory key: classid 0, objid = the key, objsubid 1.
@@ -826,35 +853,22 @@ export function gatewayStore(
 		id: string,
 		outcome: "completed" | "cancelled" | "failed" | "interrupted",
 	) {
-		// Persist the decision independently of the audit append. No success is
-		// published until the second transaction commits; recovery retains intent.
-		await transaction((tx) => chooseTerminal(tx, id, outcome));
-		return transaction(async (tx) => {
-			const [run] = await tx`SELECT * FROM gw_run WHERE id=${id} FOR UPDATE`;
-			if (!run) throw new Denied(404, "run_not_found");
-			if (run.outcome !== "running") {
-				if (run.outcome !== outcome)
-					throw new Denied(409, "run_already_finished");
-				return;
+		// No success is published until the closing has committed.
+		return withAuditGap(async () => {
+			let closed: { failure?: unknown };
+			try {
+				closed = await transaction((tx) => closeRun(tx, id, outcome));
+			} catch (error) {
+				// A lost connection took the decision with it: save it by itself,
+				// as a failed closing does. Best effort; the lease covers the rest.
+				if (!(error instanceof Denied))
+					await transaction(
+						(tx) =>
+							tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND outcome='running' AND terminal_choice IS NULL`,
+					).catch(() => {});
+				throw error;
 			}
-			await audit(
-				tx,
-				run.org,
-				`call.${outcome}`,
-				run.actor,
-				run.subject,
-				run.request,
-				run.trace,
-				{
-					run: id,
-					action: run.action,
-					delegation: run.delegation ?? "",
-					usage: "unavailable",
-					...(outcome === "interrupted" ? { externalEffect: "unknown" } : {}),
-				},
-				true,
-			);
-			await tx`UPDATE gw_run SET outcome=${outcome},ended_at=clock_timestamp() WHERE id=${id}`;
+			if ("failure" in closed) throw closed.failure;
 		});
 	}
 	async function recover() {
@@ -914,7 +928,7 @@ export function gatewayStore(
 		recheckRun,
 		recheckAuthority,
 		startRunInTransaction,
-		chooseTerminal,
+		closeRun,
 		finish,
 		recover,
 		securityEvent,
