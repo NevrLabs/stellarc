@@ -14,6 +14,7 @@ import {
 	json,
 	machine,
 	mint,
+	overlap,
 	owner,
 	pass,
 	queued,
@@ -312,12 +313,13 @@ await check(async () => {
 			assert.equal(await signedIn(elsewhere), true, "another browser stays");
 			await expect(await by(kernel, other.session), 200);
 			// Two at once, as a retry beside a slow answer: one ends it.
-			const both = await Promise.all(
-				[1, 2].map(async () => json(await end(kernel, other.session))),
-			);
-			assert.deepEqual(both.map((answer) => answer.ended).sort(), [
-				"all",
-				"already",
+			const caller = await machine(kernel);
+			const signOut = () =>
+				post(caller, "/v1/sessions/end", { session: other.session });
+			const both = await overlap("auth_audit", [signOut, signOut]);
+			assert.deepEqual(await Promise.all(both.map(json)), [
+				{ ended: "all" },
+				{ ended: "already" },
 			]);
 			assert.equal(await signedIn(elsewhere), false);
 		},

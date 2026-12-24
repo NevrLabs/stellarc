@@ -37,6 +37,13 @@ Add two files (three with a table), and edit the list and this README:
    - `assertReady`: throws `unready("<what>")` when the runtime role holds too
      little or too much, or a rule the database must enforce is gone.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
+     A path is literal segments (letters, digits, `-`, `.`) and named values:
+     `:app`, `:domain`, `:hash` (SHA-256 in hex), `:file` (one of the route's
+     `files`), or any other `:name` for a plain id. An email address never goes
+     in a path. `body` and `types` replace the usual body limit and media type.
+     The caller is a `person`, a `browser` not signed in yet, an `app`, or
+     `public`: anyone, from anywhere, with no `Origin` check. A `public` route
+     is never told who is signed in: its request has no cookie.
      `caller: "person"` means signed in, **not** allowed: every management route
      calls `requirePlatformOwner` itself, in the transaction of its change (the
      two that only read, `GET /v1/apps` and `GET /v1/settings`, just before they
@@ -48,6 +55,24 @@ Add two files (three with a table), and edit the list and this README:
 4. New tables: a step in `migrations/`, as *Changing a table* says.
 5. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
+
+If two people can make the change at once and only one may win (one name, one
+version, "at least one must remain"), prove it with the harness's `overlap`.
+`Promise.all` does not: usually the second starts after the first is done.
+
+```ts
+const answers = await overlap("auth_audit", [change, otherChange]);
+assert.deepEqual(answers.map((r) => r.status), [200, 409]);
+```
+
+It stops every change after its checks and before its commit, so without a lock
+all of them succeed, every time. A 401 or 403 is written to `auth_audit` too, so
+one that came too early also waits: if the loser gets one, assert its `error` as
+well. `during(lock, call, change)` is for a right that
+is taken away while the call waits for `lock`. Take the lock first and read in
+the next statement: what was read before the wait is old. A change to an org
+takes `lockOrg` (`src/orgs.ts`). A case that hangs ends the file, after printing
+which statement waits and who holds the lock.
 
 Three things are not an area's to add. A Better Auth plugin, or one of its own
 routes, goes in `src/issuer.ts`. A new kind of caller goes in `src/area.ts` and
@@ -166,7 +191,7 @@ admin routes.
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
-| `GET /v1/sign-in` | public: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
+| `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
@@ -224,7 +249,7 @@ Provisioned apps are first-party: the signed-in user is not asked to consent.
 An app can request only its own audience; another app's audience is
 `invalid_target`.
 
-`/v1` bodies are JSON of at most 64 KiB, read under a 10 s deadline (408 on
+`/v1` bodies are JSON of at most 64 KiB unless a route names its own limit (up to 1 MiB), read under a 10 s deadline (408 on
 expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
 
 ## App sessions
@@ -405,6 +430,9 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 
 Stop the issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted.
+
+Changes to one org's ceiling and role grants run one at a time; the later one
+replaces the earlier one whole.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.

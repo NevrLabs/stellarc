@@ -263,7 +263,7 @@ of Better Auth routes: OIDC and OAuth authorization-server metadata, JWKS,
 `authorize`, `token`, `userinfo` and `get-session`. Everything else under
 Better Auth, sign-up, its own sign-in route and sign-out included, is 404. On
 every route the request URL's origin must equal the configured origin. `/v1`
-bodies are JSON of at most 64 KiB, read in 10 s. At most 64 requests may be in
+bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. At most 64 requests may be in
 flight across the service. The token and sign-in forms are capped at 16 KiB
 and read in 10 s.
 
