@@ -642,6 +642,7 @@ const probe = (
 			trace: "",
 			signal: new AbortController().signal,
 			requestId: "pipeline-request",
+			caller: "principal:actor",
 			actor: "actor",
 			subject: "subject",
 			org: "alpha",
@@ -668,6 +669,40 @@ const direct = async (
 	);
 	assert.equal(response.status, 200);
 	return parseReply(await response.text());
+};
+/** A client that keeps a session, as every version before 2026-07-28 does. */
+const inSession = async (
+	caller: string,
+	actor: string,
+	method: string,
+	session?: string,
+) => {
+	const response = await pipeline.handler(
+		new Request(`${origin}/mcp`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				"mcp-protocol-version": "2025-11-25",
+				...(session ? { "mcp-session-id": session } : {}),
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method,
+				params: session
+					? {}
+					: {
+							protocolVersion: "2025-11-25",
+							capabilities: {},
+							clientInfo: { name: "fixture", version: "1" },
+						},
+			}),
+		}),
+		{ ...probe([])[1], caller, actor },
+	);
+	await response.text();
+	return response;
 };
 const outcomeOf = (reply: ReturnType<typeof parseReply>) => {
 	const body = reply.result?.structuredContent as {
@@ -698,6 +733,55 @@ try {
 			probe([])[1],
 		)
 		.then((response) => response.text());
+	{
+		const open = async (caller: string, actor: string) => {
+			const response = await inSession(caller, actor, "initialize");
+			assert.equal(response.status, 200);
+			return response.headers.get("mcp-session-id") ?? "";
+		};
+		const use = async (caller: string, actor: string, session: string) =>
+			(await inSession(caller, actor, "tools/list", session)).status;
+		const other = await open("person:dora", "dora");
+		// One person in two orgs, so two principals: 100 sessions together.
+		const first = await open("person:alice", "alice-in-one");
+		const second = await open("person:alice", "alice-in-two");
+		for (let i = 2; i < 100; i++) await open("person:alice", "alice-in-two");
+		assert.equal(await use("person:alice", "alice-in-one", first), 200);
+		await open("person:alice", "alice-in-two");
+		assert.equal(
+			await use("person:alice", "alice-in-two", second),
+			404,
+			"the longest unused goes",
+		);
+		assert.equal(
+			await use("person:alice", "alice-in-one", first),
+			200,
+			"one in use stays",
+		);
+		// More than Effect's own table holds. It would end the oldest idle one
+		// of anybody, were hers not ended there too.
+		for (let i = 0; i < 1200; i++) await open("person:alice", "alice-in-two");
+		assert.equal(await use("person:dora", "dora", other), 200);
+		// An hour after its last use a session is over.
+		const now = Date.now;
+		try {
+			for (const [minutes, status] of [
+				[40, 200],
+				[80, 200],
+				[141, 404],
+			]) {
+				Date.now = () => now() + minutes * 60000;
+				assert.equal(
+					await use("person:dora", "dora", other),
+					status,
+					`after ${minutes} minutes`,
+				);
+			}
+		} finally {
+			Date.now = now;
+		}
+		console.log("PASS mcp-sessions-one-person-ends-only-their-own");
+	}
 	{
 		// Granted read: every stage runs, in order, and the answer is projected.
 		const [seen, invocation] = probe([read.scope]);

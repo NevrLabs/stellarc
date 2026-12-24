@@ -257,6 +257,9 @@ export function gatewayStore(
 				}
 			: null;
 	}
+	/** Who a static credential belongs to, before anything is asked of it.
+	 * Records nothing: a refusal is `authorize`'s to give and to record. */
+	const holder = (raw: string) => transaction((tx) => credential(tx, raw));
 	async function fromHuman(id: string) {
 		return transaction(async (tx) => {
 			const p = await principal(tx, id);
@@ -923,6 +926,7 @@ export function gatewayStore(
 		bootstrap,
 		human,
 		fromHuman,
+		holder,
 		createAgent,
 		issue,
 		revoke,

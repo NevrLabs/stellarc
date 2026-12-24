@@ -575,13 +575,27 @@ try {
 		new Response(new ReadableStream<Uint8Array>({ pull() {} }), {
 			headers: { "content-type": "text/event-stream" },
 		});
-	await cli(["issue", alias, "operator", a.principal, "300", "8"]);
-	for (let index = 0; index < 8; index++) {
-		const response = await chat(a);
-		assert.equal(response.status, 200);
-		pendingBodies.push(response);
+	// One caller has at most four of the eight places, so two fill them.
+	const second = await agent();
+	for (const caller of [a, second]) {
+		await cli(["issue", alias, "operator", caller.principal, "300", "4"]);
+		for (let index = 0; index < 4; index++) {
+			const response = await chat(caller);
+			assert.equal(response.status, 200);
+			pendingBodies.push(response);
+		}
+		const fifth = await chat(caller);
+		assert.equal(fifth.status, 429);
+		assert.equal(fifth.headers.get("retry-after"), "1");
+		assert.deepEqual(await fifth.json(), {
+			error: {
+				message: "caller_capacity",
+				type: "rate_limit_error",
+				code: "caller_capacity",
+			},
+		});
 	}
-	const capacity = await chat(a);
+	const capacity = await chat(unshared);
 	assert.equal(capacity.status, 429);
 	assert.match(capacity.headers.get("x-request-id") ?? "", /^[0-9a-f-]{36}$/);
 	const capacityBody = await capacity.json();

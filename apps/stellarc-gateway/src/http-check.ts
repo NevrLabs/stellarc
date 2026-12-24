@@ -143,35 +143,43 @@ try {
 	if (process.env.SLOW_BODY_CHECK === "1") {
 		const sockets: ReturnType<typeof createConnection>[] = [];
 		try {
-			const responses = Array.from(
-				{ length: 8 },
-				(_, n) =>
-					new Promise<string>((resolve, reject) => {
-						const socket = createConnection({
-							host: "127.0.0.1",
-							port: server.port ?? 0,
-						});
-						sockets.push(socket);
-						let text = "";
-						socket.setTimeout(35000, () =>
-							reject(new Error("slow-body deadline did not release request")),
-						);
-						socket.on("error", reject);
-						socket.on("data", (chunk) => {
-							text += chunk.toString();
-							if (text.includes("\r\n\r\n")) resolve(text);
-						});
-						socket.on("connect", () =>
-							socket.write(
-								`POST ${n < 4 ? "/api/auth/sign-out" : "/orgs/alpha/v1/chat/completions"} HTTP/1.1\r\nHost: gateway.invalid\r\nOrigin: ${origin}\r\nAuthorization: Bearer ${raw.raw}\r\nContent-Type: application/json\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n{`,
-							),
-						);
-					}),
+			const stalled = (path: string) =>
+				new Promise<string>((resolve, reject) => {
+					const socket = createConnection({
+						host: "127.0.0.1",
+						port: server.port ?? 0,
+					});
+					sockets.push(socket);
+					let text = "";
+					socket.setTimeout(35000, () =>
+						reject(new Error("slow-body deadline did not release request")),
+					);
+					socket.on("error", reject);
+					socket.on("data", (chunk) => {
+						text += chunk.toString();
+						if (text.includes("\r\n\r\n")) resolve(text.slice(9, 12));
+					});
+					socket.on("connect", () =>
+						socket.write(
+							`POST ${path} HTTP/1.1\r\nHost: gateway.invalid\r\nOrigin: ${origin}\r\nAuthorization: Bearer ${raw.raw}\r\nContent-Type: application/json\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n{`,
+						),
+					);
+				});
+			const chats = Promise.all(
+				Array.from({ length: 4 }, () =>
+					stalled("/orgs/alpha/v1/chat/completions"),
+				),
 			);
-			const result = await Promise.all(responses);
-			assert.ok(
-				result.every((text) => /^HTTP\/1\.1 408 /.test(text)),
-				"all slow auth and LLM bodies must hit server deadline",
+			// Nobody is known yet on these, so a body that never comes must not
+			// hold a place: more of them than there are places, one by one.
+			const began = Date.now();
+			for (let i = 0; i < 4; i++)
+				assert.equal(await stalled("/api/auth/sign-out"), "200");
+			assert.ok(Date.now() - began < 10000, "without waiting for the body");
+			assert.deepEqual(
+				await chats,
+				["408", "408", "408", "408"],
+				"every slow body that got a place must hit the server deadline",
 			);
 			assert.equal((await fetch(`${base}/manage/status`)).status, 401);
 			pass("slow-body-socket-deadlines-release-all-auth-and-llm-slots");
@@ -500,6 +508,35 @@ try {
 		assert.equal(initialized.negotiated, version);
 	}
 	pass("mcp-stateful-protocol-versions-initialize");
+	// One caller keeps its newest 100 sessions, so nobody can use up the 1000
+	// that everyone shares. Their own oldest goes; another caller's stays.
+	{
+		const open = async (bearer: string) => {
+			mcpSession = "";
+			assert.equal((await rpc(initPayload, bearer)).status, 200);
+			return mcpSession;
+		};
+		const alive = async (bearer: string, session: string) => {
+			mcpSession = session;
+			const { status } = await rpc(
+				{ jsonrpc: "2.0", id: 2, method: "tools/list" },
+				bearer,
+			);
+			return status;
+		};
+		const greedy = await app.store
+			.createAgent("operator", ["mcp:status"])
+			.then((id) => app.store.issue("operator", id));
+		const kept = mcpSession;
+		const own: string[] = [];
+		for (let i = 0; i < 101; i++) own.push(await open(greedy.raw));
+		assert.equal(await alive(greedy.raw, own[0]), 404, "their oldest is gone");
+		assert.equal(await alive(greedy.raw, own[1]), 200, "the next is not");
+		assert.equal(await alive(greedy.raw, own[100]), 200, "nor the newest");
+		assert.equal(await alive(raw.raw, kept), 200, "nor another caller's");
+		mcpSession = kept;
+	}
+	pass("mcp-sessions-one-caller-keeps-100");
 	// 2026-07-28 is the stateless protocol: it has no initialize, so a
 	// stateful handshake that offers it is negotiated down to the newest
 	// stateful version. Its own entry is proven by a stateless call being
@@ -1380,6 +1417,120 @@ try {
 			const id = (await minted.json()).id;
 			return { id, key: (await writeApp.store.issue("operator", id)).raw };
 		};
+		// A console session counts for its person too. Where nobody is known yet,
+		// a body that never comes holds no place.
+		{
+			const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+			const held: Promise<Response>[] = [];
+			const hold = async (path: string, init: Parameters<typeof send>[1]) => {
+				const taken = Promise.withResolvers<void>();
+				const response = send(path, {
+					...init,
+					method: "POST",
+					body: new ReadableStream<Uint8Array>(
+						{
+							start: (c) => void bodies.push(c),
+							pull: () => taken.resolve(),
+						},
+						{ highWaterMark: 0 },
+					),
+				});
+				held.push(response);
+				await Promise.race([
+					taken.promise,
+					response.then(({ status }) => {
+						throw new Error(`${path} did not wait for its body: ${status}`);
+					}),
+				]);
+			};
+			const bearer = { authorization: `Bearer ${"a".repeat(43)}` };
+			const refused = async (response: Response, error: string) => {
+				assert.equal(response.status, 429);
+				assert.equal(response.headers.get("retry-after"), "1");
+				assert.deepEqual(await response.json(), { error });
+			};
+			try {
+				for (let i = 0; i < 4; i++)
+					await hold("/manage/agents", {
+						// Another cookie beside the session makes it no other person.
+						cookie: `${operatorCookie}; n=${i}`,
+					});
+				const denials = async () =>
+					(
+						await owner`SELECT count(*)::int AS n FROM gw_audit WHERE kind='management.deny'`
+					)[0].n;
+				const denied = await denials();
+				await refused(
+					await send("/manage/status", { cookie: operatorCookie }),
+					"caller_capacity",
+				);
+				assert.equal(await denials(), denied, "being full is no denial");
+				const stalled = (path: string, headers: Record<string, string>) =>
+					send(path, {
+						method: "POST",
+						headers,
+						body: new ReadableStream<Uint8Array>({ pull() {} }),
+					}).then(async (response) => {
+						await response.text();
+						return response.status;
+					});
+				for (let i = 0; i < 5; i++) {
+					assert.equal(await stalled("/v1/approvals/x/decide", bearer), 401);
+					assert.equal(await stalled("/api/auth/sign-out", { origin }), 200);
+				}
+				assert.equal(await stalled("/auth/login", { origin }), 200);
+				// Two sign-ins at a time, so that a crowd leaves room for callers.
+				assert.deepEqual(
+					await Promise.all(
+						[1, 2, 3].map(() => stalled("/api/auth/sign-out", { origin })),
+					),
+					[200, 200, 429],
+				);
+				const other = await send("/manage/status", { cookie: viewerCookie });
+				assert.equal(other.status, 200, "another person's console");
+				await other.text();
+			} finally {
+				for (const body of bodies) body.error(new Error("gone"));
+				for (const response of await Promise.all(held)) await response.text();
+			}
+			// An agent is one caller, whichever of its credentials it sends.
+			const agent = await mintAgent(["mcp:status"]);
+			const second = (await writeApp.store.issue("operator", agent.id)).raw;
+			try {
+				// The decision route knows its caller before it reads the body.
+				for (const [key, path] of [
+					[agent.key, "/mcp"],
+					[agent.key, "/v1/approvals/x/decide"],
+					[second, "/mcp"],
+					[second, "/mcp"],
+				])
+					await hold(path, { headers: { authorization: `Bearer ${key}` } });
+				const third = (await writeApp.store.issue("operator", agent.id)).raw;
+				for (const [path, body] of [
+					["/mcp", "{}"],
+					[
+						"/v1/approvals/00000000-0000-4000-8000-000000000000/decide",
+						JSON.stringify({ action: "cancel" }),
+					],
+				])
+					await refused(
+						await send(path, {
+							method: "POST",
+							headers: { authorization: `Bearer ${third}` },
+							body,
+						}),
+						"caller_capacity",
+					);
+			} finally {
+				for (const body of bodies.slice(4)) body.error(new Error("gone"));
+				for (const response of await Promise.all(held.slice(4)))
+					await response.text();
+			}
+			const back = await send("/manage/status", { cookie: operatorCookie });
+			assert.equal(back.status, 200, "their places are free again");
+			await back.text();
+			pass("one-person-in-the-console-and-strangers-leave-room-for-others");
+		}
 		const plain = await mintAgent(["mcp:status", create.action]);
 		const accepting = await mintAgent([
 			"mcp:status",
@@ -1988,6 +2139,7 @@ try {
 					writeApp.store.finish(id, outcome),
 				signal: delegatedSignal,
 				requestId: delegatedRequestId,
+				caller: `principal:${delegatedIdentity.principal.id}`,
 				actor: delegatedIdentity.principal.id,
 				subject: delegatedIdentity.subject,
 				org: "alpha",

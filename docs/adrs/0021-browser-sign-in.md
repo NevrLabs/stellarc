@@ -212,8 +212,8 @@ A person who is removed or banned loses access within about a minute, as today.
 - 8 snapshots, not the 4 first planned: with fewer than the 6 live reads allowed,
   a person's own tabs would push each other out in turns.
 
-The Gateway keeps its own limit of 4. Measured on one machine, with
-72 people's answers expiring together and Stellarc Auth on its four database
+The Gateway keeps its own limit of 4, also with 2 per person. Measured on one
+machine, with 72 people's answers expiring together and Stellarc Auth on its four database
 connections, three rounds each:
 
 | At once | Last of the 72 answered after |
