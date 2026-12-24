@@ -624,6 +624,7 @@ await check(async () => {
 				(await server.issuer.auth.api.getSession({ headers: request.headers }))
 					?.user.id ?? null,
 			body: request.body !== null,
+			length: request.headers.get("content-length"),
 		});
 	const alice: Record<string, string> = {
 		cookie: aliceCookie,
@@ -691,12 +692,16 @@ await check(async () => {
 				for (const from of [undefined, origin, "https://evil.test"]) {
 					const answer = await ask("/v1/kinds/public", {
 						method,
-						headers: from ? { ...alice, origin: from } : alice,
+						headers: {
+							...alice,
+							...(from ? { origin: from } : {}),
+							...(method === "POST" ? { "content-length": "2" } : {}),
+						},
 						...(method === "POST" ? { body: "{}" } : {}),
 					});
 					assert.deepEqual(
 						await json(await expect(answer, 200)),
-						{ cookie: null, user: null, body: false },
+						{ cookie: null, user: null, body: false, length: null },
 						`${method} from ${from}`,
 					);
 				}

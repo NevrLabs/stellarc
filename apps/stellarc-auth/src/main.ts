@@ -450,6 +450,8 @@ export async function stellarcAuthApp(
 				// and no body, which only body() and form() read, within the limits.
 				const headers = new Headers(request.headers);
 				headers.delete("cookie");
+				headers.delete("content-length");
+				headers.delete("transfer-encoding");
 				const { method, signal, url } = request;
 				return await route.answer({
 					...ask,
