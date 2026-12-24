@@ -18,7 +18,8 @@ Local edits (keep minimal):
   creates the table, so a fresh database could never boot.
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
-  (`packages/kaneo/src/mcp`) and takes a key in a header. Do not lift it back.
+  (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift
+  it back.
 
 Known upstream defects (inherited, typecheck-visible, not fixed here):
 - `auth.ts` calls `deleteAccountData` without importing it, so BetterAuth

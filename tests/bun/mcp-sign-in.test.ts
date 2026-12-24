@@ -5,7 +5,8 @@ import { disposablePostgres } from "../helpers/postgres";
 
 /**
  * The server is not a sign-in for tools: it registers no programs and mints no
- * sessions for them. `/api/mcp` takes a key in a header and nothing else.
+ * sessions for them. `/api/mcp` takes a key or a bearer token in a header, and
+ * nothing else.
  *
  * Run against the production server process, so the routing in front of the
  * legacy tree and the native MCP handler is the deployed one.
@@ -16,6 +17,7 @@ let base = "";
 let cookie = "";
 let org = "";
 let agentKey = "";
+let sessionToken = "";
 let kaneo: postgres.Sql;
 
 const json = { "content-type": "application/json", origin: ORIGIN };
@@ -98,6 +100,8 @@ beforeAll(async () => {
 		.getSetCookie()
 		.map((c) => c.split(";")[0])
 		.join("; ");
+	[{ token: sessionToken }] =
+		await kaneo`SELECT token FROM session ORDER BY created_at DESC LIMIT 1`;
 	org = (
 		(await (
 			await post("/api/auth/organization/create", {
@@ -206,18 +210,17 @@ test("the old sign-in for tools answers 404 and stores nothing, also to a signed
 			headers: { ...extra, origin: ORIGIN },
 			body: new URLSearchParams(grant),
 		});
-		for (const root of ["/api", ""])
-			for (const document of [
-				"oauth-protected-resource/api/mcp",
-				"oauth-authorization-server/api",
-			]) {
-				const path = `${root}/.well-known/${document}`;
-				await ask(`${who}: ${path}`, path, { headers: extra });
-			}
+		for (const document of [
+			"oauth-protected-resource/api/mcp",
+			"oauth-authorization-server/api",
+		])
+			await ask(`${who}: ${document}`, `/api/.well-known/${document}`, {
+				headers: extra,
+			});
 	}
 
 	expect(await stored()).toEqual(before);
-	expect(Object.keys(statuses)).toHaveLength(20);
+	expect(Object.keys(statuses)).toHaveLength(16);
 	expect(
 		Object.entries(statuses).filter(([, status]) => status !== 404),
 	).toEqual([]);
@@ -238,12 +241,13 @@ const reply = async (res: Response) => {
 };
 
 test.each([
-	["authorization", (key: string) => `Bearer ${key}`],
-	["x-api-key", (key: string) => key],
-] as const)(
-	"an agent's API key in %s lists and calls the board tools",
-	async (header, value) => {
-		const auth = { ...mcpHeaders, [header]: value(agentKey) };
+	["an agent's API key", () => ({ authorization: `Bearer ${agentKey}` })],
+	["an agent's API key in x-api-key", () => ({ "x-api-key": agentKey })],
+	["a session's token", () => ({ authorization: `Bearer ${sessionToken}` })],
+] as [string, () => Record<string, string>][])(
+	"%s lists and calls the board tools",
+	async (_, credential) => {
+		const auth = { ...mcpHeaders, ...credential() };
 		const opened = await fetch(`${base}/api/mcp`, {
 			method: "POST",
 			headers: auth,

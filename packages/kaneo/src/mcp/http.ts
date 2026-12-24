@@ -6,7 +6,7 @@
  * (BetterAuth session bearer or agent API key, both header forms) exactly ONCE
  * per request (REWORK defect 5), hands it to the transport through an
  * AsyncLocalStorage slot, and rejects with a 401 whose `WWW-Authenticate` is a
- * bare `Bearer`: there is no sign-in to point a program to, only a key. Session
+ * bare `Bearer`: there is no sign-in to point a program to. Session
  * ownership is enforced per request — a session id minted for user A answers
  * 404, never 200, for user B (same anti-enumeration posture as legacy
  * isMcpSessionOwner). A resolved principal with an empty token does not
