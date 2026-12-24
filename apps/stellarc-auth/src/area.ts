@@ -1,0 +1,210 @@
+import { randomBytes } from "node:crypto";
+import type { Sql, TransactionSql } from "postgres";
+import type { authApps } from "./apps";
+import type { stellarcIssuer } from "./issuer";
+
+/** One area of the issuer: its tables and its routes, in one module.
+ * `areas.ts` lists them all; nothing else knows which ones exist. */
+export type Area = {
+	/** DDL, safe to re-run, for the owner migration. All of it runs in list
+	 * order as one transaction, before Better Auth's own tables exist. */
+	schema?: string;
+	/** The same, for what refers to Better Auth's tables: a second
+	 * transaction, after they exist. */
+	schemaAfterAuth?: string;
+	/** What the runtime role gets, by table: the least the issuer needs. It
+	 * cannot read a table that no area names here. */
+	grants?: Record<string, string>;
+	/** Throws unless the runtime role holds what this area needs and nothing
+	 * that breaks its rules. Runs at every startup. */
+	assertReady?: (sql: Sql) => Promise<void>;
+	routes?: (server: Server) => readonly Route[];
+};
+
+/** What the routes of an area are given. */
+export type Server = {
+	origin: string;
+	secret: string;
+	sql: Sql;
+	issuer: ReturnType<typeof stellarcIssuer>;
+	apps: ReturnType<typeof authApps>;
+	/** A user token the calling app holds: issued to its own client and
+	 * audience, unexpired, for a user and bound to a session. */
+	userToken: (
+		client: Client,
+		token: unknown,
+		context: Context,
+	) => Promise<{ sub: string; sid: string; jti: string; exp: number }>;
+	/** Test seam: runs in decide() between eligibility and permissions. */
+	afterEligibilityRead?: () => Promise<void>;
+};
+
+/** The calling app, by its client credentials token. */
+export type Client = {
+	clientId: string;
+	app: string;
+	audience: string;
+	scopes: string[];
+};
+
+/** What is known of the caller so far: a refusal is recorded against it. */
+export type Context = {
+	actor: string;
+	subject: string;
+	org: string;
+	/** A page that answers a refusal itself, once it is recorded. */
+	page?: (error: Refused) => Promise<Response> | undefined;
+};
+
+export type Ask = {
+	request: Request;
+	/** The `:names` in the route's path. */
+	params: Record<string, string>;
+	context: Context;
+	/** A JSON object of at most 64 KiB, read under a deadline. */
+	body: () => Promise<Record<string, unknown>>;
+	/** A form of at most 16 KiB, read under the same deadline. */
+	form: () => Promise<URLSearchParams>;
+};
+
+/** One request the issuer answers. `main.ts` finds the route, authenticates
+ * its caller, records a 401 or 403 as `deny` and answers every refusal, so a
+ * route has only its own work to do. */
+export type Route = {
+	method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+	/** Under `/v1/`. `:app` is an app id; any other `:name` is one id of at
+	 * most 64 characters. */
+	path: string;
+	/** The audit kind of a refusal here. */
+	deny: string;
+	/** What the path alone says a refusal is about, before the caller is known. */
+	about?: (params: Record<string, string>) => Partial<Context>;
+} & (
+	| {
+			/** A browser that need not be signed in. As for a person, anything
+			 * but a GET needs the issuer's exact `Origin`. */
+			caller: "browser";
+			answer: (ask: Ask) => Promise<Response>;
+	  }
+	| {
+			/** Someone signed in, not banned. Being allowed to is the store's
+			 * check, in the transaction of the change. */
+			caller: "person";
+			answer: (ask: Ask & { userId: string }) => Promise<Response>;
+	  }
+	| {
+			caller: "app";
+			answer: (ask: Ask & { client: Client }) => Promise<Response>;
+	  }
+);
+
+/** A refusal with its HTTP status. Thrown inside a transaction, it rolls the
+ * transaction back, so a refused change leaves nothing behind. */
+export class Refused extends Error {
+	constructor(
+		readonly status: number,
+		readonly reason: string,
+		readonly detail?: Record<string, unknown>,
+	) {
+		super(reason);
+	}
+}
+
+/** An area's startup refusal. */
+export const unready = (what: string) =>
+	new Error(
+		`Unsafe or incomplete stellarc-auth ${what} privileges: run the owner migration`,
+	);
+
+export const SECURITY = {
+	"cache-control": "no-store",
+	// Not no-referrer: under it a browser posts a same-origin form with
+	// `Origin: null`, which sameOrigin() refuses. same-origin still sends
+	// nothing cross-origin, so URLs carrying requests and codes stay here.
+	"referrer-policy": "same-origin",
+	"x-content-type-options": "nosniff",
+	"content-security-policy":
+		"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+export const json = (value: unknown, status = 200) =>
+	Response.json(value, { status, headers: SECURITY });
+
+/** `<app>:<resource>:<action>`. The app prefix must equal the app id. */
+const PERMISSION =
+	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
+export const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
+export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_LIST = 256;
+export type Tx = Sql | TransactionSql;
+export const id = () => randomBytes(16).toString("hex");
+/** A member's role names, as Better Auth stores them: comma-separated. */
+export const roles = (value: unknown) =>
+	String(value ?? "")
+		.split(",")
+		.map((role) => role.trim());
+
+export function permissions(value: unknown): string[] {
+	if (!Array.isArray(value) || value.length > MAX_LIST)
+		throw new Refused(400, "invalid_permissions");
+	const out: string[] = [];
+	for (const permission of value) {
+		if (typeof permission !== "string" || !PERMISSION.test(permission))
+			throw new Refused(400, "invalid_permissions");
+		out.push(permission);
+	}
+	return [...new Set(out)].sort();
+}
+/** One canonical spelling per audience: a whole-origin audience is the bare
+ * origin (`https://gateway.test`), anything else is the URL as serialized. */
+export function audience(value: unknown): string {
+	if (typeof value !== "string" || value.length > 512)
+		throw new Refused(400, "invalid_audience");
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new Refused(400, "invalid_audience");
+	}
+	if (
+		url.protocol !== "https:" ||
+		url.username ||
+		url.password ||
+		url.hash ||
+		url.search
+	)
+		throw new Refused(400, "invalid_audience");
+	return url.pathname === "/" ? url.origin : url.href;
+}
+
+export async function audit(
+	tx: TransactionSql,
+	actor: string,
+	kind: string,
+	subject: string,
+	detail: Record<string, unknown>,
+) {
+	await tx`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${tx.json(detail as never)})`;
+}
+/** Platform authority is membership of the pinned org with the `owner`
+ * role, read in the caller's transaction so a revoked owner cannot race a
+ * change through. */
+export async function requirePlatformOwner(
+	tx: Tx,
+	userId: unknown,
+): Promise<string> {
+	if (typeof userId !== "string" || !userId)
+		throw new Refused(401, "sign_in_required");
+	const [row] = await tx`
+		SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
+		WHERE m."userId" = ${userId}`;
+	if (!row || !roles(row.role).includes("owner"))
+		throw new Refused(403, "platform_owner_required");
+	return userId;
+}
+export async function existingOrg(tx: Tx, org: unknown) {
+	if (typeof org !== "string" || !ORG.test(org))
+		throw new Refused(400, "invalid_org");
+	const [row] = await tx`SELECT 1 FROM organization WHERE id = ${org}`;
+	if (!row) throw new Refused(404, "unknown_org");
+	return org;
+}

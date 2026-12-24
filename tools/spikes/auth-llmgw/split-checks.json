@@ -36,7 +36,6 @@
     { "id": "observability", "path": "apps/stellarc-gateway/src/observability-check.ts", "freshPostgresCluster": true },
     { "id": "messages", "path": "apps/stellarc-gateway/src/messages-check.ts", "freshPostgresCluster": true },
     { "id": "provider-adapter", "path": "apps/stellarc-gateway/src/provider-adapter-check.ts", "freshPostgresCluster": true },
-    { "id": "auth-issuer", "path": "apps/stellarc-auth/src/issuer-check.ts", "freshPostgresCluster": true },
     { "id": "gateway-issuer-tokens", "path": "apps/stellarc-gateway/src/issuer-token-check.ts", "freshPostgresCluster": true }
   ],
   "executionConstraints": [

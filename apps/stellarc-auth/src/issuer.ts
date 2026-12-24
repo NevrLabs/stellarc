@@ -5,11 +5,26 @@ import { APIError } from "better-auth/api";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
-import {
-	DEFAULTS,
-	MAX_ACCESS_TOKEN_SECONDS,
-	type OrgPermissions,
-} from "./apps";
+import type { Area } from "./area";
+import type { OrgPermissions } from "./orgs";
+import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
+
+/** Better Auth's own tables, which its migration creates. The signing keys and
+ * password credentials are read-only. */
+export const area: Area = {
+	grants: {
+		session: "SELECT, INSERT, UPDATE, DELETE",
+		verification: "SELECT, INSERT, UPDATE, DELETE",
+		'"oauthRefreshToken"': "SELECT, INSERT, UPDATE, DELETE",
+		'"oauthAccessToken"': "SELECT, INSERT, UPDATE, DELETE",
+		'"user"': "SELECT",
+		account: "SELECT",
+		organization: "SELECT",
+		member: "SELECT",
+		'"oauthConsent"': "SELECT",
+		jwks: "SELECT",
+	},
+};
 
 /** User-delegated scopes first, then the one machine scope. */
 export const SCOPES = ["openid", "profile", "email", "apps:register"] as const;

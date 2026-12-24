@@ -1,26 +1,83 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
-import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS, Refused } from "./apps";
+import { type Area, json, Refused, unready } from "./area";
 
 /** App sessions one App may hold on one browser session. */
 const MAX_PER_SESSION = 10;
 
-/** Owner migration, after Better Auth's own tables exist. A row goes away in
- * only two ways: with its browser session (the cascade), or alone if it is a
- * "this app only" one. Ending an unknown key relies on that (ADR 0021 §4).
- * A used token id is kept as long as the session it could open.
- *
- * Every audience has its own token lifetime: without one, the provider's
- * limit of an hour would apply instead. */
-export const appSessionSchema = `
+/** App sessions. A row goes away in only two ways: with its browser session
+ * (the cascade), or alone if it is a "this app only" one. Ending an unknown
+ * key relies on that (ADR 0021 §4). A used token id is kept as long as the
+ * session it could open. */
+export const area: Area = {
+	schemaAfterAuth: `
 CREATE TABLE IF NOT EXISTS auth_app_session(key_hash text PRIMARY KEY CHECK (key_hash ~ '^[0-9a-f]{64}$'), client_id text NOT NULL REFERENCES auth_app(client_id), session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE, user_id text NOT NULL, sign_out text NOT NULL CHECK (sign_out IN ('all', 'app')), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
 CREATE INDEX IF NOT EXISTS auth_app_session_by_session ON auth_app_session(session_id);
 CREATE TABLE IF NOT EXISTS auth_app_session_token(jti text PRIMARY KEY, session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS auth_app_session_token_by_session ON auth_app_session_token(session_id);
-UPDATE "oauthResource" SET "accessTokenTtl" = ${DEFAULTS.accessToken} WHERE "accessTokenTtl" IS NULL;
-ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" SET DEFAULT ${DEFAULTS.accessToken}, ALTER COLUMN "accessTokenTtl" SET NOT NULL;
-ALTER TABLE "oauthResource" DROP CONSTRAINT IF EXISTS auth_token_lifetime, ADD CONSTRAINT auth_token_lifetime CHECK ("accessTokenTtl" BETWEEN 60 AND ${MAX_ACCESS_TOKEN_SECONDS});
-`;
+`,
+	grants: {
+		// Opened and ended, never changed.
+		auth_app_session: "SELECT, INSERT, DELETE",
+		auth_app_session_token: "SELECT, INSERT",
+	},
+	// Never rewritten, a used token never forgotten, and both gone with their
+	// browser session.
+	async assertReady(sql) {
+		const [sessions] = await sql`
+			SELECT CASE WHEN to_regclass('auth_app_session') IS NULL OR to_regclass('auth_app_session_token') IS NULL THEN false ELSE
+				has_table_privilege('auth_app_session', 'SELECT')
+				AND has_table_privilege('auth_app_session', 'INSERT')
+				AND has_table_privilege('auth_app_session', 'DELETE')
+				AND NOT has_any_column_privilege('auth_app_session', 'UPDATE,REFERENCES')
+				AND NOT has_table_privilege('auth_app_session', 'TRUNCATE,TRIGGER')
+				AND has_table_privilege('auth_app_session_token', 'SELECT')
+				AND has_table_privilege('auth_app_session_token', 'INSERT')
+				AND NOT has_any_column_privilege('auth_app_session_token', 'UPDATE,REFERENCES')
+				AND NOT has_table_privilege('auth_app_session_token', 'DELETE,TRUNCATE,TRIGGER')
+				AND NOT EXISTS (
+					SELECT 1 FROM unnest(ARRAY[to_regclass('auth_app_session'), to_regclass('auth_app_session_token')]) t(of)
+					WHERE NOT EXISTS (
+						SELECT 1 FROM pg_constraint c
+						WHERE c.conrelid = t.of AND pg_get_constraintdef(c.oid) = 'FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE'
+					)
+				)
+			END AS ready`;
+		if (!sessions?.ready) throw unready("session");
+	},
+	routes({ sql, userToken }) {
+		const sessions = appSessions(sql);
+		return [
+			{
+				method: "POST",
+				path: "/v1/sessions",
+				deny: "session.deny",
+				caller: "app",
+				async answer({ client, context, body }) {
+					const { token } = await body();
+					return json(
+						await sessions.open(
+							client.clientId,
+							await userToken(client, token, context),
+						),
+						201,
+					);
+				},
+			},
+			{
+				method: "POST",
+				path: "/v1/sessions/end",
+				deny: "session.deny",
+				caller: "app",
+				async answer({ client, body }) {
+					// Also with app sessions off: signing out must always work.
+					const key = sessionKey((await body()).session);
+					return json(await sessions.end(client.clientId, key));
+				},
+			},
+		];
+	},
+};
 
 /** A session key as sent, or a refusal. Only its hash is ever stored. */
 export function sessionKey(value: unknown): string {
@@ -67,7 +124,7 @@ export async function appSession(
 	return { sid: String(row.session_id), sub: String(row.user_id) };
 }
 
-export function appSessions(sql: Sql) {
+function appSessions(sql: Sql) {
 	const audit = (
 		tx: TransactionSql,
 		clientId: string,
