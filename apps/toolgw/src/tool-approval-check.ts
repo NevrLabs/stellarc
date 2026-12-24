@@ -1926,6 +1926,26 @@ try {
 					[`call.${closed}`],
 				);
 			}
+			// The effect has happened when the connection is lost: its outcome is
+			// reported by the second try, not recovered as unknown.
+			const torn = await claimed(approvals, "w-torn");
+			const held = await owner.begin(async (tx) => {
+				await tx`SELECT 1 FROM gw_audit_state WHERE org='alpha' FOR UPDATE`;
+				const settled = Promise.allSettled([
+					approvals.report(torn.id, "alpha", "w-torn", "succeeded"),
+				]);
+				for (let i = 0; ; i++) {
+					const killed =
+						await tx`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='gateway_runtime' AND wait_event_type='Lock' AND wait_event<>'advisory'`;
+					if (killed.length === 1) break;
+					assert.ok(i < 1000, "report must wait on the audit row");
+					await new Promise((resolve) => setTimeout(resolve, 5));
+				}
+				return { settled };
+			});
+			assert.equal((await held.settled)[0].status, "fulfilled");
+			assert.equal((await runOutcome(torn.run)).outcome, "completed");
+			await admits();
 			const { run } = await claimed(tightApprovals, "w-close-stale");
 			await new Promise((resolve) => setTimeout(resolve, 1300));
 			const dying: GatewayStore = {

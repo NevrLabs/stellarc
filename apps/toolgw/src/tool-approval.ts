@@ -6,7 +6,7 @@ import {
 } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import type { gatewayStore } from "../../../packages/core-auth/src/store";
-import { Denied } from "../../../packages/core-auth/src/store";
+import { Denied, twice } from "../../../packages/core-auth/src/store";
 
 /**
  * Durable human tool-approval queue with a single-claim release primitive.
@@ -662,48 +662,53 @@ export function createToolApprovals(
 			throw new Denied(400, "invalid_outcome");
 		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
 			throw new Denied(400, "invalid_context");
-		return store.transaction(async (tx) => {
-			const [row] =
-				await tx`SELECT * FROM gw_tool_approval WHERE id=${id} FOR UPDATE`;
-			if (!row || row.org !== org) throw new Denied(404, "not_found");
-			// F3: validate the claim owner BEFORE the same-outcome no-op so a
-			// foreign worker can never silently ack a terminal row.
-			if (row.claimed_by !== worker) throw new Denied(403, "claim_owner");
-			if (row.state === outcome) return;
-			if (row.state !== "dispatching") throw new Denied(409, "not_reportable");
-			const dispatchRunId: string | null = row.dispatch_run_id ?? null;
-			await audited(
-				tx,
-				org,
-				`tool.approval.${outcome}`,
-				row.actor,
-				row.subject,
-				row.run_id,
-				"",
-				{
-					approval: id,
-					worker,
-					dispatch_run_id: dispatchRunId ?? "",
-					...(outcome === "outcome_unknown"
-						? { externalEffect: "unknown" }
-						: {}),
-				},
-			);
-			await tx`UPDATE gw_tool_approval SET state=${outcome}, updated_at=clock_timestamp() WHERE id=${id} AND state='dispatching'`;
-			// Close the run with the report. If that fails its outcome is still
-			// committed here, so a crash after this commit settles it as reported,
-			// not as a lease expiry; the caller's finish() retries the closing.
-			if (dispatchRunId)
-				await store.closeRun(
+		// The effect has happened: its outcome should not be lost with one
+		// connection. A repeat by the same worker changes nothing.
+		return twice(() =>
+			store.transaction(async (tx) => {
+				const [row] =
+					await tx`SELECT * FROM gw_tool_approval WHERE id=${id} FOR UPDATE`;
+				if (!row || row.org !== org) throw new Denied(404, "not_found");
+				// F3: validate the claim owner BEFORE the same-outcome no-op so a
+				// foreign worker can never silently ack a terminal row.
+				if (row.claimed_by !== worker) throw new Denied(403, "claim_owner");
+				if (row.state === outcome) return;
+				if (row.state !== "dispatching")
+					throw new Denied(409, "not_reportable");
+				const dispatchRunId: string | null = row.dispatch_run_id ?? null;
+				await audited(
 					tx,
-					dispatchRunId,
-					outcome === "succeeded"
-						? "completed"
-						: outcome === "failed"
-							? "failed"
-							: "interrupted",
+					org,
+					`tool.approval.${outcome}`,
+					row.actor,
+					row.subject,
+					row.run_id,
+					"",
+					{
+						approval: id,
+						worker,
+						dispatch_run_id: dispatchRunId ?? "",
+						...(outcome === "outcome_unknown"
+							? { externalEffect: "unknown" }
+							: {}),
+					},
 				);
-		});
+				await tx`UPDATE gw_tool_approval SET state=${outcome}, updated_at=clock_timestamp() WHERE id=${id} AND state='dispatching'`;
+				// Close the run with the report. If that fails its outcome is still
+				// committed here, so a crash after this commit settles it as reported,
+				// not as a lease expiry; the caller's finish() retries the closing.
+				if (dispatchRunId)
+					await store.closeRun(
+						tx,
+						dispatchRunId,
+						outcome === "succeeded"
+							? "completed"
+							: outcome === "failed"
+								? "failed"
+								: "interrupted",
+					);
+			}),
+		);
 	}
 
 	async function recover() {

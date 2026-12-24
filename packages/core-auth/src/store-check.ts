@@ -611,8 +611,8 @@ try {
 				await store.finish((r.value as { runId: string }).runId, "completed");
 	}
 	pass("a-run-that-closes-normally-never-refuses-an-admission-in-either-order");
-	// A connection lost while closing takes the whole transaction with it: the
-	// decision is saved again by itself, and admission stops until recovery.
+	// A connection lost while closing takes the whole transaction with it. The
+	// second try closes the run, so nobody is refused.
 	const lost = (await admit("lost-connection")).runId as string;
 	const closing = await owner.begin(async (tx) => {
 		await tx`SELECT 1 FROM gw_audit_state WHERE org='alpha' FOR UPDATE`;
@@ -626,22 +626,20 @@ try {
 		}
 		return { settled };
 	});
-	assert.equal((await closing.settled)[0].status, "rejected");
-	assert.deepEqual(
-		{
-			...(
-				await owner`SELECT outcome,terminal_choice FROM gw_run WHERE id=${lost}`
-			)[0],
-		},
-		{ outcome: "running", terminal_choice: "completed" },
-	);
-	await assert.rejects(admit("deny-after-lost-connection"), /terminal_backlog/);
-	await store.recover();
+	assert.equal((await closing.settled)[0].status, "fulfilled");
 	assert.equal(
 		(await owner`SELECT outcome FROM gw_run WHERE id=${lost}`)[0].outcome,
 		"completed",
 	);
-	pass("connection-lost-while-closing-keeps-the-decision-and-the-backlog");
+	const afterLost = await admit("after-lost-connection");
+	await store.finish(afterLost.runId as string, "completed");
+	assert.equal(
+		(
+			await owner`SELECT count(*)::int AS n FROM gw_audit WHERE payload->>'run'=${lost} AND kind='call.completed'`
+		)[0].n,
+		1,
+	);
+	pass("connection-lost-while-closing-is-closed-by-the-second-try");
 	// Real load, not a forced order: eight callers, one organization.
 	await store.bootstrap("human-busy", "approved-busy-sub", "busy");
 	const busyAgent = await store.createAgent("human-busy", ["mcp:status"]);

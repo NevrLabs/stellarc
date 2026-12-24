@@ -43,6 +43,14 @@ export class Denied extends Error {
 		super(reason);
 	}
 }
+/** A lost connection or a lock wait that ran out rolls everything back, also
+ * what had been decided. One more try; not after a refusal. Only for work that
+ * may run twice, because the first commit may have arrived. */
+export const twice = <A>(work: () => Promise<A>): Promise<A> =>
+	work().catch((error) => {
+		if (error instanceof Denied && error.status < 500) throw error;
+		return work();
+	});
 const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 export const gatewaySchema = `
 CREATE TABLE IF NOT EXISTS gw_installation(id uuid PRIMARY KEY);
@@ -762,6 +770,9 @@ export function gatewayStore(
 			});
 			return {};
 		} catch (failure) {
+			// Throws if the transaction did not survive: PostgreSQL would answer
+			// its commit with a silent rollback.
+			await tx`SELECT 1`;
 			return { failure };
 		}
 	}
@@ -855,19 +866,9 @@ export function gatewayStore(
 	) {
 		// No success is published until the closing has committed.
 		return withAuditGap(async () => {
-			let closed: { failure?: unknown };
-			try {
-				closed = await transaction((tx) => closeRun(tx, id, outcome));
-			} catch (error) {
-				// A lost connection took the decision with it: save it by itself,
-				// as a failed closing does. Best effort; the lease covers the rest.
-				if (!(error instanceof Denied))
-					await transaction(
-						(tx) =>
-							tx`UPDATE gw_run SET terminal_choice=${outcome} WHERE id=${id} AND outcome='running' AND terminal_choice IS NULL`,
-					).catch(() => {});
-				throw error;
-			}
+			const closed = await twice(() =>
+				transaction((tx) => closeRun(tx, id, outcome)),
+			);
 			if ("failure" in closed) throw closed.failure;
 		});
 	}
