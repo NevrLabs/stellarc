@@ -17,6 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
+| `src/keys.ts` | An area without routes: nothing but reading for the runtime role on the signing keys and the platform pin, and the proof at startup that the service can sign |
 | `src/migrate.ts` | Owner-only migrate: every area's tables, Better Auth schema, first signing key, first platform owner, platform pin, every area's runtime grants |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
 | `src/places.ts` | How many requests are answered at once, by who asks |
@@ -385,7 +386,30 @@ The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
 origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
 pinned platform org, or on a database role that can create objects, reach the
-owner role, or rewrite the audit trail, the platform pin or signing keys.
+owner role, rewrite the audit trail, or do anything but read the platform pin
+(`auth_platform`) and the signing keys (`jwks`), by column and through `PUBLIC`
+too.
+
+It also refuses to start when it cannot sign. It signs a probe and verifies it
+against the keys exactly as `GET /api/auth/jwks` answers them, so another
+`STELLARC_AUTH_SECRET` than the one the key was made with, a damaged key, or
+halves of two keys stop it here and not at the first sign-in. The probe is no
+token for anyone: it expired in 1970 and names no client, user or session. The
+error says what is wrong, without the secret or a key. A running service has
+passed this; it does not look again, so a key that is lost later shows as failing
+sign-ins and token requests, not in `/health`. A database that stops answering
+during the proof ends it within about 15 seconds.
+
+| It says | Do |
+|---|---|
+| `Cannot sign: ...` | Start it with the secret of the migration that made the key |
+| `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | Restore `jwks` from a backup, with the secret of that time |
+| `Unsafe or incomplete stellarc-auth jwks privileges` (or `auth_platform`) | Run the owner migration again: it takes back every other right on these two tables, `PUBLIC`'s included, and grants reading |
+| `No signing key` | Run the owner migration: only it makes one |
+
+**After every deployment**, make one Gateway call with a real user's token and
+see it succeed. The service proves its own half; only that call proves that the
+Gateway reaches these keys and accepts the signature.
 
 Every input is checked before any table is created: the org id, the owner
 email and password (no line breaks; a browser password field strips them),

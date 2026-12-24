@@ -10,8 +10,8 @@ import type { Area } from "./area";
 import type { OrgPermissions } from "./orgs";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
-/** Better Auth's own tables, which its migration creates. The signing keys and
- * password credentials are read-only. */
+/** Better Auth's own tables, which its migration creates. Password credentials
+ * are read-only; the signing keys are in `keys.ts`. */
 export const area: Area = {
 	grants: {
 		session: "SELECT, INSERT, UPDATE, DELETE",
@@ -23,7 +23,6 @@ export const area: Area = {
 		organization: "SELECT",
 		member: "SELECT",
 		'"oauthConsent"': "SELECT",
-		jwks: "SELECT",
 	},
 };
 

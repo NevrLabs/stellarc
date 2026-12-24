@@ -200,11 +200,6 @@ await check(async () => {
 			`GRANT DELETE ON auth_audit TO ${role}`,
 			`REVOKE DELETE ON auth_audit FROM ${role}`,
 		],
-		[
-			`GRANT UPDATE ON auth_platform TO ${role}`,
-			`REVOKE UPDATE ON auth_platform FROM ${role}`,
-		],
-		[`GRANT INSERT ON jwks TO ${role}`, `REVOKE INSERT ON jwks FROM ${role}`],
 	] as const) {
 		await owner.unsafe(weaken);
 		try {

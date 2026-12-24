@@ -4,6 +4,7 @@ import postgres, { type Sql } from "postgres";
 import { ORG, Refused, roles } from "./area";
 import { areas } from "./areas";
 import { stellarcIssuer } from "./issuer";
+import { READ_ONLY } from "./keys";
 import { platformStore } from "./platform";
 import { signInEmail } from "./sign-in";
 
@@ -89,12 +90,18 @@ export async function migrateAuth(config: {
 		await (owner
 			? bootstrapOwner(issuer, sql, org, owner)
 			: platformStore(sql).pinPlatformOrg(org));
-	if (role) {
-		await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-		for (const area of areas)
-			for (const [table, privileges] of Object.entries(area.grants ?? {}))
-				await sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
-	}
+	if (role)
+		await sql.begin(async (tx) => {
+			await tx.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+			// Takes back what is wider than the grants below, by column too, and
+			// what the role passed on.
+			await tx.unsafe(
+				`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
+			);
+			for (const area of areas)
+				for (const [table, privileges] of Object.entries(area.grants ?? {}))
+					await tx.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
+		});
 }
 
 /** The first platform owner, and only the first: the platform org and its
