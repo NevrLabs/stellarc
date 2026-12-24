@@ -69,11 +69,14 @@ const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const ID = { is: /^[A-Za-z0-9_-]{1,64}$/, like: "a" };
 const NAMED = new Map([
 	["app", { is: /^[a-z0-9-]{1,63}$/, like: "a" }],
-	// Two labels at least, and no IP address: the last is not a number.
+	// Two labels at least, and no IP address: the last is not a number, which
+	// for a URL parser includes `0x1` and a bare `0x`.
 	[
 		"domain",
 		{
-			is: new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)+(?!\\d+$)${LABEL}$`),
+			is: new RegExp(
+				`^(?=.{1,253}$)(?:${LABEL}\\.)+(?!(?:\\d+|0x[0-9a-f]*)$)${LABEL}$`,
+			),
 			like: "a.a",
 		},
 	],
@@ -329,8 +332,12 @@ export async function stellarcAuthApp(
 		limit: number,
 		type?: string,
 	) {
-		const sent = request.headers.get("content-type")?.split(";")[0] ?? "";
-		if (types ? !types.includes(sent) : type && sent !== type)
+		// Media types ignore case, and allow a space before the parameters.
+		const sent = (request.headers.get("content-type") ?? "")
+			.split(";")[0]
+			.trim()
+			.toLowerCase();
+		if (types ? !types.some((t) => t === sent) : type && sent !== type)
 			throw new Refused(
 				415,
 				types ? "unsupported_media_type" : "json_required",

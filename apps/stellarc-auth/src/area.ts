@@ -86,7 +86,7 @@ export type Route = {
 	body?: number;
 	/** The media types a body may have, instead of `application/json`; a form's
 	 * is not looked at unless this names it. */
-	types?: readonly string[];
+	types?: readonly Lowercase<string>[];
 	/** The audit kind of a refusal here. */
 	deny: string;
 	/** What the path alone says a refusal is about, before the caller is known. */

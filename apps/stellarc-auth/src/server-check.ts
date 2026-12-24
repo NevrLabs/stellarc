@@ -546,6 +546,7 @@ await check(async () => {
 				"eu.acme.com",
 				"xn--bcher-kva.example",
 				"1.example",
+				"acme.0xg",
 				longest,
 			],
 			[
@@ -556,6 +557,10 @@ await check(async () => {
 				"acme",
 				"localhost",
 				"10.0.0.1",
+				// A URL parser reads these as IP addresses too.
+				"127.0.0.0x1",
+				"0x7f.0x1",
+				"1.0x",
 				"*.acme.com",
 				"-acme.com",
 				"acme-.com",
@@ -600,9 +605,13 @@ await check(async () => {
 
 	// An escaped slash or dot is no other route's path. (`/../` and `/%2e%2e/`
 	// are resolved by the URL parser, before anything here sees them.)
-	for (const path of ["/v1/settings%2f", "/v1%2fsettings", "/v1/%73ettings"])
+	for (const [method, path] of [
+		["GET", "/v1/settings%2f"],
+		["GET", "/v1/%73ettings"],
+		["PATCH", "/v1/apps%2fgateway/settings"],
+	])
 		await expect(
-			await call("GET", path, { headers: { cookie: ownerCookie } }),
+			await call(method, path, { headers: { cookie: ownerCookie } }),
 			404,
 		);
 
@@ -778,6 +787,9 @@ await check(async () => {
 				["usual-form", 2, "text/plain", 200],
 				["large", 1024 * KIB, scim, 200],
 				["large", 1024 * KIB, `${scim}; charset=utf-8`, 200],
+				["large", 2, `${scim} ; charset=utf-8`, 200],
+				["large", 2, "Application/SCIM+JSON", 200],
+				["usual", 2, "Application/JSON ; charset=utf-8", 200],
 				["large", 1024 * KIB + 1, scim, 413],
 				["large", 2, "application/json", 415],
 				["large", 2, "", 415],
