@@ -9,8 +9,8 @@ import { area as platform } from "./platform";
 import { area as settings } from "./settings";
 import { area as signIn } from "./sign-in";
 
-/** Every area. The order is the order of the owner migration and the startup
- * assertions: an area comes after those its tables refer to. */
+/** Every area, in the order of the grants and the startup assertions. Nothing
+ * depends on it. */
 export const areas: readonly Area[] = [
 	betterAuth,
 	platform,

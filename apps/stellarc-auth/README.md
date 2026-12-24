@@ -44,8 +44,7 @@ Add two files (three with a table), and edit the list and this README:
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
    the runner finds it by name, and fails if a check has another name or no cases.
-3. `src/areas.ts`: import the area and put it in the list, after the areas whose
-   tables it refers to.
+3. `src/areas.ts`: import the area and put it in the list.
 4. New tables: a step in `migrations/`, as *Changing a table* says.
 5. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
@@ -68,15 +67,16 @@ bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer
 
 ## Changing a table
 
-Every change is one SQL file, `migrations/<area>-<what>.sql`, and one line at the
-end of the list in `src/migrations.ts`. It runs once per database. Two branches
+Every change is one SQL file, `migrations/<area>-<what>.sql`, its import and one
+line at the end of the list in `src/migrations.ts`. It runs once per database. Two branches
 that both add a step conflict on that line, which is wanted: the second goes last.
 
 1. Never edit, move or remove a merged step. Its checksum is in every database,
    which then refuses the build.
 2. Literals only, no constants from the code: a step means the same in a year.
-3. Add; do not remove. Drop or rename one release later, or mark the step
-   `old_code_ok: false`: the build before this one cannot run on it.
+3. Add; do not remove. `old_code_ok: true` promises that **every** build since the
+   last `false` step still works on the result, not only the one before. So a drop
+   or a rename is `false`, unless none of those builds uses what goes away.
 4. A step that meets bad rows refuses and names them, or repairs them with an
    audit row. It never guesses.
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
@@ -103,7 +103,7 @@ put the rows in, `migrate()`, look at them.
 
 | Table | Holds |
 |---|---|
-| `auth_migration` | One row per step this database has: its place, id, checksum, whether the build before it still works |
+| `auth_migration` | One row per step this database has: its place, id, checksum, whether older builds still work with it |
 | `auth_app` | One row per app: id, audience, OAuth client id, manifest, version, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
@@ -367,7 +367,7 @@ safe to repeat. It refuses, naming the step or the tables:
 |---|---|
 | `migration_changed` | a step was edited after this database had it |
 | `migration_out_of_order` | the database and this build have different steps in one place |
-| `migration_repeated` | one id twice in the list |
+| `wrong_schema` | the owner's `search_path` does not start at `public` |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
 
@@ -410,7 +410,7 @@ Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
 A database made before there was a record of steps is refused
-(`database_without_history`): make a new one. There was no release before it.
+(`database_without_history`): make a new one.
 
 ## Not built
 

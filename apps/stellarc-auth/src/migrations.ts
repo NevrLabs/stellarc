@@ -1,29 +1,26 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { Sql, TransactionSql } from "postgres";
+import baseline from "../migrations/baseline.sql" with { type: "text" };
+import { unready } from "./area";
 import { areas } from "./areas";
 
 /** One change to the tables, in `migrations/<id>.sql`. It runs once per
  * database, in a transaction with every other step that is missing. */
 export type Step = {
 	id: string;
-	/** Whether the build before this step still works on a database that has
-	 * it. If not, going back to that build means restoring a backup. */
+	/** Whether every build since the last step that says `false` still works on
+	 * a database that has this one: any of them will start on it. If not, going
+	 * back means restoring a backup. */
 	old_code_ok: boolean;
 	sql: string;
 };
 
 /** Every step, in the order they run. A new one goes at the end; a merged one
- * never changes, moves or goes away. */
+ * never changes, moves or goes away. Imported as text, not read from disk, so
+ * a bundle carries them. */
 export const steps: readonly Step[] = [
-	{ id: "baseline", old_code_ok: false },
-].map((step) => ({
-	...step,
-	sql: readFileSync(
-		new URL(`../migrations/${step.id}.sql`, import.meta.url),
-		"utf8",
-	),
-}));
+	{ id: "baseline", old_code_ok: false, sql: baseline },
+];
 
 const checksum = (step: Step) =>
 	createHash("sha256").update(step.sql).digest("hex");
@@ -40,11 +37,6 @@ async function applied(sql: Sql | TransactionSql) {
 /** Refuses a ledger that does not begin as the list does. What it holds after
  * the end of the list is the caller's to judge. */
 function compare(rows: Awaited<ReturnType<typeof applied>>) {
-	const seen = new Set<string>();
-	for (const { id } of steps) {
-		if (seen.has(id)) throw new Error(`migration_repeated: ${id}`);
-		seen.add(id);
-	}
 	rows.forEach((row, i) => {
 		const step = steps[i];
 		if (row.position !== i + 1 || (step && step.id !== row.id))
@@ -67,6 +59,10 @@ export async function applySteps(tx: TransactionSql, last?: string) {
 	// requests queue behind a waiting migration.
 	await tx`SET LOCAL lock_timeout = '2s'`;
 	await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
+	// The steps name no schema; the ledger is looked for in `public`.
+	const [at] = await tx`SELECT current_schema() AS name`;
+	if (at?.name !== "public")
+		throw new Error(`wrong_schema: ${at?.name}, not public`);
 	const rows = await applied(tx);
 	compare(rows);
 	const newer = rows[steps.length];
@@ -98,7 +94,10 @@ export async function applySteps(tx: TransactionSql, last?: string) {
  * build, unchanged. Later ones it does not know are fine if each of them says
  * so; their ids are returned. */
 export async function assertMigrated(sql: Sql): Promise<string[]> {
-	const rows = await applied(sql);
+	const rows = await applied(sql).catch((error) => {
+		// No right to read it: the migration was run without this role's name.
+		throw error?.code === "42501" ? unready("migration") : error;
+	});
 	compare(rows);
 	const missing = steps[rows.length];
 	if (missing)

@@ -41,7 +41,7 @@ function merged(
 async function settings(tx: Tx) {
 	const [row] = await tx`
 		SELECT session_seconds, stay_signed_in_seconds FROM auth_settings`;
-	if (!row) throw new Error("No settings row: run the owner migration");
+	if (!row) throw new Error("auth_settings has lost its row");
 	return {
 		session_seconds: Number(row.session_seconds),
 		stay_signed_in_seconds:

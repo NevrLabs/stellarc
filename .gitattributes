@@ -1,0 +1,2 @@
+# Databases keep a checksum of every migration: the same bytes on every machine.
+*.sql text eol=lf

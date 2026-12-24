@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
 import type { Area } from "./area";
@@ -15,6 +15,7 @@ import {
 	owner,
 	ownerDsn,
 	ownerPool,
+	roleName,
 	rows,
 	runtime,
 	scenario,
@@ -23,7 +24,7 @@ import {
 	sqlState,
 } from "./check-harness";
 import { libraryPlan } from "./migrate";
-import { assertMigrated, type Step, steps } from "./migrations";
+import { applySteps, assertMigrated, type Step, steps } from "./migrations";
 
 /** Everything a migration may touch: tables, rights, functions, the ledger,
  * the settings and the audit trail. */
@@ -83,6 +84,24 @@ await check(async () => {
 			"nothing is added to it",
 		);
 		await owner`DROP TABLE session`;
+	});
+
+	await scenario("only-public-is-migrated", async () => {
+		await owner`CREATE SCHEMA elsewhere`;
+		const lost = postgres(ownerDsn, {
+			max: 1,
+			connection: { search_path: "elsewhere, public" },
+		});
+		try {
+			await assert.rejects(
+				lost.begin((tx) => applySteps(tx)),
+				/wrong_schema: elsewhere/,
+			);
+		} finally {
+			await lost.end();
+		}
+		// Empty, or this fails.
+		await owner`DROP SCHEMA elsewhere`;
 	});
 
 	const ledger = () =>
@@ -240,10 +259,15 @@ await check(async () => {
 	});
 
 	await scenario("the-steps-are-the-files", async () => {
+		const folder = new URL("../migrations/", import.meta.url);
 		assert.deepEqual(
-			readdirSync(new URL("../migrations", import.meta.url)).sort(),
+			readdirSync(folder).sort(),
 			steps.map((step) => `${step.id}.sql`).sort(),
 		);
+		for (const { id, sql } of steps) {
+			assert.equal(sql, readFileSync(new URL(`${id}.sql`, folder), "utf8"), id);
+			assert.ok(!sql.includes("\r"), `${id}: one checksum on every machine`);
+		}
 		// A step that commits would leave half an upgrade.
 		for (const { id, sql } of steps)
 			assert.doesNotMatch(sql, /^\s*(commit|rollback|abort)\b/im, id);
@@ -324,7 +348,6 @@ await check(async () => {
 			[[...real, { ...a, sql: `${a.sql}.` }, b], /migration_changed: a/],
 			[[...real, planted("new", "SELECT 1"), a, b], /migration_out_of_order/],
 			[[...real, b, a], /migration_out_of_order/],
-			[[...real, a, b, a], /migration_repeated: a/],
 		] as const)
 			await having(list, async () => {
 				await refused(migrate, reason);
@@ -363,6 +386,14 @@ await check(async () => {
 			"TRUNCATE auth_migration",
 		])
 			assert.equal(await sqlState(() => runtime.unsafe(write)), "42501", write);
+		// As after a migration that was not told the role's name.
+		await owner.unsafe(`REVOKE SELECT ON auth_migration FROM "${roleName}"`);
+		await assert.rejects(
+			starts(),
+			/migration privileges: run the owner migration/,
+		);
+		await migrate();
+		await starts();
 	});
 	// A database whose ledger is gone is refused as one that never had any.
 	await scenario("an-issuer-needs-a-ledger", async () => {

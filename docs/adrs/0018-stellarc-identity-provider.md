@@ -137,9 +137,12 @@ connection. It refuses a role that:
   (`current_schemas(false)`);
 - can update, delete, truncate or trigger `auth_audit`, or update any column
   of it; inserting into it is what the runtime role is for;
-- has a table-level write on `auth_platform` or `jwks`.
+- has a table-level write on `auth_platform` or `jwks`;
+- can write `auth_migration`, the record of the steps, or any column of it.
 
-It also refuses a pinned platform org that no longer exists, a database with no
+Before that it compares that record with its own steps, and refuses a database
+with a missing, changed or reordered one, or with a later one that it cannot run
+with. It also refuses a pinned platform org that no longer exists, a database with no
 `jwks` row, and an origin that is not exact and `https:` (loopback development
 excepted).
 
@@ -587,10 +590,10 @@ Each item ends with what it blocks or gates.
   the issuer's runtime role can sign with the provisioned key and that the
   Gateway verifies the result. A `jwks` row, or a successful read of the
   public JWKS, is not that proof. **Gate: before persistent use.**
-- **Persistence differs from ADR 0016.** Settled: the tables are numbered SQL
-  steps that run once ([README][auth-readme]) and the queries postgres.js, and
-  [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Blocks
-  nothing. The operator, who asked for Drizzle, has still to confirm it.**
+- **Persistence differs from ADR 0016.** The tables are numbered SQL steps that
+  run once ([README][auth-readme]) and the queries postgres.js;
+  [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Gate: the
+  operator, who asked for Drizzle, confirms it before this is deployed.**
 - **Gateway console management through the issuer.** An issuer token cannot
   carry `manage`, so a console that signs in at the issuer needs a reviewed
   contract first. It must name who grants and revokes org-bound management
@@ -619,10 +622,9 @@ Each item ends with what it blocks or gates.
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and
-  [ADR 0016][adr0016-d9] leaves an App's internal layout open. D9 does not reach
-  the issuer: a person belongs to several orgs and signs in once, so identity has
-  one set of tables, in a database of its own. For the Gateway it is undecided.
-  **Blocks nothing until a multi-tenant deployment is planned.**
+  [ADR 0016][adr0016-d9] leaves an App's internal layout open. Whether D9
+  reaches these stores is undecided. **Blocks nothing until a multi-tenant
+  deployment is planned.**
 - **Revocation and introspection endpoints.** Sign-out ends authority at the
   decision, but a token still verifies until `exp`. **Blocks nothing; revisit
   when a named rollout requires them.**

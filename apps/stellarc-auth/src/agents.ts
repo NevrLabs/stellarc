@@ -45,7 +45,7 @@ export const area: Area = {
 	},
 	// Disable is final and its metadata paired at the database, and the
 	// runtime role holds exactly the agent privileges the issuer uses.
-	// A database the agent migration has not reached is not ready either.
+	// Nor is a database ready whose agent tables are gone.
 	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
 	async assertReady(sql) {
 		const [agents] = await sql`
