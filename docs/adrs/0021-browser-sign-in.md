@@ -198,7 +198,9 @@ A person who is removed or banned loses access within about a minute, as today.
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
-  signed in. Limits per address belong to the proxy in front.
+  signed in: at Stellarc Auth too, where Apps have places of their own
+  ([ADR 0018][adr0018] §10). Limits per address belong
+  to the proxy in front.
 - Until the signing keys are loaded nobody knows whose a token is, so requests that
   wait for them are counted apart, 64 at most. They share one call, and made-up
   tokens take no one's place in the queue.
@@ -340,8 +342,7 @@ flowchart LR
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
 - **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
-  deleted; `authorize` can be loaded as a picture or in a frame by another host under
-  the same domain; the runtime role may change every column of `auth_app`, not only
+  deleted; the runtime role may change every column of `auth_app`, not only
   the ones it needs. **Blocks deployment.**
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a
   record of who read what, and a narrower database role. **Block real data.**

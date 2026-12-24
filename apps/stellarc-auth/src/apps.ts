@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { decodeBasicCredentials } from "better-auth/oauth2";
 import type { Sql } from "postgres";
 import { agentStore } from "./agents";
 import {
@@ -113,7 +114,41 @@ const appStore = (
 	},
 ) => {
 	const issuerOrigin = new URL(deps.issuerOrigin).origin;
+	/** Each app's stored secret hash, by client id, as last read. */
+	let secrets = new Map<string, string>();
+	let secretsReadAt = 0;
+	const readClientSecrets = async () => {
+		secretsReadAt = Date.now();
+		const found = await sql`
+			SELECT c."clientId", c."clientSecret" FROM auth_app a
+			JOIN "oauthClient" c ON c."clientId" = a.client_id
+			WHERE c.disabled IS NOT TRUE AND c."clientSecret" IS NOT NULL`;
+		secrets = new Map(found.map((row) => [row.clientId, row.clientSecret]));
+	};
 	return {
+		readClientSecrets,
+		/** The app's client whose secret this `Authorization: Basic` holds. It
+		 * decides whose place a request takes and nothing else: Better Auth
+		 * authenticates the client. Answered from memory, so that a flood of wrong
+		 * secrets costs one read a second and none of them waits for it. So a new
+		 * secret is known from the second or third try with it, and the first ones
+		 * are a stranger's; one that has ended is forgotten within a minute, or the
+		 * first time it is used after that. */
+		async clientWithSecret(header: string | null) {
+			let sent: ReturnType<typeof decodeBasicCredentials>;
+			try {
+				sent = decodeBasicCredentials(header ?? "");
+			} catch {
+				return undefined;
+			}
+			const hash = Buffer.from(await deps.hashSecret(sent.clientSecret));
+			const stored = Buffer.from(secrets.get(sent.clientId) ?? "");
+			const right =
+				stored.length === hash.length && timingSafeEqual(stored, hash);
+			if (Date.now() - secretsReadAt >= (right ? 60_000 : 1000))
+				void readClientSecrets().catch(() => {});
+			return right ? sent.clientId : undefined;
+		},
 		listApps: () => sql`
 			SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
 				r."accessTokenTtl" AS access_token_seconds

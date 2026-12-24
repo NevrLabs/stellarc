@@ -19,6 +19,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
 | `src/migrate.ts` | Owner-only migrate: every area's tables, Better Auth schema, first signing key, first platform owner, platform pin, every area's runtime grants |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
+| `src/places.ts` | How many requests are answered at once, by who asks |
 | `src/*-check.ts` | The fixture checks, one per area, each on its own disposable PostgreSQL cluster |
 | `src/check-harness.ts` | What the checks share |
 
@@ -151,7 +152,7 @@ admin routes.
 | `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
-| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one) |
+| `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame or a script's request, by `Sec-Fetch-Dest` and `Sec-Fetch-Mode` when the browser sends them |
 | `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
@@ -211,7 +212,35 @@ An app can request only its own audience; another app's audience is
 `invalid_target`.
 
 `/v1` bodies are JSON of at most 64 KiB unless a route names its own limit (up to 1 MiB), read under a 10 s deadline (408 on
-expiry, 413 over the limit); at most 64 requests are in flight (429 beyond).
+expiry, 413 over the limit). The token and sign-in forms have 5 s.
+
+## Limits
+
+A request holds a place until it is answered. Fixed shares, per process, so that
+strangers cannot use up what the Gateway and the server need:
+
+| Who | Places | Told by |
+|---|---|---|
+| Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
+| Everyone else, management included | 24 | the rest, wrong secrets and bad tokens too |
+| Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
+
+- Beyond a share the answer is 429 `capacity` with `Retry-After: 1`. The Gateway
+  and the server count a 429 as Stellarc Auth failing, and three in a row stop
+  them asking for 5 seconds. So one client must not ask more than 24 things at
+  once, over all its processes; a Gateway asks 4, a server 8 and a few sign-ins.
+- A place is taken before the body is read. Until then no request asks the
+  database anything of its own: client secrets are compared with hashes in memory,
+  which a try with an unknown one reads again, once a second at most. So an app's
+  new secret counts as a stranger's for its first second.
+- A bad token on an app's route is a 401 even when there is no place, because that
+  is what makes an app get a new one. It is recorded only when there is a place.
+- Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
+  20 token requests a minute, or nobody a limit.
+- A flood can still stop sign-ins and management while it lasts, and a fast one
+  slows every answer. Requests per second and per address, connections, and slow
+  headers are for the proxy in front to limit. **Exempt the Gateway and the server
+  there**: they ask on behalf of everybody.
 
 ## App sessions
 
@@ -393,8 +422,7 @@ A consent page, a settings page, sign-out without an app, refresh tokens and
 standard sign-out for outside apps, creating users other than the first owner,
 account recovery, MFA and passkeys. Also signing-key rotation, token
 revocation and introspection endpoints, per-IP and cross-process limits on
-sign-in, and client-IP detection behind a proxy (`/v1/sign-in` calls Better
-Auth server-side, so Better Auth's own rate limits do not apply to it).
+sign-in, and client-IP detection behind a proxy.
 
 ## What the gateway needs (S2)
 

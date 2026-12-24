@@ -37,6 +37,7 @@ const SECURITY = {
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
 };
+const UNFRAMED = { "content-security-policy": "frame-ancestors 'none'" };
 /** The only paths that reach Better Auth. Everything else is 404: no
  * sign-up, Better Auth's own sign-in (the issuer's page is `/v1/sign-in`),
  * session JWT (`/token`), client or resource CRUD, dynamic client
@@ -114,6 +115,11 @@ export function stellarcIssuer(config: {
 			},
 		},
 		trustedOrigins: [origin],
+		// Better Auth would turn its own on in production. It counts by
+		// `x-forwarded-for`: without that header everyone shares 20 token
+		// requests a minute, and whoever sets it has no limit. `places.ts` keeps
+		// strangers from Apps; requests per address are the proxy's to limit.
+		rateLimit: { enabled: false },
 		advanced: {
 			// `__Host-`: no other host under the same domain can plant this
 			// cookie. Better Auth would put `__Secure-` in front of it, which
@@ -195,9 +201,27 @@ export function stellarcIssuer(config: {
 				status: 403,
 				headers: SECURITY,
 			});
+		const authorizing = url.pathname === `${BASE}/oauth2/authorize`;
+		// Only as a page: as a picture, a frame or a script's request, another
+		// host under the same domain could use it with the person's session. A
+		// redirect from any site, a reload and a restored tab are page loads too.
+		// Each header counts only when sent: older browsers know neither.
+		const { headers } = request;
+		if (
+			authorizing &&
+			((headers.get("sec-fetch-dest") ?? "document") !== "document" ||
+				(headers.get("sec-fetch-mode") ?? "navigate") !== "navigate")
+		)
+			return Response.json(
+				{ error: "page_load_required" },
+				{ status: 403, headers: { ...SECURITY, ...UNFRAMED } },
+			);
 		const response = await auth.handler(request);
 		const secured = new Response(response.body, response);
-		for (const [key, value] of Object.entries(SECURITY))
+		for (const [key, value] of Object.entries({
+			...SECURITY,
+			...(authorizing ? UNFRAMED : {}),
+		}))
 			secured.headers.set(key, value);
 		return secured;
 	}

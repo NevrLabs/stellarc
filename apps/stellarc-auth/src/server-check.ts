@@ -250,8 +250,9 @@ await check(async () => {
 	);
 	pass("body-bounds-deadline-and-stalled-reader");
 
-	// Admission is bounded: 64 requests in flight, the rest refused at
-	// once, and the capacity comes back when they settle.
+	// Admission is bounded: 24 requests in flight from anyone who is no proven
+	// App, the rest refused at once, and the places come back when they settle
+	// (places-check.ts has the rest).
 	const stalledBody = () =>
 		new ReadableStream<Uint8Array>({
 			pull: () => new Promise<void>(() => {}),
@@ -274,11 +275,11 @@ await check(async () => {
 			.then((r) => r.status),
 	);
 	const answered = await Promise.all(flood);
-	assert.equal(answered.filter((status) => status === 429).length, 6);
-	assert.equal(answered.filter((status) => status === 408).length, 64);
+	assert.equal(answered.filter((status) => status === 429).length, 46);
+	assert.equal(answered.filter((status) => status === 408).length, 24);
 	assert.equal(
-		(await live().handler(new Request(`${origin}/health`))).status,
-		200,
+		(await call("GET", "/v1/sign-in")).status,
+		400,
 		"settled requests release their place",
 	);
 	pass("admission-cap-refuses-the-rest-then-releases");

@@ -13,15 +13,23 @@ import {
 } from "./area";
 import { areas } from "./areas";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { places } from "./places";
 import { sessionSeconds } from "./sign-in";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
 /** The token and sign-in forms are short; Better Auth reads them unbounded. */
-const TOKEN_BODY_LIMIT = 16 * 1024;
+const FORM_LIMIT = 16 * 1024;
+/** Anyone can begin one, and it holds a place until it is in. */
+const FORM_MILLIS = 5_000;
 /** The most a route may ask for. */
 const MAX_BODY_LIMIT = 1024 * 1024;
-const MAX_ACTIVE = 64;
+/** The same for everyone, and without a body. */
+const PUBLISHED = [
+	"/.well-known/oauth-authorization-server",
+	"/.well-known/openid-configuration",
+	"/api/auth/jwks",
+];
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
  * membership that reaches the owner, no DDL, and no way to rewrite the audit
@@ -222,6 +230,7 @@ export async function stellarcAuthApp(
 			hashSecret: (clientSecret) =>
 				Promise.resolve(hashClientSecret(secret, clientSecret)),
 		});
+		await apps.readClientSecrets();
 		issuer = stellarcIssuer({
 			origin,
 			secret,
@@ -247,11 +256,15 @@ export async function stellarcAuthApp(
 		throw error;
 	}
 
-	const refuse = (error: Refused) =>
-		Response.json(
-			{ error: error.reason, ...error.detail },
-			{ status: error.status, headers: SECURITY },
+	const refuse = ({ status, reason, detail }: Refused) => {
+		const refusal = Response.json(
+			{ error: reason, ...detail },
+			{ status, headers: SECURITY },
 		);
+		if (status === 429 && detail?.retry_after !== undefined)
+			refusal.headers.set("retry-after", String(detail.retry_after));
+		return refusal;
+	};
 	const sameOrigin = (request: Request) => {
 		if (request.headers.get("origin") !== origin)
 			throw new Refused(403, "origin_denied");
@@ -277,15 +290,19 @@ export async function stellarcAuthApp(
 			throw new Refused(403, "user_banned");
 		return found.user.id;
 	}
-	/** At most `limit` bytes, read under a deadline. */
-	async function bytes(request: Request, limit: number): Promise<Buffer> {
+	/** At most `limit` bytes, all of them within `millis`. */
+	async function bytes(
+		request: Request,
+		limit: number,
+		millis: number,
+	): Promise<Buffer> {
 		if (Number(request.headers.get("content-length") ?? 0) > limit)
 			throw new Refused(413, "body_limit");
 		const reader = request.body?.getReader();
 		if (!reader) return Buffer.alloc(0);
 		const abort = new AbortController();
 		const stop = () => abort.abort();
-		const timer = setTimeout(stop, BODY_MILLIS);
+		const timer = setTimeout(stop, millis);
 		request.signal.addEventListener("abort", stop, { once: true });
 		let rejectAbort!: (error: Refused) => void;
 		const interrupted = new Promise<never>((_, reject) => {
@@ -330,6 +347,7 @@ export async function stellarcAuthApp(
 		request: Request,
 		{ body: most, types }: Limits,
 		limit: number,
+		millis: number,
 		type?: string,
 	) {
 		// Media types ignore case, and allow a space before the parameters.
@@ -342,14 +360,20 @@ export async function stellarcAuthApp(
 				415,
 				types ? "unsupported_media_type" : "json_required",
 			);
-		return (await bytes(request, most ?? limit)).toString("utf8");
+		return (await bytes(request, most ?? limit, millis)).toString("utf8");
 	}
 	/** A JSON object of at most 64 KiB, or what the route says. */
 	async function body(
 		request: Request,
 		limits: Limits,
 	): Promise<Record<string, unknown>> {
-		const sent = await text(request, limits, BODY_LIMIT, "application/json");
+		const sent = await text(
+			request,
+			limits,
+			BODY_LIMIT,
+			BODY_MILLIS,
+			"application/json",
+		);
 		let parsed: unknown;
 		try {
 			parsed = sent ? JSON.parse(sent) : {};
@@ -360,9 +384,10 @@ export async function stellarcAuthApp(
 			throw new Refused(400, "object_required");
 		return parsed as Record<string, unknown>;
 	}
-	/** The calling app: a client_credentials token this issuer signed for a
-	 * registered client, whose subject is that client and with no session. */
-	async function machine(request: Request): Promise<Client> {
+	/** A client_credentials token this issuer signed: its subject is the client
+	 * itself, and it has no session. Anyone can make this run, so it asks the
+	 * database nothing but the keys, once for everyone and every 30 s at most. */
+	async function machineToken(request: Request) {
 		const bearer =
 			/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(
 				request.headers.get("authorization") ?? "",
@@ -370,21 +395,24 @@ export async function stellarcAuthApp(
 		const payload = bearer
 			? await issuer.verifyAccessToken(bearer).catch(() => null)
 			: null;
-		const clientId = typeof payload?.azp === "string" ? payload.azp : "";
-		const app = clientId ? await apps.appForClient(clientId) : null;
-		if (
-			!payload ||
-			!app ||
-			payload.sub !== clientId ||
-			payload.sid !== undefined ||
-			!audiences(payload.aud, app.audience)
-		)
-			throw new Refused(401, "client_credentials_token_required");
+		return payload?.azp &&
+			payload.sub === payload.azp &&
+			payload.sid === undefined
+			? { clientId: payload.sub, claims: payload }
+			: undefined;
+	}
+	type MachineToken = Awaited<ReturnType<typeof machineToken>>;
+	const noMachine = () => new Refused(401, "client_credentials_token_required");
+	/** The calling app, by its token: a client that is registered. */
+	async function machine(token: MachineToken): Promise<Client> {
+		const app = token && (await apps.appForClient(token.clientId));
+		if (!app || !audiences(token.claims.aud, app.audience)) throw noMachine();
+		const { scope } = token.claims;
 		return {
-			clientId,
+			clientId: token.clientId,
 			app: app.app,
 			audience: app.audience,
-			scopes: typeof payload.scope === "string" ? payload.scope.split(" ") : [],
+			scopes: typeof scope === "string" ? scope.split(" ") : [],
 		};
 	}
 	/** A user token the calling app holds: issued to its own client and
@@ -412,22 +440,26 @@ export async function stellarcAuthApp(
 			exp: Number(payload.exp),
 		};
 	}
-	/** The routes of every area: found, their caller authenticated, their
-	 * refusals answered here and nowhere else. A refusal is recorded against
-	 * what was known of the caller when it happened; the record is its own
-	 * transaction. */
-	async function v1(request: Request): Promise<Response> {
-		const path = new URL(request.url).pathname;
-		let route: Route | undefined;
-		let params: Record<string, string> = {};
+	type Found = { route?: Route; params: Record<string, string> };
+	/** The route for a path under `/v1/`, and the values of its `:names`. */
+	function find(method: string, path: string): Found {
 		// ponytail: a scan of every route; index them by method if it ever shows.
-		for (const each of routes) {
-			const found = each.route.method === request.method && each.match(path);
-			if (!found) continue;
-			route = each.route;
-			params = found;
-			break;
+		for (const { route, match } of routes) {
+			const params = route.method === method && match(path);
+			if (params) return { route, params };
 		}
+		return { params: {} };
+	}
+	/** The routes of every area: their caller authenticated, their refusals
+	 * answered here and nowhere else. A refusal is recorded against what was
+	 * known of the caller when it happened; the record is its own
+	 * transaction. */
+	async function v1(
+		request: Request,
+		path: string,
+		{ route, params }: Found,
+		token: MachineToken,
+	): Promise<Response> {
 		if (!route) return refuse(new Refused(404, "not_found"));
 		const context: Context = {
 			actor: "anonymous",
@@ -442,7 +474,9 @@ export async function stellarcAuthApp(
 			context,
 			body: () => body(request, limits),
 			form: async () =>
-				new URLSearchParams(await text(request, limits, TOKEN_BODY_LIMIT)),
+				new URLSearchParams(
+					await text(request, limits, FORM_LIMIT, FORM_MILLIS),
+				),
 		};
 		try {
 			if (route.caller === "public") {
@@ -459,7 +493,7 @@ export async function stellarcAuthApp(
 				});
 			}
 			if (route.caller === "app") {
-				const client = await machine(request);
+				const client = await machine(token);
 				context.actor = `client:${client.clientId}`;
 				return await route.answer({ ...ask, client });
 			}
@@ -481,43 +515,82 @@ export async function stellarcAuthApp(
 				}
 			const page = await context.page?.(error);
 			if (page) return page;
-			const refusal = refuse(error);
-			const retryAfter = error.detail?.retry_after;
-			if (error.status === 429 && retryAfter !== undefined)
-				refusal.headers.set("retry-after", String(retryAfter));
-			return refusal;
+			return refuse(error);
 		}
 	}
 
-	let active = 0;
+	/** A published document. Everyone who asks meanwhile gets the same answer, so
+	 * however many ask, it is one read, and nobody has to be refused. Asked for
+	 * by path alone: nothing a stranger sends can end up in it. */
+	const publishing = new Map<string, Promise<[ArrayBuffer, ResponseInit]>>();
+	async function published(method: string, path: string) {
+		const key = `${method} ${path}`;
+		let reading = publishing.get(key);
+		if (!reading) {
+			reading = (async (): Promise<[ArrayBuffer, ResponseInit]> => {
+				const answer = await issuer.handler(
+					new Request(`${origin}${path}`, { method }),
+				);
+				const { status, headers } = answer;
+				return [await answer.arrayBuffer(), { status, headers }];
+			})().finally(() => publishing.delete(key));
+			publishing.set(key, reading);
+		}
+		return new Response(...(await reading));
+	}
+
+	const take = places();
 	let stopping = false;
 	const requests = new Set<Promise<Response>>();
+	/** Finds out who asks, takes their place and answers. Until there is a place
+	 * no body is read and nobody's own question reaches the database: an App must
+	 * be told from a stranger while strangers hold every place of theirs. */
 	async function handle(request: Request): Promise<Response> {
 		const url = new URL(request.url);
+		const { method } = request;
 		if (url.origin !== origin)
 			return new Response("wrong origin", { status: 400, headers: SECURITY });
-		if (url.pathname === "/health" && request.method === "GET")
+		if (url.pathname === "/health" && method === "GET")
 			return json({ service: "stellarc-auth", status: "ready" });
-		// One guard for both surfaces: an unexpected failure is a 503, never a
+		// One guard for every surface: an unexpected failure is a 503, never a
 		// rejected promise (which the HTTP layer would answer with a bare 500).
 		try {
-			if (url.pathname.startsWith("/v1/")) return await v1(request);
-			if (
-				url.pathname === "/api/auth/oauth2/token" &&
-				request.method === "POST"
-			) {
+			if (PUBLISHED.includes(url.pathname) && ["GET", "HEAD"].includes(method))
+				return await published(method, url.pathname);
+			const isToken =
+				url.pathname === "/api/auth/oauth2/token" && method === "POST";
+			const isV1 = url.pathname.startsWith("/v1/");
+			const found: Found = isV1 ? find(method, url.pathname) : { params: {} };
+			const forApp = found.route?.caller === "app";
+			const token = forApp ? await machineToken(request) : undefined;
+			const release = take(
+				isToken
+					? await apps.clientWithSecret(request.headers.get("authorization"))
+					: token?.clientId,
+			);
+			if (!release)
+				// Not recorded, for want of a place, but the same 401 as always: it is
+				// what tells an App to get a new token, and 429 would not.
+				throw forApp && !token
+					? noMachine()
+					: new Refused(429, "capacity", { retry_after: 1 });
+			try {
+				if (isV1) return await v1(request, url.pathname, found, token);
+				if (!isToken) return await issuer.handler(request);
 				const headers = new Headers(request.headers);
 				headers.delete("content-length");
 				headers.delete("transfer-encoding");
+				const body = await bytes(request, FORM_LIMIT, FORM_MILLIS);
 				return await issuer.handler(
 					new Request(request.url, {
-						method: "POST",
+						method,
 						headers,
-						body: new Uint8Array(await bytes(request, TOKEN_BODY_LIMIT)),
+						body: new Uint8Array(body),
 					}),
 				);
+			} finally {
+				release();
 			}
-			return await issuer.handler(request);
 		} catch (error) {
 			return refuse(
 				error instanceof Refused ? error : new Refused(503, "unavailable"),
@@ -526,15 +599,9 @@ export async function stellarcAuthApp(
 	}
 	function handler(request: Request): Promise<Response> {
 		if (stopping) return Promise.resolve(refuse(new Refused(503, "stopping")));
-		if (active >= MAX_ACTIVE)
-			return Promise.resolve(refuse(new Refused(429, "capacity")));
-		active++;
 		const pending = handle(request);
 		requests.add(pending);
-		const done = () => {
-			active--;
-			requests.delete(pending);
-		};
+		const done = () => requests.delete(pending);
 		void pending.then(done, done);
 		return pending;
 	}

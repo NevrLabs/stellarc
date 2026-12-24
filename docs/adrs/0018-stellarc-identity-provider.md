@@ -259,14 +259,17 @@ of Better Auth routes: OIDC and OAuth authorization-server metadata, JWKS,
 `authorize`, `token`, `userinfo` and `get-session`. Everything else under
 Better Auth, sign-up, its own sign-in route and sign-out included, is 404. On
 every route the request URL's origin must equal the configured origin. `/v1`
-bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. At most 64 requests may be in
-flight across the service. The token and sign-in forms are capped at 16 KiB
-and read in 10 s.
+bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. The token and sign-in forms are capped at 16 KiB
+and read in 5 s. At most 32 requests of Apps that have proven who they are may
+be in flight, 24 of them one client's, and 24 of everyone else. Neither share
+lends to the other, so strangers cannot stop the Gateway or the server asking.
+The published documents take no place: all who ask at once share one read.
 
 The browser guards are route-specific. The `/v1` session routes and
 `get-session` require `Sec-Fetch-Site: same-origin`. The `/v1` ones also refuse
 a banned user, and their mutations require an exact `Origin` header. `authorize`
-is forwarded to Better Auth, with Better Auth's own checks. **Sign-in** ([sign-in.ts][sign-in]): an
+answers only page loads (`Sec-Fetch-Dest` and `Sec-Fetch-Mode`, when sent), cannot
+be framed, and is otherwise left to Better Auth's own checks. **Sign-in** ([sign-in.ts][sign-in]): an
 unauthenticated `authorize` redirects to `/v1/sign-in` with its request
 signed by Better Auth. The page posts email, password and that signed request
 back to `/v1/sign-in`, which requires an exact `Origin`, passes only those
@@ -283,7 +286,7 @@ to `auth_audit` as `signin.deny`. Before the password hash, at most 4
 sign-ins run at once and each email has 10 attempts per sliding 15 minutes
 (10,000 emails remembered, per process): 429 with `Retry-After` beyond
 either. Password hashing runs in the request, outside any transaction.
-Better Auth's rate limits do not apply to this server-side call; per-IP and
+Better Auth's rate limits are switched off; per-IP and
 cross-process limits stay open (*Open*: abuse controls).
 
 ### 11. The Gateway as the first relying party
@@ -437,7 +440,7 @@ in at the issuer or a daemon receiving a token. Dotted lines are targets.
 
 | Boundary | What crosses it | Checked by | In source today |
 |---|---|---|---|
-| Browser → issuer | Sign-in form; session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. Sign-in: exact `Origin`, a signed authorize request, three fields only. `/v1` session routes and `get-session`: `Sec-Fetch-Site: same-origin`. On the `/v1` ones also a banned-user refusal and an exact `Origin` for mutations. `authorize`: Better Auth's own checks. | Built, fixture-only: email and password sign-in. Sign-out goes through an App (ADR 0021 §4). |
+| Browser → issuer | Sign-in form; session cookie on the `/v1` management routes and on `get-session`; `authorize` | Issuer: exact request origin on every route. Sign-in: exact `Origin`, a signed authorize request, three fields only. `/v1` session routes and `get-session`: `Sec-Fetch-Site: same-origin`. On the `/v1` ones also a banned-user refusal and an exact `Origin` for mutations. `authorize`: a page load, then Better Auth's own checks. | Built, fixture-only: email and password sign-in. Sign-out goes through an App (ADR 0021 §4). |
 | App → issuer, machine | Client-credentials token | Issuer: signature, `sub` is the calling client, no `sid`, the App's own audience | Built |
 | App → issuer, decision | The user's token or a session key, and an org | Issuer: same client (and audience, for a token), live session row, not banned, member, permissions now | Built |
 | Harness or SDK → Gateway | User token on model and MCP routes, or a static credential | Gateway: signature, issuer, audience, both client claims, `sid`, `jti`, expiry; then the live decision | Built, opt-in |
@@ -612,10 +615,11 @@ Each item ends with what it blocks or gates.
   stored encrypted at rest by Better Auth; client secrets stored HMAC-keyed
   with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either.
   **Gate: public rollout.**
-- **Abuse controls.** Per-client limits on the public auth routes are not
-  designed. The client address behind the ingress is not detected, and Better
-  Auth's rate limits key on the peer address unless an ingress header is
-  named ([README][auth-readme]). **Gate: public rollout.**
+- **Abuse controls.** Strangers cannot use up the places of Apps
+  ([README][auth-readme], *Limits*). The client address behind the ingress is not
+  detected, so nothing is limited per address. Better Auth's own limiter is off:
+  it reads `x-forwarded-for`, and without that header everybody shares one count.
+  **Gate: public rollout.**
 - **Account recovery.** **Gate: public rollout.** MFA and passkeys are
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
