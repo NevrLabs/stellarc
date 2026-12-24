@@ -612,8 +612,9 @@ export function issuerTokens(
 	 * waiting on it, and nobody knows yet who sent the token. So where people
 	 * queue, these wait apart: a flood of made-up tokens takes no one's turn.
 	 * Elsewhere each counts for the name it gives, so that one person's tokens
-	 * leave room for another's, and apart from that person, whose own questions
-	 * a made-up token must not refuse. */
+	 * leave room for another's, and apart from that person: a made-up token must
+	 * not refuse their questions. It can refuse their wait here, for as long as
+	 * the one call takes. */
 	const enterForKeys = (claimed: string | undefined): (() => void) => {
 		if (!limits.queued) {
 			if (claimed === undefined) return enter().release;

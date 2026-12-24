@@ -136,9 +136,11 @@ and its one place at the cap, and a request that ends stops waiting at once.
 While the signing keys are fetched nobody has checked the token yet, so there
 each request counts for the name its token gives, together with the questions that
 person has open: a third is refused, whatever its token, and may simply be sent
-again. It doesn't count against that person's own questions, or anybody could use
-those up by naming them. So for that moment, a few seconds at most, tokens with
-unknown keys can still take more than 2 of the 4.
+again. It doesn't count against questions that need no key fetch, or anybody could
+use those up by naming that person. For that moment, a few seconds at most, two
+things remain possible: tokens with unknown keys can take more than 2 of the 4, and
+two made-up tokens naming a person can get that person's own request refused if it
+needs the keys as well.
 
 The breaker counts one verdict per issuer wait, never per leg. A failure is
 a wait that ended without a decision for an issuer-side reason: a timeout, a
