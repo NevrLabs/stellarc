@@ -527,6 +527,14 @@ await check(async () => {
 					`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL`,
 					`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" SET NOT NULL`,
 				],
+				[
+					`ALTER TABLE "oauthResource" DROP CONSTRAINT auth_token_lifetime`,
+					`ALTER TABLE "oauthResource" ADD CONSTRAINT auth_token_lifetime CHECK ("accessTokenTtl" BETWEEN 60 AND 3600)`,
+				],
+				[
+					"ALTER TABLE auth_app_session_token DROP CONSTRAINT auth_app_session_token_session_id_fkey",
+					"ALTER TABLE auth_app_session_token ADD CONSTRAINT auth_app_session_token_session_id_fkey FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE",
+				],
 			] as const) {
 				await owner.unsafe(weaken);
 				try {

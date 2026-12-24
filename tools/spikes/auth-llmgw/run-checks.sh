@@ -41,6 +41,9 @@ stray=$({
 	grep -rl --include='*.ts' --exclude-dir=node_modules 'check-harness"' apps/stellarc-auth
 } | sort -u | grep -vxF "$(printf '%s\n' "$AUTH"/*-check.ts "$AUTH/check-harness.ts")")
 [ -z "$stray" ] || { echo "not run, name it $AUTH/<area>-check.ts: $stray"; exit 1; }
+# The harness fails a check without cases, so a check without the harness could pass empty.
+bare=$(grep -L 'check-harness"' "$AUTH"/*-check.ts)
+[ -z "$bare" ] || { echo "does not import check-harness: $bare"; exit 1; }
 rows=$(manifest) || exit 1
 for id in "$@"; do
 	[ "$id" = auth-issuer ] || cut -f1 <<<"$rows" | grep -qxF -- "$id" || { echo "no such check: $id"; exit 1; }

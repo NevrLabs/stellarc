@@ -49,8 +49,9 @@ jobs:
           name: playwright-failures
           path: test-results/
 
-  # Every gateway check in tools/spikes/auth-llmgw/split-checks.json, each
-  # PostgreSQL-backed one against its own throwaway PG16 cluster.
+  # Every check in tools/spikes/auth-llmgw/split-checks.json and every
+  # apps/stellarc-auth/src/*-check.ts, each PostgreSQL-backed one against its own
+  # throwaway PG16 cluster.
   gateway-checks:
     runs-on: ubuntu-22.04
     timeout-minutes: 30

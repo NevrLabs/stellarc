@@ -168,9 +168,25 @@ await check(async () => {
 	// The rules about the role itself, whatever the areas say. (The owner
 	// refused above is also refused by an area, so it does not prove these.)
 	const role = `"${roleName}"`;
+	const [here] = await owner`SELECT quote_ident(current_database()) AS name`;
 	for (const [weaken, restore] of [
+		[`ALTER ROLE ${role} SUPERUSER`, `ALTER ROLE ${role} NOSUPERUSER`],
+		[`ALTER ROLE ${role} BYPASSRLS`, `ALTER ROLE ${role} NOBYPASSRLS`],
+		[`ALTER ROLE ${role} REPLICATION`, `ALTER ROLE ${role} NOREPLICATION`],
 		[`ALTER ROLE ${role} CREATEDB`, `ALTER ROLE ${role} NOCREATEDB`],
 		[`ALTER ROLE ${role} CREATEROLE`, `ALTER ROLE ${role} NOCREATEROLE`],
+		[
+			`GRANT CREATE ON DATABASE ${here?.name} TO ${role}`,
+			`REVOKE CREATE ON DATABASE ${here?.name} FROM ${role}`,
+		],
+		[
+			`CREATE TABLE owned(); ALTER TABLE owned OWNER TO ${role}`,
+			"DROP TABLE owned",
+		],
+		[
+			`ALTER ROLE ${role} SET search_path TO pg_catalog, public`,
+			`ALTER ROLE ${role} RESET search_path`,
+		],
 		[`GRANT pg_monitor TO ${role}`, `REVOKE pg_monitor FROM ${role}`],
 		[
 			`GRANT CREATE ON SCHEMA public TO ${role}`,

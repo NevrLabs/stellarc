@@ -368,8 +368,9 @@ export async function stellarcAuthApp(
 			const page = await context.page?.(error);
 			if (page) return page;
 			const refusal = refuse(error);
-			if (error.status === 429)
-				refusal.headers.set("retry-after", String(error.detail?.retry_after));
+			const retryAfter = error.detail?.retry_after;
+			if (error.status === 429 && retryAfter !== undefined)
+				refusal.headers.set("retry-after", String(retryAfter));
 			return refusal;
 		}
 	}

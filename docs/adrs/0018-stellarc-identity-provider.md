@@ -56,11 +56,11 @@ what S1 to S3 already shipped, and are what review should challenge.
 | **catalog** | The permissions an App registered for itself. | `PUT /v1/apps/:app/manifest` |
 | **ceiling** | What an org may ever be granted. No rows means nothing. | `auth_org_ceiling` |
 | **role grant** | What a role name grants in an org. Members hold role names. | `auth_role_grant`, `member.role` |
-| **effective permissions** | Per org: role grants ∩ catalog ∩ ceiling. | `effectivePermissions`, [apps.ts][apps] |
+| **effective permissions** | Per org: role grants ∩ catalog ∩ ceiling. | `effectivePermissions`, [orgs.ts][orgs] |
 | **platform owner** | A member of the pinned platform org with the role `owner`. Provisions Apps and sets ceilings. | `auth_platform` |
 | **user token** | An access token from authorization code + PKCE. Names the user, its session and the App. | [issuer.ts][issuer] |
 | **machine token** | An access token from client credentials. Names the App alone. | [issuer.ts][issuer] |
-| **live decision** | The issuer's answer to "may the holder of this user token act in this org now?": subject, org, permissions in force (possibly none), `expires_at`. | `POST /v1/decisions/authorization`, [main.ts][auth-main] |
+| **live decision** | The issuer's answer to "may the holder of this user token act in this org now?": subject, org, permissions in force (possibly none), `expires_at`. | `POST /v1/decisions/authorization`, [decisions.ts][decisions] |
 | **issuer token** | The Gateway's word for a user token presented to it. | [issuer-tokens.ts][issuer-tokens] |
 | **static credential** | A credential the Gateway issued itself, 43 characters. Not from the issuer. | `gw_credential` |
 | **origin marker** | `gw_principal.origin`: `local`, or `stellarc-auth` for a principal the issuer vouches for. | [store.ts][store] |
@@ -116,7 +116,7 @@ per org.
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
 `auth_role_grant`, `auth_platform`, `auth_audit`), written as plain SQL DDL and
-postgres.js queries ([apps.ts][apps]).
+postgres.js queries ([platform.ts][platform], [apps.ts][apps], [orgs.ts][orgs]).
 
 **Owner and runtime are different database roles.**
 [`src/migrate.ts`][auth-migrate] is owner-only: it creates the registry tables,
@@ -156,7 +156,7 @@ usable at startup (*Open*).
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
 | Set role grants | A platform owner: a store call only | What a role name grants in an org. No HTTP route yet. |
 
-Rules ([apps.ts][apps], [README][auth-readme]):
+Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [README][auth-readme]):
 
 - An App id starts with a lowercase letter and continues with lowercase
   letters, digits and hyphens. `auth`, `platform` and `system` are kept by the
@@ -212,7 +212,7 @@ not prove that the session is live, that the user is still a member, or what is
 allowed now.
 
 The authority is the **live decision**: `POST /v1/decisions/authorization` with
-the App's machine token, the user's token and an org ([main.ts][auth-main]).
+the App's machine token, the user's token and an org ([decisions.ts][decisions]).
 The issuer checks the signature; that the token was issued to the calling
 App's own client and audience; that the session row exists, belongs to that
 user and has not expired; that the user is not banned; and that the user is a
@@ -266,7 +266,7 @@ and read in 10 s.
 The browser guards are route-specific. The `/v1` session routes and
 `get-session` require `Sec-Fetch-Site: same-origin`. The `/v1` ones also refuse
 a banned user, and their mutations require an exact `Origin` header. `authorize`
-is forwarded to Better Auth, with Better Auth's own checks. **Sign-in** ([main.ts][auth-main]): an
+is forwarded to Better Auth, with Better Auth's own checks. **Sign-in** ([sign-in.ts][sign-in]): an
 unauthenticated `authorize` redirects to `/v1/sign-in` with its request
 signed by Better Auth. The page posts email, password and that signed request
 back to `/v1/sign-in`, which requires an exact `Origin`, passes only those
@@ -479,7 +479,7 @@ Each item ends with what it blocks or gates.
   stored lowercased; the password has no line breaks. A
   second owner (roles parsed as the issuer parses them), another org than the
   pinned one and an existing user are refused with nothing written; the runtime role reads
-  `account` and cannot write it ([migrate.ts][auth-migrate]). No public
+  `account` and cannot write it ([issuer.ts][issuer]). No public
   registration. Open: other users and memberships, and one confidential
   client with an exact callback, then catalog, ceiling and role grants, still
   come from the fixture and store calls; the client secret must go to the
@@ -861,6 +861,11 @@ claim; whether it is closed is the reviewer's to judge.
 [r4]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7470413007
 [r5]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7483829747
 [apps]: ../../apps/stellarc-auth/src/apps.ts
+[area]: ../../apps/stellarc-auth/src/area.ts
+[orgs]: ../../apps/stellarc-auth/src/orgs.ts
+[platform]: ../../apps/stellarc-auth/src/platform.ts
+[decisions]: ../../apps/stellarc-auth/src/decisions.ts
+[sign-in]: ../../apps/stellarc-auth/src/sign-in.ts
 [issuer]: ../../apps/stellarc-auth/src/issuer.ts
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts

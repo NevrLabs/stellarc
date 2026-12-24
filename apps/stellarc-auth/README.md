@@ -24,7 +24,7 @@ and issuing a token never activates an app in the kernel registry
 
 ## Adding a feature
 
-Add two files and edit one:
+Add two files, and edit the list and this README:
 
 1. `src/<area>.ts` exports `area`, a plain object of type `Area` (`src/area.ts`).
    Every field is optional:
@@ -33,13 +33,21 @@ Add two files and edit one:
    - `grants`: what the runtime role gets, by table. It cannot read a table that
      no area names, a new Better Auth plugin's included.
    - `assertReady`: throws `unready("<what>")` when the runtime role holds too
-     little or too much, or a rule the database must enforce is gone.
+     little or too much, or a rule the database must enforce is gone. An area with
+     tables needs one: without it the issuer starts on a database that the new
+     migration has not reached, and nothing says so.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
    the runner finds it by name, and fails if a check has another name.
 3. `src/areas.ts`: import the area and put it in the list, after the areas whose
    tables it refers to.
+4. This README: the new tables under Registry and the new routes under Routes,
+   which says that everything it does not list is 404.
+
+Three things are not an area's to add. A Better Auth plugin, or one of its own
+routes, goes in `src/issuer.ts`. A new kind of caller goes in `src/area.ts` and
+`v1()` in `src/main.ts`. So does a path outside `/v1/`.
 
 `main.ts` does the rest for every route, so a new one cannot forget it: an unknown
 path or method is 404, the caller is authenticated, a browser's change needs the
@@ -333,8 +341,11 @@ another email (`platform_owner_exists`) or when the email is an existing
 user (`user_exists`); the owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
+Stop the issuer for every owner migration: it locks tables that requests read, and
+in another order than some of them do, so either could be aborted.
+
 An issuer migrated before app sessions existed needs the owner migration again
-too, with the issuer stopped: it locks a table every sign-in reads. That part is
+too. That part is
 a transaction of its own, after the schema one below; if it fails, run it again. The session cookie has a new name, so everyone signs in once more.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
