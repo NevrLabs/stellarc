@@ -48,6 +48,10 @@ const SHORTCUTS = {
 		1,
 		"the server's database login owns its tables, because it migrates when it starts: there is no runtime role for it",
 	],
+	"owner-pages": [
+		1,
+		"the owner has no pages at Stellarc Auth: the script calls the management routes from their browser",
+	],
 	kaneo: [1, "the server runs without Kaneo (STELLARC_KANEO=off)"],
 	"gateway-console": [
 		1,
@@ -94,7 +98,10 @@ async function step(number: number, run: () => Promise<unknown>) {
 		throw error;
 	}
 	walked.add(number);
-	console.log(`PASS ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`);
+	const short = Object.values(SHORTCUTS).filter(([n]) => n === number).length;
+	console.log(
+		`PASS ${name} (${((Date.now() - began) / 1000).toFixed(1)} s${short ? `, shortcuts: ${short}` : ""})`,
+	);
 }
 
 const REPO = resolve(import.meta.dir, "../..");
@@ -106,12 +113,23 @@ const [APP, AUTH, GATEWAY, TOOL] = ["app", "auth", "gateway", "tool"].map(
 );
 const ORG = "lantern";
 /** Every one is new for this run, and none may turn up in a log. */
-const secrets: string[] = [];
+const secrets = new Set<string>();
 const secret = () => {
 	const value = randomBytes(24).toString("hex");
-	secrets.push(value);
+	secrets.add(value);
 	return value;
 };
+/** Whatever lets someone in and passes the front: OAuth codes, cookies, and the
+ * credentials the services and people send. Shorter ones are flags, like "true". */
+function keepSecrets({ headers }: Request, query: URLSearchParams) {
+	const cookies = (headers.get("cookie") ?? "").split("; ");
+	for (const value of [
+		query.get("code"),
+		headers.get("authorization")?.split(" ")[1],
+		...cookies.map((cookie) => cookie.slice(cookie.indexOf("=") + 1)),
+	])
+		if (value && value.length >= 20) secrets.add(value);
+}
 
 const children: Bun.Subprocess[] = [];
 process.on("exit", () => {
@@ -200,7 +218,6 @@ const token = async (app: App, form: Record<string, string>) => {
 			body: new URLSearchParams({ ...form, resource: app.audience }),
 		}),
 	);
-	secrets.push(access_token);
 	return access_token as string;
 };
 async function registerCatalog(name: string, app: App, permission: string) {
@@ -271,9 +288,7 @@ async function callGateway({ bearer }: Person) {
 	if (response.ok) assert(text.includes("[DONE]"), "a finished completion");
 	return response.status;
 }
-/** The same permission, asked again and again. Not a call: while one call is
- * being closed, the Gateway answers another in that org 503
- * (`terminal_backlog`), and an outage must not look like a refusal. */
+/** The same permission, for asking again and again without running a model. */
 const listModels = async ({ bearer }: Person) =>
 	(
 		await call(`${GATEWAY}/v1/models`, {
@@ -283,10 +298,14 @@ const listModels = async ({ bearer }: Person) =>
 const SHAPE = `/orgs/${ORG}/v1/shape?table=sync_probe&offset=-1`;
 const row = `row ${randomBytes(8).toString("hex")}`;
 
-/** From now on both services must refuse them, within 70 seconds and with
- * exactly this answer: an outage is not a refusal. */
-async function cutOff(person: Person, server: number, gateway: number) {
-	const began = Date.now();
+/** Both services must refuse them within 70 seconds of `since`, with exactly this
+ * answer. A 503 is neither a refusal nor a yes, so it only costs time. */
+async function cutOff(
+	person: Person,
+	since: number,
+	server: number,
+	gateway: number,
+) {
 	const refused = async (
 		name: string,
 		ask: (person: Person) => Promise<number>,
@@ -294,13 +313,17 @@ async function cutOff(person: Person, server: number, gateway: number) {
 	) => {
 		for (;;) {
 			const status = await ask(person);
-			const seconds = Math.round((Date.now() - began) / 1000);
+			const seconds = Math.round((Date.now() - since) / 1000);
+			assert(
+				seconds <= 70,
+				`${name} answers ${person.id} ${status} after ${seconds} s`,
+			);
 			if (status === expected)
 				return console.log(
 					`     ${person.id}: ${name} answers ${status} after ${seconds} s`,
 				);
-			assert.equal(status, 200, `${name}, asked by ${person.id}`);
-			assert(seconds < 70, `${name} still answers ${person.id}`);
+			if (status !== 503)
+				assert.equal(status, 200, `${name}, asked by ${person.id}`);
 			await Bun.sleep(2000);
 		}
 	};
@@ -320,6 +343,21 @@ async function journey() {
 			"127.0.0.1",
 			`${hostname} must be 127.0.0.1 in /etc/hosts (see tests/journey/README.md)`,
 		);
+	}
+	// Something else there could answer for a service that never started.
+	for (const port of [1438, 1439, 3000, 5439, 14443]) {
+		const used = await Bun.connect({
+			hostname: "127.0.0.1",
+			port,
+			socket: { data() {} },
+		}).then(
+			(socket) => {
+				socket.end();
+				return true;
+			},
+			() => false,
+		);
+		assert(!used, `port ${port} is in use (see tests/journey/README.md)`);
 	}
 	execFileSync(
 		"openssl",
@@ -347,7 +385,8 @@ async function journey() {
 			cert: Bun.file(`${root}/cert.pem`),
 		},
 		async fetch(request) {
-			const { origin, pathname, search } = new URL(request.url);
+			const { origin, pathname, search, searchParams } = new URL(request.url);
+			keepSecrets(request, searchParams);
 			if (origin === TOOL) return new Response("Back in your tool.");
 			return fetch(`http://127.0.0.1:${ports[origin]}${pathname}${search}`, {
 				method: request.method,
@@ -363,7 +402,9 @@ async function journey() {
 		port: 0,
 		hostname: "127.0.0.1",
 		async fetch(request) {
-			telemetry += await request.text();
+			// Not `+= await`: that would lose what arrives in the meantime.
+			const text = await request.text();
+			telemetry += text;
 			return Response.json({});
 		},
 	});
@@ -401,8 +442,9 @@ async function journey() {
 		return { id, password: secret(), context, page, cookie: "", bearer: "" };
 	};
 	const owner = await person("owner");
-	/** What the owner's own page at Stellarc Auth would send. */
+	/** What the owner's own page at Stellarc Auth would send, if it had one. */
 	const manage = async (method: string, path: string, body: unknown) => {
+		shortcut("owner-pages");
 		await owner.page.goto(`${AUTH}/health`);
 		const answer = await owner.page.evaluate(
 			async ([method, path, body]) => {
@@ -508,7 +550,7 @@ async function journey() {
 			audience: "https://kernel.stellarc.test",
 			redirects: [`${APP}/auth/callback`],
 		});
-		secrets.push(kernel.client_secret);
+		secrets.add(kernel.client_secret);
 
 		await up(
 			"Stellarc Auth",
@@ -547,7 +589,7 @@ async function journey() {
 			audience: "https://gateway.stellarc.test",
 			redirects: [`${TOOL}/callback`],
 		});
-		secrets.push(gatewayApp.client_secret);
+		secrets.add(gatewayApp.client_secret);
 		await registerCatalog("kernel", kernel, "kernel:shape:read");
 		await registerCatalog("gateway", gatewayApp, "gateway:llm:stream");
 		await up(
@@ -562,20 +604,6 @@ async function journey() {
 				OTEL_EXPORTER_OTLP_ENDPOINT,
 			}),
 			GATEWAY,
-		);
-
-		const connected = await auth`
-			SELECT DISTINCT datname, usename FROM pg_stat_activity
-			WHERE backend_type = 'client backend' AND application_name <> 'journey'
-			ORDER BY datname`;
-		assert.deepEqual(
-			connected.map((c) => `${c.usename} in ${c.datname}`),
-			[
-				"stellarc_auth_runtime in auth",
-				"stellarc_gateway_runtime in gateway",
-				"stellarc_api in kernel",
-			],
-			"each service uses its own database login, and never the owner's",
 		);
 	});
 
@@ -657,7 +685,11 @@ async function journey() {
 				({ name }) => name === "__Host-stellarc",
 			);
 			assert(cookie, "a session cookie");
-			secrets.push(cookie.value);
+			// The session key inside it, which the server sends to Stellarc Auth.
+			const body = Buffer.from(cookie.value.split(".")[0], "base64url");
+			const [, , key] = JSON.parse(body.toString());
+			assert(key.length >= 20, "a session key in the cookie");
+			secrets.add(key);
 			someone.cookie = `${cookie.name}=${cookie.value}`;
 
 			const verifier = secret();
@@ -690,6 +722,21 @@ async function journey() {
 			assert.equal(await readData(someone), 200, `${someone.id}'s data`);
 			assert.equal(await callGateway(someone), 200, `${someone.id}'s call`);
 		}
+
+		// Here, because a service closes connections it has not used for a while.
+		const connected = await auth`
+			SELECT DISTINCT datname, usename FROM pg_stat_activity
+			WHERE backend_type = 'client backend' AND application_name <> 'journey'
+			ORDER BY datname`;
+		assert.deepEqual(
+			connected.map((c) => `${c.usename} in ${c.datname}`),
+			[
+				"stellarc_auth_runtime in auth",
+				"stellarc_gateway_runtime in gateway",
+				"stellarc_api in kernel",
+			],
+			"each service uses its own database login, and never the owner's",
+		);
 	});
 
 	// Both at once: a service may reuse an answer for a minute, and one wait is
@@ -697,11 +744,13 @@ async function journey() {
 	await Promise.all([
 		step(7, async () => {
 			shortcut("take-role");
+			const since = Date.now();
 			await auth`UPDATE member SET role = 'member' WHERE "userId" = 'mira'`;
-			await cutOff(mira, 403, 403);
+			await cutOff(mira, since, 403, 403);
 		}),
 		step(8, async () => {
 			shortcut("leave");
+			const since = Date.now();
 			await auth`DELETE FROM member WHERE "userId" = 'theo'`;
 			await auth`UPDATE "user" SET banned = true WHERE id = 'nadia'`;
 			await omar.page.goto(`${APP}/health`);
@@ -710,10 +759,20 @@ async function journey() {
 			);
 			assert.deepEqual(JSON.parse(ended), { ended: "all" });
 			await Promise.all([
-				cutOff(theo, 403, 403),
-				cutOff(nadia, 401, 403),
-				cutOff(omar, 401, 403),
+				cutOff(theo, since, 403, 403),
+				cutOff(nadia, since, 401, 403),
+				cutOff(omar, since, 401, 403),
 			]);
+			// Her sign-in at Stellarc Auth was still open when she was deactivated.
+			await nadia.page.goto(`${APP}/auth/sign-in?return=/health`);
+			await nadia.page.goto(`${APP}/health`);
+			assert.equal(
+				await nadia.page.evaluate(() =>
+					fetch("/auth/session").then((r) => r.status),
+				),
+				401,
+				"nadia can't get back in without a password either",
+			);
 			await nadia.context.clearCookies();
 			assert.equal(await submitPassword(nadia), 403, "nadia can't sign in");
 			assert.equal(
@@ -732,7 +791,10 @@ async function journey() {
 		.filter((name) => /\.(log|err)$/.test(name))
 		.map((name) => [name, readFileSync(join(root, name), "utf8")]);
 	for (const [where, text] of [...written, ["telemetry", telemetry]])
-		assert(!secrets.some((s) => text.includes(s)), `a secret in ${where}`);
+		for (const value of secrets)
+			assert(!text.includes(value), `a secret in ${where}`);
+	for (const service of ["stellarc-api", "stellarc-gateway"])
+		assert(telemetry.includes(service), `telemetry from ${service}`);
 
 	const unused = Object.keys(SHORTCUTS).filter((name) => !taken.has(name));
 	assert.deepEqual(unused, [], "shortcuts no longer taken: delete their lines");
