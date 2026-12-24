@@ -9,7 +9,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** An issuer that answers each question when told to. A key names its person:
  * `ann`, or `ann/2` for another key of hers. */
-function fixture() {
+function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 	const held: { path: string; answer: (response?: Response) => void }[] = [];
 	const counts: Record<string, number> = {};
 	let hold = true;
@@ -52,6 +52,7 @@ function fixture() {
 			held.push({ path, answer: (response) => resolve(response ?? usual()) });
 			return promise;
 		},
+		options,
 	);
 	return {
 		issuer,
@@ -127,6 +128,26 @@ test("strangers' sign-ins and made-up tokens take no place of people signed in",
 	release();
 	expect(new Set(await Promise.all(people))).toEqual(new Set([200]));
 	await Promise.all([...strangers, ...forged]);
+});
+
+test("a made-up token takes neither a place nor a question of the person it names", async () => {
+	// The Gateway's limits: no line, so a wait for the keys is a question too.
+	const { read, issuer, release } = fixture({
+		limits: { atOnce: 4, queued: 0, perPerson: 2 },
+	});
+	const named: string[] = [];
+	const token = `${part({ alg: "EdDSA", kid: "x" })}.${part({ sub: "ann" })}.x`;
+	const admit = () =>
+		issuer.admit(token, "acme", undefined, (who) => void named.push(who));
+	const forged = [admit(), admit()];
+	expect((await admit()).failure?.status).toBe(503);
+	const ann = [read("ann", "one"), read("ann", "two")];
+	await wait(20);
+	release();
+	expect(await Promise.all(ann)).toEqual([200, 200]);
+	for (const { failure } of await Promise.all(forged))
+		expect(failure?.status).toBe(401);
+	expect(named).toEqual([]);
 });
 
 test("an outage empties the line, and nobody joins it until it is over", async () => {

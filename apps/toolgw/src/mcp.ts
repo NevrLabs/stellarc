@@ -62,6 +62,8 @@ type Invocation = {
 	) => Promise<void>;
 	signal: AbortSignal;
 	requestId: string;
+	/** Whom the sessions count for: one person over all their orgs. */
+	caller: string;
 	actor: string;
 	subject: string;
 	org: string;
@@ -560,7 +562,7 @@ export function mcpGateway(
 	const tools = metaTools.map((tool) => tool.name);
 	const sessions = new Map<
 		string,
-		{ binding: string; actor: string; expires: number }
+		{ binding: string; caller: string; expires: number }
 	>();
 	const layer = McpServer.layerHttp({
 		name: "stellarc-gateway",
@@ -574,10 +576,24 @@ export function mcpGateway(
 		],
 		allowedOrigins: [origin],
 		allowSessionTermination: true,
+		// Effect keeps a table of its own, and when that is full it ends the
+		// longest unused session of anybody. Ours has 1000 at most, so what it
+		// ends is one that ran out here, as long as `end` tells it of the others.
+		maxSessions: 1100,
 		allowSubscriptions: false,
 		registrations,
 	}).pipe(Layer.provideMerge(HttpRouter.layer), Layer.provideMerge(telemetry));
 	const handler = HttpRouter.toWebHandler(layer, { memoMap });
+	/** Ends a session here and in Effect's table. */
+	const end = (id: string) => {
+		sessions.delete(id);
+		return handler.handler(
+			new Request(`${origin}/mcp`, {
+				method: "DELETE",
+				headers: { "mcp-session-id": id },
+			}),
+		);
+	};
 	return {
 		tools,
 		async handler(request: Request, invocation: Invocation) {
@@ -590,8 +606,15 @@ export function mcpGateway(
 			const session = request.headers.get("mcp-session-id");
 			for (const [id, s] of sessions)
 				if (s.expires <= Date.now()) sessions.delete(id);
-			if (session && sessions.get(session)?.binding !== binding)
+			const open = session ? sessions.get(session) : undefined;
+			if (session && open?.binding !== binding)
 				return new Response("session not found", { status: 404 });
+			// Used now, so last in line to go: an hour from here, and behind the
+			// caller's other sessions.
+			if (session && open) {
+				sessions.delete(session);
+				sessions.set(session, { ...open, expires: Date.now() + 3600000 });
+			}
 			if (!session && sessions.size >= 1000)
 				return new Response("session capacity", { status: 429 });
 			if (request.method === "POST") {
@@ -613,14 +636,14 @@ export function mcpGateway(
 			const created = response.headers.get("mcp-session-id");
 			if (created) {
 				// ponytail: 100 of the 1000 per caller, so that one caller cannot
-				// use them up for an hour. Its own oldest goes, and that client
-				// starts a new one, as it does when a session runs out.
-				const { actor } = invocation;
-				const own = [...sessions].filter(([, s]) => s.actor === actor);
-				if (own.length >= 100) sessions.delete(own[0][0]);
+				// use them up. Its own longest unused goes, and that client starts
+				// a new one, as it does when a session runs out.
+				const { caller } = invocation;
+				const own = [...sessions].filter(([, s]) => s.caller === caller);
+				if (own.length >= 100) await end(own[0][0]);
 				sessions.set(created, {
 					binding,
-					actor,
+					caller,
 					expires: Date.now() + 3600000,
 				});
 			}

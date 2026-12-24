@@ -570,8 +570,8 @@ export async function gatewayApp(
 		audit: store.securityEvent,
 	});
 	// ponytail: 8 requests at once. One caller has at most half of them, so one
-	// person's calls never refuse another's, and the routes that read a body
-	// before anyone is known share 2. Raising 8 is a measured change: see the
+	// person's calls never refuse another's, and the sign-in routes, where
+	// nobody is known yet, share 2. Raising 8 is a measured change: see the
 	// memory note below.
 	const places = 8;
 	const callerPlaces = 4;
@@ -776,9 +776,6 @@ export async function gatewayApp(
 	};
 	const signInPath = (path: string) =>
 		path.startsWith("/api/auth/") || path === "/auth/login";
-	/** Routes that read a body before anyone is known. */
-	const readsBeforeAsking = (path: string) =>
-		signInPath(path) || machineDecision.test(path);
 	const approvalId =
 		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 	// Any single path segment matches, so a malformed id takes the same route,
@@ -1098,7 +1095,7 @@ export async function gatewayApp(
 			request.headers.get("x-api-key") ??
 			request.headers.get("cookie");
 		let full: Denied | undefined;
-		if (readsBeforeAsking(url.pathname)) {
+		if (signInPath(url.pathname)) {
 			if (seatsOf("open").length >= openPlaces)
 				full = new RetryDenied(429, "capacity", "1");
 			seat.names.add("open");
@@ -1223,13 +1220,12 @@ export async function gatewayApp(
 					return yield* Effect.tryPromise({
 						try: inRequest(async () => {
 							if (signInPath(url.pathname)) {
-								const data = request.body
-									? await body(request, abort.signal, seat)
-									: undefined;
-								if (abort.signal.aborted)
-									throw new Denied(408, "request_deadline");
+								// No sign-in route uses a body, so none is read: a stranger
+								// who sends one slowly would hold a place meanwhile.
 								const authHeaders = new Headers(request.headers);
 								authHeaders.delete("content-length");
+								authHeaders.delete("content-type");
+								authHeaders.delete("transfer-encoding");
 								let rejectDeadline!: (error: Error) => void;
 								const deadline = new Promise<never>((_, reject) => {
 									rejectDeadline = reject;
@@ -1248,9 +1244,6 @@ export async function gatewayApp(
 												method: request.method,
 												headers: authHeaders,
 												signal: abort.signal,
-												...(data === undefined
-													? {}
-													: { body: JSON.stringify(data) }),
 											}),
 										),
 										deadline,
@@ -1471,9 +1464,9 @@ export async function gatewayApp(
 							}
 							const machine = machineDecision.exec(url.pathname);
 							if (machine) {
-								// Bearer-only, no cookie, no delegation. Everything that can be
-								// judged from the request alone is judged first, so a malformed
-								// request spends no issuer call, no run and no audit row.
+								// Bearer-only, no cookie, no delegation. The caller is known
+								// before the body is read, so a stranger's slow body holds no
+								// place. A malformed body spends no run and no audit row.
 								if (!approvals || request.method !== "POST")
 									return new Response("not_found", { status: 404, headers });
 								if (
@@ -1483,9 +1476,6 @@ export async function gatewayApp(
 									throw new Denied(400, "invalid_request");
 								const bearer = parseBearer(request);
 								if (!bearer) throw new Denied(401, "invalid_credential");
-								const input = await body(request, abort.signal, seat);
-								if (!onlyAction(input, ["cancel", "accept"]))
-									throw new Denied(400, "invalid_action");
 								let who: string | VerifiedIdentity = bearer;
 								if (stellarcAuth && jwtShape.test(bearer)) {
 									who = await admitPerson(
@@ -1500,17 +1490,30 @@ export async function gatewayApp(
 								// Authenticate only (admit=false: no run). Cancel needs the
 								// ordinary caller authority; accept needs the exact grant.
 								// The final decision is decide()'s, under the row lock.
-								const caller = await store.authorize(
-									who,
-									undefined,
-									input.action === "accept" ? "approvals:accept" : "mcp:status",
-									requestId,
-									span.traceId,
-									undefined,
-									false,
-								);
+								const authorized = (action: string) =>
+									store.authorize(
+										who,
+										undefined,
+										action,
+										requestId,
+										span.traceId,
+										undefined,
+										false,
+									);
+								// A credential nobody holds is refused and recorded there.
+								const holder = await store
+									.holder(who)
+									.catch(
+										async () => (await authorized("mcp:status")).principal,
+									);
 								if (typeof who === "string")
-									countFor(seat, `principal:${caller.principal.id}`);
+									countFor(seat, `principal:${holder.id}`);
+								const input = await body(request, abort.signal, seat);
+								if (!onlyAction(input, ["cancel", "accept"]))
+									throw new Denied(400, "invalid_action");
+								const caller = await authorized(
+									input.action === "accept" ? "approvals:accept" : "mcp:status",
+								);
 								await approvals.decide(
 									approvalOf(machine[1]),
 									caller.principal.org,
@@ -1656,6 +1659,10 @@ export async function gatewayApp(
 									trace: span.traceId,
 									// An issuer identity is asked its live decision again.
 									credential: current,
+									caller:
+										typeof credential === "string"
+											? `principal:${decision.principal.id}`
+											: `person:${credential.subject}`,
 									actor: decision.principal.id,
 									subject: decision.subject,
 									org,
@@ -2138,7 +2145,12 @@ export async function gatewayApp(
 									await (finishModelCall ?? finish)(
 										abort.signal.aborted ? "cancelled" : "failed",
 									);
-									if (url.pathname.startsWith("/manage/"))
+									// Being full is no denial: like every such 429, it writes
+									// no audit row.
+									if (
+										url.pathname.startsWith("/manage/") &&
+										error.reason !== "caller_capacity"
+									)
 										await store.securityEvent(
 											"management.deny",
 											"anonymous",

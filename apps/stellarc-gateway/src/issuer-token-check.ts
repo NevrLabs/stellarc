@@ -4769,21 +4769,20 @@ try {
 						),
 						path,
 					);
-				// Two more as nobody, on the routes that read a body before anyone
-				// is known. A third waits for nobody.
-				for (let i = 0; i < 2; i++)
-					waiting.push(
-						await stuck(fair, "/api/auth/sign-out", { origin: gatewayOrigin }),
+				// And as somebody else, by name only: no body is waited for.
+				for (let i = 0; i < 3; i++)
+					assert.equal(
+						(
+							await fair.handler(
+								new Request(`${gatewayOrigin}/api/auth/sign-out`, {
+									method: "POST",
+									headers: { origin: gatewayOrigin },
+									body: slowBody("{}").body,
+								}),
+							)
+						).status,
+						200,
 					);
-				const third = await fair.handler(
-					new Request(`${gatewayOrigin}/auth/login`, {
-						method: "POST",
-						headers: { origin: gatewayOrigin },
-						body: "{}",
-					}),
-				);
-				assert.equal(third.headers.get("retry-after"), "1");
-				await refusal(third, 429, "capacity", "a third sign-in");
 				assert.deepEqual(
 					{
 						calls: calls(),
@@ -4795,7 +4794,7 @@ try {
 					"a refusal for being full asks, sends, runs and records nothing",
 				);
 				// Eight more of their tokens and another person's request arrive
-				// together: six places are held, and none of the eight takes one.
+				// together: four places are held, and none of the eight takes one.
 				const crowded = await Promise.all(
 					Array.from({ length: 8 }, () => mint()),
 				);

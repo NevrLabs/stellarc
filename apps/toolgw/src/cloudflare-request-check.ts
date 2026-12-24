@@ -250,6 +250,7 @@ try {
 				trace,
 				signal: new AbortController().signal,
 				requestId,
+				caller: `principal:${agent}`,
 				actor: agent,
 				subject: agent,
 				org,

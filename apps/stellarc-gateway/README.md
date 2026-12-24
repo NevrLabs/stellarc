@@ -50,21 +50,24 @@ or, for an issuer-token user, by any current share in the org.
 ## Who may use how much at once
 
 The Gateway answers 8 requests at a time; a streamed answer holds its place until
-it ends. One caller never fills it:
+it ends. Once a caller is known, it has at most half:
 
 | What | In all | One caller | Beyond |
 |---|---|---|---|
 | Requests | 8 | 4 | 429 `caller_capacity`, `retry-after: 1`; 429 `capacity` when all 8 are taken |
-| Sign-in (`/api/auth/*`, `/auth/login`) and `POST /v1/approvals/<id>/decide`, which read a body before anyone is known | 2 of the 8 | 2 | 429 `capacity`, `retry-after: 1` |
+| Sign-in (`/api/auth/*`, `/auth/login`), where nobody is known yet | 2 of the 8 | 2 | 429 `capacity`, `retry-after: 1` |
 | Bytes of request bodies, on the routes that take more than 64 KiB | 64 MiB | 32 MiB, one body of the largest size | 429 `body_capacity`, `retry-after: 1` |
 | Questions waiting on stellarc-auth | 4 | 2 | 503 `issuer_unavailable` |
-| MCP sessions, for an hour each | 1000 | 100 | Their own oldest ends; its client starts a new one |
+| MCP sessions, until an hour after their last use | 1000 | 100 | Their own longest unused ends; its client starts a new one |
 
 A caller is the person behind an issuer token, over all their tokens and orgs. An
 agent is a caller of its own, over all its credentials, and so is a local operator
 in the console: someone who is both a person at stellarc-auth and a local operator,
 or who runs agents, counts once for each. A request counts for the credential it
 sent from its first moment, and for the person as soon as the token is verified.
+Until then it does hold a place, so a flood of made-up credentials, or of sign-ins,
+can still get others refused while it lasts. A slow body can't: no sign-in route
+reads one, and every other route checks the credential first.
 None of these refusals asks stellarc-auth anything or opens the breaker. The 429s
 write no audit row; the 503 is recorded as a denied call, like any other. The numbers are constants in `src/main.ts`, per process.
 
@@ -131,8 +134,9 @@ takes neither until the 30 second pause between key fetches is over. Requests
 with the same token and org while its decision is still being fetched share that one call
 and its one place at the cap, and a request that ends stops waiting at once.
 While the signing keys are fetched nobody has checked the token yet, so there
-each request counts for the person its token names: a third at that moment is
-refused, whatever its token, and may simply be sent again.
+each request counts for the name its token gives, apart from what that person
+has open: a third at that moment is refused, whatever its token, and may simply be
+sent again.
 
 The breaker counts one verdict per issuer wait, never per leg. A failure is
 a wait that ended without a decision for an issuer-side reason: a timeout, a

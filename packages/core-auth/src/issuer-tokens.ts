@@ -611,10 +611,13 @@ export function issuerTokens(
 	/** A place while the keys are fetched. That is one call, shared by everyone
 	 * waiting on it, and nobody knows yet who sent the token. So where people
 	 * queue, these wait apart: a flood of made-up tokens takes no one's turn.
-	 * Elsewhere each counts for the person it names, so that one person's
-	 * tokens leave room for another's. */
+	 * Elsewhere each counts for the name it gives, so that one person's tokens
+	 * leave room for another's, and apart from that person, whose own questions
+	 * a made-up token must not refuse. */
 	const enterForKeys = (claimed: string | undefined): (() => void) => {
-		if (!limits.queued) return enter(claimed).release;
+		if (!limits.queued)
+			return enter(claimed === undefined ? claimed : `claimed:${claimed}`)
+				.release;
 		if (probing || Date.now() < openUntil || keyWaits >= limits.queued)
 			throw unavailable();
 		keyWaits++;
@@ -904,9 +907,7 @@ export function issuerTokens(
 			if (typeof kid !== "string" || !kid) throw invalid();
 			const known = keys.jwks()?.keys.some((key) => key.kid === kid);
 			if (!keys.fresh || (!known && !keys.coolingDown)) {
-				const claimed = claimedSubject(token);
-				if (claimed !== undefined) named?.(claimed);
-				releaseKeys = enterForKeys(claimed);
+				releaseKeys = enterForKeys(claimedSubject(token));
 			}
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
 			try {
@@ -992,9 +993,8 @@ export function issuerTokens(
 	}
 
 	return {
-		/** `named` is told whose token it is before anything waits on the
-		 * issuer: who the token says while the keys are fetched, and the
-		 * person once it is verified. It may refuse with `Denied`. */
+		/** `named` is told whose token it is once that is verified, before the
+		 * decision is asked for. It may refuse with `Denied`. */
 		async admit(
 			token: string,
 			orgHeader?: string,
