@@ -55,7 +55,9 @@ assert.deepEqual(answers.map((r) => r.status), [200, 409]);
 ```
 
 It stops every change after its checks and before its commit, so without a lock
-all of them succeed, every time. `during(lock, call, change)` is for a right that
+all of them succeed, every time. A 401 or 403 is written to `auth_audit` too, so
+one that came too early also waits: if the loser gets one, assert its `error` as
+well. `during(lock, call, change)` is for a right that
 is taken away while the call waits for `lock`. Take the lock first and read in
 the next statement: what was read before the wait is old. A change to an org
 takes `lockOrg` (`src/orgs.ts`). A case that hangs ends the file, after printing

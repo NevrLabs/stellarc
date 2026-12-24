@@ -44,7 +44,7 @@ async function stuck() {
 				await tx`LOCK TABLE overlap_seat`;
 				await sql`INSERT INTO overlap_seat(who) VALUES (${"a private value"})`;
 			}),
-		500,
+		1500, // Two new connections first, and less than the lock_timeout.
 	);
 	pass("after-stuck");
 }
@@ -122,7 +122,7 @@ async function cases() {
 		await assert.rejects(
 			overlap<unknown>("overlap_seat", [
 				async () => {
-					await Bun.sleep(1800);
+					await Bun.sleep(3000);
 					sleeping = false;
 				},
 				take(false),
@@ -194,7 +194,7 @@ async function cases() {
 			);
 			const said = await new Response(child.stdout).text();
 			assert.equal(await child.exited, 1, said);
-			assert.match(said, /^FAIL stuck: timed out after 500 ms$/m);
+			assert.match(said, /^FAIL stuck: timed out after 1500 ms$/m);
 			assert.match(
 				said,
 				/^ {2}\d+ waits: INSERT INTO overlap_seat\(who\) VALUES \(\$1\)\n {4}for \d+ \(idle in transaction\): LOCK TABLE overlap_seat$/m,

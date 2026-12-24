@@ -463,8 +463,10 @@ async function whileHeld<T>(
  * `table` wait until every call has done its checks, so without a lock of
  * their own all of them pass. Every audited change writes `auth_audit` last:
  * hold that. For a write by Better Auth, hold its own table (`session`). Fails
- * if a call never waits. At most three, because the issuer has four
- * connections and recording a refusal takes one. */
+ * if a call never waits. A refusal (401 or 403) is recorded there too, so it
+ * waits even if it came too early: check its `error`, not only the status. At
+ * most three calls, because the issuer has four connections and recording a
+ * refusal takes one. */
 export async function overlap<T>(
 	table: string,
 	calls: (() => PromiseLike<T>)[],
@@ -486,8 +488,9 @@ export async function during<T>(
 	const [answer] = await whileHeld(lock, [call], change);
 	return answer;
 }
-/** Who waits for whom, for a case that hangs. On a connection of its own: the
- * others may be what hangs. PostgreSQL keeps `$1` in a statement's text, never
+/** Who waits for whom, in any database of the cluster (some cases make their
+ * own), for a case that hangs. On a connection of its own: the others may be
+ * what hangs. PostgreSQL keeps `$1` in a statement's text, never
  * its value. */
 async function printWaiting() {
 	const sql = postgres(ownerDsn, {
@@ -500,7 +503,7 @@ async function printWaiting() {
 			SELECT w.pid, w.query, b.pid AS by, b.state, b.query AS holder
 			FROM pg_stat_activity w CROSS JOIN unnest(pg_blocking_pids(w.pid)) AS p(pid)
 				LEFT JOIN pg_stat_activity b ON b.pid = p.pid
-			WHERE w.datname = current_database() ORDER BY w.pid, b.pid`;
+			ORDER BY w.pid, b.pid`;
 		const line = (text: unknown) => String(text).replace(/\s+/g, " ").trim();
 		for (const w of waiting)
 			console.log(
