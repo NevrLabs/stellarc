@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer as createTlsServer } from "node:tls";
+import { createServer as createTlsServer, type TlsOptions } from "node:tls";
 import {
 	type App,
 	as,
@@ -60,7 +60,7 @@ const selfSigned = certificate("self", HERE);
  * it accepted. */
 type Manner = {
 	/** The certificate, for TLS from the first byte. */
-	tls?: typeof good;
+	tls?: TlsOptions;
 	/** Or for after STARTTLS, which is offered then. */
 	starttls?: typeof good;
 	noLogin?: boolean;
@@ -79,7 +79,7 @@ async function mailServer(manner: Manner = {}) {
 	const { says = {} } = manner;
 	const listening = async (
 		serve: (socket: Socket) => void,
-		tls?: typeof good,
+		tls?: TlsOptions,
 	) => {
 		const each = (socket: Socket) => {
 			sockets.add(socket);
@@ -281,6 +281,9 @@ await check(async () => {
 			"a query": both(`${url}?tls.rejectUnauthorized=false`),
 			"a hash": both(`${url}#x`),
 			"a path": both(`${url}/x`),
+			"a line break in the password": both(
+				"smtps://mailer:pass\nword@localhost",
+			),
 		})) {
 			const error = await stellarcAuthApp({ ...env, ...settings }).then(
 				async (app) => {
@@ -438,6 +441,8 @@ await check(async () => {
 			["127.0.0.1", server, ""],
 			["127.0.0.1", server, "true"],
 			["127.0.0.2", other, "1"],
+			// A DNS server may say that it is another machine.
+			["localhost", server, "1"],
 		] as const)
 			assert.deepEqual(
 				await sender({
@@ -455,12 +460,28 @@ await check(async () => {
 			{ ok: false, code: "login", smtpStatus: 502 },
 		);
 		assert.deepEqual([...server.mails, ...other.mails], []);
+		// Nor to the wrong port, or to TLS that is no longer safe.
+		const old = { minVersion: "TLSv1", maxVersion: "TLSv1.1" } as const;
+		for (const { port } of [
+			await mailServer(),
+			await mailServer({ tls: { ...good, ...old } }),
+		])
+			assert.deepEqual(
+				await sender({
+					STELLARC_AUTH_SMTP_URL: `smtps://localhost:${port}`,
+					STELLARC_AUTH_MAIL_FROM: FROM,
+				})(message),
+				{ ok: false, code: "tls", smtpStatus: null },
+			);
 	});
 
 	await scenario(
 		"a-server-that-is-silent-or-never-done-is-given-up",
 		async () => {
 			const silent = await mailServer({ instead: () => {} });
+			const hushed = await mailServer({
+				instead: (socket) => void socket.write("220 hello\r\n"),
+			});
 			// Always a little more of the same answer.
 			const slow = await mailServer({
 				instead(socket) {
@@ -485,9 +506,11 @@ await check(async () => {
 							STELLARC_AUTH_MAIL_FROM: FROM,
 						})(message),
 					),
+					timed(sender(loopback(hushed.port))(message)),
 					timed(sender(loopback(slow.port))(message)),
 				]),
 				[
+					{ sent: timeout, seconds: 10 },
 					{ sent: timeout, seconds: 10 },
 					{ sent: timeout, seconds: 10 },
 					{ sent: timeout, seconds: 20 },
@@ -495,7 +518,10 @@ await check(async () => {
 			);
 			// Nor is the connection kept: at most 5 s for a polite end.
 			for (let i = 0; i < 60 && slow.sockets.size; i++) await Bun.sleep(100);
-			assert.equal(slow.sockets.size + silent.sockets.size, 0);
+			assert.equal(
+				slow.sockets.size + silent.sockets.size + hushed.sockets.size,
+				0,
+			);
 		},
 		40_000,
 	);

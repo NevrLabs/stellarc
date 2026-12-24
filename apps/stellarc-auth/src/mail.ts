@@ -41,10 +41,15 @@ function failed(error: unknown): Sent {
 	const status = Number(responseCode);
 	return {
 		ok: false,
-		// OpenSSL's names for a certificate that is not good.
-		code: /CERT|SELF_SIGNED|LEAF_SIGNATURE/.test(String(originalCode))
+		// OpenSSL's names for a certificate that is not good, and for a server
+		// that speaks no TLS here, or only an old one.
+		code: /CERT|SELF_SIGNED|LEAF_SIGNATURE|INVALID_(CA|PURPOSE)/.test(
+			String(originalCode),
+		)
 			? "certificate"
-			: (FAILURES[String(code)] ?? "unknown"),
+			: String(originalCode).startsWith("ERR_SSL_")
+				? "tls"
+				: (FAILURES[String(code)] ?? "unknown"),
 		smtpStatus: status >= 200 && status <= 599 ? status : null,
 	};
 }
@@ -73,6 +78,8 @@ function mailServer(value: string) {
 		const user = decodeURIComponent(url.username);
 		const pass = decodeURIComponent(url.password);
 		if (
+			// Else `URL` takes line breaks and tabs out of a password.
+			!/\s/.test(value) &&
 			(secure || url.protocol === "smtp:") &&
 			/^[A-Za-z0-9.:-]+$/.test(host) &&
 			url.port !== "0" &&
@@ -118,7 +125,9 @@ export function smtp(
 	const plain =
 		!server.secure &&
 		env.STELLARC_AUTH_LOOPBACK_DEV === "1" &&
-		["127.0.0.1", "localhost", "::1"].includes(server.host);
+		// Not `localhost`: nodemailer asks a DNS server for it, which can answer
+		// with another machine.
+		["127.0.0.1", "::1"].includes(server.host);
 	const transport = createTransport({
 		...server,
 		requireTLS: !server.secure && !plain,
@@ -130,7 +139,6 @@ export function smtp(
 		// The default is this machine's own name.
 		name: new URL(origin).hostname,
 		connectionTimeout: STEP_MILLIS,
-		greetingTimeout: STEP_MILLIS,
 		socketTimeout: STEP_MILLIS,
 		disableFileAccess: true,
 		disableUrlAccess: true,
@@ -191,12 +199,11 @@ export const area: Area = {
 					const wait = attempts(userId);
 					if (wait)
 						throw new Refused(429, "mail_test_limited", { retry_after: wait });
+					const mail = testMail(address, name, origin);
 					sending = true;
-					const sent = await send(testMail(address, name, origin)).finally(
-						() => {
-							sending = false;
-						},
-					);
+					const sent = await send(mail).finally(() => {
+						sending = false;
+					});
 					const why = sent.ok
 						? {}
 						: { code: sent.code, smtp_status: sent.smtpStatus };

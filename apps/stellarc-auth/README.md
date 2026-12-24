@@ -295,14 +295,16 @@ make the issuer connect to a host of their choice.
   included: the issuer does not start, and says which, without the value.
 - The certificate is always checked, also under `NODE_TLS_REJECT_UNAUTHORIZED=0`. For
   a private authority, start the issuer with `NODE_EXTRA_CA_CERTS=<file>`. Only with
-  `STELLARC_AUTH_LOOPBACK_DEV=1` does `smtp://` to `localhost`, `127.0.0.1` or `[::1]`
-  go without TLS, for a development mailbox.
-- With a user and password, a server that offers no login gets no mail.
+  `STELLARC_AUTH_LOOPBACK_DEV=1` does `smtp://` to `127.0.0.1` or `[::1]` go without
+  TLS, for a development mailbox; not to `localhost`, which DNS can answer.
+- With a user and password it always logs in, offered or not, and a server that
+  refuses that gets no mail.
 
 `POST /v1/mail/test` proves that it works. It mails the platform owner who asks, at
 the address of their own account, and nobody else: a body that names anything is
 400 `invalid_request`. It waits for the mail server, at most 20 seconds. Then it is
-recorded as `mail.test`, with the result and no address.
+recorded as `mail.test`, with the result and no address. When the database fails in
+between, the answer is 503 and the mail is sent but not recorded.
 
 | Answer | When |
 |---|---|
@@ -312,7 +314,7 @@ recorded as `mail.test`, with the result and no address.
 | 409 `email_undeliverable` | The address ends in `.invalid`, or is not one people can sign in with |
 | 429 `mail_test_busy` | Another test is waiting. One at a time, for everyone, so that a slow mail server never holds more than one of the 8 places of people who are signed in |
 | 429 `mail_test_limited` | An owner's sixth in an hour, failed ones included. Counted in memory, per process: a restart forgets it |
-| 502 `mail_failed` | `code` is `certificate`, `tls` (no STARTTLS, for one), `connection`, `dns`, `timeout`, `login`, `refused` (the sender, the recipient or the message), `protocol` or `unknown`; `smtp_status` is the server's number, or `null`. Its words are not passed on or logged: they can hold the address |
+| 502 `mail_failed` | `code` is `certificate`, `tls` (no STARTTLS, or the wrong port, for example), `connection`, `dns`, `timeout` (the mail may still arrive), `login`, `refused` (the sender, the recipient or the message), `protocol` or `unknown`; `smtp_status` is the server's number, or `null`. Its words are not passed on or logged: they can hold the address |
 
 Mail has no images, links or tracking of its own. Turn click and open tracking off
 at the mail provider too: it rewrites links.
