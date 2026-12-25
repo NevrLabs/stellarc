@@ -39,9 +39,7 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 		const journal = JSON.parse(await readFile(journalPath, "utf8"));
 		// One that is not later than the one before it is skipped (see above).
 		const times = journal.entries.map((e: { when: number }) => e.when);
-		expect(times).toEqual(
-			[...new Set<number>(times)].sort((a, b) => a - b),
-		);
+		expect(times).toEqual([...new Set<number>(times)].sort((a, b) => a - b));
 		journal.entries = journal.entries.filter(
 			(e: { idx: number }) => e.idx <= 77,
 		);

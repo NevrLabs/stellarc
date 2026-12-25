@@ -1,6 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../../database";
+import { runSql } from "../../database/effect-sql";
 import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 
 /**
@@ -17,16 +18,15 @@ export async function requireAccessibleProject(options: {
   userId: string;
   edit?: boolean;
 }) {
-  const [project] = await db
-    .select({ id: schema.projectTable.id })
-    .from(schema.projectTable)
-    .where(
-      and(
-        eq(schema.projectTable.id, options.projectId),
-        eq(schema.projectTable.organizationId, options.organizationId),
-      ),
-    )
-    .limit(1);
+  const [project] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM project
+        WHERE id = ${options.projectId}
+          AND organization_id = ${options.organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!project) {
     throw new HTTPException(404, { message: "Project not found" });
   }
@@ -51,19 +51,15 @@ export async function requireCurrentOrganizationMember(options: {
   organizationId: string;
   userId: string;
 }) {
-  const [membership] = await db
-    .select({ id: schema.organizationMemberTable.id })
-    .from(schema.organizationMemberTable)
-    .where(
-      and(
-        eq(
-          schema.organizationMemberTable.organizationId,
-          options.organizationId,
-        ),
-        eq(schema.organizationMemberTable.userId, options.userId),
-      ),
-    )
-    .limit(1);
+  const [membership] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM organization_member
+        WHERE organization_id = ${options.organizationId}
+          AND user_id = ${options.userId}
+        LIMIT 1`,
+    ),
+  );
   if (!membership) {
     throw new HTTPException(404, { message: "Project not found" });
   }

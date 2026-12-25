@@ -1,16 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  projectMilestoneTable,
-  projectTable,
-  projectTicketTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
-import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 import { findProjectTicket } from "../project-projection";
+import { requireMilestone, requireTicketAccess } from "../ticket-access";
 
 /**
  * Assign/reassign/clear a Project Milestone on an already-scoped Project
@@ -26,79 +20,31 @@ async function assignProjectTicketMilestone(
   projectMilestoneId: string | null,
   userId: string,
 ) {
-  await db.transaction(async (tx) => {
-    const [project] = await tx
-      .select({ organizationId: projectTable.organizationId })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectId))
-      .limit(1);
-    if (!project) {
-      throw new HTTPException(404, { message: "Project not found" });
-    }
+  await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* requireTicketAccess(projectId, taskId, userId);
 
-    const [task] = await tx
-      .select({
-        boardId: taskTable.boardId,
-        boardOrganizationId: boardTable.organizationId,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(eq(taskTable.id, taskId))
-      .limit(1);
-    if (!task) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
+          const [membership] = yield* sql<{ id: string }>`
+            SELECT id FROM project_ticket
+            WHERE project_id = ${projectId} AND task_id = ${taskId}
+            LIMIT 1 FOR UPDATE`;
+          if (!membership)
+            return yield* Effect.fail(
+              new HTTPException(404, { message: "Membership not found" }),
+            );
+          if (projectMilestoneId)
+            yield* requireMilestone(projectId, projectMilestoneId);
 
-    const privilege = await getResourcePrivilege({
-      organizationId: task.boardOrganizationId,
-      resourceType: "board",
-      resourceId: task.boardId,
-      userId,
-    });
-    if (!privilegeAllows(privilege, "edit")) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
-
-    if (project.organizationId !== task.boardOrganizationId) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
-
-    const [membership] = await tx
-      .select({ id: projectTicketTable.id })
-      .from(projectTicketTable)
-      .where(
-        and(
-          eq(projectTicketTable.projectId, projectId),
-          eq(projectTicketTable.taskId, taskId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!membership) {
-      throw new HTTPException(404, { message: "Membership not found" });
-    }
-
-    if (projectMilestoneId) {
-      const [milestone] = await tx
-        .select({ id: projectMilestoneTable.id })
-        .from(projectMilestoneTable)
-        .where(
-          and(
-            eq(projectMilestoneTable.id, projectMilestoneId),
-            eq(projectMilestoneTable.projectId, projectId),
-          ),
-        )
-        .limit(1);
-      if (!milestone) {
-        throw new HTTPException(404, { message: "Project not found" });
-      }
-    }
-
-    await tx
-      .update(projectTicketTable)
-      .set({ projectMilestoneId })
-      .where(eq(projectTicketTable.id, membership.id));
-  });
+          yield* sql`UPDATE project_ticket
+            SET project_milestone_id = ${projectMilestoneId}
+            WHERE id = ${membership.id}`;
+        }),
+      );
+    }),
+  );
 
   // Post-commit: refresh Project/Milestone/Ticket consumers in this org.
   await publishEvent("project.updated", { organizationId, projectId });

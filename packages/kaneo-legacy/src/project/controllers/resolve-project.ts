@@ -1,7 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectSlugAliasTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 import { findProjectById, findProjectBySlug } from "../project-projection";
 
@@ -22,16 +22,16 @@ async function resolveProject(
   let usedSlugAlias = false;
 
   if (!project) {
-    const [alias] = await db
-      .select({ projectId: projectSlugAliasTable.projectId })
-      .from(projectSlugAliasTable)
-      .where(
-        and(
-          eq(projectSlugAliasTable.organizationId, organizationId),
-          sql`lower(${projectSlugAliasTable.slug}) = ${normalized}`,
-        ),
-      )
-      .limit(1);
+    const [alias] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ projectId: string }>`SELECT project_id AS "projectId"
+          FROM project_slug_alias
+          WHERE organization_id = ${organizationId}
+            AND lower(slug) = ${normalized}
+          LIMIT 1`,
+      ),
+    );
     if (alias) {
       project = await findProjectById(organizationId, alias.projectId, userId);
       usedSlugAlias = true;

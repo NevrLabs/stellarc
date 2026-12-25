@@ -3,6 +3,7 @@ import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { activitySchema, boardSchema, taskSchema } from "../schemas";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { isAgentApiKey } from "../utils/require-organization-permission";
 import globalSearch from "./controllers/global-search";
 
 const organizationSchema = v.object({
@@ -50,6 +51,7 @@ const searchResultSchema = v.object({
 const search = new Hono<{
   Variables: {
     userId: string;
+    apiKey?: Parameters<typeof isAgentApiKey>[0];
   };
 }>().get(
   "/",
@@ -116,6 +118,9 @@ const search = new Hono<{
       userEmail,
       type,
       organizationId,
+      onlyOrganizationId: isAgentApiKey(c.get("apiKey"))
+        ? organizationId
+        : undefined,
       boardId,
       limit,
     });
