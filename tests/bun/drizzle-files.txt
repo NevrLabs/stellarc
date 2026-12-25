@@ -8,13 +8,6 @@ packages/kaneo-legacy/src/admin/index.ts
 packages/kaneo-legacy/src/agent/index.ts
 packages/kaneo-legacy/src/ai/index.ts
 packages/kaneo-legacy/src/auth.ts
-packages/kaneo-legacy/src/board/controllers/archive-board.ts
-packages/kaneo-legacy/src/board/controllers/create-board.ts
-packages/kaneo-legacy/src/board/controllers/delete-board.ts
-packages/kaneo-legacy/src/board/controllers/get-board.ts
-packages/kaneo-legacy/src/board/controllers/get-boards.ts
-packages/kaneo-legacy/src/board/controllers/unarchive-board.ts
-packages/kaneo-legacy/src/board/controllers/update-board.ts
 packages/kaneo-legacy/src/column/controllers/create-column.ts
 packages/kaneo-legacy/src/column/controllers/delete-column.ts
 packages/kaneo-legacy/src/column/controllers/get-columns.ts
