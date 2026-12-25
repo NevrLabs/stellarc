@@ -770,3 +770,171 @@ test("K11 a database connection that is lost between two queries of a transactio
 	client.release(true);
 	expect((await getDatabasePool().query("SELECT 1 AS n")).rows[0].n).toBe(1);
 }, 30_000);
+
+test("K12 native ≡ legacy: a label needs its task's board, a default assignee the organization", async () => {
+	await pg`INSERT INTO board (id, name, slug, organization_id, org_privilege)
+		VALUES ('k-look', 'look', 'k-look', ${org}, 'view'), ('k-hidden', 'hidden', 'k-hidden', ${org}, 'none'),
+			('k-open', 'open', 'k-open', ${org}, 'edit')`;
+	await pg`INSERT INTO task (id, board_id, title, number, status)
+		VALUES ('k-tl', 'k-look', 'l', 1, 'to-do'), ('k-th', 'k-hidden', 'h', 1, 'to-do'), ('k-to', 'k-open', 'o', 1, 'to-do')`;
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		VALUES ('k-ll', 'l', '#1', 'k-tl', ${org}), ('k-lh', 'h', '#1', 'k-th', ${org}), ('k-lo', 'o', '#1', NULL, ${org})`;
+	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('k-org', 'K', 'k-org', now())`;
+	await pg`INSERT INTO team (id, name, organization_id, created_at) VALUES ('k-team', 'T', 'k-org', now())`;
+	const answers = (
+		cookie: string,
+		method: string,
+		path: string,
+		body?: object,
+	) =>
+		Promise.all(
+			[nativeBase, legacyBase].map(async (base) => {
+				const res = await fetch(`${base}/api${path}`, {
+					method,
+					headers: { ...json, cookie },
+					body: body && JSON.stringify(body),
+				});
+				return [res.status, (await res.text()).includes("not")];
+			}),
+		);
+	const rows = () =>
+		pg`SELECT id, name, color, task_id FROM label WHERE organization_id = ${org} ORDER BY id`;
+	const before = await rows();
+	for (const [task, label] of [
+		["k-tl", "k-ll"],
+		["k-th", "k-lh"],
+	])
+		for (const [method, path, body] of [
+			[
+				"POST",
+				"/label",
+				{ name: "n", color: "#2", organizationId: org, taskId: task },
+			],
+			["PUT", "/label/k-lo/task", { taskId: task }],
+			["PUT", `/label/${label}/task`, { taskId: "k-to" }],
+			["DELETE", `/label/${label}/task`, undefined],
+			["PUT", `/label/${label}`, { name: "n", color: "#2" }],
+			["DELETE", `/label/${label}`, undefined],
+		] as const)
+			expect(
+				[method, path, await answers(memberCookie, method, path, body)],
+				task,
+			).toEqual([
+				method,
+				path,
+				[
+					[404, true],
+					[404, true],
+				],
+			]);
+	expect(await rows()).toEqual(before);
+	const [stranger] =
+		await pg`INSERT INTO "user" (id, name, email, email_verified)
+		VALUES ('k-stranger', 'S', 'stranger@parity.test', true) RETURNING id`;
+	const settings = {
+		name: "open",
+		icon: "Box",
+		slug: "k-open",
+		description: "",
+		isPublic: false,
+	};
+	for (const target of [
+		{ defaultAssigneeId: stranger.id },
+		{ defaultAssigneeTeamId: "k-team" },
+	])
+		expect(
+			await answers(adminCookie, "PUT", "/board/k-open", {
+				...settings,
+				...target,
+			}),
+		).toEqual([
+			[400, true],
+			[400, true],
+		]);
+	const [open] =
+		await pg`SELECT default_assignee_id, default_assignee_team_id FROM board WHERE id = 'k-open'`;
+	expect(Object.values(open)).toEqual([null, null]);
+	// Who may, still may.
+	expect(
+		await answers(adminCookie, "PUT", "/board/k-open", {
+			...settings,
+			defaultAssigneeId: memberId,
+		}),
+	).toEqual([
+		[200, false],
+		[200, false],
+	]);
+	const change = { name: "h2", color: "#2" };
+	expect(await answers(adminCookie, "PUT", "/label/k-lh", change)).toEqual([
+		[200, false],
+		[200, false],
+	]);
+	// An organization's label takes along only what its caller may edit.
+	expect(await answers(memberCookie, "GET", "/label/k-lh")).toEqual([
+		[404, true],
+		[404, true],
+	]);
+	for (const base of [nativeBase, legacyBase]) {
+		await pg`DELETE FROM label WHERE organization_id = ${org}`;
+		await pg`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
+			('k-1', 'all', '#1', NULL, ${org}), ('k-2', 'all', '#1', 'k-to', ${org}),
+			('k-3', 'all', '#1', 'k-tl', ${org}), ('k-4', 'all', '#1', 'k-th', ${org})`;
+		const ask = (method: string, path: string, body?: object) =>
+			fetch(`${base}/api/label/${path}`, {
+				method,
+				headers: { ...json, cookie: memberCookie },
+				body: body && JSON.stringify(body),
+			});
+		const seen = await (await ask("GET", `organization/${org}`)).json();
+		expect(seen.map((l: { id: string }) => l.id).sort()).toEqual([
+			"k-1",
+			"k-2",
+			"k-3",
+		]);
+		await ask("PUT", "k-1", { name: "both", color: "#2" });
+		expect((await rows()).map((l) => `${l.id} ${l.name}`)).toEqual([
+			"k-1 both",
+			"k-2 both",
+			"k-3 all",
+			"k-4 all",
+		]);
+		await pg`UPDATE label SET name = 'both' WHERE organization_id = ${org}`;
+		expect((await ask("DELETE", "k-1")).status, base).toBe(200);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-3", "k-4"]);
+
+		// Each board has its own grant. A label goes with its copies or stays.
+		await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege) VALUES
+			('k-g1', ${org}, 'board', 'k-look', ${memberId}, 'edit'), ('k-g2', ${org}, 'board', 'k-hidden', ${memberId}, 'view')`;
+		await pg`INSERT INTO label (id, name, color, organization_id) VALUES ('k-1', 'both', '#1', ${org})`;
+		await pg.unsafe(`CREATE FUNCTION k_no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+			CREATE TRIGGER k_no BEFORE DELETE ON label FOR EACH ROW WHEN (OLD.id = 'k-3') EXECUTE FUNCTION k_no()`);
+		expect((await ask("DELETE", "k-1")).status, base).toBe(500);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-1", "k-3", "k-4"]);
+		await pg.unsafe("DROP TRIGGER k_no ON label; DROP FUNCTION k_no()");
+		expect((await ask("DELETE", "k-1")).status, base).toBe(200);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-4"]);
+		await pg`DELETE FROM resource_grant WHERE id IN ('k-g1', 'k-g2')`;
+	}
+
+	// More copies than a query has room for parameters.
+	await pg`INSERT INTO task (id, board_id, title, number, status)
+		SELECT 'k-many-' || n, 'k-open', 'm', n + 10, 'to-do' FROM generate_series(1, 66000) n`;
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		SELECT 'k-many-' || n, 'many', '#1', 'k-many-' || n, ${org} FROM generate_series(1, 66000) n`;
+	await pg`INSERT INTO label (id, name, color, organization_id) VALUES ('k-1', 'many', '#1', ${org})`;
+	for (const [base, name] of [
+		[nativeBase, "more"],
+		[legacyBase, "most"],
+	]) {
+		const res = await fetch(`${base}/api/label/k-1`, {
+			method: "PUT",
+			headers: { ...json, cookie: memberCookie },
+			body: JSON.stringify({ name, color: "#2" }),
+		});
+		expect(res.status, base).toBe(200);
+		expect(
+			await pg`SELECT 1 FROM label WHERE organization_id = ${org} AND name = ${name}`,
+		).toHaveLength(66_001);
+	}
+	await pg`DELETE FROM task WHERE id LIKE 'k-many-%'`;
+}, 60_000);

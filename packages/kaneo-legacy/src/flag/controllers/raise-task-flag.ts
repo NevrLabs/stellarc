@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { findAssigneeName } from "../../task/controllers/find-assignee-name";
 import { TASK_FLAG, type TaskFlagRow } from "../rows";
 
 /**
@@ -35,9 +36,11 @@ async function raiseTaskFlag({
   const [task] = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql<{ id: string; boardId: string }>`
-        SELECT id, board_id AS "boardId" FROM task
-        WHERE id = ${taskId} LIMIT 1`,
+      (sql) => sql<{ id: string; boardId: string; organizationId: string }>`
+        SELECT task.id, task.board_id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId} LIMIT 1`,
     ),
   );
 
@@ -59,6 +62,12 @@ async function raiseTaskFlag({
       message: "Flag type not found on this board",
     });
   }
+
+  await findAssigneeName({
+    userId: targetUserId,
+    teamId: targetTeamId,
+    organizationId: task.organizationId,
+  });
 
   // Don't stack duplicate active flags of the same type at the same target.
   const [existing] = await runSql(

@@ -181,9 +181,11 @@ const MemberRow = Schema.Struct({ role: Schema.String });
 const RoleRow = Schema.Struct({ permission: Schema.String });
 const OrgRow = Schema.Struct({ privilege: Schema.String });
 const BaselineRow = Schema.Struct({
+	id: Schema.String,
 	orgPrivilege: Schema.NullOr(Schema.String),
 });
 const GrantRow = Schema.Struct({
+	boardId: Schema.String,
 	privilege: Schema.String,
 	teamId: Schema.NullOr(Schema.String),
 	userId: Schema.NullOr(Schema.String),
@@ -260,13 +262,15 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 				return yield* new Forbidden({ message: "Insufficient permissions" });
 		});
 
-		/** Effective privilege on one board (getResourcePrivilege, board kind). */
-		const boardPrivilege = Effect.fn("Access.boardPrivilege")(function* (
+		/** Effective privilege on each of these boards (getResourcePrivilege, board
+		 * kind), asked for at once: a list must not take queries for each. */
+		const boardPrivileges = Effect.fn("Access.boardPrivileges")(function* (
 			organizationId: string,
-			boardId: string,
+			boardIds: ReadonlyArray<string>,
 		) {
+			if (!boardIds.length) return () => "none" as Privilege;
 			const me = yield* CurrentUser;
-			const [[member], [org], [board], grants, teams] = yield* Effect.all(
+			const [[member], [org], boards, grants, teams] = yield* Effect.all(
 				[
 					memberships(organizationId, me.userId),
 					decided(
@@ -276,16 +280,18 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 					),
 					decided(
 						BaselineRow,
-						sql`SELECT org_privilege AS "orgPrivilege" FROM board
-							WHERE id = ${boardId} AND organization_id = ${organizationId}
-							LIMIT 1`,
+						sql`SELECT id, org_privilege AS "orgPrivilege" FROM board
+							WHERE id IN ${sql.in(boardIds)}
+								AND organization_id = ${organizationId}`,
 					),
 					decided(
 						GrantRow,
-						sql`SELECT privilege, team_id AS "teamId", user_id AS "userId"
+						sql`SELECT resource_id AS "boardId", privilege,
+								team_id AS "teamId", user_id AS "userId"
 							FROM resource_grant
 							WHERE organization_id = ${organizationId}
-								AND resource_type = 'board' AND resource_id = ${boardId}`,
+								AND resource_type = 'board'
+								AND resource_id IN ${sql.in(boardIds)}`,
 					),
 					decided(
 						IdRow,
@@ -306,23 +312,36 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 				member?.role === "owner" ||
 				member?.role === "admin"
 			)
-				return "manage" as Privilege;
-			if (!member) return "none" as Privilege;
+				return () => "manage" as Privilege;
+			if (!member) return () => "none" as Privilege;
 			const teamIds = new Set(teams.map((team) => team.id));
-			const applicable = grants
-				.filter(
-					(g) =>
-						g.userId === me.userId ||
-						(g.teamId !== null && teamIds.has(g.teamId)),
+			const granted = new Map<string, Privilege>();
+			for (const g of grants) {
+				if (
+					g.userId !== me.userId &&
+					(g.teamId === null || !teamIds.has(g.teamId))
 				)
-				.map((g) => g.privilege as Privilege);
-			if (applicable.length)
-				return applicable.reduce((a, b) => (rank(b) > rank(a) ? b : a));
-			const candidate = board?.orgPrivilege ?? org?.privilege ?? "manage";
-			return (PRIVILEGES as readonly string[]).includes(candidate)
-				? (candidate as Privilege)
-				: "manage";
+					continue;
+				const privilege = g.privilege as Privilege;
+				const best = granted.get(g.boardId);
+				if (!best || rank(privilege) > rank(best))
+					granted.set(g.boardId, privilege);
+			}
+			const baselines = new Map(boards.map((b) => [b.id, b.orgPrivilege]));
+			return (boardId: string): Privilege => {
+				const best = granted.get(boardId);
+				if (best) return best;
+				const candidate = baselines.get(boardId) ?? org?.privilege ?? "manage";
+				return (PRIVILEGES as readonly string[]).includes(candidate)
+					? (candidate as Privilege)
+					: "manage";
+			};
 		});
+
+		const boardPrivilege = (organizationId: string, boardId: string) =>
+			boardPrivileges(organizationId, [boardId]).pipe(
+				Effect.map((privilegeOn) => privilegeOn(boardId)),
+			);
 
 		/** Resolve a board's org, check membership + privilege (fromBoard). */
 		const guardBoard = Effect.fn("Access.guardBoard")(function* (
@@ -384,6 +403,7 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			requireMember,
 			requirePermission,
 			boardPrivilege,
+			boardPrivileges,
 			guardBoard,
 			guardOrg,
 			guardTask,

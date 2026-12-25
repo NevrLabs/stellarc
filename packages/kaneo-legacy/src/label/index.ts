@@ -60,7 +60,10 @@ const label = new Hono<{
     organizationAccess.fromParam(),
     async (c) => {
       const { organizationId } = c.req.valid("param");
-      const labels = await getLabelsByOrganizationId(organizationId);
+      const labels = await getLabelsByOrganizationId(
+        organizationId,
+        c.get("userId"),
+      );
       return c.json(labels);
     },
   )
@@ -122,7 +125,7 @@ const label = new Hono<{
     organizationAccess.fromLabel(),
     async (c) => {
       const { id } = c.req.valid("param");
-      const label = await getLabel(id);
+      const label = await getLabel(id, c.get("userId"));
       return c.json(label);
     },
   )
@@ -206,7 +209,7 @@ const label = new Hono<{
     async (c) => {
       const { id } = c.req.valid("param");
       const { name, color } = c.req.valid("json");
-      const label = await updateLabel(id, name, color);
+      const label = await updateLabel(id, name, color, c.get("userId"));
       return c.json(label);
     },
   )

@@ -6,6 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
+import { shownOfRepos } from "../repo/board-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
@@ -119,13 +120,19 @@ const externalLink = new Hono<{
         ),
       );
 
-      const formattedLinks = links.map(({ integrationType, ...link }) => ({
-        ...link,
-        metadata: link.metadata ? JSON.parse(link.metadata) : null,
-        integration: integrationType
-          ? { id: link.integrationId, type: integrationType }
-          : null,
-      }));
+      const shown = await shownOfRepos(
+        c.get("organizationId"),
+        c.get("userId"),
+      );
+      const formattedLinks = links
+        .filter(shown.link)
+        .map(({ integrationType, ...link }) => ({
+          ...link,
+          metadata: link.metadata ? JSON.parse(link.metadata) : null,
+          integration: integrationType
+            ? { id: link.integrationId, type: integrationType }
+            : null,
+        }));
 
       return c.json(formattedLinks);
     },
@@ -163,14 +170,21 @@ const externalLink = new Hono<{
       // Re-adding a URL the task already carries is a no-op rather than an
       // error: the same link can legitimately arrive from the description and
       // from a manual add, and the user asked for links, not a conflict dialog.
-      const [existing] = await runSql(
+      // One that the caller may not see is not there for them.
+      const same = await runSql(
         Effect.flatMap(
           SqlClient,
           (sql) => sql<ExternalLinkRow>`SELECT ${sql.literal(EXTERNAL_LINK)}
-            FROM external_link WHERE task_id = ${taskId} AND url = ${url}
-            LIMIT 1`,
+            FROM external_link WHERE task_id = ${taskId} AND url = ${url}`,
         ),
       );
+      const existing =
+        same.length > 0
+          ? same.find(
+              (await shownOfRepos(c.get("organizationId"), c.get("userId")))
+                .link,
+            )
+          : undefined;
 
       if (existing) {
         return c.json({

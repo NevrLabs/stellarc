@@ -1670,7 +1670,8 @@ test("B13 a ticket by its key, by an old key and by its id", async () => {
 		VALUES ('a2', 'o1', 'aardvark'), ('a3', 'o2', 'theirs')`;
 	await pg`INSERT INTO board_key_alias (id, organization_id, board_id, key)
 		VALUES ('k3', 'o1', 'b1', 'EINS')`;
-	expect((await get("member", "o1/identity-aliases")).text).toBe(
+	const inventory = await get("owner", "o1/identity-aliases");
+	expect(inventory.text).toBe(
 		JSON.stringify({
 			organization: { currentSlug: "Acme", aliases: ["aardvark", "Old-Acme"] },
 			boards: [
@@ -1690,6 +1691,11 @@ test("B13 a ticket by its key, by an old key and by its id", async () => {
 			],
 		}),
 	);
+	// A board that one may not see is not in it.
+	expect((await get("member", "o1/identity-aliases")).body).toEqual({
+		...inventory.body,
+		boards: inventory.body.boards.slice(1),
+	});
 	expect((await get("root", "none/identity-aliases")).status).toBe(404);
 }, 30_000);
 
@@ -1927,4 +1933,116 @@ test("B17 my flags show no task that I may not read", async () => {
 	await pg`UPDATE task_flag SET target_user_id = 'owner' WHERE id = 'f-1'`;
 	expect(await mine("key")).toEqual(["f-1"]);
 	expect(await mine("agent-key")).toEqual([]);
+}, 30_000);
+
+test("B18 a label of a task changes only for who may edit the task's board", async () => {
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		VALUES ('l-th', 'secret', '#1', 'th', 'o1'), ('l-tl', 'look', '#1', 'tl', 'o1')`;
+	const before = await labels();
+	for (const [task, label] of [
+		["th", "l-th"],
+		["tl", "l-tl"],
+	])
+		for (const [method, path, body] of [
+			[
+				"POST",
+				"",
+				{ name: "n", color: "#2", organizationId: "o1", taskId: task },
+			],
+			// Onto the task, and away from it.
+			["PUT", "/l-org/task", { taskId: task }],
+			["PUT", `/${label}/task`, { taskId: "t2" }],
+			["DELETE", `/${label}/task`, undefined],
+			["PUT", `/${label}`, { name: "n", color: "#2" }],
+			["DELETE", `/${label}`, undefined],
+		] as const) {
+			const got = await call("member", method, `/label${path}`, body);
+			expect([task, method, path, got.status, got.text]).toEqual([
+				task,
+				method,
+				path,
+				404,
+				"Task not found",
+			]);
+		}
+	expect(await labels()).toEqual(before);
+	expect(told).toEqual([]);
+
+	// Who may edit the board, still may.
+	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege)
+		VALUES ('g-look', 'o1', 'board', 'look', 'member', 'edit')`;
+	expect(
+		(await call("member", "PUT", "/label/l-tl", { name: "n", color: "#2" }))
+			.status,
+	).toBe(200);
+	expect((await call("member", "DELETE", "/label/l-tl/task")).status).toBe(200);
+	expect((await call("owner", "DELETE", "/label/l-th")).status).toBe(200);
+}, 30_000);
+
+test("B21 an organization's label is shown and changed with its copies only on boards that one may see and edit", async () => {
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
+		('l-mine', 'shared', '#1', NULL, 'o1'), ('l-c1', 'shared', '#1', 't1', 'o1'),
+		('l-cl', 'shared', '#1', 'tl', 'o1'), ('l-ch', 'shared', '#1', 'th', 'o1')`;
+	const copies = async () =>
+		(await labels()).filter((l) => /^l-(mine|c.) /.test(l));
+	const seen = async (who: Parameters<typeof call>[0]) =>
+		(await call(who, "GET", "/label/organization/o1")).body
+			.map((l: { id: string }) => l.id)
+			.filter((id: string) => /^l-(mine|c.)$/.test(id))
+			.sort();
+	expect(await seen("owner")).toEqual(["l-c1", "l-ch", "l-cl", "l-mine"]);
+	expect(await seen("member")).toEqual(["l-c1", "l-cl", "l-mine"]);
+	expect((await call("member", "GET", "/label/l-cl")).status).toBe(200);
+	expect((await call("member", "GET", "/label/l-ch")).status).toBe(404);
+
+	await call("member", "PUT", "/label/l-mine", { name: "new", color: "#2" });
+	expect(await copies()).toEqual([
+		"l-c1 new #2 t1",
+		"l-ch shared #1 th",
+		"l-cl shared #1 tl",
+		"l-mine new #2 null",
+	]);
+	await pg`UPDATE label SET name = 'new' WHERE id IN ('l-ch', 'l-cl')`;
+	told.length = 0;
+	await call("member", "DELETE", "/label/l-mine");
+	expect(await copies()).toEqual(["l-ch new #1 th", "l-cl new #1 tl"]);
+	expect(told).toHaveLength(1);
+
+	await pg`INSERT INTO label (id, name, color, organization_id) VALUES ('l-mine', 'new', '#1', 'o1')`;
+	await call("owner", "DELETE", "/label/l-mine");
+	expect(await copies()).toEqual([]);
+}, 30_000);
+
+test("B19 a flag is aimed at a member or a team of the board's organization", async () => {
+	for (const [target, text] of [
+		[{ targetUserId: "outsider" }, "User does not belong to the organization"],
+		[{ targetUserId: "none" }, "User does not belong to the organization"],
+		[{ targetTeamId: "team-x" }, "Team does not belong to the organization"],
+	] as const)
+		expect(await raise("member", "t1", target)).toMatchObject({
+			status: 400,
+			text,
+		});
+	expect(await pg`SELECT id FROM task_flag`).toHaveLength(0);
+	expect(told).toEqual([]);
+}, 30_000);
+
+test("B20 a board's default assignee is a member or a team of its organization", async () => {
+	const put = (body: object) =>
+		call("owner", "PUT", "/board/b1", { ...settings, ...body });
+	const before = await stored(["board"]);
+	expect(await put({ defaultAssigneeId: "outsider" })).toMatchObject({
+		status: 400,
+		text: "User does not belong to the organization",
+	});
+	expect(await put({ defaultAssigneeTeamId: "team-x" })).toMatchObject({
+		status: 400,
+		text: "Team does not belong to the organization",
+	});
+	expect(await stored(["board"])).toEqual(before);
+	for (const body of [
+		{ defaultAssigneeId: "member", defaultAssigneeTeamId: null },
+		{ defaultAssigneeId: null, defaultAssigneeTeamId: "child" },
+	])
+		expect((await put(body)).body).toMatchObject(body);
 }, 30_000);

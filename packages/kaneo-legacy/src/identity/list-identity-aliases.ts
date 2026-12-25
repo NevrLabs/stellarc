@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../database/effect-sql";
+import { onVisibleBoards } from "../task/board-access";
 
 export type IdentityAliasInventory = {
   organization: { currentSlug: string; aliases: string[] };
@@ -23,8 +24,10 @@ export type IdentityAliasRepository = {
   ): Promise<Array<{ boardId: string; key: string }>>;
 };
 
+/** The boards are those that the user may see. */
 export async function listIdentityAliases(
   organizationId: string,
+  userId: string,
   repository: IdentityAliasRepository = databaseIdentityAliasRepository,
 ): Promise<IdentityAliasInventory | null> {
   const organization = await repository.findOrganization(organizationId);
@@ -36,12 +39,18 @@ export async function listIdentityAliases(
     repository.listBoardAliases(organization.id),
   ]);
 
+  const visible = await onVisibleBoards(
+    userId,
+    organization.id,
+    boards.map((board) => ({ ...board, boardId: board.id })),
+  );
+
   return {
     organization: {
       currentSlug: organization.slug,
       aliases: aliases.sort((a, b) => a.localeCompare(b)),
     },
-    boards: boards
+    boards: visible
       .map((board) => ({
         boardId: board.id,
         boardName: board.name,

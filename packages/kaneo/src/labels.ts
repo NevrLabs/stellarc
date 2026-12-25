@@ -16,6 +16,7 @@ import {
 	DomainEvents,
 	detach,
 	NotFound,
+	privilegeAllows,
 	sqlDie,
 } from "./kernel";
 import { LABEL, type LabelRow, now } from "./rows";
@@ -53,6 +54,46 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 				FROM task JOIN board ON task.board_id = board.id
 				WHERE task.id = ${taskId} LIMIT 1`.pipe(Effect.map(([t]) => t));
 
+		/** The task of a label, for who may do this with its board. */
+		const taskFor = Effect.fn("Labels.taskFor")(function* (
+			taskId: string,
+			required: "view" | "edit",
+		) {
+			const task = yield* taskWithOrg(taskId);
+			if (
+				!task ||
+				!privilegeAllows(
+					yield* access.boardPrivilege(task.organizationId, task.boardId),
+					required,
+				)
+			)
+				return yield* new NotFound({ message: "Task not found" });
+			return task;
+		});
+		/** The task whose label changes. */
+		const editableTask = (taskId: string) => taskFor(taskId, "edit");
+
+		/** Those of an organization's labels that are its own, or on a task whose
+		 * board the caller may see, or edit. */
+		const labelsOnBoards = Effect.fn("Labels.labelsOnBoards")(function* (
+			organizationId: string,
+			required: "view" | "edit",
+			name?: string,
+		) {
+			const labels = yield* sql<LabelRow & { boardId: string | null }>`
+				SELECT ${columns},
+					(SELECT board_id FROM task WHERE id = label.task_id) AS "boardId"
+				FROM label
+				WHERE label.organization_id = ${organizationId}
+					${name === undefined ? sql`` : sql`AND label.name = ${name}`}`;
+			const on = yield* access.boardPrivileges(organizationId, [
+				...new Set(labels.flatMap((l) => l.boardId ?? [])),
+			]);
+			return labels.filter(
+				(l) => l.boardId === null || privilegeAllows(on(l.boardId), required),
+			);
+		});
+
 		const emit = (event: string, data: unknown) =>
 			Effect.promise(() => ports.publish(event, data)).pipe(
 				Effect.withSpan("Kaneo.publish", { attributes: { event } }),
@@ -77,8 +118,8 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 				"byOrganization",
 				Effect.fn("Labels.byOrganization")(function* ({ params: path }) {
 					yield* access.guardOrg(path.organizationId);
-					return yield* sql<LabelRow>`SELECT ${columns} FROM label
-						WHERE organization_id = ${path.organizationId}`;
+					const labels = yield* labelsOnBoards(path.organizationId, "view");
+					return labels.map(({ boardId: _, ...label }) => label);
 				}, sqlDie),
 			)
 			.handle(
@@ -91,8 +132,8 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					});
 					const { name, color, taskId } = payload;
 					if (taskId) {
-						const task = yield* taskWithOrg(taskId);
-						if (!task || task.organizationId !== organizationId)
+						const task = yield* editableTask(taskId);
+						if (task.organizationId !== organizationId)
 							return yield* new NotFound({ message: "Task not found" });
 						const [inserted] = yield* sql<LabelRow>`INSERT INTO label
 							(id, name, color, task_id, organization_id)
@@ -142,7 +183,9 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 				Effect.fn("Labels.get")(function* ({ params: path }) {
 					yield* access.guardOrg(yield* labelOrg(path.id));
 					// Kaneo returns the row or null (findFirst), never 404, here.
-					return (yield* findLabel(path.id)) ?? null;
+					const label = yield* findLabel(path.id);
+					if (label?.taskId) yield* taskFor(label.taskId, "view");
+					return label ?? null;
 				}, sqlDie),
 			)
 			.handle(
@@ -167,6 +210,9 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						return yield* new BadRequest({
 							message: "Label and task must belong to the same organization",
 						});
+					yield* editableTask(payload.taskId);
+					if (label.taskId && label.taskId !== payload.taskId)
+						yield* editableTask(label.taskId);
 					const [updated] = yield* setTask(path.id, payload.taskId);
 					yield* sync(payload.taskId, updated.name, updated.color);
 					yield* emit("task.label_assigned", {
@@ -197,8 +243,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						return yield* new BadRequest({
 							message: "Label is not assigned to a task",
 						});
-					const task = yield* taskWithOrg(label.taskId);
-					if (!task) return yield* new NotFound({ message: "Task not found" });
+					const task = yield* editableTask(label.taskId);
 					const [updated] = yield* setTask(path.id, null);
 					yield* unsync(label.taskId, label.name, false);
 					yield* emit("task.label_unassigned", {
@@ -226,16 +271,26 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 							const label = yield* findLabel(path.id);
 							if (!label)
 								return yield* new NotFound({ message: "Label not found" });
+							if (label.taskId) yield* editableTask(label.taskId);
+							// An organization's label takes its copies along, on the
+							// tasks whose board the caller may edit.
+							const copies =
+								!label.taskId && label.organizationId
+									? (yield* labelsOnBoards(
+											label.organizationId,
+											"edit",
+											label.name,
+										)).flatMap((l) => (l.taskId ? [l.id] : []))
+									: [];
 							const [updated] = yield* sql<LabelRow>`UPDATE label
 								SET name = ${payload.name}, color = ${payload.color},
 									updated_at = ${now()}
 								WHERE id = ${path.id} RETURNING ${columns}`;
-							if (!label.taskId && label.organizationId)
+							if (copies.length)
 								yield* sql`UPDATE label
 									SET name = ${payload.name}, color = ${payload.color},
 										updated_at = ${now()}
-									WHERE organization_id = ${label.organizationId}
-										AND name = ${label.name} AND task_id IS NOT NULL`;
+									WHERE id = ANY(${copies}) AND task_id IS NOT NULL`;
 							return updated;
 						}),
 					);
@@ -255,9 +310,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					if (!label)
 						return yield* new NotFound({ message: "Label not found" });
 					if (label.taskId) {
-						const task = yield* taskWithOrg(label.taskId);
-						if (!task)
-							return yield* new NotFound({ message: "Task not found" });
+						const task = yield* editableTask(label.taskId);
 						const [deleted] = yield* remove(path.id);
 						if (!deleted)
 							return yield* new NotFound({ message: "Label not found" });
@@ -273,17 +326,23 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						});
 						return deleted;
 					}
-					const [deleted] = yield* remove(path.id);
+					const affected = label.organizationId
+						? (yield* labelsOnBoards(
+								label.organizationId,
+								"edit",
+								label.name,
+							)).filter((l) => l.taskId)
+						: [];
+					const [deleted] = yield* sql.withTransaction(
+						Effect.tap(
+							remove(path.id),
+							() => sql`DELETE FROM label
+								WHERE id = ANY(${affected.map((l) => l.id)})
+									AND task_id IS NOT NULL`,
+						),
+					);
 					if (!deleted)
 						return yield* new NotFound({ message: "Label not found" });
-					const affected = yield* sql<LabelRow & { boardId: string }>`
-						SELECT ${columns}, task.board_id AS "boardId"
-						FROM label JOIN task ON label.task_id = task.id
-						WHERE label.organization_id = ${label.organizationId}
-							AND label.name = ${label.name}`;
-					yield* sql`DELETE FROM label
-						WHERE organization_id = ${label.organizationId}
-							AND name = ${label.name} AND task_id IS NOT NULL`;
 					for (const { boardId, ...l } of affected) {
 						const taskId = l.taskId as string;
 						yield* unsync(taskId, l.name, true);

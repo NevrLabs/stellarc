@@ -4,26 +4,9 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../database/effect-sql";
 import { NOTIFICATION, type NotificationRow } from "../notification/rows";
-import { assertPublicWebhookDestination } from "../plugins/generic-webhook/config";
+import { fetchPublic } from "../utils/assert-public-destination";
 import { PREFERENCE, type PreferenceRow } from "./rows";
 import { decryptSecret } from "./secrets";
-
-const DEFAULT_OUTBOUND_FETCH_TIMEOUT_MS = 15_000;
-
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit & { timeoutMs?: number },
-): Promise<Response> {
-  const timeoutMs = init.timeoutMs ?? DEFAULT_OUTBOUND_FETCH_TIMEOUT_MS;
-  const { timeoutMs: _timeout, ...rest } = init;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...rest, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 type ResolvedNotificationContext = {
   organizationId: string;
@@ -278,10 +261,9 @@ async function sendNtfyNotification(input: {
   body: string;
   clickUrl?: string | null;
 }) {
-  await assertPublicWebhookDestination(input.serverUrl);
-
-  const response = await fetchWithTimeout(
+  const response = await fetchPublic(
     `${input.serverUrl.replace(/\/+$/, "")}/${encodeURIComponent(input.topic)}`,
+    "ntfy",
     {
       method: "POST",
       headers: {
@@ -307,13 +289,12 @@ async function sendGotifyNotification(input: {
   body: string;
   clickUrl?: string | null;
 }) {
-  await assertPublicWebhookDestination(input.serverUrl);
-
   // Gotify expects the app token in the query string; that can surface in logs, proxies, and browser history — factor this into Gotify placement and log handling.
-  const response = await fetchWithTimeout(
+  const response = await fetchPublic(
     `${input.serverUrl.replace(/\/+$/, "")}/message?token=${encodeURIComponent(
       input.token,
     )}`,
+    "Gotify",
     {
       method: "POST",
       headers: {
@@ -351,8 +332,6 @@ async function sendWebhookNotification(input: {
   secret?: string | null;
   payload: Record<string, unknown>;
 }) {
-  await assertPublicWebhookDestination(input.webhookUrl);
-
   const body = JSON.stringify(input.payload);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -364,7 +343,7 @@ async function sendWebhookNotification(input: {
       .digest("hex");
   }
 
-  const response = await fetchWithTimeout(input.webhookUrl, {
+  const response = await fetchPublic(input.webhookUrl, "Webhook", {
     method: "POST",
     headers,
     body,
