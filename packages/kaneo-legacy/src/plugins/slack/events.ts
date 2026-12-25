@@ -1,11 +1,4 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  organizationTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { findTaskOnBoard, findUserName } from "../event-data";
 import type {
   PluginContext,
   TaskCommentCreatedEvent,
@@ -60,36 +53,11 @@ async function getSlackEventData(
   boardId: string,
   userId: string | null,
 ): Promise<SlackEventData | null> {
-  const [taskRow] = await db
-    .select({
-      title: taskTable.title,
-      number: taskTable.number,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      boardName: boardTable.name,
-      boardId: boardTable.id,
-      organizationId: organizationTable.id,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      organizationTable,
-      eq(boardTable.organizationId, organizationTable.id),
-    )
-    .where(and(eq(taskTable.id, taskId), eq(boardTable.id, boardId)))
-    .limit(1);
+  const taskRow = await findTaskOnBoard(taskId, boardId);
 
   if (!taskRow) {
     return null;
   }
-
-  const [user] = userId
-    ? await db
-        .select({ name: userTable.name })
-        .from(userTable)
-        .where(eq(userTable.id, userId))
-        .limit(1)
-    : [];
 
   const clientUrl = process.env.KANEO_CLIENT_URL || "http://localhost:5173";
   const taskUrl = `${clientUrl}/dashboard/organization/${taskRow.organizationId}/board/${taskRow.boardId}/task/${taskId}`;
@@ -99,7 +67,7 @@ async function getSlackEventData(
     taskNumber: taskRow.number,
     boardName: taskRow.boardName,
     taskUrl,
-    actorName: user?.name ?? null,
+    actorName: await findUserName(userId),
     status: taskRow.status,
     priority: taskRow.priority,
   };

@@ -1,17 +1,29 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../database";
-import {
-  boardTable,
-  organizationMemberTable,
-  userNotificationOrgBoardTable,
-  userNotificationOrgRuleTable,
-  userNotificationPreferenceTable,
-} from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { assertPublicWebhookDestination } from "../plugins/generic-webhook/config";
+import { PREFERENCE, type PreferenceRow } from "./rows";
 import { decryptSecret, encryptSecret } from "./secrets";
 
 export type NotificationPreferenceBoardMode = "all" | "selected";
+
+type RuleRow = {
+  id: string;
+  organizationId: string;
+  organizationName: string;
+  isActive: boolean;
+  emailEnabled: boolean;
+  ntfyEnabled: boolean;
+  gotifyEnabled: boolean;
+  webhookEnabled: boolean;
+  boardMode: NotificationPreferenceBoardMode;
+  selectedBoardIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 export type NotificationPreferenceResponse = {
   emailAddress: string | null;
@@ -37,20 +49,7 @@ export type NotificationPreferenceResponse = {
   taskStatusChangeEnabled: boolean;
   dueDateReminderEnabled: boolean;
   dueDateReminderLeadTimeMinutes: number;
-  organizations: Array<{
-    id: string;
-    organizationId: string;
-    organizationName: string;
-    isActive: boolean;
-    emailEnabled: boolean;
-    ntfyEnabled: boolean;
-    gotifyEnabled: boolean;
-    webhookEnabled: boolean;
-    boardMode: NotificationPreferenceBoardMode;
-    selectedBoardIds: string[];
-    createdAt: Date;
-    updatedAt: Date;
-  }>;
+  organizations: RuleRow[];
   createdAt: Date | null;
   updatedAt: Date | null;
 };
@@ -84,12 +83,19 @@ export type UpsertOrganizationRuleInput = {
   selectedBoardIds?: string[];
 };
 
-type OrganizationRuleChannelState = {
-  emailEnabled: boolean;
-  ntfyEnabled: boolean;
-  gotifyEnabled: boolean;
-  webhookEnabled: boolean;
-};
+/** What saving a preference does to one channel of the user's rules. */
+function cascade(
+  column:
+    | "email_enabled"
+    | "ntfy_enabled"
+    | "gotify_enabled"
+    | "webhook_enabled",
+  usable: boolean,
+  before: boolean | undefined,
+) {
+  if (!usable) return { [column]: false };
+  return before ? {} : { [column]: true };
+}
 
 function normalizeOptionalString(value: string | null | undefined) {
   if (typeof value !== "string") {
@@ -120,22 +126,42 @@ async function assertOrganizationMembership(
   userId: string,
   organizationId: string,
 ) {
-  const [membership] = await db
-    .select({ organizationId: organizationMemberTable.organizationId })
-    .from(organizationMemberTable)
-    .where(
-      and(
-        eq(organizationMemberTable.userId, userId),
-        eq(organizationMemberTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [membership] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM organization_member
+        WHERE user_id = ${userId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
 
   if (!membership) {
     throw new HTTPException(403, {
       message: "You don't have access to this organization",
     });
   }
+}
+
+async function findPreference(userId: string) {
+  const [preference] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<PreferenceRow>`SELECT ${sql.literal(PREFERENCE)}
+        FROM user_notification_preference WHERE user_id = ${userId}`,
+    ),
+  );
+  return preference;
+}
+
+async function findRuleId(userId: string, organizationId: string) {
+  const [rule] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`SELECT id FROM user_notification_org_rule
+        WHERE user_id = ${userId} AND organization_id = ${organizationId}`,
+    ),
+  );
+  return rule?.id;
 }
 
 export async function validateBoardSelection(
@@ -148,15 +174,14 @@ export async function validateBoardSelection(
     });
   }
 
-  const boards = await db
-    .select({ id: boardTable.id })
-    .from(boardTable)
-    .where(
-      and(
-        eq(boardTable.organizationId, organizationId),
-        inArray(boardTable.id, selectedBoardIds),
-      ),
-    );
+  const boards = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM board
+        WHERE organization_id = ${organizationId}
+          AND id IN ${sql.in(selectedBoardIds)}`,
+    ),
+  );
 
   if (boards.length !== selectedBoardIds.length) {
     throw new HTTPException(400, {
@@ -169,9 +194,7 @@ export async function getNotificationPreferences(
   userId: string,
   emailAddress: string | null,
 ): Promise<NotificationPreferenceResponse> {
-  const preference = await db.query.userNotificationPreferenceTable.findFirst({
-    where: eq(userNotificationPreferenceTable.userId, userId),
-  });
+  const preference = await findPreference(userId);
 
   const decryptedPreference = preference
     ? {
@@ -182,14 +205,27 @@ export async function getNotificationPreferences(
       }
     : null;
 
-  const rules = await db.query.userNotificationOrgRuleTable.findMany({
-    where: eq(userNotificationOrgRuleTable.userId, userId),
-    with: {
-      organization: true,
-      selectedBoards: true,
-    },
-    orderBy: (table, { asc }) => [asc(table.createdAt)],
-  });
+  const rules = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RuleRow>`SELECT rule.id,
+          rule.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          rule.is_active AS "isActive", rule.email_enabled AS "emailEnabled",
+          rule.ntfy_enabled AS "ntfyEnabled",
+          rule.gotify_enabled AS "gotifyEnabled",
+          rule.webhook_enabled AS "webhookEnabled",
+          CASE rule.board_mode WHEN 'selected' THEN 'selected' ELSE 'all' END
+            AS "boardMode",
+          ARRAY(SELECT board_id FROM user_notification_org_board
+            WHERE org_rule_id = rule.id) AS "selectedBoardIds",
+          rule.created_at AS "createdAt", rule.updated_at AS "updatedAt"
+        FROM user_notification_org_rule rule
+          JOIN organization ON rule.organization_id = organization.id
+        WHERE rule.user_id = ${userId}
+        ORDER BY rule.created_at`,
+    ),
+  );
 
   return {
     emailAddress,
@@ -220,20 +256,7 @@ export async function getNotificationPreferences(
     dueDateReminderEnabled: preference?.dueDateReminderEnabled ?? true,
     dueDateReminderLeadTimeMinutes:
       preference?.dueDateReminderLeadTimeMinutes ?? 1440,
-    organizations: rules.map((rule) => ({
-      id: rule.id,
-      organizationId: rule.organizationId,
-      organizationName: rule.organization.name,
-      isActive: rule.isActive ?? true,
-      emailEnabled: rule.emailEnabled ?? false,
-      ntfyEnabled: rule.ntfyEnabled ?? false,
-      gotifyEnabled: rule.gotifyEnabled ?? false,
-      webhookEnabled: rule.webhookEnabled ?? false,
-      boardMode: rule.boardMode === "selected" ? "selected" : ("all" as const),
-      selectedBoardIds: rule.selectedBoards.map((board) => board.boardId),
-      createdAt: rule.createdAt,
-      updatedAt: rule.updatedAt,
-    })),
+    organizations: [...rules],
     createdAt: preference?.createdAt ?? null,
     updatedAt: preference?.updatedAt ?? null,
   };
@@ -244,9 +267,7 @@ export async function updateNotificationPreferences(
   emailAddress: string | null,
   input: UpdateNotificationPreferenceInput,
 ): Promise<NotificationPreferenceResponse> {
-  const existing = await db.query.userNotificationPreferenceTable.findFirst({
-    where: eq(userNotificationPreferenceTable.userId, userId),
-  });
+  const existing = await findPreference(userId);
 
   const decryptedExisting = existing
     ? {
@@ -290,13 +311,6 @@ export async function updateNotificationPreferences(
     input.gotifyEnabled ?? decryptedExisting?.gotifyEnabled ?? false;
   const webhookEnabled =
     input.webhookEnabled ?? decryptedExisting?.webhookEnabled ?? false;
-
-  const enabledRuleCascade: OrganizationRuleChannelState = {
-    emailEnabled: false,
-    ntfyEnabled: false,
-    gotifyEnabled: false,
-    webhookEnabled: false,
-  };
 
   const shouldValidateNtfy =
     ntfyEnabled ||
@@ -373,132 +387,93 @@ export async function updateNotificationPreferences(
     }
   }
 
+  const storedGotifyToken =
+    input.gotifyToken === undefined
+      ? (existing?.gotifyToken ?? null)
+      : (encryptSecret(gotifyToken) ?? null);
   const data = {
-    userId,
-    emailEnabled,
-    ntfyEnabled,
-    ntfyServerUrl,
-    ntfyTopic,
-    ntfyToken:
+    email_enabled: emailEnabled,
+    ntfy_enabled: ntfyEnabled,
+    ntfy_server_url: ntfyServerUrl ?? null,
+    ntfy_topic: ntfyTopic ?? null,
+    ntfy_token:
       input.ntfyToken === undefined
         ? (existing?.ntfyToken ?? null)
         : (encryptSecret(ntfyToken) ?? null),
-    gotifyEnabled,
-    gotifyServerUrl,
-    gotifyToken:
-      input.gotifyToken === undefined
-        ? (existing?.gotifyToken ?? null)
-        : (encryptSecret(gotifyToken) ?? null),
-    webhookEnabled,
-    webhookUrl,
-    webhookSecret:
+    gotify_enabled: gotifyEnabled,
+    gotify_server_url: gotifyServerUrl ?? null,
+    gotify_token: storedGotifyToken,
+    webhook_enabled: webhookEnabled,
+    webhook_url: webhookUrl ?? null,
+    webhook_secret:
       input.webhookSecret === undefined
         ? (existing?.webhookSecret ?? null)
         : (encryptSecret(webhookSecret) ?? null),
-    taskAssignmentEnabled:
+    task_assignment_enabled:
       input.taskAssignmentEnabled ?? existing?.taskAssignmentEnabled ?? true,
-    taskCommentEnabled:
+    task_comment_enabled:
       input.taskCommentEnabled ?? existing?.taskCommentEnabled ?? true,
-    taskStatusChangeEnabled:
+    task_status_change_enabled:
       input.taskStatusChangeEnabled ??
       existing?.taskStatusChangeEnabled ??
       true,
-    dueDateReminderEnabled:
+    due_date_reminder_enabled:
       input.dueDateReminderEnabled ?? existing?.dueDateReminderEnabled ?? true,
-    dueDateReminderLeadTimeMinutes:
+    due_date_reminder_lead_time_minutes: PgTypes.int4(
       input.dueDateReminderLeadTimeMinutes ??
-      existing?.dueDateReminderLeadTimeMinutes ??
-      1440,
+        existing?.dueDateReminderLeadTimeMinutes ??
+        1440,
+    ),
   };
 
-  if (existing) {
-    await db
-      .update(userNotificationPreferenceTable)
-      .set({
-        ...data,
-        updatedAt: new Date(),
-      })
-      .where(eq(userNotificationPreferenceTable.userId, userId));
-  } else {
-    await db.insert(userNotificationPreferenceTable).values(data);
-  }
+  await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      existing
+        ? sql`UPDATE user_notification_preference SET ${sql.update({
+            ...data,
+            updated_at: PgTypes.timestamp(new Date()),
+          })} WHERE user_id = ${userId}`
+        : sql`INSERT INTO user_notification_preference ${sql.insert({
+            id: createId(),
+            user_id: userId,
+            ...data,
+          })}`,
+    ),
+  );
 
-  const ruleCascade: {
-    emailEnabled?: boolean;
-    ntfyEnabled?: boolean;
-    gotifyEnabled?: boolean;
-    webhookEnabled?: boolean;
-  } = {};
+  // A channel that is off, or not complete, is off in every rule; one that was
+  // just turned on is on in every rule. Otherwise the rules keep what they have.
+  const rules = {
+    ...cascade("email_enabled", emailEnabled, existing?.emailEnabled),
+    ...cascade(
+      "ntfy_enabled",
+      ntfyEnabled && Boolean(ntfyServerUrl && ntfyTopic),
+      existing?.ntfyEnabled,
+    ),
+    ...cascade(
+      "gotify_enabled",
+      gotifyEnabled && Boolean(gotifyServerUrl && storedGotifyToken),
+      existing?.gotifyEnabled,
+    ),
+    ...cascade(
+      "webhook_enabled",
+      webhookEnabled && Boolean(webhookUrl),
+      existing?.webhookEnabled,
+    ),
+  };
 
-  const hadEmailEnabled = decryptedExisting?.emailEnabled ?? false;
-  const hadNtfyEnabled = decryptedExisting?.ntfyEnabled ?? false;
-  const hadGotifyEnabled = decryptedExisting?.gotifyEnabled ?? false;
-  const hadWebhookEnabled = decryptedExisting?.webhookEnabled ?? false;
-
-  if (!emailEnabled) {
-    ruleCascade.emailEnabled = false;
-  }
-
-  if (!ntfyEnabled || !ntfyServerUrl || !ntfyTopic) {
-    ruleCascade.ntfyEnabled = false;
-  }
-
-  if (!gotifyEnabled || !gotifyServerUrl || !data.gotifyToken) {
-    ruleCascade.gotifyEnabled = false;
-  }
-
-  if (!webhookEnabled || !webhookUrl) {
-    ruleCascade.webhookEnabled = false;
-  }
-
-  if (emailEnabled && !hadEmailEnabled && emailAddress) {
-    enabledRuleCascade.emailEnabled = true;
-  }
-
-  if (ntfyEnabled && !hadNtfyEnabled && ntfyServerUrl && ntfyTopic) {
-    enabledRuleCascade.ntfyEnabled = true;
-  }
-
-  if (
-    gotifyEnabled &&
-    !hadGotifyEnabled &&
-    gotifyServerUrl &&
-    data.gotifyToken
-  ) {
-    enabledRuleCascade.gotifyEnabled = true;
-  }
-
-  if (webhookEnabled && !hadWebhookEnabled && webhookUrl) {
-    enabledRuleCascade.webhookEnabled = true;
-  }
-
-  const ruleEnableCascade = Object.fromEntries(
-    Object.entries(enabledRuleCascade).filter(([, value]) => value),
-  ) as Partial<OrganizationRuleChannelState>;
-
-  if (
-    Object.keys(ruleCascade).length > 0 ||
-    Object.keys(ruleEnableCascade).length > 0
-  ) {
-    await db
-      .update(userNotificationOrgRuleTable)
-      .set({
-        ...ruleEnableCascade,
-        ...ruleCascade,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(userNotificationOrgRuleTable.userId, userId),
-          eq(userNotificationOrgRuleTable.isActive, true),
-          or(
-            eq(userNotificationOrgRuleTable.emailEnabled, true),
-            eq(userNotificationOrgRuleTable.ntfyEnabled, true),
-            eq(userNotificationOrgRuleTable.gotifyEnabled, true),
-            eq(userNotificationOrgRuleTable.webhookEnabled, true),
-          ),
-        ),
-      );
+  if (Object.keys(rules).length > 0) {
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`UPDATE user_notification_org_rule SET ${sql.update({
+          ...rules,
+          updated_at: PgTypes.timestamp(new Date()),
+        })} WHERE user_id = ${userId} AND is_active
+          AND (email_enabled OR ntfy_enabled OR gotify_enabled
+            OR webhook_enabled)`,
+      ),
+    );
   }
 
   return getNotificationPreferences(userId, emailAddress);
@@ -516,9 +491,7 @@ export async function upsertOrganizationRule(
     await validateBoardSelection(organizationId, input.selectedBoardIds ?? []);
   }
 
-  const preference = await db.query.userNotificationPreferenceTable.findFirst({
-    where: eq(userNotificationPreferenceTable.userId, userId),
-  });
+  const preference = await findPreference(userId);
 
   if (input.emailEnabled && (!preference?.emailEnabled || !emailAddress)) {
     throw new HTTPException(400, {
@@ -557,66 +530,49 @@ export async function upsertOrganizationRule(
     });
   }
 
-  const existing = await db.query.userNotificationOrgRuleTable.findFirst({
-    where: and(
-      eq(userNotificationOrgRuleTable.userId, userId),
-      eq(userNotificationOrgRuleTable.organizationId, organizationId),
-    ),
-  });
+  const existingId = await findRuleId(userId, organizationId);
+  const orgRuleId = existingId ?? createId();
+  const rule = {
+    is_active: input.isActive,
+    email_enabled: input.emailEnabled,
+    ntfy_enabled: input.ntfyEnabled,
+    gotify_enabled: input.gotifyEnabled,
+    webhook_enabled: input.webhookEnabled,
+    board_mode: input.boardMode,
+  };
+  const [first, ...rest] =
+    input.boardMode === "selected"
+      ? (input.selectedBoardIds ?? []).map((boardId) => ({
+          id: createId(),
+          organization_id: organizationId,
+          org_rule_id: orgRuleId,
+          board_id: boardId,
+        }))
+      : [];
 
-  let ruleId = existing?.id;
-
-  if (existing) {
-    await db
-      .update(userNotificationOrgRuleTable)
-      .set({
-        isActive: input.isActive,
-        emailEnabled: input.emailEnabled,
-        ntfyEnabled: input.ntfyEnabled,
-        gotifyEnabled: input.gotifyEnabled,
-        webhookEnabled: input.webhookEnabled,
-        boardMode: input.boardMode,
-        updatedAt: new Date(),
-      })
-      .where(eq(userNotificationOrgRuleTable.id, existing.id));
-  } else {
-    const [createdRule] = await db
-      .insert(userNotificationOrgRuleTable)
-      .values({
-        userId,
-        organizationId,
-        isActive: input.isActive,
-        emailEnabled: input.emailEnabled,
-        ntfyEnabled: input.ntfyEnabled,
-        gotifyEnabled: input.gotifyEnabled,
-        webhookEnabled: input.webhookEnabled,
-        boardMode: input.boardMode,
-      })
-      .returning({ id: userNotificationOrgRuleTable.id });
-    ruleId = createdRule?.id;
-  }
-
-  if (!ruleId) {
-    throw new HTTPException(500, {
-      message: "Failed to save notification organization rule",
-    });
-  }
-
-  const orgRuleId = ruleId;
-
-  await db
-    .delete(userNotificationOrgBoardTable)
-    .where(eq(userNotificationOrgBoardTable.orgRuleId, orgRuleId));
-
-  if (input.boardMode === "selected") {
-    await db.insert(userNotificationOrgBoardTable).values(
-      (input.selectedBoardIds ?? []).map((boardId) => ({
-        organizationId,
-        orgRuleId,
-        boardId,
-      })),
-    );
-  }
+  await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      if (existingId) {
+        yield* sql`UPDATE user_notification_org_rule SET ${sql.update({
+          ...rule,
+          updated_at: PgTypes.timestamp(new Date()),
+        })} WHERE id = ${existingId}`;
+      } else {
+        yield* sql`INSERT INTO user_notification_org_rule ${sql.insert({
+          id: orgRuleId,
+          user_id: userId,
+          organization_id: organizationId,
+          ...rule,
+        })}`;
+      }
+      yield* sql`
+        DELETE FROM user_notification_org_board WHERE org_rule_id = ${orgRuleId}`;
+      if (first) {
+        yield* sql`INSERT INTO user_notification_org_board ${sql.insert([first, ...rest])}`;
+      }
+    }),
+  );
 
   return getNotificationPreferences(userId, emailAddress);
 }
@@ -628,22 +584,21 @@ export async function deleteOrganizationRule(
 ): Promise<NotificationPreferenceResponse> {
   await assertOrganizationMembership(userId, organizationId);
 
-  const existing = await db.query.userNotificationOrgRuleTable.findFirst({
-    where: and(
-      eq(userNotificationOrgRuleTable.userId, userId),
-      eq(userNotificationOrgRuleTable.organizationId, organizationId),
-    ),
-  });
+  const existingId = await findRuleId(userId, organizationId);
 
-  if (!existing) {
+  if (!existingId) {
     throw new HTTPException(404, {
       message: "Organization notification rule not found",
     });
   }
 
-  await db
-    .delete(userNotificationOrgRuleTable)
-    .where(eq(userNotificationOrgRuleTable.id, existing.id));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`
+        DELETE FROM user_notification_org_rule WHERE id = ${existingId}`,
+    ),
+  );
 
   return getNotificationPreferences(userId, emailAddress);
 }

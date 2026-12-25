@@ -1,35 +1,27 @@
-import { and, between, eq, isNotNull, isNull, or } from "drizzle-orm";
-import db from "../database";
-import {
-  columnTable,
-  integrationTable,
-  taskReminderSentTable,
-  taskTable,
-} from "../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import {
   type GenericWebhookConfig,
   normalizeGenericWebhookConfig,
 } from "../plugins/generic-webhook/config";
 import { sendDueDateReminder } from "../plugins/generic-webhook/events";
 import { REMINDER_WINDOW_MINUTES } from "./reminder-timing";
+import { claimReminder, releaseReminder } from "./sent-reminders";
 
 const MINUTE_MS = 60 * 1000;
 
 export async function checkBoardWebhookReminders(): Promise<void> {
   const now = new Date();
-  const integrations = await db
-    .select({
-      id: integrationTable.id,
-      boardId: integrationTable.boardId,
-      config: integrationTable.config,
-    })
-    .from(integrationTable)
-    .where(
-      and(
-        eq(integrationTable.type, "generic-webhook"),
-        eq(integrationTable.isActive, true),
-      ),
-    );
+  const integrations = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; boardId: string; config: string }>`
+        SELECT id, board_id AS "boardId", config
+        FROM integration WHERE type = 'generic-webhook' AND is_active`,
+    ),
+  );
 
   for (const integration of integrations) {
     try {
@@ -44,41 +36,25 @@ export async function checkBoardWebhookReminders(): Promise<void> {
         windowEnd.getTime() - REMINDER_WINDOW_MINUTES * MINUTE_MS,
       );
       const reminderType = `generic_webhook:${integration.id}`;
-      const tasks = await db
-        .select({ id: taskTable.id, dueDate: taskTable.dueDate })
-        .from(taskTable)
-        .leftJoin(columnTable, eq(taskTable.columnId, columnTable.id))
-        .leftJoin(
-          taskReminderSentTable,
-          and(
-            eq(taskReminderSentTable.taskId, taskTable.id),
-            eq(taskReminderSentTable.reminderType, reminderType),
-          ),
-        )
-        .where(
-          and(
-            eq(taskTable.boardId, integration.boardId),
-            isNotNull(taskTable.dueDate),
-            between(taskTable.dueDate, windowStart, windowEnd),
-            isNull(taskReminderSentTable.id),
-            or(isNull(columnTable.isFinal), eq(columnTable.isFinal, false)),
-          ),
-        );
+      const tasks = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string; dueDate: Date }>`
+            SELECT task.id, task.due_date AS "dueDate"
+            FROM task LEFT JOIN "column" ON task.column_id = "column".id
+            WHERE task.board_id = ${integration.boardId}
+              AND task.due_date BETWEEN ${PgTypes.timestamp(windowStart)}
+                AND ${PgTypes.timestamp(windowEnd)}
+              AND NOT EXISTS (SELECT 1 FROM task_reminder_sent sent
+                WHERE sent.task_id = task.id
+                  AND sent.reminder_type = ${reminderType})
+              AND "column".is_final IS NOT TRUE`,
+        ),
+      );
 
       for (const task of tasks) {
-        if (!task.dueDate) continue;
-
-        const [sentRecord] = await db
-          .insert(taskReminderSentTable)
-          .values({ taskId: task.id, reminderType })
-          .onConflictDoNothing({
-            target: [
-              taskReminderSentTable.taskId,
-              taskReminderSentTable.reminderType,
-            ],
-          })
-          .returning({ id: taskReminderSentTable.id });
-        if (!sentRecord) continue;
+        const sentId = await claimReminder(task.id, reminderType);
+        if (!sentId) continue;
 
         const delivered = await sendDueDateReminder(
           config,
@@ -89,9 +65,7 @@ export async function checkBoardWebhookReminders(): Promise<void> {
         );
 
         if (!delivered) {
-          await db
-            .delete(taskReminderSentTable)
-            .where(eq(taskReminderSentTable.id, sentRecord.id));
+          await releaseReminder(sentId);
         }
       }
     } catch (error) {

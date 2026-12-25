@@ -1,75 +1,45 @@
-import { and, eq } from "drizzle-orm";
-import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { activityTable, taskTable } from "../../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { deleteOrphanedAssets } from "../../storage/cleanup-assets";
+import { ACTIVITY, type ActivityRow } from "../rows";
+import { findBoardId, findOwnComment, notTheAuthor } from "./find-own-comment";
 
 async function updateComment(userId: string, id: string, content: string) {
-  const [existing] = await db
-    .select({
-      id: activityTable.id,
-      content: activityTable.content,
-      editHistory: activityTable.editHistory,
-      taskId: activityTable.taskId,
-    })
-    .from(activityTable)
-    .where(
-      and(
-        eq(activityTable.id, id),
-        eq(activityTable.userId, userId),
-        eq(activityTable.type, "comment"),
-      ),
-    )
-    .limit(1);
+  const existing = await findOwnComment(userId, id);
 
-  if (!existing) {
-    throw new HTTPException(404, {
-      message: "Comment not found or you are not the author",
-    });
-  }
+  const editHistory =
+    existing.content === content
+      ? existing.editHistory
+      : [
+          ...existing.editHistory,
+          {
+            content: existing.content ?? "",
+            editedAt: new Date().toISOString(),
+            userId,
+          },
+        ];
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActivityRow>`UPDATE activity
+        SET content = ${content}, edit_history = ${PgTypes.jsonb(editHistory)},
+          updated_at = ${PgTypes.timestamp(new Date())}
+        WHERE id = ${id} AND user_id = ${userId} AND type = 'comment'
+        RETURNING ${sql.literal(ACTIVITY)}`,
+    ),
+  );
 
-  const [updated] = await db
-    .update(activityTable)
-    .set({
-      content,
-      editHistory:
-        existing.content === content
-          ? existing.editHistory
-          : [
-              ...existing.editHistory,
-              {
-                content: existing.content ?? "",
-                editedAt: new Date().toISOString(),
-                userId,
-              },
-            ],
-    })
-    .where(
-      and(
-        eq(activityTable.id, id),
-        eq(activityTable.userId, userId),
-        eq(activityTable.type, "comment"),
-      ),
-    )
-    .returning();
+  if (!updated) throw notTheAuthor();
 
-  if (!updated) {
-    throw new HTTPException(404, {
-      message: "Comment not found or you are not the author",
-    });
-  }
+  const boardId = await findBoardId(updated.taskId);
 
-  const [task] = await db
-    .select({ boardId: taskTable.boardId })
-    .from(taskTable)
-    .where(eq(taskTable.id, updated.taskId))
-    .limit(1);
-
-  if (task) {
+  if (boardId) {
     await publishEvent("comment.updated", {
       ...updated,
-      boardId: task.boardId,
+      boardId,
       userId,
     });
   }

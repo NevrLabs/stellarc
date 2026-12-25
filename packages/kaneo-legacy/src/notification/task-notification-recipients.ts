@@ -1,17 +1,14 @@
-import { and, eq, ne } from "drizzle-orm";
-import db from "../database";
-import {
-  activityTable,
-  boardTable,
-  organizationMemberTable,
-  taskFollowerTable,
-  taskTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 
 /**
  * Users with a durable relationship to a ticket. Creation is canonicalized in
  * activity rather than duplicated in the task row; this intentionally matches
  * the "created" relation in My Tasks.
+ *
+ * Some of them may have left the organization or lost the board since:
+ * `createNotification` asks that of everybody it is called for.
  */
 export async function getTaskNotificationRecipientIds({
   taskId,
@@ -19,55 +16,30 @@ export async function getTaskNotificationRecipientIds({
   directUserIds = [],
 }: {
   taskId: string;
-  actorId: string;
+  actorId: string | null;
   directUserIds?: Array<string | null | undefined>;
 }) {
-  const [taskRows, activityUsers, followerRows] = await Promise.all([
-    db
-      .select({ assigneeId: taskTable.userId })
-      .from(taskTable)
-      .where(eq(taskTable.id, taskId))
-      .limit(1),
-    db
-      .selectDistinct({ userId: activityTable.userId })
-      .from(activityTable)
-      .innerJoin(taskTable, eq(activityTable.taskId, taskTable.id))
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .innerJoin(
-        organizationMemberTable,
-        and(
-          eq(organizationMemberTable.organizationId, boardTable.organizationId),
-          eq(organizationMemberTable.userId, activityTable.userId),
-        ),
-      )
-      .where(
-        and(
-          eq(activityTable.taskId, taskId),
-          ne(activityTable.userId, actorId),
-        ),
-      ),
-    // KFL-339: explicit followers. Gated on org membership for the same reason
-    // participants are — a user who lost access must stop receiving mail even
-    // if their follow row survives.
-    db
-      .selectDistinct({ userId: taskFollowerTable.userId })
-      .from(taskFollowerTable)
-      .innerJoin(taskTable, eq(taskFollowerTable.taskId, taskTable.id))
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .innerJoin(
-        organizationMemberTable,
-        and(
-          eq(organizationMemberTable.organizationId, boardTable.organizationId),
-          eq(organizationMemberTable.userId, taskFollowerTable.userId),
-        ),
-      )
-      .where(eq(taskFollowerTable.taskId, taskId)),
-  ]);
+  type UserRow = { userId: string | null };
+  const [taskRows, activityUsers, followerRows] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      Effect.all([
+        sql<UserRow>`
+          SELECT assignee_id AS "userId" FROM task WHERE id = ${taskId}`,
+        // GitHub and Gitea change a task without an actor: NULL here, so that
+        // only its assignee and its followers hear of it.
+        sql<UserRow>`SELECT DISTINCT user_id AS "userId"
+          FROM activity WHERE task_id = ${taskId} AND user_id <> ${actorId}`,
+        // KFL-339: explicit followers.
+        sql<UserRow>`
+          SELECT user_id AS "userId" FROM task_follower WHERE task_id = ${taskId}`,
+      ]),
+    ),
+  );
 
   const task = taskRows[0];
   return mergeTaskNotificationRecipientIds({
     actorId,
-    assigneeId: task?.assigneeId,
+    assigneeId: task?.userId,
     participantIds: activityUsers.map((row) => row.userId),
     followerIds: followerRows.map((row) => row.userId),
     directUserIds,
@@ -91,7 +63,7 @@ export function mergeTaskNotificationRecipientIds({
   directUserIds,
   followerIds = [],
 }: {
-  actorId: string;
+  actorId: string | null;
   assigneeId?: string | null;
   participantIds: Array<string | null | undefined>;
   directUserIds: Array<string | null | undefined>;
@@ -107,22 +79,25 @@ export function mergeTaskNotificationRecipientIds({
       (id): id is string => Boolean(id),
     ),
   );
-  recipients.delete(actorId);
+  if (actorId) recipients.delete(actorId);
   return Array.from(recipients);
 }
 
 export async function getTaskNotificationContext(taskId: string) {
-  const [task] = await db
-    .select({
-      title: taskTable.title,
-      number: taskTable.number,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        title: string;
+        number: number | null;
+        boardId: string;
+        organizationId: string;
+      }>`SELECT task.title, task.number, task.board_id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId}`,
+    ),
+  );
 
   return task ?? null;
 }

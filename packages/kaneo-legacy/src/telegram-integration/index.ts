@@ -1,11 +1,14 @@
-import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { integrationTable } from "../database/schema";
 import { publishEvent } from "../events";
+import {
+  deleteIntegration,
+  findIntegration,
+  saveIntegration,
+  updateIntegration,
+} from "../plugins/integration-rows";
 import {
   normalizeTelegramConfig,
   telegramEventsSchema,
@@ -126,29 +129,9 @@ telegramIntegration
         });
       }
 
-      const priorIntegration = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "telegram"),
-        ),
-        columns: { id: true },
-      });
+      const priorIntegration = await findIntegration(boardId, "telegram");
 
-      await db
-        .insert(integrationTable)
-        .values({
-          boardId,
-          type: "telegram",
-          config: JSON.stringify(config),
-          isActive: true,
-        })
-        .onConflictDoUpdate({
-          target: [integrationTable.boardId, integrationTable.type],
-          set: {
-            config: JSON.stringify(config),
-            updatedAt: new Date(),
-          },
-        });
+      await saveIntegration(boardId, "telegram", config, { activate: false });
 
       const integration = await getTelegramIntegration(boardId);
       if (!integration) {
@@ -195,12 +178,7 @@ telegramIntegration
       const { boardId } = c.req.valid("param");
       const body = c.req.valid("json");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "telegram"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "telegram");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -232,14 +210,10 @@ telegramIntegration
         });
       }
 
-      await db
-        .update(integrationTable)
-        .set({
-          config: JSON.stringify(nextConfig),
-          isActive: resolvedIsActive,
-          updatedAt: new Date(),
-        })
-        .where(eq(integrationTable.id, existing.id));
+      await updateIntegration(existing.id, {
+        config: nextConfig,
+        isActive: resolvedIsActive,
+      });
 
       const integration = await getTelegramIntegration(boardId);
       if (!integration) {
@@ -283,12 +257,7 @@ telegramIntegration
     async (c) => {
       const { boardId } = c.req.valid("param");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "telegram"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "telegram");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -296,9 +265,7 @@ telegramIntegration
         });
       }
 
-      await db
-        .delete(integrationTable)
-        .where(eq(integrationTable.id, existing.id));
+      await deleteIntegration(existing.id);
 
       const apiKey = c.get("apiKey");
       safePublishIntegrationEvent("integration.deleted", {

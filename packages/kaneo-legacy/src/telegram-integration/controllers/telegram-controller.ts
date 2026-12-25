@@ -1,8 +1,6 @@
-import { and, eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import * as v from "valibot";
-import db from "../../database";
-import { integrationTable } from "../../database/schema";
+import { findIntegration } from "../../plugins/integration-rows";
 import {
   defaultTelegramEvents,
   normalizeTelegramConfig,
@@ -133,12 +131,7 @@ export function toResponse(integration: TelegramIntegrationRecord) {
 }
 
 export async function getTelegramIntegration(boardId: string) {
-  const integration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "telegram"),
-    ),
-  });
+  const integration = await findIntegration(boardId, "telegram");
 
   if (!integration) {
     return null;

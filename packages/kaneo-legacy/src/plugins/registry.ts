@@ -1,11 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
-import db from "../database";
-import {
-  externalLinkTable,
-  integrationTable,
-  taskRepoItemLinkTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import { subscribeToEvent } from "../events";
+import type { IntegrationRow } from "./integration-rows";
 import type {
   IntegrationPlugin,
   PluginContext,
@@ -259,16 +256,20 @@ export function getPlugin(type: string): IntegrationPlugin | undefined {
   return plugins.get(type);
 }
 
+type ActiveIntegration = Pick<
+  IntegrationRow,
+  "id" | "boardId" | "type" | "config"
+>;
+
 async function getActiveIntegrations(boardId: string) {
-  return db.query.integrationTable.findMany({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.isActive, true),
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActiveIntegration>`
+        SELECT id, board_id AS "boardId", type, config
+        FROM integration WHERE board_id = ${boardId} AND is_active`,
     ),
-    with: {
-      board: true,
-    },
-  });
+  );
 }
 
 /**
@@ -290,43 +291,24 @@ export async function resolveIntegrationsForTask(
 ) {
   const boardIntegrations = await getActiveIntegrations(boardId);
 
-  const [follower] = await db
-    .select({ id: taskRepoItemLinkTable.id })
-    .from(taskRepoItemLinkTable)
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.taskId, taskId),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-      ),
-    )
-    .limit(1);
-
-  // Only followed tasks reach outside their own board.
-  if (!follower) return boardIntegrations;
-
-  const linkedIntegrationIds = await db
-    .select({ integrationId: externalLinkTable.integrationId })
-    .from(externalLinkTable)
-    .where(eq(externalLinkTable.taskId, taskId));
-
-  const seen = new Set(boardIntegrations.map((row) => row.id));
-  const missing = linkedIntegrationIds
-    .map((row) => row.integrationId)
-    // #265: manual resource links have a null integrationId; the guard already
-    // drops them, it just has to accept null as an input now.
-    .filter((id): id is string => Boolean(id) && !seen.has(id as string));
-
-  if (missing.length === 0) return boardIntegrations;
-
-  const followedIntegrations = await db.query.integrationTable.findMany({
-    where: and(
-      inArray(integrationTable.id, missing),
-      eq(integrationTable.isActive, true),
+  // Only followed tasks reach outside their own board, and none outside their
+  // organization: a task keeps its links when it moves to another one.
+  const followedIntegrations = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActiveIntegration>`
+        SELECT integration.id, integration.board_id AS "boardId",
+          integration.type, integration.config
+        FROM integration JOIN board ON integration.board_id = board.id
+        WHERE integration.is_active AND board.id <> ${boardId}
+          AND board.organization_id = (
+            SELECT organization_id FROM board WHERE id = ${boardId})
+          AND integration.id IN (
+            SELECT integration_id FROM external_link WHERE task_id = ${taskId})
+          AND EXISTS (SELECT 1 FROM task_repo_item_link
+            WHERE task_id = ${taskId} AND sync_enabled)`,
     ),
-    with: {
-      board: true,
-    },
-  });
+  );
 
   return [...boardIntegrations, ...followedIntegrations];
 }

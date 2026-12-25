@@ -1,17 +1,11 @@
 import { createHmac } from "node:crypto";
 import { sendNotificationEmail } from "@kaneo/email";
-import { and, eq } from "drizzle-orm";
-import db from "../database";
-import {
-  boardTable,
-  notificationTable,
-  organizationTable,
-  taskTable,
-  userNotificationOrgRuleTable,
-  userNotificationPreferenceTable,
-  userTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
+import { NOTIFICATION, type NotificationRow } from "../notification/rows";
 import { assertPublicWebhookDestination } from "../plugins/generic-webhook/config";
+import { PREFERENCE, type PreferenceRow } from "./rows";
 import { decryptSecret } from "./secrets";
 
 const DEFAULT_OUTBOUND_FETCH_TIMEOUT_MS = 15_000;
@@ -213,23 +207,25 @@ async function resolveNotificationContext(notification: {
   }
 
   if (notification.resourceType === "task") {
-    const [task] = await db
-      .select({
-        taskId: taskTable.id,
-        taskTitle: taskTable.title,
-        boardId: boardTable.id,
-        boardName: boardTable.name,
-        organizationId: organizationTable.id,
-        organizationName: organizationTable.name,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .innerJoin(
-        organizationTable,
-        eq(boardTable.organizationId, organizationTable.id),
-      )
-      .where(eq(taskTable.id, notification.resourceId))
-      .limit(1);
+    const [task] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{
+          taskId: string;
+          taskTitle: string;
+          boardId: string;
+          boardName: string;
+          organizationId: string;
+          organizationName: string;
+        }>`SELECT task.id AS "taskId", task.title AS "taskTitle",
+            board.id AS "boardId", board.name AS "boardName",
+            organization.id AS "organizationId",
+            organization.name AS "organizationName"
+          FROM task JOIN board ON task.board_id = board.id
+            JOIN organization ON board.organization_id = organization.id
+          WHERE task.id = ${notification.resourceId}`,
+      ),
+    );
 
     if (!task) {
       return null;
@@ -247,14 +243,14 @@ async function resolveNotificationContext(notification: {
   }
 
   if (notification.resourceType === "organization") {
-    const [organization] = await db
-      .select({
-        organizationId: organizationTable.id,
-        organizationName: organizationTable.name,
-      })
-      .from(organizationTable)
-      .where(eq(organizationTable.id, notification.resourceId))
-      .limit(1);
+    const [organization] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ organizationId: string; organizationName: string }>`
+          SELECT id AS "organizationId", name AS "organizationName"
+          FROM organization WHERE id = ${notification.resourceId}`,
+      ),
+    );
 
     if (!organization) {
       return null;
@@ -384,9 +380,13 @@ async function sendWebhookNotification(input: {
 export async function deliverNotification(
   notificationId: string,
 ): Promise<void> {
-  const notification = await db.query.notificationTable.findFirst({
-    where: eq(notificationTable.id, notificationId),
-  });
+  const [notification] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<NotificationRow>`SELECT ${sql.literal(NOTIFICATION)}
+        FROM notification WHERE id = ${notificationId}`,
+    ),
+  );
 
   if (!notification) {
     return;
@@ -405,23 +405,27 @@ export async function deliverNotification(
     return;
   }
 
-  const [user] = await db
-    .select({
-      email: userTable.email,
-      name: userTable.name,
-      locale: userTable.locale,
-    })
-    .from(userTable)
-    .where(eq(userTable.id, notification.userId))
-    .limit(1);
+  const [user] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ email: string; name: string; locale: string | null }>`
+        SELECT email, name, locale FROM "user"
+        WHERE id = ${notification.userId}`,
+    ),
+  );
 
   if (!user) {
     return;
   }
 
-  const preference = await db.query.userNotificationPreferenceTable.findFirst({
-    where: eq(userNotificationPreferenceTable.userId, notification.userId),
-  });
+  const [preference] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<PreferenceRow>`SELECT ${sql.literal(PREFERENCE)}
+        FROM user_notification_preference
+        WHERE user_id = ${notification.userId}`,
+    ),
+  );
 
   if (!preference) {
     return;
@@ -434,15 +438,33 @@ export async function deliverNotification(
     webhookSecret: decryptSecret(preference.webhookSecret),
   };
 
-  const rule = await db.query.userNotificationOrgRuleTable.findFirst({
-    where: and(
-      eq(userNotificationOrgRuleTable.userId, notification.userId),
-      eq(userNotificationOrgRuleTable.organizationId, context.organizationId),
+  // The rule outlives the membership, but does not count without it.
+  const [rule] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        isActive: boolean;
+        boardMode: string;
+        emailEnabled: boolean;
+        ntfyEnabled: boolean;
+        gotifyEnabled: boolean;
+        webhookEnabled: boolean;
+        selectedBoardIds: string[];
+      }>`SELECT rule.is_active AS "isActive", rule.board_mode AS "boardMode",
+          rule.email_enabled AS "emailEnabled",
+          rule.ntfy_enabled AS "ntfyEnabled",
+          rule.gotify_enabled AS "gotifyEnabled",
+          rule.webhook_enabled AS "webhookEnabled",
+          ARRAY(SELECT board_id FROM user_notification_org_board
+            WHERE org_rule_id = rule.id) AS "selectedBoardIds"
+        FROM user_notification_org_rule rule
+          JOIN organization_member member
+            ON member.organization_id = rule.organization_id
+            AND member.user_id = rule.user_id
+        WHERE rule.user_id = ${notification.userId}
+          AND rule.organization_id = ${context.organizationId}`,
     ),
-    with: {
-      selectedBoards: true,
-    },
-  });
+  );
 
   if (!rule?.isActive) {
     return;
@@ -450,8 +472,7 @@ export async function deliverNotification(
 
   if (
     rule.boardMode === "selected" &&
-    (!context.boardId ||
-      !rule.selectedBoards.some((board) => board.boardId === context.boardId))
+    (!context.boardId || !rule.selectedBoardIds.includes(context.boardId))
   ) {
     return;
   }

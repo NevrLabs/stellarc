@@ -1,43 +1,39 @@
-import { and, asc, eq, isNotNull } from "drizzle-orm";
-import db from "../../database";
-import { activityTable, userTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+
+type CommentRow = {
+  id: string;
+  taskId: string;
+  userId: string | null;
+  content: string;
+  createdAt: Date;
+  updatedAt: Date;
+  userName: string;
+  userImage: string | null;
+};
 
 async function getComments(taskId: string) {
-  const comments = await db
-    .select({
-      id: activityTable.id,
-      taskId: activityTable.taskId,
-      userId: userTable.id,
-      content: activityTable.content,
-      createdAt: activityTable.createdAt,
-      updatedAt: activityTable.updatedAt,
-      userName: userTable.name,
-      userImage: userTable.image,
-      externalUserName: activityTable.externalUserName,
-      externalUserAvatar: activityTable.externalUserAvatar,
-    })
-    .from(activityTable)
-    .leftJoin(userTable, eq(activityTable.userId, userTable.id))
-    .where(
-      and(
-        eq(activityTable.taskId, taskId),
-        eq(activityTable.type, "comment"),
-        isNotNull(activityTable.content),
-      ),
-    )
-    .orderBy(asc(activityTable.createdAt));
+  const comments = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<CommentRow>`SELECT activity.id,
+          activity.task_id AS "taskId", "user".id AS "userId",
+          activity.content, activity.created_at AS "createdAt",
+          activity.updated_at AS "updatedAt",
+          COALESCE("user".name, activity.external_user_name, 'Unknown')
+            AS "userName",
+          COALESCE("user".image, activity.external_user_avatar) AS "userImage"
+        FROM activity LEFT JOIN "user" ON activity.user_id = "user".id
+        WHERE activity.task_id = ${taskId} AND activity.type = 'comment'
+          AND activity.content IS NOT NULL
+        ORDER BY activity.created_at`,
+    ),
+  );
 
-  return comments.map((c) => ({
-    id: c.id,
-    taskId: c.taskId,
-    userId: c.userId,
-    content: c.content as string,
-    createdAt: c.createdAt,
-    updatedAt: c.updatedAt,
-    user: {
-      name: c.userName ?? c.externalUserName ?? "Unknown",
-      image: c.userImage ?? c.externalUserAvatar,
-    },
+  return comments.map(({ userName, userImage, ...comment }) => ({
+    ...comment,
+    user: { name: userName, image: userImage },
   }));
 }
 

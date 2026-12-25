@@ -1,6 +1,7 @@
-import { desc, eq } from "drizzle-orm";
-import db from "../../database";
-import { activityTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { ACTIVITY, type ActivityRow } from "../rows";
 
 async function getActivitiesFromTaskId(taskId: string) {
   /*
@@ -10,12 +11,14 @@ async function getActivitiesFromTaskId(taskId: string) {
     paragraphs on every read — the client never received them, so no amount
     of editor-side normalization could bring them back (KFL-330).
   */
-  const activities = await db.query.activityTable.findMany({
-    where: eq(activityTable.taskId, taskId),
-    orderBy: [desc(activityTable.createdAt)],
-  });
-
-  return activities;
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActivityRow>`SELECT ${sql.literal(ACTIVITY)}
+        FROM activity WHERE task_id = ${taskId}
+        ORDER BY created_at DESC`,
+    ),
+  );
 }
 
 export default getActivitiesFromTaskId;

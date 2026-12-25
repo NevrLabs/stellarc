@@ -1,12 +1,4 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  organizationTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { findTaskOnBoard, findUserName } from "../event-data";
 import type {
   PluginContext,
   TaskCommentCreatedEvent,
@@ -68,42 +60,10 @@ async function getDiscordEventData(
   boardId: string,
   userId: string | null,
 ): Promise<DiscordEventData | null> {
-  const taskPromise = db
-    .select({
-      title: taskTable.title,
-      number: taskTable.number,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      columnName: columnTable.name,
-      boardName: boardTable.name,
-      boardId: boardTable.id,
-      organizationId: organizationTable.id,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      organizationTable,
-      eq(boardTable.organizationId, organizationTable.id),
-    )
-    .leftJoin(
-      columnTable,
-      and(
-        eq(taskTable.columnId, columnTable.id),
-        eq(columnTable.boardId, boardTable.id),
-      ),
-    )
-    .where(and(eq(taskTable.id, taskId), eq(boardTable.id, boardId)))
-    .limit(1);
-
-  const userPromise = userId
-    ? db
-        .select({ name: userTable.name })
-        .from(userTable)
-        .where(eq(userTable.id, userId))
-        .limit(1)
-    : Promise.resolve([]);
-
-  const [[taskRow], [user]] = await Promise.all([taskPromise, userPromise]);
+  const [taskRow, actorName] = await Promise.all([
+    findTaskOnBoard(taskId, boardId),
+    findUserName(userId),
+  ]);
 
   if (!taskRow) {
     return null;
@@ -117,7 +77,7 @@ async function getDiscordEventData(
     taskNumber: taskRow.number,
     boardName: taskRow.boardName,
     taskUrl,
-    actorName: user?.name ?? null,
+    actorName,
     statusSlug: taskRow.status,
     columnName: taskRow.columnName,
     priority: taskRow.priority,

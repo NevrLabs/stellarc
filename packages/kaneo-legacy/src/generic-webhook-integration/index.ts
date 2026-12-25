@@ -1,16 +1,19 @@
-import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { integrationTable } from "../database/schema";
 import {
   defaultGenericWebhookEvents,
   type GenericWebhookConfig,
   normalizeGenericWebhookConfig,
   validateGenericWebhookConfig,
 } from "../plugins/generic-webhook/config";
+import {
+  deleteIntegration,
+  findIntegration,
+  saveIntegration,
+  updateIntegration,
+} from "../plugins/integration-rows";
 import { genericWebhookIntegrationSchema } from "../schemas";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -64,12 +67,7 @@ function toResponse(integration: {
 }
 
 async function getGenericWebhookIntegration(boardId: string) {
-  const integration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "generic-webhook"),
-    ),
-  });
+  const integration = await findIntegration(boardId, "generic-webhook");
 
   if (!integration) {
     return null;
@@ -171,30 +169,9 @@ genericWebhookIntegration
         });
       }
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "generic-webhook"),
-        ),
+      await saveIntegration(boardId, "generic-webhook", config, {
+        activate: true,
       });
-
-      if (existing) {
-        await db
-          .update(integrationTable)
-          .set({
-            config: JSON.stringify(config),
-            isActive: true,
-            updatedAt: new Date(),
-          })
-          .where(eq(integrationTable.id, existing.id));
-      } else {
-        await db.insert(integrationTable).values({
-          boardId,
-          type: "generic-webhook",
-          config: JSON.stringify(config),
-          isActive: true,
-        });
-      }
 
       return c.json(await getGenericWebhookIntegration(boardId));
     },
@@ -235,12 +212,7 @@ genericWebhookIntegration
       const { boardId } = c.req.valid("param");
       const body = c.req.valid("json");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "generic-webhook"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "generic-webhook");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -273,17 +245,10 @@ genericWebhookIntegration
         });
       }
 
-      await db
-        .update(integrationTable)
-        .set({
-          config: JSON.stringify(nextConfig),
-          isActive:
-            body.isActive !== undefined
-              ? body.isActive
-              : (existing.isActive ?? true),
-          updatedAt: new Date(),
-        })
-        .where(eq(integrationTable.id, existing.id));
+      await updateIntegration(existing.id, {
+        config: nextConfig,
+        isActive: body.isActive ?? existing.isActive ?? true,
+      });
 
       return c.json(await getGenericWebhookIntegration(boardId));
     },
@@ -311,12 +276,7 @@ genericWebhookIntegration
     async (c) => {
       const { boardId } = c.req.valid("param");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "generic-webhook"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "generic-webhook");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -324,9 +284,7 @@ genericWebhookIntegration
         });
       }
 
-      await db
-        .delete(integrationTable)
-        .where(eq(integrationTable.id, existing.id));
+      await deleteIntegration(existing.id);
 
       return c.json({ success: true });
     },

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { subscribeToEvent } from "../events";
@@ -68,6 +69,12 @@ const activity = new Hono<{
     requireOrganizationPermission({ task: ["update"] }),
     async (c) => {
       const { taskId, userId, message, type, eventData } = c.req.valid("json");
+      // Also a comment is an activity, and shows its author's name.
+      if (userId !== c.get("userId")) {
+        throw new HTTPException(403, {
+          message: "You can only record your own activity",
+        });
+      }
       const activity = await createActivity(
         taskId,
         type,
@@ -133,6 +140,7 @@ const activity = new Hono<{
       }),
     ),
     organizationAccess.fromActivity("activityId"),
+    requireOrganizationPermission({ task: ["update"] }),
     async (c) => {
       const { activityId, comment } = c.req.valid("json");
       const userId = c.get("userId");
@@ -162,6 +170,7 @@ const activity = new Hono<{
       }),
     ),
     organizationAccess.fromActivity("activityId"),
+    requireOrganizationPermission({ task: ["update"] }),
     async (c) => {
       const { activityId } = c.req.valid("json");
       const userId = c.get("userId");

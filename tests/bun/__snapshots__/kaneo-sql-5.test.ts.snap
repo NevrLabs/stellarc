@@ -1,0 +1,896 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`A1 activities and comments of a task: every column, in order: /activity/t2 1`] = `"200 [{"id":"a7","taskId":"t2","type":"status_changed","createdAt":"2021-05-07T00:00:00.000Z","updatedAt":"2021-05-07T00:00:00.000Z","userId":"u-mem","content":"not a comment","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null},{"id":"a6","taskId":"t2","type":"comment","createdAt":"2021-05-06T00:00:00.000Z","updatedAt":"2021-05-06T00:00:00.000Z","userId":"u-own","content":"by the owner","editHistory":[],"eventData":null,"externalUserName":"shadow","externalUserAvatar":"shadow.png","externalSource":null,"externalUrl":null},{"id":"a5","taskId":"t2","type":"comment","createdAt":"2021-05-05T00:00:00.000Z","updatedAt":"2021-05-05T00:00:00.000Z","userId":"u-mem","content":null,"editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null},{"id":"a4","taskId":"t2","type":"comment","createdAt":"2021-05-04T00:00:00.000Z","updatedAt":"2021-05-04T00:00:00.000Z","userId":null,"content":"from nobody","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null},{"id":"a2","taskId":"t2","type":"comment","createdAt":"2021-05-03T00:00:00.000Z","updatedAt":"2021-05-04T00:00:00.000Z","userId":"u-mem","content":"one\\n\\ntwo","editHistory":[{"userId":"u-mem","content":"zero","editedAt":"2021-05-02T00:00:00.000Z"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null},{"id":"a3","taskId":"t2","type":"comment","createdAt":"2021-05-02T00:00:00.000Z","updatedAt":"2021-05-02T00:00:00.000Z","userId":null,"content":"from afar","editHistory":[],"eventData":null,"externalUserName":"octo","externalUserAvatar":"octo.png","externalSource":"github","externalUrl":"https://g.test/1"},{"id":"a1","taskId":"t2","type":"created","createdAt":"2021-05-01T00:00:00.123Z","updatedAt":"2021-05-01T00:00:00.000Z","userId":"u-own","content":null,"editHistory":[],"eventData":{"a":[2],"b":1},"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}]"`;
+
+exports[`A1 activities and comments of a task: every column, in order: /comment/t2 1`] = `"200 [{"id":"a3","taskId":"t2","userId":null,"content":"from afar","createdAt":"2021-05-02T00:00:00.000Z","updatedAt":"2021-05-02T00:00:00.000Z","user":{"name":"octo","image":"octo.png"}},{"id":"a2","taskId":"t2","userId":"u-mem","content":"one\\n\\ntwo","createdAt":"2021-05-03T00:00:00.000Z","updatedAt":"2021-05-04T00:00:00.000Z","user":{"name":"Ben","image":"ben.png"}},{"id":"a4","taskId":"t2","userId":null,"content":"from nobody","createdAt":"2021-05-04T00:00:00.000Z","updatedAt":"2021-05-04T00:00:00.000Z","user":{"name":"Unknown","image":null}},{"id":"a6","taskId":"t2","userId":"u-own","content":"by the owner","createdAt":"2021-05-06T00:00:00.000Z","updatedAt":"2021-05-06T00:00:00.000Z","user":{"name":"Ann","image":"shadow.png"}}]"`;
+
+exports[`A1 activities and comments of a task: every column, in order: /activity/t3 1`] = `"200 []"`;
+
+exports[`A2 recording an activity: plain 1`] = `"200 {"id":"<id>","taskId":"t3","type":"note","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-mem","content":"hello","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}"`;
+
+exports[`A2 recording an activity: nothing 1`] = `"200 {"id":"<id>","taskId":"t3","type":"note","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-mem","content":null,"editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}"`;
+
+exports[`A2 recording an activity: with data 1`] = `"200 {"id":"<id>","taskId":"t3","type":"note","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-mem","content":"hello","editHistory":[],"eventData":{"a":"ü","z":[1,{"y":null}]},"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}"`;
+
+exports[`A2 recording an activity: stored 1`] = `
+"{"id": "<id>", "type": "note", "content": "hello", "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": null, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "note", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": null, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "note", "content": "hello", "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"a": "ü", "z": [1, {"y": null}]}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"
+`;
+
+exports[`A3 what happens to a task is recorded as an activity 1`] = `
+"{"id": "<id>", "type": "assignee_changed", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"newAssignee": "Ben", "newAssigneeId": "u-mem", "isSelfAssigned": true}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "created", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "due_date_changed", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"newDueDate": "2021-09-09T09:09:09.009Z", "oldDueDate": null}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "flag_resolved", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"flagId": "fl1", "flagTypeId": "ft1", "resolveNote": "fixed", "targetTeamId": null, "targetUserId": null}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "moved", "content": null, "task_id": "t3", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"newStatus": "b", "oldStatus": "a", "toBoardId": "b1", "fromBoardId": "b2", "toBoardName": "Main", "fromBoardName": "Second"}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: activity/comment 1`] = `
+"200 {"id":"<id>","taskId":"t5","type":"comment","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-own","content":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.created {"id":"<id>","taskId":"t5","type":"comment","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-own","content":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"comment":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","authorName":"Ann","boardId":"b1","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-fol","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-mem","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-view","initiatorId":"u-own"}"
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: told of a comment 1`] = `
+[
+  "{"user_id":"u-fol","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ann","commentPreview":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-mem","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ann","commentPreview":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-view","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ann","commentPreview":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+]
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: comment/:taskId 1`] = `
+"200 {"id":"<id>","taskId":"t5","type":"comment","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-own","content":"hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.created {"id":"<id>","taskId":"t5","type":"comment","createdAt":"<now+7h>","updatedAt":"<now+7h>","userId":"u-own","content":"hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"comment":"hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>","authorName":"Ann","boardId":"b1","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-fol","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-mem","initiatorId":"u-own"}
+~ notification.created {"notificationId":"<id>","userId":"u-view","initiatorId":"u-own"}"
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: told of a mention 1`] = `
+[
+  "{"user_id":"u-fol","type":"task_mention","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","mentionerName":"Ann","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-mem","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ann","commentPreview":"hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-view","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ann","commentPreview":"hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+]
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: told by the assignee 1`] = `
+[
+  "{"user_id":"u-fol","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ben","commentPreview":"by the assignee","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-own","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ben","commentPreview":"by the assignee","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+  "{"user_id":"u-view","type":"task_comment","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"echo","commenterName":"Ben","commentPreview":"by the assignee","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t5"}",
+]
+`;
+
+exports[`A4 a comment: its answer, followers, and who is told: stored 1`] = `
+"{"id": "a-t5", "type": "created", "content": null, "task_id": "t5", "user_id": "u-view", "created_at": "2021-01-01T00:00:00", "event_data": null, "updated_at": "<now>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "a-t5b", "type": "status_changed", "content": null, "task_id": "t5", "user_id": "u-view", "created_at": "2021-01-02T00:00:00", "event_data": null, "updated_at": "<now>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "a-t5c", "type": "synced", "content": null, "task_id": "t5", "user_id": null, "created_at": "2021-01-03T00:00:00", "event_data": null, "updated_at": "<now>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "comment", "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "task_id": "t5", "user_id": "u-own", "created_at": "<now+7h>", "event_data": null, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "comment", "content": "hi <kaneo-mention id=\\"u-fol\\"></kaneo-mention> <kaneo-mention id=\\"u-own\\"></kaneo-mention> <kaneo-mention id=\\"u-fol\\"></kaneo-mention>", "task_id": "t5", "user_id": "u-own", "created_at": "<now+7h>", "event_data": null, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "<id>", "type": "comment", "content": "by the assignee", "task_id": "t5", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": null, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: changed 1`] = `
+"200 {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.updated {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"boardId":"b1","initiatorId":"u-mem"}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: the same again 1`] = `
+"200 {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.updated {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"boardId":"b1","initiatorId":"u-mem"}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: changed by the other route 1`] = `
+"200 {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed twice","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"},{"userId":"u-mem","content":"changed","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.updated {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed twice","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"},{"userId":"u-mem","content":"changed","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"boardId":"b1","initiatorId":"u-mem"}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: stored 1`] = `
+"{"id": "e1", "type": "comment", "content": "changed twice", "task_id": "t3", "user_id": "u-mem", "created_at": "2021-06-01T00:00:00", "event_data": null, "updated_at": "<now>", "edit_history": [{"userId": "u-mem", "content": "first", "editedAt": "<now>"}, {"userId": "u-mem", "content": "changed", "editedAt": "<now>"}], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "e2", "type": "comment", "content": "second", "task_id": "t3", "user_id": "u-mem", "created_at": "2021-06-02T00:00:00", "event_data": null, "updated_at": "2021-06-02T00:00:00", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "e3", "type": "comment", "content": "the owner's", "task_id": "t3", "user_id": "u-own", "created_at": "2021-06-03T00:00:00", "event_data": null, "updated_at": "2021-06-03T00:00:00", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}
+{"id": "e4", "type": "status_changed", "content": "an event", "task_id": "t3", "user_id": "u-mem", "created_at": "2021-06-04T00:00:00", "event_data": null, "updated_at": "2021-06-04T00:00:00", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: deleted 1`] = `
+"200 {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed twice","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"},{"userId":"u-mem","content":"changed","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.deleted {"id":"e1","taskId":"t3","type":"comment","createdAt":"2021-06-01T00:00:00.000Z","updatedAt":"<now>","userId":"u-mem","content":"changed twice","editHistory":[{"userId":"u-mem","content":"first","editedAt":"<now>"},{"userId":"u-mem","content":"changed","editedAt":"<now>"}],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"boardId":"b1","initiatorId":"u-mem"}"
+`;
+
+exports[`A6 a comment is changed and deleted by its author only: deleted by the other route 1`] = `
+"200 {"id":"e2","taskId":"t3","type":"comment","createdAt":"2021-06-02T00:00:00.000Z","updatedAt":"2021-06-02T00:00:00.000Z","userId":"u-mem","content":"second","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null}
+~ comment.deleted {"id":"e2","taskId":"t3","type":"comment","createdAt":"2021-06-02T00:00:00.000Z","updatedAt":"2021-06-02T00:00:00.000Z","userId":"u-mem","content":"second","editHistory":[],"eventData":null,"externalUserName":null,"externalUserAvatar":null,"externalSource":null,"externalUrl":null,"boardId":"b1","initiatorId":"u-mem"}"
+`;
+
+exports[`A7 who may not is refused, and nothing is stored 1`] = `
+"GET /activity/ none t2: 401 Unauthorized
+GET /activity/ out t2: 403 You don't have access to this organization
+GET /activity/ gone t2: 403 You don't have access to this organization
+GET /activity/ mem t-c: 403 You don't have access to this organization
+GET /activity/ mem t-hid: 404 Board not found
+GET /activity/ mem nope: 400 Organization ID could not be determined
+POST /activity/create none t2: 401 Unauthorized
+POST /activity/create out t2: 403 You don't have access to this organization
+POST /activity/create gone t2: 403 You don't have access to this organization
+POST /activity/create mem t-c: 403 You don't have access to this organization
+POST /activity/create mem t-hid: 404 Board not found
+POST /activity/create mem t-vis: 404 Board not found
+POST /activity/create mem nope: 400 Organization ID could not be determined
+POST /activity/create view t2: 403 Insufficient permissions
+POST /activity/create key t2: 403 Insufficient API key scope
+POST /activity/comment none t2: 401 Unauthorized
+POST /activity/comment out t2: 403 You don't have access to this organization
+POST /activity/comment gone t2: 403 You don't have access to this organization
+POST /activity/comment mem t-c: 403 You don't have access to this organization
+POST /activity/comment mem t-hid: 404 Board not found
+POST /activity/comment mem t-vis: 404 Board not found
+POST /activity/comment mem nope: 400 Organization ID could not be determined
+POST /activity/comment view t2: 403 Insufficient permissions
+POST /activity/comment key t2: 403 Insufficient API key scope
+GET /comment/ none t2: 401 Unauthorized
+GET /comment/ out t2: 403 You don't have access to this organization
+GET /comment/ gone t2: 403 You don't have access to this organization
+GET /comment/ mem t-c: 403 You don't have access to this organization
+GET /comment/ mem t-hid: 404 Board not found
+GET /comment/ mem nope: 400 Organization ID could not be determined
+POST /comment/ none t2: 401 Unauthorized
+POST /comment/ out t2: 403 You don't have access to this organization
+POST /comment/ gone t2: 403 You don't have access to this organization
+POST /comment/ mem t-c: 403 You don't have access to this organization
+POST /comment/ mem t-hid: 404 Board not found
+POST /comment/ mem t-vis: 404 Board not found
+POST /comment/ mem nope: 400 Organization ID could not be determined
+POST /comment/ view t2: 403 Insufficient permissions
+POST /comment/ key t2: 403 Insufficient API key scope
+GET /external-link/task/ none t2: 401 Unauthorized
+GET /external-link/task/ out t2: 403 You don't have access to this organization
+GET /external-link/task/ gone t2: 403 You don't have access to this organization
+GET /external-link/task/ mem t-c: 403 You don't have access to this organization
+GET /external-link/task/ mem t-hid: 404 Board not found
+GET /external-link/task/ mem nope: 400 Organization ID could not be determined
+POST /external-link none t2: 401 Unauthorized
+POST /external-link out t2: 403 You don't have access to this organization
+POST /external-link gone t2: 403 You don't have access to this organization
+POST /external-link mem t-c: 403 You don't have access to this organization
+POST /external-link mem t-hid: 404 Board not found
+POST /external-link mem t-vis: 404 Board not found
+POST /external-link mem nope: 400 Organization ID could not be determined
+GET /slack-integration/board/ none t2: 401 Unauthorized
+GET /slack-integration/board/ out t2: 403 You don't have access to this organization
+GET /slack-integration/board/ gone t2: 403 You don't have access to this organization
+GET /slack-integration/board/ mem t-c: 403 You don't have access to this organization
+GET /slack-integration/board/ mem t-hid: 404 Board not found
+GET /slack-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /slack-integration/board/ none t2: 401 Unauthorized
+POST /slack-integration/board/ out t2: 403 You don't have access to this organization
+POST /slack-integration/board/ gone t2: 403 You don't have access to this organization
+POST /slack-integration/board/ mem t-c: 403 You don't have access to this organization
+POST /slack-integration/board/ mem t-hid: 404 Board not found
+POST /slack-integration/board/ mem t-vis: 404 Board not found
+POST /slack-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /slack-integration/board/ view t2: 403 Insufficient permissions
+POST /slack-integration/board/ key t2: 403 Insufficient API key scope
+PATCH /slack-integration/board/ none t2: 401 Unauthorized
+PATCH /slack-integration/board/ out t2: 403 You don't have access to this organization
+PATCH /slack-integration/board/ gone t2: 403 You don't have access to this organization
+PATCH /slack-integration/board/ mem t-c: 403 You don't have access to this organization
+PATCH /slack-integration/board/ mem t-hid: 404 Board not found
+PATCH /slack-integration/board/ mem t-vis: 404 Board not found
+PATCH /slack-integration/board/ mem nope: 400 Organization ID could not be determined
+PATCH /slack-integration/board/ view t2: 403 Insufficient permissions
+PATCH /slack-integration/board/ key t2: 403 Insufficient API key scope
+DELETE /slack-integration/board/ none t2: 401 Unauthorized
+DELETE /slack-integration/board/ out t2: 403 You don't have access to this organization
+DELETE /slack-integration/board/ gone t2: 403 You don't have access to this organization
+DELETE /slack-integration/board/ mem t-c: 403 You don't have access to this organization
+DELETE /slack-integration/board/ mem t-hid: 404 Board not found
+DELETE /slack-integration/board/ mem t-vis: 404 Board not found
+DELETE /slack-integration/board/ mem nope: 400 Organization ID could not be determined
+DELETE /slack-integration/board/ view t2: 403 Insufficient permissions
+DELETE /slack-integration/board/ key t2: 403 Insufficient API key scope
+GET /discord-integration/board/ none t2: 401 Unauthorized
+GET /discord-integration/board/ out t2: 403 You don't have access to this organization
+GET /discord-integration/board/ gone t2: 403 You don't have access to this organization
+GET /discord-integration/board/ mem t-c: 403 You don't have access to this organization
+GET /discord-integration/board/ mem t-hid: 404 Board not found
+GET /discord-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /discord-integration/board/ none t2: 401 Unauthorized
+POST /discord-integration/board/ out t2: 403 You don't have access to this organization
+POST /discord-integration/board/ gone t2: 403 You don't have access to this organization
+POST /discord-integration/board/ mem t-c: 403 You don't have access to this organization
+POST /discord-integration/board/ mem t-hid: 404 Board not found
+POST /discord-integration/board/ mem t-vis: 404 Board not found
+POST /discord-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /discord-integration/board/ view t2: 403 Insufficient permissions
+POST /discord-integration/board/ key t2: 403 Insufficient API key scope
+PATCH /discord-integration/board/ none t2: 401 Unauthorized
+PATCH /discord-integration/board/ out t2: 403 You don't have access to this organization
+PATCH /discord-integration/board/ gone t2: 403 You don't have access to this organization
+PATCH /discord-integration/board/ mem t-c: 403 You don't have access to this organization
+PATCH /discord-integration/board/ mem t-hid: 404 Board not found
+PATCH /discord-integration/board/ mem t-vis: 404 Board not found
+PATCH /discord-integration/board/ mem nope: 400 Organization ID could not be determined
+PATCH /discord-integration/board/ view t2: 403 Insufficient permissions
+PATCH /discord-integration/board/ key t2: 403 Insufficient API key scope
+DELETE /discord-integration/board/ none t2: 401 Unauthorized
+DELETE /discord-integration/board/ out t2: 403 You don't have access to this organization
+DELETE /discord-integration/board/ gone t2: 403 You don't have access to this organization
+DELETE /discord-integration/board/ mem t-c: 403 You don't have access to this organization
+DELETE /discord-integration/board/ mem t-hid: 404 Board not found
+DELETE /discord-integration/board/ mem t-vis: 404 Board not found
+DELETE /discord-integration/board/ mem nope: 400 Organization ID could not be determined
+DELETE /discord-integration/board/ view t2: 403 Insufficient permissions
+DELETE /discord-integration/board/ key t2: 403 Insufficient API key scope
+GET /generic-webhook-integration/board/ none t2: 401 Unauthorized
+GET /generic-webhook-integration/board/ out t2: 403 You don't have access to this organization
+GET /generic-webhook-integration/board/ gone t2: 403 You don't have access to this organization
+GET /generic-webhook-integration/board/ mem t-c: 403 You don't have access to this organization
+GET /generic-webhook-integration/board/ mem t-hid: 404 Board not found
+GET /generic-webhook-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /generic-webhook-integration/board/ none t2: 401 Unauthorized
+POST /generic-webhook-integration/board/ out t2: 403 You don't have access to this organization
+POST /generic-webhook-integration/board/ gone t2: 403 You don't have access to this organization
+POST /generic-webhook-integration/board/ mem t-c: 403 You don't have access to this organization
+POST /generic-webhook-integration/board/ mem t-hid: 404 Board not found
+POST /generic-webhook-integration/board/ mem t-vis: 404 Board not found
+POST /generic-webhook-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /generic-webhook-integration/board/ view t2: 403 Insufficient permissions
+POST /generic-webhook-integration/board/ key t2: 403 Insufficient API key scope
+PATCH /generic-webhook-integration/board/ none t2: 401 Unauthorized
+PATCH /generic-webhook-integration/board/ out t2: 403 You don't have access to this organization
+PATCH /generic-webhook-integration/board/ gone t2: 403 You don't have access to this organization
+PATCH /generic-webhook-integration/board/ mem t-c: 403 You don't have access to this organization
+PATCH /generic-webhook-integration/board/ mem t-hid: 404 Board not found
+PATCH /generic-webhook-integration/board/ mem t-vis: 404 Board not found
+PATCH /generic-webhook-integration/board/ mem nope: 400 Organization ID could not be determined
+PATCH /generic-webhook-integration/board/ view t2: 403 Insufficient permissions
+PATCH /generic-webhook-integration/board/ key t2: 403 Insufficient API key scope
+DELETE /generic-webhook-integration/board/ none t2: 401 Unauthorized
+DELETE /generic-webhook-integration/board/ out t2: 403 You don't have access to this organization
+DELETE /generic-webhook-integration/board/ gone t2: 403 You don't have access to this organization
+DELETE /generic-webhook-integration/board/ mem t-c: 403 You don't have access to this organization
+DELETE /generic-webhook-integration/board/ mem t-hid: 404 Board not found
+DELETE /generic-webhook-integration/board/ mem t-vis: 404 Board not found
+DELETE /generic-webhook-integration/board/ mem nope: 400 Organization ID could not be determined
+DELETE /generic-webhook-integration/board/ view t2: 403 Insufficient permissions
+DELETE /generic-webhook-integration/board/ key t2: 403 Insufficient API key scope
+GET /telegram-integration/board/ none t2: 401 Unauthorized
+GET /telegram-integration/board/ out t2: 403 You don't have access to this organization
+GET /telegram-integration/board/ gone t2: 403 You don't have access to this organization
+GET /telegram-integration/board/ mem t-c: 403 You don't have access to this organization
+GET /telegram-integration/board/ mem t-hid: 404 Board not found
+GET /telegram-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /telegram-integration/board/ none t2: 401 Unauthorized
+POST /telegram-integration/board/ out t2: 403 You don't have access to this organization
+POST /telegram-integration/board/ gone t2: 403 You don't have access to this organization
+POST /telegram-integration/board/ mem t-c: 403 You don't have access to this organization
+POST /telegram-integration/board/ mem t-hid: 404 Board not found
+POST /telegram-integration/board/ mem t-vis: 404 Board not found
+POST /telegram-integration/board/ mem nope: 400 Organization ID could not be determined
+POST /telegram-integration/board/ view t2: 403 Insufficient permissions
+POST /telegram-integration/board/ key t2: 403 Insufficient API key scope
+PATCH /telegram-integration/board/ none t2: 401 Unauthorized
+PATCH /telegram-integration/board/ out t2: 403 You don't have access to this organization
+PATCH /telegram-integration/board/ gone t2: 403 You don't have access to this organization
+PATCH /telegram-integration/board/ mem t-c: 403 You don't have access to this organization
+PATCH /telegram-integration/board/ mem t-hid: 404 Board not found
+PATCH /telegram-integration/board/ mem t-vis: 404 Board not found
+PATCH /telegram-integration/board/ mem nope: 400 Organization ID could not be determined
+PATCH /telegram-integration/board/ view t2: 403 Insufficient permissions
+PATCH /telegram-integration/board/ key t2: 403 Insufficient API key scope
+DELETE /telegram-integration/board/ none t2: 401 Unauthorized
+DELETE /telegram-integration/board/ out t2: 403 You don't have access to this organization
+DELETE /telegram-integration/board/ gone t2: 403 You don't have access to this organization
+DELETE /telegram-integration/board/ mem t-c: 403 You don't have access to this organization
+DELETE /telegram-integration/board/ mem t-hid: 404 Board not found
+DELETE /telegram-integration/board/ mem t-vis: 404 Board not found
+DELETE /telegram-integration/board/ mem nope: 400 Organization ID could not be determined
+DELETE /telegram-integration/board/ view t2: 403 Insufficient permissions
+DELETE /telegram-integration/board/ key t2: 403 Insufficient API key scope
+PUT /activity/comment none a2: 401 Unauthorized
+DELETE /activity/comment none a2: 401 Unauthorized
+PUT /comment/a2 none a2: 401 Unauthorized
+DELETE /comment/a2 none a2: 401 Unauthorized
+PUT /activity/comment out a2: 403 You don't have access to this organization
+DELETE /activity/comment out a2: 403 You don't have access to this organization
+PUT /comment/a2 out a2: 403 You don't have access to this organization
+DELETE /comment/a2 out a2: 403 You don't have access to this organization
+PUT /activity/comment gone a2: 403 You don't have access to this organization
+DELETE /activity/comment gone a2: 403 You don't have access to this organization
+PUT /comment/a2 gone a2: 403 You don't have access to this organization
+DELETE /comment/a2 gone a2: 403 You don't have access to this organization
+PUT /activity/comment out a9x: 400 Organization ID could not be determined
+DELETE /activity/comment out a9x: 400 Organization ID could not be determined
+PUT /comment/a9x out a9x: 400 Organization ID could not be determined
+DELETE /comment/a9x out a9x: 400 Organization ID could not be determined
+PUT /activity/comment mem a8: 404 Board not found
+DELETE /activity/comment mem a8: 404 Board not found
+PUT /comment/a8 mem a8: 404 Board not found
+DELETE /comment/a8 mem a8: 404 Board not found
+PUT /activity/comment mem a9: 403 You don't have access to this organization
+DELETE /activity/comment mem a9: 403 You don't have access to this organization
+PUT /comment/a9 mem a9: 403 You don't have access to this organization
+DELETE /comment/a9 mem a9: 403 You don't have access to this organization
+DELETE /external-link/x-ref?taskId=t2 none: 401 Unauthorized
+DELETE /external-link/x-ref?taskId=t2 out: 403 You don't have access to this organization
+DELETE /external-link/x-ref?taskId=t1 mem: 404 Resource link not found"
+`;
+
+exports[`N1 the inbox: fifty newest, with the task as it is now: inbox 1`] = `"200 [{"id":"n-6","userId":"u-mem","title":null,"content":null,"type":"organization_created","eventData":{"organizationName":"x"},"isRead":false,"resourceId":"t1","resourceType":"organization","createdAt":"2021-01-06T00:00:00.000Z","updatedAt":"2021-01-06T00:00:00.000Z"},{"id":"n-5","userId":"u-mem","title":null,"content":null,"type":"task_comment","eventData":{"boardId":"b-old"},"isRead":false,"resourceId":"purged","resourceType":"task","createdAt":"2021-01-05T00:00:00.000Z","updatedAt":"2021-01-05T00:00:00.000Z"},{"id":"n-4","userId":"u-mem","title":null,"content":null,"type":"task_comment","eventData":{"boardId":"b1","boardName":"Main <1>","organizationId":"o1","taskStatus":"done","taskStatusName":"Done","taskStatusIcon":null,"taskStatusIsFinal":true,"flagTypeName":null,"flagTypeColor":null},"isRead":false,"resourceId":"t3","resourceType":"task","createdAt":"2021-01-04T00:00:00.000Z","updatedAt":"2021-01-04T00:00:00.000Z"},{"id":"n-3","userId":"u-mem","title":null,"content":null,"type":"task_comment","eventData":{"boardId":"b1","boardName":"Main <1>","organizationId":"o1","taskStatus":"planned","taskStatusName":"planned","taskStatusIcon":null,"taskStatusIsFinal":false,"flagTypeName":"Help","flagTypeColor":null},"isRead":null,"resourceId":"t2","resourceType":"task","createdAt":"2021-01-03T00:00:00.000Z","updatedAt":"2021-01-03T00:00:00.000Z"},{"id":"n-2","userId":"u-mem","title":null,"content":null,"type":"task_flag_raised","eventData":{"z":1,"boardName":"Main <1>","flagTypeName":"Old name","flagTypeColor":"red","boardId":"b1","organizationId":"o1","taskStatus":"in-progress","taskStatusName":"In Arbeit","taskStatusIcon":"Zap","taskStatusIsFinal":false},"isRead":true,"resourceId":"t1","resourceType":"task","createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"2021-01-02T00:00:00.000Z"},{"id":"n-1","userId":"u-mem","title":"T","content":"C","type":"info","eventData":null,"isRead":false,"resourceId":null,"resourceType":null,"createdAt":"2021-01-01T00:00:00.123Z","updatedAt":"2021-01-01T00:00:00.000Z"}]"`;
+
+exports[`N2 reading and clearing touch one's own notifications only: read 1`] = `"200 {"id":"n-1","userId":"u-mem","title":"T","content":"C","type":"info","eventData":null,"isRead":true,"resourceId":null,"resourceType":null,"createdAt":"2021-01-01T00:00:00.123Z","updatedAt":"<now>"}"`;
+
+exports[`N2 reading and clearing touch one's own notifications only: one read, one deleted 1`] = `
+"{"id": "n-1", "type": "info", "title": "T", "content": "C", "is_read": true, "user_id": "u-mem", "created_at": "2021-01-01T00:00:00.123999+00:00", "event_data": null, "updated_at": "<now>", "resource_id": null, "resource_type": null}
+{"id": "n-2", "type": "task_flag_raised", "title": null, "content": null, "is_read": true, "user_id": "u-mem", "created_at": "2021-01-02T00:00:00+00:00", "event_data": {"z": 1, "boardName": "Old", "flagTypeName": "Old name", "flagTypeColor": "old"}, "updated_at": "2021-01-02T00:00:00+00:00", "resource_id": "t1", "resource_type": "task"}
+{"id": "n-3", "type": "task_comment", "title": null, "content": null, "is_read": null, "user_id": "u-mem", "created_at": "2021-01-03T00:00:00+00:00", "event_data": null, "updated_at": "2021-01-03T00:00:00+00:00", "resource_id": "t2", "resource_type": "task"}
+{"id": "n-4", "type": "task_comment", "title": null, "content": null, "is_read": false, "user_id": "u-mem", "created_at": "2021-01-04T00:00:00+00:00", "event_data": [1, 2], "updated_at": "2021-01-04T00:00:00+00:00", "resource_id": "t3", "resource_type": "task"}
+{"id": "n-5", "type": "task_comment", "title": null, "content": null, "is_read": false, "user_id": "u-mem", "created_at": "2021-01-05T00:00:00+00:00", "event_data": {"boardId": "b-old"}, "updated_at": "2021-01-05T00:00:00+00:00", "resource_id": "purged", "resource_type": "task"}"
+`;
+
+exports[`N2 reading and clearing touch one's own notifications only: all read 1`] = `
+"{"id": "n-1", "type": "info", "title": "T", "content": "C", "is_read": true, "user_id": "u-mem", "created_at": "2021-01-01T00:00:00.123999+00:00", "event_data": null, "updated_at": "<now>", "resource_id": null, "resource_type": null}
+{"id": "n-2", "type": "task_flag_raised", "title": null, "content": null, "is_read": true, "user_id": "u-mem", "created_at": "2021-01-02T00:00:00+00:00", "event_data": {"z": 1, "boardName": "Old", "flagTypeName": "Old name", "flagTypeColor": "old"}, "updated_at": "<now>", "resource_id": "t1", "resource_type": "task"}
+{"id": "n-3", "type": "task_comment", "title": null, "content": null, "is_read": true, "user_id": "u-mem", "created_at": "2021-01-03T00:00:00+00:00", "event_data": null, "updated_at": "<now>", "resource_id": "t2", "resource_type": "task"}
+{"id": "n-4", "type": "task_comment", "title": null, "content": null, "is_read": true, "user_id": "u-mem", "created_at": "2021-01-04T00:00:00+00:00", "event_data": [1, 2], "updated_at": "<now>", "resource_id": "t3", "resource_type": "task"}
+{"id": "n-5", "type": "task_comment", "title": null, "content": null, "is_read": true, "user_id": "u-mem", "created_at": "2021-01-05T00:00:00+00:00", "event_data": {"boardId": "b-old"}, "updated_at": "<now>", "resource_id": "purged", "resource_type": "task"}"
+`;
+
+exports[`N3 a notification is created, unless its kind is turned off: everything 1`] = `
+"200 {"id":"<id>","userId":"u-mem","title":"T","content":"M","type":"info","eventData":{"a":{"c":[]},"b":1},"isRead":false,"resourceId":"t1","resourceType":"task","createdAt":"<now>","updatedAt":"<now>"}
+~ notification.created {"notificationId":"<id>","userId":"u-mem","initiatorId":"u-mem"}"
+`;
+
+exports[`N3 a notification is created, unless its kind is turned off: nothing 1`] = `
+"200 {"id":"<id>","userId":"u-mem","title":null,"content":null,"type":"info","eventData":null,"isRead":false,"resourceId":null,"resourceType":null,"createdAt":"<now>","updatedAt":"<now>"}
+~ notification.created {"notificationId":"<id>","userId":"u-mem","initiatorId":"u-mem"}"
+`;
+
+exports[`N3 a notification is created, unless its kind is turned off: stored 1`] = `
+"{"id": "<id>", "type": "info", "title": "T", "content": "M", "is_read": false, "user_id": "u-mem", "created_at": "<now>", "event_data": {"a": {"c": []}, "b": 1}, "updated_at": "<now>", "resource_id": "t1", "resource_type": "task"}
+{"id": "<id>", "type": "info", "title": null, "content": null, "is_read": false, "user_id": "u-mem", "created_at": "<now>", "event_data": null, "updated_at": "<now>", "resource_id": null, "resource_type": null}"
+`;
+
+exports[`N3 a notification is created, unless its kind is turned off: turned off 1`] = `
+"task_assignment_enabled: task_assignee_changed
+task_assignment_enabled: task_created
+task_comment_enabled: task_comment
+task_comment_enabled: task_mention
+task_status_change_enabled: task_status_changed
+task_status_change_enabled: task_label_unassigned
+due_date_reminder_enabled: due_date_reminder
+due_date_reminder_enabled: task_overdue"
+`;
+
+exports[`N4 who is told what about a task 1`] = `
+"# task.created
+{"user_id":"u-mem","type":"task_created","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.created
+# organization.created
+# organization.created
+{"user_id":"u-own","type":"organization_created","title":null,"content":null,"event_data":{"organizationName":"One"},"is_read":false,"resource_type":"organization","resource_id":"o1"}
+# task.status_changed
+{"user_id":"u-fol","type":"task_status_changed","title":null,"content":null,"event_data":{"boardId":"b1","newStatus":"b","oldStatus":"a","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_status_changed","title":null,"content":null,"event_data":{"boardId":"b1","newStatus":"b","oldStatus":"a","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-view","type":"task_status_changed","title":null,"content":null,"event_data":{"boardId":"b1","newStatus":"b","oldStatus":"a","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.assignee_changed
+{"user_id":"u-mem","type":"task_assignee_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.assignee_changed
+# task.assignee_changed
+# task.title_changed
+{"user_id":"u-fol","type":"task_title_changed","title":null,"content":null,"event_data":{"boardId":"b1","newTitle":"b","oldTitle":"a","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_title_changed","title":null,"content":null,"event_data":{"boardId":"b1","newTitle":"b","oldTitle":"a","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.title_changed
+# task.description_changed
+{"user_id":"u-fol","type":"task_description_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_description_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.priority_changed
+{"user_id":"u-fol","type":"task_priority_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"newPriority":"b","oldPriority":"a","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_priority_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"newPriority":"b","oldPriority":"a","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.due_date_changed
+{"user_id":"u-fol","type":"task_due_date_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","newDueDate":"2021-09-09T00:00:00.000Z","oldDueDate":null,"taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_due_date_changed","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","newDueDate":"2021-09-09T00:00:00.000Z","oldDueDate":null,"taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.flag_raised
+{"user_id":"u-fol","type":"task_flag_raised","title":null,"content":null,"event_data":{"note":"n","boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"flagTypeName":"F","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_flag_raised","title":null,"content":null,"event_data":{"note":"n","boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"flagTypeName":"F","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-view","type":"task_flag_raised","title":null,"content":null,"event_data":{"note":"n","boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"flagTypeName":"F","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.flag_resolved
+{"user_id":"u-fol","type":"task_flag_resolved","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"resolveNote":"r","flagTypeName":"F","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_flag_resolved","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"resolveNote":"r","flagTypeName":"F","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.unassigned
+{"user_id":"u-fol","type":"task_unassigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_unassigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.moved
+{"user_id":"u-fol","type":"task_moved","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"toBoardName":"B","fromBoardName":"A","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_moved","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"toBoardName":"B","fromBoardName":"A","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.label_assigned
+{"user_id":"u-fol","type":"task_label_assigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_label_assigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# task.label_unassigned
+{"user_id":"u-fol","type":"task_label_unassigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+{"user_id":"u-mem","type":"task_label_unassigned","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha & <b>","taskNumber":1,"organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# time-entry.created
+{"user_id":"u-mem","type":"time_entry_created","title":null,"content":null,"event_data":{"boardId":"b1","taskTitle":"alpha","organizationId":"o1"},"is_read":false,"resource_type":"task","resource_id":"t1"}
+# time-entry.created"
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: defaults 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":false,"ntfyConfigured":false,"ntfyServerUrl":null,"ntfyTopic":null,"ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":false,"gotifyServerUrl":null,"gotifyTokenConfigured":false,"maskedGotifyToken":null,"webhookEnabled":false,"webhookConfigured":false,"webhookUrl":null,"webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[],"createdAt":null,"updatedAt":null}"`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: email on 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":false,"ntfyConfigured":false,"ntfyServerUrl":null,"ntfyTopic":null,"ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":false,"gotifyServerUrl":null,"gotifyTokenConfigured":false,"maskedGotifyToken":null,"webhookEnabled":false,"webhookConfigured":false,"webhookUrl":null,"webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}",
+  "[[null,null,null]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: email off 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":false,"ntfyConfigured":false,"ntfyServerUrl":null,"ntfyTopic":null,"ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":false,"gotifyServerUrl":null,"gotifyTokenConfigured":false,"maskedGotifyToken":null,"webhookEnabled":false,"webhookConfigured":false,"webhookUrl":null,"webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now>"}",
+  "[[null,null,null]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": false, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: ntfy on 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test/","ntfyTopic":"topic","ntfyTokenConfigured":true,"maskedNtfyToken":"tk_0…6789","gotifyEnabled":false,"gotifyConfigured":false,"gotifyServerUrl":null,"gotifyTokenConfigured":false,"maskedGotifyToken":null,"webhookEnabled":false,"webhookConfigured":false,"webhookUrl":null,"webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":true,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now>"}",
+  "[["enc:v1:",null,null]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": true, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: gotify and webhook on 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test/","ntfyTopic":"topic","ntfyTokenConfigured":true,"maskedNtfyToken":"tk_0…6789","gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"••••","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test/mine","webhookSecretConfigured":true,"maskedWebhookSecret":"hook…et-1","taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":true,"gotifyEnabled":true,"webhookEnabled":true,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now>"}",
+  "[["enc:v1:","enc:v1:","enc:v1:"]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": true, "email_enabled": false, "gotify_enabled": true, "organization_id": "o1", "webhook_enabled": true}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: one off, one secret gone 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test/","ntfyTopic":"topic","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"••••","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test/mine","webhookSecretConfigured":true,"maskedWebhookSecret":"hook…et-1","taskAssignmentEnabled":false,"taskCommentEnabled":false,"taskStatusChangeEnabled":false,"dueDateReminderEnabled":false,"dueDateReminderLeadTimeMinutes":60,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":true,"gotifyEnabled":false,"webhookEnabled":true,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now>"}",
+  "[[null,"enc:v1:","enc:v1:"]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": true, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": true}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: nothing changes 1`] = `
+[
+  "200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test/","ntfyTopic":"topic","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"••••","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test/mine","webhookSecretConfigured":true,"maskedWebhookSecret":"hook…et-1","taskAssignmentEnabled":false,"taskCommentEnabled":false,"taskStatusChangeEnabled":false,"dueDateReminderEnabled":false,"dueDateReminderLeadTimeMinutes":60,"organizations":[{"id":"ru-off","organizationId":"o2","organizationName":"Org Two","isActive":false,"emailEnabled":true,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"ru-1","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":true,"gotifyEnabled":false,"webhookEnabled":true,"boardMode":"all","selectedBoardIds":["b2","b1"],"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now>"}",
+  "[[null,"enc:v1:","enc:v1:"]]",
+  
+"{"id": "ru-1", "user_id": "u-mem", "is_active": true, "board_mode": "all", "created_at": "2021-01-02T00:00:00", "updated_at": "<now>", "ntfy_enabled": true, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": true}
+{"id": "ru-off", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o2", "webhook_enabled": false}
+{"id": "ru-own", "user_id": "u-own", "is_active": true, "board_mode": "all", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "ntfy_enabled": false, "email_enabled": true, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+,
+]
+`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: half a minute 1`] = `"400 {"data":{"dueDateReminderLeadTimeMinutes":5.5},"error":[{"kind":"validation","type":"integer","input":5.5,"expected":null,"received":"5.5","message":"Invalid integer: Received 5.5","path":[{"type":"object","origin":"value","input":{"dueDateReminderLeadTimeMinutes":5.5},"key":"dueDateReminderLeadTimeMinutes","value":5.5}]}],"success":false}"`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: too soon 1`] = `"400 {"data":{"dueDateReminderLeadTimeMinutes":4},"error":[{"kind":"validation","type":"min_value","input":4,"expected":">=5","received":"4","message":"Invalid value: Expected >=5 but received 4","requirement":5,"path":[{"type":"object","origin":"value","input":{"dueDateReminderLeadTimeMinutes":4},"key":"dueDateReminderLeadTimeMinutes","value":4}]}],"success":false}"`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: no address 1`] = `"400 Invalid URL"`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: no token 1`] = `"400 Gotify requires a server URL and app token"`;
+
+exports[`P1 preferences: defaults, each channel, secrets and what they switch: not http 1`] = `"400 Generic webhook URL must use http or https"`;
+
+exports[`P2 the rule of an organization: created 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":false,"ntfyEnabled":false,"ntfyConfigured":false,"ntfyServerUrl":null,"ntfyTopic":null,"ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":false,"gotifyConfigured":false,"gotifyServerUrl":null,"gotifyTokenConfigured":false,"maskedGotifyToken":null,"webhookEnabled":false,"webhookConfigured":false,"webhookUrl":null,"webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"<id>","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}],"createdAt":null,"updatedAt":null}"`;
+
+exports[`P2 the rule of an organization: email is off 1`] = `"400 Enable email notifications globally before using them here"`;
+
+exports[`P2 the rule of an organization: ntfy is off 1`] = `"400 Enable ntfy notifications globally before using them here"`;
+
+exports[`P2 the rule of an organization: gotify is off 1`] = `"400 Enable Gotify notifications globally before using them here"`;
+
+exports[`P2 the rule of an organization: webhook is off 1`] = `"400 Enable webhook notifications globally before using them here"`;
+
+exports[`P2 the rule of an organization: changed 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test","ntfyTopic":"t","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"goti…oken","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test","webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"<id>","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":true,"ntfyEnabled":true,"gotifyEnabled":true,"webhookEnabled":true,"boardMode":"selected","selectedBoardIds":["b2","b1"],"createdAt":"<now+7h>","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`P2 the rule of an organization: its boards 1`] = `
+"{"id": "<id>", "board_id": "b1", "created_at": "<now+7h>", "updated_at": "<now+7h>", "org_rule_id": "<id>", "organization_id": "o1"}
+{"id": "<id>", "board_id": "b2", "created_at": "<now+7h>", "updated_at": "<now+7h>", "org_rule_id": "<id>", "organization_id": "o1"}"
+`;
+
+exports[`P2 the rule of an organization: unchanged by what was refused 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test","ntfyTopic":"t","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"goti…oken","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test","webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"<id>","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":true,"ntfyEnabled":true,"gotifyEnabled":true,"webhookEnabled":true,"boardMode":"selected","selectedBoardIds":["b2","b1"],"createdAt":"<now+7h>","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`P2 the rule of an organization: one board 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test","ntfyTopic":"t","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"goti…oken","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test","webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"<id>","organizationId":"o1","organizationName":"Org One","isActive":true,"emailEnabled":false,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"selected","selectedBoardIds":["b1"],"createdAt":"<now+7h>","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`P2 the rule of an organization: all boards, and off 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test","ntfyTopic":"t","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"goti…oken","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test","webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[{"id":"<id>","organizationId":"o1","organizationName":"Org One","isActive":false,"emailEnabled":false,"ntfyEnabled":false,"gotifyEnabled":false,"webhookEnabled":false,"boardMode":"all","selectedBoardIds":[],"createdAt":"<now+7h>","updatedAt":"<now>"}],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`P2 the rule of an organization: both rules 1`] = `
+"{"id": "<id>", "user_id": "u-mem", "is_active": false, "board_mode": "all", "created_at": "<now+7h>", "updated_at": "<now>", "ntfy_enabled": false, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}
+{"id": "<id>", "user_id": "u-own", "is_active": false, "board_mode": "all", "created_at": "<now+7h>", "updated_at": "<now+7h>", "ntfy_enabled": false, "email_enabled": false, "gotify_enabled": false, "organization_id": "o1", "webhook_enabled": false}"
+`;
+
+exports[`P2 the rule of an organization: deleted 1`] = `"200 {"emailAddress":"ben@k5.test","emailEnabled":true,"ntfyEnabled":true,"ntfyConfigured":true,"ntfyServerUrl":"https://ntfy.test","ntfyTopic":"t","ntfyTokenConfigured":false,"maskedNtfyToken":null,"gotifyEnabled":true,"gotifyConfigured":true,"gotifyServerUrl":"https://gotify.test","gotifyTokenConfigured":true,"maskedGotifyToken":"goti…oken","webhookEnabled":true,"webhookConfigured":true,"webhookUrl":"https://hook.test","webhookSecretConfigured":false,"maskedWebhookSecret":null,"taskAssignmentEnabled":true,"taskCommentEnabled":true,"taskStatusChangeEnabled":true,"dueDateReminderEnabled":true,"dueDateReminderLeadTimeMinutes":1440,"organizations":[],"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`P3 a notification is delivered by the rule of its organization: everywhere 1`] = `
+[
+  "https://gotify.test/message?token=g%26t {} {"title":"Ann commented on your ticket","message":"A new comment was added to alpha.","priority":5,"extras":{"client::notification":{"click":{"url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"}},"client::display":{"contentType":"text/plain"}}}",
+  "https://hook.test/mem {"signed":"right"} {"notification":{"id":"<id>","type":"task_comment","title":"Ann commented on your ticket","content":"A new comment was added to alpha.","createdAt":"<now>","eventData":{"taskTitle":"alpha","commenterName":"Ann"},"resourceId":"t1","resourceType":"task"},"organization":{"id":"o1","name":"Org One"},"board":{"id":"b1","name":"Main <1>"},"task":{"id":"t1","title":"alpha & <b>","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"user":{"id":"u-mem","email":"ben@k5.test","name":"Ben"}}",
+  "https://ntfy.test/my%20topic {"authorization":"Bearer tk","title":"Ann commented on your ticket","click":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"} A new comment was added to alpha.",
+  "mailto:ben@k5.test {} Ann commented on your ticket",
+]
+`;
+
+exports[`P3 a notification is delivered by the rule of its organization: about an organization 1`] = `
+[
+  "https://gotify.test/message?token=g%26t {} {"title":"Organization created","message":"Organization created: X","priority":5}",
+  "https://hook.test/mem {"signed":"right"} {"notification":{"id":"<id>","type":"organization_created","title":"Organization created","content":"Organization created: X","createdAt":"<now>","eventData":{"organizationName":"X"},"resourceId":"o1","resourceType":"organization"},"organization":{"id":"o1","name":"Org One"},"board":null,"task":null,"user":{"id":"u-mem","email":"ben@k5.test","name":"Ben"}}",
+  "https://ntfy.test/my%20topic {"authorization":"Bearer tk","title":"Organization created"} Organization created: X",
+  "mailto:ben@k5.test {} Organization created",
+]
+`;
+
+exports[`P3 a notification is delivered by the rule of its organization: without email in the rule 1`] = `
+[
+  "https://gotify.test/message?token=g%26t",
+  "https://hook.test/mem",
+  "https://ntfy.test/my%20topic",
+]
+`;
+
+exports[`P3 a notification is delivered by the rule of its organization: without ntfy in the rule 1`] = `
+[
+  "https://gotify.test/message?token=g%26t",
+  "https://hook.test/mem",
+]
+`;
+
+exports[`P3 a notification is delivered by the rule of its organization: without gotify in the rule 1`] = `
+[
+  "https://hook.test/mem",
+]
+`;
+
+exports[`P3 a notification is delivered by the rule of its organization: without webhook in the rule 1`] = `[]`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: list 1`] = `"200 [{"id":"x1","taskId":"t2","integrationId":"in-x","resourceType":"issue","externalId":"7","url":"https://g.test/7","title":"Seven","metadata":{"b":1,"a":[2]},"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-02T00:00:00.000Z","integration":{"id":"in-x","type":"gitea"}},{"id":"x2","taskId":"t2","integrationId":null,"resourceType":"link","externalId":"https://x.test","url":"https://x.test","title":null,"metadata":null,"createdAt":"2021-01-03T00:00:00.000Z","updatedAt":"2021-01-03T00:00:00.000Z","integration":null}]"`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: added 1`] = `"200 {"id":"<id>","taskId":"t2","integrationId":null,"resourceType":"link","externalId":"https://y.test/a?b","url":"https://y.test/a?b","title":"Why","metadata":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: there already 1`] = `"200 {"id":"<id>","taskId":"t2","integrationId":null,"resourceType":"link","externalId":"https://y.test/a?b","url":"https://y.test/a?b","title":"Why","metadata":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: there already, from an integration 1`] = `"200 {"id":"x1","taskId":"t2","integrationId":"in-x","resourceType":"issue","externalId":"7","url":"https://g.test/7","title":"Seven","metadata":{"b":1,"a":[2]},"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-02T00:00:00.000Z"}"`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: on another task 1`] = `"200 {"id":"<id>","taskId":"t3","integrationId":null,"resourceType":"link","externalId":"https://y.test/a?b","url":"https://y.test/a?b","title":null,"metadata":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`X1 links of a task: listed, added once, removed by hand only: stored 1`] = `
+"{"id": "x3", "url": "https://c.test", "title": "theirs", "task_id": "t-c", "metadata": null, "created_at": "2021-01-03T00:00:00", "updated_at": "2021-01-03T00:00:00", "external_id": "https://c.test", "resource_type": "link", "integration_id": null}
+{"id": "x1", "url": "https://g.test/7", "title": "Seven", "task_id": "t2", "metadata": "{\\"b\\":1,\\"a\\":[2]}", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-02T00:00:00", "external_id": "7", "resource_type": "issue", "integration_id": "in-x"}
+{"id": "x2", "url": "https://x.test", "title": null, "task_id": "t2", "metadata": null, "created_at": "2021-01-03T00:00:00", "updated_at": "2021-01-03T00:00:00", "external_id": "https://x.test", "resource_type": "link", "integration_id": null}
+{"id": "<id>", "url": "https://y.test/a?b", "title": "Why", "task_id": "t2", "metadata": null, "created_at": "<now+7h>", "updated_at": "<now+7h>", "external_id": "https://y.test/a?b", "resource_type": "link", "integration_id": null}
+{"id": "<id>", "url": "https://y.test/a?b", "title": null, "task_id": "t3", "metadata": null, "created_at": "<now+7h>", "updated_at": "<now+7h>", "external_id": "https://y.test/a?b", "resource_type": "link", "integration_id": null}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: nothing yet 1`] = `"404 Slack integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: nothing to delete 1`] = `"404 Slack integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: created 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"#dev","webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: stored 1`] = `"{"id": "<id>", "type": "slack", "config": "{\\"webhookUrl\\":\\"https://hooks.slack.com/services/T0/B0/abcdefghijkl\\",\\"channelName\\":\\"#dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": true, "created_at": "<now+7h>", "updated_at": "<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: read 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"#dev","webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: turned off 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"#dev","webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: changed 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":null,"webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":false,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: refused 1`] = `"400 Invalid Slack webhook URL"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: empty change 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":null,"webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":false,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: replaced 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"#dev","webhookConfigured":true,"maskedWebhookUrl":"https://hooks.slack.com/services/T0/B0/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: stored again 1`] = `"{"id": "<id>", "type": "slack", "config": "{\\"webhookUrl\\":\\"https://hooks.slack.com/services/T0/B0/abcdefghijkl\\",\\"channelName\\":\\"#dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: slack: deleted 1`] = `"200 {"success":true}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: nothing yet 1`] = `"404 Discord integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: nothing to delete 1`] = `"404 Discord integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: created 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: stored 1`] = `"{"id": "<id>", "type": "discord", "config": "{\\"webhookUrl\\":\\"https://discord.com/api/webhooks/123/abcdefghijkl\\",\\"channelName\\":\\"dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": true, "created_at": "<now+7h>", "updated_at": "<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: read 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: turned off 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: changed 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":true,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: refused 1`] = `"400 Invalid URL: Received "nonsense", Enter a valid Discord webhook URL"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: empty change 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":true,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: replaced 1`] = `"200 {"id":"<id>","boardId":"b1","channelName":"dev","webhookConfigured":true,"maskedWebhookUrl":"https://discord.com/api/webhooks/123/abcd…ijkl","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: stored again 1`] = `"{"id": "<id>", "type": "discord", "config": "{\\"webhookUrl\\":\\"https://discord.com/api/webhooks/123/abcdefghijkl\\",\\"channelName\\":\\"dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: discord: deleted 1`] = `"200 {"success":true}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: nothing yet 1`] = `"404 Generic webhook integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: nothing to delete 1`] = `"404 Generic webhook integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: created 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":true,"maskedSecret":"a lo…cret","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":false},"dueDateReminderLeadTimeMinutes":30,"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: stored 1`] = `"{"id": "<id>", "type": "generic-webhook", "config": "{\\"webhookUrl\\":\\"https://hook.test/in\\",\\"secret\\":\\"a long secret\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true,\\"taskDeleted\\":false,\\"taskMoved\\":false,\\"taskDueDateChanged\\":false,\\"taskAssigneeChanged\\":false,\\"taskUnassigned\\":false,\\"dueDateReminder\\":false},\\"dueDateReminderLeadTimeMinutes\\":30}", "board_id": "b1", "is_active": true, "created_at": "<now+7h>", "updated_at": "<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: read 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":true,"maskedSecret":"a lo…cret","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":false},"dueDateReminderLeadTimeMinutes":30,"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: turned off 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":true,"maskedSecret":"a lo…cret","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":false},"dueDateReminderLeadTimeMinutes":30,"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: changed 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":false,"maskedSecret":null,"events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":true},"dueDateReminderLeadTimeMinutes":30,"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: refused 1`] = `"400 Invalid URL"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: empty change 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":false,"maskedSecret":null,"events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":true},"dueDateReminderLeadTimeMinutes":30,"isActive":false,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: replaced 1`] = `"200 {"id":"<id>","boardId":"b1","webhookConfigured":true,"maskedWebhookUrl":"http…t/in","secretConfigured":true,"maskedSecret":"a lo…cret","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true,"taskDeleted":false,"taskMoved":false,"taskDueDateChanged":false,"taskAssigneeChanged":false,"taskUnassigned":false,"dueDateReminder":false},"dueDateReminderLeadTimeMinutes":30,"isActive":true,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: stored again 1`] = `"{"id": "<id>", "type": "generic-webhook", "config": "{\\"webhookUrl\\":\\"https://hook.test/in\\",\\"secret\\":\\"a long secret\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true,\\"taskDeleted\\":false,\\"taskMoved\\":false,\\"taskDueDateChanged\\":false,\\"taskAssigneeChanged\\":false,\\"taskUnassigned\\":false,\\"dueDateReminder\\":false},\\"dueDateReminderLeadTimeMinutes\\":30}", "board_id": "b1", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: generic-webhook: deleted 1`] = `"200 {"success":true}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: nothing yet 1`] = `"404 Telegram integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: nothing to delete 1`] = `"404 Telegram integration not found"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: created 1`] = `
+"200 {"id":"<id>","boardId":"b1","chatId":"42","threadId":3,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ integration.created {"boardId":"b1","userId":"u-own","integrationType":"telegram","integrationId":"<id>","initiatorId":"u-own"}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: stored 1`] = `"{"id": "<id>", "type": "telegram", "config": "{\\"botToken\\":\\"12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\",\\"chatId\\":\\" 42 \\",\\"threadId\\":3,\\"chatLabel\\":\\"Dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": true, "created_at": "<now+7h>", "updated_at": "<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: read 1`] = `"200 {"id":"<id>","boardId":"b1","chatId":"42","threadId":3,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":true,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: turned off 1`] = `
+"200 {"id":"<id>","boardId":"b1","chatId":"42","threadId":3,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}
+~ integration.updated {"boardId":"b1","userId":"u-own","integrationType":"telegram","integrationId":"<id>","initiatorId":"u-own"}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: changed 1`] = `
+"200 {"id":"<id>","boardId":"b1","chatId":"43","threadId":null,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"<now+7h>","updatedAt":"<now>"}
+~ integration.updated {"boardId":"b1","userId":"u-own","integrationType":"telegram","integrationId":"<id>","initiatorId":"u-own"}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: refused 1`] = `"400 Enter a valid Telegram bot token"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: empty change 1`] = `"200 {"id":"<id>","boardId":"b1","chatId":"43","threadId":null,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: replaced 1`] = `
+"200 {"id":"<id>","boardId":"b1","chatId":"42","threadId":3,"chatLabel":"Dev","botTokenConfigured":true,"maskedBotToken":"12345678:aaaa…aaaa","events":{"taskCreated":true,"taskStatusChanged":true,"taskPriorityChanged":false,"taskTitleChanged":false,"taskDescriptionChanged":false,"taskCommentCreated":true},"isActive":false,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"<now>"}
+~ integration.updated {"boardId":"b1","userId":"u-own","integrationType":"telegram","integrationId":"<id>","initiatorId":"u-own"}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: stored again 1`] = `"{"id": "<id>", "type": "telegram", "config": "{\\"botToken\\":\\"12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\",\\"chatId\\":\\" 42 \\",\\"threadId\\":3,\\"chatLabel\\":\\"Dev\\",\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":false,\\"taskTitleChanged\\":false,\\"taskDescriptionChanged\\":false,\\"taskCommentCreated\\":true}}", "board_id": "b1", "is_active": false, "created_at": "2021-01-01T00:00:00", "updated_at": "<now>"}"`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: telegram: deleted 1`] = `
+"200 {"success":true}
+~ integration.deleted {"boardId":"b1","userId":"u-own","integrationType":"telegram","integrationId":"<id>","initiatorId":"u-own"}"
+`;
+
+exports[`I1 the four integrations of a board: saved, read, changed, deleted: the other board 1`] = `
+"{"id": "in-discord", "type": "discord", "config": "{\\"other\\":1}", "board_id": "b3", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00"}
+{"id": "in-generic-webhook", "type": "generic-webhook", "config": "{\\"other\\":1}", "board_id": "b3", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00"}
+{"id": "in-slack", "type": "slack", "config": "{\\"other\\":1}", "board_id": "b3", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00"}
+{"id": "in-telegram", "type": "telegram", "config": "{\\"other\\":1}", "board_id": "b3", "is_active": true, "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00"}"
+`;
+
+exports[`I2 what the integrations send about a task: TaskCreated 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>New task created</b>\\nA new task was added: alpha\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"New task created: #1 alpha & <b>","embeds":[{"title":"New task created","description":"A new task was added: **alpha**","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.created","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"title":"alpha","description":"d","priority":"low","status":"to-do","number":1}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"New task created: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*New task created*\\nA new task was added: *alpha*"},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskStatusChanged 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task status changed</b>\\nalpha moved from To Do to Done.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task status changed: #1 alpha & <b>","embeds":[{"title":"Task status changed","description":"**alpha** moved from **To Do** to **Done**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.status_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"title":"alpha","oldStatus":"to-do","newStatus":"done"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task status changed: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task status changed*\\n*alpha* moved from *To Do* to *Done*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskPriorityChanged 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task priority changed</b>\\nalpha changed from Low to High.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task priority changed: #1 alpha & <b>","embeds":[{"title":"Task priority changed","description":"**alpha** changed from **Low** to **High**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.priority_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"title":"alpha","oldPriority":"low","newPriority":"high"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task priority changed: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task priority changed*\\n*alpha* changed from *Low* to *High*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskTitleChanged 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task title changed</b>\\nTask renamed from a to b.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task title changed: #1 alpha & <b>","embeds":[{"title":"Task title changed","description":"Task renamed from **a** to **b**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.title_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"oldTitle":"a","newTitle":"b"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task title changed: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task title changed*\\nTask renamed from *a* to *b*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskDescriptionChanged 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task description changed</b>\\nThe task description was updated: x y\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task description changed: #1 alpha & <b>","embeds":[{"title":"Task description changed","description":"The task description was updated: x y","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.description_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"oldDescription":null,"newDescription":"x  y"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task description changed: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task description changed*\\nThe task description was updated: x y"},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskCommentCreated 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>New task comment</b>\\nAnn: c\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1\\">#1 alpha &amp; &lt;b&gt;</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> No Priority\\n<b>Triggered by:</b> Ann","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"New task comment: #1 alpha & <b>","embeds":[{"title":"New task comment","description":"Ann: c","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1","color":5793266,"fields":[{"name":"Task","value":"[#1 alpha & <b>](http://localhost:5273/dashboard/organization/o1/board/b1/task/t1)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Arbeit","inline":true},{"name":"Priority","value":"No Priority","inline":true}],"footer":{"text":"Triggered by Ann"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.comment_created","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"comment":"c"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"New task comment: alpha & <b>","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*New task comment*\\nAnn: c"},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t1|#1 alpha &amp; &lt;b&gt;>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nNo Priority"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Ann"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskDeleted 1`] = `
+[
+  "https://hook.test/in {"signed":"right"} {"event":"task.deleted","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","title":"alpha"},"actor":{"id":"u-own","name":"Ann"},"data":{}}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskMoved 1`] = `
+[
+  "https://hook.test/in {"signed":"right"} {"event":"task.moved","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"fromBoardId":"b2","fromBoardName":"Second","toBoardId":"b1","toBoardName":"Main","oldStatus":"a","newStatus":"b"}}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskDueDateChanged 1`] = `
+[
+  "https://hook.test/in {"signed":"right"} {"event":"task.due_date_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"title":"alpha","oldDueDate":null,"newDueDate":"2021-09-09T00:00:00.000Z"}}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskAssigneeChanged 1`] = `
+[
+  "https://hook.test/in {"signed":"right"} {"event":"task.assignee_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":"u-own","name":"Ann"},"data":{"title":"alpha","oldAssigneeId":null,"newAssigneeId":"u-mem","newAssignee":"Ben"}}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: TaskUnassigned 1`] = `
+[
+  "https://hook.test/in {"signed":"right"} {"event":"task.unassigned","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t1","number":1,"title":"alpha & <b>","status":"in-progress","statusName":"In Arbeit","priority":"no-priority","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t1"},"actor":{"id":null,"name":null},"data":{"title":"alpha"}}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: t2 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task status changed</b>\\nalpha moved from A to B.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t2\\">#2 bravo</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> Planned\\n<b>Priority:</b> Unknown\\n<b>Triggered by:</b> Kaneo","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task status changed: #2 bravo","embeds":[{"title":"Task status changed","description":"**alpha** moved from **A** to **B**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t2","color":5793266,"fields":[{"name":"Task","value":"[#2 bravo](http://localhost:5273/dashboard/organization/o1/board/b1/task/t2)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"Planned","inline":true},{"name":"Priority","value":"Unknown","inline":true}],"footer":{"text":"Triggered by Kaneo"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.status_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t2","number":2,"title":"bravo","status":"planned","statusName":"planned","priority":null,"url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t2"},"actor":{"id":null,"name":null},"data":{"title":"alpha","oldStatus":"a","newStatus":"b"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task status changed: bravo","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task status changed*\\n*alpha* moved from *A* to *B*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t2|#2 bravo>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nPlanned"},{"type":"mrkdwn","text":"*Priority*\\nUnknown"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Kaneo"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: t3 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task status changed</b>\\nalpha moved from A to B.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t3\\">Task update charlie</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> Done\\n<b>Priority:</b> High\\n<b>Triggered by:</b> Kaneo","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task status changed: Task update charlie","embeds":[{"title":"Task status changed","description":"**alpha** moved from **A** to **B**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t3","color":5793266,"fields":[{"name":"Task","value":"[Task update charlie](http://localhost:5273/dashboard/organization/o1/board/b1/task/t3)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"Done","inline":true},{"name":"Priority","value":"High","inline":true}],"footer":{"text":"Triggered by Kaneo"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.status_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t3","number":null,"title":"charlie","status":"done","statusName":"Done","priority":"high","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t3"},"actor":{"id":"nobody","name":null},"data":{"title":"alpha","oldStatus":"a","newStatus":"b"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task status changed: charlie","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task status changed*\\n*alpha* moved from *A* to *B*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t3|Task update charlie>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nDone"},{"type":"mrkdwn","text":"*Priority*\\nHigh"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Kaneo"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: t4 1`] = `
+[
+  "https://api.telegram.org/bot12345678:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sendMessage {} {"chat_id":" 42 ","text":"<b>Task status changed</b>\\nalpha moved from A to B.\\n\\n<b>Task:</b> <a href=\\"http://localhost:5273/dashboard/organization/o1/board/b1/task/t4\\">#4 delta</a>\\n<b>Board:</b> Main &lt;1&gt;\\n<b>Status:</b> In Progress\\n<b>Priority:</b> Low\\n<b>Triggered by:</b> Dee","parse_mode":"HTML","disable_web_page_preview":false,"message_thread_id":3}",
+  "https://discord.com/api/webhooks/123/abcdefghijkl {} {"content":"Task status changed: #4 delta","embeds":[{"title":"Task status changed","description":"**alpha** moved from **A** to **B**.","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t4","color":5793266,"fields":[{"name":"Task","value":"[#4 delta](http://localhost:5273/dashboard/organization/o1/board/b1/task/t4)","inline":true},{"name":"Board","value":"Main <1>","inline":true},{"name":"Status","value":"In Progress","inline":true},{"name":"Priority","value":"Low","inline":true}],"footer":{"text":"Triggered by Dee"}}]}",
+  "https://hook.test/in {"signed":"right"} {"event":"task.status_changed","timestamp":"<now>","integration":{"type":"generic-webhook"},"board":{"id":"b1","name":"Main <1>","organizationId":"o1"},"task":{"id":"t4","number":4,"title":"delta","status":"in-progress","statusName":"in-progress","priority":"low","url":"http://localhost:5273/dashboard/organization/o1/board/b1/task/t4"},"actor":{"id":"u-out","name":"Dee"},"data":{"title":"alpha","oldStatus":"a","newStatus":"b"}}",
+  "https://hooks.slack.com/services/T0/B0/abcdefghijkl {} {"text":"Task status changed: delta","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Task status changed*\\n*alpha* moved from *A* to *B*."},"fields":[{"type":"mrkdwn","text":"*Task*\\n<http://localhost:5273/dashboard/organization/o1/board/b1/task/t4|#4 delta>"},{"type":"mrkdwn","text":"*Board*\\nMain &lt;1&gt;"},{"type":"mrkdwn","text":"*Status*\\nIn Progress"},{"type":"mrkdwn","text":"*Priority*\\nLow"}]},{"type":"context","elements":[{"type":"mrkdwn","text":"Triggered by Dee"}]}]}",
+]
+`;
+
+exports[`I2 what the integrations send about a task: healthy 1`] = `
+"{"id": "in-generic-webhook", "type": "generic-webhook", "config": "{\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":true,\\"taskTitleChanged\\":true,\\"taskDescriptionChanged\\":true,\\"taskCommentCreated\\":true,\\"taskDeleted\\":true,\\"taskMoved\\":true,\\"taskDueDateChanged\\":true,\\"taskAssigneeChanged\\":true,\\"taskUnassigned\\":true,\\"dueDateReminder\\":true},\\"webhookUrl\\":\\"https://hook.test/in\\",\\"secret\\":\\"a long secret\\",\\"dueDateReminderLeadTimeMinutes\\":30,\\"health\\":{\\"lastSuccessAt\\":\\"<now>\\",\\"lastAttempt\\":{\\"eventName\\":\\"task.created\\",\\"taskId\\":\\"t1\\",\\"boardId\\":\\"b1\\",\\"webhookUrl\\":\\"https://hook.test/in\\"},\\"failureCount\\":0}}", "board_id": "b1", "is_active": true, "created_at": "<now>", "updated_at": "<now>"}
+{"id": "in-other", "type": "generic-webhook", "config": "{\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":true,\\"taskTitleChanged\\":true,\\"taskDescriptionChanged\\":true,\\"taskCommentCreated\\":true,\\"taskDeleted\\":true,\\"taskMoved\\":true,\\"taskDueDateChanged\\":true,\\"taskAssigneeChanged\\":true,\\"taskUnassigned\\":true,\\"dueDateReminder\\":true},\\"webhookUrl\\":\\"https://hook.test/other\\"}", "board_id": "b2", "is_active": true, "created_at": "<now>", "updated_at": "<now>"}"
+`;
+
+exports[`I2 what the integrations send about a task: broken twice 1`] = `
+"{"id": "in-generic-webhook", "type": "generic-webhook", "config": "{\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":true,\\"taskTitleChanged\\":true,\\"taskDescriptionChanged\\":true,\\"taskCommentCreated\\":true,\\"taskDeleted\\":true,\\"taskMoved\\":true,\\"taskDueDateChanged\\":true,\\"taskAssigneeChanged\\":true,\\"taskUnassigned\\":true,\\"dueDateReminder\\":true},\\"webhookUrl\\":\\"https://hook.test/in\\",\\"secret\\":\\"a long secret\\",\\"dueDateReminderLeadTimeMinutes\\":30,\\"health\\":{\\"lastSuccessAt\\":\\"<now>\\",\\"lastAttempt\\":{\\"eventName\\":\\"task.unassigned\\",\\"taskId\\":\\"t1\\",\\"boardId\\":\\"b1\\",\\"webhookUrl\\":\\"https://hook.test/in\\"},\\"failureCount\\":2,\\"lastFailureAt\\":\\"<now>\\",\\"lastFailureMessage\\":\\"Error: Generic webhook request failed (500): no\\<stack>"}}", "board_id": "b1", "is_active": true, "created_at": "<now>", "updated_at": "<now>"}
+{"id": "in-other", "type": "generic-webhook", "config": "{\\"events\\":{\\"taskCreated\\":true,\\"taskStatusChanged\\":true,\\"taskPriorityChanged\\":true,\\"taskTitleChanged\\":true,\\"taskDescriptionChanged\\":true,\\"taskCommentCreated\\":true,\\"taskDeleted\\":true,\\"taskMoved\\":true,\\"taskDueDateChanged\\":true,\\"taskAssigneeChanged\\":true,\\"taskUnassigned\\":true,\\"dueDateReminder\\":true},\\"webhookUrl\\":\\"https://hook.test/other\\"}", "board_id": "b2", "is_active": true, "created_at": "<now>", "updated_at": "<now>"}"
+`;
+
+exports[`T1 due dates: in the window, once, and for who wants it: told 1`] = `
+[
+  "d-day u-own due_date_reminder {"taskTitle":"title of d-day","reminderType":"configured_before","leadTimeMinutes":1440}",
+  "d-lead u-mem due_date_reminder {"taskTitle":"title of d-lead","reminderType":"configured_before","leadTimeMinutes":60}",
+  "d-lead-col u-mem due_date_reminder {"taskTitle":"title of d-lead-col","reminderType":"configured_before","leadTimeMinutes":60}",
+  "d-over u-own task_overdue {"taskTitle":"title of d-over","reminderType":"overdue","leadTimeMinutes":1440}",
+  "d-sent-other u-mem due_date_reminder {"taskTitle":"title of d-sent-other","reminderType":"configured_before","leadTimeMinutes":60}",
+]
+`;
+
+exports[`T1 due dates: in the window, once, and for who wants it: sent 1`] = `
+"{"id": "<id>", "task_id": "d-day", "created_at": "<now+7h>", "updated_at": "<now+7h>", "reminder_type": "configured_before"}
+{"id": "<id>", "task_id": "d-lead", "created_at": "<now+7h>", "updated_at": "<now+7h>", "reminder_type": "configured_before"}
+{"id": "<id>", "task_id": "d-lead-col", "created_at": "<now+7h>", "updated_at": "<now+7h>", "reminder_type": "configured_before"}
+{"id": "<id>", "task_id": "d-over", "created_at": "<now+7h>", "updated_at": "<now+7h>", "reminder_type": "overdue"}
+{"id": "rs1", "task_id": "d-sent", "created_at": "<now>", "updated_at": "<now>", "reminder_type": "configured_before"}
+{"id": "<id>", "task_id": "d-sent-other", "created_at": "<now+7h>", "updated_at": "<now+7h>", "reminder_type": "configured_before"}
+{"id": "rs2", "task_id": "d-sent-other", "created_at": "<now>", "updated_at": "<now>", "reminder_type": "overdue"}"
+`;
+
+exports[`T2 due dates by webhook: each integration its own, and again after a failure: tried 1`] = `
+[
+  "https://hook.test/due task.due_date_reminder d-in 60 true",
+  "https://hook.test/due task.due_date_reminder d-in-col 60 true",
+  "https://hook.test/due task.due_date_reminder d-other-sent 60 true",
+]
+`;
+
+exports[`T2 due dates by webhook: each integration its own, and again after a failure: sent 1`] = `
+[
+  "d-in generic_webhook:in-due",
+  "d-in-col generic_webhook:in-due",
+  "d-other-sent overdue",
+  "d-other-sent generic_webhook:in-due",
+  "d-sent generic_webhook:in-due",
+]
+`;
+
+exports[`W1 news of projects and repositories go to the organization's members 1`] = `
+[
+  "mem {"type":"PROJECT_UPDATED","projectId":"p1"}",
+  "own {"type":"PROJECT_UPDATED","projectId":"p1"}",
+  "view {"type":"PROJECT_UPDATED","projectId":"p1"}",
+]
+`;
+
+exports[`W1 news of projects and repositories go to the organization's members 2`] = `[]`;
+
+exports[`W1 news of projects and repositories go to the organization's members 3`] = `
+[
+  "out {"type":"PROJECT_UPDATE_CREATED","projectId":"p2"}",
+]
+`;
+
+exports[`W1 news of projects and repositories go to the organization's members 4`] = `
+[
+  "mem {"type":"REPO_SYNCED","repoId":"r1"}",
+  "own {"type":"REPO_SYNCED","repoId":"r1"}",
+  "view {"type":"REPO_SYNCED","repoId":"r1"}",
+]
+`;
+
+exports[`W1 news of projects and repositories go to the organization's members 5`] = `[]`;

@@ -1,13 +1,10 @@
-import { and, between, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
-import db from "../database";
-import {
-  columnTable,
-  taskReminderSentTable,
-  taskTable,
-  userNotificationPreferenceTable,
-} from "../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import createNotification from "../notification/controllers/create-notification";
 import { REMINDER_WINDOW_MINUTES } from "./reminder-timing";
+import { claimReminder } from "./sent-reminders";
 
 type ReminderType = "configured_before" | "overdue";
 
@@ -32,85 +29,54 @@ function buildWindows(now: Date) {
   };
 }
 
+type DueTask = {
+  id: string;
+  title: string;
+  userId: string;
+  dueDate: Date;
+  leadTimeMinutes: number | null;
+};
+
 async function getTasksNeedingReminder(
   windowStart: Date,
   windowEnd: Date,
   reminderType: ReminderType,
 ) {
-  const results = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      userId: taskTable.userId,
-      dueDate: taskTable.dueDate,
-      boardId: taskTable.boardId,
-      leadTimeMinutes:
-        userNotificationPreferenceTable.dueDateReminderLeadTimeMinutes,
-    })
-    .from(taskTable)
-    .leftJoin(columnTable, eq(taskTable.columnId, columnTable.id))
-    .leftJoin(
-      userNotificationPreferenceTable,
-      eq(userNotificationPreferenceTable.userId, taskTable.userId),
-    )
-    .leftJoin(
-      taskReminderSentTable,
-      and(
-        eq(taskReminderSentTable.taskId, taskTable.id),
-        eq(taskReminderSentTable.reminderType, reminderType),
-      ),
-    )
-    .where(
-      and(
-        isNotNull(taskTable.userId),
-        isNotNull(taskTable.dueDate),
+  return runSql(
+    Effect.flatMap(SqlClient, (sql) => {
+      const moment =
         reminderType === "configured_before"
-          ? sql`${taskTable.dueDate} - (COALESCE(${userNotificationPreferenceTable.dueDateReminderLeadTimeMinutes}, 1440) * interval '1 minute') BETWEEN ${windowStart.toISOString()} AND ${windowEnd.toISOString()}`
-          : between(taskTable.dueDate, windowStart, windowEnd),
-        isNull(taskReminderSentTable.id),
-        or(
-          isNull(userNotificationPreferenceTable.id),
-          eq(userNotificationPreferenceTable.dueDateReminderEnabled, true),
-        ),
-        // Exclude tasks in final columns (completed); include tasks with no column
-        or(isNull(columnTable.isFinal), eq(columnTable.isFinal, false)),
-      ),
-    );
-
-  return results;
+          ? sql`task.due_date - COALESCE(
+              preference.due_date_reminder_lead_time_minutes, 1440
+            ) * interval '1 minute'`
+          : sql`task.due_date`;
+      // Exclude tasks in final columns (completed); include tasks with no column
+      return sql<DueTask>`SELECT task.id, task.title,
+          task.assignee_id AS "userId", task.due_date AS "dueDate",
+          preference.due_date_reminder_lead_time_minutes AS "leadTimeMinutes"
+        FROM task LEFT JOIN "column" ON task.column_id = "column".id
+          LEFT JOIN user_notification_preference preference
+            ON preference.user_id = task.assignee_id
+        WHERE task.assignee_id IS NOT NULL
+          AND ${moment} BETWEEN ${PgTypes.timestamp(windowStart)}
+            AND ${PgTypes.timestamp(windowEnd)}
+          AND NOT EXISTS (SELECT 1 FROM task_reminder_sent sent
+            WHERE sent.task_id = task.id
+              AND sent.reminder_type = ${reminderType})
+          AND preference.due_date_reminder_enabled IS NOT FALSE
+          AND "column".is_final IS NOT TRUE`;
+    }),
+  );
 }
 
 async function processReminder(
-  task: {
-    id: string;
-    title: string;
-    userId: string | null;
-    dueDate: Date | null;
-    boardId: string;
-    leadTimeMinutes: number | null;
-  },
+  task: DueTask,
   reminderType: ReminderType,
   notificationType: "due_date_reminder" | "task_overdue",
 ) {
-  if (!task.userId) return;
-
   // Insert sent record first — if it already exists, skip notification
   try {
-    const [inserted] = await db
-      .insert(taskReminderSentTable)
-      .values({
-        taskId: task.id,
-        reminderType,
-      })
-      .onConflictDoNothing({
-        target: [
-          taskReminderSentTable.taskId,
-          taskReminderSentTable.reminderType,
-        ],
-      })
-      .returning();
-
-    if (!inserted) return;
+    if (!(await claimReminder(task.id, reminderType))) return;
   } catch (error) {
     console.error("Failed to record due date reminder", {
       taskId: task.id,
@@ -127,7 +93,7 @@ async function processReminder(
       taskTitle: task.title,
       reminderType,
       leadTimeMinutes: task.leadTimeMinutes ?? 1440,
-      dueDate: task.dueDate?.toISOString() ?? null,
+      dueDate: task.dueDate.toISOString(),
     },
     resourceId: task.id,
     resourceType: "task",

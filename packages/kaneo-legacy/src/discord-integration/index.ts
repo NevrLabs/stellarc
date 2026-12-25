@@ -1,16 +1,19 @@
-import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { integrationTable } from "../database/schema";
 import {
   type DiscordConfig,
   defaultDiscordEvents,
   normalizeDiscordConfig,
   validateDiscordConfig,
 } from "../plugins/discord/config";
+import {
+  deleteIntegration,
+  findIntegration,
+  saveIntegration,
+  updateIntegration,
+} from "../plugins/integration-rows";
 import { discordIntegrationSchema } from "../schemas";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -71,12 +74,7 @@ function toResponse(integration: {
 }
 
 async function getDiscordIntegration(boardId: string) {
-  const integration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "discord"),
-    ),
-  });
+  const integration = await findIntegration(boardId, "discord");
 
   if (!integration) {
     return null;
@@ -167,22 +165,7 @@ discordIntegration
         });
       }
 
-      await db
-        .insert(integrationTable)
-        .values({
-          boardId,
-          type: "discord",
-          config: JSON.stringify(config),
-          isActive: true,
-        })
-        .onConflictDoUpdate({
-          target: [integrationTable.boardId, integrationTable.type],
-          set: {
-            config: JSON.stringify(config),
-            isActive: true,
-            updatedAt: new Date(),
-          },
-        });
+      await saveIntegration(boardId, "discord", config, { activate: true });
 
       const integration = await getDiscordIntegration(boardId);
       return c.json(integration);
@@ -219,12 +202,7 @@ discordIntegration
       const { boardId } = c.req.valid("param");
       const body = c.req.valid("json");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "discord"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "discord");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -254,17 +232,10 @@ discordIntegration
         });
       }
 
-      await db
-        .update(integrationTable)
-        .set({
-          config: JSON.stringify(nextConfig),
-          isActive:
-            body.isActive !== undefined
-              ? body.isActive
-              : (existing.isActive ?? true),
-          updatedAt: new Date(),
-        })
-        .where(eq(integrationTable.id, existing.id));
+      await updateIntegration(existing.id, {
+        config: nextConfig,
+        isActive: body.isActive ?? existing.isActive ?? true,
+      });
 
       const integration = await getDiscordIntegration(boardId);
       return c.json(integration);
@@ -293,12 +264,7 @@ discordIntegration
     async (c) => {
       const { boardId } = c.req.valid("param");
 
-      const existing = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "discord"),
-        ),
-      });
+      const existing = await findIntegration(boardId, "discord");
 
       if (!existing) {
         throw new HTTPException(404, {
@@ -306,9 +272,7 @@ discordIntegration
         });
       }
 
-      await db
-        .delete(integrationTable)
-        .where(eq(integrationTable.id, existing.id));
+      await deleteIntegration(existing.id);
       return c.json({ success: true });
     },
   );
