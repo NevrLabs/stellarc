@@ -4,14 +4,16 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
-import { parseMentionIds } from "../../utils/parse-mentions";
 import { TASK, type TaskRow } from "../rows";
 import { assertValidTaskStatus } from "../validate-task-fields";
 import { claimNumbers } from "./claim-task-numbers";
 import ensureTaskFollowers from "./ensure-task-followers";
 import { findAssigneeName } from "./find-assignee-name";
 import { findColumnId } from "./find-task";
-import { notifyDescriptionMentions } from "./notify-description-mentions";
+import {
+  findMentionedMembers,
+  notifyDescriptionMentions,
+} from "./notify-description-mentions";
 
 async function createTask({
   boardId,
@@ -135,7 +137,10 @@ async function createTask({
     description afterwards did. Same helper as the edit path so the two cannot
     drift again.
   */
-  const mentionedIds = parseMentionIds(createdTask.description);
+  const mentionedIds = await findMentionedMembers(
+    createdTask.description,
+    board.organizationId,
+  );
   await ensureTaskFollowers({
     taskId: createdTask.id,
     userIds: [currentUserId, effectiveUserId, ...mentionedIds],

@@ -11,15 +11,18 @@ import { TASK, type TaskRow } from "../rows";
 import { appendDescriptionRevision } from "../utils/description-history";
 import ensureTaskFollowers from "./ensure-task-followers";
 import { findTask } from "./find-task";
+import { findMentionedMembers } from "./notify-description-mentions";
 
 async function updateTaskDescription({
   id,
   description,
   currentUserId,
+  organizationId,
 }: {
   id: string;
   description: string;
   currentUserId: string;
+  organizationId: string;
 }) {
   const existingTask = await findTask(id);
 
@@ -70,7 +73,9 @@ async function updateTaskDescription({
   // Notify members newly @mentioned by this edit (skip ones already mentioned
   // in the previous description, and the editor themselves).
   const alreadyMentioned = new Set(parseMentionIds(existingTask.description));
-  const newlyMentioned = parseMentionIds(description).filter(
+  const newlyMentioned = (
+    await findMentionedMembers(description, organizationId)
+  ).filter(
     (mentionedId) =>
       mentionedId !== currentUserId && !alreadyMentioned.has(mentionedId),
   );

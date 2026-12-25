@@ -1,4 +1,11 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	expect,
+	setDefaultTimeout,
+	test,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { disposablePostgres } from "../helpers/postgres";
 
@@ -11,6 +18,8 @@ import { disposablePostgres } from "../helpers/postgres";
  * hours stays visible as `<now+7h>`, because the database does not run in UTC.
  */
 const L = "../../packages/kaneo-legacy/src";
+// A case is many requests: on a busy machine they take their time.
+setDefaultTimeout(60_000);
 const resources: Array<() => Promise<void>> = [];
 let base = "";
 let pg: Awaited<ReturnType<typeof disposablePostgres>>["sql"];
@@ -230,6 +239,7 @@ const seed = async () => {
 			('t-hid-gone', 'b-hid', 2, 2, NULL, NULL, 'hidden and gone', NULL, 'to-do', 'b-hid-to-do', 'low', NULL, NULL, NULL, '2021-06-04', NULL, NULL, NULL, '2021-03-14', '2021-03-27'),
 			('t-vis', 'b-vis', 1, 1, NULL, NULL, 'visible', NULL, 'to-do', 'b-vis-to-do', 'low', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2021-03-15', '2021-03-26'),
 			('t-c', 'c1', 1, 1, NULL, NULL, 'theirs', NULL, 'to-do', 'c1-to-do', 'low', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2021-03-16', '2021-03-25');
+		INSERT INTO task (id, board_id, number, title, status, deleted_at) VALUES ('t-c-gone', 'c1', NULL, 'theirs and gone', 'planned', '2091-01-01');
 		INSERT INTO task (id, board_id, position, number, title, status, column_id, priority, created_at, updated_at)
 			SELECT 'w' || n, 'bw', n, n, 'write ' || n, 'to-do', 'bw-to-do', 'low', '2021-08-01', '2021-08-02' FROM generate_series(1, 20) n;
 		INSERT INTO task (id, board_id, position, number, title, status, column_id, priority, due_date, created_at, updated_at)
@@ -237,7 +247,7 @@ const seed = async () => {
 		INSERT INTO activity (id, task_id, type, user_id, content, created_at) VALUES
 			('a1', 't2', 'created', 'u-own', NULL, '2021-01-01'), ('a2', 't3', 'created', 'u-mem', NULL, '2021-01-01'),
 			('a3', 't4', 'comment', 'u-mem', 'hi', '2021-01-01');
-		INSERT INTO task_follower (id, task_id, user_id) VALUES ('f1', 't5', 'u-mem');
+		INSERT INTO task_follower (id, task_id, user_id) VALUES ('f1', 't5', 'u-mem'), ('f2', 't4', 'u-own');
 		INSERT INTO label (id, name, color, source, task_id, organization_id, created_at, updated_at) VALUES
 			('l-bug', 'bug', '#111', 'kaneo', NULL, 'o1', '2021-01-01', '2021-01-01'), ('l-t1', 'bug', '#111', 'kaneo', 't1', 'o1', '2021-01-01', '2021-01-01'),
 			('l-repo', 'from repo', '#222', 'repo', 't1', 'o1', '2021-01-01', '2021-01-01'), ('l-theirs', 'their secret', '#333', 'kaneo', NULL, 'o2', '2021-01-01', '2021-01-01'),
@@ -406,6 +416,12 @@ test("S3 my tasks: each relation, page and organization", async () => {
 	expect((await call("mem", "GET", "/task/my-tasks")).body).toEqual([]);
 	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
 		VALUES ('om2', 'o1', 'u-mem', 'member', now())`;
+	// An instance admin sees every board, but has tasks only as a member.
+	await pg`UPDATE "user" SET role = 'admin' WHERE id = 'u-out'`;
+	await pg`UPDATE task SET assignee_id = 'u-out' WHERE id = 't3'`;
+	expect((await call("out", "GET", "/task/my-tasks")).body).toEqual([]);
+	await pg`UPDATE task SET assignee_id = NULL WHERE id = 't3'`;
+	await pg`UPDATE "user" SET role = NULL WHERE id = 'u-out'`;
 });
 
 test("S4 creating a task", async () => {
@@ -580,6 +596,12 @@ test("S6 changing one task", async () => {
 	expect(
 		await stored("task", "id IN ('w1','w2','w3','w4','w5','w6','w7','w8')"),
 	).toMatchSnapshot("tasks");
+	// A year that PostgreSQL does not read from text is refused, not stored.
+	expect(
+		await said("own", "PUT", "/task/due-date/w6", {
+			dueDate: "+012026-01-01T00:00:00Z",
+		}),
+	).toBe("500 ");
 	expect(
 		await stored("task_follower", "task_id IN ('w4','w9')", "created_at"),
 	).toMatchSnapshot("followers");
@@ -1077,7 +1099,7 @@ test("S16 who is refused, on every route", async () => {
 	expect(await rows()).toBe(before);
 	expect(await stored("task_relation", "id = 'r-sub'")).not.toBe("");
 	expect(await stored("task_template", "id = 'tt1'")).toContain('"A"');
-}, 60_000);
+});
 
 test("S17 what is on a hidden board shows nowhere else either", async () => {
 	const ids = async (who: Who, path: string) =>
@@ -1292,6 +1314,27 @@ test("S21 a task is given to nobody outside its organization", async () => {
 	expect(await pg`SELECT 1 FROM task WHERE title = 'imported 1'`).toHaveLength(
 		0,
 	);
+
+	// Nor is somebody outside told about it by a mention.
+	const mention = (id: string) => `<kaneo-mention id="${id}"></kaneo-mention>`;
+	const about = mention("u-out") + mention("nobody") + mention("u-view");
+	const created = await call("mem", "POST", "/task/bw", {
+		...task,
+		description: about,
+	});
+	expect(created.status).toBe(200);
+	const edited = await call("mem", "PUT", "/task/description/w14", {
+		description: about,
+	});
+	expect(edited.status).toBe(200);
+	for (const id of [created.body.id, "w14"]) {
+		const told = await pg`SELECT user_id FROM notification
+			WHERE resource_id = ${id} AND type = 'task_mention'`;
+		expect(told.map((n) => n.user_id)).toEqual(["u-view"]);
+		const following = await pg`SELECT user_id FROM task_follower
+			WHERE task_id = ${id} AND user_id NOT IN ('u-mem', 'u-view')`;
+		expect(following).toHaveLength(0);
+	}
 });
 
 /** Answers `ask`, whose `waiting` statements meet a change that is not

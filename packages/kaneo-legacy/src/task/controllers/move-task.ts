@@ -159,7 +159,9 @@ async function moveTask({
             );
           }
 
-          yield* sql`UPDATE asset SET board_id = ${destinationBoardId}
+          // Who may see an image is asked of its organization.
+          yield* sql`UPDATE asset SET board_id = ${destinationBoardId},
+              organization_id = ${destinationProject.organizationId}
             WHERE task_id = ${taskId}`;
 
           if (crossOrgProjectIds.length > 0) {

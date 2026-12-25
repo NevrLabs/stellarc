@@ -1,3 +1,4 @@
+import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -1193,8 +1194,8 @@ const task = new Hono<{
         task_id: taskContext.taskId,
         filename,
         mime_type: contentType,
-        // As text: PostgreSQL refuses a fraction that way, and rounds a number.
-        size: String(size),
+        // Refuses a fraction, which a bare number would round.
+        size: PgTypes.int4(size),
         kind: isImageContentType(contentType) ? "image" : "attachment",
         surface,
         created_by: userId || null,
@@ -1249,6 +1250,7 @@ const task = new Hono<{
         id,
         description,
         currentUserId,
+        organizationId: c.get("organizationId"),
       });
 
       return c.json(task);

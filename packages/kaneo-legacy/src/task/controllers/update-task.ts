@@ -60,8 +60,8 @@ async function updateTask(
         board_id: boardId,
         description,
         priority,
-        // As text: PostgreSQL refuses a fraction that way, and rounds a number.
-        position: String(position),
+        // Refuses a fraction, which a bare number would round.
+        position: PgTypes.int4(position),
         assignee_id: userId || null,
         updated_at: PgTypes.timestamp(new Date()),
       })} WHERE id = ${id} RETURNING ${sql.literal(TASK)}`,

@@ -1,3 +1,4 @@
+import { PgTypes } from "@effect/sql-pg";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
@@ -71,7 +72,7 @@ export default async function reorderTasks(
         FROM (VALUES ${sql.csv(
           updates.map(
             (update) =>
-              sql`(${update.id}::text, ${columnIds.get(update.status)}::text, ${update.position}::integer, ${update.status}::text)`,
+              sql`(${update.id}::text, ${columnIds.get(update.status)}::text, ${PgTypes.int4(update.position)}, ${update.status}::text)`,
           ),
         )}) AS incoming(id, column_id, position, status)
         WHERE task.id = incoming.id AND task.board_id = ${boardId}`,

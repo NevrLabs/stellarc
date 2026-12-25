@@ -316,7 +316,7 @@ exports[`S8 moving a task: number, place, assets and projects go along or nothin
 
 exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w11 left its project 1`] = `
 "{"id": "w11", "title": "write 11", "number": 2, "status": "done", "board_id": "c1", "due_date": null, "position": 1, "priority": "low", "column_id": "c1-done", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
-{"id": "as2", "kind": "image", "size": 1, "repo_id": null, "surface": "description", "task_id": "w11", "board_id": "c1", "filename": "b.png", "mime_type": "image/png", "created_at": "<now>", "created_by": null, "object_key": "k/2", "activity_id": null, "organization_id": "o1"}
+{"id": "as2", "kind": "image", "size": 1, "repo_id": null, "surface": "description", "task_id": "w11", "board_id": "c1", "filename": "b.png", "mime_type": "image/png", "created_at": "<now>", "created_by": null, "object_key": "k/2", "activity_id": null, "organization_id": "o2"}
 "
 `;
 
