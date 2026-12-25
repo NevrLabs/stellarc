@@ -5,7 +5,7 @@ import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
 import { resolveInstallationId } from "../controllers/manage-github-repo";
-import { findRepo, type RepoPullRequestRow } from "../rows";
+import { findRepo, type RepoPullRequestRow, requireSameRepo } from "../rows";
 import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
@@ -102,6 +102,14 @@ export async function syncGitHubRepo(repoId: string): Promise<{
   const octokit = await getInstallationOctokit(
     await resolveInstallationId(repo),
   );
+
+  if (repo.externalId) {
+    const { data } = await octokit.rest.repos.get({
+      owner: repo.owner,
+      repo: repo.name,
+    });
+    requireSameRepo(repo, data.id);
+  }
 
   // GitHub's issues endpoint returns PRs too; separate them by `pull_request`.
   const rawItems = await octokit.paginate("GET /repos/{owner}/{repo}/issues", {

@@ -1,6 +1,9 @@
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { giteaFetch } from "../../plugins/gitea/utils/gitea-api";
-import { findRepo, type RepoRow } from "../rows";
+import { findRepo, type RepoRow, requireSameRepo } from "../rows";
 import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
@@ -36,7 +39,7 @@ function normalizeLabels(
     }));
 }
 
-function readConfig(repo: RepoRow): { baseUrl: string; token: string } {
+export function readConfig(repo: RepoRow): { baseUrl: string; token: string } {
   const cfg = (repo.config ?? {}) as GiteaRepoConfig;
   if (!cfg.baseUrl || !cfg.accessToken) {
     throw new Error(
@@ -78,6 +81,25 @@ async function giteaGetAll(
   return out;
 }
 
+/** Whoever connects a repository need not give its id. It is kept before the
+ * first content, never after: that may be from another one that had the name. */
+async function learnId(repo: RepoRow, found: number): Promise<string | null> {
+  const [known] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ externalId: string }>`UPDATE repo
+        SET external_id = coalesce(external_id, ${String(found)})
+        WHERE id = ${repo.id} AND name = ${repo.name}
+          AND (external_id IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM repo_issue WHERE repo_id = ${repo.id}
+            UNION ALL
+            SELECT 1 FROM repo_pull_request WHERE repo_id = ${repo.id}))
+        RETURNING external_id AS "externalId"`,
+    ),
+  );
+  return known?.externalId ?? null;
+}
+
 export async function syncGiteaRepo(repoId: string): Promise<{
   issues: number;
   pullRequests: number;
@@ -93,6 +115,11 @@ export async function syncGiteaRepo(repoId: string): Promise<{
 
   const { baseUrl, token } = readConfig(repo);
   const slug = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+
+  const found = await giteaFetch<{ id?: number }>(baseUrl, token, slug);
+  if (found?.id === undefined) throw new Error("Gitea did not say which it is");
+  const externalId = repo.externalId ?? (await learnId(repo, found.id));
+  if (externalId !== null) requireSameRepo({ ...repo, externalId }, found.id);
 
   // Gitea's /issues endpoint also returns PRs; filter them out via `pull_request`.
   const rawIssues = await giteaGetAll(baseUrl, token, `${slug}/issues`, {

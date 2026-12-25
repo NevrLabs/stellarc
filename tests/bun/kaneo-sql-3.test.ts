@@ -1583,6 +1583,9 @@ test("S23 a board shows nothing of a repository that the reader may not see", as
 			.map((link) => link.id.replace(/-t-(vis|pub)$/, ""))
 			.sort();
 	};
+	const hoursAgo = (hours: number) =>
+		new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, -1);
+	await pg`UPDATE repo SET visibility_checked_at = ${hoursAgo(0)}`;
 	const board = "/task/tasks/b-vis";
 	const all = ["e-hand", "e-hid", "e-near", "e-prv", "i-app", "i-hid", "p-hid"];
 	expect(await shown("own", board)).toEqual(all);
@@ -1603,6 +1606,17 @@ test("S23 a board shows nothing of a repository that the reader may not see", as
 		"i-hid",
 		"p-hid",
 	]);
+	// Nobody knows either of one whose provider was not heard for hours, or never.
+	for (const checked of [hoursAgo(4), null]) {
+		await pg`UPDATE repo SET visibility_checked_at = ${checked} WHERE id = 'r-hid'`;
+		expect(await shown("none", "/public-board/b-pub")).toEqual([
+			"e-hand",
+			"i-app",
+		]);
+		expect(await shown("view", board)).toEqual(all);
+	}
+	await pg`UPDATE repo SET visibility_checked_at = ${hoursAgo(2)} WHERE id = 'r-hid'`;
+	expect(await shown("none", "/public-board/b-pub")).toContain("i-hid");
 	await pg`UPDATE repo SET org_privilege = 'none' WHERE id = 'r-hid'`;
 	// The same repository, however its address was written, and under a new name.
 	await pg`UPDATE repo SET name = 'other' WHERE id = 'r-hid'`;

@@ -24,6 +24,9 @@ Local edits (keep minimal):
   others, or it is skipped.
 - `drizzle/0080_*.sql` brings in 0075 and 0076, which upstream left out of the
   journal: the links of a project had no tables.
+- `scheduler/check-repo-visibility.ts` asks GitHub or Gitea whether anybody may
+  read a repository. A public board shows links only of those that were found
+  open in the last 3 hours. Upstream kept what was true at connection time.
 - `ai/`: the chat is told about, and changes, only boards that the caller may
   see and edit, and the instance's `AI_API_KEY` goes only to the instance's
   provider: an organization with a provider address of its own needs its own

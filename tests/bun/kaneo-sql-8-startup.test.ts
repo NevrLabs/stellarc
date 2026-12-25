@@ -221,18 +221,19 @@ test("M2 a deployed database runs only what it lacks, and ends the same", async 
 }, 60_000);
 
 test("M3 a migration that fails halfway leaves nothing behind", async () => {
-	const last = Math.max(...(await journal()).map(({ when }) => when));
+	const known = await journal();
+	const last = Math.max(...known.map(({ when }) => when));
 	const entry = (tag: string, later: number): Entry => ({
-		idx: 80 + later,
+		idx: known.length + later,
 		when: last + later,
 		tag,
 		breakpoints: true,
 	});
 	const folder = await copy(
-		(entries) => [...entries, entry("0081_whole", 1), entry("0082_half", 2)],
+		(entries) => [...entries, entry("9998_whole", 1), entry("9999_half", 2)],
 		{
-			"0081_whole": "CREATE TABLE whole (id text);",
-			"0082_half":
+			"9998_whole": "CREATE TABLE whole (id text);",
+			"9999_half":
 				"CREATE TABLE half (id text);\n--> statement-breakpoint\nCREATE TABLE other (id text); SELECT nothing;",
 		},
 	);
@@ -249,9 +250,9 @@ test("M3 a migration that fails halfway leaves nothing behind", async () => {
 		expect(await ledger(sql)).toEqual(had);
 		expect(await tables(sql)).toEqual(made);
 		// What was wrong is put right: it goes on from there.
-		await writeFile(join(folder, "0082_half.sql"), "CREATE TABLE half ();");
+		await writeFile(join(folder, "9999_half.sql"), "CREATE TABLE half ();");
 		await migrate(url, folder);
-		expect(await ledger(sql)).toHaveLength(had.length + 3);
+		expect(await ledger(sql)).toHaveLength(known.length + 2);
 	});
 }, 60_000);
 
@@ -360,9 +361,10 @@ test("M6 the links of a project: made where they lack, left alone where somebody
 		await sql`INSERT INTO project_board (id, organization_id, project_id, board_id, relationship, created_by)
 			VALUES ('pb', 'o', 'one', 'b', 'context', 'ann')`;
 		const [had, links] = [await schema(sql), await rows(sql, "project_board")];
-		await migrate(url, FOLDER);
+		await migrate(url, await upTo(80));
 		expect(await schema(sql)).toEqual(had);
-		expect(had).toEqual(made);
+		await migrate(url, FOLDER);
+		expect(await schema(sql)).toEqual(made);
 		expect(await rows(sql, "project_board")).toEqual(links);
 		expect(await milestones(sql)).toEqual({ mine: "m-one", none: null });
 	});

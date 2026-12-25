@@ -73,7 +73,14 @@ async function updateRepo(
     Effect.flatMap(
       SqlClient,
       (sql) => sql<RepoRow>`UPDATE repo SET ${sql.csv([
-        ...(name === undefined ? [] : [sql`name = ${name}`]),
+        // What was found out about the old name does not count for a new one.
+        ...(name === undefined
+          ? []
+          : [
+              sql`name = ${name}`,
+              sql`visibility_checked_at = CASE WHEN name = ${name}
+                THEN visibility_checked_at END`,
+            ]),
         ...(description === undefined
           ? []
           : [sql`description = ${description}`]),

@@ -62,7 +62,8 @@ function place(address: string) {
  * so its repository is the one whose address it begins with. One that somebody
  * added by hand belongs to the board. So does a link to a repository that the
  * organization does not list, but nobody knows whether that is private: a
- * public board leaves it out.
+ * public board leaves it out. The same goes for one whose provider has not
+ * said for hours that it is open, as when it is paused or does not answer.
  */
 export async function shownOfRepos(organizationId: string, userId?: string) {
   const repos = await runSql(
@@ -76,6 +77,8 @@ export async function shownOfRepos(organizationId: string, userId?: string) {
       }>`
         SELECT repo.id, repo.url, repo.owner || '/' || repo.name AS slug,
           NOT repo.is_private
+            AND repo.visibility_checked_at >
+              (now() AT TIME ZONE 'utc') - interval '3 hours'
             AND coalesce(repo.org_privilege,
               organization.default_resource_privilege) <> 'none' AS "isOpen"
         FROM repo JOIN organization ON repo.organization_id = organization.id
