@@ -291,15 +291,19 @@ export async function resolveIntegrationsForTask(
 ) {
   const boardIntegrations = await getActiveIntegrations(boardId);
 
-  // Only followed tasks reach outside their own board.
+  // Only followed tasks reach outside their own board, and none outside their
+  // organization: a task keeps its links when it moves to another one.
   const followedIntegrations = await runSql(
     Effect.flatMap(
       SqlClient,
       (sql) => sql<ActiveIntegration>`
-        SELECT id, board_id AS "boardId", type, config
-        FROM integration
-        WHERE is_active AND board_id <> ${boardId}
-          AND id IN (
+        SELECT integration.id, integration.board_id AS "boardId",
+          integration.type, integration.config
+        FROM integration JOIN board ON integration.board_id = board.id
+        WHERE integration.is_active AND board.id <> ${boardId}
+          AND board.organization_id = (
+            SELECT organization_id FROM board WHERE id = ${boardId})
+          AND integration.id IN (
             SELECT integration_id FROM external_link WHERE task_id = ${taskId})
           AND EXISTS (SELECT 1 FROM task_repo_item_link
             WHERE task_id = ${taskId} AND sync_enabled)`,

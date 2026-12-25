@@ -498,6 +498,10 @@ test("A6 a comment is changed and deleted by its author only", async () => {
 		),
 	).toEqual(["e3", "e4"]);
 	await pg`DELETE FROM activity WHERE task_id = 't3'`;
+	// The event names the board of the comment's own task.
+	await pg`INSERT INTO activity (id, task_id, type, user_id, content) VALUES ('e6', 't6', 'comment', 'u-mem', 'elsewhere')`;
+	for (const answer of [await put("e6", "changed"), await drop("e6")])
+		expect(answer).toContain('"boardId":"b2"');
 });
 
 test("A7 who may not is refused, and nothing is stored", async () => {
@@ -1686,4 +1690,39 @@ test("E6 a rule ends with the membership", async () => {
 	expect(await reached("own", 4)).toBe(4);
 	expect(await reached("gone", 0)).toBe(0);
 	await unsubscribe();
+});
+
+test("E7 a task that moved to another organization lets go of the old one's issue", async () => {
+	await connect("in-old", "b1", "generic-webhook", {
+		webhookUrl: "https://hook.test/old",
+	});
+	await connect("in-new", "c1", "generic-webhook", {
+		webhookUrl: "https://hook.test/new",
+	});
+	await pg.unsafe(`
+		INSERT INTO repo (id, organization_id, provider, owner, name, url) VALUES ('r1', 'o1', 'github', 'acme', 'app', 'https://g.test');
+		INSERT INTO repo_issue (id, repo_id, number, title, state, url) VALUES ('ri1', 'r1', 7, 'Issue', 'open', 'https://g.test/7');
+		INSERT INTO task_repo_item_link (id, task_id, repo_issue_id, sync_enabled) VALUES ('rl1', 't-c', 'ri1', true);
+		INSERT INTO external_link (id, task_id, integration_id, resource_type, external_id, url) VALUES ('x1', 't-c', 'in-old', 'pull_request', '7', 'https://g.test/7');
+	`);
+	const registry = await load("plugins/registry.ts");
+	await registry.broadcastTaskTitleChanged({
+		taskId: "t-c",
+		boardId: "c1",
+		userId: "u-out",
+		oldTitle: "a",
+		newTitle: "b",
+	});
+	await settled();
+	expect(outbox().map((line) => line.split(" ")[0])).toEqual([
+		"https://hook.test/new",
+	]);
+	// Posting it there would fail: this instance has no GitHub app.
+	const res = await call("out", "POST", "/comment/t-c", { content: "ours" });
+	expect(res.status).toBe(200);
+	await settled();
+	await pg`DELETE FROM external_link`;
+	await pg`DELETE FROM repo`;
+	await pg`DELETE FROM integration`;
+	await forget();
 });

@@ -61,7 +61,8 @@ async function createComment(taskId: string, userId: string, content: string) {
     });
   }
 
-  // Not when the integration mirrors the comment itself, by the link it made.
+  // Not when the integration mirrors the comment itself, by the link it made;
+  // and only to the task's own organization, as the link stays when it moves.
   const [syncedIssue] = await runSql(
     Effect.flatMap(
       SqlClient,
@@ -69,6 +70,8 @@ async function createComment(taskId: string, userId: string, content: string) {
         SELECT repo_issue.repo_id AS "repoId", repo_issue.number
         FROM task_repo_item_link link
           JOIN repo_issue ON link.repo_issue_id = repo_issue.id
+          JOIN repo ON repo_issue.repo_id = repo.id
+            AND repo.organization_id = ${task?.organizationId ?? null}
         WHERE link.task_id = ${taskId} AND link.sync_enabled
           AND NOT EXISTS (SELECT 1 FROM external_link
             WHERE task_id = ${taskId} AND resource_type = 'issue')
