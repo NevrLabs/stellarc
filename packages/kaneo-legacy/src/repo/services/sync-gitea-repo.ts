@@ -1,11 +1,7 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  repoIssueTable,
-  repoPullRequestTable,
-  repoTable,
-} from "../../database/schema";
 import { publishEvent } from "../../events";
+import { giteaFetch } from "../../plugins/gitea/utils/gitea-api";
+import { findRepo, type RepoRow } from "../rows";
+import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
  * Mirror a Gitea repository's issues and pull requests into repo_issue /
@@ -17,16 +13,10 @@ import { publishEvent } from "../../events";
  * boards or columns are touched.
  */
 
-type RepoRow = typeof repoTable.$inferSelect;
-
 type GiteaRepoConfig = {
   baseUrl?: string;
   accessToken?: string;
 };
-
-function normalizeBaseUrl(raw: string): string {
-  return raw.replace(/\/+$/, "");
-}
 
 function toDate(value: string | null | undefined): Date | null {
   if (!value) return null;
@@ -53,7 +43,7 @@ function readConfig(repo: RepoRow): { baseUrl: string; token: string } {
       `Repo ${repo.owner}/${repo.name} is missing baseUrl or accessToken in config`,
     );
   }
-  return { baseUrl: normalizeBaseUrl(cfg.baseUrl), token: cfg.accessToken };
+  return { baseUrl: cfg.baseUrl, token: cfg.accessToken };
 }
 
 async function giteaGetAll(
@@ -71,20 +61,13 @@ async function giteaGetAll(
       page: String(page),
       limit: String(limit),
     });
-    const res = await fetch(`${baseUrl}/api/v1${path}?${qs.toString()}`, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/json",
-      },
-    });
-
-    if (!res.ok) {
-      throw new Error(
-        `Gitea request failed (${res.status}) for ${path}: ${await res.text()}`,
-      );
-    }
-
-    const batch = (await res.json()) as Array<Record<string, unknown>>;
+    // Asks public addresses only, follows no redirect, and its error does not
+    // repeat what came back: whoever connects a repository chooses the address.
+    const batch = await giteaFetch<Array<Record<string, unknown>>>(
+      baseUrl,
+      token,
+      `${path}?${qs.toString()}`,
+    );
     if (!Array.isArray(batch) || batch.length === 0) break;
     out.push(...batch);
     if (batch.length < limit) break;
@@ -97,9 +80,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
   issues: number;
   pullRequests: number;
 }> {
-  const repo = await db.query.repoTable.findFirst({
-    where: eq(repoTable.id, repoId),
-  });
+  const repo = await findRepo(repoId);
 
   if (!repo) {
     throw new Error("Repo not found");
@@ -109,7 +90,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
   }
 
   const { baseUrl, token } = readConfig(repo);
-  const slug = `/repos/${repo.owner}/${repo.name}`;
+  const slug = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 
   // Gitea's /issues endpoint also returns PRs; filter them out via `pull_request`.
   const rawIssues = await giteaGetAll(baseUrl, token, `${slug}/issues`, {
@@ -121,7 +102,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
   for (const item of rawIssues) {
     if (item.pull_request) continue;
 
-    const values = {
+    await mirrorIssue({
       repoId: repo.id,
       number: item.number as number,
       externalId: item.id != null ? String(item.id) : null,
@@ -144,28 +125,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
       externalCreatedAt: toDate(item.created_at as string),
       externalUpdatedAt: toDate(item.updated_at as string),
       closedAt: toDate(item.closed_at as string | null),
-    };
-
-    await db
-      .insert(repoIssueTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [repoIssueTable.repoId, repoIssueTable.number],
-        set: {
-          title: values.title,
-          body: values.body,
-          state: values.state,
-          authorLogin: values.authorLogin,
-          authorAvatarUrl: values.authorAvatarUrl,
-          assigneeLogins: values.assigneeLogins,
-          labels: values.labels,
-          commentCount: values.commentCount,
-          url: values.url,
-          externalUpdatedAt: values.externalUpdatedAt,
-          closedAt: values.closedAt,
-          updatedAt: new Date(),
-        },
-      });
+    });
     issueCount++;
   }
 
@@ -178,7 +138,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
     const mergedAt = toDate(item.merged_at as string | null);
     const state = mergedAt ? "merged" : ((item.state as string) ?? "open");
 
-    const values = {
+    await mirrorPullRequest({
       repoId: repo.id,
       number: item.number as number,
       externalId: item.id != null ? String(item.id) : null,
@@ -195,43 +155,20 @@ export async function syncGiteaRepo(repoId: string): Promise<{
         item.labels as Array<{ name?: string; color?: string }> | undefined,
       ),
       commentCount: (item.comments as number) ?? 0,
+      // Gitea's list has no size of a change.
+      additions: null,
+      deletions: null,
+      changedFiles: null,
       url: (item.html_url as string) ?? "",
       externalCreatedAt: toDate(item.created_at as string),
       externalUpdatedAt: toDate(item.updated_at as string),
       mergedAt,
       closedAt: toDate(item.closed_at as string | null),
-    };
-
-    await db
-      .insert(repoPullRequestTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [repoPullRequestTable.repoId, repoPullRequestTable.number],
-        set: {
-          title: values.title,
-          body: values.body,
-          state: values.state,
-          isDraft: values.isDraft,
-          authorLogin: values.authorLogin,
-          authorAvatarUrl: values.authorAvatarUrl,
-          headBranch: values.headBranch,
-          baseBranch: values.baseBranch,
-          labels: values.labels,
-          commentCount: values.commentCount,
-          url: values.url,
-          externalUpdatedAt: values.externalUpdatedAt,
-          mergedAt: values.mergedAt,
-          closedAt: values.closedAt,
-          updatedAt: new Date(),
-        },
-      });
+    });
     prCount++;
   }
 
-  await db
-    .update(repoTable)
-    .set({ lastSyncedAt: new Date() })
-    .where(eq(repoTable.id, repo.id));
+  await markSynced(repo.id);
 
   // Mirror completion signal — see syncGitHubRepo for rationale.
   await publishEvent("repo.synced", {
@@ -243,9 +180,7 @@ export async function syncGiteaRepo(repoId: string): Promise<{
 }
 
 export async function syncRepo(repoId: string) {
-  const repo = await db.query.repoTable.findFirst({
-    where: eq(repoTable.id, repoId),
-  });
+  const repo = await findRepo(repoId);
   if (!repo) throw new Error("Repo not found");
 
   if (repo.provider === "gitea") {

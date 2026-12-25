@@ -1,6 +1,7 @@
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
-import db from "../../database";
-import { repoPullRequestTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { REPO_PULL_REQUEST, type RepoPullRequestRow } from "../rows";
 import getRepo from "./get-repo";
 
 type ListRepoPullRequestsOptions = {
@@ -18,44 +19,35 @@ async function listRepoPullRequests(
   // repo belongs to another organization.
   await getRepo(repoId, organizationId);
 
-  const conditions: SQL[] = [eq(repoPullRequestTable.repoId, repoId)];
-
   const state = options.state ?? "all";
-  if (state !== "all") {
-    conditions.push(eq(repoPullRequestTable.state, state));
-  }
-
-  const whereClause = and(...conditions);
-
   const page = options.page && options.page > 0 ? options.page : 1;
   const pageSize =
     options.limit && options.limit > 0 ? Math.min(options.limit, 100) : 50;
   const offset = (page - 1) * pageSize;
 
-  const [pullRequestCount] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(repoPullRequestTable)
-    .where(whereClause);
-
-  const total = Number(pullRequestCount?.count ?? 0);
-
-  const pullRequests = await db
-    .select()
-    .from(repoPullRequestTable)
-    .where(whereClause)
-    .orderBy(desc(repoPullRequestTable.number))
-    .limit(pageSize)
-    .offset(offset);
-
-  return {
-    data: pullRequests,
-    pagination: {
-      total,
-      page,
-      pageSize,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    },
-  };
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      const where = sql`repo_id = ${repoId}
+        ${state === "all" ? sql`` : sql`AND state = ${state}`}`;
+      const [counted] = yield* sql<{ total: number }>`
+        SELECT count(*)::int AS total FROM repo_pull_request WHERE ${where}`;
+      const total = counted?.total ?? 0;
+      // As text, so that PostgreSQL refuses a fraction and does not round it.
+      const pullRequests = yield* sql<RepoPullRequestRow>`
+        SELECT ${sql.literal(REPO_PULL_REQUEST)} FROM repo_pull_request WHERE ${where}
+        ORDER BY number DESC LIMIT ${String(pageSize)} OFFSET ${String(offset)}`;
+      return {
+        data: pullRequests,
+        pagination: {
+          total,
+          page,
+          pageSize,
+          totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        },
+      };
+    }),
+  );
 }
 
 export default listRepoPullRequests;

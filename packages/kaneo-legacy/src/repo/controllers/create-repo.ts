@@ -1,6 +1,10 @@
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { repoTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { REPO, type RepoRow } from "../rows";
 
 type CreateRepoOptions = {
   organizationId: string;
@@ -15,55 +19,32 @@ type CreateRepoOptions = {
   config?: Record<string, unknown>;
 };
 
-/**
- * Postgres unique_violation. The insert races the dialog's own duplicate
- * check, so the constraint is the source of truth.
- */
-const UNIQUE_VIOLATION = "23505";
-
-function isUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const cause = (error as { cause?: unknown }).cause;
-  const code =
-    (error as { code?: string }).code ??
-    (cause && typeof cause === "object"
-      ? (cause as { code?: string }).code
-      : undefined);
-  return code === UNIQUE_VIOLATION;
-}
-
 async function createRepo(options: CreateRepoOptions) {
-  try {
-    const [createdRepo] = await db
-      .insert(repoTable)
-      .values({
-        organizationId: options.organizationId,
-        provider: options.provider,
-        owner: options.owner,
-        name: options.name,
-        url: options.url,
-        externalId: options.externalId,
-        description: options.description,
-        defaultBranch: options.defaultBranch,
-        isPrivate: options.isPrivate ?? false,
-        config: options.config,
-      })
-      .returning();
+  // The insert races the dialog's own duplicate check, so the constraint is the
+  // source of truth: repo_org_provider_owner_name_unique.
+  const [createdRepo] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RepoRow>`INSERT INTO repo (id, organization_id, provider,
+          owner, name, url, external_id, description, default_branch,
+          is_private, config)
+        VALUES (${createId()}, ${options.organizationId}, ${options.provider},
+          ${options.owner}, ${options.name}, ${options.url},
+          ${options.externalId ?? null}, ${options.description ?? null},
+          ${options.defaultBranch ?? null}, ${options.isPrivate ?? false},
+          ${options.config ? PgTypes.jsonb(options.config) : null})
+        ON CONFLICT (organization_id, provider, owner, name) DO NOTHING
+        RETURNING ${sql.literal(REPO)}`,
+    ),
+  );
 
-    return createdRepo;
-  } catch (error) {
-    /*
-      repo_org_provider_owner_name_unique: the repo is already connected to
-      this organization. Without this, the driver error propagated as a 500
-      whose body leaked the full failed INSERT with parameters.
-    */
-    if (isUniqueViolation(error)) {
-      throw new HTTPException(409, {
-        message: `${options.owner}/${options.name} is already connected to this organization`,
-      });
-    }
-    throw error;
+  if (!createdRepo) {
+    throw new HTTPException(409, {
+      message: `${options.owner}/${options.name} is already connected to this organization`,
+    });
   }
+
+  return createdRepo;
 }
 
 export default createRepo;

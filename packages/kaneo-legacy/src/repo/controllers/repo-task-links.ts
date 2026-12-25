@@ -1,16 +1,26 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
+import { runSql } from "../../database/effect-sql";
+import { mayEditBoard, onlyVisible, type Viewer } from "../board-access";
 import {
-  boardTable,
-  externalLinkTable,
-  repoIssueTable,
-  repoPullRequestTable,
-  taskRepoItemLinkTable,
-  taskTable,
-} from "../../database/schema";
+  decided,
+  TASK_REPO_ITEM_LINK,
+  type TaskRepoItemLinkRow,
+} from "../rows";
 
 type RepoItemType = "issue" | "pullRequest";
+
+type LinkedTask = {
+  id: string;
+  title: string;
+  status: string;
+  priority: string | null;
+  number: number | null;
+  boardId: string;
+};
 
 type TaskLink = {
   id: string;
@@ -19,29 +29,34 @@ type TaskLink = {
   syncEnabled: boolean;
   syncBrokenAt: Date | null;
   syncBrokenReason: string | null;
-  task: {
-    id: string;
-    title: string;
-    status: string;
-    priority: string | null;
-    number: number | null;
-    boardId: string;
-  };
+  task: LinkedTask;
 };
 
-function itemColumn(itemType: RepoItemType) {
-  return itemType === "issue"
-    ? taskRepoItemLinkTable.repoIssueId
-    : taskRepoItemLinkTable.repoPullRequestId;
-}
+type TaskLinkRow = Omit<TaskLink, "task"> & Omit<LinkedTask, "id">;
+type IntegrationLinkRow = Pick<TaskLink, "id" | "taskId" | "createdAt"> &
+  Omit<LinkedTask, "id">;
 
-function itemTable(itemType: RepoItemType) {
-  return itemType === "issue" ? repoIssueTable : repoPullRequestTable;
-}
+// These are constants, so `sql.literal` may take them: a request chooses one of
+// two, and nothing of it is in them.
+const ITEM = {
+  issue: { table: "repo_issue", column: "repo_issue_id" },
+  pullRequest: { table: "repo_pull_request", column: "repo_pull_request_id" },
+} as const;
+const LINKED_TASK = `task.id AS "taskId", task.title, task.status,
+  task.priority, task.number, task.board_id AS "boardId"`;
+
+const toTask = (row: IntegrationLinkRow): LinkedTask => ({
+  id: row.taskId,
+  title: row.title,
+  status: row.status,
+  priority: row.priority,
+  number: row.number,
+  boardId: row.boardId,
+});
 
 /**
  * Tasks linked to a repository issue or pull request, from BOTH linkage
- * mechanisms (#174).
+ * mechanisms (#174), as far as the viewer may see their boards.
  *
  * A task can be attached to a GitHub item two independent ways:
  *   1. `task_repo_item_link` — written by "Create synced issue in repo" and by
@@ -57,58 +72,61 @@ export async function getRepoItemTaskLinks(
   repoId: string,
   number: number,
   itemType: RepoItemType,
-  organizationId: string,
+  viewer: Viewer,
 ): Promise<TaskLink[]> {
-  const item = itemTable(itemType);
-  const itemId = itemColumn(itemType);
-
-  const repoItemLinks = await db
-    .select({
-      id: taskRepoItemLinkTable.id,
-      taskId: taskTable.id,
-      createdAt: taskRepoItemLinkTable.createdAt,
-      syncEnabled: taskRepoItemLinkTable.syncEnabled,
-      syncBrokenAt: taskRepoItemLinkTable.syncBrokenAt,
-      syncBrokenReason: taskRepoItemLinkTable.syncBrokenReason,
-      task: {
-        id: taskTable.id,
-        title: taskTable.title,
-        status: taskTable.status,
-        priority: taskTable.priority,
-        number: taskTable.number,
-        boardId: taskTable.boardId,
-      },
-    })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(item, eq(itemId, item.id))
-    .where(
-      and(
-        eq(item.repoId, repoId),
-        eq(item.number, number),
-        eq(boardTable.organizationId, organizationId),
-        isNull(taskTable.deletedAt),
-      ),
-    );
+  const { table, column } = ITEM[itemType];
+  const repoItemLinks = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskLinkRow>`SELECT link.id, ${sql.literal(LINKED_TASK)},
+          link.created_at AS "createdAt", link.sync_enabled AS "syncEnabled",
+          link.sync_broken_at AS "syncBrokenAt",
+          link.sync_broken_reason AS "syncBrokenReason"
+        FROM task_repo_item_link link
+          JOIN task ON link.task_id = task.id
+          JOIN board ON task.board_id = board.id
+          JOIN ${sql.literal(table)} item ON link.${sql.literal(column)} = item.id
+        WHERE item.repo_id = ${repoId} AND item.number = ${PgTypes.int4(number)}
+          AND board.organization_id = ${viewer.organizationId}
+          AND task.deleted_at IS NULL`,
+    ),
+  );
 
   // Only issues arrive via the integration; pull requests have no such path.
-  if (itemType !== "issue") return repoItemLinks;
-
-  const integrationLinks = await getIntegrationTaskLinks(
-    repoId,
-    number,
-    organizationId,
-  );
+  const integrationLinks =
+    itemType === "issue"
+      ? await getIntegrationTaskLinks(repoId, number, viewer.organizationId)
+      : [];
 
   // A task reachable through both mechanisms must appear once. The repo-item
   // link wins because it carries the real sync flags.
   const seen = new Set(repoItemLinks.map((link) => link.taskId));
-
-  return [
-    ...repoItemLinks,
-    ...integrationLinks.filter((link) => !seen.has(link.taskId)),
+  const links: TaskLink[] = [
+    ...repoItemLinks.map((row) => ({
+      id: row.id,
+      taskId: row.taskId,
+      createdAt: row.createdAt,
+      syncEnabled: row.syncEnabled,
+      syncBrokenAt: row.syncBrokenAt,
+      syncBrokenReason: row.syncBrokenReason,
+      task: toTask(row),
+    })),
+    ...integrationLinks
+      .filter((row) => !seen.has(row.taskId))
+      .map((row) => ({
+        id: row.id,
+        taskId: row.taskId,
+        createdAt: row.createdAt,
+        task: toTask(row),
+        // The integration link IS the sync; it has no separate flag or break
+        // state.
+        syncEnabled: true,
+        syncBrokenAt: null,
+        syncBrokenReason: null,
+      })),
   ];
+
+  return onlyVisible(viewer, "board", links, (link) => link.task.boardId);
 }
 
 /**
@@ -118,120 +136,84 @@ export async function getRepoItemTaskLinks(
  * foreign key, so the repository is matched on the mirrored item's own URL
  * rather than a join column.
  */
-async function getIntegrationTaskLinks(
+function getIntegrationTaskLinks(
   repoId: string,
   number: number,
   organizationId: string,
-): Promise<TaskLink[]> {
-  const issue = await db.query.repoIssueTable.findFirst({
-    where: and(
-      eq(repoIssueTable.repoId, repoId),
-      eq(repoIssueTable.number, number),
+) {
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<IntegrationLinkRow>`
+        SELECT link.id, ${sql.literal(LINKED_TASK)},
+          link.created_at AS "createdAt"
+        FROM external_link link
+          JOIN task ON link.task_id = task.id
+          JOIN board ON task.board_id = board.id
+          JOIN repo_issue ON link.url = repo_issue.url
+        WHERE repo_issue.repo_id = ${repoId}
+          AND repo_issue.number = ${PgTypes.int4(number)}
+          AND repo_issue.url <> '' AND link.resource_type = 'issue'
+          AND board.organization_id = ${organizationId}
+          AND task.deleted_at IS NULL`,
     ),
-    columns: { url: true },
-  });
-  if (!issue?.url) return [];
-
-  const rows = await db
-    .select({
-      id: externalLinkTable.id,
-      taskId: taskTable.id,
-      createdAt: externalLinkTable.createdAt,
-      task: {
-        id: taskTable.id,
-        title: taskTable.title,
-        status: taskTable.status,
-        priority: taskTable.priority,
-        number: taskTable.number,
-        boardId: taskTable.boardId,
-      },
-    })
-    .from(externalLinkTable)
-    .innerJoin(taskTable, eq(externalLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(externalLinkTable.resourceType, "issue"),
-        eq(externalLinkTable.url, issue.url),
-        eq(boardTable.organizationId, organizationId),
-        isNull(taskTable.deletedAt),
-      ),
-    );
-
-  return rows.map((row) => ({
-    ...row,
-    // The integration link IS the sync; it has no separate flag or break state.
-    syncEnabled: true,
-    syncBrokenAt: null,
-    syncBrokenReason: null,
-  }));
+  );
 }
 
+type RepoItemOfTask = {
+  id: string;
+  createdAt: Date;
+  // #75: whether this link is a two-way *sync* or a plain mention. The column
+  // was always written (createSyncedIssueForTask sets it true) but never
+  // selected, so the UI could not tell Synced from Linked and rendered every
+  // row — including freshly created synced issues — as a plain link.
+  syncEnabled: boolean;
+  itemType: "issues" | "pull-requests";
+  repoId: string;
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+};
+
+/** The issues and pull requests of a task, from repositories of the same
+ * organization; with a user, only from those that they may see. */
 export async function getTaskRepoItemLinks(
   taskId: string,
   organizationId: string,
-) {
-  const rows = await db
-    .select({
-      id: taskRepoItemLinkTable.id,
-      createdAt: taskRepoItemLinkTable.createdAt,
-      // #75: whether this link is a two-way *sync* or a plain mention. The
-      // column was always written (createSyncedIssueForTask sets it true) but
-      // never selected, so the UI could not tell Synced from Linked and
-      // rendered every row — including freshly created synced issues — as a
-      // plain link.
-      syncEnabled: taskRepoItemLinkTable.syncEnabled,
-      issue: {
-        id: repoIssueTable.id,
-        number: repoIssueTable.number,
-        title: repoIssueTable.title,
-        state: repoIssueTable.state,
-        url: repoIssueTable.url,
-        repoId: repoIssueTable.repoId,
-      },
-      pullRequest: {
-        id: repoPullRequestTable.id,
-        number: repoPullRequestTable.number,
-        title: repoPullRequestTable.title,
-        state: repoPullRequestTable.state,
-        url: repoPullRequestTable.url,
-        repoId: repoPullRequestTable.repoId,
-      },
-    })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .leftJoin(
-      repoIssueTable,
-      eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-    )
-    .leftJoin(
-      repoPullRequestTable,
-      eq(taskRepoItemLinkTable.repoPullRequestId, repoPullRequestTable.id),
-    )
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.taskId, taskId),
-        eq(boardTable.organizationId, organizationId),
-      ),
-    );
-
-  return rows.map((row) => {
-    const item = row.issue?.id ? row.issue : row.pullRequest;
-    return {
-      id: row.id,
-      createdAt: row.createdAt,
-      syncEnabled: row.syncEnabled ?? false,
-      itemType: row.issue?.id
-        ? ("issues" as const)
-        : ("pull-requests" as const),
-      repoId: item?.repoId ?? "",
-      number: item?.number ?? 0,
-      title: item?.title ?? "",
-      state: item?.state ?? "",
-      url: item?.url ?? "",
-    };
-  });
+  userId?: string,
+): Promise<RepoItemOfTask[]> {
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RepoItemOfTask>`SELECT link.id,
+          link.created_at AS "createdAt", link.sync_enabled AS "syncEnabled",
+          CASE WHEN issue.id IS NULL THEN 'pull-requests' ELSE 'issues' END
+            AS "itemType",
+          repo.id AS "repoId",
+          coalesce(issue.number, pull.number) AS number,
+          coalesce(issue.title, pull.title) AS title,
+          coalesce(issue.state, pull.state) AS state,
+          coalesce(issue.url, pull.url) AS url
+        FROM task_repo_item_link link
+          JOIN task ON link.task_id = task.id
+          JOIN board ON task.board_id = board.id
+          LEFT JOIN repo_issue issue ON link.repo_issue_id = issue.id
+          LEFT JOIN repo_pull_request pull
+            ON link.repo_pull_request_id = pull.id
+          JOIN repo ON repo.id = coalesce(issue.repo_id, pull.repo_id)
+            AND repo.organization_id = board.organization_id
+        WHERE link.task_id = ${taskId}
+          AND board.organization_id = ${organizationId}`,
+    ),
+  );
+  if (!userId) return [...rows];
+  return onlyVisible(
+    { userId, organizationId },
+    "repo",
+    rows,
+    (row) => row.repoId,
+  );
 }
 
 export async function addRepoItemTaskLink({
@@ -239,58 +221,67 @@ export async function addRepoItemTaskLink({
   number,
   itemType,
   taskId,
-  organizationId,
+  viewer,
 }: {
   repoId: string;
   number: number;
   itemType: RepoItemType;
   taskId: string;
-  organizationId: string;
+  viewer: Viewer;
 }) {
-  const item = itemTable(itemType);
-  const itemId = itemColumn(itemType);
-  const [repoItem] = await db
-    .select({ id: item.id })
-    .from(item)
-    .where(and(eq(item.repoId, repoId), eq(item.number, number)))
-    .limit(1);
+  const { table, column } = ITEM[itemType];
+  const [repoItem] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`SELECT id FROM ${sql.literal(table)}
+        WHERE repo_id = ${repoId} AND number = ${PgTypes.int4(number)}
+        LIMIT 1`,
+    ),
+  );
   if (!repoItem) {
     throw new HTTPException(404, {
       message: `${itemType === "issue" ? "Issue" : "Pull request"} not found`,
     });
   }
 
-  const [task] = await db
-    .select({ id: taskTable.id })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(taskTable.id, taskId),
-        eq(boardTable.organizationId, organizationId),
+  const [task] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ boardId: Schema.String }),
+        sql`SELECT board.id AS "boardId"
+          FROM task JOIN board ON task.board_id = board.id
+          WHERE task.id = ${taskId}
+            AND board.organization_id = ${viewer.organizationId} LIMIT 1`,
       ),
-    )
-    .limit(1);
-  if (!task) throw new HTTPException(404, { message: "Task not found" });
+    ),
+  );
+  if (!task || !(await mayEditBoard(viewer, task.boardId)))
+    throw new HTTPException(404, { message: "Task not found" });
 
-  const values =
-    itemType === "issue"
-      ? { taskId, repoIssueId: repoItem.id }
-      : { taskId, repoPullRequestId: repoItem.id };
-  const [link] = await db
-    .insert(taskRepoItemLinkTable)
-    .values(values)
-    .onConflictDoNothing()
-    .returning();
+  const [link] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRepoItemLinkRow>`INSERT INTO task_repo_item_link AS link
+          (id, task_id, ${sql.literal(column)})
+        SELECT ${createId()}, task.id, ${repoItem.id} FROM task
+        WHERE task.id = ${taskId} AND task.board_id = ${task.boardId}
+        ON CONFLICT DO NOTHING
+        RETURNING ${sql.literal(TASK_REPO_ITEM_LINK)}`,
+    ),
+  );
   if (link) return link;
 
-  const [existing] = await db
-    .select()
-    .from(taskRepoItemLinkTable)
-    .where(
-      and(eq(taskRepoItemLinkTable.taskId, taskId), eq(itemId, repoItem.id)),
-    )
-    .limit(1);
+  const [existing] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRepoItemLinkRow>`
+        SELECT ${sql.literal(TASK_REPO_ITEM_LINK)}
+        FROM task_repo_item_link link JOIN task ON link.task_id = task.id
+        WHERE task.id = ${taskId} AND task.board_id = ${task.boardId}
+          AND link.${sql.literal(column)} = ${repoItem.id} LIMIT 1`,
+    ),
+  );
+  if (!existing) throw new HTTPException(404, { message: "Task not found" });
   return existing;
 }
 
@@ -299,37 +290,45 @@ export async function removeRepoItemTaskLink({
   number,
   itemType,
   taskId,
-  organizationId,
+  viewer,
 }: {
   repoId: string;
   number: number;
   itemType: RepoItemType;
   taskId: string;
-  organizationId: string;
+  viewer: Viewer;
 }) {
-  const item = itemTable(itemType);
-  const itemId = itemColumn(itemType);
-  const [link] = await db
-    .select({ id: taskRepoItemLinkTable.id })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(item, eq(itemId, item.id))
-    .where(
-      and(
-        eq(item.repoId, repoId),
-        eq(item.number, number),
-        eq(taskTable.id, taskId),
-        eq(boardTable.organizationId, organizationId),
+  const refusal = new HTTPException(404, { message: "Task link not found" });
+  const { table, column } = ITEM[itemType];
+  const [link] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ id: Schema.String, boardId: Schema.String }),
+        sql`SELECT link.id, board.id AS "boardId"
+          FROM task_repo_item_link link
+            JOIN task ON link.task_id = task.id
+            JOIN board ON task.board_id = board.id
+            JOIN ${sql.literal(table)} item
+              ON link.${sql.literal(column)} = item.id
+          WHERE item.repo_id = ${repoId}
+            AND item.number = ${PgTypes.int4(number)}
+            AND task.id = ${taskId}
+            AND board.organization_id = ${viewer.organizationId} LIMIT 1`,
       ),
-    )
-    .limit(1);
-  if (!link) throw new HTTPException(404, { message: "Task link not found" });
+    ),
+  );
+  if (!link || !(await mayEditBoard(viewer, link.boardId))) throw refusal;
 
-  await db
-    .delete(taskRepoItemLinkTable)
-    .where(eq(taskRepoItemLinkTable.id, link.id));
-  return link;
+  const [removed] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`DELETE FROM task_repo_item_link link
+        USING task WHERE link.id = ${link.id} AND link.task_id = task.id
+          AND task.board_id = ${link.boardId} RETURNING link.id`,
+    ),
+  );
+  if (!removed) throw refusal;
+  return removed;
 }
 
 export type { RepoItemType };

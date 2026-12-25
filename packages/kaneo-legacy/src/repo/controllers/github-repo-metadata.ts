@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { repoTable } from "../../database/schema";
+import { findRepo } from "../rows";
 import { listGitHubMilestones } from "./github-issue-management";
 import { getGitHubRepoClient } from "./manage-github-repo";
 
@@ -31,11 +29,7 @@ const EMPTY_METADATA: GitHubRepoMetadata = {
 export async function getGitHubRepoMetadata(
   repoId: string,
 ): Promise<GitHubRepoMetadata> {
-  const [repo] = await db
-    .select({ provider: repoTable.provider })
-    .from(repoTable)
-    .where(eq(repoTable.id, repoId))
-    .limit(1);
+  const repo = await findRepo(repoId);
 
   if (repo?.provider !== "github") {
     return EMPTY_METADATA;

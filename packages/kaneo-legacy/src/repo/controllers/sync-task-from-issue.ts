@@ -1,27 +1,28 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  repoIssueTable,
-  taskRepoItemLinkTable,
-  taskTable,
-} from "../../database/schema";
+import { now, TASK, type TaskRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import type { Viewer } from "../board-access";
 import { getGitHubRepoClient } from "./manage-github-repo";
+import { findSyncedLink } from "./synced-link";
 
 const accessLostReason =
   "GitHub access lost — the App may have been uninstalled";
 
-export async function markSyncBroken(linkId: string, reason: string) {
-  await db
-    .update(taskRepoItemLinkTable)
-    .set({
-      syncBrokenAt: new Date(),
-      syncBrokenReason: reason,
-    })
-    .where(eq(taskRepoItemLinkTable.id, linkId));
+async function markSyncBroken(linkId: string, reason: string) {
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE task_repo_item_link
+        SET sync_broken_at = ${now()}, sync_broken_reason = ${reason}
+        WHERE id = ${linkId}`,
+    ),
+  );
 }
 
+/** For GitHub's webhook: the tasks that follow the issue, on boards of the
+ * organization of its repository. */
 export async function syncFollowersForIssue({
   repoIssueId,
   title,
@@ -30,75 +31,54 @@ export async function syncFollowersForIssue({
   repoIssueId: string;
   title: string;
   body: string | null;
-}) {
-  return db.transaction(async (tx) => {
-    const followers = await tx
-      .select({ taskId: taskRepoItemLinkTable.taskId })
-      .from(taskRepoItemLinkTable)
-      .where(
-        and(
-          eq(taskRepoItemLinkTable.repoIssueId, repoIssueId),
-          eq(taskRepoItemLinkTable.syncEnabled, true),
-        ),
+}): Promise<Array<{ taskId: string }>> {
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const followers = yield* sql<{ taskId: string }>`
+            SELECT link.task_id AS "taskId"
+            FROM task_repo_item_link link
+              JOIN repo_issue ON link.repo_issue_id = repo_issue.id
+              JOIN repo ON repo_issue.repo_id = repo.id
+                AND repo.provider = 'github'
+              JOIN task ON link.task_id = task.id
+              JOIN board ON task.board_id = board.id
+                AND board.organization_id = repo.organization_id
+            WHERE link.repo_issue_id = ${repoIssueId} AND link.sync_enabled`;
+          const taskIds = followers.map(({ taskId }) => taskId);
+          if (taskIds.length === 0) return [];
+          yield* sql`UPDATE task SET title = ${title},
+              description = ${body ?? ""}, updated_at = ${now()}
+            WHERE id = ANY(${taskIds})`;
+          yield* sql`UPDATE task_repo_item_link
+            SET sync_broken_at = NULL, sync_broken_reason = NULL
+            WHERE repo_issue_id = ${repoIssueId} AND sync_enabled
+              AND task_id = ANY(${taskIds})`;
+          return [...followers];
+        }),
       );
-    await Promise.all(
-      followers.map(({ taskId }) =>
-        tx
-          .update(taskTable)
-          .set({ title, description: body ?? "" })
-          .where(eq(taskTable.id, taskId)),
-      ),
-    );
-    await tx
-      .update(taskRepoItemLinkTable)
-      .set({ syncBrokenAt: null, syncBrokenReason: null })
-      .where(
-        and(
-          eq(taskRepoItemLinkTable.repoIssueId, repoIssueId),
-          eq(taskRepoItemLinkTable.syncEnabled, true),
-        ),
-      );
-    return followers;
-  });
+    }),
+  );
 }
 
 export async function syncTaskFromIssue({
   repoId,
   number,
   taskId,
-  organizationId,
+  viewer,
 }: {
   repoId: string;
   number: number;
   taskId: string;
-  organizationId: string;
+  viewer: Viewer;
 }) {
-  const [link] = await db
-    .select({
-      id: taskRepoItemLinkTable.id,
-      repoIssueId: taskRepoItemLinkTable.repoIssueId,
-    })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      repoIssueTable,
-      eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-    )
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.taskId, taskId),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-        eq(repoIssueTable.repoId, repoId),
-        eq(repoIssueTable.number, number),
-        eq(boardTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
-  if (!link)
-    throw new HTTPException(409, {
-      message: "Task is not a synced follower of this issue",
-    });
+  const refusal = new HTTPException(409, {
+    message: "Task is not a synced follower of this issue",
+  });
+  const link = await findSyncedLink(repoId, number, taskId, viewer);
+  if (!link) throw refusal;
   try {
     const { repo, octokit } = await getGitHubRepoClient(repoId);
     const { data: issue } = await octokit.rest.issues.get({
@@ -110,17 +90,28 @@ export async function syncTaskFromIssue({
       throw new HTTPException(409, {
         message: "Pull requests cannot be synced as tasks",
       });
-    await db.transaction(async (tx) => {
-      await tx
-        .update(taskTable)
-        .set({ title: issue.title, description: issue.body ?? "" })
-        .where(eq(taskTable.id, taskId));
-      await tx
-        .update(taskRepoItemLinkTable)
-        .set({ syncBrokenAt: null, syncBrokenReason: null })
-        .where(eq(taskRepoItemLinkTable.id, link.id));
-    });
-    return db.query.taskTable.findFirst({ where: eq(taskTable.id, taskId) });
+    // GitHub took its time: the task still follows, and on the same board.
+    return await runSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient;
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const [task] = yield* sql<TaskRow>`UPDATE task
+              SET title = ${issue.title}, description = ${issue.body ?? ""},
+                updated_at = ${now()}
+              WHERE id = ${taskId} AND board_id = ${link.boardId}
+                AND EXISTS (SELECT 1 FROM task_repo_item_link
+                  WHERE id = ${link.id} AND sync_enabled)
+              RETURNING ${sql.literal(TASK)}`;
+            if (!task) return yield* Effect.fail(refusal);
+            yield* sql`UPDATE task_repo_item_link
+              SET sync_broken_at = NULL, sync_broken_reason = NULL
+              WHERE id = ${link.id}`;
+            return task;
+          }),
+        );
+      }),
+    );
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status === 403 || status === 404)

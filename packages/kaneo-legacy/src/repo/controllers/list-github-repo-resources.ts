@@ -1,7 +1,5 @@
-import { eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { repoTable } from "../../database/schema";
+import { findRepo } from "../rows";
 import { getGitHubRepoClient } from "./manage-github-repo";
 
 export type GitHubRelease = {
@@ -57,11 +55,7 @@ function toPackage(pkg: {
 }
 
 async function isGitHubRepo(repoId: string) {
-  const [repo] = await db
-    .select({ provider: repoTable.provider })
-    .from(repoTable)
-    .where(eq(repoTable.id, repoId))
-    .limit(1);
+  const repo = await findRepo(repoId);
 
   if (!repo) throw new HTTPException(404, { message: "Repo not found" });
   return repo.provider === "github";

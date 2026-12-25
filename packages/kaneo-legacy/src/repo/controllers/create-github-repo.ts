@@ -1,8 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { organizationGithubInstallationTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
+import { decided } from "../rows";
 import createRepo from "./create-repo";
 
 export async function createGithubRepo({
@@ -16,22 +17,33 @@ export async function createGithubRepo({
   owner: string;
   name: string;
 }) {
-  const connection =
-    await db.query.organizationGithubInstallationTable.findFirst({
-      where: and(
-        eq(organizationGithubInstallationTable.organizationId, organizationId),
-        eq(organizationGithubInstallationTable.installationId, installationId),
+  const [connection] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ accountId: Schema.Number }),
+        sql`SELECT account_id AS "accountId"
+          FROM organization_github_installation
+          WHERE organization_id = ${organizationId}
+            AND installation_id = ${installationId} LIMIT 1`,
       ),
-    });
+    ),
+  );
   if (!connection) {
     throw new HTTPException(400, {
       message: "GitHub account is not connected to this organization",
     });
   }
 
+  const unavailable = () =>
+    new HTTPException(404, {
+      message: "Repository is not available to this GitHub account",
+    });
   try {
     const octokit = await getInstallationOctokit(installationId);
     const { data } = await octokit.rest.repos.get({ owner, repo: name });
+    // An installation's token reads every public repository. Only those of the
+    // connected account are this organization's to connect.
+    if (data.owner.id !== connection.accountId) throw unavailable();
     return await createRepo({
       organizationId,
       provider: "github",
@@ -48,10 +60,7 @@ export async function createGithubRepo({
   } catch (error) {
     if (error instanceof HTTPException) throw error;
     const status = (error as { status?: number }).status;
-    if (status === 404)
-      throw new HTTPException(404, {
-        message: "Repository is not available to this GitHub account",
-      });
+    if (status === 404) throw unavailable();
     throw error;
   }
 }
