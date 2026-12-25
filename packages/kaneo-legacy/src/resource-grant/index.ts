@@ -1,9 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { validator } from "hono-openapi";
 import * as v from "valibot";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
+import { RESOURCE_TABLES } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
@@ -39,63 +43,64 @@ const grantParamsSchema = v.object({
 type ResourceParams = v.InferOutput<typeof resourceParamsSchema>;
 type GrantBody = v.InferOutput<typeof grantBodySchema>;
 
-function resourceTable(resourceType: ResourceParams["resourceType"]) {
-  switch (resourceType) {
-    case "board":
-      return schema.boardTable;
-    case "repo":
-      return schema.repoTable;
-    case "table":
-      return schema.dataTableTable;
-    case "project":
-      return schema.projectTable;
-  }
-}
+type GrantRow = {
+  id: string;
+  organizationId: string;
+  resourceType: string;
+  resourceId: string;
+  userId: string | null;
+  teamId: string | null;
+  privilege: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** The columns of `resource_grant` under the API's names, in its key order.
+ * A constant, so `sql.literal` may take it: nothing of a request is in it. */
+const GRANT = `id, organization_id AS "organizationId",
+  resource_type AS "resourceType", resource_id AS "resourceId",
+  user_id AS "userId", team_id AS "teamId", privilege,
+  created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 async function validateResource(params: ResourceParams) {
-  const table = resourceTable(params.resourceType);
-  const [resource] = await db
-    .select({ id: table.id })
-    .from(table)
-    .where(
-      and(
-        eq(table.id, params.resourceId),
-        eq(table.organizationId, params.organizationId),
-      ),
-    )
-    .limit(1);
+  const [resource] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM ${sql(RESOURCE_TABLES[params.resourceType])}
+        WHERE id = ${params.resourceId}
+          AND organization_id = ${params.organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!resource)
     throw new HTTPException(404, { message: "Resource not found" });
 }
 
 async function validatePrincipal(organizationId: string, body: GrantBody) {
   if (body.principalType === "user") {
-    const [member] = await db
-      .select({ id: schema.organizationMemberTable.id })
-      .from(schema.organizationMemberTable)
-      .where(
-        and(
-          eq(schema.organizationMemberTable.organizationId, organizationId),
-          eq(schema.organizationMemberTable.userId, body.principalId),
-        ),
-      )
-      .limit(1);
+    const [member] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`SELECT id FROM organization_member
+          WHERE organization_id = ${organizationId}
+            AND user_id = ${body.principalId}
+          LIMIT 1`,
+      ),
+    );
     if (!member)
       throw new HTTPException(400, {
         message: "User is not an organization member",
       });
     return;
   }
-  const [team] = await db
-    .select({ id: schema.teamTable.id })
-    .from(schema.teamTable)
-    .where(
-      and(
-        eq(schema.teamTable.organizationId, organizationId),
-        eq(schema.teamTable.id, body.principalId),
-      ),
-    )
-    .limit(1);
+  const [team] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM team
+        WHERE organization_id = ${organizationId} AND id = ${body.principalId}
+        LIMIT 1`,
+    ),
+  );
   if (!team)
     throw new HTTPException(400, {
       message: "Team does not belong to the organization",
@@ -116,16 +121,16 @@ const resourceGrant = new Hono<{
     async (c) => {
       const params = c.req.valid("param");
       await validateResource(params);
-      const grants = await db
-        .select()
-        .from(schema.resourceGrantTable)
-        .where(
-          and(
-            eq(schema.resourceGrantTable.organizationId, params.organizationId),
-            eq(schema.resourceGrantTable.resourceType, params.resourceType),
-            eq(schema.resourceGrantTable.resourceId, params.resourceId),
-          ),
-        );
+      const grants = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<GrantRow>`SELECT ${sql.literal(GRANT)}
+            FROM resource_grant
+            WHERE organization_id = ${params.organizationId}
+              AND resource_type = ${params.resourceType}
+              AND resource_id = ${params.resourceId}`,
+        ),
+      );
       return c.json(grants);
     },
   )
@@ -134,17 +139,17 @@ const resourceGrant = new Hono<{
     validator("param", resourceParamsSchema),
     async (c) => {
       const params = c.req.valid("param");
-      const table = resourceTable(params.resourceType);
-      const [resource] = await db
-        .select({ orgPrivilege: table.orgPrivilege })
-        .from(table)
-        .where(
-          and(
-            eq(table.id, params.resourceId),
-            eq(table.organizationId, params.organizationId),
-          ),
-        )
-        .limit(1);
+      const [resource] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ orgPrivilege: string | null }>`
+            SELECT org_privilege AS "orgPrivilege"
+            FROM ${sql(RESOURCE_TABLES[params.resourceType])}
+            WHERE id = ${params.resourceId}
+              AND organization_id = ${params.organizationId}
+            LIMIT 1`,
+        ),
+      );
       if (!resource)
         throw new HTTPException(404, { message: "Resource not found" });
       return c.json({ orgPrivilege: resource.orgPrivilege ?? null });
@@ -157,17 +162,23 @@ const resourceGrant = new Hono<{
     async (c) => {
       const params = c.req.valid("param");
       const { orgPrivilege } = c.req.valid("json");
-      const table = resourceTable(params.resourceType);
-      const [updated] = await db
-        .update(table)
-        .set({ orgPrivilege })
-        .where(
-          and(
-            eq(table.id, params.resourceId),
-            eq(table.organizationId, params.organizationId),
-          ),
-        )
-        .returning({ orgPrivilege: table.orgPrivilege });
+      const [updated] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ orgPrivilege: string | null }>`
+            UPDATE ${sql(RESOURCE_TABLES[params.resourceType])}
+            SET ${sql.update({
+              org_privilege: orgPrivilege,
+              // A board does not say when it was changed.
+              ...(params.resourceType !== "board" && {
+                updated_at: PgTypes.timestamp(new Date()),
+              }),
+            })}
+            WHERE id = ${params.resourceId}
+              AND organization_id = ${params.organizationId}
+            RETURNING org_privilege AS "orgPrivilege"`,
+        ),
+      );
       if (!updated)
         throw new HTTPException(404, { message: "Resource not found" });
       return c.json({ orgPrivilege: updated.orgPrivilege ?? null });
@@ -184,38 +195,34 @@ const resourceGrant = new Hono<{
         validateResource(params),
         validatePrincipal(params.organizationId, body),
       ]);
-      const principalCondition =
-        body.principalType === "user"
-          ? eq(schema.resourceGrantTable.userId, body.principalId)
-          : eq(schema.resourceGrantTable.teamId, body.principalId);
-      const where = and(
-        eq(schema.resourceGrantTable.organizationId, params.organizationId),
-        eq(schema.resourceGrantTable.resourceType, params.resourceType),
-        eq(schema.resourceGrantTable.resourceId, params.resourceId),
-        principalCondition,
+      const userId = body.principalType === "user" ? body.principalId : null;
+      const teamId = body.principalType === "team" ? body.principalId : null;
+      const [existing] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string }>`SELECT id FROM resource_grant
+            WHERE organization_id = ${params.organizationId}
+              AND resource_type = ${params.resourceType}
+              AND resource_id = ${params.resourceId}
+              AND (user_id = ${userId} OR team_id = ${teamId})
+            LIMIT 1`,
+        ),
       );
-      const [existing] = await db
-        .select({ id: schema.resourceGrantTable.id })
-        .from(schema.resourceGrantTable)
-        .where(where)
-        .limit(1);
-      const [grant] = existing
-        ? await db
-            .update(schema.resourceGrantTable)
-            .set({ privilege: body.privilege })
-            .where(eq(schema.resourceGrantTable.id, existing.id))
-            .returning()
-        : await db
-            .insert(schema.resourceGrantTable)
-            .values({
-              organizationId: params.organizationId,
-              resourceType: params.resourceType,
-              resourceId: params.resourceId,
-              userId: body.principalType === "user" ? body.principalId : null,
-              teamId: body.principalType === "team" ? body.principalId : null,
-              privilege: body.privilege,
-            })
-            .returning();
+      const [grant] = await runSql(
+        Effect.flatMap(SqlClient, (sql) =>
+          existing
+            ? sql<GrantRow>`UPDATE resource_grant
+                SET privilege = ${body.privilege},
+                  updated_at = ${PgTypes.timestamp(new Date())}
+                WHERE id = ${existing.id} RETURNING ${sql.literal(GRANT)}`
+            : sql<GrantRow>`INSERT INTO resource_grant (id, organization_id,
+                  resource_type, resource_id, user_id, team_id, privilege)
+                VALUES (${createId()}, ${params.organizationId},
+                  ${params.resourceType}, ${params.resourceId},
+                  ${userId}, ${teamId}, ${body.privilege})
+                RETURNING ${sql.literal(GRANT)}`,
+        ),
+      );
       return c.json(grant);
     },
   )
@@ -225,17 +232,17 @@ const resourceGrant = new Hono<{
     async (c) => {
       const params = c.req.valid("param");
       await validateResource(params);
-      const [deleted] = await db
-        .delete(schema.resourceGrantTable)
-        .where(
-          and(
-            eq(schema.resourceGrantTable.id, params.grantId),
-            eq(schema.resourceGrantTable.organizationId, params.organizationId),
-            eq(schema.resourceGrantTable.resourceType, params.resourceType),
-            eq(schema.resourceGrantTable.resourceId, params.resourceId),
-          ),
-        )
-        .returning({ id: schema.resourceGrantTable.id });
+      const [deleted] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string }>`DELETE FROM resource_grant
+            WHERE id = ${params.grantId}
+              AND organization_id = ${params.organizationId}
+              AND resource_type = ${params.resourceType}
+              AND resource_id = ${params.resourceId}
+            RETURNING id`,
+        ),
+      );
       if (!deleted)
         throw new HTTPException(404, { message: "Grant not found" });
       return c.json(deleted);

@@ -1,22 +1,23 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context } from "hono";
-import db from "../database";
-import { userTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
+import { decided, RoleRow } from "./decided";
 
+/** Asks the database: the session's user comes from a cookie that remembers
+ * the role for minutes after it was taken away. */
 export async function isInstanceAdmin(c: Context): Promise<boolean> {
-  const user = c.get("user") as { role?: string | null } | null | undefined;
-  if (user?.role) {
-    return user.role === "admin";
-  }
-
   const userId = c.get("userId");
   if (!userId) return false;
 
-  const [row] = await db
-    .select({ role: userTable.role })
-    .from(userTable)
-    .where(eq(userTable.id, userId))
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        RoleRow,
+        sql`SELECT role FROM "user" WHERE id = ${userId} LIMIT 1`,
+      ),
+    ),
+  );
 
   return row?.role === "admin";
 }

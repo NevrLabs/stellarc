@@ -26,6 +26,8 @@ async function getSession(headers: Headers) {
 async function getSessionFromBearerOnlyHeaders(c: Context) {
   const headers = new Headers(c.req.raw.headers);
   headers.delete("cookie");
+  // Better Auth makes a session of this one, without the key's scope.
+  headers.delete("x-api-key");
 
   return getSession(headers);
 }

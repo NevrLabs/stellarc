@@ -1,5 +1,6 @@
-import { count, eq } from "drizzle-orm";
-import db, { schema } from "../../database";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 export type InstanceStatus = {
   hasUsers: boolean;
@@ -7,16 +8,17 @@ export type InstanceStatus = {
 };
 
 async function getInstanceStatus(): Promise<InstanceStatus> {
-  const [totalRow] = await db.select({ value: count() }).from(schema.userTable);
-  const [adminRow] = await db
-    .select({ value: count() })
-    .from(schema.userTable)
-    .where(eq(schema.userTable.role, "admin"));
+  const [counts] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ users: number; admins: number }>`
+        SELECT count(*)::int AS users,
+          (count(*) FILTER (WHERE role = 'admin'))::int AS admins
+        FROM "user"`,
+    ),
+  );
 
-  return {
-    hasUsers: (totalRow?.value ?? 0) > 0,
-    hasAdmin: (adminRow?.value ?? 0) > 0,
-  };
+  return { hasUsers: counts.users > 0, hasAdmin: counts.admins > 0 };
 }
 
 export default getInstanceStatus;

@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import { describeRoute, resolver, validator } from "hono-openapi";
-import { HTTPException } from "hono/http-exception";
 import * as v from "valibot";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -112,13 +111,6 @@ const flag = new Hono<{
     requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const body = c.req.valid("json");
-      // The guard reads the query before the body: it must have checked the
-      // board that is written to.
-      if ((c.req.query("boardId") || body.boardId) !== body.boardId) {
-        throw new HTTPException(400, {
-          message: "boardId differs between the query and the body",
-        });
-      }
       const flagType = await createFlagType(body);
       return c.json(flagType);
     },

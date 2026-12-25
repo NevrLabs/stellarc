@@ -1,21 +1,24 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { organizationMemberTable, userTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 async function getOrganizationMembers(organizationId: string) {
-  const members = await db
-    .select({
-      id: userTable.id,
-      name: userTable.name,
-      email: userTable.email,
-      image: userTable.image,
-      role: organizationMemberTable.role,
-    })
-    .from(organizationMemberTable)
-    .innerJoin(userTable, eq(organizationMemberTable.userId, userTable.id))
-    .where(eq(organizationMemberTable.organizationId, organizationId));
-
-  return members;
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        name: string;
+        email: string;
+        image: string | null;
+        role: string;
+      }>`SELECT "user".id, "user".name, "user".email, "user".image,
+          organization_member.role
+        FROM organization_member
+          JOIN "user" ON organization_member.user_id = "user".id
+        WHERE organization_member.organization_id = ${organizationId}`,
+    ),
+  );
 }
 
 export default getOrganizationMembers;
