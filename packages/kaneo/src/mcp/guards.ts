@@ -15,9 +15,9 @@
  * unknown -> guard passes, the session token still gates the HTTP call).
  */
 
-import { eq } from "drizzle-orm";
 import { Effect } from "effect";
-import { Access, CurrentUser, Db, type Principal, schema } from "../kernel";
+import { SqlClient } from "effect/sql/SqlClient";
+import { Access, CurrentUser, type Principal } from "../kernel";
 import { ApiError, type McpGuards, McpRequestPrincipal } from "./tools";
 
 // Legacy assertMcpPermission spelled out WHAT was missing — agents read
@@ -33,38 +33,31 @@ const NO_ORG = "Resource not found or not accessible to this user.";
 
 /** task -> board -> organizationId (getOrganizationIdForTask). */
 const orgForTask = Effect.fn("mcp.orgForTask")(function* (taskId: string) {
-	const db = yield* Db;
-	const rows = yield* Effect.promise(() =>
-		db
-			.select({ organizationId: schema.boardTable.organizationId })
-			.from(schema.taskTable)
-			.innerJoin(
-				schema.boardTable,
-				eq(schema.taskTable.boardId, schema.boardTable.id),
-			)
-			.where(eq(schema.taskTable.id, taskId))
-			.limit(1),
-	);
+	const sql = yield* SqlClient;
+	const rows = yield* sql<{ organizationId: string }>`
+		SELECT board.organization_id AS "organizationId"
+		FROM task JOIN board ON task.board_id = board.id
+		WHERE task.id = ${taskId} LIMIT 1`.pipe(Effect.orDie);
 	return rows[0]?.organizationId ?? null;
 });
 
 /** board -> organizationId (getOrganizationIdForBoard). */
 const orgForBoard = Effect.fn("mcp.orgForBoard")(function* (boardId: string) {
-	const db = yield* Db;
-	const rows = yield* Effect.promise(() =>
-		db
-			.select({ organizationId: schema.boardTable.organizationId })
-			.from(schema.boardTable)
-			.where(eq(schema.boardTable.id, boardId))
-			.limit(1),
-	);
+	const sql = yield* SqlClient;
+	const rows = yield* sql<{ organizationId: string }>`
+		SELECT organization_id AS "organizationId" FROM board
+		WHERE id = ${boardId} LIMIT 1`.pipe(Effect.orDie);
 	return rows[0]?.organizationId ?? null;
 });
 
 /** Shared check: resolve org, then apply the HTTP permission rules. */
 const guard = Effect.fn("mcp.guard")(function* (
 	required: Record<string, string[]>,
-	resolveOrg: Effect.Effect<string | null, never, Db | McpRequestPrincipal>,
+	resolveOrg: Effect.Effect<
+		string | null,
+		never,
+		SqlClient | McpRequestPrincipal
+	>,
 ) {
 	const me = yield* McpRequestPrincipal;
 	if (!me) return;

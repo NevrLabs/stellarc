@@ -95,7 +95,7 @@ export function kaneoNativeHandler(options: {
 	const mcp = mcpHttpHandler({
 		tools: mcpTools(mcpGuardsLive(), mcpApiRoot),
 		principalResolver: mcpPrincipal,
-		// Guards resolve Db/Access per request; sharing the host memoMap keeps
+		// Guards resolve SqlClient/Access per request; sharing the host memoMap keeps
 		// one PG pool across the API and MCP runtimes.
 		services: Access.layer.pipe(Layer.provideMerge(Base)),
 		memoMap: sharedMemoMap,
@@ -121,9 +121,9 @@ export function kaneoNativeHandler(options: {
 	);
 	const ApiRoutes = HttpApiBuilder.layer(KaneoApi).pipe(
 		// provideMerge, not provide: Handlers carries the DbLive pg pool
-		// (Db, PgClient, SqlClient) — merging it into the router layer keeps
-		// the pool in the request context (drizzle resolves SqlClient from
-		// the fiber per query) instead of leaving it a private dependency.
+		// (PgClient, SqlClient) and its tracer. Merging it into the router
+		// layer keeps both in the request context: `SqlTracing` redacts only
+		// the spans that this tracer opens.
 		Layer.provideMerge(Handlers),
 	);
 	const api = HttpRouter.toWebHandler(

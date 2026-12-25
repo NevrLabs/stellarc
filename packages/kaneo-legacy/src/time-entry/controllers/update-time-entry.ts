@@ -1,7 +1,10 @@
-import { eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { timeEntryTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { TIME_ENTRY, type TimeEntryRow } from "../rows";
+import getTimeEntry from "./get-time-entry";
 
 type UpdateTimeEntryParams = {
   timeEntryId: string;
@@ -13,10 +16,7 @@ type UpdateTimeEntryParams = {
 async function updateTimeEntry(params: UpdateTimeEntryParams) {
   const { timeEntryId, startTime, endTime, description } = params;
 
-  const [existingTimeEntry] = await db
-    .select()
-    .from(timeEntryTable)
-    .where(eq(timeEntryTable.id, timeEntryId));
+  const existingTimeEntry = await getTimeEntry(timeEntryId);
 
   if (!existingTimeEntry) {
     throw new HTTPException(404, {
@@ -40,16 +40,18 @@ async function updateTimeEntry(params: UpdateTimeEntryParams) {
     ); // duration in seconds
   }
 
-  const [updatedTimeEntry] = await db
-    .update(timeEntryTable)
-    .set({
-      startTime,
-      endTime: effectiveEndTime,
-      duration,
-      ...(description !== undefined && { description }),
-    })
-    .where(eq(timeEntryTable.id, timeEntryId))
-    .returning();
+  const [updatedTimeEntry] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TimeEntryRow>`UPDATE time_entry SET ${sql.update({
+        start_time: PgTypes.timestamp(startTime),
+        end_time: PgTypes.timestamp(effectiveEndTime),
+        duration,
+        ...(description !== undefined && { description }),
+        updated_at: PgTypes.timestamp(new Date()),
+      })} WHERE id = ${timeEntryId} RETURNING ${sql.literal(TIME_ENTRY)}`,
+    ),
+  );
 
   return updatedTimeEntry;
 }

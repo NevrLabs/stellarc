@@ -1,27 +1,23 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { timeEntryTable, userTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import type { TimeEntryRow } from "../rows";
 
 async function getTimeEntriesByTaskId(taskId: string) {
-  const timeEntries = await db
-    .select({
-      id: timeEntryTable.id,
-      taskId: timeEntryTable.taskId,
-      userId: timeEntryTable.userId,
-      userName: userTable.name,
-      description: timeEntryTable.description,
-      startTime: timeEntryTable.startTime,
-      endTime: timeEntryTable.endTime,
-      duration: timeEntryTable.duration,
-      createdAt: timeEntryTable.createdAt,
-      updatedAt: timeEntryTable.updatedAt,
-    })
-    .from(timeEntryTable)
-    .leftJoin(userTable, eq(timeEntryTable.userId, userTable.id))
-    .where(eq(timeEntryTable.taskId, taskId))
-    .orderBy(timeEntryTable.startTime);
-
-  return timeEntries;
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TimeEntryRow & { userName: string | null }>`
+        SELECT entry.id, entry.task_id AS "taskId", entry.user_id AS "userId",
+          "user".name AS "userName", entry.description,
+          entry.start_time AS "startTime", entry.end_time AS "endTime",
+          entry.duration, entry.created_at AS "createdAt",
+          entry.updated_at AS "updatedAt"
+        FROM time_entry entry LEFT JOIN "user" ON entry.user_id = "user".id
+        WHERE entry.task_id = ${taskId}
+        ORDER BY entry.start_time`,
+    ),
+  );
 }
 
 export default getTimeEntriesByTaskId;

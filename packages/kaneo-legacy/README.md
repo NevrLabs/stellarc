@@ -16,6 +16,8 @@ Local edits (keep minimal):
   the native Effect handlers.
 - `drizzle/0026_*.sql`: existence-guarded. Upstream applies 0026 before 0025
   creates the table, so a fresh database could never boot.
+- `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022).
+  `time-entry/` uses it; the other directories follow, and Drizzle leaves.
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
   (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift

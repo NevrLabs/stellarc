@@ -1,12 +1,16 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { timeEntryTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { TIME_ENTRY, type TimeEntryRow } from "../rows";
 
 async function getTimeEntry(id: string) {
-  const [timeEntry] = await db
-    .select()
-    .from(timeEntryTable)
-    .where(eq(timeEntryTable.id, id));
+  const [timeEntry] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TimeEntryRow>`SELECT ${sql.literal(TIME_ENTRY)}
+        FROM time_entry WHERE id = ${id}`,
+    ),
+  );
 
   return timeEntry;
 }

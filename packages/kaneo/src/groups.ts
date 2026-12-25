@@ -10,7 +10,7 @@ import { BACKLOG_STATUS_SLUGS, TASK_STATUS_ORDER_SLUGS } from "./status";
 
 // v4: success bodies are opaque kaneo-shaped JSON. `Schema.Unknown` is NOT it:
 // toCodecJson rewrites Unknown into the Json declaration, which rejects any
-// non-JSON value at encode time — drizzle rows carry Date timestamps, so every
+// non-JSON value at encode time — database rows carry Date timestamps, so every
 // handler 500s with "Expected JSON value". `Schema.Any` is the documented
 // escape hatch (internal/schema/toCodec.js: "`Schema.Any` is used as an escape
 // hatch") and encodes passthrough, matching legacy Hono c.json behaviour.

@@ -64,14 +64,15 @@ Read in order:
 8. `docs/adrs/0012-effect-strangler-kaneo.md` — Effect-native Kaneo backend, strangler migration (superseded by ADR 0014)
 9. `docs/adrs/0014-stellarc-app-tanstack-db.md` — Stellarc as its own app: new `apps/web`, TanStack DB, Kaneo as a one-shot import
 10. `docs/adrs/0015-apps-clients-and-arclet.md` — a foundation of apps: stellarc server + daemon, the Gateway, arclet separate
-11. `docs/adrs/0016-drizzle-and-managed-app-schema.md` — Drizzle for new Stellarc-owned persistence, Effect schemas at wire boundaries
+11. `docs/adrs/0016-drizzle-and-managed-app-schema.md` — Drizzle for new Stellarc-owned persistence (superseded by ADR 0022)
 12. `docs/adrs/0018-stellarc-identity-provider.md` — Stellarc's own issuer, apps as relying parties
 13. `docs/adrs/0020-who-may-add-apps.md` — artifact apps borrow the viewer's access; outside apps belong to one organization
 14. `docs/adrs/0021-browser-sign-in.md` — browser sign-in: Stellarc Auth keeps the session, the browser keeps a key to it; lifetimes and sign-out are settings
-15. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
-16. `docs/primitives-v1.md` — structural entities vs resource kinds
-17. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
-18. `LICENSING.md` — FSL core / Apache client split
+15. `docs/adrs/0022-plain-sql-through-effect.md` — plain SQL through Effect's client; Drizzle leaves, the ledger and "no DDL by the serving role" stay
+16. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
+17. `docs/primitives-v1.md` — structural entities vs resource kinds
+18. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
+19. `LICENSING.md` — FSL core / Apache client split
 
 ## Working rules
 

@@ -1,9 +1,11 @@
+import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { taskTable, timeEntryTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { TIME_ENTRY, type TimeEntryRow } from "../rows";
 
 async function createTimeEntry({
   taskId,
@@ -20,18 +22,17 @@ async function createTimeEntry({
   endTime?: Date;
   duration?: number;
 }) {
-  const [createdTimeEntry] = await db
-    .insert(timeEntryTable)
-    .values({
-      id: createId(),
-      taskId,
-      userId,
-      description: description || "",
-      startTime,
-      endTime: endTime || null,
-      duration: duration || 0,
-    })
-    .returning();
+  const [createdTimeEntry] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TimeEntryRow>`INSERT INTO time_entry
+        (id, task_id, user_id, description, start_time, end_time, duration)
+        VALUES (${createId()}, ${taskId}, ${userId}, ${description || ""},
+          ${PgTypes.timestamp(startTime)},
+          ${PgTypes.timestamp(endTime || null)}, ${duration || 0})
+        RETURNING ${sql.literal(TIME_ENTRY)}`,
+    ),
+  );
 
   if (!createdTimeEntry) {
     throw new HTTPException(500, {
@@ -39,10 +40,13 @@ async function createTimeEntry({
     });
   }
 
-  const [task] = await db
-    .select({ userId: taskTable.userId, title: taskTable.title })
-    .from(taskTable)
-    .where(eq(taskTable.id, taskId));
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ userId: string | null; title: string }>`
+        SELECT assignee_id AS "userId", title FROM task WHERE id = ${taskId}`,
+    ),
+  );
 
   await publishEvent("time-entry.created", {
     timeEntryId: createdTimeEntry.id,
