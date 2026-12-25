@@ -1,18 +1,13 @@
-import { and, asc, eq, inArray, max } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  assetTable,
-  boardTable,
-  columnTable,
-  projectTicketTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getProjectTicketMemberships } from "../../project/publish-project-ticket-updates";
-import { claimTaskNumber } from "./claim-task-numbers";
-
-type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+import { TASK, type TaskRow } from "../rows";
+import { claimNumbers } from "./claim-task-numbers";
+import { findTask } from "./find-task";
 
 function isSameProjectMove(
   sourceProjectId: string,
@@ -26,15 +21,13 @@ async function resolveDestinationStatus(
   currentStatus: string,
   requestedStatus?: string,
 ) {
-  const destinationColumns = await db
-    .select({
-      id: columnTable.id,
-      slug: columnTable.slug,
-      position: columnTable.position,
-    })
-    .from(columnTable)
-    .where(eq(columnTable.boardId, destinationBoardId))
-    .orderBy(asc(columnTable.position));
+  const destinationColumns = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; slug: string }>`SELECT id, slug FROM "column"
+        WHERE board_id = ${destinationBoardId} ORDER BY position`,
+    ),
+  );
 
   if (destinationColumns.length === 0) {
     throw new HTTPException(400, {
@@ -59,24 +52,16 @@ async function resolveDestinationStatus(
   return requestedColumn ?? matchingCurrentColumn ?? destinationColumns[0];
 }
 
-async function getNextTaskPosition(
-  dbOrTx: DbOrTx,
-  boardId: string,
-  status: string,
-  columnId: string,
-) {
-  const [maxPositionResult] = await dbOrTx
-    .select({ maxPosition: max(taskTable.position) })
-    .from(taskTable)
-    .where(
-      and(
-        eq(taskTable.boardId, boardId),
-        eq(taskTable.status, status),
-        eq(taskTable.columnId, columnId),
-      ),
-    );
-
-  return (maxPositionResult?.maxPosition ?? 0) + 1;
+async function findBoard(id: string) {
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; name: string; organizationId: string }>`
+        SELECT id, name, organization_id AS "organizationId" FROM board
+        WHERE id = ${id} LIMIT 1`,
+    ),
+  );
+  return board;
 }
 
 async function moveTask({
@@ -84,15 +69,20 @@ async function moveTask({
   destinationBoardId,
   destinationStatus,
   currentUserId,
+  authorize,
 }: {
   taskId: string;
   destinationBoardId: string;
   destinationStatus?: string;
   currentUserId: string;
+  /** Refuses who may not put this task on the destination board. */
+  authorize: (destination: {
+    boardId: string;
+    organizationId: string;
+    sameOrganization: boolean;
+  }) => Promise<void>;
 }) {
-  const existingTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, taskId),
-  });
+  const existingTask = await findTask(taskId);
 
   if (!existingTask) {
     throw new HTTPException(404, {
@@ -107,12 +97,8 @@ async function moveTask({
   }
 
   const [sourceProject, destinationProject] = await Promise.all([
-    db.query.boardTable.findFirst({
-      where: eq(boardTable.id, existingTask.boardId),
-    }),
-    db.query.boardTable.findFirst({
-      where: eq(boardTable.id, destinationBoardId),
-    }),
+    findBoard(existingTask.boardId),
+    findBoard(destinationBoardId),
   ]);
 
   if (!sourceProject || !destinationProject) {
@@ -120,6 +106,16 @@ async function moveTask({
       message: "Board not found",
     });
   }
+
+  await authorize({
+    boardId: destinationProject.id,
+    organizationId: destinationProject.organizationId,
+    sameOrganization:
+      sourceProject.organizationId === destinationProject.organizationId,
+  });
+
+  const changesOrganization =
+    sourceProject.organizationId !== destinationProject.organizationId;
 
   // Capture memberships before the move. Cross-organization moves remove the
   // membership atomically instead of leaving an invalid cross-org relation;
@@ -132,59 +128,79 @@ async function moveTask({
     destinationStatus,
   );
 
-  const movedTask = await db.transaction(async (tx) => {
-    const [nextTaskNumber, nextPosition] = await Promise.all([
-      claimTaskNumber(destinationBoardId, tx),
-      getNextTaskPosition(
-        tx,
-        destinationBoardId,
-        resolvedColumn.slug,
-        resolvedColumn.id,
+  const movedTask = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          // What was checked, and what is left behind, depends on where it is.
+          const [held] = yield* sql`SELECT id FROM task WHERE id = ${taskId}
+            AND board_id = ${sourceProject.id} FOR UPDATE`;
+          if (!held) {
+            return yield* Effect.fail(
+              new HTTPException(409, {
+                message: "The task was moved in the meantime",
+              }),
+            );
+          }
+
+          const nextTaskNumber = yield* claimNumbers(destinationBoardId, 1);
+          const [last] = yield* sql<{ position: number | null }>`
+            SELECT max(position) AS position FROM task
+            WHERE board_id = ${destinationBoardId}
+              AND status = ${resolvedColumn.slug}
+              AND column_id = ${resolvedColumn.id}`;
+
+          // Nobody of the old organization stays on a task of the new one: an
+          // assignee is notified of everything that happens to it.
+          if (changesOrganization) {
+            yield* sql`UPDATE task SET team_assignee_id = NULL,
+                milestone_id = NULL,
+                assignee_id = (SELECT member.user_id
+                  FROM organization_member member
+                  WHERE member.user_id = task.assignee_id
+                    AND member.organization_id = ${destinationProject.organizationId}
+                  LIMIT 1)
+              WHERE id = ${taskId}`;
+            yield* sql`UPDATE label
+              SET organization_id = ${destinationProject.organizationId}
+              WHERE task_id = ${taskId}`;
+            // Nor does the old one's repository: it would write to the task, and
+            // be written to. A link that somebody added by hand goes along.
+            yield* sql`DELETE FROM task_repo_item_link WHERE task_id = ${taskId}`;
+            yield* sql`DELETE FROM external_link
+              WHERE task_id = ${taskId} AND integration_id IS NOT NULL`;
+            yield* sql`DELETE FROM project_ticket USING project
+              WHERE project_ticket.project_id = project.id
+                AND project_ticket.task_id = ${taskId}
+                AND project.organization_id <> ${destinationProject.organizationId}`;
+          }
+
+          const [updatedTask] = yield* sql<TaskRow>`UPDATE task
+            SET ${sql.update({
+              board_id: destinationBoardId,
+              status: resolvedColumn.slug,
+              column_id: resolvedColumn.id,
+              number: nextTaskNumber,
+              position: (last?.position ?? 0) + 1,
+              updated_at: PgTypes.timestamp(new Date()),
+            })} WHERE id = ${taskId} RETURNING ${sql.literal(TASK)}`;
+
+          if (!updatedTask) {
+            return yield* Effect.fail(
+              new HTTPException(500, { message: "Failed to move task" }),
+            );
+          }
+
+          // Who may see an image is asked of its organization.
+          yield* sql`UPDATE asset SET board_id = ${destinationBoardId},
+              organization_id = ${destinationProject.organizationId}
+            WHERE task_id = ${taskId}`;
+
+          return updatedTask;
+        }),
       ),
-    ]);
-
-    const [updatedTask] = await tx
-      .update(taskTable)
-      .set({
-        boardId: destinationBoardId,
-        status: resolvedColumn.slug,
-        columnId: resolvedColumn.id,
-        number: nextTaskNumber,
-        position: nextPosition,
-      })
-      .where(eq(taskTable.id, taskId))
-      .returning();
-
-    if (!updatedTask) {
-      throw new HTTPException(500, {
-        message: "Failed to move task",
-      });
-    }
-
-    await tx
-      .update(assetTable)
-      .set({ boardId: destinationBoardId })
-      .where(eq(assetTable.taskId, taskId));
-
-    const crossOrgProjectIds = memberships
-      .filter(
-        (membership) =>
-          membership.organizationId !== destinationProject.organizationId,
-      )
-      .map((membership) => membership.projectId);
-    if (crossOrgProjectIds.length > 0) {
-      await tx
-        .delete(projectTicketTable)
-        .where(
-          and(
-            eq(projectTicketTable.taskId, taskId),
-            inArray(projectTicketTable.projectId, crossOrgProjectIds),
-          ),
-        );
-    }
-
-    return updatedTask;
-  });
+    ),
+  );
 
   await publishEvent("task.moved", {
     taskId,

@@ -1,37 +1,9 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNull,
-  lte,
-  type SQL,
-  sql,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  externalLinkTable,
-  integrationTable,
-  labelTable,
-  milestoneTable,
-  repoIssueTable,
-  repoPullRequestTable,
-  taskRelationTable,
-  taskRepoItemLinkTable,
-  taskTable,
-  teamTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import getTaskFlags from "../../flag/controllers/get-task-flags";
-
-/** Self-join alias: the parent side of a subtask relation. */
-const parentTask = alias(taskTable, "parent_task");
+import { onVisibleBoards } from "../board-access";
 
 type GetTasksOptions = {
   assigneeId?: string;
@@ -58,40 +30,81 @@ export function shouldIncludeTaskLabel(
   return source !== "repo" || boardIsRepoSynced;
 }
 
-const priorityCaseExpr = sql<number>`CASE
-  WHEN ${taskTable.priority} = 'urgent' THEN 4
-  WHEN ${taskTable.priority} = 'high' THEN 3
-  WHEN ${taskTable.priority} = 'medium' THEN 2
-  WHEN ${taskTable.priority} = 'low' THEN 1
-  ELSE 0
-END`;
+/** What a board can be sorted by. Constants, so `sql.literal` may take them:
+ * a request only chooses one. */
+const SORT_COLUMNS: Record<NonNullable<GetTasksOptions["sortBy"]>, string> = {
+  createdAt: "task.created_at",
+  priority: `CASE
+    WHEN task.priority = 'urgent' THEN 4
+    WHEN task.priority = 'high' THEN 3
+    WHEN task.priority = 'medium' THEN 2
+    WHEN task.priority = 'low' THEN 1
+    ELSE 0
+  END`,
+  dueDate: "task.due_date",
+  position: "task.position",
+  title: "task.title",
+  number: "task.number",
+};
 
-function buildOrderBy(
-  sortBy: GetTasksOptions["sortBy"],
-  sortOrder: GetTasksOptions["sortOrder"],
-): SQL {
-  const direction = sortOrder === "desc" ? desc : asc;
+type BoardTask = {
+  id: string;
+  title: string;
+  number: number | null;
+  status: string;
+  priority: string | null;
+  startDate: Date | null;
+  dueDate: Date | null;
+  position: number | null;
+  createdAt: Date;
+  detailVersion: Date;
+  archivedAt: Date | null;
+  userId: string | null;
+  teamId: string | null;
+  milestoneId: string | null;
+  milestoneName: string | null;
+  assigneeName: string | null;
+  assigneeId: string | null;
+  assigneeImage: string | null;
+  teamAssigneeName: string | null;
+  boardId: string;
+  boardArchivedAt: Date | null;
+};
 
-  switch (sortBy) {
-    case "createdAt":
-      return direction(taskTable.createdAt);
-    case "priority":
-      return direction(priorityCaseExpr);
-    case "dueDate":
-      return direction(taskTable.dueDate);
-    case "title":
-      return direction(taskTable.title);
-    case "number":
-      return direction(taskTable.number);
-    default:
-      return direction(taskTable.position);
-  }
-}
-
-async function getTasks(boardId: string, options: GetTasksOptions = {}) {
-  const board = await db.query.boardTable.findFirst({
-    where: eq(boardTable.id, boardId),
-  });
+/** Without a `viewerId` for anybody, as on a public board. */
+async function getTasks(
+  boardId: string,
+  options: GetTasksOptions = {},
+  viewerId?: string,
+) {
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        name: string;
+        slug: string;
+        icon: string | null;
+        description: string | null;
+        isPublic: boolean | null;
+        organizationId: string;
+        defaultAssigneeId: string | null;
+        defaultAssigneeTeamId: string | null;
+        orgPrivilege: string | null;
+        taskStatusOrder: string[];
+        backlogStatusOrder: string[];
+        subtaskDepthLimit: number;
+      }>`SELECT id, name, slug, icon, description, is_public AS "isPublic",
+          organization_id AS "organizationId",
+          default_assignee_id AS "defaultAssigneeId",
+          default_assignee_team_id AS "defaultAssigneeTeamId",
+          org_privilege AS "orgPrivilege",
+          task_status_order AS "taskStatusOrder",
+          backlog_status_order AS "backlogStatusOrder",
+          subtask_depth_limit AS "subtaskDepthLimit"
+        FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!board) {
     throw new HTTPException(404, {
@@ -99,155 +112,149 @@ async function getTasks(boardId: string, options: GetTasksOptions = {}) {
     });
   }
 
-  const boardIsRepoSynced = Boolean(
-    await db.query.integrationTable.findFirst({
-      columns: { id: true },
-      where: and(
-        eq(integrationTable.boardId, boardId),
-        eq(integrationTable.type, "github"),
-      ),
-    }),
+  const syncing = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM integration
+        WHERE board_id = ${boardId} AND type = 'github' LIMIT 1`,
+    ),
   );
+  const boardIsRepoSynced = syncing.length > 0;
 
-  const conditions = [
-    eq(taskTable.boardId, boardId),
-    isNull(taskTable.deletedAt),
-  ];
-
-  if (options.status) {
-    conditions.push(eq(taskTable.status, options.status));
-  }
-
-  if (options.priority) {
-    conditions.push(eq(taskTable.priority, options.priority));
-  }
-
-  if (options.assigneeId) {
-    conditions.push(eq(taskTable.userId, options.assigneeId));
-  }
-
-  if (options.dueBefore) {
-    conditions.push(lte(taskTable.dueDate, new Date(options.dueBefore)));
-  }
-
-  if (options.dueAfter) {
-    conditions.push(gte(taskTable.dueDate, new Date(options.dueAfter)));
-  }
-
-  const whereClause = and(...conditions);
   const usePagination = options.page != null || options.limit != null;
   const page = options.page && options.page > 0 ? options.page : 1;
   const pageSize =
     options.limit && options.limit > 0 ? Math.min(options.limit, 100) : 50;
   const offset = (page - 1) * pageSize;
 
-  const orderByClause = buildOrderBy(
-    options.sortBy ?? "position",
-    options.sortOrder ?? "asc",
+  const [total, paginatedTasks] = await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      const conditions = [
+        sql`task.board_id = ${boardId}`,
+        sql`task.deleted_at IS NULL`,
+      ];
+      if (options.status) {
+        conditions.push(sql`task.status = ${options.status}`);
+      }
+      if (options.priority) {
+        conditions.push(sql`task.priority = ${options.priority}`);
+      }
+      if (options.assigneeId) {
+        conditions.push(sql`task.assignee_id = ${options.assigneeId}`);
+      }
+      if (options.dueBefore) {
+        const until = new Date(options.dueBefore).toISOString();
+        conditions.push(sql`task.due_date <= ${until}`);
+      }
+      if (options.dueAfter) {
+        const from = new Date(options.dueAfter).toISOString();
+        conditions.push(sql`task.due_date >= ${from}`);
+      }
+      const where = sql.and(conditions);
+
+      const [taskCount] = yield* sql<{ count: bigint }>`
+        SELECT count(*) AS count FROM task WHERE ${where}`;
+
+      // `archivedAt` (#226) is orthogonal to status. `boardArchivedAt`
+      // (KFL-190) travels with every task: tickets on an archived board render
+      // an "Archived" indicator.
+      const tasks = yield* sql<BoardTask>`SELECT task.id, task.title,
+          task.number, task.status, task.priority,
+          task.start_date AS "startDate", task.due_date AS "dueDate",
+          task.position, task.created_at AS "createdAt",
+          task.updated_at AS "detailVersion",
+          task.archived_at AS "archivedAt", task.assignee_id AS "userId",
+          task.team_assignee_id AS "teamId",
+          task.milestone_id AS "milestoneId",
+          milestone.name AS "milestoneName", "user".name AS "assigneeName",
+          "user".id AS "assigneeId", "user".image AS "assigneeImage",
+          team.name AS "teamAssigneeName", task.board_id AS "boardId",
+          board.archived_at AS "boardArchivedAt"
+        FROM task
+        LEFT JOIN "user" ON task.assignee_id = "user".id
+        LEFT JOIN team ON task.team_assignee_id = team.id
+        LEFT JOIN milestone ON task.milestone_id = milestone.id
+        LEFT JOIN board ON task.board_id = board.id
+        WHERE ${where}
+        ORDER BY ${sql.literal(SORT_COLUMNS[options.sortBy ?? "position"])}
+          ${options.sortOrder === "desc" ? sql`DESC` : sql`ASC`}
+        ${
+          // As text: PostgreSQL refuses a fraction that way.
+          usePagination
+            ? sql`LIMIT ${String(pageSize)} OFFSET ${String(offset)}`
+            : sql``
+        }`;
+
+      return [Number(taskCount?.count ?? 0), tasks] as const;
+    }),
   );
-
-  const [taskCount] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(taskTable)
-    .where(whereClause);
-
-  const total = Number(taskCount?.count ?? 0);
-
-  const taskSelection = {
-    id: taskTable.id,
-    title: taskTable.title,
-    number: taskTable.number,
-
-    status: taskTable.status,
-    priority: taskTable.priority,
-    startDate: taskTable.startDate,
-    dueDate: taskTable.dueDate,
-    position: taskTable.position,
-    createdAt: taskTable.createdAt,
-    detailVersion: taskTable.updatedAt,
-    // #226: archival flag, orthogonal to status.
-    archivedAt: taskTable.archivedAt,
-    userId: taskTable.userId,
-    teamId: taskTable.teamId,
-    milestoneId: taskTable.milestoneId,
-    milestoneName: milestoneTable.name,
-    assigneeName: userTable.name,
-    assigneeId: userTable.id,
-    assigneeImage: userTable.image,
-    teamAssigneeName: teamTable.name,
-    boardId: taskTable.boardId,
-    // KFL-190: tickets on an archived board render an "Archived" indicator,
-    // so the board's archival timestamp travels with every task payload.
-    boardArchivedAt: boardTable.archivedAt,
-  };
-
-  const query = db
-    .select(taskSelection)
-    .from(taskTable)
-    .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-    .leftJoin(teamTable, eq(taskTable.teamId, teamTable.id))
-    .leftJoin(milestoneTable, eq(taskTable.milestoneId, milestoneTable.id))
-    .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(whereClause)
-    .orderBy(orderByClause);
-
-  const paginatedTasks = usePagination
-    ? await query.limit(pageSize).offset(offset)
-    : await query;
 
   const taskIds = paginatedTasks.map((task) => task.id);
 
   const [labelsData, externalLinksData, repoLinksData, activeFlags] =
     taskIds.length > 0
       ? await Promise.all([
-          db
-            .select({
-              id: labelTable.id,
-              name: labelTable.name,
-              color: labelTable.color,
-              source: labelTable.source,
-              taskId: labelTable.taskId,
-            })
-            .from(labelTable)
-            .where(inArray(labelTable.taskId, taskIds)),
-          db
-            .select({
-              id: externalLinkTable.id,
-              taskId: externalLinkTable.taskId,
-              integrationId: externalLinkTable.integrationId,
-              resourceType: externalLinkTable.resourceType,
-              externalId: externalLinkTable.externalId,
-              url: externalLinkTable.url,
-              title: externalLinkTable.title,
-              metadata: externalLinkTable.metadata,
-            })
-            .from(externalLinkTable)
-            .where(inArray(externalLinkTable.taskId, taskIds)),
-          db
-            .select({
-              id: taskRepoItemLinkTable.id,
-              taskId: taskRepoItemLinkTable.taskId,
-              syncEnabled: taskRepoItemLinkTable.syncEnabled,
-              issueNumber: repoIssueTable.number,
-              issueTitle: repoIssueTable.title,
-              issueUrl: repoIssueTable.url,
-              pullRequestNumber: repoPullRequestTable.number,
-              pullRequestTitle: repoPullRequestTable.title,
-              pullRequestUrl: repoPullRequestTable.url,
-            })
-            .from(taskRepoItemLinkTable)
-            .leftJoin(
-              repoIssueTable,
-              eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-            )
-            .leftJoin(
-              repoPullRequestTable,
-              eq(
-                taskRepoItemLinkTable.repoPullRequestId,
-                repoPullRequestTable.id,
-              ),
-            )
-            .where(inArray(taskRepoItemLinkTable.taskId, taskIds)),
+          runSql(
+            Effect.flatMap(
+              SqlClient,
+              (sql) => sql<{
+                id: string;
+                name: string;
+                color: string;
+                source: string;
+                taskId: string | null;
+              }>`SELECT id, name, color, source, task_id AS "taskId"
+                FROM label WHERE task_id IN ${sql.in(taskIds)}`,
+            ),
+          ),
+          runSql(
+            Effect.flatMap(
+              SqlClient,
+              (sql) => sql<{
+                id: string;
+                taskId: string;
+                integrationId: string | null;
+                resourceType: string;
+                externalId: string;
+                url: string;
+                title: string | null;
+                metadata: string | null;
+              }>`SELECT id, task_id AS "taskId",
+                  integration_id AS "integrationId",
+                  resource_type AS "resourceType",
+                  external_id AS "externalId", url, title, metadata
+                FROM external_link WHERE task_id IN ${sql.in(taskIds)}`,
+            ),
+          ),
+          runSql(
+            Effect.flatMap(
+              SqlClient,
+              (sql) => sql<{
+                id: string;
+                taskId: string;
+                syncEnabled: boolean;
+                issueNumber: number | null;
+                issueTitle: string | null;
+                issueUrl: string | null;
+                pullRequestNumber: number | null;
+                pullRequestTitle: string | null;
+                pullRequestUrl: string | null;
+              }>`SELECT link.id, link.task_id AS "taskId",
+                  link.sync_enabled AS "syncEnabled",
+                  repo_issue.number AS "issueNumber",
+                  repo_issue.title AS "issueTitle",
+                  repo_issue.url AS "issueUrl",
+                  repo_pull_request.number AS "pullRequestNumber",
+                  repo_pull_request.title AS "pullRequestTitle",
+                  repo_pull_request.url AS "pullRequestUrl"
+                FROM task_repo_item_link link
+                LEFT JOIN repo_issue ON link.repo_issue_id = repo_issue.id
+                LEFT JOIN repo_pull_request
+                  ON link.repo_pull_request_id = repo_pull_request.id
+                WHERE link.task_id IN ${sql.in(taskIds)}`,
+            ),
+          ),
           getTaskFlags(taskIds),
         ])
       : [[], [], [], []];
@@ -330,47 +337,64 @@ async function getTasks(boardId: string, options: GetTasksOptions = {}) {
     taskRepoLinksMap.set(link.taskId, links);
   }
 
-  const taskFlagsMap = new Map<string, typeof activeFlags>();
+  const taskFlagsMap = new Map<string, Array<(typeof activeFlags)[number]>>();
   for (const flag of activeFlags) {
     const flags = taskFlagsMap.get(flag.taskId) ?? [];
     flags.push(flag);
     taskFlagsMap.set(flag.taskId, flags);
   }
 
-  const boardColumns = await db
-    .select()
-    .from(columnTable)
-    .where(eq(columnTable.boardId, boardId))
-    .orderBy(asc(columnTable.position));
+  const boardColumns = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        name: string;
+        slug: string;
+        icon: string | null;
+        isFinal: boolean;
+      }>`SELECT name, slug, icon, is_final AS "isFinal" FROM "column"
+        WHERE board_id = ${boardId} ORDER BY position`,
+    ),
+  );
 
   // A "subtask" relation points parent -> child, so a task's parent is the
   // SOURCE of a relation that targets it. Board and list views need this to
   // group children under their parent without a request per card.
   const parentRelations =
     taskIds.length > 0
-      ? await db
-          .select({
-            childId: taskRelationTable.targetTaskId,
-            parentId: parentTask.id,
-            parentNumber: parentTask.number,
-            parentTitle: parentTask.title,
-            parentStatus: parentTask.status,
-          })
-          .from(taskRelationTable)
-          .innerJoin(
-            parentTask,
-            eq(taskRelationTable.sourceTaskId, parentTask.id),
-          )
-          .where(
-            and(
-              eq(taskRelationTable.relationType, "subtask"),
-              inArray(taskRelationTable.targetTaskId, taskIds),
-            ),
-          )
+      ? await runSql(
+          Effect.flatMap(
+            SqlClient,
+            (sql) => sql<{
+              childId: string;
+              parentId: string;
+              parentNumber: number | null;
+              parentTitle: string;
+              parentStatus: string;
+              boardId: string;
+              isPublic: boolean | null;
+            }>`SELECT relation.target_task_id AS "childId",
+                parent.id AS "parentId", parent.number AS "parentNumber",
+                parent.title AS "parentTitle", parent.status AS "parentStatus",
+                board.id AS "boardId", board.is_public AS "isPublic"
+              FROM task_relation relation
+              JOIN task parent ON relation.source_task_id = parent.id
+              JOIN board ON parent.board_id = board.id
+              WHERE relation.relation_type = 'subtask'
+                AND parent.deleted_at IS NULL
+                AND board.organization_id = ${board.organizationId}
+                AND relation.target_task_id IN ${sql.in(taskIds)}`,
+          ),
+        )
       : [];
 
+  // The parent may be on another board, which the viewer need not see.
+  const visibleParents = viewerId
+    ? await onVisibleBoards(viewerId, board.organizationId, parentRelations)
+    : parentRelations.filter((relation) => relation.isPublic);
+
   const parentByChildId = new Map(
-    parentRelations.map((relation) => [
+    visibleParents.map((relation) => [
       relation.childId,
       {
         id: relation.parentId,

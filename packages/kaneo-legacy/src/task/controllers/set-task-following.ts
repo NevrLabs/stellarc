@@ -1,7 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { taskFollowerTable, taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import ensureTaskFollowers from "./ensure-task-followers";
+import { findTask } from "./find-task";
 
 /**
  * KFL-339: follow / unfollow a ticket.
@@ -25,32 +27,22 @@ async function setTaskFollowing({
   userId: string;
   following: boolean;
 }) {
-  const [task] = await db
-    .select({ id: taskTable.id })
-    .from(taskTable)
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const task = await findTask(taskId);
 
   if (!task) {
     throw new HTTPException(404, { message: "Task not found" });
   }
 
   if (following) {
-    await db
-      .insert(taskFollowerTable)
-      .values({ taskId, userId })
-      .onConflictDoNothing({
-        target: [taskFollowerTable.taskId, taskFollowerTable.userId],
-      });
+    await ensureTaskFollowers({ taskId, userIds: [userId] });
   } else {
-    await db
-      .delete(taskFollowerTable)
-      .where(
-        and(
-          eq(taskFollowerTable.taskId, taskId),
-          eq(taskFollowerTable.userId, userId),
-        ),
-      );
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`DELETE FROM task_follower
+          WHERE task_id = ${taskId} AND user_id = ${userId}`,
+      ),
+    );
   }
 
   return { taskId, following };
@@ -63,16 +55,13 @@ export async function isFollowingTask({
   taskId: string;
   userId: string;
 }) {
-  const [row] = await db
-    .select({ id: taskFollowerTable.id })
-    .from(taskFollowerTable)
-    .where(
-      and(
-        eq(taskFollowerTable.taskId, taskId),
-        eq(taskFollowerTable.userId, userId),
-      ),
-    )
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM task_follower
+        WHERE task_id = ${taskId} AND user_id = ${userId} LIMIT 1`,
+    ),
+  );
 
   return Boolean(row);
 }

@@ -1,5 +1,7 @@
-import db from "../../database";
-import { taskFollowerTable } from "../../database/schema";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 /**
  * Persist one or more automatic follow relationships.
@@ -21,12 +23,18 @@ export async function ensureTaskFollowers({
   );
   if (uniqueUserIds.length === 0) return;
 
-  await db
-    .insert(taskFollowerTable)
-    .values(uniqueUserIds.map((userId) => ({ taskId, userId })))
-    .onConflictDoNothing({
-      target: [taskFollowerTable.taskId, taskFollowerTable.userId],
-    });
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`INSERT INTO task_follower (id, task_id, user_id)
+        VALUES ${sql.csv(
+          uniqueUserIds.map(
+            (userId) => sql`(${createId()}, ${taskId}, ${userId})`,
+          ),
+        )}
+        ON CONFLICT (task_id, user_id) DO NOTHING`,
+    ),
+  );
 }
 
 export default ensureTaskFollowers;
