@@ -6,6 +6,7 @@ import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { deliverNotification } from "../../notification-preferences/delivery";
 import { NOTIFICATION, type NotificationRow } from "../rows";
+import { whoMaySeeTask } from "../who-may-see-task";
 
 async function createNotification({
   userId,
@@ -64,6 +65,16 @@ async function createNotification({
     if (preference?.[preferenceKey] === false) {
       return null;
     }
+  }
+
+  // Here, so that no kind of notification forgets to ask: who left the
+  // organization, or may not see the board, hears nothing of its tasks.
+  if (
+    resourceType === "task" &&
+    resourceId &&
+    (await whoMaySeeTask(resourceId, [userId])).length === 0
+  ) {
+    return null;
   }
 
   const [notification] = await runSql(

@@ -7,6 +7,7 @@ import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
 const externalLinkSchema = v.object({
   id: v.string(),
@@ -155,6 +156,7 @@ const externalLink = new Hono<{
       }),
     ),
     organizationAccess.fromTaskId("taskId"),
+    requireOrganizationPermission({ task: ["update"] }),
     async (c) => {
       const { taskId, url, title } = c.req.valid("json");
 
@@ -221,6 +223,7 @@ const externalLink = new Hono<{
     // `taskId` cannot be used to reach another task's link.
     validator("query", v.object({ taskId: v.string() })),
     organizationAccess.fromTaskId("taskId"),
+    requireOrganizationPermission({ task: ["update"] }),
     async (c) => {
       const { id } = c.req.valid("param");
       const { taskId } = c.req.valid("query");

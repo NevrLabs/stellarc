@@ -438,6 +438,7 @@ export async function deliverNotification(
     webhookSecret: decryptSecret(preference.webhookSecret),
   };
 
+  // The rule outlives the membership, but does not count without it.
   const [rule] = await runSql(
     Effect.flatMap(
       SqlClient,
@@ -449,15 +450,19 @@ export async function deliverNotification(
         gotifyEnabled: boolean;
         webhookEnabled: boolean;
         selectedBoardIds: string[];
-      }>`SELECT is_active AS "isActive", board_mode AS "boardMode",
-          email_enabled AS "emailEnabled", ntfy_enabled AS "ntfyEnabled",
-          gotify_enabled AS "gotifyEnabled",
-          webhook_enabled AS "webhookEnabled",
+      }>`SELECT rule.is_active AS "isActive", rule.board_mode AS "boardMode",
+          rule.email_enabled AS "emailEnabled",
+          rule.ntfy_enabled AS "ntfyEnabled",
+          rule.gotify_enabled AS "gotifyEnabled",
+          rule.webhook_enabled AS "webhookEnabled",
           ARRAY(SELECT board_id FROM user_notification_org_board
             WHERE org_rule_id = rule.id) AS "selectedBoardIds"
         FROM user_notification_org_rule rule
-        WHERE user_id = ${notification.userId}
-          AND organization_id = ${context.organizationId}`,
+          JOIN organization_member member
+            ON member.organization_id = rule.organization_id
+            AND member.user_id = rule.user_id
+        WHERE rule.user_id = ${notification.userId}
+          AND rule.organization_id = ${context.organizationId}`,
     ),
   );
 

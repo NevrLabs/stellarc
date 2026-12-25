@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
+import { listAccessibleResourceIds } from "../../resource-access";
 import { NOTIFICATION, type NotificationRow } from "../rows";
 
 type InboxRow = NotificationRow & {
@@ -14,6 +15,27 @@ type InboxRow = NotificationRow & {
   flagColor: string | null;
   flagName: string | null;
 };
+
+/** The boards of these rows that the user may see. */
+async function visibleBoardIds(userId: string, rows: readonly InboxRow[]) {
+  const boards = new Map<string, Set<string>>();
+  for (const { boardId, organizationId } of rows) {
+    if (!boardId || !organizationId) continue;
+    const ids = boards.get(organizationId) ?? new Set();
+    boards.set(organizationId, ids.add(boardId));
+  }
+  const visible = new Set<string>();
+  for (const [organizationId, ids] of boards) {
+    for (const id of await listAccessibleResourceIds({
+      organizationId,
+      resourceType: "board",
+      userId,
+      resourceIds: [...ids],
+    }))
+      visible.add(id);
+  }
+  return visible;
+}
 
 async function getNotifications(userId: string) {
   // The task's newest UNRESOLVED flag drives the colour + label shown on flag
@@ -45,6 +67,10 @@ async function getNotifications(userId: string) {
     ),
   );
 
+  // What the task is like now is only for who may still see its board. A task
+  // that is not visible looks like one that no longer exists.
+  const visible = await visibleBoardIds(userId, rows);
+
   return rows.map(
     ({
       boardId,
@@ -58,7 +84,7 @@ async function getNotifications(userId: string) {
       flagName,
       ...notification
     }) => {
-      if (!boardId && !organizationId) {
+      if (!boardId || !visible.has(boardId)) {
         return notification;
       }
 

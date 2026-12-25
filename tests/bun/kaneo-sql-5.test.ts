@@ -1567,6 +1567,12 @@ test("E3 who left, or may not see the board, is told nothing about its tasks", a
 		await publish("time-entry.created", { ...on, taskOwnerId: id });
 		expect(await told()).toEqual([]);
 	}
+	// An instance admin sees every board, but hears of an organization's tasks
+	// only as a member.
+	await pg`UPDATE "user" SET role = 'admin' WHERE id = 'u-out'`;
+	await publish("task.title_changed", { ...on, oldTitle: "a", newTitle: "b" });
+	expect(await told()).toEqual(["u-own"]);
+	await pg`UPDATE "user" SET role = NULL WHERE id = 'u-out'`;
 	// Granted the board, one is told again.
 	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege) VALUES ('g1', 'o1', 'board', 'b-hid', 'u-view', 'view')`;
 	await publish("task.title_changed", { ...on, oldTitle: "a", newTitle: "b" });

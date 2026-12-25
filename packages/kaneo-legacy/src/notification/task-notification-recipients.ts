@@ -6,6 +6,9 @@ import { runSql } from "../database/effect-sql";
  * Users with a durable relationship to a ticket. Creation is canonicalized in
  * activity rather than duplicated in the task row; this intentionally matches
  * the "created" relation in My Tasks.
+ *
+ * Some of them may have left the organization or lost the board since:
+ * `createNotification` asks that of everybody it is called for.
  */
 export async function getTaskNotificationRecipientIds({
   taskId,
@@ -22,23 +25,11 @@ export async function getTaskNotificationRecipientIds({
       Effect.all([
         sql<UserRow>`
           SELECT assignee_id AS "userId" FROM task WHERE id = ${taskId}`,
-        sql<UserRow>`SELECT DISTINCT activity.user_id AS "userId"
-          FROM activity JOIN task ON activity.task_id = task.id
-            JOIN board ON task.board_id = board.id
-            JOIN organization_member member
-              ON member.organization_id = board.organization_id
-              AND member.user_id = activity.user_id
-          WHERE activity.task_id = ${taskId}`,
-        // KFL-339: explicit followers. Gated on org membership for the same
-        // reason participants are — a user who lost access must stop receiving
-        // mail even if their follow row survives.
-        sql<UserRow>`SELECT follower.user_id AS "userId"
-          FROM task_follower follower JOIN task ON follower.task_id = task.id
-            JOIN board ON task.board_id = board.id
-            JOIN organization_member member
-              ON member.organization_id = board.organization_id
-              AND member.user_id = follower.user_id
-          WHERE follower.task_id = ${taskId}`,
+        sql<UserRow>`SELECT DISTINCT user_id AS "userId"
+          FROM activity WHERE task_id = ${taskId}`,
+        // KFL-339: explicit followers.
+        sql<UserRow>`
+          SELECT user_id AS "userId" FROM task_follower WHERE task_id = ${taskId}`,
       ]),
     ),
   );
