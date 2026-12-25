@@ -29,24 +29,43 @@ export type BulkOperation =
   | "archive"
   | "unarchive";
 
-/** Changes these columns of the tasks; answers how many there were. One that
- * went to another board since the caller was checked is left alone. */
+type BulkTask = {
+  id: string;
+  title: string;
+  boardId: string;
+  userId: string | null;
+  dueDate: Date | null;
+  organizationId: string;
+};
+
+const idsOf = (tasks: BulkTask[]) => tasks.map((task) => task.id);
+const boardsOf = (tasks: BulkTask[]) => [
+  ...new Set(tasks.map((task) => task.boardId)),
+];
+
+/** The tasks that a write answered: only of those is anything told. */
+const among = (tasks: BulkTask[], rows: ReadonlyArray<{ id: string }>) => {
+  const ids = new Set(rows.map((row) => row.id));
+  return tasks.filter((task) => ids.has(task.id));
+};
+
+/** Changes these columns of the tasks; answers which it changed. One that went
+ * to another board since the caller was checked is left alone. */
 async function changeTasks(
-  ids: string[],
-  boardIds: string[],
+  tasks: BulkTask[],
   columns: Record<string, unknown>,
 ) {
   const changed = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql`UPDATE task SET ${sql.update({
+      (sql) => sql<{ id: string }>`UPDATE task SET ${sql.update({
         ...columns,
         updated_at: PgTypes.timestamp(new Date()),
-      })} WHERE id IN ${sql.in(ids)} AND board_id IN ${sql.in(boardIds)}
-        RETURNING id`,
+      })} WHERE id IN ${sql.in(idsOf(tasks))}
+        AND board_id IN ${sql.in(boardsOf(tasks))} RETURNING id`,
     ),
   );
-  return changed.length;
+  return among(tasks, changed);
 }
 
 async function bulkUpdateTasks({
@@ -66,14 +85,7 @@ async function bulkUpdateTasks({
   const tasks = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql<{
-        id: string;
-        title: string;
-        boardId: string;
-        userId: string | null;
-        dueDate: Date | null;
-        organizationId: string;
-      }>`SELECT task.id, task.title, task.board_id AS "boardId",
+      (sql) => sql<BulkTask>`SELECT task.id, task.title, task.board_id AS "boardId",
           task.assignee_id AS "userId", task.due_date AS "dueDate",
           board.organization_id AS "organizationId"
         FROM task JOIN board ON task.board_id = board.id
@@ -118,10 +130,10 @@ async function bulkUpdateTasks({
     });
   }
 
-  const boardIds = [...new Set(tasks.map((t) => t.boardId))];
+  const boardIds = boardsOf(tasks);
   await authorize(organizationId, new Set(boardIds));
 
-  const foundIds = tasks.map((t) => t.id);
+  const foundIds = idsOf(tasks);
   let updatedCount = 0;
 
   switch (operation) {
@@ -134,18 +146,15 @@ async function bulkUpdateTasks({
 
         const columnId = await findColumnId(boardId, value);
 
-        const boardTaskIds = tasks
-          .filter((t) => t.boardId === boardId)
-          .map((t) => t.id);
+        const changed = await changeTasks(
+          tasks.filter((t) => t.boardId === boardId),
+          { status: value, column_id: columnId },
+        );
+        updatedCount += changed.length;
 
-        updatedCount += await changeTasks(boardTaskIds, [boardId], {
-          status: value,
-          column_id: columnId,
-        });
-
-        for (const taskId of boardTaskIds) {
+        for (const task of changed) {
           await publishEvent("task.status_changed", {
-            taskId,
+            taskId: task.id,
             boardId,
             userId,
             newStatus: value,
@@ -167,11 +176,10 @@ async function bulkUpdateTasks({
       }
       assertValidPriority(value);
 
-      updatedCount = await changeTasks(foundIds, boardIds, {
-        priority: value,
-      });
+      const changed = await changeTasks(tasks, { priority: value });
+      updatedCount = changed.length;
 
-      for (const task of tasks) {
+      for (const task of changed) {
         await publishEvent("task.priority_changed", {
           taskId: task.id,
           boardId: task.boardId,
@@ -189,11 +197,10 @@ async function bulkUpdateTasks({
         organizationId,
       });
 
-      updatedCount = await changeTasks(foundIds, boardIds, {
-        assignee_id: value || null,
-      });
+      const changed = await changeTasks(tasks, { assignee_id: value || null });
+      updatedCount = changed.length;
 
-      for (const task of tasks) {
+      for (const task of changed) {
         const eventType = value ? "task.assignee_changed" : "task.unassigned";
         await publishEvent(eventType, {
           taskId: task.id,
@@ -212,9 +219,10 @@ async function bulkUpdateTasks({
     case "updateTeam": {
       await findAssigneeName({ teamId: value, organizationId });
 
-      updatedCount = await changeTasks(foundIds, boardIds, {
+      const changed = await changeTasks(tasks, {
         team_assignee_id: value || null,
       });
+      updatedCount = changed.length;
       break;
     }
 
@@ -222,14 +230,14 @@ async function bulkUpdateTasks({
       const deleted = await runSql(
         Effect.flatMap(
           SqlClient,
-          (sql) => sql`DELETE FROM task WHERE id IN ${sql.in(foundIds)}
+          (sql) => sql<{ id: string }>`DELETE FROM task WHERE id IN ${sql.in(foundIds)}
             AND board_id IN ${sql.in(boardIds)} RETURNING id`,
         ),
       );
 
       updatedCount = deleted.length;
 
-      for (const task of tasks) {
+      for (const task of among(tasks, deleted)) {
         await publishEvent("task.deleted", {
           taskId: task.id,
           boardId: task.boardId,
@@ -260,27 +268,21 @@ async function bulkUpdateTasks({
       }
 
       for (const task of tasks) {
-        const [existingAssignment] = await runSql(
+        // The lock waits for a move that is under way, and sees where it went.
+        const [added] = await runSql(
           Effect.flatMap(
             SqlClient,
-            (sql) => sql`SELECT id FROM label
-              WHERE name = ${label.name} AND task_id = ${task.id} LIMIT 1`,
+            (sql) => sql`INSERT INTO label
+              (id, name, color, organization_id, task_id)
+              SELECT ${createId()}, ${label.name}, ${label.color},
+                ${organizationId}, id
+              FROM task WHERE id = ${task.id} AND board_id IN ${sql.in(boardIds)}
+              FOR SHARE
+              ON CONFLICT (task_id, name) DO NOTHING RETURNING id`,
           ),
         );
 
-        if (!existingAssignment) {
-          await runSql(
-            Effect.flatMap(
-              SqlClient,
-              (sql) => sql`INSERT INTO label ${sql.insert({
-                id: createId(),
-                name: label.name,
-                color: label.color,
-                organization_id: organizationId,
-                task_id: task.id,
-              })} ON CONFLICT (task_id, name) DO NOTHING`,
-            ),
-          );
+        if (added) {
           updatedCount++;
 
           await publishEvent("task.label_assigned", {
@@ -301,17 +303,19 @@ async function bulkUpdateTasks({
       const detached = await runSql(
         Effect.flatMap(
           SqlClient,
-          (sql) => sql`UPDATE label SET ${sql.update({
+          (sql) => sql<{ id: string }>`UPDATE label SET ${sql.update({
             task_id: null,
             updated_at: PgTypes.timestamp(new Date()),
-          })} WHERE id = ${value} AND task_id IN ${sql.in(foundIds)}
-            RETURNING id`,
+          })} FROM (SELECT id FROM task WHERE id IN ${sql.in(foundIds)}
+              AND board_id IN ${sql.in(boardIds)} FOR SHARE) task
+            WHERE label.id = ${value} AND label.task_id = task.id
+            RETURNING task.id`,
         ),
       );
 
       updatedCount = detached.length;
 
-      for (const task of tasks) {
+      for (const task of among(tasks, detached)) {
         await publishEvent("task.label_unassigned", {
           boardId: task.boardId,
           taskId: task.id,
@@ -333,11 +337,12 @@ async function bulkUpdateTasks({
         }
       }
 
-      updatedCount = await changeTasks(foundIds, boardIds, {
+      const changed = await changeTasks(tasks, {
         due_date: parsedDate?.toISOString() ?? null,
       });
+      updatedCount = changed.length;
 
-      for (const task of tasks) {
+      for (const task of changed) {
         await publishEvent("task.due_date_changed", {
           taskId: task.id,
           boardId: task.boardId,
@@ -383,7 +388,7 @@ async function bulkUpdateTasks({
         NOT `task.status_changed` — the workflow state did not move, and
         emitting that would corrupt the activity trail.
       */
-      for (const boardId of new Set(tasks.map((t) => t.boardId))) {
+      for (const boardId of boardIds) {
         await publishEvent("task-relation.refresh", { boardId, userId });
       }
       break;

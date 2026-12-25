@@ -1469,22 +1469,37 @@ test("S22 what somebody else changed in the meantime counts", async () => {
 		await pg`SELECT board_id, position, status FROM task WHERE id = 'm3'`;
 	expect({ ...m3 }).toEqual({ board_id: "b2", position: 0, status: "to-do" });
 
-	// Moved to a hidden board after the check: not changed, not deleted.
-	for (const [who, operation] of [
-		["mem", "updatePriority"],
-		["mem", "archive"],
-		["own", "delete"],
+	// Moved to a hidden board after the check: not changed, not deleted, and
+	// nobody is told that it was.
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		VALUES ('l-m3', 'stays', '#111', 'm3', 'o1')`;
+	const labels = await stored("label", "task_id = 'm3'");
+	for (const [who, operation, value] of [
+		["mem", "updateStatus", "review"],
+		["mem", "updatePriority", "urgent"],
+		["own", "updateAssignee", "u-mem"],
+		["mem", "updateDueDate", "2027-01-01T00:00:00.000Z"],
+		["mem", "addLabel", "l-bug"],
+		["mem", "removeLabel", "l-m3"],
+		["mem", "archive", undefined],
+		["own", "delete", undefined],
 	] as const) {
+		published.length = 0;
 		const bulk = await meanwhile(
 			(tx) => tx`UPDATE task SET board_id = 'b-hid' WHERE id = 'm3'`,
 			() =>
 				call(who, "PATCH", "/task/bulk", {
 					operation,
 					taskIds: ["m3"],
-					value: "urgent",
+					value,
 				}),
 		);
 		expect([bulk.status, bulk.body.updatedCount], operation).toEqual([200, 0]);
+		expect(
+			published.filter((event) => event.includes('"m3"')),
+			operation,
+		).toEqual([]);
+		expect(await stored("label", "task_id = 'm3'"), operation).toBe(labels);
 		await pg`UPDATE task SET board_id = 'b2' WHERE id = 'm3'`;
 	}
 
@@ -1499,6 +1514,6 @@ test("S22 what somebody else changed in the meantime counts", async () => {
 				value: "l-bug",
 			}),
 	);
-	expect(labelled.status).toBe(200);
+	expect([labelled.status, labelled.body.updatedCount]).toEqual([200, 0]);
 	expect(await pg`SELECT 1 FROM label WHERE task_id = 'm4'`).toHaveLength(1);
 });

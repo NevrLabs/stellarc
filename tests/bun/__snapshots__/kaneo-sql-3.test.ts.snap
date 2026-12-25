@@ -382,10 +382,7 @@ exports[`S9 bulk changes: addLabel k2,k3 l-bug 1`] = `
 
 exports[`S9 bulk changes: addLabel k3 nope 1`] = `"404 Label not found"`;
 
-exports[`S9 bulk changes: removeLabel k8 l-k9 1`] = `
-"200 {"success":true,"updatedCount":0}
-~ task.label_unassigned {"boardId":"bk","taskId":"k8","userId":"u-own","type":"label_unassigned","initiatorId":"u-own"}"
-`;
+exports[`S9 bulk changes: removeLabel k8 l-k9 1`] = `"200 {"success":true,"updatedCount":0}"`;
 
 exports[`S9 bulk changes: removeLabel k9 l-k9 1`] = `
 "200 {"success":true,"updatedCount":1}
