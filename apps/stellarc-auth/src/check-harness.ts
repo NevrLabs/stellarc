@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { z } from "zod";
 import { authApps } from "./apps";
+import { openDatabase, transaction } from "./db";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
@@ -34,6 +35,11 @@ if (!/^[a-z_][a-z0-9_]{0,62}$/.test(roleName) || !rolePassword)
 	throw new Error("SPIKE_RUNTIME_DSN must name a role and a password");
 export const owner = postgres(ownerDsn, { max: 2, onnotice: () => {} });
 export const runtime = postgres(runtimeDsn, { max: 2, onnotice: () => {} });
+/** The same two roles, as the issuer's own code connects. */
+const ownerDb = await openDatabase(ownerDsn, { maxConnections: 2 });
+const runtimeDb = await openDatabase(runtimeDsn, { maxConnections: 2 });
+export const ownerSql = ownerDb.sql;
+export const runtimeSql = runtimeDb.sql;
 export const ownerPool = new Pool({ connectionString: ownerDsn, max: 2 });
 
 export type Client = {
@@ -168,6 +174,8 @@ export async function check(run: () => Promise<void>) {
 		await started?.dispose();
 		await owner.end();
 		await runtime.end();
+		await ownerDb.close();
+		await runtimeDb.close();
 		await ownerPool.end();
 	}
 	process.exitCode = 0;
@@ -534,14 +542,14 @@ export const migrate = () =>
 		origin,
 		secret,
 		database: ownerPool,
-		sql: owner,
+		sql: ownerSql,
 		runtimeRole: roleName,
 	});
 
 /** Only the steps up to and including this one, with no key and no grant: rows
  * can go in before a later step, which `migrate()` then runs. */
 export const migrateTo = (step: string) =>
-	owner.begin((tx) => applySteps(tx, step));
+	transaction(ownerSql, applySteps(ownerSql, step));
 
 /** On a migrated database: people, orgs, the platform pin and a running
  * issuer. `bob` belongs to the platform org without owning it; `alice` is an
@@ -612,7 +620,7 @@ export async function seed() {
 		role: "engineer",
 		createdAt: now,
 	});
-	const ownerApps = authApps(owner, {
+	const ownerApps = authApps(ownerSql, {
 		issuerOrigin: origin,
 		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
 	});

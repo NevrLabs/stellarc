@@ -1,0 +1,71 @@
+import { PgClient } from "@effect/sql-pg";
+import { Effect, Exit, Redacted, Scope } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import { SqlClient, SqlError } from "effect/sql";
+
+/** The issuer's own connections; Better Auth has a pool of its own. What a
+ * transaction does, `Effect`s of this client that are part of it, runs on the
+ * transaction's connection. A `run` inside one would not: only the edge of a
+ * store runs anything. A statement that is neither run nor yielded never
+ * reaches the database. */
+export type Sql = PgClient.PgClient;
+
+/** What the issuer holds its connections to. The first two are PostgreSQL's to
+ * keep. So a statement that is under way when the network goes has no limit but
+ * TCP's own; `Effect.timeout` would not end a BEGIN or a COMMIT either. */
+export const LIMITS = {
+	startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+	maxConnections: 4,
+	connectTimeout: "3 seconds",
+	idleTimeout: "10 seconds",
+	connectionTTL: "30 minutes",
+	keepAlive: "60 seconds",
+} as const satisfies PgClient.PgPoolConfig;
+
+/** Connections to one database, each opened when it is needed. `close` waits
+ * for the statements and transactions that run, not for ones in the queue. */
+export async function openDatabase(
+	url: string,
+	limits: Omit<PgClient.PgPoolConfig, "url">,
+) {
+	const scope = Scope.makeUnsafe();
+	const close = () => run(Scope.close(scope, Exit.void));
+	try {
+		const sql: Sql = await run(
+			PgClient.make({
+				applicationName: "stellarc-auth",
+				...limits,
+				url: Redacted.make(url),
+			}).pipe(Scope.provide(scope), Effect.provide(Reactivity.layer)),
+		);
+		return { sql, close };
+	} catch {
+		await close();
+		// It has not connected yet: the URL is wrong, and the error quotes it,
+		// password too.
+		throw new Error("The database URL cannot be used");
+	}
+}
+
+/** Rejects with what was thrown, or with PostgreSQL's own error: its `code` is
+ * the SQLSTATE. No spans, which would hold the text of every statement. */
+export const run = <A, E>(work: Effect.Effect<A, E>): Promise<A> =>
+	Effect.runPromise(Effect.withTracerEnabled(work, false)).catch((error) => {
+		throw SqlError.isSqlError(error) ? (error.reason.cause ?? error) : error;
+	});
+
+/** Reads that all see the database as it was at the first of them. */
+export const SNAPSHOT = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/** One transaction on one connection. What fails or is thrown in it takes all
+ * of it back. */
+export const transaction = <A, E>(
+	sql: Sql,
+	work: Effect.Effect<A, E>,
+	begin?: string,
+): Promise<A> =>
+	run(
+		sql
+			.withTransaction(work)
+			.pipe(Effect.provideService(SqlClient.BeginTransaction, begin)),
+	);

@@ -9,14 +9,13 @@ import {
 	overlap,
 	owner,
 	pass,
-	runtime,
+	runtimeSql,
 	scenario,
 	secret,
 	start,
 	withGateway,
 } from "./check-harness";
 import { hashClientSecret } from "./issuer";
-import { lockOrg } from "./orgs";
 
 await check(async () => {
 	const { apps } = await start();
@@ -84,7 +83,7 @@ await check(async () => {
 	// at any one instant.
 	await aliceRole("viewer");
 	let between = false;
-	const snapshotApps = authApps(runtime, {
+	const snapshotApps = authApps(runtimeSql, {
 		issuerOrigin: origin,
 		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
 		afterMembershipRead: async () => {
@@ -195,7 +194,9 @@ await check(async () => {
 			try {
 				await assert.rejects(
 					during(
-						(tx) => lockOrg(tx, "acme"),
+						// What lockOrg() takes.
+						(tx) =>
+							tx`SELECT pg_advisory_xact_lock(hashtextextended('stellarc-auth:org:acme', 0))`,
 						() => set([status]),
 						() =>
 							owner`UPDATE member SET role='member' WHERE "userId"='owner-user'`,

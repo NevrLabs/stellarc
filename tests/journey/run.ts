@@ -18,6 +18,7 @@ import { type BrowserContext, chromium, type Page } from "@playwright/test";
 import { hashPassword } from "better-auth/crypto";
 import postgres from "postgres";
 import { authApps } from "../../apps/stellarc-auth/src/apps";
+import { openDatabase } from "../../apps/stellarc-auth/src/db";
 import { hashClientSecret } from "../../apps/stellarc-auth/src/issuer";
 
 /** The whole journey. Each step is walked, or a shortcut says why not. */
@@ -549,7 +550,11 @@ async function journey() {
 		auth = asOwner("auth");
 		[{ id: ownerId }] = await auth`
 			SELECT id FROM "user" WHERE email = ${email("owner")}`;
-		store = authApps(auth, {
+		const { sql } = await openDatabase(dsn("owner", "auth"), {
+			applicationName: "journey",
+			maxConnections: 2,
+		});
+		store = authApps(sql, {
 			issuerOrigin: AUTH,
 			hashSecret: async (value) => hashClientSecret(authSecret, value),
 		});

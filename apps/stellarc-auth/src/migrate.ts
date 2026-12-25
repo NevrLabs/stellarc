@@ -1,8 +1,9 @@
 import { getMigrations } from "better-auth/db/migration";
+import { Effect } from "effect";
 import { Pool } from "pg";
-import postgres, { type Sql } from "postgres";
 import { audit, ORG, Refused, roles } from "./area";
 import { areas } from "./areas";
+import { openDatabase, run, type Sql, transaction } from "./db";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { READ_ONLY } from "./keys";
 import { applySteps } from "./migrations";
@@ -82,43 +83,49 @@ export async function migrateAuth(config: {
 		owner = { email, password };
 	}
 	if (role) {
-		const [found] =
-			await sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`;
+		const [found] = await run(
+			sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`,
+		);
 		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
 		// Neither the role nor any role it is a member of, however nested (a
 		// superuser is a member of every role), may be privileged, or be the owner
 		// who runs this: the revoke below would take the owner's own rights.
-		const [privileged] = await sql`
+		const [privileged] = await run(sql`
 			SELECT 1 FROM pg_catalog.pg_roles r
 			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
 				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
 					OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
-					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`;
+					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`);
 		if (privileged)
 			throw new Error(
 				"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
 			);
 	}
 	// A refused upgrade leaves no part of it.
-	await sql.begin(async (tx) => {
-		const { from, to } = await applySteps(tx);
-		if (role) {
-			await tx.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-			// Takes back what is wider than the grants below, by column too, and
-			// what the role passed on.
-			await tx.unsafe(
-				`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
-			);
-			for (const area of areas)
-				for (const [table, privileges] of Object.entries(area.grants ?? {}))
-					await tx.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
-		}
-		if (to)
-			await audit(tx, "owner-migration", "platform.migrate", "platform", {
-				from,
-				to,
-			});
-	});
+	await transaction(
+		sql,
+		Effect.gen(function* () {
+			const { from, to } = yield* applySteps(sql);
+			if (role) {
+				// The tables and rights are this code's own, and the role's name was
+				// checked above. GRANT takes no bound values.
+				yield* sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+				// Takes back what is wider than the grants below, by column too, and
+				// what the role passed on.
+				yield* sql.unsafe(
+					`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
+				);
+				for (const area of areas)
+					for (const [table, privileges] of Object.entries(area.grants ?? {}))
+						yield* sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
+			}
+			if (to)
+				yield* audit(sql, "owner-migration", "platform.migrate", "platform", {
+					from,
+					to,
+				});
+		}),
+	);
 	const issuer = ownerIssuer(config);
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
@@ -147,46 +154,49 @@ async function bootstrapOwner(
 ) {
 	const { email } = owner;
 	const hash = await (await issuer.auth.$context).password.hash(owner.password);
-	await sql.begin(async (tx) => {
-		await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
-		// The pin first: taken here if free (the key serializes a concurrent
-		// pin), so a refusal below rolls it back with everything else.
-		const [pinned] = await tx`
-			INSERT INTO auth_platform(one, org_id) VALUES (true, ${org})
-			ON CONFLICT (one) DO NOTHING RETURNING org_id`;
-		if (pinned)
-			await tx`
+	await transaction(
+		sql,
+		Effect.gen(function* () {
+			yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+			// The pin first: taken here if free (the key serializes a concurrent
+			// pin), so a refusal below rolls it back with everything else.
+			const [pinned] = yield* sql`
+				INSERT INTO auth_platform(one, org_id) VALUES (true, ${org})
+				ON CONFLICT (one) DO NOTHING RETURNING org_id`;
+			if (pinned)
+				yield* sql`
+					INSERT INTO auth_audit(actor, kind, subject, detail)
+					VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
+			const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
+			if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
+			const owners = (yield* sql<{ email: string; role: string }>`
+					SELECT lower(u.email) AS email, m.role FROM member m JOIN "user" u ON u.id = m."userId"
+					WHERE m."organizationId" = ${org}`).filter((row) =>
+				roles(row.role).includes("owner"),
+			);
+			if (owners.some((row) => row.email === email)) return;
+			if (owners.length) throw new Refused(409, "platform_owner_exists");
+			const [taken] =
+				yield* sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
+			if (taken) throw new Refused(409, "user_exists");
+			const userId = crypto.randomUUID();
+			yield* sql`
+				INSERT INTO organization(id, name, slug, "createdAt")
+				VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
+			yield* sql`
+				INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+				VALUES (${userId}, ${email}, ${email}, true, now(), now())`;
+			yield* sql`
+				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+				VALUES (${crypto.randomUUID()}, ${userId}, 'credential', ${userId}, ${hash}, now(), now())`;
+			yield* sql`
+				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+				VALUES (${crypto.randomUUID()}, ${org}, ${userId}, 'owner', now())`;
+			yield* sql`
 				INSERT INTO auth_audit(actor, kind, subject, detail)
-				VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
-		const [pin] = await tx`SELECT org_id FROM auth_platform`;
-		if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
-		const owners = (
-			await tx`
-				SELECT lower(u.email) AS email, m.role FROM member m JOIN "user" u ON u.id = m."userId"
-				WHERE m."organizationId" = ${org}`
-		).filter((row) => roles(row.role).includes("owner"));
-		if (owners.some((row) => row.email === email)) return;
-		if (owners.length) throw new Refused(409, "platform_owner_exists");
-		const [taken] =
-			await tx`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
-		if (taken) throw new Refused(409, "user_exists");
-		const userId = crypto.randomUUID();
-		await tx`
-			INSERT INTO organization(id, name, slug, "createdAt")
-			VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
-		await tx`
-			INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
-			VALUES (${userId}, ${email}, ${email}, true, now(), now())`;
-		await tx`
-			INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-			VALUES (${crypto.randomUUID()}, ${userId}, 'credential', ${userId}, ${hash}, now(), now())`;
-		await tx`
-			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-			VALUES (${crypto.randomUUID()}, ${org}, ${userId}, 'owner', now())`;
-		await tx`
-			INSERT INTO auth_audit(actor, kind, subject, detail)
-			VALUES ('owner-migration', 'owner.bootstrap', ${userId}, ${tx.json({ org } as never)})`;
-	});
+				VALUES ('owner-migration', 'owner.bootstrap', ${userId}, ${sql.json({ org })})`;
+		}),
+	);
 }
 
 if (import.meta.main) {
@@ -197,7 +207,10 @@ if (import.meta.main) {
 		return value;
 	};
 	const url = env("STELLARC_AUTH_OWNER_DATABASE_URL");
-	const sql = postgres(url, { max: 2, onnotice: () => {} });
+	const { sql, close } = await openDatabase(url, {
+		maxConnections: 2,
+		connectTimeout: "30 seconds",
+	});
 	const pool = new Pool({ connectionString: url, max: 2 });
 	const database = {
 		origin: env("STELLARC_AUTH_ORIGIN"),
@@ -226,7 +239,7 @@ if (import.meta.main) {
 			console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 		}
 	} finally {
-		await sql.end();
+		await close();
 		await pool.end();
 	}
 }

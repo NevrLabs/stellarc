@@ -1,6 +1,5 @@
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
-import postgres, { type Sql } from "postgres";
 import { authApps } from "./apps";
 import {
 	type Client,
@@ -12,6 +11,7 @@ import {
 	type Server,
 } from "./area";
 import { areas } from "./areas";
+import { LIMITS, openDatabase, run, type Sql } from "./db";
 import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
@@ -38,7 +38,7 @@ const PUBLISHED = [
  * membership that reaches the owner, no DDL, and no way to rewrite the audit
  * trail or the record of migrations. Then each area's own rules. */
 export async function assertAuthRuntimeDatabase(sql: Sql) {
-	const [role] = await sql`
+	const [role] = await run(sql`
 		SELECT r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
 			OR EXISTS (SELECT 1 FROM pg_roles parent WHERE parent.oid <> r.oid AND pg_has_role(r.oid, parent.oid, 'MEMBER'))
 			OR has_database_privilege(current_database(), 'CREATE')
@@ -50,8 +50,8 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 			OR has_any_column_privilege('auth_migration', 'INSERT,UPDATE')
 			OR current_schemas(false) <> ARRAY['public']::name[]
 		AS unsafe
-		FROM pg_roles r WHERE r.rolname = current_user`;
-	if (!role || role.unsafe)
+		FROM pg_roles r WHERE r.rolname = current_user`);
+	if (role?.unsafe !== false)
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
 	for (const area of areas) await area.assertReady?.(sql);
 }
@@ -199,13 +199,7 @@ export async function stellarcAuthApp(
 		throw new Error("STELLARC_AUTH_SECRET must be at least 32 characters");
 	const send = smtp(env, origin);
 
-	const sql = postgres(databaseUrl, {
-		max: 4,
-		connect_timeout: 3,
-		idle_timeout: 10,
-		onnotice: () => {},
-		connection: { statement_timeout: 3000, lock_timeout: 2000 },
-	});
+	const { sql, close } = await openDatabase(databaseUrl, LIMITS);
 	const pool = new Pool({
 		connectionString: databaseUrl,
 		max: 4,
@@ -233,13 +227,13 @@ export async function stellarcAuthApp(
 		for (const step of await assertMigrated(sql))
 			console.log(`Database has a later step this build can run with: ${step}`);
 		await assertAuthRuntimeDatabase(sql);
-		const [pin] = await sql`
-			SELECT p.org_id FROM auth_platform p JOIN organization o ON o.id = p.org_id`;
+		const [pin] = await run(sql`
+			SELECT p.org_id FROM auth_platform p JOIN organization o ON o.id = p.org_id`);
 		if (!pin)
 			throw new Error(
 				"Platform org not pinned: run the owner migration with STELLARC_AUTH_PLATFORM_ORG",
 			);
-		const [key] = await sql`SELECT 1 FROM jwks LIMIT 1`;
+		const [key] = await run(sql`SELECT 1 FROM jwks LIMIT 1`);
 		if (!key) throw new Error("No signing key: run the owner migration first");
 		apps = authApps(sql, {
 			issuerOrigin: origin,
@@ -269,8 +263,9 @@ export async function stellarcAuthApp(
 			afterEligibilityRead,
 		});
 	} catch (error) {
-		// A database that went silent never says goodbye: do not wait for it.
-		await sql.end({ timeout: 1 });
+		// Nothing runs any more, so this waits for no answer: a database that went
+		// silent never says goodbye.
+		await close();
 		await pool.end();
 		throw error;
 	}
@@ -645,7 +640,7 @@ export async function stellarcAuthApp(
 		async dispose() {
 			stopping = true;
 			await Promise.allSettled([...requests]);
-			await sql.end();
+			await close();
 			await pool.end();
 		},
 	};

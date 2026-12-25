@@ -1,4 +1,4 @@
-import type { Sql, TransactionSql } from "postgres";
+import { Effect } from "effect";
 import {
 	type Area,
 	audience,
@@ -12,6 +12,7 @@ import {
 	requirePlatformOwner,
 	unready,
 } from "./area";
+import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { granted } from "./orgs";
 
 /** An agent's name within its org. Never email-shaped, so it can never be a
@@ -48,7 +49,7 @@ export const area: Area = {
 	// Nor is a database ready whose agent tables are gone.
 	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
 	async assertReady(sql) {
-		const [agents] = await sql`
+		const [agents] = await run(sql`
 			SELECT CASE WHEN to_regclass('auth_agent') IS NULL OR to_regclass('auth_agent_role') IS NULL THEN false ELSE
 				has_table_privilege('auth_agent', 'SELECT')
 				AND has_table_privilege('auth_agent', 'INSERT')
@@ -81,7 +82,7 @@ export const area: Area = {
 						AND c.conname = 'auth_agent_disabled_paired' AND c.convalidated AND c.contype = 'c'
 						AND pg_get_expr(c.conbin, c.conrelid) = $expr$(((status = 'disabled'::text) = (disabled_by IS NOT NULL)) AND ((status = 'disabled'::text) = (disabled_at IS NOT NULL)))$expr$
 				)
-			END AS ready`;
+			END AS ready`);
 		if (!agents?.ready) throw unready("agent");
 	},
 	routes: ({ apps }) => [
@@ -161,23 +162,24 @@ const agentOut = (row: Record<string, unknown>) => ({
 
 /** Internal reader, not an authorization boundary. Caller must authorize the
  * lookup and pass its own snapshot. */
-export async function readActiveAgent(
-	tx: TransactionSql,
+export const readActiveAgent = Effect.fnUntraced(function* (
+	sql: Sql,
 	org: string,
 	agentId: string,
 	target: string,
 	afterMembershipRead?: () => Promise<void>,
 ) {
-	const [agent] = await tx`
+	const [agent] = yield* sql`
 		SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
 	if (!agent) throw new Refused(404, "unknown_agent");
 	if (agent.status !== "active") throw new Refused(403, "agent_disabled");
-	const held = (
-		await tx`SELECT role FROM auth_agent_role WHERE agent_id = ${agentId} ORDER BY role`
-	).map((r) => String(r.role));
-	await afterMembershipRead?.();
-	const [entry] = await granted(
-		tx,
+	const held =
+		(yield* sql`SELECT role FROM auth_agent_role WHERE agent_id = ${agentId} ORDER BY role`).map(
+			(r) => String(r.role),
+		);
+	yield* Effect.promise(async () => afterMembershipRead?.());
+	const [entry] = yield* granted(
+		sql,
 		held.map((role) => [org, role]),
 		target,
 	);
@@ -188,7 +190,7 @@ export async function readActiveAgent(
 		roles: held,
 		permissions: entry?.permissions ?? [],
 	};
-}
+});
 
 export const agentStore = (
 	sql: Sql,
@@ -204,18 +206,21 @@ export const agentStore = (
 		if (typeof name !== "string" || !AGENT_NAME.test(name))
 			throw new Refused(400, "invalid_agent_name");
 		try {
-			return await sql.begin(async (tx) => {
-				const owner = await requirePlatformOwner(tx, actor);
-				const orgId = await existingOrg(tx, org);
-				const [row] = await tx`
-					INSERT INTO auth_agent(id, org_id, name, created_by)
-					VALUES (${`agent_${id()}`}, ${orgId}, ${name}, ${owner}) RETURNING *`;
-				await audit(tx, owner, "agent.create", `agent:${row.id}`, {
-					org: orgId,
-					name,
-				});
-				return agentOut(row);
-			});
+			return await transaction(
+				sql,
+				Effect.gen(function* () {
+					const owner = yield* requirePlatformOwner(sql, actor);
+					const orgId = yield* existingOrg(sql, org);
+					const [row] = yield* sql`
+						INSERT INTO auth_agent(id, org_id, name, created_by)
+						VALUES (${`agent_${id()}`}, ${orgId}, ${name}, ${owner}) RETURNING *`;
+					yield* audit(sql, owner, "agent.create", `agent:${row.id}`, {
+						org: orgId,
+						name,
+					});
+					return agentOut(row);
+				}),
+			);
 		} catch (error) {
 			if ((error as { code?: string }).code !== "23505") throw error;
 			throw new Refused(409, "agent_exists");
@@ -225,36 +230,40 @@ export const agentStore = (
 	/** Platform owner only. The agent in this org, if it is active: an
 	 * agent of another org is unknown here, a disabled one is refused. */
 	resolveAgent(actor: unknown, org: string, agentId: string) {
-		return sql.begin(
-			"isolation level repeatable read read only",
-			async (tx) => {
-				await requirePlatformOwner(tx, actor);
-				const [row] = await tx`
+		return transaction(
+			sql,
+			Effect.gen(function* () {
+				yield* requirePlatformOwner(sql, actor);
+				const [row] = yield* sql`
 					SELECT * FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
 				if (!row) throw new Refused(404, "unknown_agent");
 				if (row.status !== "active") throw new Refused(403, "agent_disabled");
 				return agentOut(row);
-			},
+			}),
+			SNAPSHOT,
 		);
 	},
 
 	/** Platform owner only. Disabling is final: there is no enable. */
 	disableAgent(actor: unknown, org: string, agentId: string) {
-		return sql.begin(async (tx) => {
-			const owner = await requirePlatformOwner(tx, actor);
-			const [row] = await tx`
-				UPDATE auth_agent SET status = 'disabled', disabled_by = ${owner}, disabled_at = clock_timestamp()
-				WHERE id = ${agentId} AND org_id = ${org} AND status = 'active' RETURNING *`;
-			if (!row) {
-				const [found] = await tx`
-					SELECT 1 FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
-				throw found
-					? new Refused(409, "agent_disabled")
-					: new Refused(404, "unknown_agent");
-			}
-			await audit(tx, owner, "agent.disable", `agent:${row.id}`, { org });
-			return agentOut(row);
-		});
+		return transaction(
+			sql,
+			Effect.gen(function* () {
+				const owner = yield* requirePlatformOwner(sql, actor);
+				const [row] = yield* sql`
+					UPDATE auth_agent SET status = 'disabled', disabled_by = ${owner}, disabled_at = clock_timestamp()
+					WHERE id = ${agentId} AND org_id = ${org} AND status = 'active' RETURNING *`;
+				if (!row) {
+					const [found] = yield* sql`
+						SELECT 1 FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
+					throw found
+						? new Refused(409, "agent_disabled")
+						: new Refused(404, "unknown_agent");
+				}
+				yield* audit(sql, owner, "agent.disable", `agent:${row.id}`, { org });
+				return agentOut(row);
+			}),
+		);
 	},
 
 	/** Platform owner only. Replaces the agent's role names in its org;
@@ -269,26 +278,28 @@ export const agentStore = (
 		)
 			throw new Refused(400, "invalid_role");
 		const next = [...new Set(list as string[])].sort();
-		return sql.begin(async (tx) => {
-			const owner = await requirePlatformOwner(tx, actor);
-			const [agent] = await tx`
-				SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org} FOR UPDATE`;
-			if (!agent) throw new Refused(404, "unknown_agent");
-			if (agent.status !== "active") throw new Refused(409, "agent_disabled");
-			const previous = (
-				await tx`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`
-			)
-				.map((r) => String(r.role))
-				.sort();
-			for (const role of next)
-				await tx`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
-			await audit(tx, owner, "agent.roles", `agent:${agentId}`, {
-				org,
-				roles: next,
-				previous,
-			});
-			return { id: agentId, org, roles: next };
-		});
+		return transaction(
+			sql,
+			Effect.gen(function* () {
+				const owner = yield* requirePlatformOwner(sql, actor);
+				const [agent] = yield* sql`
+					SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org} FOR UPDATE`;
+				if (!agent) throw new Refused(404, "unknown_agent");
+				if (agent.status !== "active") throw new Refused(409, "agent_disabled");
+				const previous =
+					(yield* sql`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`)
+						.map((r) => String(r.role))
+						.sort();
+				for (const role of next)
+					yield* sql`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
+				yield* audit(sql, owner, "agent.roles", `agent:${agentId}`, {
+					org,
+					roles: next,
+					previous,
+				});
+				return { id: agentId, org, roles: next };
+			}),
+		);
 	},
 
 	/** Platform owner only. What an active agent may do through one app,
@@ -303,18 +314,19 @@ export const agentStore = (
 		requested: unknown,
 	) {
 		const target = audience(requested);
-		return sql.begin(
-			"isolation level repeatable read read only",
-			async (tx) => {
-				await requirePlatformOwner(tx, actor);
-				return readActiveAgent(
-					tx,
+		return transaction(
+			sql,
+			Effect.gen(function* () {
+				yield* requirePlatformOwner(sql, actor);
+				return yield* readActiveAgent(
+					sql,
 					org,
 					agentId,
 					target,
 					deps.afterMembershipRead,
 				);
-			},
+			}),
+			SNAPSHOT,
 		);
 	},
 });

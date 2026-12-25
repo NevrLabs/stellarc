@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { decodeBasicCredentials } from "better-auth/oauth2";
-import type { Sql } from "postgres";
+import { Effect } from "effect";
 import { agentStore } from "./agents";
 import {
 	type Area,
@@ -12,6 +12,7 @@ import {
 	Refused,
 	requirePlatformOwner,
 } from "./area";
+import { run, type Sql, transaction } from "./db";
 import { orgStore } from "./orgs";
 import { platformStore } from "./platform";
 import { DEFAULTS, settingsStore } from "./settings";
@@ -130,10 +131,10 @@ const appStore = (
 	const readSecrets = async () => {
 		secretsReadAt = Date.now();
 		secretsStale = true;
-		const found = await sql`
+		const found = await run(sql<{ clientId: string; clientSecret: string }>`
 			SELECT c."clientId", c."clientSecret" FROM auth_app a
 			JOIN "oauthClient" c ON c."clientId" = a.client_id
-			WHERE c.disabled IS NOT TRUE AND c."clientSecret" IS NOT NULL`;
+			WHERE c.disabled IS NOT TRUE AND c."clientSecret" IS NOT NULL`);
 		secrets = new Map(found.map((row) => [row.clientId, row.clientSecret]));
 		secretsStale = false;
 	};
@@ -162,17 +163,19 @@ const appStore = (
 				void readClientSecrets().catch(() => {});
 			return right ? sent.clientId : undefined;
 		},
-		listApps: () => sql`
-			SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
-				r."accessTokenTtl" AS access_token_seconds
-			FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience ORDER BY a.app`,
+		listApps: () =>
+			run(sql`
+				SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
+					r."accessTokenTtl" AS access_token_seconds
+				FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience ORDER BY a.app`),
 		audiences: async () =>
-			(await sql`SELECT audience FROM auth_app ORDER BY audience`).map(
-				(row) => row.audience,
-			),
+			(
+				await run(sql<{ audience: string }>`
+					SELECT audience FROM auth_app ORDER BY audience`)
+			).map((row) => row.audience),
 		appForClient: async (clientId: string) => {
-			const [row] = await sql`
-				SELECT app, audience FROM auth_app WHERE client_id = ${clientId}`;
+			const [row] = await run(sql`
+				SELECT app, audience FROM auth_app WHERE client_id = ${clientId}`);
 			return row
 				? { app: String(row.app), audience: String(row.audience) }
 				: null;
@@ -202,39 +205,44 @@ const appStore = (
 			const clientSecret = randomBytes(32).toString("base64url");
 			const clientSecretHash = await deps.hashSecret(clientSecret);
 			try {
-				await sql.begin(async (tx) => {
-					const owner = await requirePlatformOwner(tx, actor);
-					await tx`
-						INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", "dpopBoundAccessTokensRequired", disabled, "policyVersion", "createdAt", "updatedAt")
-						VALUES (${id()}, ${target}, ${app}, ${DEFAULTS.accessToken}, false, false, 1, now(), now())`;
-					// First-party apps: provisioned by the platform owner only,
-					// so a signed-in member is not asked to consent to each one.
-					await tx`
-						INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, disabled, "skipConsent", "requirePKCE", "dpopBoundAccessTokens",
-							"clientCredentialsScopes", scopes, "redirectUris", "grantTypes", "responseTypes",
-							"tokenEndpointAuthMethod", "applicationType", "createdAt", "updatedAt")
-						VALUES (${id()}, ${clientId}, ${clientSecretHash}, ${app}, false, true, true, false,
-							${tx.json(["apps:register"] as never)}, ${tx.json(["openid", "profile", "email"] as never)},
-							${tx.json(redirectUris as never)}, ${tx.json(grantTypes as never)}, ${tx.json((redirectUris.length ? ["code"] : []) as never)},
-							'client_secret_basic', 'web', now(), now())`;
-					// The provider keys the link by the resource's identifier and the
-					// client's clientId, not by row ids.
-					await tx`
-						INSERT INTO "oauthClientResource"(id, "clientId", "resourceId", "createdAt")
-						VALUES (${id()}, ${clientId}, ${target}, now())`;
-					await tx`
-						INSERT INTO auth_app(app, audience, client_id) VALUES (${app}, ${target}, ${clientId})`;
-					await audit(tx, owner, "app.provision", app, {
-						audience: target,
-						client_id: clientId,
-						grant_types: grantTypes,
-						redirect_uris: redirectUris,
-					});
-				});
+				await transaction(
+					sql,
+					Effect.gen(function* () {
+						const owner = yield* requirePlatformOwner(sql, actor);
+						yield* sql`
+							INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", "dpopBoundAccessTokensRequired", disabled, "policyVersion", "createdAt", "updatedAt")
+							VALUES (${id()}, ${target}, ${app}, ${DEFAULTS.accessToken}, false, false, 1, now(), now())`;
+						// First-party apps: provisioned by the platform owner only,
+						// so a signed-in member is not asked to consent to each one.
+						yield* sql`
+							INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, disabled, "skipConsent", "requirePKCE", "dpopBoundAccessTokens",
+								"clientCredentialsScopes", scopes, "redirectUris", "grantTypes", "responseTypes",
+								"tokenEndpointAuthMethod", "applicationType", "createdAt", "updatedAt")
+							VALUES (${id()}, ${clientId}, ${clientSecretHash}, ${app}, false, true, true, false,
+								${sql.json(["apps:register"])}, ${sql.json(["openid", "profile", "email"])},
+								${sql.json(redirectUris)}, ${sql.json(grantTypes)}, ${sql.json(redirectUris.length ? ["code"] : [])},
+								'client_secret_basic', 'web', now(), now())`;
+						// The provider keys the link by the resource's identifier and the
+						// client's clientId, not by row ids.
+						yield* sql`
+							INSERT INTO "oauthClientResource"(id, "clientId", "resourceId", "createdAt")
+							VALUES (${id()}, ${clientId}, ${target}, now())`;
+						yield* sql`
+							INSERT INTO auth_app(app, audience, client_id) VALUES (${app}, ${target}, ${clientId})`;
+						yield* audit(sql, owner, "app.provision", app, {
+							audience: target,
+							client_id: clientId,
+							grant_types: grantTypes,
+							redirect_uris: redirectUris,
+						});
+					}),
+				);
 			} catch (error) {
 				if ((error as { code?: string }).code !== "23505") throw error;
 				// The transaction is gone; whichever key is now taken names the clash.
-				const [same] = await sql`SELECT 1 FROM auth_app WHERE app = ${app}`;
+				const [same] = await run(
+					sql`SELECT 1 FROM auth_app WHERE app = ${app}`,
+				);
 				throw new Refused(409, same ? "app_exists" : "audience_taken");
 			}
 			return {
@@ -270,61 +278,68 @@ const appStore = (
 				confirmations.some((c) => typeof c !== "string")
 			)
 				throw new Refused(400, "invalid_confirm_removals");
-			return sql.begin(async (tx) => {
-				const [row] = await tx`
-					SELECT app, version, manifest FROM auth_app WHERE client_id = ${clientId} FOR UPDATE`;
-				// Not a registered client.
-				if (!row) throw new Refused(403, "app_client_mismatch");
-				const app = String(row.app);
-				if (next.some((p) => !p.startsWith(`${app}:`)))
-					throw new Refused(400, "invalid_permissions");
-				const version = Number(row.version);
-				const current: unknown = row.manifest?.permissions ?? [];
-				if (
-					!Array.isArray(current) ||
-					current.some((p) => typeof p !== "string")
-				)
-					throw new Error("Stored manifest is not a permission list");
-				if (ifMatch === undefined)
-					throw new Refused(428, "precondition_required");
-				if (ifMatch !== "*" && ifMatch !== `"${version}"`)
-					throw new Refused(412, "precondition_failed");
-				const removed = (current as string[]).filter((p) => !next.includes(p));
-				if (removed.length) {
-					const granted = await tx`
-						SELECT permission FROM (
-							SELECT permission FROM auth_org_ceiling WHERE permission = ANY(${removed}::text[])
-							UNION
-							SELECT permission FROM auth_role_grant WHERE permission = ANY(${removed}::text[])
-						) still_granted`;
-					const unconfirmed = granted
-						.map((g) => String(g.permission))
-						.filter((p) => !(confirmations as string[]).includes(p))
-						.sort();
-					if (unconfirmed.length)
-						throw new Refused(409, "removal_unconfirmed", {
-							permissions: unconfirmed,
-						});
-				}
-				await tx`DELETE FROM auth_permission WHERE app = ${app}`;
-				for (const permission of next)
-					await tx`INSERT INTO auth_permission(app, permission) VALUES (${app}, ${permission})`;
-				await tx`
-					UPDATE auth_app SET manifest = ${tx.json({ permissions: next } as never)}, version = version + 1
-					WHERE app = ${app}`;
-				await audit(tx, `client:${clientId}`, "app.manifest", app, {
-					permissions: next,
-					removed,
-					version: version + 1,
-				});
-				return {
-					app,
-					permissions: next,
-					version: version + 1,
-					etag: `"${version + 1}"`,
-					removed,
-				};
-			});
+			return transaction(
+				sql,
+				Effect.gen(function* () {
+					const [row] = yield* sql`
+						SELECT app, version, manifest FROM auth_app WHERE client_id = ${clientId} FOR UPDATE`;
+					// Not a registered client.
+					if (!row) throw new Refused(403, "app_client_mismatch");
+					const app = String(row.app);
+					if (next.some((p) => !p.startsWith(`${app}:`)))
+						throw new Refused(400, "invalid_permissions");
+					const version = Number(row.version);
+					const current: unknown =
+						(row.manifest as { permissions?: unknown } | null)?.permissions ??
+						[];
+					if (
+						!Array.isArray(current) ||
+						current.some((p) => typeof p !== "string")
+					)
+						throw new Error("Stored manifest is not a permission list");
+					if (ifMatch === undefined)
+						throw new Refused(428, "precondition_required");
+					if (ifMatch !== "*" && ifMatch !== `"${version}"`)
+						throw new Refused(412, "precondition_failed");
+					const removed = (current as string[]).filter(
+						(p) => !next.includes(p),
+					);
+					if (removed.length) {
+						const granted = yield* sql`
+							SELECT permission FROM (
+								SELECT permission FROM auth_org_ceiling WHERE permission = ANY(${removed}::text[])
+								UNION
+								SELECT permission FROM auth_role_grant WHERE permission = ANY(${removed}::text[])
+							) still_granted`;
+						const unconfirmed = granted
+							.map((g) => String(g.permission))
+							.filter((p) => !(confirmations as string[]).includes(p))
+							.sort();
+						if (unconfirmed.length)
+							throw new Refused(409, "removal_unconfirmed", {
+								permissions: unconfirmed,
+							});
+					}
+					yield* sql`DELETE FROM auth_permission WHERE app = ${app}`;
+					for (const permission of next)
+						yield* sql`INSERT INTO auth_permission(app, permission) VALUES (${app}, ${permission})`;
+					yield* sql`
+						UPDATE auth_app SET manifest = ${sql.json({ permissions: next })}, version = version + 1
+						WHERE app = ${app}`;
+					yield* audit(sql, `client:${clientId}`, "app.manifest", app, {
+						permissions: next,
+						removed,
+						version: version + 1,
+					});
+					return {
+						app,
+						permissions: next,
+						version: version + 1,
+						etag: `"${version + 1}"`,
+						removed,
+					};
+				}),
+			);
 		},
 	};
 };

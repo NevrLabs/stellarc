@@ -38,6 +38,7 @@ import {
 	withoutCors,
 } from "../../stellarc-api/src/sign-in";
 import { authApps } from "../../stellarc-auth/src/apps";
+import { openDatabase } from "../../stellarc-auth/src/db";
 import {
 	hashClientSecret,
 	stellarcIssuer,
@@ -94,6 +95,10 @@ const ownerAuth = postgres(withDatabase(ownerDsn, "stellarc_auth"), {
 	max: 2,
 	onnotice: () => {},
 });
+const ownerAuthDb = await openDatabase(
+	withDatabase(ownerDsn, "stellarc_auth"),
+	{ maxConnections: 2 },
+);
 const ownerAuthPool = new Pool({
 	connectionString: withDatabase(ownerDsn, "stellarc_auth"),
 	max: 2,
@@ -129,7 +134,7 @@ await migrateAuth({
 	origin: authOrigin,
 	secret: authSecret,
 	database: ownerAuthPool,
-	sql: ownerAuth,
+	sql: ownerAuthDb.sql,
 	runtimeRole: roleName,
 });
 const bootstrap = stellarcIssuer({
@@ -195,7 +200,7 @@ await create(bootstrap, "member", {
 	role: "engineer",
 	createdAt: now,
 });
-const ownerApps = authApps(ownerAuth, {
+const ownerApps = authApps(ownerAuthDb.sql, {
 	issuerOrigin: authOrigin,
 	hashSecret: (v) => Promise.resolve(hashClientSecret(authSecret, v)),
 });
@@ -204,7 +209,7 @@ await migrateAuth({
 	origin: authOrigin,
 	secret: authSecret,
 	database: ownerAuthPool,
-	sql: ownerAuth,
+	sql: ownerAuthDb.sql,
 	runtimeRole: roleName,
 	platformOrg: "platform-org",
 });
@@ -6318,6 +6323,7 @@ try {
 	await authStarted?.dispose();
 	sink.stop(true);
 	await ownerAuthPool.end();
+	await ownerAuthDb.close();
 	await ownerAuth.end();
 	await owner.end();
 }

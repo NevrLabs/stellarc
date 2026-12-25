@@ -17,6 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
+| `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
 | `src/keys.ts` | An area without routes: nothing but reading for the runtime role on the signing keys and the platform pin, and the proof at startup that the service can sign |
 | `migrations/*.sql`, `src/migrations.ts` | The numbered steps that make the tables, Better Auth's included; their order; running and comparing them |
 | `src/migrate.ts` | Owner-only migrate: the missing steps and every area's runtime grants in one transaction, then first signing key, first platform owner, platform pin |
@@ -58,6 +59,27 @@ Add two files (three with a table), and edit the list and this README:
 4. New tables: a step in `migrations/`, as *Changing a table* says.
 5. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
+
+A store function asks the database through `src/db.ts`. A statement is an Effect:
+nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
+several on one connection. In a transaction every statement and every helper that
+reads takes `yield*`; one without it is **silently skipped**, an audit row too.
+Never `run` there, or call a store function that does: that is another
+connection, which sees nothing of the transaction and holds none of its locks.
+
+```ts
+return transaction(
+	sql,
+	Effect.gen(function* () {
+		const owner = yield* requirePlatformOwner(sql, actor);
+		yield* sql`UPDATE ... WHERE id = ${id}`;
+		yield* audit(sql, owner, "thing.change", id, {});
+	}),
+);
+```
+
+Throw a `Refused` to take all of it back. `SNAPSHOT` as the last argument makes
+it reads of one moment. Prove both: leave the transaction out and see a case fail.
 
 If two people can make the change at once and only one may win (one name, one
 version, "at least one must remain"), prove it with the harness's `overlap`.
@@ -468,6 +490,10 @@ STELLARC_AUTH_OWNER_EMAIL=owner@example.com bun src/migrate.ts < password-file
 STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
 STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
 ```
+
+Both database URLs must say everything: host, user, password and database. The
+issuer's own client does not read the `PG*` variables or `sslrootcert`, and with
+`sslmode=require` it checks the server's certificate.
 
 The migration runs the missing steps and the grants in **one transaction**: it
 finishes, or nothing has changed. It waits 2 seconds for a lock and then gives

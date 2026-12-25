@@ -8,6 +8,7 @@ import {
 	claims,
 	cookie,
 	decision,
+	during,
 	expect,
 	failures,
 	grantAlice,
@@ -264,6 +265,31 @@ await check(async () => {
 			assert.deepEqual((await json(none)).orgs, []);
 		},
 	);
+
+	await scenario("a-list-of-orgs-is-one-moment", async () => {
+		const { session } = await open(
+			kernel,
+			await userToken(kernel, await cookie("sam")),
+		);
+		const caller = await machine(kernel);
+		const names = async (answer: Response) =>
+			(await json(await expect(answer, 200))).orgs;
+		const ask = () => post(caller, "/v1/decisions/orgs", { session });
+		try {
+			// The last table it reads.
+			const asked = await during(
+				(tx) => tx`LOCK TABLE organization IN ACCESS EXCLUSIVE MODE`,
+				ask,
+				(tx) => tx`UPDATE organization SET name='Port' WHERE id='harbor'`,
+			);
+			assert.deepEqual(await names(asked), [{ id: "harbor", name: "Harbor" }]);
+			assert.deepEqual(await names(await ask()), [
+				{ id: "harbor", name: "Port" },
+			]);
+		} finally {
+			await owner`UPDATE organization SET name='Harbor' WHERE id='harbor'`;
+		}
+	});
 
 	await scenario(
 		"signing-out-ends-every-app-in-this-browser-only",
