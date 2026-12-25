@@ -793,7 +793,9 @@ export function createApp() {
       return {
         onOpen(_evt, ws) {
           if (userId) {
-            conn = addUserConnection(userId, ws);
+            conn = addUserConnection(userId, ws, () =>
+              authenticateApiRequest(c, { disableRefresh: true }),
+            );
           }
         },
         onMessage(evt) {

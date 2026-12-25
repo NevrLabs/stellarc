@@ -869,4 +869,37 @@ test("K12 native ≡ legacy: a label needs its task's board, a default assignee 
 		[200, false],
 		[200, false],
 	]);
+	// An organization's label takes along only what its caller may edit.
+	expect(await answers(memberCookie, "GET", "/label/k-lh")).toEqual([
+		[404, true],
+		[404, true],
+	]);
+	for (const base of [nativeBase, legacyBase]) {
+		await pg`DELETE FROM label WHERE organization_id = ${org}`;
+		await pg`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
+			('k-1', 'all', '#1', NULL, ${org}), ('k-2', 'all', '#1', 'k-to', ${org}),
+			('k-3', 'all', '#1', 'k-tl', ${org}), ('k-4', 'all', '#1', 'k-th', ${org})`;
+		const ask = (method: string, path: string, body?: object) =>
+			fetch(`${base}/api/label/${path}`, {
+				method,
+				headers: { ...json, cookie: memberCookie },
+				body: body && JSON.stringify(body),
+			});
+		const seen = await (await ask("GET", `organization/${org}`)).json();
+		expect(seen.map((l: { id: string }) => l.id).sort()).toEqual([
+			"k-1",
+			"k-2",
+			"k-3",
+		]);
+		await ask("PUT", "k-1", { name: "both", color: "#2" });
+		expect((await rows()).map((l) => `${l.id} ${l.name}`)).toEqual([
+			"k-1 both",
+			"k-2 both",
+			"k-3 all",
+			"k-4 all",
+		]);
+		await pg`UPDATE label SET name = 'both' WHERE organization_id = ${org}`;
+		expect((await ask("DELETE", "k-1")).status, base).toBe(200);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-3", "k-4"]);
+	}
 }, 30_000);

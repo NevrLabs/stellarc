@@ -1,12 +1,16 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import { LABEL, type LabelRow } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { removeLabelFromGitea } from "../../plugins/gitea/utils/sync-label-to-gitea";
 import { removeLabelFromGitHub } from "../../plugins/github/utils/sync-label-to-github";
-import { findLabel, removeLabel, requireEditableTask } from "../queries";
+import {
+  findLabel,
+  labelsOnBoards,
+  removeLabel,
+  requireEditableTask,
+} from "../queries";
 
 async function deleteLabel(id: string, userId: string) {
   const [label] = await runSql(findLabel(id));
@@ -49,7 +53,11 @@ async function deleteLabel(id: string, userId: string) {
     return deletedLabel;
   }
 
-  // Organization-level label: delete the label and cascade to all task-level copies
+  // An organization's label takes its copies along, on the tasks whose board
+  // the user may edit. Asked first: events and providers need the rows.
+  const copies = label.organizationId
+    ? await labelsOnBoards(label.organizationId, userId, "edit", label.name)
+    : [];
   const [deletedLabel] = await runSql(removeLabel(id));
 
   if (!deletedLabel) {
@@ -58,28 +66,19 @@ async function deleteLabel(id: string, userId: string) {
     });
   }
 
-  // Capture affected task-level labels before cascading so we have data
-  // for events and provider sync
-  const affectedLabels = await runSql(
-    Effect.flatMap(
-      SqlClient,
-      (sql) => sql<LabelRow & { taskId: string; boardId: string }>`
-        SELECT ${sql.literal(LABEL)}, task.board_id AS "boardId"
-        FROM label JOIN task ON label.task_id = task.id
-        WHERE label.organization_id = ${label.organizationId}
-          AND label.name = ${label.name}`,
-    ),
+  const affectedLabels = copies.flatMap(({ taskId, boardId, ...rest }) =>
+    taskId && boardId ? [{ ...rest, taskId, boardId }] : [],
   );
-
-  // Cascade: delete all task-level copies of this label so existing tasks lose it
-  await runSql(
-    Effect.flatMap(
-      SqlClient,
-      (sql) => sql`DELETE FROM label
-        WHERE organization_id = ${label.organizationId}
-          AND name = ${label.name} AND task_id IS NOT NULL`,
-    ),
-  );
+  if (affectedLabels.length > 0) {
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`DELETE FROM label
+          WHERE id IN ${sql.in(affectedLabels.map((copy) => copy.id))}
+            AND task_id IS NOT NULL`,
+      ),
+    );
+  }
 
   // Emit events and sync providers for each affected task
   for (const { boardId, ...l } of affectedLabels) {

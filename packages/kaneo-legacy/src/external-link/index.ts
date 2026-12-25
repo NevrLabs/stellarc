@@ -170,14 +170,21 @@ const externalLink = new Hono<{
       // Re-adding a URL the task already carries is a no-op rather than an
       // error: the same link can legitimately arrive from the description and
       // from a manual add, and the user asked for links, not a conflict dialog.
-      const [existing] = await runSql(
+      // One that the caller may not see is not there for them.
+      const same = await runSql(
         Effect.flatMap(
           SqlClient,
           (sql) => sql<ExternalLinkRow>`SELECT ${sql.literal(EXTERNAL_LINK)}
-            FROM external_link WHERE task_id = ${taskId} AND url = ${url}
-            LIMIT 1`,
+            FROM external_link WHERE task_id = ${taskId} AND url = ${url}`,
         ),
       );
+      const existing =
+        same.length > 0
+          ? same.find(
+              (await shownOfRepos(c.get("organizationId"), c.get("userId")))
+                .link,
+            )
+          : undefined;
 
       if (existing) {
         return c.json({

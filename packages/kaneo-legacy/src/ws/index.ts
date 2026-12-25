@@ -18,9 +18,7 @@ type BoardConnection = {
   authorize?: () => Promise<void>;
 };
 
-type UserConnection = {
-  ws: WSContext;
-};
+type UserConnection = Pick<BoardConnection, "ws" | "authorize">;
 
 /**
  * User-scoped connections — tracks WebSocket connections keyed by userId.
@@ -28,11 +26,15 @@ type UserConnection = {
  */
 const userConnections = new Map<string, Set<UserConnection>>();
 
-export function addUserConnection(userId: string, ws: WSContext) {
+export function addUserConnection(
+  userId: string,
+  ws: WSContext,
+  authorize?: () => Promise<void>,
+) {
   if (!userConnections.has(userId)) {
     userConnections.set(userId, new Set());
   }
-  const conn: UserConnection = { ws };
+  const conn: UserConnection = { ws, authorize };
   userConnections.get(userId)?.add(conn);
   return conn;
 }
@@ -89,23 +91,52 @@ let adapter: BroadcastAdapter | null = null;
 const ACCESS_CHECK_INTERVAL_MS = 60_000;
 let accessCheck: ReturnType<typeof setInterval> | null = null;
 
-/** Closes the board sockets whose access has ended. */
-export async function closeEndedConnections() {
-  for (const [boardId, connections] of [...boardConnections]) {
-    for (const conn of [...connections]) {
-      try {
-        await conn.authorize?.();
-      } catch (error) {
-        // A failure is not an answer: the next round asks again.
-        if (!(error instanceof HTTPException) || error.status >= 500) {
-          console.error("Failed to check a board socket's access:", error);
-          continue;
-        }
-        removeConnection(boardId, conn);
-        conn.ws.close(1008, "Access ended");
-      }
-    }
+/** Whether the access of this socket has ended. A failure is not an answer, and
+ * neither is silence: the next round asks again. */
+async function hasEnded(conn: UserConnection, limitMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      conn.authorize?.(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("No answer")), limitMs);
+      }),
+    ]);
+    return false;
+  } catch (error) {
+    if (error instanceof HTTPException && error.status < 500) return true;
+    console.error("Failed to check a socket's access:", error);
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** Closes the sockets whose access has ended. A few at a time: requests need
+ * the database too. */
+export async function closeEndedConnections(limitMs = 10_000) {
+  const waiting = [
+    ...[...boardConnections].flatMap(([boardId, connections]) =>
+      [...connections].map((conn) => ({
+        conn: conn as UserConnection,
+        remove: () => removeConnection(boardId, conn),
+      })),
+    ),
+    ...[...userConnections].flatMap(([userId, connections]) =>
+      [...connections].map((conn) => ({
+        conn,
+        remove: () => removeUserConnection(userId, conn),
+      })),
+    ),
+  ];
+  const checkNext = async () => {
+    for (let next = waiting.shift(); next; next = waiting.shift()) {
+      if (!(await hasEnded(next.conn, limitMs))) continue;
+      next.remove();
+      next.conn.ws.close(1008, "Access ended");
+    }
+  };
+  await Promise.all([checkNext(), checkNext(), checkNext(), checkNext()]);
 }
 
 // --- Subscribe to incoming broadcasts and deliver to local connections ---

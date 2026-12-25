@@ -9,6 +9,7 @@ import {
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { websocket } from "hono/bun";
+import { HTTPException } from "hono/http-exception";
 import nodemailer from "nodemailer";
 import { disposablePostgres, quiet } from "../helpers/postgres";
 
@@ -207,7 +208,14 @@ beforeAll(async () => {
 			headers: Object.fromEntries(shown.filter(([, value]) => value)),
 			body,
 		});
-		await whileSending?.();
+		await Promise.race([
+			whileSending?.(),
+			new Promise((_, reject) =>
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason),
+				),
+			),
+		]);
 		const to = moved.get(url);
 		if (to)
 			return init?.redirect === "manual"
@@ -1982,6 +1990,10 @@ test("P5 what is sent to an address that somebody entered goes nowhere else", as
 			"http://[::1]/",
 			"http://[::ffff:127.0.0.1]/",
 			"http://100.64.0.1/",
+			"http://192.0.0.192/",
+			"http://198.19.0.1/",
+			"http://224.0.0.1/",
+			"http://255.255.255.255/",
 		]) {
 			const refusal = "destination resolves to a non-routable address";
 			await expect(assertPublicWebhookDestination(url), url).rejects.toThrow(
@@ -1993,6 +2005,12 @@ test("P5 what is sent to an address that somebody entered goes nowhere else", as
 		process.env[allow] = "true";
 	}
 	expect(sent).toEqual([]);
+	whileSending = () => new Promise(() => {});
+	await expect(
+		fetchPublic("https://hook.test/slow", "Test", {}, 30),
+	).rejects.toThrow("Test request timed out after 30ms");
+	whileSending = undefined;
+	sent.length = 0;
 });
 
 test("X2 the links of a task show nothing of a repository that the reader may not see", async () => {
@@ -2009,6 +2027,18 @@ test("X2 the links of a task show nothing of a repository that the reader may no
 			.sort();
 	expect(await titles("own")).toEqual(["Eight", "Seven"]);
 	expect(await titles("mem")).toEqual(["Eight"]);
+	// Adding the address again does not show it either.
+	const add = (who: Who, number: number, repo: string) =>
+		call(who, "POST", "/external-link", {
+			taskId: "t2",
+			url: `https://g.test/acme/${repo}/issues/${number}`,
+		});
+	expect((await add("mem", 8, "app")).body).toMatchObject({ id: "x2" });
+	const added = await add("mem", 7, "hush");
+	expect([added.status, added.body.title]).toEqual([200, null]);
+	expect((await add("mem", 7, "hush")).body.id).toBe(added.body.id);
+	expect(added.body.id).not.toBe("x1");
+	expect(await titles("own")).toEqual(["Eight", "Seven", null]);
 	await pg`DELETE FROM external_link`;
 	await pg`DELETE FROM repo WHERE id = 'r-hush'`;
 });
@@ -2032,6 +2062,7 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 		VALUES ('s-ends', 'session-that-ends', 'u-mem', now() + interval '2 days', now(), now())`;
 	/** How the socket was closed, once it was; `null` when it never opened. */
 	const open = (header: Record<string, string>, board = "b1") =>
+		// "user" is a person's own socket.
 		new Promise<{ closed?: number } | null>((resolve) => {
 			const state: { closed?: number } = {};
 			const socket = new WebSocket(
@@ -2062,6 +2093,7 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 		const viewer = await as("view");
 		const key = await open({ "x-api-key": "agent-one" });
 		const session = await open(bearer("session-that-ends"));
+		const own = await open(bearer("session-that-ends"), "user");
 		const closed = async () => {
 			await ws.closeEndedConnections();
 			await Bun.sleep(100);
@@ -2076,7 +2108,9 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 		expect(await closed()).toEqual([still, still, still, still, still]);
 		expect(await ends()).toEqual(before);
 		await pg`DELETE FROM session WHERE id = 's-ends'`;
+		expect(own?.closed).toBeUndefined();
 		expect(await closed()).toEqual([still, still, still, still, 1008]);
+		expect(own?.closed).toBe(1008);
 		await pg`UPDATE apikey SET enabled = false WHERE id = 'agent-one'`;
 		expect(await closed()).toEqual([still, still, still, 1008, 1008]);
 		await pg`DELETE FROM organization_member WHERE id = 'om3'`;
@@ -2095,20 +2129,34 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 
 		// A question that fails closes nothing.
 		let left = 0;
-		const conn = ws.addConnection(
-			"b1",
-			{ send: () => {}, close: () => left++ },
-			"u-own",
-			"u-own",
-			async () => {
-				throw new Error("no database");
-			},
-		);
+		let asked = 0;
 		const quietly = spyOn(console, "error").mockImplementation(() => {});
-		await ws.closeEndedConnections();
+		const conns = [
+			() => Promise.reject(new Error("no database")),
+			() => Promise.reject(new HTTPException(500)),
+			() => new Promise<void>(() => {}),
+		].map((answer) =>
+			ws.addConnection(
+				"b1",
+				{ send: () => {}, close: () => left++ },
+				"u-own",
+				"u-own",
+				() => {
+					asked++;
+					return answer();
+				},
+			),
+		);
+		// One that never answers does not keep the round from ending.
+		await ws.closeEndedConnections(50);
+		expect([asked, left]).toEqual([3, 0]);
+		// Nor does a second round start beside one that still runs.
+		ws.removeConnection("b1", conns.pop());
+		const again = round as unknown as () => Promise<void>;
+		await Promise.all([again(), again()]);
+		expect(asked).toBe(5);
 		quietly.mockRestore();
-		expect(left).toBe(0);
-		ws.removeConnection("b1", conn);
+		for (const conn of conns) ws.removeConnection("b1", conn);
 	} finally {
 		server.stop(true);
 		await pg`UPDATE board SET org_privilege = NULL WHERE id = 'b1'`;

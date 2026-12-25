@@ -1590,11 +1590,32 @@ test("S23 a board shows nothing of a repository that the reader may not see", as
 		all.filter((id) => !id.endsWith("-hid")),
 	);
 	// Nobody signed in for the public board: a private repository is not theirs.
+	// Of one that the organization does not list, nobody knows.
 	expect(await shown("none", "/public-board/b-pub")).toEqual([
 		"e-hand",
-		"e-near",
 		"i-app",
 	]);
+	await pg`UPDATE repo SET org_privilege = NULL WHERE id = 'r-hid'`;
+	expect(await shown("none", "/public-board/b-pub")).toEqual([
+		"e-hand",
+		"e-hid",
+		"i-app",
+		"i-hid",
+		"p-hid",
+	]);
+	await pg`UPDATE repo SET org_privilege = 'none' WHERE id = 'r-hid'`;
+	// The same repository, however its address was written, and under a new name.
+	await pg`UPDATE repo SET name = 'other' WHERE id = 'r-hid'`;
+	for (const url of [
+		"http://www.G.test/Acme/Hush",
+		"https://g.test/acme/hush.git",
+		"https://g.test:8443/acme/hush/?tab=readme",
+	]) {
+		await pg`UPDATE repo SET url = ${url} WHERE id = 'r-hid'`;
+		expect(await shown("view", board), url).not.toContain("e-hid");
+	}
+	await pg`UPDATE repo SET url = 'https://g.test/acme/was', name = 'hush' WHERE id = 'r-hid'`;
+	expect(await shown("view", board)).not.toContain("e-hid");
 	// A repository that follows its organization is hidden with it, and with 'r1'
 	// here all that is at its host.
 	await pg`UPDATE organization SET default_resource_privilege = 'none' WHERE id = 'o1'`;

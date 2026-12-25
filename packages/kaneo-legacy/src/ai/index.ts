@@ -278,7 +278,12 @@ async function callProvider(
   if (!response.ok) {
     throw new HTTPException(502, { message: "AI provider request failed" });
   }
-  const responseText = await response.text();
+  const responseText = await response.text().catch((cause) => {
+    throw new HTTPException(502, {
+      message: "AI provider request failed",
+      cause,
+    });
+  });
   let payload: { choices?: Array<{ message?: { content?: string } }> };
   try {
     payload = JSON.parse(responseText);

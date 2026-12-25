@@ -261,6 +261,8 @@ export async function listAccessibleResourceIds(input: {
   resourceType: ResourceType;
   userId: string;
   resourceIds: string[];
+  /** What the user must be allowed to do with each: to see it, unless said. */
+  required?: "view" | "edit";
   /**
    * #122: optional team scope from the team-view selector. Omitted (or null)
    * is the "All" view and keeps the previous user-only behaviour.
@@ -270,7 +272,7 @@ export async function listAccessibleResourceIds(input: {
   if (input.resourceIds.length === 0) return [];
   const privilegeOn = await resourcePrivileges(input);
   const userAccessible = input.resourceIds.filter((resourceId) =>
-    privilegeAllows(privilegeOn(resourceId), "view"),
+    privilegeAllows(privilegeOn(resourceId), input.required ?? "view"),
   );
 
   if (!input.teamId) return userAccessible;
