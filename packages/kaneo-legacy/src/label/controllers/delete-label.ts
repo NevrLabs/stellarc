@@ -58,26 +58,26 @@ async function deleteLabel(id: string, userId: string) {
   const copies = label.organizationId
     ? await labelsOnBoards(label.organizationId, userId, "edit", label.name)
     : [];
-  const [deletedLabel] = await runSql(removeLabel(id));
+  const affectedLabels = copies.flatMap(({ taskId, boardId, ...rest }) =>
+    taskId && boardId ? [{ ...rest, taskId, boardId }] : [],
+  );
+  const [deletedLabel] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.tap(
+          removeLabel(id),
+          () => sql`DELETE FROM label
+            WHERE id = ANY(${affectedLabels.map((copy) => copy.id)})
+              AND task_id IS NOT NULL`,
+        ),
+      ),
+    ),
+  );
 
   if (!deletedLabel) {
     throw new HTTPException(404, {
       message: "Label not found",
     });
-  }
-
-  const affectedLabels = copies.flatMap(({ taskId, boardId, ...rest }) =>
-    taskId && boardId ? [{ ...rest, taskId, boardId }] : [],
-  );
-  if (affectedLabels.length > 0) {
-    await runSql(
-      Effect.flatMap(
-        SqlClient,
-        (sql) => sql`DELETE FROM label
-          WHERE id IN ${sql.in(affectedLabels.map((copy) => copy.id))}
-            AND task_id IS NOT NULL`,
-      ),
-    );
   }
 
   // Emit events and sync providers for each affected task

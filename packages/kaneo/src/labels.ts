@@ -290,7 +290,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 								yield* sql`UPDATE label
 									SET name = ${payload.name}, color = ${payload.color},
 										updated_at = ${now()}
-									WHERE id IN ${sql.in(copies)} AND task_id IS NOT NULL`;
+									WHERE id = ANY(${copies}) AND task_id IS NOT NULL`;
 							return updated;
 						}),
 					);
@@ -333,13 +333,16 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 								label.name,
 							)).filter((l) => l.taskId)
 						: [];
-					const [deleted] = yield* remove(path.id);
+					const [deleted] = yield* sql.withTransaction(
+						Effect.tap(
+							remove(path.id),
+							() => sql`DELETE FROM label
+								WHERE id = ANY(${affected.map((l) => l.id)})
+									AND task_id IS NOT NULL`,
+						),
+					);
 					if (!deleted)
 						return yield* new NotFound({ message: "Label not found" });
-					if (affected.length)
-						yield* sql`DELETE FROM label
-							WHERE id IN ${sql.in(affected.map((l) => l.id))}
-								AND task_id IS NOT NULL`;
 					for (const { boardId, ...l } of affected) {
 						const taskId = l.taskId as string;
 						yield* unsync(taskId, l.name, true);

@@ -901,5 +901,40 @@ test("K12 native ≡ legacy: a label needs its task's board, a default assignee 
 		await pg`UPDATE label SET name = 'both' WHERE organization_id = ${org}`;
 		expect((await ask("DELETE", "k-1")).status, base).toBe(200);
 		expect((await rows()).map((l) => l.id)).toEqual(["k-3", "k-4"]);
+
+		// Each board has its own grant. A label goes with its copies or stays.
+		await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege) VALUES
+			('k-g1', ${org}, 'board', 'k-look', ${memberId}, 'edit'), ('k-g2', ${org}, 'board', 'k-hidden', ${memberId}, 'view')`;
+		await pg`INSERT INTO label (id, name, color, organization_id) VALUES ('k-1', 'both', '#1', ${org})`;
+		await pg.unsafe(`CREATE FUNCTION k_no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+			CREATE TRIGGER k_no BEFORE DELETE ON label FOR EACH ROW WHEN (OLD.id = 'k-3') EXECUTE FUNCTION k_no()`);
+		expect((await ask("DELETE", "k-1")).status, base).toBe(500);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-1", "k-3", "k-4"]);
+		await pg.unsafe("DROP TRIGGER k_no ON label; DROP FUNCTION k_no()");
+		expect((await ask("DELETE", "k-1")).status, base).toBe(200);
+		expect((await rows()).map((l) => l.id)).toEqual(["k-4"]);
+		await pg`DELETE FROM resource_grant WHERE id IN ('k-g1', 'k-g2')`;
 	}
-}, 30_000);
+
+	// More copies than a query has room for parameters.
+	await pg`INSERT INTO task (id, board_id, title, number, status)
+		SELECT 'k-many-' || n, 'k-open', 'm', n + 10, 'to-do' FROM generate_series(1, 66000) n`;
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		SELECT 'k-many-' || n, 'many', '#1', 'k-many-' || n, ${org} FROM generate_series(1, 66000) n`;
+	await pg`INSERT INTO label (id, name, color, organization_id) VALUES ('k-1', 'many', '#1', ${org})`;
+	for (const [base, name] of [
+		[nativeBase, "more"],
+		[legacyBase, "most"],
+	]) {
+		const res = await fetch(`${base}/api/label/k-1`, {
+			method: "PUT",
+			headers: { ...json, cookie: memberCookie },
+			body: JSON.stringify({ name, color: "#2" }),
+		});
+		expect(res.status, base).toBe(200);
+		expect(
+			await pg`SELECT 1 FROM label WHERE organization_id = ${org} AND name = ${name}`,
+		).toHaveLength(66_001);
+	}
+	await pg`DELETE FROM task WHERE id LIKE 'k-many-%'`;
+}, 60_000);

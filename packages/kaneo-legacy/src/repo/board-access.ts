@@ -99,9 +99,12 @@ export async function shownOfRepos(organizationId: string, userId?: string) {
       .flatMap((repo) => {
         const at = place(repo.url);
         if (!at) return [];
-        const named = `${at.host}/${repo.slug}/`.toLowerCase();
+        const parts = at.path.split("/");
         // The address of a whole server is not that of a repository.
-        return at.path.split("/").length > 3 ? [at.path, named] : [named];
+        const whole = parts.length <= 3;
+        const server = whole ? at.host : parts.slice(0, -3).join("/");
+        const named = `${server}/${repo.slug}/`.toLowerCase();
+        return whole ? [named] : [at.path, named];
       });
   const hidden = places(false);
   const open = places(true);

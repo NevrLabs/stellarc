@@ -1616,6 +1616,11 @@ test("S23 a board shows nothing of a repository that the reader may not see", as
 	}
 	await pg`UPDATE repo SET url = 'https://g.test/acme/was', name = 'hush' WHERE id = 'r-hid'`;
 	expect(await shown("view", board)).not.toContain("e-hid");
+	// Also where the server is not at the root of its host.
+	await pg`UPDATE repo SET url = 'https://g.test/git/acme/was' WHERE id = 'r-hid'`;
+	await pg`UPDATE external_link SET url = 'https://g.test/git/acme/hush/issues/1' WHERE id LIKE 'e-hid-%'`;
+	expect(await shown("own", board)).toContain("e-hid");
+	expect(await shown("view", board)).not.toContain("e-hid");
 	// A repository that follows its organization is hidden with it, and with 'r1'
 	// here all that is at its host.
 	await pg`UPDATE organization SET default_resource_privilege = 'none' WHERE id = 'o1'`;

@@ -47,7 +47,7 @@ async function updateLabel(
           if (copies.length > 0) {
             yield* sql`UPDATE label
               SET name = ${name}, color = ${color}, updated_at = ${now()}
-              WHERE id IN ${sql.in(copies)} AND name = ${label.name}
+              WHERE id = ANY(${copies}) AND name = ${label.name}
                 AND task_id IS NOT NULL`;
           }
 
