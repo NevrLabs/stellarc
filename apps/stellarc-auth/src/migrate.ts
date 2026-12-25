@@ -217,6 +217,8 @@ if (import.meta.main) {
 	const { sql, close } = await openDatabase(url, {
 		maxConnections: 2,
 		connectTimeout: "30 seconds",
+		// Its audit row holds up every change of a running issuer until the commit.
+		startupParameters: { idle_in_transaction_session_timeout: "30000" },
 	});
 	const pool = new Pool({ connectionString: url, max: 2 });
 	const database = {

@@ -230,9 +230,10 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
   one change at a time in the whole installation. So the audit row comes **last**:
   who takes another lock after it can deadlock with a change that does the reverse,
   and one of the two gets 503. An issuer that goes silent in between holds up everyone
-  for 3 seconds, then PostgreSQL ends its transaction. A repeatable-read transaction
-  that writes one fails with 40001 whenever another audit row was committed since it
-  began: take a lock and stay in the usual isolation, or begin again.
+  for 3 seconds (an owner's command for 30), then PostgreSQL ends its transaction. A
+  repeatable-read transaction that writes one fails with 40001 whenever another audit
+  row was committed since it began: take a lock and stay in the usual isolation, or
+  begin again.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. A failed sign-in names
   the account. When the address has none, or the password was too long to be tried, it is
@@ -240,7 +241,8 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
   `STELLARC_AUTH_SECRET` to work one out. Who can read the trail can still sign in with a
   guess and see whether the tag is the same. Another secret means other tags. What is no
   address is `email:invalid`. Nothing that somebody typed in a path is kept: not the path,
-  not an organization that does not exist, not what is no agent's id.
+  not an organization that does not exist, not what does not have the form of an
+  agent's id.
 - **Nobody writes in the log of an organization that is not theirs.** A refused caller
   can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
   an agent of it at that moment, or when an app asked and the subject is. Otherwise it is
