@@ -1,7 +1,7 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { columnTable, taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { VIRTUAL_STATUSES } from "../validate-task-fields";
 
@@ -12,7 +12,7 @@ type TaskOrderUpdate = {
 };
 
 export function taskStatusColumnIds(
-  columns: { id: string; slug: string }[],
+  columns: readonly { id: string; slug: string }[],
 ): Map<string, string | null> {
   const statuses = new Map<string, string | null>();
   for (const column of columns) {
@@ -34,14 +34,20 @@ export default async function reorderTasks(
   }
 
   const [tasks, columns] = await Promise.all([
-    db
-      .select({ id: taskTable.id })
-      .from(taskTable)
-      .where(and(eq(taskTable.boardId, boardId), inArray(taskTable.id, ids))),
-    db
-      .select({ id: columnTable.id, slug: columnTable.slug })
-      .from(columnTable)
-      .where(eq(columnTable.boardId, boardId)),
+    runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`SELECT id FROM task
+          WHERE board_id = ${boardId} AND id IN ${sql.in(ids)}`,
+      ),
+    ),
+    runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string; slug: string }>`
+          SELECT id, slug FROM "column" WHERE board_id = ${boardId}`,
+      ),
+    ),
   ]);
   if (tasks.length !== updates.length) {
     throw new HTTPException(400, {
@@ -54,22 +60,23 @@ export default async function reorderTasks(
     throw new HTTPException(400, { message: "Invalid task status" });
   }
 
-  const values = updates.map(
-    (update) =>
-      sql`(${update.id}::text, ${columnIds.get(update.status)}::text, ${update.position}::integer, ${update.status}::text)`,
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE task SET
+          column_id = incoming.column_id,
+          position = incoming.position,
+          status = incoming.status,
+          updated_at = NOW()
+        FROM (VALUES ${sql.csv(
+          updates.map(
+            (update) =>
+              sql`(${update.id}::text, ${columnIds.get(update.status)}::text, ${update.position}::integer, ${update.status}::text)`,
+          ),
+        )}) AS incoming(id, column_id, position, status)
+        WHERE task.id = incoming.id AND task.board_id = ${boardId}`,
+    ),
   );
-  await db.execute(sql`
-    UPDATE ${taskTable} AS task
-    SET
-      column_id = incoming.column_id,
-      position = incoming.position,
-      status = incoming.status,
-      updated_at = NOW()
-    FROM (VALUES ${sql.join(values, sql`, `)})
-      AS incoming(id, column_id, position, status)
-    WHERE task.id = incoming.id
-      AND task.board_id = ${boardId}
-  `);
 
   await publishEvent("task-relation.refresh", { boardId, userId });
   return { success: true, updatedCount: updates.length };

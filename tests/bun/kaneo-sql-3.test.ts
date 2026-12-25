@@ -79,10 +79,8 @@ const call = async (who: Who, method: string, path: string, body?: object) => {
 	return {
 		status: res.status,
 		text,
-		// biome-ignore lint/suspicious/noExplicitAny: bodies of many routes.
-		body: (text.startsWith("{") || text.startsWith("[")
-			? JSON.parse(text)
-			: text) as any,
+		body:
+			text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text,
 	};
 };
 /** What a request answers and publishes. The text of a database error is the
@@ -273,7 +271,11 @@ const seed = async () => {
 test("S1 one board: every column of every task, and each filter, order and page", async () => {
 	expect(await said("mem", "GET", "/task/tasks/b1")).toMatchSnapshot("board");
 	const list = async (query: string) => {
-		const { status, body } = await call("mem", "GET", `/task/tasks/b1?${query}`);
+		const { status, body } = await call(
+			"mem",
+			"GET",
+			`/task/tasks/b1?${query}`,
+		);
 		if (status !== 200) return `${query}: ${status}`;
 		const { columns, triageTasks, plannedTasks, archivedTasks } = body.data;
 		return `${query}: ${[
@@ -314,8 +316,8 @@ test("S1 one board: every column of every task, and each filter, order and page"
 		"title",
 		"number",
 	])
+		// One page of three, so that the order decides what is in it.
 		for (const order of ["asc", "desc"])
-			// One page of three, so that the order decides what is in it.
 			queries.push(`limit=3&sortBy=${by}&sortOrder=${order}`);
 	const lines: string[] = [];
 	for (const query of queries) lines.push(await list(query));
@@ -355,9 +357,9 @@ test("S2 single tasks, export, trash, followers and the public embed", async () 
 	expect(
 		await said("own", "GET", "/task/parent-candidates/o1"),
 	).toMatchSnapshot("parent candidates");
-	expect(await said("own", "GET", "/task/trash/organization/o1")).toMatchSnapshot(
-		"trash of the organization",
-	);
+	expect(
+		await said("own", "GET", "/task/trash/organization/o1"),
+	).toMatchSnapshot("trash of the organization");
 	const embed = (id: string) =>
 		said("none", "GET", `/public-ticket-embed/${id}`);
 	expect(await embed("t-pub")).toBe(
@@ -393,7 +395,10 @@ test("S3 my tasks: each relation, page and organization", async () => {
 	])
 		lines.push(await mine("mem", query));
 	for (const who of ["own", "view", "out"] as const)
-		lines.push(await mine(who, "relation=all"), await mine(who, "relation=team"));
+		lines.push(
+			await mine(who, "relation=all"),
+			await mine(who, "relation=team"),
+		);
 	expect(lines.join("\n")).toMatchSnapshot("lists");
 	// Who left the organization has no tasks there.
 	await pg`DELETE FROM organization_member WHERE id = 'om2'`;
@@ -433,9 +438,9 @@ test("S4 creating a task", async () => {
 	];
 	for (const [board, body] of cases)
 		expect(await said("mem", "POST", `/task/${board}`, body)).toMatchSnapshot();
-	expect(
-		await stored("task", "title = 'new'", "created_at"),
-	).toMatchSnapshot("tasks");
+	expect(await stored("task", "title = 'new'", "created_at")).toMatchSnapshot(
+		"tasks",
+	);
 	expect(
 		await stored(
 			"task_follower",
@@ -593,7 +598,10 @@ test("S7 a description keeps its history, a title its activity, in one transacti
 	await describe("mem", "two");
 	await describe("own", "two");
 	expect(
-		await describe("own", 'three "\\ <kaneo-mention id="u-view"></kaneo-mention>'),
+		await describe(
+			"own",
+			'three "\\ <kaneo-mention id="u-view"></kaneo-mention>',
+		),
 	).toMatchSnapshot("other author, with a mention");
 	await call("own", "PUT", "/task/status/w12", { status: "done" });
 	expect(await stored("task", "id = 'w12'")).toMatchSnapshot("sealed");
@@ -624,7 +632,9 @@ test("S7 a description keeps its history, a title its activity, in one transacti
 	const refused = await rename("mem", "d");
 	await pg`DROP TRIGGER refuse ON activity`;
 	expect(refused).toBe("500 ");
-	expect((await pg`SELECT title FROM task WHERE id = 'w13'`)[0].title).toBe("c");
+	expect((await pg`SELECT title FROM task WHERE id = 'w13'`)[0].title).toBe(
+		"c",
+	);
 });
 
 test("S8 moving a task: number, place, assets and projects go along or nothing does", async () => {

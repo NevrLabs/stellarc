@@ -1,10 +1,11 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getProjectTicketMemberships } from "../../project/publish-project-ticket-updates";
 import { deleteS3Keys, getTaskAssetKeys } from "../../storage/cleanup-assets";
+import { TASK, type TaskRow } from "../rows";
 
 /**
  * Permanently removes a task that is already in the trash. This is a real DB
@@ -16,11 +17,14 @@ async function permanentlyDeleteTask(taskId: string, currentUserId: string) {
   // Capture before the hard delete: the task FK cascades membership rows.
   const memberships = await getProjectTicketMemberships(taskId);
 
-  const [deletedTask] = await db
-    .delete(taskTable)
-    .where(and(eq(taskTable.id, taskId), isNotNull(taskTable.deletedAt)))
-    .returning()
-    .execute();
+  const [deletedTask] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`DELETE FROM task
+        WHERE id = ${taskId} AND deleted_at IS NOT NULL
+        RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
 
   if (!deletedTask) {
     throw new HTTPException(404, {

@@ -1,10 +1,10 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { boardTable, taskRelationTable, taskTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import { validateOrganizationAccess } from "../utils/validate-organization-access";
@@ -20,6 +20,18 @@ const taskRelationSchema = v.object({
   relationType: v.string(),
   createdAt: v.date(),
 });
+
+/** The organization that a task belongs to. */
+const findOrganization = (taskId: string) =>
+  runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ organizationId: string }>`
+        SELECT board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId} LIMIT 1`,
+    ),
+  );
 
 const taskRelation = new Hono<{
   Variables: {
@@ -121,12 +133,7 @@ const taskRelation = new Hono<{
         throw new HTTPException(401, { message: "Unauthorized" });
       }
       const { sourceTaskId } = c.req.valid("json");
-      const [task] = await db
-        .select({ organizationId: boardTable.organizationId })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .where(eq(taskTable.id, sourceTaskId))
-        .limit(1);
+      const [task] = await findOrganization(sourceTaskId);
       if (!task) {
         throw new HTTPException(404, { message: "Source task not found" });
       }
@@ -170,20 +177,18 @@ const taskRelation = new Hono<{
         throw new HTTPException(401, { message: "Unauthorized" });
       }
       const { id } = c.req.valid("param");
-      const [rel] = await db
-        .select({ sourceTaskId: taskRelationTable.sourceTaskId })
-        .from(taskRelationTable)
-        .where(eq(taskRelationTable.id, id))
-        .limit(1);
+      const [rel] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ sourceTaskId: string }>`
+            SELECT source_task_id AS "sourceTaskId" FROM task_relation
+            WHERE id = ${id} LIMIT 1`,
+        ),
+      );
       if (!rel) {
         throw new HTTPException(404, { message: "Task relation not found" });
       }
-      const [task] = await db
-        .select({ organizationId: boardTable.organizationId })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .where(eq(taskTable.id, rel.sourceTaskId))
-        .limit(1);
+      const [task] = await findOrganization(rel.sourceTaskId);
       if (!task) {
         throw new HTTPException(404, { message: "Task not found" });
       }

@@ -1,28 +1,28 @@
-import { and, eq, inArray, or } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  taskRelationTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { TASK_RELATION, type TaskRelationRow } from "../rows";
+
+type RelatedTask = {
+  id: string;
+  title: string;
+  status: string;
+  priority: string | null;
+  number: number | null;
+  boardId: string;
+  userId: string | null;
+  assigneeName: string | null;
+};
 
 async function getTaskRelations(taskId: string, organizationId: string) {
-  const relations = await db
-    .select({
-      id: taskRelationTable.id,
-      sourceTaskId: taskRelationTable.sourceTaskId,
-      targetTaskId: taskRelationTable.targetTaskId,
-      relationType: taskRelationTable.relationType,
-      createdAt: taskRelationTable.createdAt,
-    })
-    .from(taskRelationTable)
-    .where(
-      or(
-        eq(taskRelationTable.sourceTaskId, taskId),
-        eq(taskRelationTable.targetTaskId, taskId),
-      ),
-    );
+  const relations = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRelationRow>`SELECT ${sql.literal(TASK_RELATION)}
+        FROM task_relation
+        WHERE source_task_id = ${taskId} OR target_task_id = ${taskId}`,
+    ),
+  );
 
   const taskIds = new Set<string>();
   for (const rel of relations) {
@@ -30,41 +30,22 @@ async function getTaskRelations(taskId: string, organizationId: string) {
     taskIds.add(rel.targetTaskId);
   }
 
-  const tasks = new Map<
-    string,
-    {
-      id: string;
-      title: string;
-      status: string;
-      priority: string | null;
-      number: number | null;
-      boardId: string;
-      userId: string | null;
-      assigneeName: string | null;
-    }
-  >();
+  const tasks = new Map<string, RelatedTask>();
 
   if (taskIds.size > 0) {
-    const taskRows = await db
-      .select({
-        id: taskTable.id,
-        title: taskTable.title,
-        status: taskTable.status,
-        priority: taskTable.priority,
-        number: taskTable.number,
-        boardId: taskTable.boardId,
-        userId: taskTable.userId,
-        assigneeName: userTable.name,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-      .where(
-        and(
-          inArray(taskTable.id, [...taskIds]),
-          eq(boardTable.organizationId, organizationId),
-        ),
-      );
+    const taskRows = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<RelatedTask>`SELECT task.id, task.title, task.status,
+            task.priority, task.number, task.board_id AS "boardId",
+            task.assignee_id AS "userId", "user".name AS "assigneeName"
+          FROM task
+          JOIN board ON task.board_id = board.id
+          LEFT JOIN "user" ON task.assignee_id = "user".id
+          WHERE task.id IN ${sql.in([...taskIds])}
+            AND board.organization_id = ${organizationId}`,
+      ),
+    );
 
     for (const task of taskRows) {
       tasks.set(task.id, task);

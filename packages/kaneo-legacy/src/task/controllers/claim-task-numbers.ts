@@ -1,9 +1,7 @@
-import { eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, taskTable } from "../../database/schema";
-
-type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+import { runSql } from "../../database/effect-sql";
 
 /**
  * Reserves `count` consecutive task numbers on a board.
@@ -20,41 +18,41 @@ type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
  * So the claim is written to be self-healing: it advances the counter to at
  * least the board's real maximum before reserving, in a single statement so
  * concurrent claims still serialise on the row lock.
+ *
+ * This is the claim as an Effect, for a caller that has a transaction open.
  */
-async function claimTaskNumbers(
-  boardId: string,
-  count: number,
-  dbOrTx: DbOrTx = db,
-) {
-  // GREATEST(counter, COALESCE(max(number), 0)) + count, evaluated atomically
-  // against the row being updated, so a drifted counter self-corrects instead
-  // of colliding forever.
-  const [updated] = await dbOrTx
-    .update(boardTable)
-    .set({
-      lastTaskNumber: sql`GREATEST(
-        ${boardTable.lastTaskNumber},
+export const claimNumbers = (boardId: string, count: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    // GREATEST(counter, COALESCE(max(number), 0)) + count, evaluated atomically
+    // against the row being updated, so a drifted counter self-corrects instead
+    // of colliding forever.
+    const [updated] = yield* sql<{ lastTaskNumber: number }>`
+      UPDATE board SET last_task_number = GREATEST(
+        board.last_task_number,
         COALESCE(
-          (SELECT MAX(${taskTable.number}) FROM ${taskTable}
-            WHERE ${taskTable.boardId} = ${boardTable.id}),
+          (SELECT MAX(task.number) FROM task WHERE task.board_id = board.id),
           0
         )
-      ) + ${count}`,
-    })
-    .where(eq(boardTable.id, boardId))
-    .returning({ lastTaskNumber: boardTable.lastTaskNumber });
+      ) + ${count}
+      WHERE board.id = ${boardId}
+      RETURNING board.last_task_number AS "lastTaskNumber"`;
 
-  if (!updated) {
-    throw new HTTPException(404, {
-      message: "Board not found",
-    });
-  }
+    if (!updated) {
+      return yield* Effect.fail(
+        new HTTPException(404, { message: "Board not found" }),
+      );
+    }
 
-  return updated.lastTaskNumber - count + 1;
+    return updated.lastTaskNumber - count + 1;
+  });
+
+async function claimTaskNumbers(boardId: string, count: number) {
+  return runSql(claimNumbers(boardId, count));
 }
 
-export async function claimTaskNumber(boardId: string, dbOrTx: DbOrTx = db) {
-  return claimTaskNumbers(boardId, 1, dbOrTx);
+export async function claimTaskNumber(boardId: string) {
+  return claimTaskNumbers(boardId, 1);
 }
 
 export default claimTaskNumbers;

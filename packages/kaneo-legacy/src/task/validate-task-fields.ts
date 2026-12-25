@@ -1,7 +1,7 @@
-import { asc, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../database";
-import { columnTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { NON_COLUMN_STATUS_SLUGS } from "./status-taxonomy";
 
 export const VALID_PRIORITIES = [
@@ -31,11 +31,13 @@ export function assertValidPriority(priority: string): void {
 }
 
 export async function getValidTaskStatuses(boardId: string): Promise<string[]> {
-  const columns = await db
-    .select({ slug: columnTable.slug })
-    .from(columnTable)
-    .where(eq(columnTable.boardId, boardId))
-    .orderBy(asc(columnTable.position));
+  const columns = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ slug: string }>`SELECT slug FROM "column"
+        WHERE board_id = ${boardId} ORDER BY position`,
+    ),
+  );
 
   return [...columns.map((c) => c.slug), ...VIRTUAL_STATUSES];
 }

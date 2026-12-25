@@ -1,19 +1,15 @@
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  labelTable,
-  organizationMemberTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import {
   assertValidPriority,
   assertValidTaskStatus,
 } from "../validate-task-fields";
+import { findColumnId } from "./find-task";
 
 type BulkOperation =
   | "updateStatus"
@@ -32,6 +28,20 @@ type BulkOperation =
   | "archive"
   | "unarchive";
 
+/** Changes these columns of the tasks; answers how many there were. */
+async function changeTasks(ids: string[], columns: Record<string, unknown>) {
+  const changed = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE task SET ${sql.update({
+        ...columns,
+        updated_at: PgTypes.timestamp(new Date()),
+      })} WHERE id IN ${sql.in(ids)} RETURNING id`,
+    ),
+  );
+  return changed.length;
+}
+
 async function bulkUpdateTasks({
   taskIds,
   operation,
@@ -43,18 +53,23 @@ async function bulkUpdateTasks({
   value?: string | null;
   userId: string;
 }) {
-  const tasks = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      boardId: taskTable.boardId,
-      userId: taskTable.userId,
-      dueDate: taskTable.dueDate,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(inArray(taskTable.id, taskIds));
+  const tasks = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        title: string;
+        boardId: string;
+        userId: string | null;
+        dueDate: Date | null;
+        organizationId: string;
+      }>`SELECT task.id, task.title, task.board_id AS "boardId",
+          task.assignee_id AS "userId", task.due_date AS "dueDate",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id IN ${sql.in(taskIds)}`,
+    ),
+  );
 
   if (tasks.length === 0) {
     throw new HTTPException(404, {
@@ -78,16 +93,14 @@ async function bulkUpdateTasks({
     });
   }
 
-  const [membership] = await db
-    .select({ id: organizationMemberTable.id })
-    .from(organizationMemberTable)
-    .where(
-      and(
-        eq(organizationMemberTable.userId, userId),
-        eq(organizationMemberTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [membership] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM organization_member
+        WHERE user_id = ${userId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
 
   if (!membership) {
     throw new HTTPException(403, {
@@ -108,23 +121,16 @@ async function bulkUpdateTasks({
       for (const boardId of boardIds) {
         await assertValidTaskStatus(value, boardId);
 
-        const column = await db.query.columnTable.findFirst({
-          where: and(
-            eq(columnTable.boardId, boardId),
-            eq(columnTable.slug, value),
-          ),
-        });
+        const columnId = await findColumnId(boardId, value);
 
         const boardTaskIds = tasks
           .filter((t) => t.boardId === boardId)
           .map((t) => t.id);
 
-        const result = await db
-          .update(taskTable)
-          .set({ status: value, columnId: column?.id ?? null })
-          .where(inArray(taskTable.id, boardTaskIds));
-
-        updatedCount += result.rowCount ?? boardTaskIds.length;
+        updatedCount += await changeTasks(boardTaskIds, {
+          status: value,
+          column_id: columnId,
+        });
 
         for (const taskId of boardTaskIds) {
           await publishEvent("task.status_changed", {
@@ -150,12 +156,9 @@ async function bulkUpdateTasks({
       }
       assertValidPriority(value);
 
-      const result = await db
-        .update(taskTable)
-        .set({ priority: value })
-        .where(inArray(taskTable.id, foundIds));
-
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = await changeTasks(foundIds, {
+        priority: value,
+      });
 
       for (const task of tasks) {
         await publishEvent("task.priority_changed", {
@@ -172,20 +175,19 @@ async function bulkUpdateTasks({
     case "updateAssignee": {
       const newAssigneeName = value
         ? (
-            await db
-              .select({ name: userTable.name })
-              .from(userTable)
-              .where(eq(userTable.id, value))
-              .limit(1)
+            await runSql(
+              Effect.flatMap(
+                SqlClient,
+                (sql) => sql<{ name: string }>`SELECT name FROM "user"
+                  WHERE id = ${value} LIMIT 1`,
+              ),
+            )
           )[0]?.name
         : undefined;
 
-      const result = await db
-        .update(taskTable)
-        .set({ userId: value || null })
-        .where(inArray(taskTable.id, foundIds));
-
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = await changeTasks(foundIds, {
+        assignee_id: value || null,
+      });
 
       for (const task of tasks) {
         const eventType = value ? "task.assignee_changed" : "task.unassigned";
@@ -204,21 +206,22 @@ async function bulkUpdateTasks({
     }
 
     case "updateTeam": {
-      const result = await db
-        .update(taskTable)
-        .set({ teamId: value || null })
-        .where(inArray(taskTable.id, foundIds));
-
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = await changeTasks(foundIds, {
+        team_assignee_id: value || null,
+      });
       break;
     }
 
     case "delete": {
-      const result = await db
-        .delete(taskTable)
-        .where(inArray(taskTable.id, foundIds));
+      const deleted = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM task WHERE id IN ${sql.in(foundIds)}
+            RETURNING id`,
+        ),
+      );
 
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = deleted.length;
 
       for (const task of tasks) {
         await publishEvent("task.deleted", {
@@ -236,34 +239,40 @@ async function bulkUpdateTasks({
         throw new HTTPException(400, { message: "Label ID is required" });
       }
 
-      const label = await db.query.labelTable.findFirst({
-        where: eq(labelTable.id, value),
-      });
+      const [label] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ name: string; color: string }>`
+            SELECT name, color FROM label WHERE id = ${value} LIMIT 1`,
+        ),
+      );
 
       if (!label) {
         throw new HTTPException(404, { message: "Label not found" });
       }
 
       for (const task of tasks) {
-        const existingAssignment = await db.query.labelTable.findFirst({
-          where: and(
-            eq(labelTable.name, label.name),
-            eq(labelTable.taskId, task.id),
+        const [existingAssignment] = await runSql(
+          Effect.flatMap(
+            SqlClient,
+            (sql) => sql`SELECT id FROM label
+              WHERE name = ${label.name} AND task_id = ${task.id} LIMIT 1`,
           ),
-        });
+        );
 
         if (!existingAssignment) {
-          await db
-            .insert(labelTable)
-            .values({
-              name: label.name,
-              color: label.color,
-              organizationId: organizationId,
-              taskId: task.id,
-            })
-            .onConflictDoNothing({
-              target: [labelTable.taskId, labelTable.name],
-            });
+          await runSql(
+            Effect.flatMap(
+              SqlClient,
+              (sql) => sql`INSERT INTO label ${sql.insert({
+                id: createId(),
+                name: label.name,
+                color: label.color,
+                organization_id: organizationId,
+                task_id: task.id,
+              })} ON CONFLICT (task_id, name) DO NOTHING`,
+            ),
+          );
           updatedCount++;
 
           await publishEvent("task.label_assigned", {
@@ -281,14 +290,18 @@ async function bulkUpdateTasks({
       if (!value) {
         throw new HTTPException(400, { message: "Label ID is required" });
       }
-      const result = await db
-        .update(labelTable)
-        .set({ taskId: null })
-        .where(
-          and(eq(labelTable.id, value), inArray(labelTable.taskId, foundIds)),
-        );
+      const detached = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`UPDATE label SET ${sql.update({
+            task_id: null,
+            updated_at: PgTypes.timestamp(new Date()),
+          })} WHERE id = ${value} AND task_id IN ${sql.in(foundIds)}
+            RETURNING id`,
+        ),
+      );
 
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = detached.length;
 
       for (const task of tasks) {
         await publishEvent("task.label_unassigned", {
@@ -312,12 +325,9 @@ async function bulkUpdateTasks({
         }
       }
 
-      const result = await db
-        .update(taskTable)
-        .set({ dueDate: parsedDate })
-        .where(inArray(taskTable.id, foundIds));
-
-      updatedCount = result.rowCount ?? foundIds.length;
+      updatedCount = await changeTasks(foundIds, {
+        due_date: parsedDate?.toISOString() ?? null,
+      });
 
       for (const task of tasks) {
         await publishEvent("task.due_date_changed", {
@@ -345,19 +355,20 @@ async function bulkUpdateTasks({
         the desired state are skipped so re-archiving does not reset the
         original timestamp and disturb backlog ordering.
       */
-      const result = await db
-        .update(taskTable)
-        .set({ archivedAt: archived ? new Date() : null })
-        .where(
-          and(
-            inArray(taskTable.id, foundIds),
-            archived
-              ? isNull(taskTable.archivedAt)
-              : isNotNull(taskTable.archivedAt),
-          ),
-        );
+      const now = PgTypes.timestamp(new Date());
+      const moved = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`UPDATE task SET ${sql.update({
+            archived_at: archived ? now : null,
+            updated_at: now,
+          })} WHERE id IN ${sql.in(foundIds)}
+            AND ${archived ? sql`archived_at IS NULL` : sql`archived_at IS NOT NULL`}
+            RETURNING id`,
+        ),
+      );
 
-      updatedCount = result.rowCount ?? 0;
+      updatedCount = moved.length;
 
       /*
         NOT `task.status_changed` — the workflow state did not move, and

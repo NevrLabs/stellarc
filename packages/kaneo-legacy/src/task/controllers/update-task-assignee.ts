@@ -1,14 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  organizationMemberTable,
-  taskTable,
-  teamTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { TASK, type TaskRow } from "../rows";
 import ensureTaskFollowers from "./ensure-task-followers";
+import { findTask } from "./find-task";
 
 async function updateTaskAssignee({
   id,
@@ -29,25 +27,23 @@ async function updateTaskAssignee({
     });
   }
 
-  const existingTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, id),
-  });
+  const existingTask = await findTask(id);
   if (!existingTask)
     throw new HTTPException(404, { message: "Task not found" });
 
   let newAssigneeName: string | undefined;
   if (userId) {
-    const [member] = await db
-      .select({ name: userTable.name })
-      .from(organizationMemberTable)
-      .innerJoin(userTable, eq(organizationMemberTable.userId, userTable.id))
-      .where(
-        and(
-          eq(organizationMemberTable.organizationId, organizationId),
-          eq(organizationMemberTable.userId, userId),
-        ),
-      )
-      .limit(1);
+    const [member] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ name: string }>`SELECT "user".name
+          FROM organization_member
+          JOIN "user" ON organization_member.user_id = "user".id
+          WHERE organization_member.organization_id = ${organizationId}
+            AND organization_member.user_id = ${userId}
+          LIMIT 1`,
+      ),
+    );
     if (!member) {
       throw new HTTPException(400, {
         message: "User does not belong to the organization",
@@ -56,16 +52,14 @@ async function updateTaskAssignee({
     newAssigneeName = member.name;
   }
   if (teamId) {
-    const [team] = await db
-      .select({ name: teamTable.name })
-      .from(teamTable)
-      .where(
-        and(
-          eq(teamTable.organizationId, organizationId),
-          eq(teamTable.id, teamId),
-        ),
-      )
-      .limit(1);
+    const [team] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ name: string }>`SELECT name FROM team
+          WHERE organization_id = ${organizationId} AND id = ${teamId}
+          LIMIT 1`,
+      ),
+    );
     if (!team) {
       throw new HTTPException(400, {
         message: "Team does not belong to the organization",
@@ -78,11 +72,16 @@ async function updateTaskAssignee({
     return existingTask;
   }
 
-  const [updatedTask] = await db
-    .update(taskTable)
-    .set({ userId, teamId })
-    .where(eq(taskTable.id, id))
-    .returning();
+  const [updatedTask] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`UPDATE task SET ${sql.update({
+        assignee_id: userId,
+        team_assignee_id: teamId,
+        updated_at: PgTypes.timestamp(new Date()),
+      })} WHERE id = ${id} RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
   if (!updatedTask) {
     throw new HTTPException(500, { message: "Failed to update task assignee" });
   }
