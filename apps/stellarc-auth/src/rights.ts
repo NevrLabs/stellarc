@@ -115,7 +115,7 @@ function refuse(reason: string, lines: readonly string[]) {
  * what somebody other than the tables' owner left: functions and operators in
  * `public`, triggers on the tables and foreign keys to them, which stay when the
  * right that made them is gone, and the schema itself. A superuser's functions
- * are fine: an extension's are.
+ * pass here, because an extension's are; `assertRights` refuses the others.
  *
  * Leaves the transaction with `public` alone to look in. `migrating`: the
  * connection must be the tables' owner's.
@@ -126,13 +126,13 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
 	sql: Sql,
 	migrating = false,
 ) {
-	// What names no schema, the steps and Better Auth included, means `public`. A
-	// login's path may put that before `pg_catalog`, so this names its own.
+	// What names no schema, the steps and Better Auth included, means `public`, and
+	// nothing else may come before PostgreSQL's own. So this names them itself.
 	const [at] = yield* sql<{
-		name: string | null;
-	}>`SELECT pg_catalog.current_schema() AS name`;
-	if (at?.name !== "public")
-		throw new Error(`wrong_schema: ${at?.name}, not public`);
+		path: string;
+	}>`SELECT pg_catalog.array_to_string(pg_catalog.current_schemas(false), ', ') AS path`;
+	if (at?.path !== "public")
+		throw new Error(`wrong_schema: ${at?.path || "none"}, not public`);
 	yield* sql`SET LOCAL search_path = pg_catalog`;
 	const [who] = yield* sql<{ me: string; owner: string | null }>`
 		SELECT current_user::text AS me, (
@@ -154,14 +154,20 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
 			SELECT format('operator %s of %s', oid::regoperator, pg_get_userbyid(oprowner))
 			FROM pg_operator WHERE oprnamespace = 'public'::regnamespace AND oprowner NOT IN (SELECT oid FROM trusted)
 			UNION ALL
-			SELECT format('trigger %I on %s, which calls %s of %s', t.tgname, t.tgrelid::regclass, p.oid::regprocedure, pg_get_userbyid(p.proowner))
+			-- One of ours is named like its function, after its table. Nothing says who
+			-- made a trigger, and its WHEN may call anything.
+			SELECT format('%s, a function of %s', pg_get_triggerdef(t.oid), pg_get_userbyid(p.proowner))
 			FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
-			WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal AND p.proowner NOT IN (SELECT oid FROM ours)
+			WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+				AND (p.pronamespace <> c.relnamespace OR t.tgqual IS NOT NULL
+					OR t.tgname <> p.proname OR NOT starts_with(t.tgname::text, c.relname || '_'))
 			UNION ALL
-			-- One from a table in public is that table's owner's, which is compared.
+			-- The owner of a table in public is compared, but not an extension's.
 			SELECT format('foreign key %I from %s of %s to %s', k.conname, k.conrelid::regclass, pg_get_userbyid(f.relowner), k.confrelid::regclass)
 			FROM pg_constraint k JOIN pg_class c ON c.oid = k.confrelid JOIN pg_class f ON f.oid = k.conrelid
-			WHERE k.contype = 'f' AND c.relnamespace = 'public'::regnamespace AND f.relnamespace <> 'public'::regnamespace
+			WHERE k.contype = 'f' AND c.relnamespace = 'public'::regnamespace
+				AND (f.relnamespace <> 'public'::regnamespace
+					OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = f.oid AND d.deptype = 'e'))
 				AND f.relowner NOT IN (SELECT oid FROM ours)
 			UNION ALL
 			SELECT format('schema public of %s', pg_get_userbyid(nspowner))
@@ -186,8 +192,8 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
  *
  * Not seen here: superusers, logins with REPLICATION, whoever owns the database,
  * is a member of the tables' owner or of `pg_read_all_data` and its like, or may
- * add members to the runtime role, and what a view in another schema or a
- * function there gives away. */
+ * add members to the runtime role, what a view in another schema or a function
+ * there gives away, and what a former owner of a table left on it. */
 export const assertRights = Effect.fnUntraced(function* (
 	sql: Sql,
 	role?: string,

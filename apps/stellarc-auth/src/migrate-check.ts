@@ -212,7 +212,7 @@ await check(async () => {
 		try {
 			await assert.rejects(
 				build(),
-				/runtime database privileges|^Error: (wrong_schema: pg_catalog|wrong_rights: auth_(audit|migration))/,
+				/runtime database privileges|^Error: (wrong_schema: (pg_catalog, public|public, beside), not public|wrong_rights: auth_(audit|migration))/,
 				weaken,
 			);
 		} finally {

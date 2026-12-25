@@ -270,6 +270,9 @@ await check(async () => {
 		// A sequence keeps its value when the transaction is undone.
 		const body = (last: string) =>
 			`LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('trap.ran'); ${last}; END $$`;
+		const watch = `RESET ROLE;
+			CREATE FUNCTION session_watch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END'; SET ROLE stranger`;
+		const [here] = await owner`SELECT quote_ident(current_database()) AS name`;
 		for (const [make, drop, what] of [
 			[
 				`CREATE FUNCTION public.pg_advisory_xact_lock(integer) RETURNS void ${body("RETURN")}`,
@@ -283,10 +286,35 @@ await check(async () => {
 				"operator public.=(oid,regnamespace) of stranger",
 			],
 			[
-				`CREATE FUNCTION trap.see() RETURNS trigger ${body("RETURN new")};
-				CREATE TRIGGER peek BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION trap.see()`,
-				"DROP FUNCTION trap.see() CASCADE",
-				"trigger peek on public.session, which calls trap.see() of stranger",
+				`CREATE FUNCTION trap.session_see() RETURNS trigger ${body("RETURN new")};
+				CREATE TRIGGER session_see BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION trap.session_see()`,
+				"DROP FUNCTION trap.session_see() CASCADE",
+				"CREATE TRIGGER session_see BEFORE INSERT ON public.session FOR EACH ROW EXECUTE FUNCTION trap.session_see(), a function of stranger",
+			],
+			// With a function of ours: by its condition, its name or its table.
+			[
+				`CREATE FUNCTION trap.peek(text) RETURNS boolean ${body("RETURN false")}; ${watch};
+				CREATE TRIGGER session_watch BEFORE INSERT ON session FOR EACH ROW WHEN (trap.peek(new.token)) EXECUTE FUNCTION session_watch()`,
+				"DROP FUNCTION session_watch() CASCADE; DROP FUNCTION trap.peek(text)",
+				"CREATE TRIGGER session_watch BEFORE INSERT ON public.session FOR EACH ROW WHEN (trap.peek(new.token))",
+			],
+			[
+				`${watch}; CREATE TRIGGER session_again BEFORE UPDATE ON session FOR EACH ROW EXECUTE FUNCTION session_watch()`,
+				"DROP FUNCTION session_watch() CASCADE",
+				"CREATE TRIGGER session_again BEFORE UPDATE ON public.session",
+			],
+			[
+				`${watch}; CREATE TRIGGER session_watch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION session_watch()`,
+				"DROP FUNCTION session_watch() CASCADE",
+				'CREATE TRIGGER session_watch BEFORE UPDATE ON public."user"',
+			],
+			[
+				`RESET ROLE; GRANT CREATE ON DATABASE ${here?.name} TO stranger; SET ROLE stranger;
+				CREATE EXTENSION hstore SCHEMA trap;
+				CREATE TABLE public.holds(id text CONSTRAINT held REFERENCES public."user"(id));
+				ALTER EXTENSION hstore ADD TABLE public.holds`,
+				`DROP EXTENSION hstore CASCADE; REVOKE CREATE ON DATABASE ${here?.name} FROM stranger`,
+				'foreign key held from public.holds of stranger to public."user"',
 			],
 			[
 				'CREATE TABLE trap.holds(id text CONSTRAINT held REFERENCES public."user"(id))',
@@ -306,17 +334,42 @@ await check(async () => {
 			await owner.unsafe(drop);
 			await starts();
 		}
+		// What the library still wants is asked with the owner's login too.
+		await owner.unsafe(`CREATE FUNCTION trap.see() RETURNS trigger ${body("RETURN new")};
+			ALTER FUNCTION trap.see() OWNER TO stranger;
+			CREATE TRIGGER peek BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION trap.see()`);
+		const plan = Bun.spawn(
+			[
+				process.execPath,
+				"--no-env-file",
+				`${import.meta.dir}/migrate.ts`,
+				"--plan",
+			],
+			{
+				env: {
+					STELLARC_AUTH_OWNER_DATABASE_URL: ownerDsn,
+					STELLARC_AUTH_ORIGIN: origin,
+					STELLARC_AUTH_SECRET: secret,
+				},
+				stdout: "ignore",
+				stderr: "pipe",
+			},
+		);
+		assert.match(await new Response(plan.stderr).text(), /foreign_objects/);
+		assert.notEqual(await plan.exited, 0);
+		await owner`DROP FUNCTION trap.see() CASCADE`;
 		// With `public` before PostgreSQL's own, the first question would do.
 		await owner.unsafe(`GRANT CREATE ON SCHEMA public TO stranger; SET ROLE stranger;
-			CREATE FUNCTION public.current_schema() RETURNS name ${body("RETURN 'public'")};
+			CREATE FUNCTION public.current_schemas(boolean) RETURNS name[] ${body("RETURN ARRAY['public']")};
+			CREATE FUNCTION public.array_to_string(name[], text) RETURNS text ${body("RETURN 'public'")};
 			RESET ROLE; REVOKE CREATE ON SCHEMA public FROM stranger;
 			ALTER ROLE ${role} SET search_path TO public, pg_catalog`);
 		await assert.rejects(
 			build(),
-			says('foreign_objects: function public."current_schema"() of stranger'),
+			says("wrong_schema: public, pg_catalog, not public"),
 		);
 		await owner.unsafe(`ALTER ROLE ${role} RESET search_path;
-			DROP FUNCTION public.current_schema()`);
+			DROP FUNCTION public.current_schemas(boolean), public.array_to_string(name[], text)`);
 		await owner`ALTER SCHEMA public OWNER TO stranger`;
 		const theirs = says("foreign_objects: schema public of stranger");
 		await assert.rejects(build(), theirs);
@@ -333,7 +386,8 @@ await check(async () => {
 		"an-owner-who-is-no-superuser",
 		async () => {
 			await owner`CREATE ROLE plain LOGIN PASSWORD 'disposable-only'`;
-			await owner`CREATE DATABASE plain`;
+			await owner`CREATE ROLE keeper`;
+			await owner`CREATE DATABASE plain OWNER keeper`;
 			const at = (dsn: string, user?: string) => {
 				const url = new URL(dsn);
 				url.pathname = "/plain";
@@ -373,14 +427,25 @@ await check(async () => {
 				// The admin's database and extension, and a place in it.
 				await admin`CREATE EXTENSION pg_stat_statements`;
 				await admin`GRANT ALL ON SCHEMA public TO plain`;
+				// Before there is a table to say whose it is.
+				await admin`CREATE FUNCTION early() RETURNS integer LANGUAGE sql AS 'SELECT 1'`;
+				await admin`ALTER FUNCTION early() OWNER TO stranger`;
+				await assert.rejects(
+					asPlain(),
+					says("foreign_objects: function public.early() of stranger"),
+				);
+				await admin`DROP FUNCTION early()`;
 				for (const _ of ["first", "again"]) {
 					await asPlain();
 					await startsThere();
 				}
-				// As on a cluster that comes from PostgreSQL 14.
-				await admin`ALTER SCHEMA public OWNER TO owner`;
-				await asPlain();
-				await startsThere();
+				// A superuser's, as on a cluster that comes from PostgreSQL 14, or that of
+				// whoever owns the database.
+				for (const holder of ["keeper", "owner"]) {
+					await admin.unsafe(`ALTER SCHEMA public OWNER TO ${holder}`);
+					await asPlain();
+					await startsThere();
+				}
 				await assert.rejects(
 					asPlain("plain"),
 					/a privileged role, or the owner/,
@@ -398,6 +463,7 @@ await check(async () => {
 			}
 			await owner`DROP DATABASE plain`;
 			await owner`DROP ROLE plain`;
+			await owner`DROP ROLE keeper`;
 		},
 		60_000,
 	);

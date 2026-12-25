@@ -133,7 +133,9 @@ that both add a step conflict on that line, which is wanted: the second goes las
 4. A step that meets bad rows refuses and names them, or repairs them with an
    audit row. It never guesses.
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
-   index. A `SECURITY DEFINER` function sets its `search_path`.
+   index. A `SECURITY DEFINER` function sets its `search_path`. A trigger has the name
+   of its function, which begins with the table's (`auth_agent_final` on `auth_agent`),
+   and no `WHEN`: any other is refused as a stranger's.
 6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
    and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`. A table that no area names
@@ -524,9 +526,9 @@ member of `pg_read_all_data` and holds no right by itself.
 
 What the comparison does not see: superusers, logins with `REPLICATION`, whoever owns
 the database, members of the tables' owner or of roles like `pg_write_all_data`,
-whoever may add members to the runtime role, and views and functions in other schemas.
-None of those is a right on a table, and only the tables' owner or whoever runs the
-server gives them.
+whoever may add members to the runtime role, views and functions in other schemas, and
+what a former owner of a table left on it. None of those is a right on a table, and
+only the tables' owner or whoever runs the server gives them.
 
 The migration runs the missing steps and sets the rights in **one transaction**: it
 finishes, or nothing has changed. It waits 2 seconds for a lock and then gives
@@ -540,13 +542,13 @@ safe to repeat. It refuses, naming the step or the tables:
 | `migration_out_of_order` | the database and this build have different steps in one place |
 | `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
 | `bad_record` | the comment of `auth_migration` was changed. Only at a startup of an older build: run the newer build's migration |
-| `wrong_schema` | the login's `search_path` does not start at `public`. At a startup too |
+| `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
 | `foreign_objects` | somebody else left a function, operator, trigger or foreign key, or owns the schema `public`. At a startup too. Do not just drop it: find out who made it, and whether it ran |
 | `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
 | `missing_tables` | one of Auth's own is gone. At a startup too |
-| `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does (at a startup too), or the migration runs as another role than that one |
+| `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does (at a startup too), or the migration runs as another role than that one. Before you give a table back, look for what its owner left on it, which nothing here sees: defaults, checks, rules, policies, indexes on expressions |
 | `wrong_rights` | somebody holds a right that is not listed, or one is missing: it names the table, the column, the right and the role. At a startup, run the migration. When the migration says it, it could not take the right back: on `public` itself, its owner or an admin must. `... is a member of ...`: revoke that membership by hand |
 
 The issuer compares the same list at every startup. With a step missing it does

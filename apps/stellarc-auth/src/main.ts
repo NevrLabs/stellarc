@@ -46,7 +46,6 @@ export async function assertAuthRuntimeDatabase(sql: Sql, newer = false) {
 			OR has_database_privilege(current_database(), 'CREATE')
 			OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'CREATE'))
 			OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
-			OR current_schemas(false) <> ARRAY['public']::name[]
 		AS unsafe
 		FROM pg_roles r WHERE r.rolname = current_user`);
 	if (role?.unsafe !== false)
