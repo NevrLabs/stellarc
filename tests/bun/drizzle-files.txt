@@ -43,9 +43,6 @@ packages/kaneo-legacy/src/github-integration/controllers/delete-github-integrati
 packages/kaneo-legacy/src/github-integration/controllers/get-github-integration.ts
 packages/kaneo-legacy/src/github-integration/controllers/import-issues.ts
 packages/kaneo-legacy/src/github-integration/index.ts
-packages/kaneo-legacy/src/identity/list-identity-aliases.ts
-packages/kaneo-legacy/src/identity/rename-identity.ts
-packages/kaneo-legacy/src/identity/resolve-ticket-identity.ts
 packages/kaneo-legacy/src/index.ts
 packages/kaneo-legacy/src/instance/controllers/get-instance-status.ts
 packages/kaneo-legacy/src/label/controllers/assign-label-to-task.ts
