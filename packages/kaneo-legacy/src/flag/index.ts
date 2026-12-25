@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireOrganizationPermission } from "../utils/require-organization-permission";
+import { requireBoardEdit } from "./access";
 import createFlagType from "./controllers/create-flag-type";
 import deleteFlagType from "./controllers/delete-flag-type";
 import getFlagTypesByBoardId from "./controllers/get-flag-types-by-board-id";
@@ -53,6 +55,7 @@ const taskFlagDetailSchema = v.looseObject({
 const flag = new Hono<{
   Variables: {
     userId: string;
+    apiKey?: { id: string };
   };
 }>()
   .get(
@@ -105,6 +108,7 @@ const flag = new Hono<{
       }),
     ),
     organizationAccess.fromBoard("boardId"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const body = c.req.valid("json");
       const flagType = await createFlagType(body);
@@ -136,6 +140,8 @@ const flag = new Hono<{
         position: v.optional(v.number()),
       }),
     ),
+    requireBoardEdit("type"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -159,6 +165,8 @@ const flag = new Hono<{
       },
     }),
     validator("param", v.object({ id: v.string() })),
+    requireBoardEdit("type"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const { id } = c.req.valid("param");
       const flagType = await deleteFlagType(id);
@@ -269,6 +277,7 @@ const flag = new Hono<{
         ),
       }),
     ),
+    requireBoardEdit("flag"),
     async (c) => {
       const { id } = c.req.valid("param");
       const { resolveNote } = c.req.valid("json");
@@ -299,7 +308,11 @@ const flag = new Hono<{
     async (c) => {
       const { organizationId } = c.req.valid("query");
       const userId = c.get("userId");
-      const flags = await getFlagsForUser(userId, organizationId);
+      const flags = await getFlagsForUser(
+        userId,
+        organizationId,
+        c.get("apiKey")?.id,
+      );
       return c.json(flags);
     },
   );

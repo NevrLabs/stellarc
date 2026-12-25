@@ -363,8 +363,10 @@ test("A7 fixed: the resource that was checked is the one that is changed", async
 	for (const [method, path, key, body] of calls) {
 		const [mine, theirs] =
 			key === "boardId" ? ["open", "beta"] : ["task-open", "task-beta"];
+		// Flag types are for whoever may change the board itself.
+		const who = key === "boardId" ? "owner" : "member";
 		const go = async (query: string, id: string) =>
-			(await ask("member", method, `${path}${query}`, body(id))).status;
+			(await ask(who, method, `${path}${query}`, body(id))).status;
 		// The id in the query is mine, the one in the body another org's.
 		expect(await go(`?${key}=${mine}`, theirs), path).toBe(400);
 		expect(await go(`?${key}=${theirs}`, mine), path).toBe(400);

@@ -1,66 +1,64 @@
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import db from "../../database";
-import {
-  flagTypeTable,
-  taskFlagTable,
-  teamTable,
-  userTable,
-} from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
-const raiser = alias(userTable, "flag_raiser");
-const resolver = alias(userTable, "flag_resolver");
-const target = alias(userTable, "flag_target_user");
+type TaskFlagDetail = {
+  id: string;
+  taskId: string;
+  flagTypeId: string;
+  flagTypeName: string;
+  flagTypeColor: string | null;
+  flagTypeIcon: string | null;
+  flaggedBy: string | null;
+  flaggedByName: string | null;
+  targetUserId: string | null;
+  targetUserName: string | null;
+  targetTeamId: string | null;
+  targetTeamName: string | null;
+  note: string | null;
+  resolvedAt: Date | null;
+  resolvedBy: string | null;
+  resolvedByName: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 /**
  * Flags on a task. `includeResolved=false` (the default) returns only ACTIVE
- * flags — resolvedAt IS NULL. Dropping that filter would surface historical
- * flags as if the task were still flagged, so the isNull condition is the
+ * flags — resolved_at IS NULL. Dropping that filter would surface historical
+ * flags as if the task were still flagged, so that condition is the
  * guard this endpoint lives or dies by.
  */
 async function getTaskFlags(
   taskId: string | string[],
   includeResolved = false,
 ) {
-  const conditions = [
-    Array.isArray(taskId)
-      ? inArray(taskFlagTable.taskId, taskId)
-      : eq(taskFlagTable.taskId, taskId),
-  ];
+  const flags = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskFlagDetail>`SELECT flag.id, flag.task_id AS "taskId",
+          flag.flag_type_id AS "flagTypeId", flag_type.name AS "flagTypeName",
+          flag_type.color AS "flagTypeColor", flag_type.icon AS "flagTypeIcon",
+          flag.flagged_by AS "flaggedBy", raiser.name AS "flaggedByName",
+          flag.target_user_id AS "targetUserId",
+          target.name AS "targetUserName",
+          flag.target_team_id AS "targetTeamId", team.name AS "targetTeamName",
+          flag.note, flag.resolved_at AS "resolvedAt",
+          flag.resolved_by AS "resolvedBy", resolver.name AS "resolvedByName",
+          flag.created_at AS "createdAt", flag.updated_at AS "updatedAt"
+        FROM task_flag flag
+          JOIN flag_type ON flag.flag_type_id = flag_type.id
+          LEFT JOIN "user" raiser ON flag.flagged_by = raiser.id
+          LEFT JOIN "user" resolver ON flag.resolved_by = resolver.id
+          LEFT JOIN "user" target ON flag.target_user_id = target.id
+          LEFT JOIN team ON flag.target_team_id = team.id
+        WHERE flag.task_id = ANY(${Array.isArray(taskId) ? taskId : [taskId]})
+          ${includeResolved ? sql`` : sql`AND flag.resolved_at IS NULL`}
+        ORDER BY flag_type.position, flag.created_at DESC`,
+    ),
+  );
 
-  if (!includeResolved) {
-    conditions.push(isNull(taskFlagTable.resolvedAt));
-  }
-
-  return db
-    .select({
-      id: taskFlagTable.id,
-      taskId: taskFlagTable.taskId,
-      flagTypeId: taskFlagTable.flagTypeId,
-      flagTypeName: flagTypeTable.name,
-      flagTypeColor: flagTypeTable.color,
-      flagTypeIcon: flagTypeTable.icon,
-      flaggedBy: taskFlagTable.flaggedBy,
-      flaggedByName: raiser.name,
-      targetUserId: taskFlagTable.targetUserId,
-      targetUserName: target.name,
-      targetTeamId: taskFlagTable.targetTeamId,
-      targetTeamName: teamTable.name,
-      note: taskFlagTable.note,
-      resolvedAt: taskFlagTable.resolvedAt,
-      resolvedBy: taskFlagTable.resolvedBy,
-      resolvedByName: resolver.name,
-      createdAt: taskFlagTable.createdAt,
-      updatedAt: taskFlagTable.updatedAt,
-    })
-    .from(taskFlagTable)
-    .innerJoin(flagTypeTable, eq(taskFlagTable.flagTypeId, flagTypeTable.id))
-    .leftJoin(raiser, eq(taskFlagTable.flaggedBy, raiser.id))
-    .leftJoin(resolver, eq(taskFlagTable.resolvedBy, resolver.id))
-    .leftJoin(target, eq(taskFlagTable.targetUserId, target.id))
-    .leftJoin(teamTable, eq(taskFlagTable.targetTeamId, teamTable.id))
-    .where(and(...conditions))
-    .orderBy(asc(flagTypeTable.position), desc(taskFlagTable.createdAt));
+  return [...flags];
 }
 
 export default getTaskFlags;

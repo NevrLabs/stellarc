@@ -1,7 +1,9 @@
-import { asc, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Array as Arr, Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, flagTypeTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { FLAG_TYPE, type FlagTypeRow } from "../rows";
 
 export const DEFAULT_FLAG_TYPES = [
   { name: "Blocked", color: "#ef4444", icon: "ban", position: 0 },
@@ -15,6 +17,13 @@ export const DEFAULT_FLAG_TYPES = [
   },
 ] as const;
 
+const listFlagTypes = (boardId: string) =>
+  Effect.flatMap(
+    SqlClient,
+    (sql) => sql<FlagTypeRow>`SELECT ${sql.literal(FLAG_TYPE)} FROM flag_type
+      WHERE board_id = ${boardId} ORDER BY position, name`,
+  );
+
 /**
  * Board-wide flag vocabulary. Flag types are scoped to a single board, so the
  * query MUST be filtered by boardId or one board's flag types leak into
@@ -23,51 +32,42 @@ export const DEFAULT_FLAG_TYPES = [
  * doing it in a migration, so existing boards pick them up on first read.
  */
 async function getFlagTypesByBoardId(boardId: string) {
-  const existing = await db
-    .select()
-    .from(flagTypeTable)
-    .where(eq(flagTypeTable.boardId, boardId))
-    .orderBy(asc(flagTypeTable.position), asc(flagTypeTable.name));
+  const existing = await runSql(listFlagTypes(boardId));
 
   if (existing.length > 0) {
     return existing;
   }
 
-  const [board] = await db
-    .select({ id: boardTable.id })
-    .from(boardTable)
-    .where(eq(boardTable.id, boardId))
-    .limit(1);
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!board) {
     throw new HTTPException(404, { message: "Board not found" });
   }
 
-  const seeded = await db
-    .insert(flagTypeTable)
-    .values(
-      DEFAULT_FLAG_TYPES.map((flagType) => ({
-        boardId,
-        name: flagType.name,
-        color: flagType.color,
-        icon: flagType.icon,
-        position: flagType.position,
-      })),
-    )
-    .onConflictDoNothing({
-      target: [flagTypeTable.boardId, flagTypeTable.name],
-    })
-    .returning();
+  const seeded = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<FlagTypeRow>`INSERT INTO flag_type ${sql.insert(
+        Arr.map(DEFAULT_FLAG_TYPES, (flagType) => ({
+          id: createId(),
+          board_id: boardId,
+          ...flagType,
+        })),
+      )} ON CONFLICT (board_id, name) DO NOTHING
+        RETURNING ${sql.literal(FLAG_TYPE)}`,
+    ),
+  );
 
   if (seeded.length > 0) {
     return seeded;
   }
 
-  return db
-    .select()
-    .from(flagTypeTable)
-    .where(eq(flagTypeTable.boardId, boardId))
-    .orderBy(asc(flagTypeTable.position), asc(flagTypeTable.name));
+  return runSql(listFlagTypes(boardId));
 }
 
 export default getFlagTypesByBoardId;

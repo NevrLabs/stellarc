@@ -1,7 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable } from "../../database/schema";
+import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { findBoard } from "../queries";
 
 async function updateBoard(
   id: string,
@@ -17,12 +20,7 @@ async function updateBoard(
   defaultAssigneeId?: string | null,
   defaultAssigneeTeamId?: string | null,
 ) {
-  const [existingBoard] = await db
-    .select()
-    .from(boardTable)
-    .where(
-      and(eq(boardTable.id, id), eq(boardTable.organizationId, organizationId)),
-    );
+  const [existingBoard] = await runSql(findBoard(id, organizationId));
 
   const isBoardExisting = Boolean(existingBoard);
 
@@ -33,22 +31,33 @@ async function updateBoard(
     });
   }
 
-  const [updatedOrganization] = await db
-    .update(boardTable)
-    .set({
-      name,
-      icon,
-      slug,
-      description,
-      isPublic,
-      ...(subtaskDepthLimit === undefined ? {} : { subtaskDepthLimit }),
-      ...(taskStatusOrder === undefined ? {} : { taskStatusOrder }),
-      ...(backlogStatusOrder === undefined ? {} : { backlogStatusOrder }),
-      ...(defaultAssigneeId === undefined ? {} : { defaultAssigneeId }),
-      ...(defaultAssigneeTeamId === undefined ? {} : { defaultAssigneeTeamId }),
-    })
-    .where(eq(boardTable.id, id))
-    .returning();
+  const [updatedOrganization] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<BoardRow>`UPDATE board SET ${sql.update({
+        name,
+        icon,
+        slug,
+        description,
+        is_public: isPublic,
+        ...(subtaskDepthLimit === undefined
+          ? {}
+          : { subtask_depth_limit: subtaskDepthLimit }),
+        ...(taskStatusOrder === undefined
+          ? {}
+          : { task_status_order: PgTypes.jsonb(taskStatusOrder) }),
+        ...(backlogStatusOrder === undefined
+          ? {}
+          : { backlog_status_order: PgTypes.jsonb(backlogStatusOrder) }),
+        ...(defaultAssigneeId === undefined
+          ? {}
+          : { default_assignee_id: defaultAssigneeId }),
+        ...(defaultAssigneeTeamId === undefined
+          ? {}
+          : { default_assignee_team_id: defaultAssigneeTeamId }),
+      })} WHERE id = ${id} RETURNING ${sql.literal(BOARD)}`,
+    ),
+  );
 
   return updatedOrganization;
 }
