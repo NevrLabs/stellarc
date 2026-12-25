@@ -156,7 +156,7 @@ afterAll(async () => {
 test("K1 board + column + label endpoints: native ≡ legacy for an instance admin", async () => {
 	const rows = await runParity(nativeBase, legacyBase, adminCookie, org);
 	expect(rows.filter((r) => !r.ok)).toEqual([]);
-	expect(rows.length).toBe(46);
+	expect(rows.length).toBe(48);
 }, 60_000);
 
 test("K2 board + column + label endpoints: native ≡ legacy for a plain member (permission paths)", async () => {
@@ -474,10 +474,33 @@ test("K6 native writes: UTC whatever the session's zone, all or nothing, in thei
 		{ id: "col-c", position: 0 },
 	] as never);
 
+	// A board and its columns: the last column fails, so there is no board.
+	await pg`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+		AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`;
+	await pg`CREATE TRIGGER refuse BEFORE INSERT ON "column"
+		FOR EACH ROW WHEN (NEW.slug = 'done') EXECUTE FUNCTION refuse()`;
+	const half = await call("POST", "/api/board", {
+		name: "half",
+		organizationId: org,
+		icon: "Box",
+		slug: "half",
+	});
+	await pg`DROP TRIGGER refuse ON "column"`;
+	expect(half.status).toBe(500);
+	expect(await pg`SELECT 1 FROM board WHERE slug = 'half'`).toHaveLength(0);
+
 	const labels = async () =>
 		(await pg`SELECT id, name FROM label WHERE id LIKE 'l-%' ORDER BY id`).map(
 			(l) => `${l.id}=${l.name}`,
 		);
+	const untouched = await labels();
+	// The label on the task may not take a name that the task has already.
+	const taken = await call("PUT", "/api/label/l-org", {
+		name: "else",
+		color: "#2",
+	});
+	expect(taken.status).toBe(500);
+	expect(await labels()).toEqual(untouched);
 	await call("PUT", "/api/label/l-org", { name: "renamed", color: "#2" });
 	expect(await labels()).toEqual([
 		"l-name=else",
@@ -487,7 +510,30 @@ test("K6 native writes: UTC whatever the session's zone, all or nothing, in thei
 	]);
 	expect(await age("label", "updated_at", "l-task")).toBeLessThan(60);
 	await pg`UPDATE label SET name = 'renamed' WHERE id = 'l-other'`;
+	const { addConnection, removeConnection } = await import(
+		`${"../../packages/kaneo-legacy/src"}/ws/index.ts`
+	);
+	const told: string[] = [];
+	const watch = ["b-open", "c-open"].map((id) => ({
+		id,
+		conn: addConnection(
+			id,
+			{ send: (m: string) => told.push(`${id} ${JSON.parse(m).type}`) },
+			"o",
+			`o:${id}`,
+		),
+	}));
 	await call("DELETE", "/api/label/l-org");
+	for (
+		let i = 0;
+		i < 40 && !told.some((t) => t.endsWith("TASK_LABEL_UPDATED"));
+		i++
+	)
+		await Bun.sleep(50);
+	await Bun.sleep(200);
+	for (const { id, conn } of watch) removeConnection(id, conn);
+	const changed = told.filter((t) => t.endsWith("TASK_LABEL_UPDATED"));
+	expect([...new Set(changed)]).toEqual(["b-open TASK_LABEL_UPDATED"]);
 	expect(await labels()).toEqual(["l-name=else", "l-other=renamed"]);
 }, 30_000);
 

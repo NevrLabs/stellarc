@@ -233,10 +233,11 @@ try {
 		principal: string,
 		remaining: number,
 		state = "active",
+		connection = policy.connection,
 	) => {
 		const id = crypto.randomUUID();
 		await owner`INSERT INTO gw_model_share (id,org,principal,connection,expires_at,remaining,revoked,issued_by)
-			VALUES (${id},${org},${principal},${policy.connection},clock_timestamp() + ${state === "expired" ? -1 : 60} * interval '1 second',${remaining},${state === "revoked"},'operator')`;
+			VALUES (${id},${org},${principal},${connection},clock_timestamp() + ${state === "expired" ? -1 : 60} * interval '1 second',${remaining},${state === "revoked"},'operator')`;
 		return id;
 	};
 	const count = async () =>
@@ -256,6 +257,13 @@ try {
 	await seed("alpha", expired.principal, 1, "expired");
 	await seed("alpha", revoked.principal, 1, "revoked");
 	await seed("alpha", exhausted.principal, 0);
+	// Two shares that would do but for one thing: the route, or the org.
+	const elsewhere = await seed("alpha", unshared.principal, 1, "active", "x");
+	await seed("beta", unshared.principal, 1);
+	for (const share of [elsewhere, beta])
+		await assert.rejects(policy.revoke("operator", share), {
+			reason: "model_share_not_found",
+		});
 	const delegation = await store.delegate("operator", unshared.principal, {
 		actions: ["llm:stream"],
 		resource: "gateway",
