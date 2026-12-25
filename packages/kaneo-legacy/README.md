@@ -37,3 +37,13 @@ Local edits (keep minimal):
   Upstream's hook called a function it never imported, so the route could only
   answer 500. Turning it on needs a check that the user is not the last owner
   of an organization.
+- Requests that got more than they may, closed while their queries were
+  converted: a lookup id that differs between query and body is refused; nesting
+  a team takes `team: update`; the instance role is read from the database, not
+  from the session cookie; a banned person's API key does not work; an agent
+  lists its org only while it is a member; and the GitHub install callback links
+  only an installation that the person administers.
+- `flag/`: changing a flag type and resolving a flag ask for edit access to the
+  board (`access.ts`), and `GET /flag/mine` leaves out boards that the caller
+  may not see. Upstream checked neither. Creating, changing and deleting a flag
+  type also take `board: update`, like columns and the other board settings.

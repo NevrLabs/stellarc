@@ -1,9 +1,11 @@
-import { and, asc, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { taskTemplateTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
@@ -33,6 +35,20 @@ const dataSchema = v.object({
   dueDateOffset: v.optional(offsetSchema),
 });
 
+type TaskTemplateRow = {
+  id: string;
+  organizationId: string;
+  name: string;
+  data: v.InferOutput<typeof dataSchema>;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** The columns of `task_template` under the API's names, in its key order.
+ * A constant, so `sql.literal` may take it: nothing of a request is in it. */
+const TASK_TEMPLATE = `id, organization_id AS "organizationId", name, data,
+  created_at AS "createdAt", updated_at AS "updatedAt"`;
+
 const taskTemplate = new Hono<{ Variables: { userId: string } }>()
   .get(
     "/organization/:organizationId",
@@ -41,11 +57,14 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
     async (c) => {
       const { organizationId } = c.req.valid("param");
       return c.json(
-        await db
-          .select()
-          .from(taskTemplateTable)
-          .where(eq(taskTemplateTable.organizationId, organizationId))
-          .orderBy(asc(taskTemplateTable.name)),
+        await runSql(
+          Effect.flatMap(
+            SqlClient,
+            (sql) => sql<TaskTemplateRow>`
+              SELECT ${sql.literal(TASK_TEMPLATE)} FROM task_template
+              WHERE organization_id = ${organizationId} ORDER BY name`,
+          ),
+        ),
       );
     },
   )
@@ -63,10 +82,17 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
     requireOrganizationPermission({ organization: ["manage_settings"] }),
     async (c) => {
       const { organizationId } = c.req.valid("param");
-      const [created] = await db
-        .insert(taskTemplateTable)
-        .values({ organizationId, ...c.req.valid("json") })
-        .returning();
+      const { name, data } = c.req.valid("json");
+      const [created] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<TaskTemplateRow>`INSERT INTO task_template
+            (id, organization_id, name, data)
+            VALUES (${createId()}, ${organizationId}, ${name},
+              ${PgTypes.jsonb(data)})
+            RETURNING ${sql.literal(TASK_TEMPLATE)}`,
+        ),
+      );
       return c.json(created);
     },
   )
@@ -87,16 +113,18 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
     requireOrganizationPermission({ organization: ["manage_settings"] }),
     async (c) => {
       const { organizationId, id } = c.req.valid("param");
-      const [updated] = await db
-        .update(taskTemplateTable)
-        .set(c.req.valid("json"))
-        .where(
-          and(
-            eq(taskTemplateTable.id, id),
-            eq(taskTemplateTable.organizationId, organizationId),
-          ),
-        )
-        .returning();
+      const { name, data } = c.req.valid("json");
+      const [updated] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<TaskTemplateRow>`UPDATE task_template SET ${sql.update({
+            name,
+            data: PgTypes.jsonb(data),
+            updated_at: PgTypes.timestamp(new Date()),
+          })} WHERE id = ${id} AND organization_id = ${organizationId}
+            RETURNING ${sql.literal(TASK_TEMPLATE)}`,
+        ),
+      );
       return c.json(updated);
     },
   )
@@ -110,15 +138,14 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
     requireOrganizationPermission({ organization: ["manage_settings"] }),
     async (c) => {
       const { organizationId, id } = c.req.valid("param");
-      const [deleted] = await db
-        .delete(taskTemplateTable)
-        .where(
-          and(
-            eq(taskTemplateTable.id, id),
-            eq(taskTemplateTable.organizationId, organizationId),
-          ),
-        )
-        .returning();
+      const [deleted] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<TaskTemplateRow>`DELETE FROM task_template
+            WHERE id = ${id} AND organization_id = ${organizationId}
+            RETURNING ${sql.literal(TASK_TEMPLATE)}`,
+        ),
+      );
       return c.json(deleted);
     },
   );

@@ -1,12 +1,16 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { labelTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { LABEL, type LabelRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 
-function getLabelsByOrganizationId(organizationId: string) {
-  return db
-    .select()
-    .from(labelTable)
-    .where(eq(labelTable.organizationId, organizationId));
+async function getLabelsByOrganizationId(organizationId: string) {
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<LabelRow>`SELECT ${sql.literal(LABEL)} FROM label
+        WHERE organization_id = ${organizationId}`,
+    ),
+  );
 }
 
 export default getLabelsByOrganizationId;

@@ -1,10 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { auth } from "../auth";
-import db from "../database";
-import { organizationGithubInstallationTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { getGithubApp } from "../plugins/github/utils/github-app";
+import { hasOrganizationPermission } from "../utils/require-organization-permission";
+import { listAdministeredInstallations } from "./controllers/list-administered-installations";
+import { INSTALLATION, type InstallationRow } from "./rows";
 
 const MAX_STATE_AGE_MS = 5 * 60 * 1000;
 
@@ -80,33 +86,26 @@ export async function saveOrganizationInstallation(
     type?: string;
     avatar_url?: string;
   };
-  const [saved] = await db
-    .insert(organizationGithubInstallationTable)
-    .values({
-      organizationId,
-      installationId,
-      accountId: account.id,
-      accountLogin: account.login,
-      accountType: account.type ?? "Unknown",
-      accountAvatarUrl: account.avatar_url ?? null,
-      repositorySelection: installation.repository_selection,
-      permissions: installation.permissions,
-    })
-    .onConflictDoUpdate({
-      target: [
-        organizationGithubInstallationTable.organizationId,
-        organizationGithubInstallationTable.installationId,
-      ],
-      set: {
-        accountLogin: account.login,
-        accountType: account.type ?? "Unknown",
-        accountAvatarUrl: account.avatar_url ?? null,
-        repositorySelection: installation.repository_selection,
-        permissions: installation.permissions,
-        updatedAt: new Date(),
-      },
-    })
-    .returning();
+  const [saved] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<InstallationRow>`INSERT INTO organization_github_installation
+          (id, organization_id, installation_id, account_id, account_login,
+            account_type, account_avatar_url, repository_selection, permissions)
+        VALUES (${createId()}, ${organizationId}, ${installationId},
+          ${account.id}, ${account.login}, ${account.type ?? "Unknown"},
+          ${account.avatar_url ?? null}, ${installation.repository_selection},
+          ${PgTypes.jsonb(installation.permissions)})
+        ON CONFLICT (organization_id, installation_id) DO UPDATE SET
+          account_login = excluded.account_login,
+          account_type = excluded.account_type,
+          account_avatar_url = excluded.account_avatar_url,
+          repository_selection = excluded.repository_selection,
+          permissions = excluded.permissions,
+          updated_at = ${PgTypes.timestamp(new Date())}
+        RETURNING ${sql.literal(INSTALLATION)}`,
+    ),
+  );
   return saved;
 }
 
@@ -135,7 +134,21 @@ export async function handleOrganizationGithubInstallCallback(c: Context) {
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session?.user || session.user.id !== state.userId)
     return connectionsRedirect(state.organizationId, "failed");
+  // The state proves who started and for which organization, minutes ago; the
+  // installation number is whatever the address says. Both are checked here as
+  // POST / does, or anyone with a state could link somebody else's.
+  c.set("userId", state.userId);
+  c.set("organizationId", state.organizationId);
   try {
+    if (
+      !(await hasOrganizationPermission(c, {
+        organization: ["manage_connections"],
+      })) ||
+      !(await listAdministeredInstallations(state)).some(
+        (installation) => installation.id === installationId,
+      )
+    )
+      return connectionsRedirect(state.organizationId, "failed");
     await saveOrganizationInstallation(state.organizationId, installationId);
     return connectionsRedirect(state.organizationId, "connected");
   } catch {

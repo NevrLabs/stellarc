@@ -1,11 +1,6 @@
-import { asc, eq } from "drizzle-orm";
-import db from "../database";
-import {
-  boardKeyAliasTable,
-  boardTable,
-  organizationSlugAliasTable,
-  organizationTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 
 export type IdentityAliasInventory = {
   organization: { currentSlug: string; aliases: string[] };
@@ -62,41 +57,45 @@ export async function listIdentityAliases(
 
 export const databaseIdentityAliasRepository: IdentityAliasRepository = {
   async findOrganization(id) {
-    const [organization] = await db
-      .select({ id: organizationTable.id, slug: organizationTable.slug })
-      .from(organizationTable)
-      .where(eq(organizationTable.id, id))
-      .limit(1);
+    const [organization] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string; slug: string }>`
+          SELECT id, slug FROM organization WHERE id = ${id} LIMIT 1`,
+      ),
+    );
     return organization ?? null;
   },
   async listOrganizationAliases(id) {
-    const rows = await db
-      .select({ slug: organizationSlugAliasTable.slug })
-      .from(organizationSlugAliasTable)
-      .where(eq(organizationSlugAliasTable.organizationId, id))
-      .orderBy(asc(organizationSlugAliasTable.slug));
+    const rows = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ slug: string }>`SELECT slug FROM organization_slug_alias
+          WHERE organization_id = ${id} ORDER BY slug`,
+      ),
+    );
     return rows.map((row) => row.slug);
   },
   async listBoards(id) {
-    const rows = await db
-      .select({
-        id: boardTable.id,
-        name: boardTable.name,
-        key: boardTable.slug,
-      })
-      .from(boardTable)
-      .where(eq(boardTable.organizationId, id))
-      .orderBy(asc(boardTable.name));
-    return rows;
+    const rows = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string; name: string; key: string }>`
+          SELECT id, name, slug AS key FROM board
+          WHERE organization_id = ${id} ORDER BY name`,
+      ),
+    );
+    return [...rows];
   },
   async listBoardAliases(id) {
-    return db
-      .select({
-        boardId: boardKeyAliasTable.boardId,
-        key: boardKeyAliasTable.key,
-      })
-      .from(boardKeyAliasTable)
-      .where(eq(boardKeyAliasTable.organizationId, id))
-      .orderBy(asc(boardKeyAliasTable.key));
+    const rows = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ boardId: string; key: string }>`
+          SELECT board_id AS "boardId", key FROM board_key_alias
+          WHERE organization_id = ${id} ORDER BY key`,
+      ),
+    );
+    return [...rows];
   },
 };

@@ -1,8 +1,10 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import db from "../../database";
-import { boardTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { listAccessibleResourceIds } from "../../resource-access";
 import { isClosedStatus } from "../../task/status-taxonomy";
+import { withTasks } from "../queries";
 
 async function getBoards(
   organizationId: string,
@@ -10,27 +12,23 @@ async function getBoards(
   includeArchived = false,
   teamId?: string | null,
 ) {
-  const boards = await db.query.boardTable.findMany({
-    where: includeArchived
-      ? eq(boardTable.organizationId, organizationId)
-      : and(
-          eq(boardTable.organizationId, organizationId),
-          isNull(boardTable.archivedAt),
-        ),
-    /*
-      KFL-190: archived boards rank LAST. `(archived_at is not null)` sorts
-      false (active) before true (archived) ascending, so archiving a board
-      demotes it without hiding it, and `createdAt` keeps a stable order
-      within each group.
-    */
-    orderBy: [
-      sql`(${boardTable.archivedAt} is not null)`,
-      asc(boardTable.createdAt),
-    ],
-    with: {
-      tasks: true,
-    },
-  });
+  /*
+    KFL-190: archived boards rank LAST. `(archived_at IS NOT NULL)` sorts
+    false (active) before true (archived) ascending, so archiving a board
+    demotes it without hiding it, and `created_at` keeps a stable order
+    within each group.
+  */
+  const boards = await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* withTasks(
+        yield* sql<BoardRow>`SELECT ${sql.literal(BOARD)} FROM board
+          WHERE organization_id = ${organizationId}
+            ${includeArchived ? sql`` : sql`AND archived_at IS NULL`}
+          ORDER BY (archived_at IS NOT NULL), created_at`,
+      );
+    }),
+  );
 
   const accessibleIds = new Set(
     await listAccessibleResourceIds({

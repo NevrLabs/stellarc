@@ -1,18 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { findBoard, withTasks } from "../queries";
 
 async function getBoard(id: string, organizationId: string) {
-  const board = await db.query.boardTable.findFirst({
-    where: and(
-      eq(boardTable.id, id),
-      eq(boardTable.organizationId, organizationId),
-    ),
-    with: {
-      tasks: true,
-    },
-  });
+  const [board] = await runSql(
+    Effect.flatMap(findBoard(id, organizationId), withTasks),
+  );
 
   if (!board) {
     throw new HTTPException(404, {

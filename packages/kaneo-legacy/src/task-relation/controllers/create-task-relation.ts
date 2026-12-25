@@ -1,17 +1,32 @@
-import { and, eq, or } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  taskRelationTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
+import { TASK_RELATION, type TaskRelationRow } from "../rows";
 import {
   clampSubtaskDepthLimit,
   exceedsSubtaskDepthLimit,
+  type SubtaskEdge,
   subtaskDepthLimitMessage,
 } from "./subtask-depth";
+
+async function findTaskOfOrganization(taskId: string, organizationId: string) {
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; boardId: string }>`
+        SELECT task.id, task.board_id AS "boardId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId}
+          AND board.organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
+  return task;
+}
 
 async function createTaskRelation({
   sourceTaskId,
@@ -32,65 +47,51 @@ async function createTaskRelation({
     });
   }
 
-  const [sourceTask] = await db
-    .select({
-      id: taskTable.id,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(taskTable.id, sourceTaskId),
-        eq(boardTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const sourceTask = await findTaskOfOrganization(sourceTaskId, organizationId);
 
   if (!sourceTask) {
     throw new HTTPException(404, { message: "Source task not found" });
   }
 
-  const [targetTask] = await db
-    .select({
-      id: taskTable.id,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(taskTable.id, targetTaskId),
-        eq(boardTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const targetTask = await findTaskOfOrganization(targetTaskId, organizationId);
 
   if (!targetTask) {
     throw new HTTPException(404, { message: "Target task not found" });
   }
 
-  const existing = await db
-    .select({ id: taskRelationTable.id })
-    .from(taskRelationTable)
-    .where(
-      and(
-        eq(taskRelationTable.relationType, relationType),
-        or(
-          and(
-            eq(taskRelationTable.sourceTaskId, sourceTaskId),
-            eq(taskRelationTable.targetTaskId, targetTaskId),
-          ),
-          and(
-            eq(taskRelationTable.sourceTaskId, targetTaskId),
-            eq(taskRelationTable.targetTaskId, sourceTaskId),
-          ),
-        ),
-      ),
-    )
-    .limit(1);
+  // Both tasks must be ones the user can see, and one of them on a board that
+  // they may change: a parent on a board one only reads is fine.
+  const privilegeOn = (boardId: string) =>
+    getResourcePrivilege({
+      organizationId,
+      resourceType: "board",
+      resourceId: boardId,
+      userId,
+    });
+  const onSource = await privilegeOn(sourceTask.boardId);
+  const onTarget = await privilegeOn(targetTask.boardId);
+  if (!privilegeAllows(onSource, "view")) {
+    throw new HTTPException(404, { message: "Source task not found" });
+  }
+  if (!privilegeAllows(onTarget, "view")) {
+    throw new HTTPException(404, { message: "Target task not found" });
+  }
+  if (!privilegeAllows(onSource, "edit") && !privilegeAllows(onTarget, "edit")) {
+    throw new HTTPException(404, { message: "Board not found" });
+  }
+
+  const existing = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM task_relation
+        WHERE relation_type = ${relationType}
+          AND ((source_task_id = ${sourceTaskId}
+              AND target_task_id = ${targetTaskId})
+            OR (source_task_id = ${targetTaskId}
+              AND target_task_id = ${sourceTaskId}))
+        LIMIT 1`,
+    ),
+  );
 
   if (existing.length > 0) {
     throw new HTTPException(409, {
@@ -102,25 +103,29 @@ async function createTaskRelation({
     // Depth is a per-board setting (1..4). Walk the existing subtask graph for
     // the source's board and reject the link when the resulting chain would be
     // deeper than the board allows.
-    const [board] = await db
-      .select({ subtaskDepthLimit: boardTable.subtaskDepthLimit })
-      .from(boardTable)
-      .where(eq(boardTable.id, sourceTask.boardId))
-      .limit(1);
+    const [board] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ subtaskDepthLimit: number }>`
+          SELECT subtask_depth_limit AS "subtaskDepthLimit" FROM board
+          WHERE id = ${sourceTask.boardId} LIMIT 1`,
+      ),
+    );
 
     const depthLimit = clampSubtaskDepthLimit(board?.subtaskDepthLimit);
 
-    const edges = await db
-      .select({
-        sourceTaskId: taskRelationTable.sourceTaskId,
-        targetTaskId: taskRelationTable.targetTaskId,
-      })
-      .from(taskRelationTable)
-      .where(eq(taskRelationTable.relationType, "subtask"));
+    const edges = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<SubtaskEdge>`SELECT source_task_id AS "sourceTaskId",
+            target_task_id AS "targetTaskId"
+          FROM task_relation WHERE relation_type = 'subtask'`,
+      ),
+    );
 
     if (
       exceedsSubtaskDepthLimit({
-        edges,
+        edges: [...edges],
         sourceTaskId,
         targetTaskId,
         depthLimit,
@@ -132,14 +137,16 @@ async function createTaskRelation({
     }
   }
 
-  const [relation] = await db
-    .insert(taskRelationTable)
-    .values({
-      sourceTaskId,
-      targetTaskId,
-      relationType,
-    })
-    .returning();
+  const [relation] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRelationRow>`INSERT INTO task_relation
+        (id, source_task_id, target_task_id, relation_type)
+        VALUES (${createId()}, ${sourceTaskId}, ${targetTaskId},
+          ${relationType})
+        RETURNING ${sql.literal(TASK_RELATION)}`,
+    ),
+  );
 
   if (!relation) {
     throw new HTTPException(500, {

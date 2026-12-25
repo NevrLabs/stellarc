@@ -1,10 +1,10 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { boardTable, taskRelationTable, taskTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import { validateOrganizationAccess } from "../utils/validate-organization-access";
@@ -21,10 +21,23 @@ const taskRelationSchema = v.object({
   createdAt: v.date(),
 });
 
+/** The organization that a task belongs to. */
+const findOrganization = (taskId: string) =>
+  runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ organizationId: string }>`
+        SELECT board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId} LIMIT 1`,
+    ),
+  );
+
 const taskRelation = new Hono<{
   Variables: {
     userId: string;
     organizationId: string;
+    apiKey?: { id: string };
   };
 }>()
   .get(
@@ -88,7 +101,11 @@ const taskRelation = new Hono<{
     organizationAccess.fromTaskId("taskId"),
     async (c) => {
       const { taskId } = c.req.valid("param");
-      const relations = await getTaskRelations(taskId, c.get("organizationId"));
+      const relations = await getTaskRelations(
+        taskId,
+        c.get("organizationId"),
+        c.get("userId"),
+      );
       return c.json(relations);
     },
   )
@@ -121,16 +138,15 @@ const taskRelation = new Hono<{
         throw new HTTPException(401, { message: "Unauthorized" });
       }
       const { sourceTaskId } = c.req.valid("json");
-      const [task] = await db
-        .select({ organizationId: boardTable.organizationId })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .where(eq(taskTable.id, sourceTaskId))
-        .limit(1);
+      const [task] = await findOrganization(sourceTaskId);
       if (!task) {
         throw new HTTPException(404, { message: "Source task not found" });
       }
-      await validateOrganizationAccess(userId, task.organizationId);
+      await validateOrganizationAccess(
+        userId,
+        task.organizationId,
+        c.get("apiKey")?.id,
+      );
       c.set("organizationId", task.organizationId);
       return next();
     },
@@ -170,24 +186,26 @@ const taskRelation = new Hono<{
         throw new HTTPException(401, { message: "Unauthorized" });
       }
       const { id } = c.req.valid("param");
-      const [rel] = await db
-        .select({ sourceTaskId: taskRelationTable.sourceTaskId })
-        .from(taskRelationTable)
-        .where(eq(taskRelationTable.id, id))
-        .limit(1);
+      const [rel] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ sourceTaskId: string }>`
+            SELECT source_task_id AS "sourceTaskId" FROM task_relation
+            WHERE id = ${id} LIMIT 1`,
+        ),
+      );
       if (!rel) {
         throw new HTTPException(404, { message: "Task relation not found" });
       }
-      const [task] = await db
-        .select({ organizationId: boardTable.organizationId })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .where(eq(taskTable.id, rel.sourceTaskId))
-        .limit(1);
+      const [task] = await findOrganization(rel.sourceTaskId);
       if (!task) {
         throw new HTTPException(404, { message: "Task not found" });
       }
-      await validateOrganizationAccess(userId, task.organizationId);
+      await validateOrganizationAccess(
+        userId,
+        task.organizationId,
+        c.get("apiKey")?.id,
+      );
       c.set("organizationId", task.organizationId);
       return next();
     },

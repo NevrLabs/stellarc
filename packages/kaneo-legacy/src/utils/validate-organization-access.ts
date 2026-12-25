@@ -1,6 +1,8 @@
-import { and, eq, or } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
+import { decided, RoleRow } from "./decided";
 
 export async function validateOrganizationAccess(
   userId: string,
@@ -8,20 +10,18 @@ export async function validateOrganizationAccess(
   apiKeyId?: string,
 ): Promise<void> {
   if (apiKeyId) {
-    const apiKey = await db
-      .select()
-      .from(schema.apikeyTable)
-      .where(
-        and(
-          eq(schema.apikeyTable.id, apiKeyId),
-          or(
-            eq(schema.apikeyTable.referenceId, userId),
-            eq(schema.apikeyTable.userId, userId),
-          ),
-          eq(schema.apikeyTable.enabled, true),
+    const apiKey = await runSql(
+      Effect.flatMap(SqlClient, (sql) =>
+        decided(
+          Schema.Struct({ metadata: Schema.NullOr(Schema.String) }),
+          sql`SELECT metadata FROM apikey
+            WHERE id = ${apiKeyId}
+              AND (reference_id = ${userId} OR user_id = ${userId})
+              AND enabled = true
+            LIMIT 1`,
         ),
-      )
-      .limit(1);
+      ),
+    );
 
     if (apiKey.length === 0) {
       throw new HTTPException(403, {
@@ -48,26 +48,27 @@ export async function validateOrganizationAccess(
     }
   }
 
-  const [user] = await db
-    .select({ role: schema.userTable.role })
-    .from(schema.userTable)
-    .where(eq(schema.userTable.id, userId))
-    .limit(1);
+  const [user] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        RoleRow,
+        sql`SELECT role FROM "user" WHERE id = ${userId} LIMIT 1`,
+      ),
+    ),
+  );
 
   if (user?.role === "admin") {
     return;
   }
 
-  const membership = await db
-    .select()
-    .from(schema.organizationMemberTable)
-    .where(
-      and(
-        eq(schema.organizationMemberTable.userId, userId),
-        eq(schema.organizationMemberTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const membership = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM organization_member
+        WHERE user_id = ${userId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
 
   if (membership.length === 0) {
     throw new HTTPException(403, {

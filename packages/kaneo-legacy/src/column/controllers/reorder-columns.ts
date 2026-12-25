@@ -1,18 +1,25 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { columnTable } from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { listColumns } from "../queries";
 
 async function reorderColumns(
   boardId: string,
   columns: Array<{ id: string; position: number }>,
 ) {
   for (const col of columns) {
-    const [updated] = await db
-      .update(columnTable)
-      .set({ position: col.position })
-      .where(and(eq(columnTable.id, col.id), eq(columnTable.boardId, boardId)))
-      .returning({ id: columnTable.id });
+    // `int4` refuses a fraction; a bare number would be rounded into the column.
+    const [updated] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`UPDATE "column"
+          SET position = ${PgTypes.int4(col.position)}, updated_at = ${now()}
+          WHERE id = ${col.id} AND board_id = ${boardId} RETURNING id`,
+      ),
+    );
 
     if (!updated) {
       throw new HTTPException(400, {
@@ -21,12 +28,7 @@ async function reorderColumns(
     }
   }
 
-  const updated = await db.query.columnTable.findMany({
-    where: eq(columnTable.boardId, boardId),
-    orderBy: (columns, { asc }) => [asc(columns.position)],
-  });
-
-  return updated;
+  return runSql(listColumns(boardId));
 }
 
 export default reorderColumns;

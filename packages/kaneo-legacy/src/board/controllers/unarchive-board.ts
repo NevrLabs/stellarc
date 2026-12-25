@@ -1,15 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable } from "../../database/schema";
+import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { findBoard } from "../queries";
 
 async function unarchiveBoard(id: string, organizationId: string) {
-  const [existingBoard] = await db
-    .select()
-    .from(boardTable)
-    .where(
-      and(eq(boardTable.id, id), eq(boardTable.organizationId, organizationId)),
-    );
+  const [existingBoard] = await runSql(findBoard(id, organizationId));
 
   if (!existingBoard) {
     throw new HTTPException(404, {
@@ -18,11 +15,14 @@ async function unarchiveBoard(id: string, organizationId: string) {
     });
   }
 
-  const [unarchivedBoard] = await db
-    .update(boardTable)
-    .set({ archivedAt: null })
-    .where(eq(boardTable.id, id))
-    .returning();
+  const [unarchivedBoard] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<BoardRow>`UPDATE board
+        SET archived_at = NULL
+        WHERE id = ${id} RETURNING ${sql.literal(BOARD)}`,
+    ),
+  );
 
   if (!unarchivedBoard) {
     throw new HTTPException(500, {

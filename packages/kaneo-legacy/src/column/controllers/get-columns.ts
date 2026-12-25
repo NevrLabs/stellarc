@@ -1,15 +1,8 @@
-import { asc, eq } from "drizzle-orm";
-import db from "../../database";
-import { columnTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { listColumns } from "../queries";
 
 async function getColumns(boardId: string) {
-  const columns = await db
-    .select()
-    .from(columnTable)
-    .where(eq(columnTable.boardId, boardId))
-    .orderBy(asc(columnTable.position));
-
-  return columns;
+  return runSql(listColumns(boardId));
 }
 
 export default getColumns;

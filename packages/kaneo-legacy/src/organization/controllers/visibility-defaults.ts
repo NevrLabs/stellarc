@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import * as v from "valibot";
-import db from "../../database";
-import { organizationTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import {
   RESOURCE_PRIVILEGES,
   RESOURCE_TYPES,
@@ -26,19 +26,19 @@ export type VisibilityDefaultsBody = v.InferOutput<
 >;
 
 export async function getVisibilityDefaults(organizationId: string) {
-  const [organization] = await db
-    .select({
-      defaultResourcePrivilege: organizationTable.defaultResourcePrivilege,
-    })
-    .from(organizationTable)
-    .where(eq(organizationTable.id, organizationId))
-    .limit(1);
+  const [organization] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ defaultResourcePrivilege: ResourcePrivilege }>`
+        SELECT default_resource_privilege AS "defaultResourcePrivilege"
+        FROM organization WHERE id = ${organizationId} LIMIT 1`,
+    ),
+  );
   if (!organization) {
     throw new HTTPException(404, { message: "Organization not found" });
   }
   return {
-    defaultResourcePrivilege:
-      organization.defaultResourcePrivilege as ResourcePrivilege,
+    defaultResourcePrivilege: organization.defaultResourcePrivilege,
     resourceTypes: RESOURCE_TYPES,
   };
 }
@@ -47,11 +47,14 @@ export async function updateVisibilityDefaults(
   organizationId: string,
   body: VisibilityDefaultsBody,
 ) {
-  const [updated] = await db
-    .update(organizationTable)
-    .set({ defaultResourcePrivilege: body.defaultResourcePrivilege })
-    .where(eq(organizationTable.id, organizationId))
-    .returning({ id: organizationTable.id });
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE organization
+        SET default_resource_privilege = ${body.defaultResourcePrivilege}
+        WHERE id = ${organizationId} RETURNING id`,
+    ),
+  );
   if (!updated) {
     throw new HTTPException(404, { message: "Organization not found" });
   }

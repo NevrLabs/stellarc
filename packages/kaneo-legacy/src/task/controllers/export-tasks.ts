@@ -1,12 +1,20 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, taskTable, userTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 
 async function exportTasks(boardId: string) {
-  const board = await db.query.boardTable.findFirst({
-    where: eq(boardTable.id, boardId),
-  });
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        name: string;
+        slug: string;
+        description: string | null;
+      }>`SELECT name, slug, description FROM board
+        WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!board) {
     throw new HTTPException(404, {
@@ -14,26 +22,25 @@ async function exportTasks(boardId: string) {
     });
   }
 
-  const tasks = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      number: taskTable.number,
-      description: taskTable.description,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      startDate: taskTable.startDate,
-      dueDate: taskTable.dueDate,
-      position: taskTable.position,
-      createdAt: taskTable.createdAt,
-      userId: taskTable.userId,
-      assigneeName: userTable.name,
-      assigneeId: userTable.id,
-    })
-    .from(taskTable)
-    .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-    .where(and(eq(taskTable.boardId, boardId), isNull(taskTable.deletedAt)))
-    .orderBy(taskTable.position);
+  const tasks = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        title: string;
+        description: string | null;
+        status: string;
+        priority: string | null;
+        startDate: Date | null;
+        dueDate: Date | null;
+        userId: string | null;
+      }>`SELECT title, description, status, priority,
+          start_date AS "startDate", due_date AS "dueDate",
+          assignee_id AS "userId"
+        FROM task
+        WHERE board_id = ${boardId} AND deleted_at IS NULL
+        ORDER BY position`,
+    ),
+  );
 
   return {
     board: {

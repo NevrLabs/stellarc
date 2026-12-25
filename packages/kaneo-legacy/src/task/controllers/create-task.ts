@@ -1,18 +1,19 @@
-import { and, eq, max } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
-import { parseMentionIds } from "../../utils/parse-mentions";
+import { TASK, type TaskRow } from "../rows";
 import { assertValidTaskStatus } from "../validate-task-fields";
-import { claimTaskNumber } from "./claim-task-numbers";
+import { claimNumbers } from "./claim-task-numbers";
 import ensureTaskFollowers from "./ensure-task-followers";
-import { notifyDescriptionMentions } from "./notify-description-mentions";
+import { findAssigneeName } from "./find-assignee-name";
+import { findColumnId } from "./find-task";
+import {
+  findMentionedMembers,
+  notifyDescriptionMentions,
+} from "./notify-description-mentions";
 
 async function createTask({
   boardId,
@@ -42,72 +43,87 @@ async function createTask({
 
   await assertValidTaskStatus(resolvedStatus, boardId);
 
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        organizationId: string;
+        defaultAssigneeId: string | null;
+        defaultAssigneeTeamId: string | null;
+      }>`SELECT organization_id AS "organizationId",
+          default_assignee_id AS "defaultAssigneeId",
+          default_assignee_team_id AS "defaultAssigneeTeamId"
+        FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
+  if (!board) {
+    throw new HTTPException(404, { message: "Board not found" });
+  }
+
+  await findAssigneeName({
+    userId,
+    teamId,
+    organizationId: board.organizationId,
+  });
+
   // Resolve the board's default assignee when the caller didn't pass one.
   // An explicit userId or teamId always wins; only absent values inherit.
   let effectiveUserId = userId;
   let effectiveTeamId = teamId;
   if (!effectiveUserId && !effectiveTeamId) {
-    const [board] = await db
-      .select({
-        defaultAssigneeId: boardTable.defaultAssigneeId,
-        defaultAssigneeTeamId: boardTable.defaultAssigneeTeamId,
-      })
-      .from(boardTable)
-      .where(eq(boardTable.id, boardId))
-      .limit(1);
-    effectiveUserId = board?.defaultAssigneeId ?? undefined;
-    effectiveTeamId = board?.defaultAssigneeTeamId ?? undefined;
+    effectiveUserId = board.defaultAssigneeId ?? undefined;
+    effectiveTeamId = board.defaultAssigneeTeamId ?? undefined;
   }
 
-  const [assignee] = await db
-    .select({ name: userTable.name })
-    .from(userTable)
-    .where(eq(userTable.id, effectiveUserId ?? ""));
-
-  const column = await db.query.columnTable.findFirst({
-    where: and(
-      eq(columnTable.boardId, boardId),
-      eq(columnTable.slug, resolvedStatus),
+  const [assignee] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ name: string }>`SELECT name FROM "user"
+        WHERE id = ${effectiveUserId ?? ""}`,
     ),
-  });
+  );
 
-  const [maxPositionResult] = await db
-    .select({ maxPosition: max(taskTable.position) })
-    .from(taskTable)
-    .where(
-      and(
-        eq(taskTable.boardId, boardId),
-        column?.id
-          ? eq(taskTable.columnId, column.id)
-          : eq(taskTable.status, resolvedStatus),
-      ),
-    );
+  const columnId = await findColumnId(boardId, resolvedStatus);
+
+  const [maxPositionResult] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ maxPosition: number | null }>`
+        SELECT max(position) AS "maxPosition" FROM task
+        WHERE board_id = ${boardId} AND ${
+          columnId
+            ? sql`column_id = ${columnId}`
+            : sql`status = ${resolvedStatus}`
+        }`,
+    ),
+  );
 
   const nextPosition = (maxPositionResult?.maxPosition ?? 0) + 1;
 
-  const createdTask = await db.transaction(async (tx) => {
-    const taskNumber = await claimTaskNumber(boardId, tx);
-
-    const [task] = await tx
-      .insert(taskTable)
-      .values({
-        boardId,
-        userId: effectiveUserId || null,
-        teamId: effectiveTeamId || null,
-        title: title || "",
-        status: resolvedStatus,
-        columnId: column?.id ?? null,
-        startDate: startDate || null,
-        dueDate: dueDate || null,
-        description: description || "",
-        priority: resolvedPriority,
-        number: taskNumber,
-        position: nextPosition,
-      })
-      .returning();
-
-    return task;
-  });
+  const [createdTask] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const taskNumber = yield* claimNumbers(boardId, 1);
+          return yield* sql<TaskRow>`INSERT INTO task ${sql.insert({
+            id: createId(),
+            board_id: boardId,
+            assignee_id: effectiveUserId || null,
+            team_assignee_id: effectiveTeamId || null,
+            title: title || "",
+            status: resolvedStatus,
+            column_id: columnId,
+            start_date: startDate?.toISOString() ?? null,
+            due_date: dueDate?.toISOString() ?? null,
+            description: description || "",
+            priority: resolvedPriority,
+            number: taskNumber,
+            position: nextPosition,
+          })} RETURNING ${sql.literal(TASK)}`;
+        }),
+      ),
+    ),
+  );
 
   if (!createdTask) {
     throw new HTTPException(500, {
@@ -121,23 +137,22 @@ async function createTask({
     description afterwards did. Same helper as the edit path so the two cannot
     drift again.
   */
-  const mentionedIds = parseMentionIds(createdTask.description);
+  const mentionedIds = await findMentionedMembers(
+    createdTask.description,
+    board.organizationId,
+  );
   await ensureTaskFollowers({
     taskId: createdTask.id,
     userIds: [currentUserId, effectiveUserId, ...mentionedIds],
   });
   if (mentionedIds.length > 0) {
-    const [creator] = await db
-      .select({ name: userTable.name })
-      .from(userTable)
-      .where(eq(userTable.id, currentUserId))
-      .limit(1);
-    const [taskBoard] = await db
-      .select({ organizationId: boardTable.organizationId })
-      .from(boardTable)
-      .where(eq(boardTable.id, createdTask.boardId))
-      .limit(1);
-
+    const [creator] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ name: string }>`SELECT name FROM "user"
+          WHERE id = ${currentUserId} LIMIT 1`,
+      ),
+    );
     await notifyDescriptionMentions({
       description: createdTask.description,
       actorId: currentUserId,
@@ -145,7 +160,7 @@ async function createTask({
       taskTitle: createdTask.title,
       actorName: creator?.name ?? null,
       boardId: createdTask.boardId,
-      organizationId: taskBoard?.organizationId ?? null,
+      organizationId: board.organizationId,
     });
   }
 

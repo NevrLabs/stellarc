@@ -1,15 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver } from "hono-openapi";
 import * as v from "valibot";
 import { auth } from "../auth";
-import db from "../database";
-import {
-  githubDelegationStateTable,
-  githubUserGrantTable,
-} from "../database/schema";
+import { runSql } from "../database/effect-sql";
 
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -74,9 +73,10 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function getExpiry(value: unknown): Date | null {
+/** As UTC text, so that PostgreSQL refuses a year it cannot store. */
+function getExpiry(value: unknown): string | null {
   return typeof value === "number" && Number.isFinite(value)
-    ? new Date(Date.now() + value * 1000)
+    ? new Date(Date.now() + value * 1000).toISOString()
     : null;
 }
 
@@ -117,18 +117,39 @@ async function currentSession(request: Request) {
   return result;
 }
 
+type GitHubGrant = {
+  id: string;
+  githubLogin: string;
+  accessToken: string;
+  refreshToken: string | null;
+  accessTokenExpiresAt: Date | null;
+  refreshTokenExpiresAt: Date | null;
+  scope: string | null;
+};
+
+/** The person's own grant for acting as them on GitHub. */
+async function delegationGrant(
+  userId: string,
+): Promise<GitHubGrant | undefined> {
+  const [grant] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<GitHubGrant>`
+        SELECT id, github_login AS "githubLogin", access_token AS "accessToken",
+          refresh_token AS "refreshToken",
+          access_token_expires_at AS "accessTokenExpiresAt",
+          refresh_token_expires_at AS "refreshTokenExpiresAt", scope
+        FROM github_user_grant
+        WHERE user_id = ${userId} AND provider_id = ${PROVIDER_ID}
+        LIMIT 1`,
+    ),
+  );
+  return grant;
+}
+
 /** Refresh an expiring GitHub OAuth App user token when GitHub issued one. */
 export async function refreshGitHubDelegationGrant(userId: string) {
-  const [grant] = await db
-    .select()
-    .from(githubUserGrantTable)
-    .where(
-      and(
-        eq(githubUserGrantTable.userId, userId),
-        eq(githubUserGrantTable.providerId, PROVIDER_ID),
-      ),
-    )
-    .limit(1);
+  const grant = await delegationGrant(userId);
   if (!grant?.refreshToken) {
     throw new HTTPException(409, {
       message: "This GitHub grant is not refreshable",
@@ -153,21 +174,26 @@ export async function refreshGitHubDelegationGrant(userId: string) {
   if (!response.ok || typeof tokens.access_token !== "string") {
     throw new HTTPException(502, { message: "GitHub token refresh failed" });
   }
-  const [updated] = await db
-    .update(githubUserGrantTable)
-    .set({
-      accessToken: tokens.access_token,
-      refreshToken:
-        typeof tokens.refresh_token === "string"
-          ? tokens.refresh_token
-          : grant.refreshToken,
-      accessTokenExpiresAt: getExpiry(tokens.expires_in),
-      refreshTokenExpiresAt: getExpiry(tokens.refresh_token_expires_in),
-      scope: typeof tokens.scope === "string" ? tokens.scope : grant.scope,
-      updatedAt: new Date(),
-    })
-    .where(eq(githubUserGrantTable.id, grant.id))
-    .returning();
+  const refreshToken =
+    typeof tokens.refresh_token === "string"
+      ? tokens.refresh_token
+      : grant.refreshToken;
+  const scope = typeof tokens.scope === "string" ? tokens.scope : grant.scope;
+  const accessExpiry = getExpiry(tokens.expires_in);
+  const refreshExpiry = getExpiry(tokens.refresh_token_expires_in);
+  const accessToken = tokens.access_token;
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ accessToken: string }>`UPDATE github_user_grant
+        SET access_token = ${accessToken}, refresh_token = ${refreshToken},
+          access_token_expires_at = ${accessExpiry},
+          refresh_token_expires_at = ${refreshExpiry}, scope = ${scope},
+          updated_at = ${PgTypes.timestamp(new Date())}
+        WHERE id = ${grant.id}
+        RETURNING access_token AS "accessToken"`,
+    ),
+  );
   return updated;
 }
 
@@ -187,16 +213,7 @@ export async function refreshGitHubDelegationGrant(userId: string) {
 export async function getUsableDelegatedToken(
   userId: string,
 ): Promise<string | null> {
-  const [grant] = await db
-    .select()
-    .from(githubUserGrantTable)
-    .where(
-      and(
-        eq(githubUserGrantTable.userId, userId),
-        eq(githubUserGrantTable.providerId, PROVIDER_ID),
-      ),
-    )
-    .limit(1);
+  const grant = await delegationGrant(userId);
   if (!grant?.accessToken) return null;
 
   // Refresh slightly early so a token cannot expire mid-request.
@@ -228,17 +245,17 @@ export async function handleGitHubDelegationCallback(c: Context) {
     return clientRedirect("failed");
   }
 
-  const [pending] = await db
-    .delete(githubDelegationStateTable)
-    .where(
-      and(
-        eq(githubDelegationStateTable.stateHash, sha256(state)),
-        eq(githubDelegationStateTable.userId, session.user.id),
-        eq(githubDelegationStateTable.sessionId, session.session.id),
-        gt(githubDelegationStateTable.expiresAt, new Date()),
-      ),
-    )
-    .returning();
+  const { user, session: current } = session;
+  const [pending] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM github_delegation_state
+        WHERE state_hash = ${sha256(state)} AND user_id = ${user.id}
+          AND session_id = ${current.id}
+          AND expires_at > ${PgTypes.timestamp(new Date())}
+        RETURNING id`,
+    ),
+  );
   if (!pending) return clientRedirect("failed");
 
   try {
@@ -298,38 +315,34 @@ export async function handleGitHubDelegationCallback(c: Context) {
       throw new Error("GitHub identity lookup failed");
     }
 
-    await db
-      .insert(githubUserGrantTable)
-      .values({
-        userId: session.user.id,
-        providerId: PROVIDER_ID,
-        githubUserId: String(identity.id),
-        githubLogin: identity.login,
-        accessToken: tokens.access_token,
-        refreshToken:
-          typeof tokens.refresh_token === "string"
-            ? tokens.refresh_token
-            : null,
-        accessTokenExpiresAt: getExpiry(tokens.expires_in),
-        refreshTokenExpiresAt: getExpiry(tokens.refresh_token_expires_in),
-        scope: typeof tokens.scope === "string" ? tokens.scope : null,
-      })
-      .onConflictDoUpdate({
-        target: [githubUserGrantTable.userId, githubUserGrantTable.providerId],
-        set: {
-          githubUserId: String(identity.id),
-          githubLogin: identity.login,
-          accessToken: tokens.access_token,
-          refreshToken:
-            typeof tokens.refresh_token === "string"
-              ? tokens.refresh_token
-              : null,
-          accessTokenExpiresAt: getExpiry(tokens.expires_in),
-          refreshTokenExpiresAt: getExpiry(tokens.refresh_token_expires_in),
-          scope: typeof tokens.scope === "string" ? tokens.scope : null,
-          updatedAt: new Date(),
-        },
-      });
+    const accessToken = tokens.access_token;
+    const githubUserId = String(identity.id);
+    const githubLogin = identity.login;
+    const refreshToken =
+      typeof tokens.refresh_token === "string" ? tokens.refresh_token : null;
+    const accessExpiry = getExpiry(tokens.expires_in);
+    const refreshExpiry = getExpiry(tokens.refresh_token_expires_in);
+    const scope = typeof tokens.scope === "string" ? tokens.scope : null;
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`INSERT INTO github_user_grant (id, user_id, provider_id,
+            github_user_id, github_login, access_token, refresh_token,
+            access_token_expires_at, refresh_token_expires_at, scope)
+          VALUES (${createId()}, ${user.id}, ${PROVIDER_ID}, ${githubUserId},
+            ${githubLogin}, ${accessToken}, ${refreshToken}, ${accessExpiry},
+            ${refreshExpiry}, ${scope})
+          ON CONFLICT (user_id, provider_id) DO UPDATE SET
+            github_user_id = excluded.github_user_id,
+            github_login = excluded.github_login,
+            access_token = excluded.access_token,
+            refresh_token = excluded.refresh_token,
+            access_token_expires_at = excluded.access_token_expires_at,
+            refresh_token_expires_at = excluded.refresh_token_expires_at,
+            scope = excluded.scope,
+            updated_at = ${PgTypes.timestamp(new Date())}`,
+      ),
+    );
     return clientRedirect("connected");
   } catch (error) {
     console.error("GitHub delegation callback failed", error);
@@ -361,16 +374,23 @@ const githubDelegation = new Hono<{
           message: "A browser session is required",
         });
       const state = randomBytes(32).toString("base64url");
-      const now = new Date();
-      await db
-        .delete(githubDelegationStateTable)
-        .where(eq(githubDelegationStateTable.userId, userId));
-      await db.insert(githubDelegationStateTable).values({
-        userId,
-        sessionId,
-        stateHash: sha256(state),
-        expiresAt: new Date(now.getTime() + STATE_TTL_MS),
-      });
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM github_delegation_state
+            WHERE user_id = ${userId}`,
+        ),
+      );
+      const expiresAt = new Date(Date.now() + STATE_TTL_MS);
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`INSERT INTO github_delegation_state
+              (id, user_id, session_id, state_hash, expires_at)
+            VALUES (${createId()}, ${userId}, ${sessionId}, ${sha256(state)},
+              ${PgTypes.timestamp(expiresAt)})`,
+        ),
+      );
       const url = new URL(GITHUB_AUTHORIZE_URL);
       url.searchParams.set("client_id", clientId);
       url.searchParams.set("redirect_uri", callbackUrl());
@@ -400,16 +420,7 @@ const githubDelegation = new Hono<{
       },
     }),
     async (c) => {
-      const [grant] = await db
-        .select()
-        .from(githubUserGrantTable)
-        .where(
-          and(
-            eq(githubUserGrantTable.userId, c.get("userId")),
-            eq(githubUserGrantTable.providerId, PROVIDER_ID),
-          ),
-        )
-        .limit(1);
+      const grant = await delegationGrant(c.get("userId"));
       return c.json({
         connected: Boolean(grant),
         githubLogin: grant?.githubLogin ?? null,
@@ -448,19 +459,18 @@ const githubDelegation = new Hono<{
       responses: { 204: { description: "Delegation removed" } },
     }),
     async (c) => {
-      const condition = and(
-        eq(githubUserGrantTable.userId, c.get("userId")),
-        eq(githubUserGrantTable.providerId, PROVIDER_ID),
-      );
-      const [grant] = await db
-        .select({ accessToken: githubUserGrantTable.accessToken })
-        .from(githubUserGrantTable)
-        .where(condition)
-        .limit(1);
+      const userId = c.get("userId");
+      const grant = await delegationGrant(userId);
       if (grant?.accessToken) {
         await revokeGitHubDelegationToken(grant.accessToken);
       }
-      await db.delete(githubUserGrantTable).where(condition);
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM github_user_grant
+            WHERE user_id = ${userId} AND provider_id = ${PROVIDER_ID}`,
+        ),
+      );
       return c.body(null, 204);
     },
   );

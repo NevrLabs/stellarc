@@ -1,15 +1,12 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import {
-  assetTable,
-  boardTable,
-  organizationTable,
-  taskTable,
-} from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { getTaskRepoItemLinks } from "../repo/controllers/repo-task-links";
 import { taskSchema } from "../schemas";
 import {
@@ -21,7 +18,10 @@ import {
 import { normalizeApiServerUrl } from "../utils/openapi-spec";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
-import bulkUpdateTasks from "./controllers/bulk-update-tasks";
+import { onVisibleBoards, requireBoardsEdit } from "./board-access";
+import bulkUpdateTasks, {
+  type BulkOperation,
+} from "./controllers/bulk-update-tasks";
 import createTask from "./controllers/create-task";
 import deleteTask from "./controllers/delete-task";
 import exportTasks from "./controllers/export-tasks";
@@ -47,9 +47,40 @@ import updateTaskStatus from "./controllers/update-task-status";
 import updateTaskTitle from "./controllers/update-task-title";
 import { VALID_PRIORITIES } from "./validate-task-fields";
 
+/** What the route for one task, or one label, asks for the same change. */
+const BULK_PERMISSIONS: Record<BulkOperation, Record<string, string[]>> = {
+  updateStatus: { task: ["update"] },
+  updatePriority: { task: ["update"] },
+  updateDueDate: { task: ["update"] },
+  archive: { task: ["update"] },
+  unarchive: { task: ["update"] },
+  updateAssignee: { task: ["assign"] },
+  updateTeam: { task: ["assign"] },
+  delete: { task: ["delete"] },
+  addLabel: { label: ["update"] },
+  removeLabel: { label: ["update"] },
+};
+
+/** Where the images of a task belong. */
+const findUploadContext = (taskId: string) =>
+  runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        taskId: string;
+        boardId: string;
+        organizationId: string;
+      }>`SELECT task.id AS "taskId", task.board_id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId} LIMIT 1`,
+    ),
+  );
+
 const task = new Hono<{
   Variables: {
     userId: string;
+    organizationId: string;
   };
 }>()
   .get(
@@ -58,25 +89,27 @@ const task = new Hono<{
     organizationAccess.fromParam("organizationId"),
     async (c) => {
       const { organizationId } = c.req.valid("param");
+      const tasks = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{
+            id: string;
+            title: string;
+            number: number | null;
+            boardId: string;
+            boardName: string;
+            boardSlug: string;
+          }>`SELECT task.id, task.title, task.number,
+              board.id AS "boardId", board.name AS "boardName",
+              board.slug AS "boardSlug"
+            FROM task JOIN board ON task.board_id = board.id
+            WHERE board.organization_id = ${organizationId}
+              AND task.deleted_at IS NULL
+            ORDER BY board.name, task.number`,
+        ),
+      );
       return c.json(
-        await db
-          .select({
-            id: taskTable.id,
-            title: taskTable.title,
-            number: taskTable.number,
-            boardId: boardTable.id,
-            boardName: boardTable.name,
-            boardSlug: boardTable.slug,
-          })
-          .from(taskTable)
-          .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-          .where(
-            and(
-              eq(boardTable.organizationId, organizationId),
-              isNull(taskTable.deletedAt),
-            ),
-          )
-          .orderBy(asc(boardTable.name), asc(taskTable.number)),
+        await onVisibleBoards(c.get("userId"), organizationId, tasks),
       );
     },
   )
@@ -171,7 +204,7 @@ const task = new Hono<{
       const { boardId } = c.req.valid("param");
       const filters = c.req.valid("query") || {};
 
-      const tasks = await getTasks(boardId, filters);
+      const tasks = await getTasks(boardId, filters, c.get("userId"));
 
       return c.json(tasks);
     },
@@ -289,6 +322,13 @@ const task = new Hono<{
         operation,
         value,
         userId,
+        authorize: (organizationId, boardIds) =>
+          requireBoardsEdit(
+            c,
+            organizationId,
+            boardIds,
+            BULK_PERMISSIONS[operation],
+          ),
       });
 
       return c.json(result);
@@ -462,6 +502,11 @@ const task = new Hono<{
         destinationBoardId,
         destinationStatus,
         currentUserId,
+        // On a board of another organization this is a new task.
+        authorize: ({ boardId, organizationId, sameOrganization }) =>
+          requireBoardsEdit(c, organizationId, [boardId], {
+            task: [sameOrganization ? "update" : "create"],
+          }),
       });
 
       return c.json(result);
@@ -527,6 +572,7 @@ const task = new Hono<{
         position,
         userId,
         currentUserId,
+        c.get("organizationId"),
       );
 
       return c.json(task);
@@ -648,7 +694,9 @@ const task = new Hono<{
 
       const tasks = await getTrashedTasks({ organizationId });
 
-      return c.json(tasks);
+      return c.json(
+        await onVisibleBoards(c.get("userId"), organizationId, tasks),
+      );
     },
   )
   .post(
@@ -1040,20 +1088,7 @@ const task = new Hono<{
         });
       }
 
-      const [taskContext] = await db
-        .select({
-          taskId: taskTable.id,
-          boardId: taskTable.boardId,
-          organizationId: organizationTable.id,
-        })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .innerJoin(
-          organizationTable,
-          eq(boardTable.organizationId, organizationTable.id),
-        )
-        .where(eq(taskTable.id, id))
-        .limit(1);
+      const [taskContext] = await findUploadContext(id);
 
       if (!taskContext) {
         throw new HTTPException(404, { message: "Task not found" });
@@ -1125,20 +1160,7 @@ const task = new Hono<{
         });
       }
 
-      const [taskContext] = await db
-        .select({
-          taskId: taskTable.id,
-          boardId: taskTable.boardId,
-          organizationId: organizationTable.id,
-        })
-        .from(taskTable)
-        .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .innerJoin(
-          organizationTable,
-          eq(boardTable.organizationId, organizationTable.id),
-        )
-        .where(eq(taskTable.id, id))
-        .limit(1);
+      const [taskContext] = await findUploadContext(id);
 
       if (!taskContext) {
         throw new HTTPException(404, { message: "Task not found" });
@@ -1158,47 +1180,38 @@ const task = new Hono<{
         });
       }
 
-      const [existingAsset] = await db
-        .select({ id: assetTable.id })
-        .from(assetTable)
-        .where(eq(assetTable.objectKey, normalizedKey))
-        .limit(1);
+      const [existingAsset] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string }>`SELECT id FROM asset
+            WHERE object_key = ${normalizedKey} LIMIT 1`,
+        ),
+      );
 
-      const [asset] = existingAsset
-        ? await db
-            .update(assetTable)
-            .set({
-              organizationId: taskContext.organizationId,
-              boardId: taskContext.boardId,
-              taskId: taskContext.taskId,
-              filename,
-              mimeType: contentType,
-              size,
-              kind: isImageContentType(contentType) ? "image" : "attachment",
-              surface,
-              createdBy: userId || null,
-            })
-            .where(eq(assetTable.id, existingAsset.id))
-            .returning({
-              id: assetTable.id,
-            })
-        : await db
-            .insert(assetTable)
-            .values({
-              organizationId: taskContext.organizationId,
-              boardId: taskContext.boardId,
-              taskId: taskContext.taskId,
-              objectKey: normalizedKey,
-              filename,
-              mimeType: contentType,
-              size,
-              kind: isImageContentType(contentType) ? "image" : "attachment",
-              surface,
-              createdBy: userId || null,
-            })
-            .returning({
-              id: assetTable.id,
-            });
+      const values = {
+        organization_id: taskContext.organizationId,
+        board_id: taskContext.boardId,
+        task_id: taskContext.taskId,
+        filename,
+        mime_type: contentType,
+        // Refuses a fraction, which a bare number would round.
+        size: PgTypes.int4(size),
+        kind: isImageContentType(contentType) ? "image" : "attachment",
+        surface,
+        created_by: userId || null,
+      };
+      const [asset] = await runSql(
+        Effect.flatMap(SqlClient, (sql) =>
+          existingAsset
+            ? sql<{ id: string }>`UPDATE asset SET ${sql.update(values)}
+                WHERE id = ${existingAsset.id} RETURNING id`
+            : sql<{ id: string }>`INSERT INTO asset ${sql.insert({
+                id: createId(),
+                object_key: normalizedKey,
+                ...values,
+              })} RETURNING id`,
+        ),
+      );
 
       const apiBaseUrl = normalizeApiServerUrl(
         process.env.KANEO_API_URL || new URL(c.req.url).origin,
@@ -1237,6 +1250,7 @@ const task = new Hono<{
         id,
         description,
         currentUserId,
+        organizationId: c.get("organizationId"),
       });
 
       return c.json(task);

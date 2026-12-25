@@ -1,14 +1,18 @@
-import { and, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, columnTable, taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { TASK, type TaskRow } from "../rows";
 import {
   coercePriority,
   coerceStatus,
   getValidTaskStatuses,
 } from "../validate-task-fields";
 import claimTaskNumbers from "./claim-task-numbers";
+import { findAssigneeName } from "./find-assignee-name";
+import { findColumnId } from "./find-task";
 
 export type ImportTask = {
   title: string;
@@ -25,9 +29,18 @@ async function importTasks(
   tasksToImport: ImportTask[],
   currentUserId?: string,
 ) {
-  const project = await db.query.boardTable.findFirst({
-    where: eq(boardTable.id, boardId),
-  });
+  const [project] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        name: string;
+        slug: string;
+        organizationId: string;
+      }>`SELECT id, name, slug, organization_id AS "organizationId"
+        FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!project) {
     throw new HTTPException(404, {
@@ -54,28 +67,40 @@ async function importTasks(
       );
       const warnings = [statusWarning, priorityWarning].filter(Boolean);
 
-      const column = await db.query.columnTable.findFirst({
-        where: and(
-          eq(columnTable.boardId, boardId),
-          eq(columnTable.slug, status),
-        ),
-      });
+      const columnId = await findColumnId(boardId, status);
 
-      const [createdTask] = await db
-        .insert(taskTable)
-        .values({
-          boardId,
-          userId: taskData.userId || null,
-          title: taskData.title,
-          status,
-          columnId: column?.id ?? null,
-          startDate: taskData.startDate ? new Date(taskData.startDate) : null,
-          dueDate: taskData.dueDate ? new Date(taskData.dueDate) : null,
-          description: taskData.description || "",
-          priority,
-          number: ++taskNumber,
-        })
-        .returning();
+      // The number is used up also by a row that fails.
+      const number = ++taskNumber;
+      const { userId } = taskData;
+      // Fails this row only, like an assignee who does not exist.
+      const refusal = await findAssigneeName({
+        userId,
+        organizationId: project.organizationId,
+      }).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+      if (refusal) throw new Error(refusal);
+      const isoDate = (date?: string | null) =>
+        date ? new Date(date).toISOString() : null;
+      const [createdTask] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<TaskRow>`INSERT INTO task ${sql.insert({
+            id: createId(),
+            board_id: boardId,
+            assignee_id: userId || null,
+            title: taskData.title,
+            status,
+            column_id: columnId,
+            start_date: isoDate(taskData.startDate),
+            due_date: isoDate(taskData.dueDate),
+            description: taskData.description || "",
+            priority,
+            number,
+          })} RETURNING ${sql.literal(TASK)}`,
+        ),
+      );
 
       if (createdTask) {
         await publishEvent("task.created", {

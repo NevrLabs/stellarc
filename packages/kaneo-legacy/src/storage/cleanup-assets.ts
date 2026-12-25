@@ -1,11 +1,6 @@
-import { and, eq, inArray, like } from "drizzle-orm";
-import db from "../database";
-import {
-  activityTable,
-  assetTable,
-  commentTable,
-  taskTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import { deleteS3Object } from "./s3";
 
 const ASSET_URL_PATTERN = /\/api\/asset\/([a-z0-9]+)/gi;
@@ -49,34 +44,35 @@ async function isAssetReferencedElsewhere(
 ): Promise<boolean> {
   const pattern = `%/api/asset/${assetId}%`;
 
-  const [taskRef] = await db
-    .select({ description: taskTable.description })
-    .from(taskTable)
-    .where(and(eq(taskTable.id, taskId), like(taskTable.description, pattern)))
-    .limit(1);
+  const [taskRef] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ description: string | null }>`SELECT description FROM task
+        WHERE id = ${taskId} AND description LIKE ${pattern} LIMIT 1`,
+    ),
+  );
 
   if (contentReferencesAsset(taskRef?.description, assetId)) return true;
 
-  const commentRefs = await db
-    .select({ content: commentTable.content })
-    .from(commentTable)
-    .where(
-      and(eq(commentTable.taskId, taskId), like(commentTable.content, pattern)),
-    );
+  const commentRefs = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ content: string }>`SELECT content FROM comment
+        WHERE task_id = ${taskId} AND content LIKE ${pattern}`,
+    ),
+  );
 
   if (commentRefs.some((ref) => contentReferencesAsset(ref.content, assetId))) {
     return true;
   }
 
-  const activityRefs = await db
-    .select({ content: activityTable.content })
-    .from(activityTable)
-    .where(
-      and(
-        eq(activityTable.taskId, taskId),
-        like(activityTable.content, pattern),
-      ),
-    );
+  const activityRefs = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ content: string | null }>`SELECT content FROM activity
+        WHERE task_id = ${taskId} AND content LIKE ${pattern}`,
+    ),
+  );
 
   if (
     activityRefs.some((ref) => contentReferencesAsset(ref.content, assetId))
@@ -98,17 +94,16 @@ export async function deleteOrphanedAssets(
   const removedIds = [...oldIds].filter((id) => !newIds.has(id));
   if (removedIds.length === 0) return;
 
-  const assets = await db
-    .select({ id: assetTable.id, objectKey: assetTable.objectKey })
-    .from(assetTable)
-    .where(
-      and(
-        inArray(assetTable.id, removedIds),
-        eq(assetTable.taskId, scope.taskId),
-      ),
-    );
+  const assets = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; objectKey: string }>`
+        SELECT id, object_key AS "objectKey" FROM asset
+        WHERE id IN ${sql.in(removedIds)} AND task_id = ${scope.taskId}`,
+    ),
+  );
 
-  const assetsToDelete: typeof assets = [];
+  const assetsToDelete: Array<(typeof assets)[number]> = [];
   for (const asset of assets) {
     const stillReferenced = await isAssetReferencedElsewhere(
       asset.id,
@@ -131,14 +126,22 @@ export async function deleteOrphanedAssets(
 
   if (deletedAssetIds.length === 0) return;
 
-  await db.delete(assetTable).where(inArray(assetTable.id, deletedAssetIds));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM asset WHERE id IN ${sql.in(deletedAssetIds)}`,
+    ),
+  );
 }
 
 export async function getTaskAssetKeys(taskId: string): Promise<string[]> {
-  const assets = await db
-    .select({ objectKey: assetTable.objectKey })
-    .from(assetTable)
-    .where(eq(assetTable.taskId, taskId));
+  const assets = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ objectKey: string }>`SELECT object_key AS "objectKey"
+        FROM asset WHERE task_id = ${taskId}`,
+    ),
+  );
 
   return assets.map((a) => a.objectKey);
 }

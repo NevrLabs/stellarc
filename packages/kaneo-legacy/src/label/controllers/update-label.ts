@@ -1,43 +1,42 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { labelTable } from "../../database/schema";
+import { LABEL, type LabelRow, now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { findLabel } from "../queries";
 
 async function updateLabel(id: string, name: string, color: string) {
-  return db.transaction(async (tx) => {
-    const label = await tx.query.labelTable.findFirst({
-      where: (label, { eq }) => eq(label.id, id),
-    });
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [label] = yield* findLabel(id);
 
-    if (!label) {
-      throw new HTTPException(404, {
-        message: "Label not found",
-      });
-    }
+          if (!label) {
+            return yield* Effect.fail(
+              new HTTPException(404, { message: "Label not found" }),
+            );
+          }
 
-    const [updatedLabel] = await tx
-      .update(labelTable)
-      .set({ name, color })
-      .where(eq(labelTable.id, id))
-      .returning();
+          const [updatedLabel] = yield* sql<LabelRow>`UPDATE label
+            SET name = ${name}, color = ${color}, updated_at = ${now()}
+            WHERE id = ${id} RETURNING ${sql.literal(LABEL)}`;
 
-    // If this is a organization-level label, cascade the changes to all
-    // task-level copies so existing label assignments reflect the new color/name
-    if (!label.taskId && label.organizationId) {
-      await tx
-        .update(labelTable)
-        .set({ name, color })
-        .where(
-          and(
-            eq(labelTable.organizationId, label.organizationId),
-            eq(labelTable.name, label.name),
-            isNotNull(labelTable.taskId),
-          ),
-        );
-    }
+          // If this is a organization-level label, cascade the changes to all
+          // task-level copies so existing label assignments reflect the new color/name
+          if (!label.taskId && label.organizationId) {
+            yield* sql`UPDATE label
+              SET name = ${name}, color = ${color}, updated_at = ${now()}
+              WHERE organization_id = ${label.organizationId}
+                AND name = ${label.name} AND task_id IS NOT NULL`;
+          }
 
-    return updatedLabel;
-  });
+          return updatedLabel;
+        }),
+      );
+    }),
+  );
 }
 
 export default updateLabel;
