@@ -173,6 +173,9 @@ beforeAll(async () => {
 			published.push(`~ ${type} ${JSON.stringify(data)}`);
 		});
 	await seed();
+	// For a trigger that makes one statement of a transaction fail.
+	await pg.unsafe(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+		AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
 }, 120_000);
 
 afterAll(async () => {
@@ -491,8 +494,6 @@ test("S5 task numbers: healed, one each, and not used up by a task that failed",
 	expect(made.map((r) => r.status)).toEqual(Array(12).fill(200));
 	expect(new Set(made.map((r) => r.body.number)).size).toBe(12);
 	const before = await last("b2");
-	await pg.unsafe(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
-		AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
 	await pg`CREATE TRIGGER refuse BEFORE INSERT ON task FOR EACH ROW EXECUTE FUNCTION refuse()`;
 	const refused = await create();
 	await pg`DROP TRIGGER refuse ON task`;
