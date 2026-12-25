@@ -1,4 +1,4 @@
-import type { Sql, TransactionSql } from "postgres";
+import { Effect } from "effect";
 import {
 	type Area,
 	audit,
@@ -10,8 +10,8 @@ import {
 	ROLE,
 	requirePlatformOwner,
 	roles,
-	type Tx,
 } from "./area";
+import { SNAPSHOT, type Sql, transaction } from "./db";
 
 /** What an org may be granted, and what its role names grant. */
 export const area: Area = {
@@ -38,12 +38,12 @@ export type OrgPermissions = { id: string; permissions: string[] };
 
 /** Held (org, role) pairs → per org: role grants ∩ the app's catalog ∩
  * the org ceiling, in the caller's snapshot. Humans and agents alike. */
-export async function granted(
-	tx: Tx,
+export const granted = Effect.fnUntraced(function* (
+	sql: Sql,
 	held: string[][],
 	target: string,
-): Promise<OrgPermissions[]> {
-	const rows = await tx`
+) {
+	const rows = yield* sql<{ org: string; permissions: string[] }>`
 		WITH held(org, role) AS (
 			SELECT * FROM unnest(${held.map(([org]) => org)}::text[], ${held.map(([, role]) => role)}::text[])
 		), granted AS (
@@ -57,20 +57,19 @@ export async function granted(
 		WHERE x.permission IN (SELECT permission FROM auth_permission WHERE app = a.app)
 			AND x.permission IN (SELECT permission FROM auth_org_ceiling WHERE org_id = x.org)
 		GROUP BY x.org ORDER BY x.org`;
-	return rows.map((row) => ({
-		id: String(row.org),
-		permissions: row.permissions as string[],
-	}));
-}
+	return rows.map(
+		(row): OrgPermissions => ({ id: row.org, permissions: row.permissions }),
+	);
+});
 
 /** One change to an org at a time, until the transaction ends. Take it first:
  * what is read before the wait is old, the caller's authority included. An
  * advisory lock, because the runtime role may only read `organization`. What
  * is not an org id is left for the caller's own checks to refuse. */
-export async function lockOrg(tx: TransactionSql, org: unknown) {
+export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
 	if (typeof org === "string" && ORG.test(org))
-		await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
-}
+		yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
+});
 
 export const orgStore = (
 	sql: Sql,
@@ -78,69 +77,78 @@ export const orgStore = (
 		/** Test seam: runs between the two reads of effectivePermissions. */
 		afterMembershipRead?: () => Promise<void>;
 	},
-) => ({
-	/** Platform owner only. Replaces the org's ceiling: what the org may
-	 * ever be granted. An org with no rows is granted nothing. */
-	async setCeiling(actor: unknown, org: unknown, list: unknown) {
-		const ceiling = permissions(list);
-		return sql.begin(async (tx) => {
-			await lockOrg(tx, org);
-			const owner = await requirePlatformOwner(tx, actor);
-			const orgId = await existingOrg(tx, org);
-			await tx`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
-			for (const permission of ceiling)
-				await tx`INSERT INTO auth_org_ceiling(org_id, permission) VALUES (${orgId}, ${permission})`;
-			await audit(tx, owner, "org.ceiling", orgId, { permissions: ceiling });
-			return { org: orgId, permissions: ceiling };
-		});
-	},
-
-	/** Platform owner only. Replaces what one role name grants in an org.
-	 * Members hold role names in Better Auth's `member.role`. */
-	async setRoleGrants(
-		actor: unknown,
-		org: unknown,
-		role: unknown,
-		list: unknown,
-	) {
-		if (typeof role !== "string" || !ROLE.test(role))
-			throw new Refused(400, "invalid_role");
-		const grants = permissions(list);
-		return sql.begin(async (tx) => {
-			await lockOrg(tx, org);
-			const owner = await requirePlatformOwner(tx, actor);
-			const orgId = await existingOrg(tx, org);
-			await tx`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
-			for (const permission of grants)
-				await tx`INSERT INTO auth_role_grant(org_id, role, permission) VALUES (${orgId}, ${role}, ${permission})`;
-			await audit(tx, owner, "org.role_grants", `${orgId}/${role}`, {
-				permissions: grants,
-			});
-			return { org: orgId, role, permissions: grants };
-		});
-	},
-
-	/** Per org where the user is a member: the member's role grants ∩ the
-	 * app's registered catalog ∩ the org ceiling. An org left with nothing
-	 * is omitted, so an org without ceiling rows has no entry at all.
-	 * Reads in the caller's transaction when given one, else in its own
-	 * repeatable-read snapshot. */
-	async effectivePermissions(
+) => {
+	/** Both reads share the caller's snapshot; role names are split by roles(),
+	 * as everywhere else. */
+	const heldPermissions = Effect.fnUntraced(function* (
+		sql: Sql,
 		userId: string,
 		target: string,
-		given?: Tx,
-	): Promise<OrgPermissions[]> {
-		// Both reads share one snapshot; role names are split by roles(),
-		// as everywhere else.
-		const read = async (tx: Tx) => {
-			const held = (
-				await tx`SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`
-			).flatMap((m) => roles(m.role).map((role) => [String(m.org), role]));
-			await deps.afterMembershipRead?.();
-			return granted(tx, held, target);
-		};
-		return given
-			? read(given)
-			: sql.begin("isolation level repeatable read read only", read);
-	},
-});
+	) {
+		const held = (yield* sql<{ org: string; role: string }>`
+			SELECT "organizationId" AS org, role FROM member WHERE "userId" = ${userId}`).flatMap(
+			(m) => roles(m.role).map((role) => [m.org, role]),
+		);
+		yield* Effect.promise(async () => deps.afterMembershipRead?.());
+		return yield* granted(sql, held, target);
+	});
+	return {
+		/** Platform owner only. Replaces the org's ceiling: what the org may
+		 * ever be granted. An org with no rows is granted nothing. */
+		async setCeiling(actor: unknown, org: unknown, list: unknown) {
+			const ceiling = permissions(list);
+			return transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* lockOrg(sql, org);
+					const owner = yield* requirePlatformOwner(sql, actor);
+					const orgId = yield* existingOrg(sql, org);
+					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
+					for (const permission of ceiling)
+						yield* sql`INSERT INTO auth_org_ceiling(org_id, permission) VALUES (${orgId}, ${permission})`;
+					yield* audit(sql, owner, "org.ceiling", orgId, {
+						permissions: ceiling,
+					});
+					return { org: orgId, permissions: ceiling };
+				}),
+			);
+		},
+
+		/** Platform owner only. Replaces what one role name grants in an org.
+		 * Members hold role names in Better Auth's `member.role`. */
+		async setRoleGrants(
+			actor: unknown,
+			org: unknown,
+			role: unknown,
+			list: unknown,
+		) {
+			if (typeof role !== "string" || !ROLE.test(role))
+				throw new Refused(400, "invalid_role");
+			const grants = permissions(list);
+			return transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* lockOrg(sql, org);
+					const owner = yield* requirePlatformOwner(sql, actor);
+					const orgId = yield* existingOrg(sql, org);
+					yield* sql`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
+					for (const permission of grants)
+						yield* sql`INSERT INTO auth_role_grant(org_id, role, permission) VALUES (${orgId}, ${role}, ${permission})`;
+					yield* audit(sql, owner, "org.role_grants", `${orgId}/${role}`, {
+						permissions: grants,
+					});
+					return { org: orgId, role, permissions: grants };
+				}),
+			);
+		},
+
+		/** Per org where the user is a member: the member's role grants ∩ the
+		 * app's registered catalog ∩ the org ceiling. An org left with nothing
+		 * is omitted, so an org without ceiling rows has no entry at all.
+		 * Reads in its own repeatable-read snapshot. */
+		effectivePermissions: (userId: string, target: string) =>
+			transaction(sql, heldPermissions(sql, userId, target), SNAPSHOT),
+		/** The same, as part of the caller's transaction. */
+		heldPermissions,
+	};
+};

@@ -18,11 +18,13 @@ import {
 	roleName,
 	rows,
 	runtime,
+	runtimeSql,
 	scenario,
 	secret,
 	seed,
 	sqlState,
 } from "./check-harness";
+import { openDatabase, transaction } from "./db";
 import { libraryPlan } from "./migrate";
 import { applySteps, assertMigrated, type Step, steps } from "./migrations";
 
@@ -88,17 +90,17 @@ await check(async () => {
 
 	await scenario("only-public-is-migrated", async () => {
 		await owner`CREATE SCHEMA elsewhere`;
-		const lost = postgres(ownerDsn, {
-			max: 1,
-			connection: { search_path: "elsewhere, public" },
+		const lost = await openDatabase(ownerDsn, {
+			maxConnections: 1,
+			startupParameters: { search_path: "elsewhere, public" },
 		});
 		try {
 			await assert.rejects(
-				lost.begin((tx) => applySteps(tx)),
+				transaction(lost.sql, applySteps(lost.sql)),
 				/wrong_schema: elsewhere/,
 			);
 		} finally {
-			await lost.end();
+			await lost.close();
 		}
 		// Empty, or this fails.
 		await owner`DROP SCHEMA elsewhere`;
@@ -340,7 +342,7 @@ await check(async () => {
 			await starts();
 		});
 		// The build before: it runs, and says what it found; it migrates nothing.
-		assert.deepEqual(await assertMigrated(runtime), ["a", "b"]);
+		assert.deepEqual(await assertMigrated(runtimeSql), ["a", "b"]);
 		await starts();
 		await refused(migrate, /database_newer: a/);
 		// One later step that it cannot run with is enough.

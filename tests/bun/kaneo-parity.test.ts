@@ -756,3 +756,17 @@ test("K10 an instance admin who is one no more has no access left, whatever the 
 	expect(await read(nativeBase)).toBe(403);
 	await role("admin");
 }, 30_000);
+
+test("K11 a database connection that is lost between two queries of a transaction fails only that transaction", async () => {
+	const { getDatabasePool } = await import(
+		`${"../../packages/kaneo-legacy/src"}/database/index.ts`
+	);
+	// Unheard, the loss is an uncaught error: it ends the server.
+	const client = await getDatabasePool().connect();
+	const { rows } = await client.query("SELECT pg_backend_pid() AS pid");
+	await pg`SELECT pg_terminate_backend(${rows[0].pid})`;
+	await Bun.sleep(200);
+	await expect(client.query("SELECT 1")).rejects.toThrow();
+	client.release(true);
+	expect((await getDatabasePool().query("SELECT 1 AS n")).rows[0].n).toBe(1);
+}, 30_000);

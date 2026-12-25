@@ -10,7 +10,9 @@ import {
 	exchange,
 	expect,
 	json,
+	live,
 	machine,
+	overlap,
 	owner,
 	queued,
 	rootPassword,
@@ -146,6 +148,22 @@ await check(async () => {
 		const row = listed.apps?.find((entry) => entry.app === "kernel");
 		assert.equal(row?.app_sessions, true);
 		assert.equal(row?.access_token_seconds, 300);
+	});
+
+	await scenario("two-settings-changed-at-once-are-both-kept", async () => {
+		const { apps } = live();
+		const before = await apps.settings();
+		const change = (what: Record<string, number | null>) => () =>
+			apps.setSettings("owner-user", what);
+		await overlap("auth_audit", [
+			change({ session_seconds: 600 }),
+			change({ stay_signed_in_seconds: 86_400 }),
+		]);
+		assert.deepEqual(await apps.settings(), {
+			session_seconds: 600,
+			stay_signed_in_seconds: 86_400,
+		});
+		await change(before)();
 	});
 
 	await scenario("sign-in-length-and-stay-signed-in-are-settings", async () => {

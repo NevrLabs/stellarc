@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { type Area, Refused, SECURITY, type Server } from "./area";
+import { run } from "./db";
 import { SESSION_COOKIE } from "./issuer";
 
 /** Sign-ins hashing a password at once: scrypt must not starve the rest. */
@@ -149,8 +150,8 @@ export const area: Area = {
 					// An expired ban is lifted by a write to `user`, which the
 					// runtime role cannot make: refuse it like an active ban.
 					.catch(async (error: unknown) => {
-						const [banned] = await sql`
-							SELECT 1 FROM "user" WHERE email = ${email} AND banned`;
+						const [banned] = await run(sql`
+							SELECT 1 FROM "user" WHERE email = ${email} AND banned`);
 						if (banned) throw new Refused(403, "sign_in_refused");
 						throw error;
 					});

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import type { Sql, TransactionSql } from "postgres";
+import { Effect } from "effect";
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
+import { run, type Sql } from "./db";
 
 /** One change to the tables, in `migrations/<id>.sql`. It runs once per
  * database, in a transaction with every other step that is missing. */
@@ -25,18 +26,22 @@ export const steps: readonly Step[] = [
 const checksum = (step: Step) =>
 	createHash("sha256").update(step.sql).digest("hex");
 
+type Applied = Pick<Step, "id" | "old_code_ok"> & {
+	position: number;
+	checksum: string;
+};
 /** What the ledger holds, oldest first. Nothing on a database without one. */
-async function applied(sql: Sql | TransactionSql) {
+const applied = Effect.fnUntraced(function* (sql: Sql) {
 	const [ledger] =
-		await sql`SELECT to_regclass('public.auth_migration') IS NOT NULL AS found`;
+		yield* sql`SELECT to_regclass('public.auth_migration') IS NOT NULL AS found`;
 	return ledger?.found
-		? sql`SELECT position, id, checksum, old_code_ok FROM auth_migration ORDER BY position`
+		? yield* sql<Applied>`SELECT position, id, checksum, old_code_ok FROM auth_migration ORDER BY position`
 		: [];
-}
+});
 
 /** Refuses a ledger that does not begin as the list does. What it holds after
  * the end of the list is the caller's to judge. */
-function compare(rows: Awaited<ReturnType<typeof applied>>) {
+function compare(rows: readonly Applied[]) {
 	rows.forEach((row, i) => {
 		const step = steps[i];
 		if (row.position !== i + 1 || (step && step.id !== row.id))
@@ -53,26 +58,31 @@ function compare(rows: Awaited<ReturnType<typeof applied>>) {
 
 /** The owner's half, in the caller's transaction: runs the steps that are
  * missing, up to and including `last`. Returns the last step before and after. */
-export async function applySteps(tx: TransactionSql, last?: string) {
+export const applySteps = Effect.fnUntraced(function* (
+	sql: Sql,
+	last?: string,
+) {
 	const end = last
 		? steps.findIndex((step) => step.id === last) + 1
 		: Number.POSITIVE_INFINITY;
 	if (!end) throw new Error(`No such step: ${last}`);
 	// Neither a table nor another migration is waited for longer than this:
 	// requests queue behind a waiting migration.
-	await tx`SET LOCAL lock_timeout = '2s'`;
-	await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
+	yield* sql`SET LOCAL lock_timeout = '2s'`;
+	yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
 	// The steps name no schema; the ledger is looked for in `public`.
-	const [at] = await tx`SELECT current_schema() AS name`;
+	const [at] = yield* sql<{
+		name: string | null;
+	}>`SELECT current_schema() AS name`;
 	if (at?.name !== "public")
 		throw new Error(`wrong_schema: ${at?.name}, not public`);
-	const rows = await applied(tx);
+	const rows = yield* applied(sql);
 	compare(rows);
 	const newer = rows[steps.length];
 	if (newer) throw new Error(`database_newer: ${newer.id}`);
 	if (!rows.length) {
 		const names = areas.flatMap((area) => Object.keys(area.restore));
-		const found = await tx`
+		const found = yield* sql<{ name: string }>`
 			SELECT name FROM unnest(${names}::text[]) AS name
 			WHERE to_regclass('public.' || name) IS NOT NULL ORDER BY name`;
 		if (found.length)
@@ -84,11 +94,11 @@ export async function applySteps(tx: TransactionSql, last?: string) {
 	for (const [i, step] of missing.entries()) {
 		// Inside EXECUTE, PostgreSQL refuses COMMIT and its like, in any spelling.
 		// Sent as it is, a step could commit half an upgrade.
-		await tx`SELECT set_config('stellarc.step', ${step.sql}, true)`;
-		await tx.unsafe(
+		yield* sql`SELECT set_config('stellarc.step', ${step.sql}, true)`;
+		yield* sql.unsafe(
 			"DO $$ BEGIN EXECUTE current_setting('stellarc.step'); END $$",
 		);
-		await tx`
+		yield* sql`
 			INSERT INTO auth_migration(position, id, checksum, old_code_ok)
 			VALUES (${rows.length + i + 1}, ${step.id}, ${checksum(step)}, ${step.old_code_ok})`;
 	}
@@ -96,13 +106,13 @@ export async function applySteps(tx: TransactionSql, last?: string) {
 		from: rows.at(-1)?.id ?? null,
 		to: missing.at(-1)?.id ?? null,
 	};
-}
+});
 
 /** The issuer's half, at every startup: the database has every step of this
  * build, unchanged. Later ones it does not know are fine if each of them says
  * so; their ids are returned. */
 export async function assertMigrated(sql: Sql): Promise<string[]> {
-	const rows = await applied(sql).catch((error) => {
+	const rows = await run(applied(sql)).catch((error) => {
 		// No right to read it: the migration was run without this role's name.
 		throw error?.code === "42501" ? unready("migration") : error;
 	});
@@ -115,5 +125,5 @@ export async function assertMigrated(sql: Sql): Promise<string[]> {
 	const later = rows.slice(steps.length);
 	const breaking = later.find((row) => !row.old_code_ok);
 	if (breaking) throw new Error(`database_newer: ${breaking.id}`);
-	return later.map((row) => String(row.id));
+	return later.map((row) => row.id);
 }

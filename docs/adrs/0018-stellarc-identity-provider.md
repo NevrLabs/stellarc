@@ -115,7 +115,8 @@ per org.
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
 `auth_role_grant`, `auth_platform`, `auth_audit`), written as plain SQL DDL and
-postgres.js queries ([platform.ts][platform], [apps.ts][apps], [orgs.ts][orgs]).
+plain SQL queries through Effect's client ([platform.ts][platform],
+[apps.ts][apps], [orgs.ts][orgs]).
 
 **Owner and runtime are different database roles.**
 [`src/migrate.ts`][auth-migrate] is owner-only: it runs the numbered SQL
@@ -596,11 +597,10 @@ Each item ends with what it blocks or gates.
   Gateway verifies the result must be shown on the deployment itself, by one call
   with a real user token: a `jwks` row, or a successful read of the public JWKS,
   is not that proof. **Gate: before persistent use.**
-- **Persistence.** The tables are numbered SQL steps that run once
-  ([README][auth-readme]). The operator ended the Drizzle rule on 2026-12-25
-  ([ADR 0022][adr0022]), so the gate that asked them to confirm an exception is
-  closed. The queries still run through postgres.js. **Moving them to Effect's
-  client blocks nothing.**
+- **Persistence.** The tables are numbered SQL steps that run once, and the
+  queries plain SQL through Effect's client ([README][auth-readme]). The operator
+  ended the Drizzle rule on 2026-12-25 ([ADR 0022][adr0022]), so the gate that
+  asked them to confirm an exception is closed.
 - **Gateway console management through the issuer.** An issuer token cannot
   carry `manage`, so a console that signs in at the issuer needs a reviewed
   contract first. It must name who grants and revokes org-bound management

@@ -195,14 +195,20 @@ await check(async () => {
 	const banned = await decision(gatewayToken, aliceToken, "acme");
 	await expect(banned, 403);
 	assert.equal((await json(banned)).error, "user_banned");
-	await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
+	await owner`UPDATE "user" SET "banExpires"='infinity' WHERE id='alice'`;
+	const forever = await decision(gatewayToken, aliceToken, "acme");
+	await expect(forever, 403);
+	assert.equal((await json(forever)).error, "user_banned", "without an end");
+	await owner`UPDATE "user" SET banned=false, "banExpires"=NULL WHERE id='alice'`;
 	// A banned platform owner loses management authority at once too.
-	await owner`UPDATE "user" SET banned=true WHERE id='owner-user'`;
-	const bannedOwner = await call("GET", "/v1/apps", {
-		headers: { cookie: ownerCookie },
-	});
-	await expect(bannedOwner, 403);
-	assert.equal((await json(bannedOwner)).error, "user_banned");
-	await owner`UPDATE "user" SET banned=false WHERE id='owner-user'`;
+	for (const end of [null, "infinity"]) {
+		await owner`UPDATE "user" SET banned=true, "banExpires"=${end} WHERE id='owner-user'`;
+		const bannedOwner = await call("GET", "/v1/apps", {
+			headers: { cookie: ownerCookie },
+		});
+		await expect(bannedOwner, 403);
+		assert.equal((await json(bannedOwner)).error, "user_banned", String(end));
+	}
+	await owner`UPDATE "user" SET banned=false, "banExpires"=NULL WHERE id='owner-user'`;
 	pass("decision-live-ceiling-session-ban-and-token-binding");
 });

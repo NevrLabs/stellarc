@@ -364,6 +364,9 @@ export async function gatewayApp(
 	pool.on("error", (error) =>
 		console.error("Idle database connection lost:", error.message),
 	);
+	// Nor does the pool listen on a connection that is in use: the query on it
+	// fails, and that is enough.
+	pool.on("connect", (client) => client.on("error", () => {}));
 	const sql = postgres(required("GATEWAY_DATABASE_URL"), {
 		max: 4,
 		connect_timeout: 3,
@@ -391,6 +394,8 @@ export async function gatewayApp(
 			idleTimeout: 10000,
 			applicationName: "stellarc-gateway-admission",
 			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+			// Hyperdrive supports the named ones of two other clients only.
+			prepare: false,
 		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
 		{ memoMap },
 	);

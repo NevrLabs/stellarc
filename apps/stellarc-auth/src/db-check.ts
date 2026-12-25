@@ -1,0 +1,505 @@
+import assert from "node:assert/strict";
+import { connect, createServer, type Socket } from "node:net";
+import { Effect } from "effect";
+import {
+	check,
+	env,
+	fixture,
+	live,
+	lockWaiters,
+	origin,
+	owner,
+	roleName,
+	rows,
+	runtimeDsn,
+	scenario,
+	sqlState,
+	start,
+} from "./check-harness";
+import {
+	LIMITS,
+	openDatabase,
+	run,
+	SNAPSHOT,
+	type Sql,
+	transaction,
+} from "./db";
+import { stellarcAuthApp } from "./main";
+
+// What the issuer relies on its database client for. PostgreSQL answers, or a
+// proxy in front of it that stops answering.
+const open = (limits = {}, url = runtimeDsn) =>
+	openDatabase(url, { ...LIMITS, ...limits });
+const timed = async (work: () => Promise<unknown>) => {
+	const since = Date.now();
+	const code = await sqlState(work);
+	return { code, took: Date.now() - since };
+};
+const between = (took: number, least: number, most: number) =>
+	assert.ok(took >= least && took <= most, `took ${took} ms`);
+const pid = (sql: Sql) =>
+	run(sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`).then(
+		([row]) => row.pid,
+	);
+/** How many of these backends are still there. */
+const alive = (pids: number[]) =>
+	rows(
+		owner`SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = ANY(${pids})`,
+	);
+/** In front of PostgreSQL: once `silent`, nothing passes and nothing closes. */
+async function proxied() {
+	const { port, hostname } = new URL(runtimeDsn);
+	const through = new URL(runtimeDsn);
+	const sockets = new Set<Socket>();
+	const state = { silent: false, opened: 0 };
+	const proxy = createServer({ allowHalfOpen: true }, (client) => {
+		state.opened++;
+		const server = connect(Number(port), hostname);
+		// What is lost stays lost: such a connection says nothing any more.
+		let mute = false;
+		for (const [socket, other] of [
+			[client, server],
+			[server, client],
+		]) {
+			sockets.add(socket);
+			socket.on("error", () => {});
+			socket.on("data", (part) => {
+				mute ||= state.silent;
+				if (!mute) other.write(part);
+			});
+		}
+	});
+	await new Promise<void>((ok) => proxy.listen(0, "127.0.0.1", ok));
+	through.port = String((proxy.address() as { port: number }).port);
+	const cut = () => {
+		for (const socket of sockets) socket.destroy();
+	};
+	return {
+		state,
+		url: through.toString(),
+		/** Every connection is gone, without a word. New ones pass. */
+		cut,
+		stop() {
+			cut();
+			proxy.close();
+		},
+	};
+}
+
+await check(async () => {
+	const { apps, ownerApps } = await start();
+	await owner`CREATE TABLE db_check(id integer PRIMARY KEY, n integer NOT NULL)`;
+	await owner`INSERT INTO db_check VALUES (1, 0), (2, 0)`;
+	await owner.unsafe(
+		`GRANT SELECT, INSERT, UPDATE (n) ON db_check TO "${roleName}"`,
+	);
+
+	await scenario("a-statement-and-a-wait-for-a-lock-end-in-time", async () => {
+		const { sql, close } = await open();
+		await owner.begin(async (tx) => {
+			await tx`SELECT 1 FROM db_check WHERE id = 1 FOR UPDATE`;
+			const [slow, row, advisory] = await Promise.all([
+				timed(() => run(sql`SELECT pg_sleep(10)`)),
+				timed(() => run(sql`UPDATE db_check SET n = 1 WHERE id = 1`)),
+				tx`SELECT pg_advisory_xact_lock(7)`.then(() =>
+					timed(() =>
+						transaction(
+							sql,
+							Effect.gen(function* () {
+								yield* sql`SELECT pg_advisory_xact_lock(7)`;
+							}),
+						),
+					),
+				),
+			]);
+			assert.equal(slow.code, "57014");
+			between(slow.took, 2_900, 4_500);
+			for (const wait of [row, advisory]) {
+				assert.equal(wait.code, "55P03");
+				between(wait.took, 1_900, 3_500);
+			}
+		});
+		await close();
+	});
+
+	await scenario("no-statement-stays-prepared", async () => {
+		const { sql, close } = await open({ maxConnections: 1 });
+		const count = (id: number) =>
+			run(sql<{ n: number }>`
+				SELECT count(*)::int AS n FROM pg_prepared_statements WHERE ${id}::int > 0`);
+		await count(1);
+		assert.equal((await count(2))[0].n, 0);
+		await close();
+	});
+
+	await scenario("never-more-connections-than-allowed", async () => {
+		const { sql, close } = await open();
+		const seen = await Promise.all(
+			Array.from({ length: 16 }, () =>
+				run(
+					sql<{ pid: number }>`SELECT pg_backend_pid() AS pid, pg_sleep(0.1)`,
+				),
+			),
+		);
+		const pids = [...new Set(seen.map(([row]) => row.pid))];
+		assert.equal(pids.length, 4);
+		await close();
+		assert.equal(await alive(pids), 0, "gone when it is closed");
+	});
+
+	await scenario("the-issuer-itself-is-held-to-them", async () => {
+		await owner.begin(async (tx) => {
+			await tx`LOCK TABLE auth_settings`;
+			const all = Array.from({ length: 6 }, () =>
+				timed(() => live().apps.settings()),
+			);
+			assert.equal(await lockWaiters(5), 4, "connections");
+			for (const { code, took } of await Promise.all(all)) {
+				assert.equal(code, "55P03");
+				between(took, 1_900, 5_500);
+			}
+		});
+	});
+
+	await scenario(
+		"idle-and-old-connections-are-closed",
+		async () => {
+			const idle = async () => {
+				const { sql, close } = await open();
+				const pids = [await pid(sql)];
+				await Bun.sleep(8_000);
+				assert.equal(await alive(pids), 1, "after 8 s");
+				await Bun.sleep(4_000);
+				assert.equal(await alive(pids), 0, "after 12 s");
+				assert.notEqual(await pid(sql), pids[0]);
+				await close();
+			};
+			const old = async () => {
+				const { sql, close } = await open({ connectionTTL: "1 second" });
+				const pids = new Set<number>();
+				for (const end = Date.now() + 3_500; Date.now() < end; ) {
+					pids.add(await pid(sql));
+					await Bun.sleep(20);
+				}
+				assert.ok(pids.size >= 3 && pids.size <= 4, `${pids.size} in 3.5 s`);
+				await close();
+			};
+			await Promise.all([idle(), old()]);
+		},
+		20_000,
+	);
+
+	await scenario("a-connection-that-is-closed-is-replaced", async () => {
+		const { sql, close } = await open();
+		const kill = (one: number) => owner`SELECT pg_terminate_backend(${one})`;
+		// Idle: the next statement does not notice.
+		const first = await pid(sql);
+		await kill(first);
+		await Bun.sleep(100);
+		assert.notEqual(await pid(sql), first);
+		// In a transaction: it fails, and nothing of it stays or goes on.
+		const reached: string[] = [];
+		await assert.rejects(
+			transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* sql`INSERT INTO db_check VALUES (3, 0)`;
+					const [here] = yield* sql<{
+						pid: number;
+					}>`SELECT pg_backend_pid() AS pid`;
+					yield* Effect.promise(() => kill(here.pid));
+					yield* sql`INSERT INTO db_check VALUES (4, 0)`;
+					reached.push("after");
+				}),
+			),
+		);
+		assert.deepEqual(reached, []);
+		assert.equal(
+			await rows(owner`SELECT count(*)::int AS n FROM db_check WHERE id > 2`),
+			0,
+		);
+		assert.equal((await run(sql`SELECT 1 AS one`)).length, 1);
+		await close();
+	});
+
+	await scenario(
+		"a-database-that-goes-silent",
+		async () => {
+			// Before it has said anything.
+			const mute = async () => {
+				const proxy = await proxied();
+				proxy.state.silent = true;
+				const { sql, close } = await open({}, proxy.url);
+				const { took } = await timed(() => run(sql`SELECT 1`));
+				between(took, 2_900, 4_500);
+				await close();
+				// Nor does the issuer wait longer for one at its start.
+				const began = Date.now();
+				await assert.rejects(
+					stellarcAuthApp(
+						{ ...env, STELLARC_AUTH_DATABASE_URL: proxy.url },
+						{ plugins: [fixture] },
+					),
+					/timed out/,
+				);
+				between(Date.now() - began, 2_900, 4_500);
+				proxy.stop();
+			};
+			// With an idle connection: closing does not wait for it.
+			const idle = async () => {
+				const proxy = await proxied();
+				const { sql, close } = await open({}, proxy.url);
+				await run(sql`SELECT 1`);
+				proxy.state.silent = true;
+				const { took } = await timed(close);
+				between(took, 0, 1_500);
+				proxy.stop();
+			};
+			// And one opened before it is not kept for the statements after it.
+			const back = async () => {
+				const proxy = await proxied();
+				const { sql, close } = await open({}, proxy.url);
+				const before = await pid(sql);
+				proxy.state.silent = true;
+				const lost = run(sql`SELECT 1`).catch(() => {});
+				await Bun.sleep(300);
+				proxy.state.silent = false;
+				assert.notEqual(await pid(sql), before);
+				proxy.stop();
+				await lost;
+				await close();
+			};
+			await Promise.all([mute(), idle(), back()]);
+		},
+		30_000,
+	);
+
+	// Better Auth's pool: unheard, the loss of a connection in use ends the
+	// process, and this check with it.
+	await scenario("a-connection-lost-in-a-query-fails-only-it", async () => {
+		const proxy = await proxied();
+		const app = await stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_DATABASE_URL: proxy.url },
+			{ plugins: [fixture] },
+		);
+		const keys = () =>
+			app
+				.handler(new Request(`${origin}/api/auth/jwks`))
+				.then((response) => response.status);
+		await owner.begin(async (tx) => {
+			await tx`LOCK TABLE jwks`;
+			const lost = keys();
+			assert.equal(await lockWaiters(1), 1);
+			proxy.cut();
+			assert.ok((await lost) >= 500);
+		});
+		assert.equal(await keys(), 200);
+		await app.dispose();
+		proxy.stop();
+	});
+
+	await scenario("closing-waits-for-what-is-running", async () => {
+		const { sql, close } = await open();
+		let begun = () => {};
+		const running = new Promise<void>((ok) => {
+			begun = ok;
+		});
+		const slow = transaction(
+			sql,
+			Effect.gen(function* () {
+				begun();
+				yield* sql`SELECT pg_sleep(0.5)`;
+				yield* sql`UPDATE db_check SET n = n + 1 WHERE id = 2`;
+			}),
+		);
+		await running;
+		await close();
+		await slow;
+		const [row] = await owner`SELECT n FROM db_check WHERE id = 2`;
+		assert.equal(row?.n, 1);
+		await assert.rejects(run(sql`SELECT 1`));
+	});
+
+	await scenario(
+		"a-transaction-is-one-connection-and-all-or-nothing",
+		async () => {
+			const { sql, close } = await open();
+			const held = owner`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory'`;
+			await transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* sql`SELECT pg_advisory_xact_lock(8)`;
+					const pids = new Set<number>();
+					for (let i = 0; i < 5; i++) {
+						const [row] = yield* sql<{
+							pid: number;
+						}>`SELECT pg_backend_pid() AS pid`;
+						pids.add(row.pid);
+						yield* Effect.promise(() => Bun.sleep(5));
+					}
+					assert.equal(pids.size, 1);
+					assert.equal((yield* Effect.promise(() => held))[0]?.n, 1);
+					// Another run is not in it, however it is started.
+					assert.ok(!pids.has(yield* Effect.promise(() => pid(sql))));
+				}),
+			);
+			class Mine extends Error {}
+			await assert.rejects(
+				transaction(
+					sql,
+					Effect.gen(function* () {
+						yield* sql`UPDATE db_check SET n = 99 WHERE id = 1`;
+						throw new Mine("no");
+					}),
+				),
+				Mine,
+			);
+			assert.equal(await rows(owner`SELECT n FROM db_check WHERE id = 1`), 0);
+			// Two at once: the second reads what the first has written.
+			const add = () =>
+				transaction(
+					sql,
+					Effect.gen(function* () {
+						yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${"db-check"}, 0))`;
+						const [row] = yield* sql<{
+							n: number;
+						}>`SELECT n FROM db_check WHERE id = 1`;
+						yield* Effect.promise(() => Bun.sleep(10));
+						yield* sql`UPDATE db_check SET n = ${row.n + 1} WHERE id = 1`;
+					}),
+				);
+			await Promise.all(Array.from({ length: 10 }, add));
+			assert.equal(await rows(owner`SELECT n FROM db_check WHERE id = 1`), 10);
+			await close();
+		},
+	);
+
+	// The changes whose own check has no such case.
+	await scenario("a-change-and-its-audit-row-land-together", async () => {
+		const target = { audience: "https://db-check.test", redirects: [] };
+		await apps.provisionApp("owner-user", "first", {
+			audience: "https://first.test",
+		});
+		await apps.setCeiling("owner-user", "acme", ["first:a:read"]);
+		await apps.setRoleGrants("owner-user", "acme", "crew", ["first:a:read"]);
+		await owner`DELETE FROM auth_platform`;
+		await owner.unsafe(`
+			CREATE FUNCTION db_check_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit row'; END $$;
+			CREATE TRIGGER db_check_refuse BEFORE INSERT ON auth_audit FOR EACH ROW EXECUTE FUNCTION db_check_refuse()`);
+		const pin = () =>
+			owner`INSERT INTO auth_platform(one, org_id) VALUES (true, 'platform-org')`;
+		const state = async () =>
+			JSON.stringify(
+				await Promise.all([
+					owner`SELECT * FROM auth_platform`,
+					owner`SELECT * FROM auth_app ORDER BY app`,
+					owner`SELECT * FROM "oauthClient" ORDER BY id`,
+					owner`SELECT * FROM "oauthResource" ORDER BY id`,
+					owner`SELECT * FROM "oauthClientResource" ORDER BY id`,
+					owner`SELECT * FROM auth_org_ceiling ORDER BY 1, 2`,
+					owner`SELECT * FROM auth_role_grant ORDER BY 1, 2, 3`,
+					owner`SELECT * FROM auth_settings`,
+				]),
+			);
+		const refused = async (change: () => Promise<unknown>) => {
+			const before = await state();
+			await assert.rejects(change(), /no audit row/);
+			assert.equal(await state(), before, `${change}`);
+		};
+		try {
+			await refused(() => ownerApps.pinPlatformOrg("platform-org"));
+			await pin();
+			await refused(() => apps.provisionApp("owner-user", "second", target));
+			await refused(() => apps.setCeiling("owner-user", "acme", []));
+			await refused(() => apps.setRoleGrants("owner-user", "acme", "crew", []));
+			await refused(() =>
+				apps.setSettings("owner-user", { session_seconds: 999 }),
+			);
+			await refused(() =>
+				apps.setAppSettings("owner-user", "first", { sign_out: "app" }),
+			);
+		} finally {
+			await owner`DROP FUNCTION db_check_refuse() CASCADE`;
+			await owner`DELETE FROM auth_platform`;
+			await pin();
+		}
+	});
+
+	await scenario("a-snapshot-is-one-moment-and-only-reads", async () => {
+		const { sql, close } = await open();
+		const read = sql<{ n: number }>`SELECT n FROM db_check WHERE id = 2`;
+		const seen = await transaction(
+			sql,
+			Effect.gen(function* () {
+				const [before] = yield* read;
+				yield* Effect.promise(
+					() => owner`UPDATE db_check SET n = n + 1 WHERE id = 2`,
+				);
+				const [after] = yield* read;
+				return [before.n, after.n];
+			}),
+			SNAPSHOT,
+		);
+		assert.equal(seen[0], seen[1]);
+		assert.equal((await run(read))[0].n, seen[0] + 1);
+		assert.equal(
+			await sqlState(() =>
+				transaction(
+					sql,
+					Effect.gen(function* () {
+						yield* sql`UPDATE db_check SET n = 0 WHERE id = 2`;
+					}),
+					SNAPSHOT,
+				),
+			),
+			"25006",
+		);
+		await close();
+	});
+
+	await scenario("a-bad-url-is-not-repeated", async () => {
+		for (const url of [
+			"not a url: private",
+			"postgres://user:private@host:99999/db",
+			"postgres://user:%zzprivate@host/db",
+			"mysql://user:private@host/db",
+		])
+			await assert.rejects(open({}, url), (error) => {
+				assert.match(String(error), /The database URL cannot be used/);
+				return (
+					!Bun.inspect(error).includes("rivate@") &&
+					!Bun.inspect(error).includes(url)
+				);
+			});
+	});
+
+	await scenario("an-error-has-its-code", async () => {
+		const { sql, close } = await open();
+		for (const [text, code] of [
+			["INSERT INTO db_check VALUES (1, 0)", "23505"],
+			["UPDATE db_check SET id = 5", "42501"],
+			["DELETE FROM db_check", "42501"],
+			["SELECT 1/0", "22012"],
+			["SELECT * FROM nowhere", "42P01"],
+			["DO $$ BEGIN EXECUTE 'SELECT 1; COMMIT'; END $$", "0A000"],
+		])
+			assert.equal(await sqlState(() => run(sql.unsafe(text))), code, text);
+		const repeat = (wait: () => Promise<unknown>) =>
+			transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* sql`SELECT n FROM db_check`;
+					yield* Effect.promise(wait);
+					yield* sql`UPDATE db_check SET n = n + 1 WHERE id = 2`;
+				}),
+				"BEGIN ISOLATION LEVEL REPEATABLE READ",
+			);
+		assert.equal(
+			await sqlState(() =>
+				repeat(() => owner`UPDATE db_check SET n = n + 1 WHERE id = 2`.then()),
+			),
+			"40001",
+		);
+		await close();
+	});
+});

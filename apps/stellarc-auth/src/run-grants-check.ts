@@ -25,6 +25,7 @@ import {
 	rows,
 	runtime,
 	runtimeDsn,
+	runtimeSql,
 	scenario,
 	secret,
 	sqlState,
@@ -143,7 +144,7 @@ await check(async () => {
 		"23001",
 		"runtime cannot reopen revoked assignment",
 	);
-	const runGrant = (db = runtime, afterEligibility?: () => Promise<void>) =>
+	const runGrant = (db = runtimeSql, afterEligibility?: () => Promise<void>) =>
 		fixtureRunGrants(db, apps, bootstrap.verifyAccessToken, {
 			fixture: true,
 			origin,
@@ -152,7 +153,7 @@ await check(async () => {
 	const act = runGrant();
 	assert.throws(
 		() =>
-			fixtureRunGrants(runtime, apps, bootstrap.verifyAccessToken, {
+			fixtureRunGrants(runtimeSql, apps, bootstrap.verifyAccessToken, {
 				fixture: false as true,
 				origin,
 			}),
@@ -611,7 +612,7 @@ await check(async () => {
 		for (const input of [issue(r.assignment), use]) {
 			await bound([delegate]);
 			let fired = false;
-			const check = runGrant(runtime, async () => {
+			const check = runGrant(runtimeSql, async () => {
 				fired = true;
 				await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
 				await bound([delegate, statusOp]);
@@ -628,7 +629,7 @@ await check(async () => {
 			}
 		}
 		await policy("runner", []);
-		const raced = runGrant(runtime, async () => {
+		const raced = runGrant(runtimeSql, async () => {
 			await apps.disableAgent("owner-user", "acme", runner);
 			await policy("runner", [statusOp]);
 		});

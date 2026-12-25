@@ -229,6 +229,9 @@ export function getDatabasePool(): Pool {
     pool.on("error", (error) => {
       console.error("Postgres pool error on idle client:", error.message);
     });
+    // Nor does the pool listen on a client that is in use: the query on it
+    // fails, and that is enough.
+    pool.on("connect", (client) => client.on("error", () => {}));
   }
 
   return pool;
