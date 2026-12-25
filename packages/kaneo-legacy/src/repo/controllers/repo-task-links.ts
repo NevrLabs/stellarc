@@ -178,7 +178,7 @@ type RepoItemOfTask = {
 export async function getTaskRepoItemLinks(
   taskId: string,
   organizationId: string,
-  userId?: string,
+  userId: string,
 ): Promise<RepoItemOfTask[]> {
   const rows = await runSql(
     Effect.flatMap(
@@ -204,7 +204,6 @@ export async function getTaskRepoItemLinks(
           AND board.organization_id = ${organizationId}`,
     ),
   );
-  if (!userId) return [...rows];
   return onlyVisible(
     { userId, organizationId },
     "repo",

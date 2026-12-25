@@ -1039,7 +1039,7 @@ test("R5 one issue or pull request, with the tasks that point at it", async () =
 		"repo/controllers/repo-task-links",
 		"getTaskRepoItemLinks",
 	);
-	expect(await links("t1", "o1")).toEqual([
+	expect(await links("t1", "o1", "member")).toEqual([
 		{
 			id: "l1",
 			createdAt: new Date("2026-01-02T00:00:00Z"),
@@ -1052,10 +1052,10 @@ test("R5 one issue or pull request, with the tasks that point at it", async () =
 			url: "https://github.com/acme/app/issues/1",
 		},
 	]);
-	expect(await links("t2", "o1")).toMatchObject([
+	expect(await links("t2", "o1", "member")).toMatchObject([
 		{ itemType: "pull-requests", number: 3, syncEnabled: false },
 	]);
-	expect(await links("t1", "o2")).toEqual([]);
+	expect(await links("t1", "o2", "outsider")).toEqual([]);
 	const byTask = await call("member", "GET", "/task/t2/repo-links");
 	expect(byTask.body.map((l: Json) => l.id)).toEqual(["lp"]);
 }, 30_000);
@@ -2050,13 +2050,12 @@ test("R20 the links of a task show nothing of another organization, or of a hidd
 	await link("l1", "t1", { issue: "i1" });
 	await link("lh", "t1", { issue: "ih" });
 	await link("lx", "t1", { issue: "ix" });
-	const links = await use(
-		"repo/controllers/repo-task-links",
-		"getTaskRepoItemLinks",
-	);
-	const ids = async (user?: string) =>
-		((await links("t1", "o1", user)) as Json[]).map((l) => l.id).sort();
-	expect(await ids()).toEqual(["l1", "lh"]);
+	const ids = async (who: Caller) =>
+		(
+			(await call(who, "GET", "/task/t1/repo-links")).body as unknown as Json[]
+		)
+			.map((l) => l.id)
+			.sort();
 	expect(await ids("owner")).toEqual(["l1", "lh"]);
 	expect(await ids("member")).toEqual(["l1"]);
 }, 30_000);
@@ -2308,20 +2307,21 @@ test("R27 what changed after it was checked is left alone", async () => {
 		"repo/controllers/sync-follower-status-for-issue",
 		"syncFollowerStatusForIssue",
 	);
-	expect(
-		await during(
-			move("look"),
-			async () => {},
-			() =>
-				follow({
-					owner: "acme",
-					repo: "app",
-					issueNumber: 1,
-					eventType: "issue_closed",
-					fallbackStatus: "done",
-				}),
-		),
-	).toEqual([]);
+	const closed = () =>
+		follow({
+			owner: "acme",
+			repo: "app",
+			issueNumber: 1,
+			eventType: "issue_closed",
+			fallbackStatus: "done",
+		});
+	expect(await during(move("look"), async () => {}, closed)).toEqual([]);
+	await move("b1")(pg);
+	// The same webhook twice at once: the second one has nothing to tell.
+	const first = (sql: Sql) =>
+		sql`UPDATE task SET status = 'done' WHERE id = 't1'`;
+	expect(await during(first, async () => {}, closed)).toEqual([]);
+	expect(told.filter((t) => t.event === "task.status_changed")).toEqual([]);
 
 	// A repository that is no longer this organization's.
 	const leave = (sql: Sql) =>

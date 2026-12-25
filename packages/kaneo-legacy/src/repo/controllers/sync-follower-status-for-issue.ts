@@ -80,7 +80,8 @@ export async function syncFollowerStatusForIssue({
 
     if (follower.status === targetStatus) continue;
 
-    // Only while it is on the board whose column was looked up.
+    // Only while it is on the board whose column was looked up, and once: the
+    // same webhook may be under way twice, and only one of them changes it.
     const [after] = await runSql(
       Effect.flatMap(
         SqlClient,
@@ -92,6 +93,7 @@ export async function syncFollowerStatusForIssue({
           userId: string | null;
         }>`UPDATE task SET status = ${targetStatus}, updated_at = ${now()}
           WHERE id = ${follower.taskId} AND board_id = ${follower.boardId}
+            AND status <> ${targetStatus}
           RETURNING id, board_id AS "boardId", status, title,
             assignee_id AS "userId"`,
       ),
