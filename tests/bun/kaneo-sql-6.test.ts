@@ -143,8 +143,13 @@ const github = (): typeof remote => ({
 			}),
 		]),
 	),
+	"GET /repos/acme/app": () => found("acme", 11, "app", { private: false }),
 	"GET /repos/acme/app/issues": () => [],
 	"GET /repos/acme/app/pulls": () => [],
+	[`GET ${GITEA}/api/v1/repos/acme/app`]: () => ({
+		private: false,
+		internal: false,
+	}),
 });
 
 const TABLES = [
@@ -1336,8 +1341,9 @@ test("R9 Gitea: what it has is stored, and a second time changed", async () => {
 	expect(asked.map((a) => a.auth)).toEqual([
 		`token ${SECRETS.gitea}`,
 		`token ${SECRETS.gitea}`,
+		`token ${SECRETS.gitea}`,
 	]);
-	expect(asked[0].url).toBe(
+	expect(asked[1].url).toBe(
 		`${GITEA}/api/v1/repos/acme/app/issues?state=all&type=issues&page=1&limit=50`,
 	);
 	// What was there keeps its id, its number upstream and its first date.
@@ -1472,6 +1478,46 @@ test("R10 GitHub: what it has is stored, with the size of a change", async () =>
 			(await use("repo/services/sync-gitea-repo", "syncRepo"))("no"),
 		),
 	).toBe(500);
+}, 30_000);
+
+test("R29 a sync learns whether the repository is private, also when the rest fails", async () => {
+	const at = {
+		r1: "GET /repos/acme/app",
+		rg: `GET ${GITEA}/api/v1/repos/acme/app`,
+	};
+	for (const kind of ["issues", "pulls"])
+		remote[`GET ${GITEA}/api/v1/repos/acme/app/${kind}`] = () => [];
+	const learned = async (id: keyof typeof at, answer: Json) => {
+		remote[at[id]] = () =>
+			id === "r1" ? found("acme", 11, "app", answer) : answer;
+		const { status } = await call("owner", "POST", `/repo/${id}/sync`);
+		return [status, (await row("repo", id)).is_private];
+	};
+	expect(await learned("r1", { private: true })).toEqual([200, true]);
+	expect(await learned("r1", { private: false })).toEqual([200, false]);
+	expect(await learned("rg", { private: true })).toEqual([200, true]);
+	expect(await learned("rg", { private: false })).toEqual([200, false]);
+	// Public, but its owner is not.
+	expect(await learned("rg", { private: false, internal: true })).toEqual([
+		200,
+		true,
+	]);
+	expect(await learned("rg", { private: false })).toEqual([200, false]);
+	expect(await learned("rg", {})).toEqual([200, true]);
+
+	await pg`UPDATE repo SET is_private = false, last_synced_at = NULL WHERE id IN ('r1', 'rg')`;
+	const gone = () => new Response("{}", { status: 404 });
+	remote["GET /repos/acme/app/issues"] = gone;
+	remote[`GET ${GITEA}/api/v1/repos/acme/app/issues`] = gone;
+	for (const id of ["r1", "rg"] as const) {
+		const [status, isPrivate] = await learned(id, { private: true });
+		expect([id, status === 200, isPrivate]).toEqual([id, false, true]);
+	}
+	// Its old name went to another one: that says nothing about this one.
+	remote["GET /repos/acme/app/issues"] = () => [issue(77)];
+	expect(await learned("r1", { id: 99, private: false })).toEqual([409, true]);
+	expect(await pg`SELECT 1 FROM repo_issue WHERE number = 77`).toHaveLength(0);
+	expect((await row("repo", "r1")).last_synced_at).toBeNull();
 }, 30_000);
 
 test("R11 a GitHub App that was installed again is found, and remembered", async () => {
@@ -2145,9 +2191,9 @@ test("R22 a GitHub repository keeps its place under a new name", async () => {
 }, 30_000);
 
 test("R23 Gitea is asked only at a public address, and its error stays inside", async () => {
-	for (const path of ["issues", "pulls"])
+	for (const path of ["", "/issues", "/pulls"])
 		for (const origin of ["http://127.0.0.1:9", "http://169.254.169.254"])
-			remote[`GET ${origin}/api/v1/repos/acme/app/${path}`] = () =>
+			remote[`GET ${origin}/api/v1/repos/acme/app${path}`] = () =>
 				new Response(INNER, { status: 500 });
 	for (const baseUrl of [
 		"http://127.0.0.1:9",
@@ -2162,9 +2208,9 @@ test("R23 Gitea is asked only at a public address, and its error stays inside", 
 	await pg`UPDATE repo SET config = ${config({ baseUrl: GITEA, accessToken: SECRETS.gitea })} WHERE id = 'rg'`;
 	for (const answer of [
 		new Response(INNER, { status: 403 }),
-		Response.redirect("http://169.254.169.254/api/v1/repos/acme/app/issues"),
+		Response.redirect("http://169.254.169.254/api/v1/repos/acme/app"),
 	]) {
-		remote[`GET ${GITEA}/api/v1/repos/acme/app/issues`] = () => answer;
+		remote[`GET ${GITEA}/api/v1/repos/acme/app`] = () => answer;
 		const got = await call("editor", "POST", "/repo/rg/sync");
 		expect(got.status).toBe(500);
 		expect(got.text).not.toContain(INNER);

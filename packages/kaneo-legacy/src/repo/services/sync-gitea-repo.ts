@@ -1,7 +1,12 @@
 import { publishEvent } from "../../events";
 import { giteaFetch } from "../../plugins/gitea/utils/gitea-api";
 import { findRepo, type RepoRow } from "../rows";
-import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
+import {
+  markSynced,
+  mirrorIssue,
+  mirrorPullRequest,
+  setPrivate,
+} from "./mirror";
 
 /**
  * Mirror a Gitea repository's issues and pull requests into repo_issue /
@@ -93,6 +98,15 @@ export async function syncGiteaRepo(repoId: string): Promise<{
 
   const { baseUrl, token } = readConfig(repo);
   const slug = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+
+  // `internal` is a public repository of an owner that is not public. Only a
+  // plain "no" to both makes it open to anybody.
+  const found = await giteaFetch<{ private?: boolean; internal?: boolean }>(
+    baseUrl,
+    token,
+    slug,
+  );
+  await setPrivate(repo.id, found?.private !== false || found.internal === true);
 
   // Gitea's /issues endpoint also returns PRs; filter them out via `pull_request`.
   const rawIssues = await giteaGetAll(baseUrl, token, `${slug}/issues`, {
