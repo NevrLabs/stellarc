@@ -3,8 +3,6 @@ import { and, eq, inArray } from "drizzle-orm";
 import db, { schema } from "../database";
 import getSettings from "../utils/get-settings";
 
-export type OidcRoleMapping = { role: string; teamId: string };
-
 export function getClaimAtPath(claims: unknown, path: string): unknown {
   if (!claims || typeof claims !== "object") return undefined;
   return path

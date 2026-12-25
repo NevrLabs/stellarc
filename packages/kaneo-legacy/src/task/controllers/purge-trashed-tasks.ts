@@ -85,5 +85,3 @@ export async function purgeTrashedTasks(options: PurgeOptions = {}) {
 
   return { purgedCount, purgedTaskIds };
 }
-
-export default purgeTrashedTasks;

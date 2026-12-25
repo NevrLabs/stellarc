@@ -1,4 +1,3 @@
-import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -28,8 +27,8 @@ async function createTimeEntry({
       (sql) => sql<TimeEntryRow>`INSERT INTO time_entry
         (id, task_id, user_id, description, start_time, end_time, duration)
         VALUES (${createId()}, ${taskId}, ${userId}, ${description || ""},
-          ${PgTypes.timestamp(startTime)},
-          ${PgTypes.timestamp(endTime || null)}, ${duration || 0})
+          ${startTime.toISOString()},
+          ${endTime?.toISOString() ?? null}, ${duration || 0})
         RETURNING ${sql.literal(TIME_ENTRY)}`,
     ),
   );

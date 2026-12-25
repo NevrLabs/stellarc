@@ -16,7 +16,9 @@
  * handler may fail with an `HTTPException`. Never call `runSql` or `db` inside
  * it: both would use another connection.
  *
- * Bind a `Date` for a `timestamp` column with `PgTypes.timestamp`. A bare `Date`
+ * Bind a `Date` for a `timestamp` column with `PgTypes.timestamp`, and one from a
+ * request with `date.toISOString()`: PostgreSQL then refuses a year outside its
+ * text format, where the binary form would store it. A bare `Date`
  * binds as `timestamptz`, and is stored shifted by the session's time zone.
  */
 import { PgClient } from "@effect/sql-pg";

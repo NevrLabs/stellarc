@@ -18,10 +18,6 @@ export function formatIssueBody(
 <sub>Task: ${taskId}</sub>`;
 }
 
-export function formatSyncComment(taskId: string): string {
-  return `Task: ${taskId}`;
-}
-
 export function getLabelsForIssue(
   priority: string | null,
   status: string,

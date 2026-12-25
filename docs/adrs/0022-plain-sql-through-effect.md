@@ -26,7 +26,7 @@ What the client does not do for us, and Drizzle did:
 
 | PostgreSQL | read as | to write one |
 | --- | --- | --- |
-| `timestamp` | `Date`, the stored fields taken as UTC | `PgTypes.timestamp(date)`. A bare `Date` binds as `timestamptz` and is stored shifted by the session's time zone. |
+| `timestamp` | `Date`, the stored fields taken as UTC | `PgTypes.timestamp(date)`; for a date from a request `date.toISOString()`, so that PostgreSQL still refuses a year it cannot read. A bare `Date` binds as `timestamptz` and is stored shifted by the session's time zone. |
 | `timestamptz` | `Date` | a `Date` |
 | `date` | `"2026-12-25"` | the same string |
 | `numeric` | string | string |
@@ -66,7 +66,7 @@ Effect transaction: it moves to the same `SqlClient` before the first such store
 ## How Drizzle leaves
 
 Bit by bit, and never back. [`drizzle-files.txt`][list] names every file that
-still imports it. A [gate][gate] in CI fails for any other file, for a listed
+still imports it, or Kaneo's client made with it. A [gate][gate] in CI fails for any other file, for a listed
 file that no longer needs to be there, and for a list that grew.
 
 `packages/kaneo` and `apps/llmgw` are converted and the bridge between Drizzle

@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 /**
  * Drizzle leaves this repository (ADR 0022). `drizzle-files.txt` names the
- * files that still import it. No other file may, and the list only shrinks:
+ * files that still import it, or Kaneo's client made with it. No other file may, and the list only shrinks:
  * a converted or deleted file leaves it, and nothing is ever added, measured
  * against the commit this branch shares with its base.
  */
@@ -13,7 +13,14 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dir, "..", "..");
 const LIST = "tests/bun/drizzle-files.txt";
 const SOURCE = /\.[cm]?[jt]sx?$/;
-const IMPORT = /\b(?:from|import|require)\s*\(?\s*["'`][^"'`]*drizzle/;
+/** The name of a Drizzle module, however it is loaded. */
+const MODULE =
+	/(["'`])[^"'`\s]*(?:drizzle-(?:orm|kit|adapter)|adapters\/drizzle)[^"'`\s]*\1/;
+/** Kaneo's Drizzle client and tables: `db.query` needs no import of its own. */
+const CLIENT =
+	/(["'`])(?:(?:\.{1,2}\/)+(?:[\w-]+\/)*|[^"'`\s]*kaneo-legacy\/src\/)database(?:\/(?:index|schema|relations))?(?:\.ts)?\1/;
+const usesDrizzle = (path: string, text: string) =>
+	MODULE.test(text) || (path.startsWith("packages/kaneo") && CLIENT.test(text));
 
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
@@ -33,7 +40,7 @@ function violations(
 	base: string[] | null,
 ) {
 	const importing = [...sources]
-		.filter(([, text]) => IMPORT.test(text))
+		.filter(([path, text]) => usesDrizzle(path, text))
 		.map(([path]) => path);
 	return {
 		unlisted: importing.filter((path) => !listed.includes(path)),
@@ -60,10 +67,11 @@ function listAtBase(): string[] | null {
 }
 
 test("only the listed files import Drizzle, and the list only shrinks", () => {
-	const files = git("ls-files", "-co", "--exclude-standard");
+	const files = git("ls-files", "-z", "-co", "--exclude-standard");
 	expect(files.ok, files.err).toBe(true);
 	const sources = new Map(
-		lines(files.out)
+		files.out
+			.split("\0")
 			.filter((path) => SOURCE.test(path) && existsSync(join(ROOT, path)))
 			.map((path) => [path, readFileSync(join(ROOT, path), "utf8")]),
 	);
@@ -97,6 +105,9 @@ test("a new file, a converted file and a longer list are each caught", () => {
 		`const orm = require("${orm}");`,
 		`export * from "${orm}";`,
 		`import { x } from "better-auth/adapters/${"drizzle"}";`,
+		`const orm = await import(/* later */ "${orm}");`,
+		`require.resolve("${orm}");`,
+		`mock.module("${orm}", () => ({}));`,
 	])
 		expect(check({ "old.ts": old, "new.ts": text }, ["old.ts"]), text).toEqual({
 			...nothing,
@@ -110,6 +121,28 @@ test("a new file, a converted file and a longer list are each caught", () => {
 		stale: ["old.ts"],
 	});
 	expect(check({}, ["old.ts"])).toEqual({ ...nothing, stale: ["old.ts"] });
+	// Kaneo's client counts too: it is Drizzle without the word.
+	const kaneo = "packages/kaneo-legacy/src/new.ts";
+	for (const from of [
+		"./database",
+		"../../database/schema",
+		"../database/index",
+	])
+		expect(
+			check({ "old.ts": old, [kaneo]: `import db from "${from}";` }, [
+				"old.ts",
+			]),
+			from,
+		).toEqual({ ...nothing, unlisted: [kaneo] });
+	expect(
+		check(
+			{
+				"old.ts": old,
+				[kaneo]: `import { runSql } from "./database/effect-sql";`,
+			},
+			["old.ts"],
+		),
+	).toEqual(nothing);
 	// Prose about it is not an import.
 	expect(
 		check({ "old.ts": old, "a.ts": "// was Drizzle" }, ["old.ts"]),

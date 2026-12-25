@@ -44,8 +44,8 @@ async function updateTimeEntry(params: UpdateTimeEntryParams) {
     Effect.flatMap(
       SqlClient,
       (sql) => sql<TimeEntryRow>`UPDATE time_entry SET ${sql.update({
-        start_time: PgTypes.timestamp(startTime),
-        end_time: PgTypes.timestamp(effectiveEndTime),
+        start_time: startTime.toISOString(),
+        end_time: effectiveEndTime?.toISOString() ?? null,
         duration,
         ...(description !== undefined && { description }),
         updated_at: PgTypes.timestamp(new Date()),

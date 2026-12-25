@@ -29,6 +29,18 @@ const cookieOf = (res: Response) =>
 		.map((c) => c.split(";")[0])
 		.join("; ");
 
+const enter = async (path: string, body: { email: string; name?: string }) => {
+	const res = await fetch(`${legacyBase}/api/auth/${path}/email`, {
+		method: "POST",
+		headers: json,
+		body: JSON.stringify({ ...body, password: "ParityPass-12345!" }),
+	});
+	expect(res.status).toBe(200);
+	return cookieOf(res);
+};
+const signUp = (email: string) =>
+	enter("sign-up", { email, name: email.split("@")[0] });
+
 beforeAll(async () => {
 	const db = await disposablePostgres();
 	resources.push(db.close);
@@ -96,32 +108,10 @@ beforeAll(async () => {
 	legacyBase = legacySrv.url.origin;
 	nativeBase = nativeSrv.url.origin;
 
-	const signUp = async (email: string) => {
-		const res = await fetch(`${legacyBase}/api/auth/sign-up/email`, {
-			method: "POST",
-			headers: json,
-			body: JSON.stringify({
-				email,
-				password: "ParityPass-12345!",
-				name: email.split("@")[0],
-			}),
-		});
-		expect(res.status).toBe(200);
-		return cookieOf(res);
-	};
 	await signUp("admin@parity.test");
 	await db.sql`UPDATE "user" SET role='admin' WHERE email='admin@parity.test'`;
 	// Session cookies cache the role: sign in again after promotion.
-	const signIn = await fetch(`${legacyBase}/api/auth/sign-in/email`, {
-		method: "POST",
-		headers: json,
-		body: JSON.stringify({
-			email: "admin@parity.test",
-			password: "ParityPass-12345!",
-		}),
-	});
-	expect(signIn.status).toBe(200);
-	adminCookie = cookieOf(signIn);
+	adminCookie = await enter("sign-in", { email: "admin@parity.test" });
 	const created = await fetch(`${legacyBase}/api/auth/organization/create`, {
 		method: "POST",
 		headers: { ...json, cookie: adminCookie },
@@ -229,6 +219,9 @@ const MEMBER_ACCESS = {
 	// An explicit grant also takes away: without it this board is "manage".
 	"b-team-less": "view",
 	"b-user": "view",
+	// Granted to the 12th and the 13th team up from the member's: 12 count.
+	"b-depth-12": "edit",
+	"b-depth-13": "none",
 	// Granted to a team of others, to somebody else, for another kind of resource, by another org.
 	"b-other-team": "none",
 	"b-other-user": "none",
@@ -267,6 +260,10 @@ const seedAccess = async () => {
 		VALUES ('team-parent', 'P', ${org}, NULL, now()), ('team-child', 'C', ${org}, 'team-parent', now()),
 			('team-other', 'O', ${org}, NULL, now())`;
 	await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm', 'team-child', ${memberId})`;
+	for (let up = 13; up >= 1; up--)
+		await pg`INSERT INTO team (id, name, organization_id, parent_team_id, created_at)
+			VALUES (${`up-${up}`}, ${`U${up}`}, ${org}, ${up === 13 ? null : `up-${up + 1}`}, now())`;
+	await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm-up', 'up-1', ${memberId})`;
 	const [admin] =
 		await pg`SELECT id FROM "user" WHERE email = 'admin@parity.test'`;
 	await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm-o', 'team-other', ${admin.id})`;
@@ -274,6 +271,8 @@ const seedAccess = async () => {
 		VALUES ('g1', ${org}, 'board', 'b-team', NULL, 'team-parent', 'edit'),
 			('g6', ${org}, 'board', 'b-team-less', NULL, 'team-child', 'view'),
 			('g7', ${org}, 'board', 'b-other-team', NULL, 'team-other', 'manage'),
+			('g8', ${org}, 'board', 'b-depth-12', NULL, 'up-12', 'edit'),
+			('g9', ${org}, 'board', 'b-depth-13', NULL, 'up-13', 'edit'),
 			('g2', ${org}, 'board', 'b-user', ${memberId}, NULL, 'view'),
 			('g3', ${org}, 'board', 'b-other-user', ${admin.id}, NULL, 'manage'),
 			('g4', ${org}, 'repo', 'b-other-type', ${memberId}, NULL, 'manage'),
@@ -346,6 +345,7 @@ test("K4 every board, by privilege: native and legacy give the same bytes", asyn
 			.filter((id) => id.startsWith("b-"))
 			.sort();
 	expect(await visible("")).toEqual([
+		"b-depth-12",
 		"b-edit",
 		"b-open",
 		"b-team",
@@ -663,6 +663,19 @@ test("K7 legacy time entries: the same answers as before their queries were conv
 	expect(
 		(await call("PUT", `/${id}`, { startTime: "not a date" })).status,
 	).toBe(500);
+	// Years that PostgreSQL does not read from text are refused, not stored.
+	for (const startTime of [
+		"+012026-03-01T00:00:00Z",
+		"-000044-03-15T00:00:00Z",
+	]) {
+		expect((await call("POST", "", { taskId: "t-1", startTime })).status).toBe(
+			500,
+		);
+		expect(
+			(await call("PUT", `/${id}`, { startTime, endTime: startTime })).status,
+		).toBe(500);
+	}
+	expect((await call("GET", "/task/t-1")).body).toHaveLength(2);
 	expect((await call("GET", "/nope")).status).toBe(400);
 	await pg`INSERT INTO time_entry (id, task_id, start_time) VALUES ('te-c', 't-c', now())`;
 	expect((await call("GET", "/te-c", undefined, memberCookie)).status).toBe(
@@ -712,4 +725,35 @@ test("K8 runSql: one transaction for one Effect, and the caller gets the error i
 	for (let i = 0; i < 40 && (await open()); i++) await Bun.sleep(50);
 	expect(await open()).toBe(0);
 	expect(await rename("again", Effect.void)).toBe(true);
+}, 30_000);
+
+test("K9 an account cannot delete itself: the route answers 404 and the user stays", async () => {
+	// Deleting takes a check that nobody else depends on the account (last owner
+	// of an organization). There is none, so the route has to stay off.
+	const count = async () =>
+		(await pg`SELECT id FROM "user" WHERE email='leaver@parity.test'`).length;
+	const cookie = await signUp("leaver@parity.test");
+	expect(await count()).toBe(1);
+	const res = await fetch(`${nativeBase}/api/auth/delete-user`, {
+		method: "POST",
+		headers: { ...json, cookie },
+		body: "{}",
+	});
+	expect(res.status).toBe(404);
+	expect(await count()).toBe(1);
+}, 30_000);
+
+test("K10 an instance admin who is one no more has no access left, whatever the session cookie caches", async () => {
+	// Not a member of org-2: only the instance role opens its board.
+	const read = (base: string) =>
+		fetch(`${base}/api/board/c-open`, {
+			headers: { cookie: adminCookie },
+		}).then((res) => res.status);
+	const role = (to: string) =>
+		pg`UPDATE "user" SET role = ${to} WHERE email = 'admin@parity.test'`;
+	expect(await read(nativeBase)).toBe(200);
+	await role("user");
+	expect(await read(legacyBase)).toBe(403);
+	expect(await read(nativeBase)).toBe(403);
+	await role("admin");
 }, 30_000);

@@ -110,5 +110,3 @@ export async function handleIssueReopened(payload: IssueReopenedPayload) {
     alreadyHandledTaskIds: handledTaskIds,
   });
 }
-
-export default handleIssueReopened;

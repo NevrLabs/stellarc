@@ -29,6 +29,7 @@ async function session(headers: Headers) {
   }
 }
 
+/** From the database: a session cookie caches the role for minutes. */
 async function roleOf(userId: string) {
   const [row] = await db
     .select({ role: userTable.role })
@@ -74,7 +75,7 @@ export async function resolvePrincipal(
     return s?.user
       ? {
           userId: s.user.id,
-          userRole: (s.user as { role?: string | null }).role ?? null,
+          userRole: await roleOf(s.user.id),
           apiKey: null,
         }
       : null;
@@ -83,7 +84,7 @@ export async function resolvePrincipal(
   return s?.user
     ? {
         userId: s.user.id,
-        userRole: (s.user as { role?: string | null }).role ?? null,
+        userRole: await roleOf(s.user.id),
         apiKey: null,
       }
     : null;

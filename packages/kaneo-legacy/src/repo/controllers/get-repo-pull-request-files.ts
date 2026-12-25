@@ -63,5 +63,3 @@ export async function getRepoPullRequestFiles({
     },
   };
 }
-
-export default getRepoPullRequestFiles;

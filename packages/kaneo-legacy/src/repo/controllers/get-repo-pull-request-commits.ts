@@ -49,5 +49,3 @@ export async function getRepoPullRequestCommits({
     })),
   };
 }
-
-export default getRepoPullRequestCommits;

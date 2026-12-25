@@ -295,7 +295,7 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
               UNION ALL
               SELECT t.parent_team_id, et.path || t.parent_team_id, et.depth + 1
                 FROM team t JOIN effective_team et ON t.id = et.id
-               WHERE t.parent_team_id IS NOT NULL AND NOT t.parent_team_id = ANY(et.path) AND et.depth < 16
+               WHERE t.parent_team_id IS NOT NULL AND NOT t.parent_team_id = ANY(et.path) AND et.depth < 12
             ) SELECT DISTINCT id FROM effective_team`,
 					),
 				],

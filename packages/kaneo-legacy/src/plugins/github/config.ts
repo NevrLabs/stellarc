@@ -11,8 +11,6 @@ export const branchPatterns = [
   "fix/{number}-{title}",
 ] as const;
 
-export type BranchPattern = (typeof branchPatterns)[number] | "custom";
-
 export const githubConfigSchema = v.object({
   repositoryOwner: v.string(),
   repositoryName: v.string(),
@@ -60,16 +58,3 @@ export const defaultGitHubConfig: Partial<GitHubConfig> = {
     onPRMerge: "done",
   },
 };
-
-export function getDefaultConfig(
-  repositoryOwner: string,
-  repositoryName: string,
-  installationId: number | null = null,
-): GitHubConfig {
-  return {
-    repositoryOwner,
-    repositoryName,
-    installationId,
-    ...defaultGitHubConfig,
-  };
-}
