@@ -59,17 +59,16 @@ export async function runParity(
 		if (v && typeof v === "object")
 			return Object.fromEntries(
 				// Key order is compared too: it is what the client receives.
-				Object.entries(v as Record<string, unknown>)
-					.map(([k, x]) => [
-						k,
-						k === "name" && typeof x === "string"
-							? x
-									.replace(/Parity [nl]\d+/, "Parity <tag>")
-									.replace(/^(L2?)-[nl]$/, "$1-<tag>")
-							: VOLATILE.has(k) && k !== "name"
-								? shape(x)
-								: normalize(x),
-					]),
+				Object.entries(v as Record<string, unknown>).map(([k, x]) => [
+					k,
+					k === "name" && typeof x === "string"
+						? x
+								.replace(/Parity [nl]\d+/, "Parity <tag>")
+								.replace(/^(L2?)-[nl]$/, "$1-<tag>")
+						: VOLATILE.has(k) && k !== "name"
+							? shape(x)
+							: normalize(x),
+				]),
 			);
 		return v;
 	};
