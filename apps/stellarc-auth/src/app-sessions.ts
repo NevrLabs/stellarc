@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import { type Area, json, Refused, unready } from "./area";
 import { audit } from "./audit";
+import { known } from "./conventions";
 import { run, type Sql, transaction } from "./db";
 
 /** App sessions one App may hold on one browser session. */
@@ -50,7 +51,7 @@ export const area: Area = {
 				deny: "session.deny",
 				caller: "app",
 				async answer({ client, context, body }) {
-					const { token } = await body();
+					const { token } = known(await body(), ["token"]);
 					return json(
 						await sessions.open(
 							client.clientId,
@@ -67,7 +68,7 @@ export const area: Area = {
 				caller: "app",
 				async answer({ client, body }) {
 					// Also with app sessions off: signing out must always work.
-					const key = sessionKey((await body()).session);
+					const key = sessionKey(known(await body(), ["session"]).session);
 					return json(await sessions.end(client.clientId, key));
 				},
 			},

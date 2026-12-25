@@ -59,11 +59,13 @@ await check(async () => {
 		(d.expires_at as number) > Math.floor(Date.now() / 1000) &&
 			(d.expires_at as number) <= (access.exp as number),
 	);
-	await apps.setCeiling("owner-user", "acme", []);
+	await apps.setCeiling("owner-user", "acme", { permissions: [] });
 	const emptied = await decision(gatewayToken, aliceToken, "acme");
 	await expect(emptied, 200);
 	assert.deepEqual((await json(emptied)).permissions, []);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 	assert.deepEqual(
 		(await json(await decision(gatewayToken, aliceToken, "acme"))).permissions,
 		["gateway:llm:stream"],
@@ -77,10 +79,9 @@ await check(async () => {
 		afterEligibilityRead: async () => {
 			raced = true;
 			await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
-			await apps.setCeiling("owner-user", "acme", [
-				"gateway:llm:stream",
-				"gateway:mcp:status",
-			]);
+			await apps.setCeiling("owner-user", "acme", {
+				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+			});
 		},
 	});
 	try {
@@ -107,7 +108,9 @@ await check(async () => {
 	} finally {
 		await racing.dispose();
 		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
-		await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+		await apps.setCeiling("owner-user", "acme", {
+			permissions: ["gateway:llm:stream"],
+		});
 	}
 	// The decision expires with the session, and an expired session ends
 	// authority exactly like a deleted one.
@@ -136,7 +139,9 @@ await check(async () => {
 		[],
 		"a member of an org without a ceiling is granted nothing",
 	);
-	await apps.setCeiling("owner-user", "beta", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "beta", {
+		permissions: ["gateway:llm:stream"],
+	});
 	const joined = await decision(gatewayToken, aliceToken, "beta");
 	await expect(joined, 200);
 	assert.deepEqual((await json(joined)).permissions, ["gateway:llm:stream"]);

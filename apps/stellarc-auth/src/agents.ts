@@ -12,6 +12,7 @@ import {
 	unready,
 } from "./area";
 import { audit } from "./audit";
+import { known, parameters } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { granted } from "./orgs";
 
@@ -78,10 +79,7 @@ export const area: Area = {
 			about,
 			caller: "person",
 			answer: async ({ userId, params, body }) =>
-				json(
-					await apps.createAgent(userId, params.org, (await body()).name),
-					201,
-				),
+				json(await apps.createAgent(userId, params.org, await body()), 201),
 		},
 		{
 			method: "GET",
@@ -89,8 +87,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params }) =>
-				json(await apps.resolveAgent(userId, params.org, params.agent)),
+			answer: async ({ userId, params, query }) =>
+				json(await apps.resolveAgent(userId, params.org, params.agent, query)),
 		},
 		{
 			method: "POST",
@@ -107,12 +105,15 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			async answer({ userId, params, body }) {
-				const { roles } = await body();
-				return json(
-					await apps.setAgentRoles(userId, params.org, params.agent, roles),
-				);
-			},
+			answer: async ({ userId, params, body }) =>
+				json(
+					await apps.setAgentRoles(
+						userId,
+						params.org,
+						params.agent,
+						await body(),
+					),
+				),
 		},
 		{
 			method: "GET",
@@ -120,14 +121,9 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params, request }) =>
+			answer: async ({ userId, params, query }) =>
 				json(
-					await apps.agentPermissions(
-						userId,
-						params.org,
-						params.agent,
-						new URL(request.url).searchParams.get("audience"),
-					),
+					await apps.agentPermissions(userId, params.org, params.agent, query),
 				),
 		},
 	],
@@ -187,14 +183,19 @@ export const agentStore = (
 	/** Platform owner only. A new agent identity in an org: no user, no
 	 * credential, no membership, so no grant. The name is unique in its
 	 * org for good, disabled agents included. */
-	async createAgent(actor: unknown, org: unknown, name: unknown) {
-		if (typeof name !== "string" || !AGENT_NAME.test(name))
-			throw new Refused(400, "invalid_agent_name");
+	async createAgent(
+		actor: unknown,
+		org: unknown,
+		body: Record<string, unknown>,
+	) {
 		try {
 			return await transaction(
 				sql,
 				Effect.gen(function* () {
 					const owner = yield* requirePlatformOwner(sql, actor);
+					const { name } = known(body, ["name"]);
+					if (typeof name !== "string" || !AGENT_NAME.test(name))
+						throw new Refused(400, "invalid_agent_name");
 					const orgId = yield* existingOrg(sql, org);
 					const [row] = yield* sql`
 						INSERT INTO auth_agent(id, org_id, name, created_by)
@@ -217,11 +218,17 @@ export const agentStore = (
 
 	/** Platform owner only. The agent in this org, if it is active: an
 	 * agent of another org is unknown here, a disabled one is refused. */
-	resolveAgent(actor: unknown, org: string, agentId: string) {
+	resolveAgent(
+		actor: unknown,
+		org: string,
+		agentId: string,
+		query: URLSearchParams,
+	) {
 		return transaction(
 			sql,
 			Effect.gen(function* () {
 				yield* requirePlatformOwner(sql, actor);
+				parameters(query, []);
 				const [row] = yield* sql`
 					SELECT * FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
 				if (!row) throw new Refused(404, "unknown_agent");
@@ -260,18 +267,26 @@ export const agentStore = (
 	 * the agent row is locked first, so a change and a disable serialize
 	 * and a disabled agent's roles stay as they were. `owner` is a human
 	 * role and never an agent's. */
-	setAgentRoles(actor: unknown, org: string, agentId: string, list: unknown) {
-		if (
-			!Array.isArray(list) ||
-			list.length > MAX_LIST ||
-			list.some((r) => typeof r !== "string" || !ROLE.test(r) || r === "owner")
-		)
-			throw new Refused(400, "invalid_role");
-		const next = [...new Set(list as string[])].sort();
+	setAgentRoles(
+		actor: unknown,
+		org: string,
+		agentId: string,
+		body: Record<string, unknown>,
+	) {
 		return transaction(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* requirePlatformOwner(sql, actor);
+				const { roles } = known(body, ["roles"]);
+				if (
+					!Array.isArray(roles) ||
+					roles.length > MAX_LIST ||
+					roles.some(
+						(r) => typeof r !== "string" || !ROLE.test(r) || r === "owner",
+					)
+				)
+					throw new Refused(400, "invalid_role");
+				const next = [...new Set(roles as string[])].sort();
 				const [agent] = yield* sql`
 					SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org} FOR UPDATE`;
 				if (!agent) throw new Refused(404, "unknown_agent");
@@ -301,13 +316,13 @@ export const agentStore = (
 		actor: unknown,
 		org: string,
 		agentId: string,
-		requested: unknown,
+		query: URLSearchParams,
 	) {
-		const target = audience(requested);
 		return transaction(
 			sql,
 			Effect.gen(function* () {
 				yield* requirePlatformOwner(sql, actor);
+				const target = audience(parameters(query, ["audience"]).audience);
 				return yield* readActiveAgent(
 					sql,
 					org,

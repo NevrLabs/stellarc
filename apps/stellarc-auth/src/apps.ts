@@ -12,7 +12,8 @@ import {
 	requirePlatformOwner,
 } from "./area";
 import { audit } from "./audit";
-import { run, type Sql, transaction } from "./db";
+import { known, page } from "./conventions";
+import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { orgStore } from "./orgs";
 import { platformStore } from "./platform";
 import { DEFAULTS, settingsStore } from "./settings";
@@ -53,26 +54,16 @@ export const area: Area = {
 			path: "/v1/apps",
 			deny: "manage.deny",
 			caller: "person",
-			async answer({ userId, body }) {
-				const data = await body();
-				return json(
-					await apps.provisionApp(userId, data.app, {
-						audience: data.audience,
-						redirects: data.redirects,
-					}),
-					201,
-				);
-			},
+			answer: async ({ userId, body }) =>
+				json(await apps.provisionApp(userId, await body()), 201),
 		},
 		{
 			method: "GET",
 			path: "/v1/apps",
 			deny: "manage.deny",
 			caller: "person",
-			async answer({ userId }) {
-				await apps.requirePlatformOwner(userId);
-				return json({ apps: await apps.listApps() });
-			},
+			answer: async ({ userId, query }) =>
+				json(await apps.listApps(userId, query)),
 		},
 		{
 			method: "PUT",
@@ -84,14 +75,10 @@ export const area: Area = {
 					throw new Refused(403, "app_client_mismatch");
 				if (!client.scopes.includes("apps:register"))
 					throw new Refused(403, "apps_register_scope_required");
-				const data = await body();
 				return json(
 					await apps.registerManifest(
 						client.clientId,
-						{
-							permissions: data.permissions,
-							confirm_removals: data.confirm_removals,
-						},
+						await body(),
 						request.headers.get("if-match") ?? undefined,
 					),
 				);
@@ -125,6 +112,23 @@ const appStore = (
 	},
 ) => {
 	const issuerOrigin = new URL(deps.issuerOrigin).origin;
+	/** What a new app is to be, or a refusal. */
+	function newApp(body: Record<string, unknown>) {
+		const {
+			app,
+			audience: asked,
+			redirects,
+		} = known(body, ["app", "audience", "redirects"]);
+		if (typeof app !== "string" || !APP_ID.test(app))
+			throw new Refused(400, "invalid_app_id");
+		const target = audience(asked);
+		if (new URL(target).origin === issuerOrigin)
+			throw new Refused(400, "issuer_audience_refused");
+		const list = redirects ?? [];
+		if (!Array.isArray(list) || list.length > MAX_REDIRECTS)
+			throw new Refused(400, "invalid_redirect");
+		return { app, target, redirectUris: list.map(redirect) };
+	}
 	/** Each app's stored secret hash, by client id, as last read. */
 	let secrets = new Map<string, string>();
 	let secretsReadAt = 0;
@@ -172,11 +176,23 @@ const appStore = (
 				void readClientSecrets().catch(() => {});
 			return right ? sent.clientId : undefined;
 		},
-		listApps: () =>
-			run(sql`
-				SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
-					r."accessTokenTtl" AS access_token_seconds
-				FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience ORDER BY a.app`),
+		/** Platform owner only. One page of the apps, by app id. */
+		listApps: (actor: unknown, query: URLSearchParams) =>
+			transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* requirePlatformOwner(sql, actor);
+					const { after, rows, cut } = page(query);
+					const found = yield* sql`
+						SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
+							r."accessTokenTtl" AS access_token_seconds
+						FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience
+						WHERE a.app > ${after} ORDER BY a.app LIMIT ${rows}`;
+					const { shown, next } = cut(found, (row) => String(row.app));
+					return { apps: shown, next };
+				}),
+				SNAPSHOT,
+			),
 		audiences: async () =>
 			(
 				await run(sql<{ audience: string }>`
@@ -193,31 +209,23 @@ const appStore = (
 		/** Platform owner only. One transaction inserts the audience, the
 		 * confidential client, their link, the registry row and the audit row.
 		 * The client secret is returned here and never again. */
-		async provisionApp(
-			actor: unknown,
-			app: unknown,
-			input: { audience?: unknown; redirects?: unknown } = {},
-		) {
-			if (typeof app !== "string" || !APP_ID.test(app))
-				throw new Refused(400, "invalid_app_id");
-			const target = audience(input.audience);
-			if (new URL(target).origin === issuerOrigin)
-				throw new Refused(400, "issuer_audience_refused");
-			const list = input.redirects ?? [];
-			if (!Array.isArray(list) || list.length > MAX_REDIRECTS)
-				throw new Refused(400, "invalid_redirect");
-			const redirectUris = list.map(redirect);
-			const grantTypes = redirectUris.length
-				? ["client_credentials", "authorization_code"]
-				: ["client_credentials"];
+		async provisionApp(actor: unknown, body: Record<string, unknown>) {
 			const clientId = id();
 			const clientSecret = randomBytes(32).toString("base64url");
+			// Not in the transaction, which may not wait for it.
 			const clientSecretHash = await deps.hashSecret(clientSecret);
+			/** The app id that was asked for, once it is known to be one. */
+			let wanted = "";
 			try {
-				await transaction(
+				return await transaction(
 					sql,
 					Effect.gen(function* () {
 						const owner = yield* requirePlatformOwner(sql, actor);
+						const { app, target, redirectUris } = newApp(body);
+						wanted = app;
+						const grantTypes = redirectUris.length
+							? ["client_credentials", "authorization_code"]
+							: ["client_credentials"];
 						yield* sql`
 							INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", "dpopBoundAccessTokensRequired", disabled, "policyVersion", "createdAt", "updatedAt")
 							VALUES (${id()}, ${target}, ${app}, ${DEFAULTS.accessToken}, false, false, 1, now(), now())`;
@@ -244,22 +252,22 @@ const appStore = (
 							grant_types: grantTypes,
 							redirect_uris: redirectUris,
 						});
+						return {
+							app,
+							audience: target,
+							client_id: clientId,
+							client_secret: clientSecret,
+						};
 					}),
 				);
 			} catch (error) {
 				if ((error as { code?: string }).code !== "23505") throw error;
 				// The transaction is gone; whichever key is now taken names the clash.
 				const [same] = await run(
-					sql`SELECT 1 FROM auth_app WHERE app = ${app}`,
+					sql`SELECT 1 FROM auth_app WHERE app = ${wanted}`,
 				);
 				throw new Refused(409, same ? "app_exists" : "audience_taken");
 			}
-			return {
-				app,
-				audience: target,
-				client_id: clientId,
-				client_secret: clientSecret,
-			};
 		},
 
 		/** The app replaces its own permission catalog, identified by its
@@ -277,8 +285,8 @@ const appStore = (
 			etag: string;
 			removed: string[];
 		}> {
-			const input = isRecord(body) ? body : undefined;
-			if (!input) throw new Refused(400, "invalid_manifest");
+			if (!isRecord(body)) throw new Refused(400, "invalid_manifest");
+			const input = known(body, ["permissions", "confirm_removals"]);
 			const next = permissions(input.permissions);
 			const confirmations =
 				input.confirm_removals === undefined ? [] : input.confirm_removals;

@@ -75,7 +75,6 @@ await check(async () => {
 			{ session_seconds: null },
 			{ stay_signed_in_seconds: 28_799 },
 			{ stay_signed_in_seconds: 7_776_001 },
-			{ session_minutes: 5 },
 		])
 			assert.equal(
 				await why(await patch("/v1/settings", { ...good, ...change }), 400),
@@ -86,7 +85,6 @@ await check(async () => {
 			{ app_sessions: "true" },
 			{ app_sessions: null },
 			{ sign_out: "none" },
-			{ audience: "https://other.test" },
 			{ access_token_seconds: 59 },
 			{ access_token_seconds: 3601 },
 			{ access_token_seconds: null },
@@ -99,9 +97,22 @@ await check(async () => {
 				"invalid_settings",
 				JSON.stringify(change),
 			);
+		for (const [path, body] of [
+			["/v1/settings", { ...good, session_minutes: 5 }],
+			["/v1/apps/kernel/settings", { ...app, audience: "https://o.test" }],
+		] as const)
+			assert.equal(await why(await patch(path, body), 400), "unknown_field");
 		assert.equal(
 			await why(await patch("/v1/apps/nobody/settings", app), 404),
 			"unknown_app",
+		);
+		// What is wrong with the input comes before what is not there.
+		assert.equal(
+			await why(
+				await patch("/v1/apps/nobody/settings", { sign_out: "none" }),
+				400,
+			),
+			"invalid_settings",
 		);
 		// Not even told what is wrong with it, and recorded.
 		assert.equal(

@@ -36,8 +36,6 @@ export const platformStore = (sql: Sql) => ({
 			() => true,
 			() => false,
 		),
-	requirePlatformOwner: (userId: unknown) =>
-		run(requirePlatformOwner(sql, userId)),
 
 	/** Write-once: the same org again is a no-op, another org is refused.
 	 * Owner migration only; the runtime role cannot write the pin. */

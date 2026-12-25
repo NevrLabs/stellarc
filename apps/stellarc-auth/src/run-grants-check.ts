@@ -43,7 +43,7 @@ await check(async () => {
 	const agentAlice = await cookie("alice");
 	const agentBob = await cookie("bob");
 	const newAgent = async (org: string, name: string) =>
-		(await apps.createAgent("owner-user", org, name)).id;
+		(await apps.createAgent("owner-user", org, { name })).id;
 
 	// Disposable store only. Neither the issuer migration nor its HTTP router
 	// knows about the assignment ledger.
@@ -82,7 +82,8 @@ await check(async () => {
 		CREATE TRIGGER fixture_transition BEFORE UPDATE ON fixture_run FOR EACH ROW EXECUTE FUNCTION fixture_transition();
 		GRANT SELECT ON fixture_run, fixture_pair TO "${roleName}";
 		GRANT UPDATE(state,locator,sid,expires) ON fixture_run TO "${roleName}";`);
-	const harness = await apps.provisionApp("owner-user", "harness", {
+	const harness = await apps.provisionApp("owner-user", {
+		app: "harness",
 		audience: "https://harness.test",
 		redirects: [callback],
 	});
@@ -113,7 +114,8 @@ await check(async () => {
 		"invalid_target",
 		"no resource bridge",
 	);
-	const bound = (list: string[]) => apps.setCeiling("owner-user", "acme", list);
+	const bound = (list: string[]) =>
+		apps.setCeiling("owner-user", "acme", { permissions: list });
 	const policy = (role: string, list: string[]) =>
 		apps.setRoleGrants("owner-user", "acme", role, list);
 	await aliceRole("engineer");
@@ -121,7 +123,7 @@ await check(async () => {
 	await policy("engineer", [statusOp, delegate, wider]);
 	await policy("runner", [statusOp, wider]);
 	const runner = await newAgent("acme", "one-shot");
-	await apps.setAgentRoles("owner-user", "acme", runner, ["runner"]);
+	await apps.setAgentRoles("owner-user", "acme", runner, { roles: ["runner"] });
 	const pair = () =>
 		owner`INSERT INTO fixture_pair VALUES (${harness.client_id},${gateway.client_id})`;
 	await pair();
@@ -449,9 +451,11 @@ await check(async () => {
 		await policy("runner", []);
 		await both("agent", "no agent grant");
 		await policy("runner", [statusOp]);
-		await apps.setAgentRoles("owner-user", "acme", runner, []);
+		await apps.setAgentRoles("owner-user", "acme", runner, { roles: [] });
 		await both("agent", "no roles");
-		await apps.setAgentRoles("owner-user", "acme", runner, ["runner"]);
+		await apps.setAgentRoles("owner-user", "acme", runner, {
+			roles: ["runner"],
+		});
 		await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
 		await both("session", "ban");
 		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
@@ -474,7 +478,9 @@ await check(async () => {
 		await owner`DELETE FROM session WHERE id=${String((await claims(gone)).sid)}`;
 		await denied(ended.use, "session", "session ended");
 		const other = await newAgent("beta", "wrong-org");
-		await apps.setAgentRoles("owner-user", "beta", other, ["runner"]);
+		await apps.setAgentRoles("owner-user", "beta", other, {
+			roles: ["runner"],
+		});
 		await denied(
 			issue((await assign(undefined, other)).r.assignment),
 			"unknown_agent",

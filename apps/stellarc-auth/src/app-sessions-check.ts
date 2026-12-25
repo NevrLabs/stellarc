@@ -207,9 +207,9 @@ await check(async () => {
 			])
 				assert.equal(await why(r, 403), "session_client_mismatch");
 			// Policy, membership and bans count at the next call.
-			await apps.setCeiling("owner-user", "harbor", []);
+			await apps.setCeiling("owner-user", "harbor", { permissions: [] });
 			assert.deepEqual((await json(await by(kernel, session))).permissions, []);
-			await apps.setCeiling("owner-user", "harbor", [read]);
+			await apps.setCeiling("owner-user", "harbor", { permissions: [read] });
 			await owner`UPDATE "user" SET banned=true WHERE id='sam'`;
 			try {
 				assert.equal(await why(await by(kernel, session), 403), "user_banned");

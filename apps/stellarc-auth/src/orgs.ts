@@ -11,6 +11,7 @@ import {
 	roles,
 } from "./area";
 import { audit } from "./audit";
+import { known } from "./conventions";
 import { SNAPSHOT, type Sql, transaction } from "./db";
 
 /** What an org may be granted, and what its role names grant. */
@@ -32,9 +33,7 @@ export const area: Area = {
 			about: ({ org }) => ({ org }),
 			caller: "person",
 			answer: async ({ userId, params, body }) =>
-				json(
-					await apps.setCeiling(userId, params.org, (await body()).permissions),
-				),
+				json(await apps.setCeiling(userId, params.org, await body())),
 		},
 	],
 };
@@ -100,13 +99,13 @@ export const orgStore = (
 	return {
 		/** Platform owner only. Replaces the org's ceiling: what the org may
 		 * ever be granted. An org with no rows is granted nothing. */
-		async setCeiling(actor: unknown, org: unknown, list: unknown) {
-			const ceiling = permissions(list);
-			return transaction(
+		setCeiling: (actor: unknown, org: unknown, body: Record<string, unknown>) =>
+			transaction(
 				sql,
 				Effect.gen(function* () {
 					yield* lockOrg(sql, org);
 					const owner = yield* requirePlatformOwner(sql, actor);
+					const ceiling = permissions(known(body, ["permissions"]).permissions);
 					const orgId = yield* existingOrg(sql, org);
 					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
 					for (const permission of ceiling)
@@ -117,25 +116,24 @@ export const orgStore = (
 					});
 					return { org: orgId, permissions: ceiling };
 				}),
-			);
-		},
+			),
 
 		/** Platform owner only. Replaces what one role name grants in an org.
 		 * Members hold role names in Better Auth's `member.role`. */
-		async setRoleGrants(
+		setRoleGrants: (
 			actor: unknown,
 			org: unknown,
 			role: unknown,
 			list: unknown,
-		) {
-			if (typeof role !== "string" || !ROLE.test(role))
-				throw new Refused(400, "invalid_role");
-			const grants = permissions(list);
-			return transaction(
+		) =>
+			transaction(
 				sql,
 				Effect.gen(function* () {
 					yield* lockOrg(sql, org);
 					const owner = yield* requirePlatformOwner(sql, actor);
+					if (typeof role !== "string" || !ROLE.test(role))
+						throw new Refused(400, "invalid_role");
+					const grants = permissions(list);
 					const orgId = yield* existingOrg(sql, org);
 					yield* sql`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
 					for (const permission of grants)
@@ -152,8 +150,7 @@ export const orgStore = (
 					);
 					return { org: orgId, role, permissions: grants };
 				}),
-			);
-		},
+			),
 
 		/** Per org where the user is a member: the member's role grants ∩ the
 		 * app's registered catalog ∩ the org ceiling. An org left with nothing

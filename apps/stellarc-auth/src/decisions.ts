@@ -9,6 +9,7 @@ import {
 	Refused,
 	type Server,
 } from "./area";
+import { known } from "./conventions";
 import { SNAPSHOT, transaction } from "./db";
 
 /** What a person may do now, asked by the app that holds their user token or
@@ -45,7 +46,7 @@ async function decide(
 	{ sql, apps, userToken, afterEligibilityRead }: Server,
 	{ client, context, body }: Ask & { client: Client },
 ) {
-	const data = await body();
+	const data = known(await body(), ["token", "session", "org"]);
 	const org =
 		typeof data.org === "string" && ORG.test(data.org) ? data.org : "";
 	context.org = org;
@@ -88,7 +89,7 @@ async function orgs(
 	{ sql, apps }: Server,
 	{ client, context, body }: Ask & { client: Client },
 ) {
-	const key = sessionKey((await body()).session);
+	const key = sessionKey(known(await body(), ["session"]).session);
 	return transaction(
 		sql,
 		Effect.gen(function* () {

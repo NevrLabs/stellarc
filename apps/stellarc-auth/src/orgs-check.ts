@@ -33,10 +33,9 @@ await check(async () => {
 	);
 	await apps.setRoleGrants("owner-user", "acme", "engineer", grants);
 	await assert.rejects(
-		apps.setCeiling("owner-user", "acme", [
-			"gateway:llm:stream",
-			"bad permission",
-		]),
+		apps.setCeiling("owner-user", "acme", {
+			permissions: ["gateway:llm:stream", "bad permission"],
+		}),
 		(e: unknown) => e instanceof Refused && e.status === 400,
 	);
 	assert.deepEqual(
@@ -44,7 +43,9 @@ await check(async () => {
 		[],
 		"no ceiling row means nothing",
 	);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 	assert.deepEqual(
 		await apps.effectivePermissions("alice", "https://gateway.test"),
 		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
@@ -93,10 +94,9 @@ await check(async () => {
 				"gateway:llm:stream",
 				"gateway:mcp:status",
 			]);
-			await apps.setCeiling("owner-user", "acme", [
-				"gateway:llm:stream",
-				"gateway:mcp:status",
-			]);
+			await apps.setCeiling("owner-user", "acme", {
+				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+			});
 		},
 	});
 	assert.deepEqual(
@@ -113,7 +113,9 @@ await check(async () => {
 	await apps.setRoleGrants("owner-user", "acme", "viewer", [
 		"gateway:llm:stream",
 	]);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 	await aliceRole("engineer");
 	assert.deepEqual(
 		await apps.effectivePermissions("bob", "https://gateway.test"),
@@ -156,9 +158,14 @@ await check(async () => {
 		apps.registerManifest("not-a-client", { permissions: [] }, "*"),
 		403,
 	);
-	await refused(apps.setCeiling("owner-user", "no-such-org", []), 404);
 	await refused(
-		apps.setCeiling("owner-user", "'; DROP TABLE member; --", []),
+		apps.setCeiling("owner-user", "no-such-org", { permissions: [] }),
+		404,
+	);
+	await refused(
+		apps.setCeiling("owner-user", "'; DROP TABLE member; --", {
+			permissions: [],
+		}),
 		400,
 	);
 	await refused(apps.setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
@@ -169,7 +176,8 @@ await check(async () => {
 	for (const [name, set, stored] of [
 		[
 			"ceiling",
-			(list: string[]) => apps.setCeiling("owner-user", "acme", list),
+			(list: string[]) =>
+				apps.setCeiling("owner-user", "acme", { permissions: list }),
 			() => owner`SELECT permission FROM auth_org_ceiling WHERE org_id='acme'`,
 		],
 		[

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { authApps } from "./apps";
 import {
 	as,
 	type Client,
@@ -18,6 +19,9 @@ import {
 	owner,
 	pass,
 	provision,
+	roleName,
+	rows,
+	runtimeSql,
 	secret,
 	start,
 	token,
@@ -286,13 +290,14 @@ await check(async () => {
 
 	await grantAlice(apps);
 	await joinBeta(bootstrap, apps);
-	await apps.setCeiling("owner-user", "beta", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "beta", {
+		permissions: ["gateway:llm:stream"],
+	});
 
 	// Removing a permission that is still granted needs confirmation.
-	await apps.setCeiling("owner-user", "acme", [
-		"gateway:llm:stream",
-		"gateway:mcp:status",
-	]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+	});
 	const unconfirmed = await manifest(
 		gatewayToken,
 		"gateway",
@@ -380,4 +385,26 @@ await check(async () => {
 		4,
 	);
 	pass("concurrent-manifest-writers-exactly-one-lands");
+
+	// The database ends a transaction that waits three seconds for its issuer.
+	let hashed = 0;
+	const slow = authApps(runtimeSql, {
+		issuerOrigin: origin,
+		async hashSecret(value) {
+			hashed++;
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM pg_stat_activity
+					WHERE usename=${roleName} AND state LIKE 'idle in transaction%'`),
+				0,
+			);
+			return hashClientSecret(secret, value);
+		},
+	});
+	await slow.provisionApp("owner-user", {
+		app: "slow",
+		audience: "https://slow.test",
+	});
+	assert.equal(hashed, 1);
+	pass("a-secret-is-hashed-before-the-transaction-begins");
 });

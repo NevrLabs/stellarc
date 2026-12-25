@@ -491,6 +491,7 @@ export async function stellarcAuthApp(
 			request,
 			params,
 			context,
+			query: new URL(request.url).searchParams,
 			body: () => body(request, limits),
 			form: async () =>
 				new URLSearchParams(

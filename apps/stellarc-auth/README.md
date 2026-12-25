@@ -16,6 +16,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
+| `src/conventions.ts` | What every route does the same way: one page of a list, and only names that are known (*Conventions*) |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
@@ -54,10 +55,11 @@ Add two files (three with a table), and edit the list and this README:
      The caller is a `person`, a `browser` not signed in yet, an `app`, or
      `public`: anyone, from anywhere, with no `Origin` check. A `public` route
      is never told who is signed in: its request has no cookie.
-     `caller: "person"` means signed in, **not** allowed: every management route
-     calls `requirePlatformOwner` itself, in the transaction of its change (the
-     two that only read, `GET /v1/apps` and `GET /v1/settings`, just before they
-     read). `about` names the subject and org of a refusal, never the actor.
+     `caller: "person"` means signed in, **not** allowed: the store call of every
+     management route calls `requirePlatformOwner` itself, first in the transaction
+     of its read or change (after the lock, if there is one). It gets the whole
+     `body` or `query` and checks it after that (*Conventions*). `about` names the
+     subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
    the runner finds it by name, and fails if a check has another name or no cases.
@@ -65,6 +67,23 @@ Add two files (three with a table), and edit the list and this README:
 4. New tables: a step in `migrations/`, as *Changing a table* says.
 5. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
+
+### Conventions
+
+| Topic | Rule |
+|---|---|
+| Path and fields | `/v1/<plural>`, `/v1/orgs/:org/<plural>[/:id]`; an action is `POST .../:id/<verb>`. `snake_case`; times in ISO 8601 |
+| Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only JSON that is broken, too large or no object is refused before that |
+| List | `page(query)`: `limit`, 1 to 100 and 50 without one (400 `invalid_limit`), and `after`, the `next` of the page before (400 `invalid_cursor`). The answer is `{ "<plural>": [...], "next": "..." }`, `null` at the end. Sorted by a unique key, compared under the collation it is sorted under. No offset and no totals |
+| Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one |
+| Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
+| An app's route | The app and its scope come before the body |
+
+`src/routes-check.ts` walks over every route in `areas`, so a new one is in it
+without a line: `Origin`, `Sec-Fetch-Site`, no credential, someone who owns nothing,
+unknown names, and other spellings of its path. A route that is rightly different is
+named there with the reason. Add what is new about yours: a kind of id that is
+really there (`there`), and a field with a wrong type (`wrongFields`).
 
 A store function asks the database through `src/db.ts`. A statement is an Effect:
 nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
@@ -78,7 +97,8 @@ return transaction(
 	sql,
 	Effect.gen(function* () {
 		const owner = yield* requirePlatformOwner(sql, actor);
-		yield* sql`UPDATE ... WHERE id = ${id}`;
+		const { name } = known(body, ["name"]);
+		yield* sql`UPDATE ... SET name = ${name} WHERE id = ${id}`;
 		yield* audit(sql, `user:${owner}`, "thing.change", `thing:${id}`, { org });
 	}),
 );
@@ -315,7 +335,7 @@ admin routes.
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
-| `GET /v1/apps` | platform owner |
+| `GET /v1/apps?limit=&after=` | platform owner → `{ apps, next }`, by app id: 50, or `limit` up to 100. `after` is the `next` of the page before; `null` at the end |
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
 | `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
 | `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
@@ -370,8 +390,9 @@ Provisioned apps are first-party: the signed-in user is not asked to consent.
 An app can request only its own audience; another app's audience is
 `invalid_target`.
 
-`/v1` bodies are JSON of at most 64 KiB unless a route names its own limit (up to 1 MiB), read under a 10 s deadline (408 on
-expiry, 413 over the limit). The token and sign-in forms have 5 s.
+An unknown field in a JSON body, or an unknown or repeated parameter of a read, is
+refused (*Conventions*). `/v1` bodies are JSON of at most 64 KiB unless a route names
+its own limit (up to 1 MiB), read under a 10 s deadline (408 on expiry, 413 over the limit). The token and sign-in forms have 5 s.
 
 ## Limits
 
@@ -459,7 +480,7 @@ make the issuer connect to a host of their choice.
 
 `POST /v1/mail/test` proves that it works. It mails the platform owner who asks, at
 the address of their own account, and nobody else: a body that names anything is
-400 `invalid_request`. It waits for the mail server, at most 20 seconds. Then it is
+400 `unknown_field`. It waits for the mail server, at most 20 seconds. Then it is
 recorded as `mail.test`, with the result and no address. When the database fails in
 between, the answer is 503 and the mail is sent but not recorded.
 
