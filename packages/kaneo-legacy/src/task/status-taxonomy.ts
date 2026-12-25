@@ -131,11 +131,6 @@ export const STATUS_DEFINITIONS: readonly StatusDefinition[] = [
   },
 ] as const;
 
-/** Every valid status slug, in canonical order. */
-export const STATUS_SLUGS: readonly string[] = STATUS_DEFINITIONS.map(
-  (definition) => definition.slug,
-);
-
 /**
  * Statuses that are NOT Kanban columns: the backlog states plus the terminal
  * Canceled/Duplicate outcomes. These have no `column` row, so validation has to
@@ -167,41 +162,6 @@ const DEFINITION_BY_SLUG = new Map(
   STATUS_DEFINITIONS.map((definition) => [definition.slug, definition]),
 );
 
-export function getStatusDefinition(
-  slug: string,
-): StatusDefinition | undefined {
-  return DEFINITION_BY_SLUG.get(slug);
-}
-
-export function isKnownStatus(slug: string): boolean {
-  return DEFINITION_BY_SLUG.has(slug);
-}
-
 export function isClosedStatus(slug: string): boolean {
   return DEFINITION_BY_SLUG.get(slug)?.isClosed === true;
-}
-
-export function isBacklogStatus(slug: string): boolean {
-  return DEFINITION_BY_SLUG.get(slug)?.isBacklog === true;
-}
-
-/**
- * Apply a board's configured status order.
- *
- * Unknown slugs in the stored order are ignored (a status could be removed from
- * the vocabulary later), and any status missing from it keeps its canonical
- * position at the end — so a partially-configured board still shows every
- * status instead of silently dropping the ones nobody ordered yet.
- */
-export function applyStatusOrder(
-  slugs: readonly string[],
-  configuredOrder: readonly string[] | null | undefined,
-): string[] {
-  if (!configuredOrder?.length) return [...slugs];
-
-  const present = new Set(slugs);
-  const ordered = configuredOrder.filter((slug) => present.has(slug));
-  const seen = new Set(ordered);
-
-  return [...ordered, ...slugs.filter((slug) => !seen.has(slug))];
 }

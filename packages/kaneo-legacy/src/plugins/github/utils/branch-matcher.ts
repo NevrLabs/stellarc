@@ -1,34 +1,14 @@
 import type { GitHubConfig } from "../config";
 
-function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 50);
-}
-
-export function generateBranchName(
-  pattern: string,
-  boardSlug: string,
-  taskNumber: number,
-  taskTitle: string,
-): string {
-  return pattern
-    .replace("{slug}", boardSlug.toLowerCase())
-    .replace("{number}", taskNumber.toString())
-    .replace("{title}", slugify(taskTitle));
-}
-
 export function createBranchRegex(pattern: string, boardSlug: string): RegExp {
   const escapedPattern = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   const regexPattern = escapedPattern
     .replace("\\{slug\\}", boardSlug.toLowerCase())
     .replace("\\{number\\}", "(\\d+)")
-    // The title segment can be empty: slugify keeps only ASCII alphanumerics,
-    // so a title written in any other script leaves nothing behind and
-    // generateBranchName emits the separator with no name after it.
+    // The title segment can be empty: branch names keep only ASCII
+    // alphanumerics, so a title written in any other script leaves the
+    // separator with no name after it.
     .replace("\\{title\\}", "([a-z0-9-]*)");
 
   // Allow optional suffix after the pattern (e.g., lif-3-part-1)

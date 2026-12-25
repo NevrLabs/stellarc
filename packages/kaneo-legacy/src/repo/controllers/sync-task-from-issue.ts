@@ -128,5 +128,3 @@ export async function syncTaskFromIssue({
     throw error;
   }
 }
-
-export { accessLostReason };

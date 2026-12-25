@@ -212,12 +212,9 @@ export const auth = betterAuth({
         required: false,
       },
     },
-    deleteUser: {
-      enabled: true,
-      beforeDelete: async (user) => {
-        await deleteAccountData(user.id);
-      },
-    },
+    // Off, so POST /auth/delete-user answers 404. Turning it on needs a check
+    // that the user is not the only owner of an organization.
+    deleteUser: { enabled: false },
   },
   account: {
     accountLinking: {

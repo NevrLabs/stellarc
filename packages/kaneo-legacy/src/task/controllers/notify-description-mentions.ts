@@ -55,5 +55,3 @@ export async function notifyDescriptionMentions({
 
   return mentionedIds;
 }
-
-export default notifyDescriptionMentions;

@@ -1,7 +1,4 @@
 import * as v from "valibot";
-import { branchPatterns } from "../github/config";
-
-export { branchPatterns };
 
 export const giteaConfigSchema = v.object({
   baseUrl: v.pipe(v.string(), v.url()),
@@ -43,16 +40,6 @@ export async function validateGiteaConfig(
   }
 }
 
-export const defaultGiteaConfig: Partial<GiteaConfig> = {
-  branchPattern: "{slug}-{number}",
-  commentTaskLinkOnGiteaIssue: true,
-  statusTransitions: {
-    onBranchPush: "in-progress",
-    onPROpen: "in-review",
-    onPRMerge: "done",
-  },
-};
-
 export function normalizeGiteaBaseUrl(url: string): string {
   const trimmed = url.trim().replace(/\/+$/, "");
   const parsed = new URL(trimmed);
@@ -70,21 +57,4 @@ export function normalizeGiteaBaseUrl(url: string): string {
   }
 
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
-}
-
-export function getDefaultGiteaConfig(
-  baseUrl: string,
-  accessToken: string,
-  repositoryOwner: string,
-  repositoryName: string,
-  webhookSecret: string,
-): GiteaConfig {
-  return {
-    baseUrl: normalizeGiteaBaseUrl(baseUrl),
-    accessToken,
-    repositoryOwner,
-    repositoryName,
-    webhookSecret,
-    ...defaultGiteaConfig,
-  };
 }

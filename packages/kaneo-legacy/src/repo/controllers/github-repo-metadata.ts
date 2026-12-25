@@ -74,5 +74,3 @@ export async function getGitHubRepoMetadata(
     })),
   };
 }
-
-export default getGitHubRepoMetadata;

@@ -109,5 +109,3 @@ export async function syncFollowerStatusForIssue({
 
   return updated;
 }
-
-export default syncFollowerStatusForIssue;

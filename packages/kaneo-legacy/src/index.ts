@@ -1,8 +1,7 @@
 import "./instrument";
 
 import { dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { serve } from "@hono/node-server";
+import { fileURLToPath } from "node:url";
 import { createNodeWebSocket } from "@hono/node-ws";
 import { upgradeWebSocket as bunUpgradeWebSocket } from "hono/bun";
 import * as Sentry from "@sentry/node";
@@ -63,7 +62,7 @@ import project from "./project";
 import repo from "./repo";
 import { getResourcePrivilege, privilegeAllows } from "./resource-access";
 import resourceGrant from "./resource-grant";
-import { initializeScheduler, shutdownScheduler } from "./scheduler";
+import { initializeScheduler } from "./scheduler";
 import search from "./search";
 import slackIntegration from "./slack-integration";
 import { getPrivateObject } from "./storage/s3";
@@ -106,7 +105,6 @@ import {
   initializeWebSocketAdapter,
   removeConnection,
   removeUserConnection,
-  shutdownWebSocketAdapter,
 } from "./ws";
 import { registerProjectSyncBroadcast } from "./ws/project-sync-broadcast";
 import { registerRepoSyncBroadcast } from "./ws/repo-sync-broadcast";
@@ -197,7 +195,6 @@ export function createApp() {
     );
   });
   const nodeWs = createNodeWebSocket({ app });
-  const { injectWebSocket } = nodeWs;
   // Under Bun (stellarc runtime) upgrades go through Bun.serve's native
   // websocket handler; the node-ws adapter only works with node:http.
   const upgradeWebSocket = (
@@ -900,7 +897,6 @@ export function createApp() {
   return {
     app,
     api,
-    injectWebSocket,
     activityApi,
     columnApi,
     commentApi,
@@ -979,57 +975,9 @@ export async function runStartupTasks() {
   await registerProjectSyncBroadcast();
 }
 
-export async function startServer(
-  injectWebSocket: ReturnType<typeof createNodeWebSocket>["injectWebSocket"],
-  port = 1337,
-) {
-  try {
-    await runStartupTasks();
-  } catch (error) {
-    console.error("❌ Database migration failed!", error);
-    process.exit(1);
-  }
-
-  let shuttingDown = false;
-
-  const server = serve(
-    {
-      fetch: app.fetch,
-      port,
-    },
-    () => {
-      console.log(
-        `⚡ API is running at ${process.env.KANEO_API_URL || "http://localhost:1337"}`,
-      );
-    },
-  );
-
-  injectWebSocket(server);
-
-  const gracefulShutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    console.log("🛑 Shutting down gracefully...");
-    shutdownScheduler();
-    await shutdownWebSocketAdapter();
-    server.close();
-    process.exit(0);
-  };
-
-  process.on("SIGTERM", () => {
-    void gracefulShutdown();
-  });
-
-  process.on("SIGINT", () => {
-    void gracefulShutdown();
-  });
-}
-
 const createdApp = createApp();
 const {
   app,
-  injectWebSocket,
   activityApi,
   agentApi,
   aiApi,
@@ -1063,14 +1011,6 @@ const {
   organizationApi,
   oauthApi,
 } = createdApp;
-
-const isMainModule =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (isMainModule) {
-  void startServer(injectWebSocket);
-}
 
 export type AppType =
   | typeof agentApi
