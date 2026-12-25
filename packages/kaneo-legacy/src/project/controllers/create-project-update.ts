@@ -1,6 +1,13 @@
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../../database";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import {
+  PROJECT_UPDATE,
+  type ProjectUpdateRow,
+} from "../project-update-projection";
 import {
   requireAccessibleProject,
   requireCurrentOrganizationMember,
@@ -29,16 +36,16 @@ export default async function createProjectUpdateController(options: {
     edit: true,
   });
 
-  const [created] = await db
-    .insert(schema.projectUpdateTable)
-    .values({
-      organizationId: options.organizationId,
-      projectId: options.projectId,
-      authorId: options.userId,
-      content: options.body.content,
-      health: options.body.health,
-    })
-    .returning();
+  const [created] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectUpdateRow>`INSERT INTO project_update
+        (id, organization_id, project_id, author_id, content, health)
+        VALUES (${createId()}, ${options.organizationId}, ${options.projectId},
+          ${options.userId}, ${options.body.content}, ${options.body.health})
+        RETURNING ${sql.literal(PROJECT_UPDATE)}`,
+    ),
+  );
 
   if (!created) {
     throw new HTTPException(500, { message: "Failed to create update" });

@@ -1,22 +1,10 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import db from "../database";
-import {
-  boardTable,
-  projectMilestoneTable,
-  projectTable,
-  projectTicketTable,
-  taskTable,
-  teamTable,
-  userTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import {
   getResourcePrivilege,
   listAccessibleResourceIds,
 } from "../resource-access";
-
-// The archiver is a second join against user, separate from the lead join.
-const archivedByUser = alias(userTable, "archived_by_user");
 
 /** KFL-367 derived, authorization-filtered project progress. */
 export type ProjectProgress = {
@@ -81,41 +69,51 @@ type MembershipRow = {
   projectMilestoneId: string | null;
 };
 
-export const projectSelection = {
-  id: projectTable.id,
-  organizationId: projectTable.organizationId,
-  slug: projectTable.slug,
-  name: projectTable.name,
-  icon: projectTable.icon,
-  color: projectTable.color,
-  summary: projectTable.summary,
-  description: projectTable.description,
-  successCriteria: projectTable.successCriteria,
-  status: projectTable.status,
-  priority: projectTable.priority,
-  leadUserId: projectTable.leadUserId,
-  leadUserName: userTable.name,
-  leadTeamId: projectTable.leadTeamId,
-  leadTeamName: teamTable.name,
-  startDate: projectTable.startDate,
-  targetDate: projectTable.targetDate,
-  orgPrivilege: projectTable.orgPrivilege,
-  archivedAt: projectTable.archivedAt,
-  archivedBy: projectTable.archivedBy,
-  archivedByName: archivedByUser.name,
-  createdAt: projectTable.createdAt,
-  updatedAt: projectTable.updatedAt,
-  createdBy: projectTable.createdBy,
-} as const;
+type ProjectRow = {
+  id: string;
+  organizationId: string;
+  slug: string;
+  name: string;
+  icon: string | null;
+  color: string | null;
+  summary: string;
+  description: string | null;
+  successCriteria: string | null;
+  status: string;
+  priority: string | null;
+  leadUserId: string;
+  leadUserName: string | null;
+  leadTeamId: string | null;
+  leadTeamName: string | null;
+  startDate: string | null;
+  targetDate: string | null;
+  orgPrivilege: string | null;
+  archivedAt: Date | null;
+  archivedBy: string | null;
+  archivedByName: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string;
+};
 
-export function projectSelectQuery() {
-  return db
-    .select(projectSelection)
-    .from(projectTable)
-    .leftJoin(userTable, eq(projectTable.leadUserId, userTable.id))
-    .leftJoin(teamTable, eq(projectTable.leadTeamId, teamTable.id))
-    .leftJoin(archivedByUser, eq(projectTable.archivedBy, archivedByUser.id));
-}
+/** The start of every query for projects, in the API's key order. A constant,
+ * so `sql.literal` may take it: nothing of a request is in it. */
+const SELECT_PROJECT = `SELECT project.id,
+    project.organization_id AS "organizationId", project.slug, project.name,
+    project.icon, project.color, project.summary, project.description,
+    project.success_criteria AS "successCriteria", project.status,
+    project.priority, project.lead_user_id AS "leadUserId",
+    lead.name AS "leadUserName", project.lead_team_id AS "leadTeamId",
+    team.name AS "leadTeamName", project.start_date AS "startDate",
+    project.target_date AS "targetDate",
+    project.org_privilege AS "orgPrivilege",
+    project.archived_at AS "archivedAt", project.archived_by AS "archivedBy",
+    archiver.name AS "archivedByName", project.created_at AS "createdAt",
+    project.updated_at AS "updatedAt", project.created_by AS "createdBy"
+  FROM project
+    LEFT JOIN "user" lead ON project.lead_user_id = lead.id
+    LEFT JOIN team ON project.lead_team_id = team.id
+    LEFT JOIN "user" archiver ON project.archived_by = archiver.id`;
 
 /**
  * One set-based query for the membership rows of one or many projects, joined
@@ -123,32 +121,26 @@ export function projectSelectQuery() {
  */
 async function loadMembershipRows(
   projectIds: string[],
-): Promise<MembershipRow[]> {
+): Promise<ReadonlyArray<MembershipRow>> {
   if (projectIds.length === 0) return [];
-  return db
-    .select({
-      projectId: projectTicketTable.projectId,
-      taskId: taskTable.id,
-      boardId: taskTable.boardId,
-      boardSlug: boardTable.slug,
-      boardName: boardTable.name,
-      number: taskTable.number,
-      title: taskTable.title,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      archivedAt: taskTable.archivedAt,
-      startDate: taskTable.startDate,
-      dueDate: taskTable.dueDate,
-      deletedAt: taskTable.deletedAt,
-      rank: projectTicketTable.rank,
-      addedAt: projectTicketTable.addedAt,
-      addedBy: projectTicketTable.addedBy,
-      projectMilestoneId: projectTicketTable.projectMilestoneId,
-    })
-    .from(projectTicketTable)
-    .innerJoin(taskTable, eq(projectTicketTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(inArray(projectTicketTable.projectId, projectIds));
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<MembershipRow>`SELECT ticket.project_id AS "projectId",
+          task.id AS "taskId", task.board_id AS "boardId",
+          board.slug AS "boardSlug", board.name AS "boardName", task.number,
+          task.title, task.status, task.priority,
+          task.archived_at AS "archivedAt", task.start_date AS "startDate",
+          task.due_date AS "dueDate", task.deleted_at AS "deletedAt",
+          ticket.rank, ticket.added_at AS "addedAt",
+          ticket.added_by AS "addedBy",
+          ticket.project_milestone_id AS "projectMilestoneId"
+        FROM project_ticket ticket
+          JOIN task ON ticket.task_id = task.id
+          JOIN board ON task.board_id = board.id
+        WHERE ticket.project_id = ANY(${projectIds})`,
+    ),
+  );
 }
 
 /**
@@ -159,7 +151,7 @@ async function loadMembershipRows(
 async function filterVisibleRows(
   organizationId: string,
   userId: string,
-  rows: MembershipRow[],
+  rows: ReadonlyArray<MembershipRow>,
 ): Promise<MembershipRow[]> {
   if (rows.length === 0) return [];
   const boardIds = [...new Set(rows.map((row) => row.boardId))];
@@ -248,28 +240,28 @@ export async function listProjectMilestones(
   projectId: string,
   userId: string,
 ): Promise<ProjectMilestone[]> {
-  const milestones = await db
-    .select({
-      id: projectMilestoneTable.id,
-      projectId: projectMilestoneTable.projectId,
-      name: projectMilestoneTable.name,
-      description: projectMilestoneTable.description,
-      targetDate: projectMilestoneTable.targetDate,
-      rank: projectMilestoneTable.rank,
-      completedAt: projectMilestoneTable.completedAt,
-      completedById: projectMilestoneTable.completedBy,
-      completedByName: userTable.name,
-      createdAt: projectMilestoneTable.createdAt,
-      updatedAt: projectMilestoneTable.updatedAt,
-    })
-    .from(projectMilestoneTable)
-    .leftJoin(userTable, eq(projectMilestoneTable.completedBy, userTable.id))
-    .where(eq(projectMilestoneTable.projectId, projectId))
-    .orderBy(
-      asc(projectMilestoneTable.rank),
-      asc(projectMilestoneTable.createdAt),
-      asc(projectMilestoneTable.id),
-    );
+  const milestones = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<
+        Omit<ProjectMilestone, "completedBy" | "progress"> & {
+          completedById: string | null;
+          completedByName: string | null;
+        }
+      >`SELECT milestone.id, milestone.project_id AS "projectId",
+          milestone.name, milestone.description,
+          milestone.target_date AS "targetDate", milestone.rank,
+          milestone.completed_at AS "completedAt",
+          milestone.completed_by AS "completedById",
+          completer.name AS "completedByName",
+          milestone.created_at AS "createdAt",
+          milestone.updated_at AS "updatedAt"
+        FROM project_milestone milestone
+          LEFT JOIN "user" completer ON milestone.completed_by = completer.id
+        WHERE milestone.project_id = ${projectId}
+        ORDER BY milestone.rank, milestone.created_at, milestone.id`,
+    ),
+  );
 
   const rows = await filterVisibleRows(
     organizationId,
@@ -365,14 +357,15 @@ export async function findProjectById(
   projectId: string,
   userId: string,
 ) {
-  const [row] = await projectSelectQuery()
-    .where(
-      and(
-        eq(projectTable.id, projectId),
-        eq(projectTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectRow>`${sql.literal(SELECT_PROJECT)}
+        WHERE project.id = ${projectId}
+          AND project.organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!row) return null;
   const viewerPrivilege = await getResourcePrivilege({
     organizationId,
@@ -394,14 +387,15 @@ export async function findProjectBySlug(
   userId: string,
 ) {
   const normalized = slug.toLowerCase();
-  const [row] = await projectSelectQuery()
-    .where(
-      and(
-        eq(projectTable.organizationId, organizationId),
-        sql`lower(${projectTable.slug}) = ${normalized}`,
-      ),
-    )
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectRow>`${sql.literal(SELECT_PROJECT)}
+        WHERE project.organization_id = ${organizationId}
+          AND lower(project.slug) = ${normalized}
+        LIMIT 1`,
+    ),
+  );
   if (!row) return null;
   return {
     ...row,
@@ -415,16 +409,15 @@ export async function listProjectsForOrganization(
   includeArchived: boolean,
   userId: string,
 ) {
-  const rows = await projectSelectQuery()
-    .where(
-      includeArchived
-        ? eq(projectTable.organizationId, organizationId)
-        : and(
-            eq(projectTable.organizationId, organizationId),
-            isNull(projectTable.archivedAt),
-          ),
-    )
-    .orderBy(projectTable.createdAt);
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectRow>`${sql.literal(SELECT_PROJECT)}
+        WHERE project.organization_id = ${organizationId}
+          ${includeArchived ? sql`` : sql`AND project.archived_at IS NULL`}
+        ORDER BY project.created_at`,
+    ),
+  );
 
   const progressMap = await getProjectsProgressMap(
     organizationId,

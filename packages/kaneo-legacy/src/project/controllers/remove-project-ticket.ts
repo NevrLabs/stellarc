@@ -1,14 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  projectTable,
-  projectTicketTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
-import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
+import { requireTicketAccess } from "../ticket-access";
 
 /**
  * Remove a ticket from a Project. Only the association row is ever touched —
@@ -24,61 +19,28 @@ export async function removeProjectTicket({
   taskId: string;
   userId: string;
 }) {
-  const { organizationId } = await db.transaction(async (tx) => {
-    const [project] = await tx
-      .select({
-        id: projectTable.id,
-        organizationId: projectTable.organizationId,
-      })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectId))
-      .limit(1);
-    if (!project) {
-      throw new HTTPException(404, { message: "Project not found" });
-    }
-
-    const [task] = await tx
-      .select({
-        boardId: taskTable.boardId,
-        boardOrganizationId: boardTable.organizationId,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(eq(taskTable.id, taskId))
-      .limit(1);
-    if (!task) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
-
-    const privilege = await getResourcePrivilege({
-      organizationId: task.boardOrganizationId,
-      resourceType: "board",
-      resourceId: task.boardId,
-      userId,
-    });
-    if (!privilegeAllows(privilege, "edit")) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
-
-    if (project.organizationId !== task.boardOrganizationId) {
-      throw new HTTPException(404, { message: "Task not found" });
-    }
-
-    const [removed] = await tx
-      .delete(projectTicketTable)
-      .where(
-        and(
-          eq(projectTicketTable.projectId, projectId),
-          eq(projectTicketTable.taskId, taskId),
-        ),
-      )
-      .returning();
-    if (!removed) {
-      throw new HTTPException(404, { message: "Membership not found" });
-    }
-
-    return { organizationId: project.organizationId };
-  });
+  const organizationId = await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const organizationId = yield* requireTicketAccess(
+            projectId,
+            taskId,
+            userId,
+          );
+          const [removed] = yield* sql`DELETE FROM project_ticket
+            WHERE project_id = ${projectId} AND task_id = ${taskId}
+            RETURNING id`;
+          if (!removed)
+            return yield* Effect.fail(
+              new HTTPException(404, { message: "Membership not found" }),
+            );
+          return organizationId;
+        }),
+      );
+    }),
+  );
 
   await publishEvent("project.updated", { organizationId, projectId });
 }

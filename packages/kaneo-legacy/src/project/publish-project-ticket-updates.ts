@@ -1,20 +1,23 @@
-import { eq } from "drizzle-orm";
-import db from "../database";
-import { projectTable, projectTicketTable } from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import { publishEvent } from "../events";
 
 /** Projects that have scoped the given task, with their organization. */
 export async function getProjectTicketMemberships(
   taskId: string,
-): Promise<Array<{ projectId: string; organizationId: string }>> {
-  return db
-    .select({
-      projectId: projectTicketTable.projectId,
-      organizationId: projectTable.organizationId,
-    })
-    .from(projectTicketTable)
-    .innerJoin(projectTable, eq(projectTicketTable.projectId, projectTable.id))
-    .where(eq(projectTicketTable.taskId, taskId));
+): Promise<ReadonlyArray<{ projectId: string; organizationId: string }>> {
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ projectId: string; organizationId: string }>`
+        SELECT ticket.project_id AS "projectId",
+          project.organization_id AS "organizationId"
+        FROM project_ticket ticket
+          JOIN project ON ticket.project_id = project.id
+        WHERE ticket.task_id = ${taskId}`,
+    ),
+  );
 }
 
 /**

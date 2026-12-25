@@ -1,5 +1,6 @@
-import { eq } from "drizzle-orm";
-import db, { schema } from "../../database";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { requireAuthoredUpdate } from "./list-project-updates";
 import {
@@ -30,9 +31,12 @@ export default async function deleteProjectUpdateController(options: {
 
   const existing = await requireAuthoredUpdate(options);
 
-  await db
-    .delete(schema.projectUpdateTable)
-    .where(eq(schema.projectUpdateTable.id, existing.id));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM project_update WHERE id = ${existing.id}`,
+    ),
+  );
 
   await publishEvent("project-update.deleted", {
     organizationId: existing.organizationId,

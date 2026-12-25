@@ -1,16 +1,8 @@
-import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
-import db from "../../database";
-import {
-  activityTable,
-  boardTable,
-  organizationMemberTable,
-  organizationTable,
-  repoIssueTable,
-  repoPullRequestTable,
-  repoTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import type { Statement } from "effect/sql/Statement";
+import { runSql } from "../../database/effect-sql";
 import { requireResourcePrivilege } from "../../resource-access";
 
 type SearchParams = {
@@ -28,6 +20,8 @@ type SearchParams = {
     | "issues"
     | "pullRequests";
   organizationId?: string;
+  /** For an agent's key: it works in this organization and in no other. */
+  onlyOrganizationId?: string;
   boardId?: string;
   limit?: number;
 };
@@ -65,6 +59,55 @@ type SearchResult = {
   itemNumber?: number;
   state?: string;
   url?: string;
+};
+
+const find = <A>(statement: (sql: SqlClient) => Statement<A>) =>
+  runSql(Effect.flatMap(SqlClient, statement));
+
+type TaskHit = {
+  id: string;
+  title: string;
+  description: string | null;
+  boardId: string;
+  boardName: string;
+  boardSlug: string;
+  organizationId: string;
+  organizationName: string;
+  userId: string | null;
+  userName: string | null;
+  createdAt: Date;
+  taskNumber: number | null;
+  priority: string | null;
+  status: string;
+};
+/** What a task's hit shows. Constants, here and below, so `sql.literal` may
+ * take them: nothing of a request is in them. */
+const TASK_HIT = `task.id, task.title, task.description,
+  task.board_id AS "boardId", board.name AS "boardName",
+  board.slug AS "boardSlug", board.organization_id AS "organizationId",
+  organization.name AS "organizationName", task.assignee_id AS "userId",
+  "user".name AS "userName", task.created_at AS "createdAt",
+  task.number AS "taskNumber", task.priority, task.status`;
+const TASK_SOURCE = `task LEFT JOIN board ON task.board_id = board.id
+  LEFT JOIN organization ON board.organization_id = organization.id
+  LEFT JOIN "user" ON task.assignee_id = "user".id`;
+
+type RepoItemHit = {
+  id: string;
+  number: number;
+  title: string;
+  body: string | null;
+  state: string;
+  url: string;
+  authorLogin: string | null;
+  createdAt: Date;
+  repoId: string;
+  repoOwner: string;
+  repoName: string;
+  repoProvider: string;
+  organizationId: string;
+  organizationName: string;
+  relevanceScore: number;
 };
 
 function toDisplayCase(value: string) {
@@ -127,35 +170,33 @@ async function globalSearch(params: SearchParams): Promise<{
     userEmail,
     type = "all",
     organizationId,
+    onlyOrganizationId,
     boardId,
     limit = 20,
   } = params;
 
   let resolvedUserId = userId;
   if (!resolvedUserId && userEmail) {
-    const user = await db
-      .select({ id: userTable.id })
-      .from(userTable)
-      .where(eq(userTable.email, userEmail))
-      .limit(1);
-
-    if (user.length > 0 && user[0]) {
-      resolvedUserId = user[0].id;
-    }
+    const [user] = await find(
+      (sql) => sql<{ id: string }>`SELECT id FROM "user"
+        WHERE email = ${userEmail} LIMIT 1`,
+    );
+    resolvedUserId = user?.id;
   }
 
   if (!resolvedUserId) {
     return { results: [], totalCount: 0, searchQuery: query };
   }
 
-  const userOrganizations = await db
-    .select({ organizationId: organizationMemberTable.organizationId })
-    .from(organizationMemberTable)
-    .where(eq(organizationMemberTable.userId, resolvedUserId));
+  const userOrganizations = await find(
+    (sql) => sql<{ organizationId: string }>`
+      SELECT organization_id AS "organizationId" FROM organization_member
+      WHERE user_id = ${resolvedUserId}`,
+  );
 
   const accessibleOrganizationIds = userOrganizations
     .map((w) => w.organizationId)
-    .filter(Boolean);
+    .filter((id) => !onlyOrganizationId || id === onlyOrganizationId);
 
   if (accessibleOrganizationIds.length === 0) {
     return { results: [], totalCount: 0, searchQuery: query };
@@ -164,13 +205,14 @@ async function globalSearch(params: SearchParams): Promise<{
   const results: SearchResult[] = [];
   const searchPattern = `%${query.toLowerCase()}%`;
 
-  const organizationFilter = organizationId
-    ? eq(boardTable.organizationId, organizationId)
-    : inArray(boardTable.organizationId, accessibleOrganizationIds);
-
-  const repoOrganizationFilter = organizationId
-    ? eq(repoTable.organizationId, organizationId)
-    : inArray(repoTable.organizationId, accessibleOrganizationIds);
+  // The organization that was asked for, which the route has checked, or all of
+  // the person's own.
+  const inOrganization = (sql: SqlClient, table: "board" | "repo") =>
+    organizationId
+      ? sql`${sql(table)}.organization_id = ${organizationId}`
+      : sql`${sql(table)}.organization_id = ANY(${accessibleOrganizationIds})`;
+  const onBoard = (sql: SqlClient) =>
+    boardId ? sql`AND task.board_id = ${boardId}` : sql``;
 
   // Matches "#12" or a bare number so issue/PR numbers are directly searchable.
   const issueNumberMatch = query.trim().match(/^#?(\d+)$/);
@@ -190,40 +232,15 @@ async function globalSearch(params: SearchParams): Promise<{
       const numberStr = shortIdMatch[2];
       const taskNumber = Number.parseInt(numberStr, 10);
 
-      const shortIdTasks = await db
-        .select({
-          id: taskTable.id,
-          title: taskTable.title,
-          description: taskTable.description,
-          boardId: taskTable.boardId,
-          boardName: boardTable.name,
-          boardSlug: boardTable.slug,
-          organizationId: boardTable.organizationId,
-          organizationName: organizationTable.name,
-          userId: taskTable.userId,
-          userName: userTable.name,
-          createdAt: taskTable.createdAt,
-          taskNumber: taskTable.number,
-          priority: taskTable.priority,
-          status: taskTable.status,
-        })
-        .from(taskTable)
-        .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-        .leftJoin(
-          organizationTable,
-          eq(boardTable.organizationId, organizationTable.id),
-        )
-        .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-        .where(
-          and(
-            organizationFilter,
-            boardId ? eq(taskTable.boardId, boardId) : undefined,
-            ilike(boardTable.slug, slug),
-            eq(taskTable.number, taskNumber),
-            isNull(taskTable.deletedAt),
-          ),
-        )
-        .limit(1);
+      const shortIdTasks = await find(
+        (sql) => sql<TaskHit>`SELECT ${sql.literal(TASK_HIT)}
+          FROM ${sql.literal(TASK_SOURCE)}
+          WHERE ${inOrganization(sql, "board")} ${onBoard(sql)}
+            AND board.slug ILIKE ${slug}
+            AND task.number = ${PgTypes.int4(taskNumber)}
+            AND task.deleted_at IS NULL
+          LIMIT 1`,
+      );
 
       for (const task of shortIdTasks) {
         seenTaskIds.add(task.id);
@@ -252,61 +269,27 @@ async function globalSearch(params: SearchParams): Promise<{
     // a bare number or "#78", which lets users find a task by the number shown
     // in the UI. It stays undefined for non-numeric queries like "abc" so plain
     // text search is unaffected.
-    const taskNumberMatch =
-      searchedNumber === undefined
-        ? undefined
-        : eq(taskTable.number, searchedNumber);
-
-    const taskRelevanceScore = sql<number>`
-      CASE
-        ${taskNumberMatch ? sql`WHEN ${taskTable.number} = ${searchedNumber} THEN 4` : sql``}
-        WHEN LOWER(${taskTable.title}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${taskTable.description}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
-
-    const taskQuery = db
-      .select({
-        id: taskTable.id,
-        title: taskTable.title,
-        description: taskTable.description,
-        boardId: taskTable.boardId,
-        boardName: boardTable.name,
-        boardSlug: boardTable.slug,
-        organizationId: boardTable.organizationId,
-        organizationName: organizationTable.name,
-        userId: taskTable.userId,
-        userName: userTable.name,
-        createdAt: taskTable.createdAt,
-        taskNumber: taskTable.number,
-        priority: taskTable.priority,
-        status: taskTable.status,
-        relevanceScore: taskRelevanceScore.as("relevanceScore"),
-      })
-      .from(taskTable)
-      .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .leftJoin(
-        organizationTable,
-        eq(boardTable.organizationId, organizationTable.id),
-      )
-      .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-      .where(
-        and(
-          organizationFilter,
-          boardId ? eq(taskTable.boardId, boardId) : undefined,
-          isNull(taskTable.deletedAt),
-          or(
-            ilike(taskTable.title, searchPattern),
-            ilike(taskTable.description, searchPattern),
-            taskNumberMatch,
-          ),
-        ),
-      )
-      .orderBy(desc(taskRelevanceScore), desc(taskTable.createdAt))
-      .limit(limit);
-
-    const tasks = await taskQuery;
+    const tasks = await find((sql) => {
+      const byNumber =
+        searchedNumber === undefined
+          ? sql`FALSE`
+          : sql`task.number = ${PgTypes.int4(searchedNumber)}`;
+      return sql<TaskHit & { relevanceScore: number }>`
+        SELECT ${sql.literal(TASK_HIT)},
+          CASE
+            WHEN ${byNumber} THEN 4
+            WHEN LOWER(task.title) LIKE ${searchPattern} THEN 3
+            WHEN LOWER(task.description) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM ${sql.literal(TASK_SOURCE)}
+        WHERE ${inOrganization(sql, "board")} ${onBoard(sql)}
+          AND task.deleted_at IS NULL
+          AND (task.title ILIKE ${searchPattern}
+            OR task.description ILIKE ${searchPattern} OR ${byNumber})
+        ORDER BY "relevanceScore" DESC, task.created_at DESC
+        LIMIT ${limit}`;
+    });
 
     for (const task of tasks) {
       if (seenTaskIds.has(task.id)) continue;
@@ -332,43 +315,33 @@ async function globalSearch(params: SearchParams): Promise<{
   }
 
   if (type === "all" || type === "boards") {
-    const boardRelevanceScore = sql<number>`
-      CASE
-        WHEN LOWER(${boardTable.name}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${boardTable.description}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
-
-    const boardQuery = db
-      .select({
-        id: boardTable.id,
-        name: boardTable.name,
-        description: boardTable.description,
-        slug: boardTable.slug,
-        organizationId: boardTable.organizationId,
-        organizationName: organizationTable.name,
-        createdAt: boardTable.createdAt,
-        relevanceScore: boardRelevanceScore.as("relevanceScore"),
-      })
-      .from(boardTable)
-      .leftJoin(
-        organizationTable,
-        eq(boardTable.organizationId, organizationTable.id),
-      )
-      .where(
-        and(
-          organizationFilter,
-          or(
-            ilike(boardTable.name, searchPattern),
-            ilike(boardTable.description, searchPattern),
-          ),
-        ),
-      )
-      .orderBy(desc(boardRelevanceScore), desc(boardTable.createdAt))
-      .limit(limit);
-
-    const boards = await boardQuery;
+    const boards = await find(
+      (sql) => sql<{
+        id: string;
+        name: string;
+        description: string | null;
+        slug: string;
+        organizationId: string;
+        organizationName: string;
+        createdAt: Date;
+        relevanceScore: number;
+      }>`SELECT board.id, board.name, board.description, board.slug,
+          board.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          board.created_at AS "createdAt",
+          CASE
+            WHEN LOWER(board.name) LIKE ${searchPattern} THEN 3
+            WHEN LOWER(board.description) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM board
+          LEFT JOIN organization ON board.organization_id = organization.id
+        WHERE ${inOrganization(sql, "board")}
+          AND (board.name ILIKE ${searchPattern}
+            OR board.description ILIKE ${searchPattern})
+        ORDER BY "relevanceScore" DESC, board.created_at DESC
+        LIMIT ${limit}`,
+    );
 
     for (const board of boards) {
       results.push({
@@ -387,43 +360,29 @@ async function globalSearch(params: SearchParams): Promise<{
   }
 
   if (type === "all" || type === "organizations") {
-    const organizationRelevanceScore = sql<number>`
-      CASE
-        WHEN LOWER(${organizationTable.name}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${organizationTable.description}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
-
-    const organizationQuery = db
-      .select({
-        id: organizationTable.id,
-        name: organizationTable.name,
-        description: organizationTable.description,
-        createdAt: organizationTable.createdAt,
-        relevanceScore: organizationRelevanceScore.as("relevanceScore"),
-      })
-      .from(organizationTable)
-      .leftJoin(
-        organizationMemberTable,
-        eq(organizationTable.id, organizationMemberTable.organizationId),
-      )
-      .where(
-        and(
-          inArray(organizationTable.id, accessibleOrganizationIds),
-          or(
-            ilike(organizationTable.name, searchPattern),
-            ilike(organizationTable.description, searchPattern),
-          ),
-        ),
-      )
-      .orderBy(
-        desc(organizationRelevanceScore),
-        desc(organizationTable.createdAt),
-      )
-      .limit(limit);
-
-    const organizations = await organizationQuery;
+    // One row for each member, as the old query gave.
+    const organizations = await find(
+      (sql) => sql<{
+        id: string;
+        name: string;
+        description: string | null;
+        createdAt: Date;
+        relevanceScore: number;
+      }>`SELECT organization.id, organization.name, organization.description,
+          organization.created_at AS "createdAt",
+          CASE
+            WHEN LOWER(organization.name) LIKE ${searchPattern} THEN 3
+            WHEN LOWER(organization.description) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM organization LEFT JOIN organization_member member
+          ON organization.id = member.organization_id
+        WHERE organization.id = ANY(${accessibleOrganizationIds})
+          AND (organization.name ILIKE ${searchPattern}
+            OR organization.description ILIKE ${searchPattern})
+        ORDER BY "relevanceScore" DESC, organization.created_at DESC
+        LIMIT ${limit}`,
+    );
 
     for (const organization of organizations) {
       results.push({
@@ -440,57 +399,47 @@ async function globalSearch(params: SearchParams): Promise<{
   }
 
   if (type === "all" || type === "comments" || type === "activities") {
-    const searchableActivityText = sql<string>`COALESCE(${activityTable.content}, CAST(${activityTable.eventData} AS text), '')`;
-    const activityRelevanceScore = sql<number>`
-      CASE
-        WHEN LOWER(${searchableActivityText}) LIKE ${searchPattern} THEN 2
-        WHEN LOWER(${taskTable.title}) LIKE ${searchPattern} THEN 1
-        ELSE 1
-      END
-    `;
-
-    const activityQuery = db
-      .select({
-        id: activityTable.id,
-        type: activityTable.type,
-        content: activityTable.content,
-        eventData: activityTable.eventData,
-        taskId: activityTable.taskId,
-        taskTitle: taskTable.title,
-        taskNumber: taskTable.number,
-        boardId: boardTable.id,
-        boardName: boardTable.name,
-        boardSlug: boardTable.slug,
-        organizationId: boardTable.organizationId,
-        organizationName: organizationTable.name,
-        userId: activityTable.userId,
-        userName: userTable.name,
-        createdAt: activityTable.createdAt,
-        relevanceScore: activityRelevanceScore.as("relevanceScore"),
-      })
-      .from(activityTable)
-      .leftJoin(taskTable, eq(activityTable.taskId, taskTable.id))
-      .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .leftJoin(
-        organizationTable,
-        eq(boardTable.organizationId, organizationTable.id),
-      )
-      .leftJoin(userTable, eq(activityTable.userId, userTable.id))
-      .where(
-        and(
-          organizationFilter,
-          boardId ? eq(taskTable.boardId, boardId) : undefined,
-          or(
-            ilike(searchableActivityText, searchPattern),
-            ilike(taskTable.title, searchPattern),
-          ),
-          type === "comments" ? eq(activityTable.type, "comment") : undefined,
-        ),
-      )
-      .orderBy(desc(activityRelevanceScore), desc(activityTable.createdAt))
-      .limit(limit);
-
-    const activities = await activityQuery;
+    const text = `COALESCE(activity.content, CAST(activity.event_data AS text), '')`;
+    const activities = await find(
+      (sql) => sql<{
+        id: string;
+        type: string;
+        content: string | null;
+        eventData: unknown;
+        taskTitle: string;
+        taskNumber: number | null;
+        boardId: string;
+        boardName: string;
+        boardSlug: string;
+        organizationId: string;
+        organizationName: string;
+        userId: string | null;
+        userName: string | null;
+        createdAt: Date;
+        relevanceScore: number;
+      }>`SELECT activity.id, activity.type, activity.content,
+          activity.event_data AS "eventData", task.title AS "taskTitle",
+          task.number AS "taskNumber", board.id AS "boardId",
+          board.name AS "boardName", board.slug AS "boardSlug",
+          board.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          activity.user_id AS "userId", "user".name AS "userName",
+          activity.created_at AS "createdAt",
+          CASE
+            WHEN LOWER(${sql.literal(text)}) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM activity LEFT JOIN task ON activity.task_id = task.id
+          LEFT JOIN board ON task.board_id = board.id
+          LEFT JOIN organization ON board.organization_id = organization.id
+          LEFT JOIN "user" ON activity.user_id = "user".id
+        WHERE ${inOrganization(sql, "board")} ${onBoard(sql)}
+          AND (${sql.literal(text)} ILIKE ${searchPattern}
+            OR task.title ILIKE ${searchPattern})
+          ${type === "comments" ? sql`AND activity.type = 'comment'` : sql``}
+        ORDER BY "relevanceScore" DESC, activity.created_at DESC
+        LIMIT ${limit}`,
+    );
 
     for (const activity of activities) {
       const isComment = activity.type === "comment";
@@ -521,48 +470,37 @@ async function globalSearch(params: SearchParams): Promise<{
   }
 
   if (type === "all" || type === "repositories") {
-    const repoRelevanceScore = sql<number>`
-      CASE
-        WHEN LOWER(${repoTable.name}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${repoTable.owner}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
-
-    const repos = await db
-      .select({
-        id: repoTable.id,
-        owner: repoTable.owner,
-        name: repoTable.name,
-        provider: repoTable.provider,
-        description: repoTable.description,
-        url: repoTable.url,
-        organizationId: repoTable.organizationId,
-        organizationName: organizationTable.name,
-        createdAt: repoTable.createdAt,
-        relevanceScore: repoRelevanceScore.as("relevanceScore"),
-      })
-      .from(repoTable)
-      .leftJoin(
-        organizationTable,
-        eq(repoTable.organizationId, organizationTable.id),
-      )
-      .where(
-        and(
-          repoOrganizationFilter,
-          or(
-            ilike(repoTable.name, searchPattern),
-            ilike(repoTable.owner, searchPattern),
-            ilike(repoTable.description, searchPattern),
-            ilike(
-              sql<string>`${repoTable.owner} || '/' || ${repoTable.name}`,
-              searchPattern,
-            ),
-          ),
-        ),
-      )
-      .orderBy(desc(repoRelevanceScore), desc(repoTable.createdAt))
-      .limit(limit);
+    const repos = await find(
+      (sql) => sql<{
+        id: string;
+        owner: string;
+        name: string;
+        provider: string;
+        description: string | null;
+        url: string;
+        organizationId: string;
+        organizationName: string;
+        createdAt: Date;
+        relevanceScore: number;
+      }>`SELECT repo.id, repo.owner, repo.name, repo.provider, repo.description,
+          repo.url, repo.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          repo.created_at AS "createdAt",
+          CASE
+            WHEN LOWER(repo.name) LIKE ${searchPattern} THEN 3
+            WHEN LOWER(repo.owner) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM repo
+          LEFT JOIN organization ON repo.organization_id = organization.id
+        WHERE ${inOrganization(sql, "repo")}
+          AND (repo.name ILIKE ${searchPattern}
+            OR repo.owner ILIKE ${searchPattern}
+            OR repo.description ILIKE ${searchPattern}
+            OR repo.owner || '/' || repo.name ILIKE ${searchPattern})
+        ORDER BY "relevanceScore" DESC, repo.created_at DESC
+        LIMIT ${limit}`,
+    );
 
     for (const repo of repos) {
       results.push({
@@ -583,54 +521,37 @@ async function globalSearch(params: SearchParams): Promise<{
     }
   }
 
-  if (type === "all" || type === "issues") {
-    const issueRelevanceScore = sql<number>`
-      CASE
-        WHEN ${searchedNumber === undefined ? sql`FALSE` : sql`${repoIssueTable.number} = ${searchedNumber}`} THEN 4
-        WHEN LOWER(${repoIssueTable.title}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${repoIssueTable.body}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
+  /** Issues and pull requests are searched alike. */
+  const findRepoItems = (table: "repo_issue" | "repo_pull_request") =>
+    find((sql) => {
+      const byNumber =
+        searchedNumber === undefined
+          ? sql`FALSE`
+          : sql`item.number = ${PgTypes.int4(searchedNumber)}`;
+      return sql<RepoItemHit>`SELECT item.id, item.number, item.title,
+          item.body, item.state, item.url, item.author_login AS "authorLogin",
+          item.created_at AS "createdAt", repo.id AS "repoId",
+          repo.owner AS "repoOwner", repo.name AS "repoName",
+          repo.provider AS "repoProvider",
+          repo.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          CASE
+            WHEN ${byNumber} THEN 4
+            WHEN LOWER(item.title) LIKE ${searchPattern} THEN 3
+            WHEN LOWER(item.body) LIKE ${searchPattern} THEN 2
+            ELSE 1
+          END AS "relevanceScore"
+        FROM ${sql(table)} item JOIN repo ON item.repo_id = repo.id
+          LEFT JOIN organization ON repo.organization_id = organization.id
+        WHERE ${inOrganization(sql, "repo")}
+          AND (item.title ILIKE ${searchPattern}
+            OR item.body ILIKE ${searchPattern} OR ${byNumber})
+        ORDER BY "relevanceScore" DESC, item.created_at DESC
+        LIMIT ${limit}`;
+    });
 
-    const issues = await db
-      .select({
-        id: repoIssueTable.id,
-        number: repoIssueTable.number,
-        title: repoIssueTable.title,
-        body: repoIssueTable.body,
-        state: repoIssueTable.state,
-        url: repoIssueTable.url,
-        authorLogin: repoIssueTable.authorLogin,
-        createdAt: repoIssueTable.createdAt,
-        repoId: repoTable.id,
-        repoOwner: repoTable.owner,
-        repoName: repoTable.name,
-        repoProvider: repoTable.provider,
-        organizationId: repoTable.organizationId,
-        organizationName: organizationTable.name,
-        relevanceScore: issueRelevanceScore.as("relevanceScore"),
-      })
-      .from(repoIssueTable)
-      .innerJoin(repoTable, eq(repoIssueTable.repoId, repoTable.id))
-      .leftJoin(
-        organizationTable,
-        eq(repoTable.organizationId, organizationTable.id),
-      )
-      .where(
-        and(
-          repoOrganizationFilter,
-          or(
-            ilike(repoIssueTable.title, searchPattern),
-            ilike(repoIssueTable.body, searchPattern),
-            searchedNumber === undefined
-              ? undefined
-              : eq(repoIssueTable.number, searchedNumber),
-          ),
-        ),
-      )
-      .orderBy(desc(issueRelevanceScore), desc(repoIssueTable.createdAt))
-      .limit(limit);
+  if (type === "all" || type === "issues") {
+    const issues = await findRepoItems("repo_issue");
 
     for (const issue of issues) {
       results.push({
@@ -655,56 +576,7 @@ async function globalSearch(params: SearchParams): Promise<{
   }
 
   if (type === "all" || type === "pullRequests") {
-    const pullRequestRelevanceScore = sql<number>`
-      CASE
-        WHEN ${searchedNumber === undefined ? sql`FALSE` : sql`${repoPullRequestTable.number} = ${searchedNumber}`} THEN 4
-        WHEN LOWER(${repoPullRequestTable.title}) LIKE ${searchPattern} THEN 3
-        WHEN LOWER(${repoPullRequestTable.body}) LIKE ${searchPattern} THEN 2
-        ELSE 1
-      END
-    `;
-
-    const pullRequests = await db
-      .select({
-        id: repoPullRequestTable.id,
-        number: repoPullRequestTable.number,
-        title: repoPullRequestTable.title,
-        body: repoPullRequestTable.body,
-        state: repoPullRequestTable.state,
-        url: repoPullRequestTable.url,
-        authorLogin: repoPullRequestTable.authorLogin,
-        createdAt: repoPullRequestTable.createdAt,
-        repoId: repoTable.id,
-        repoOwner: repoTable.owner,
-        repoName: repoTable.name,
-        repoProvider: repoTable.provider,
-        organizationId: repoTable.organizationId,
-        organizationName: organizationTable.name,
-        relevanceScore: pullRequestRelevanceScore.as("relevanceScore"),
-      })
-      .from(repoPullRequestTable)
-      .innerJoin(repoTable, eq(repoPullRequestTable.repoId, repoTable.id))
-      .leftJoin(
-        organizationTable,
-        eq(repoTable.organizationId, organizationTable.id),
-      )
-      .where(
-        and(
-          repoOrganizationFilter,
-          or(
-            ilike(repoPullRequestTable.title, searchPattern),
-            ilike(repoPullRequestTable.body, searchPattern),
-            searchedNumber === undefined
-              ? undefined
-              : eq(repoPullRequestTable.number, searchedNumber),
-          ),
-        ),
-      )
-      .orderBy(
-        desc(pullRequestRelevanceScore),
-        desc(repoPullRequestTable.createdAt),
-      )
-      .limit(limit);
+    const pullRequests = await findRepoItems("repo_pull_request");
 
     for (const pullRequest of pullRequests) {
       results.push({

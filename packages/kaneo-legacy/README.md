@@ -18,6 +18,13 @@ Local edits (keep minimal):
   creates the table, so a fresh database could never boot.
 - `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022).
   `time-entry/` uses it; the other directories follow, and Drizzle leaves.
+- `ai/`: the chat is told about, and changes, only boards that the caller may
+  see and edit, and the instance's `AI_API_KEY` goes only to the instance's
+  provider: an organization with a provider address of its own needs its own
+  key. Upstream checked neither.
+- An agent's key stays in its organization on project milestones and in search,
+  and a key with limits needs the scope to write project updates and tables
+  (`utils/require-key-scope.ts`).
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
   (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift
