@@ -73,3 +73,28 @@ export async function disposablePostgres() {
 		},
 	};
 }
+
+type Sql = Awaited<ReturnType<typeof disposablePostgres>>["sql"];
+
+/**
+ * Waits for work that goes on after an answer: until the server under test runs
+ * no query, and neither started one nor changed `also` for five looks in a row.
+ * Counting rows is not enough: a slow query changes none until it ends.
+ */
+export async function quiet(sql: Sql, also: () => unknown = () => "") {
+	const look = async () => {
+		const [now] =
+			await sql`SELECT count(*) FILTER (WHERE state <> 'idle')::int AS busy,
+				max(query_start)::text AS last
+			FROM pg_stat_activity
+			WHERE backend_type = 'client backend' AND application_name <> 'postgres.js'`;
+		return { busy: now?.busy > 0, seen: `${now?.last} ${also()}` };
+	};
+	let before = await look();
+	for (let same = 0; same < 4; ) {
+		await Bun.sleep(25);
+		const after = await look();
+		same = !after.busy && after.seen === before.seen ? same + 1 : 0;
+		before = after;
+	}
+}

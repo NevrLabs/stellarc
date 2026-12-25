@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
-import { disposablePostgres } from "../helpers/postgres";
+import { disposablePostgres, quiet } from "../helpers/postgres";
 
 /**
  * The GitHub part of the old Kaneo tree: `plugins/github` and
@@ -326,14 +326,8 @@ const during = async <A>(
 	return pending as Promise<A>;
 };
 /** Work that a handler left behind has ended. */
-const settled = async () => {
-	for (let quiet = 0, last = -1; quiet < 4; ) {
-		await Bun.sleep(15);
-		const now = asked.length + told.length + logged.length;
-		quiet = now === last ? quiet + 1 : 0;
-		last = now;
-	}
-};
+const settled = () =>
+	quiet(pg, () => asked.length + told.length + logged.length);
 
 const env: Record<string, string> = {
 	AUTH_SECRET: "kaneo-sql-7-secret-0123456789abcdef",

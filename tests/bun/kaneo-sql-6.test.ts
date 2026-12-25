@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
-import { disposablePostgres } from "../helpers/postgres";
+import { disposablePostgres, quiet } from "../helpers/postgres";
 
 /**
  * The repositories part of the old Kaneo tree: `repo` and `plugins/gitea`. The
@@ -438,13 +438,7 @@ beforeEach(async () => {
 });
 
 /** Work that a handler left behind has ended. */
-const settled = async () => {
-	for (let quiet = 0, last = -1; quiet < 4; ) {
-		await Bun.sleep(15);
-		quiet = asked.length === last ? quiet + 1 : 0;
-		last = asked.length;
-	}
-};
+const settled = () => quiet(pg, () => asked.length);
 const link = (
 	id: string,
 	taskId: string,
