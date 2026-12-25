@@ -40,3 +40,9 @@ Local edits (keep minimal):
   board (`access.ts`), and `GET /flag/mine` leaves out boards that the caller
   may not see. Upstream checked neither. Creating, changing and deleting a flag
   type also take `board: update`, like columns and the other board settings.
+- `plugins/github/` and `github-integration/`: a GitHub installation is used only
+  for an organization that is connected to its account
+  (`services/connections.ts`), and a webhook counts only for organizations
+  connected to the installation it was sent for. Upstream asked neither. The
+  handlers are registered once per App, and an event that GitHub delivers twice
+  at the same moment counts once.

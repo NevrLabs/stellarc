@@ -1,12 +1,15 @@
 import { HTTPException } from "hono/http-exception";
 import { getGithubApp } from "../../plugins/github/utils/github-app";
+import type { Reachable } from "../installations";
 
 async function verifyGithubInstallation({
   repositoryOwner,
   repositoryName,
+  reachable,
 }: {
   repositoryOwner: string;
   repositoryName: string;
+  reachable: Reachable;
 }) {
   const githubApp = getGithubApp();
 
@@ -22,6 +25,11 @@ async function verifyGithubInstallation({
         owner: repositoryOwner,
         repo: repositoryName,
       });
+
+    // Somebody else's account answers as one without the App.
+    if (!reachable(installation.id, installation.account?.id)) {
+      throw Object.assign(new Error("Not Found"), { status: 404 });
+    }
 
     const octokit = await githubApp.getInstallationOctokit(installation.id);
     const { data: repo } = await octokit.rest.repos.get({
