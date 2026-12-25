@@ -1536,31 +1536,18 @@ test("R29 whether anybody may read a repository is asked of its provider", async
 		const members = ({ auth }: Asked) =>
 			auth ? { id: 11, private: false, internal: false } : refuse(code);
 		expect(await after("rg", "11", members)).toEqual(shut);
-		expect(await after("rg", null, members)).toEqual([
-			[true, true, null],
-			[true, true, "11"],
-		]);
 	}
 	for (const code of [429, 500, 301])
 		expect(await after("rg", "11", () => refuse(code))).toEqual(unknown("11"));
-	// Refused with the token too, nothing is known: it is asked again.
-	expect(await after("rg", null, () => refuse(404))).toEqual([
-		[true, true, null],
-		[false, false, null],
-	]);
-	// Without an id the first look keeps it; the token is for that only.
+	// It never asks with the token, and takes no id from an answer.
 	asked.length = 0;
 	await pg`UPDATE repo SET is_active = false WHERE id = 'r1'`;
 	expect(await after("rg", "11", { id: 11, private: false })).toEqual(open);
 	expect(asked.map((a) => a.auth)).toEqual(["", ""]);
-	// Stored as private, it stays that: the name may mean another one by now.
-	expect(await after("rg", null, { id: 11, private: false })).toEqual([
-		[true, true, null],
-		[false, true, "11"],
-	]);
-	remote[site] = () => ({ id: 99, private: false });
-	await check();
-	expect(await state("rg")).toEqual([true, true, "11"]);
+	expect(await after("rg", null, { id: 11, private: false })).toEqual(
+		twice(true, true, null),
+	);
+	expect(await after("rg", "11", { id: 99, private: false })).toEqual(shut);
 
 	// An older question whose answer comes late changes nothing.
 	let answer = (_: unknown) => {};
@@ -1659,6 +1646,40 @@ test("R30 a sync stores nothing of another repository that has the name now", as
 	}
 	expect(await stored()).toEqual(before);
 	expect(told).toEqual([]);
+}, 30_000);
+
+test("R31 a sync keeps a missing id, but only before the first content", async () => {
+	const site = `GET ${GITEA}/api/v1/repos/acme/app`;
+	const sync = async () =>
+		(await call("owner", "POST", "/repo/rg/sync")).status;
+	const id = async () => (await row("repo", "rg")).external_id;
+	remote[site] = () => ({ id: 11 });
+	remote[`${site}/issues`] = () => [];
+	remote[`${site}/pulls`] = () => [];
+
+	// What is there may be from another repository: an issue, or a pull request.
+	await pg`UPDATE repo SET external_id = NULL WHERE id = 'rg'`;
+	await pg`DELETE FROM repo_pull_request WHERE repo_id = 'rg'`;
+	expect(
+		(await pg`SELECT 1 FROM repo_issue WHERE repo_id = 'rg'`).length,
+	).toBeGreaterThan(0);
+	expect([await sync(), await id()]).toEqual([200, null]);
+	await pg`DELETE FROM repo_issue WHERE repo_id = 'rg'`;
+	await pg`INSERT INTO repo_pull_request (id, repo_id, number, title, state, url)
+		VALUES ('rg-pull', 'rg', 7, 'Theirs', 'open', 'u')`;
+	expect([await sync(), await id()]).toEqual([200, null]);
+	await pg`DELETE FROM repo_pull_request WHERE repo_id = 'rg'`;
+
+	// Two at once: the later one hears of another repository.
+	let answer = (_: unknown) => {};
+	remote[site] = () => new Promise((resolve) => (answer = resolve));
+	asked.length = 0;
+	const slow = sync();
+	while (!asked.length) await Bun.sleep(5);
+	remote[site] = () => ({ id: 11 });
+	expect([await sync(), await id()]).toEqual([200, "11"]);
+	answer({ id: 99 });
+	expect([await slow, await id()]).toEqual([409, "11"]);
 }, 30_000);
 
 test("R11 a GitHub App that was installed again is found, and remembered", async () => {
