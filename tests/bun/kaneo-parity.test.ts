@@ -731,12 +731,11 @@ test("K9 an account cannot delete itself: the route answers 404 and the user sta
 	// Deleting takes a check that nobody else depends on the account (last owner
 	// of an organization). There is none, so the route has to stay off.
 	const count = async () =>
-		(await pg`SELECT id FROM "user" WHERE email='leaver@parity.test'`).length;
-	const cookie = await signUp("leaver@parity.test");
+		(await pg`SELECT id FROM "user" WHERE id = ${memberId}`).length;
 	expect(await count()).toBe(1);
 	const res = await fetch(`${nativeBase}/api/auth/delete-user`, {
 		method: "POST",
-		headers: { ...json, cookie },
+		headers: { ...json, cookie: memberCookie },
 		body: "{}",
 	});
 	expect(res.status).toBe(404);

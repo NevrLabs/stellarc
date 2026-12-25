@@ -25,7 +25,8 @@ Local edits (keep minimal):
 - What nothing could reach is removed: cloud billing, account deletion, the
   board-level Gitea routes (never mounted) with their webhook handlers, the
   stand-alone server, and one-time migrations without a caller.
-- `auth.ts`: `deleteUser` is off, so `POST /api/auth/delete-user` answers 404.
+- `auth.ts`: `deleteUser` is off, so `POST /api/auth/delete-user` answers 404
+  to who is signed in.
   Upstream's hook called a function it never imported, so the route could only
   answer 500. Turning it on needs a check that the user is not the last owner
   of an organization.
