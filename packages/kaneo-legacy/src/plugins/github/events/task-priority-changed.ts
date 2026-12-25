@@ -1,15 +1,15 @@
 import type { PluginContext, TaskPriorityChangedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import { findExternalLinksByTask } from "../services/link-manager";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 import { addLabelsToIssue, removeLabel } from "../utils/labels";
 
 export async function handleTaskPriorityChanged(
   event: TaskPriorityChangedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -28,15 +28,8 @@ export async function handleTaskPriorityChanged(
       return;
     }
 
-    let installationId = config.installationId;
-    if (!installationId) {
-      installationId = await getInstallationIdForRepo(
-        repositoryOwner,
-        repositoryName,
-      );
-    }
-
-    const octokit = await githubApp.getInstallationOctokit(installationId);
+    const octokit = await clientForTask(event.taskId, context);
+    if (!octokit) return;
     const issueNumber = Number.parseInt(issueLink.externalId, 10);
 
     if (event.oldPriority && event.oldPriority !== "no-priority") {

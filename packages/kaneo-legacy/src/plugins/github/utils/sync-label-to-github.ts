@@ -1,7 +1,9 @@
-import { eq } from "drizzle-orm";
-import db from "../../../database";
-import { externalLinkTable } from "../../../database/schema";
-import { getInstallationOctokit } from "./github-app";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../../database/effect-sql";
+import { decided } from "../../../utils/decided";
+import type { GitHubConfig } from "../config";
+import { installationClient } from "../services/connections";
 
 const namedColorToHex: Record<string, string> = {
   red: "EF4444",
@@ -44,29 +46,37 @@ function toHexColor(color: string): string {
 }
 
 async function getGitHubContext(taskId: string) {
-  const externalLink = await db.query.externalLinkTable.findFirst({
-    where: eq(externalLinkTable.taskId, taskId),
-    with: {
-      integration: true,
-    },
-  });
+  // Labels go to an issue of the task's own organization only.
+  const [externalLink] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({
+          externalId: Schema.String,
+          config: Schema.String,
+          organizationId: Schema.String,
+        }),
+        sql`SELECT link.external_id AS "externalId", integration.config,
+            board.organization_id AS "organizationId"
+          FROM external_link link
+            JOIN integration ON link.integration_id = integration.id
+              AND integration.type = 'github'
+            JOIN board theirs ON integration.board_id = theirs.id
+            JOIN task ON link.task_id = task.id
+            JOIN board ON task.board_id = board.id
+              AND board.organization_id = theirs.organization_id
+          WHERE link.task_id = ${taskId} AND link.resource_type = 'issue'
+          LIMIT 1`,
+      ),
+    ),
+  );
 
-  if (!externalLink || externalLink.resourceType !== "issue") {
+  if (!externalLink) {
     return null;
   }
 
-  const integration = externalLink.integration;
-  if (!integration || integration.type !== "github") {
-    return null;
-  }
-
-  let config: {
-    repositoryOwner: string;
-    repositoryName: string;
-    installationId?: number;
-  };
+  let config: GitHubConfig;
   try {
-    config = JSON.parse(integration.config);
+    config = JSON.parse(externalLink.config) as GitHubConfig;
   } catch {
     return null;
   }
@@ -75,7 +85,7 @@ async function getGitHubContext(taskId: string) {
     return null;
   }
 
-  const octokit = await getInstallationOctokit(config.installationId);
+  const octokit = await installationClient(externalLink.organizationId, config);
   if (!octokit) {
     return null;
   }

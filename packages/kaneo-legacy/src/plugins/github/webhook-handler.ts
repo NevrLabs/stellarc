@@ -1,4 +1,10 @@
-import { syncGitHubWebhookPayload } from "../../repo/services/webhook-sync";
+import { syncRepo } from "../../repo/services/sync-gitea-repo";
+import { getWebhookRepoSlug } from "../../repo/services/webhook-sync";
+import {
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "./services/connections";
+import { findMirrors } from "./services/followers";
 import { getGithubApp } from "./utils/github-app";
 import { handleIssueClosed } from "./webhooks/issue-closed";
 import { handleIssueCommentCreated } from "./webhooks/issue-comment-created";
@@ -46,19 +52,7 @@ export async function handleGitHubWebhook(
 
     console.log(`[GitHub Webhook] Successfully processed ${eventName}`);
 
-    // Mirror the first-class repo (issues + PRs) so the repo view stays
-    // current. Gitea does this in its own handler; GitHub was missing it,
-    // so new PRs/issues never appeared without a manual sync.
-    try {
-      await syncGitHubWebhookPayload(JSON.parse(body));
-    } catch (syncError) {
-      // A failed mirror must not fail the webhook response (GitHub retries
-      // on non-2xx, which would re-run all the task-linking above).
-      console.error(
-        "[GitHub Webhook] Repo mirror sync failed:",
-        syncError instanceof Error ? syncError.message : syncError,
-      );
-    }
+    await refreshMirrors(JSON.parse(body));
 
     return { success: true };
   } catch (error) {
@@ -71,6 +65,37 @@ export async function handleGitHubWebhook(
   }
 }
 
+/**
+ * Mirror the first-class repo (issues + PRs) so the repo view stays current, in
+ * every organization that the webhook counts for. A failed mirror must not fail
+ * the webhook response (GitHub retries on non-2xx, which would re-run all the
+ * task-linking above).
+ */
+async function refreshMirrors(payload: unknown) {
+  if (!getWebhookRepoSlug(payload)) return;
+  try {
+    const source = payload as WebhookSource;
+    const mirrors = await findMirrors(
+      source,
+      await organizationsOfWebhook(source),
+    );
+    for (const { id } of mirrors) {
+      await syncRepo(id).catch(reportMirror);
+    }
+  } catch (error) {
+    reportMirror(error);
+  }
+}
+
+function reportMirror(error: unknown) {
+  console.error(
+    "[GitHub Webhook] Repo mirror sync failed:",
+    error instanceof Error ? error.message : error,
+  );
+}
+
+const listening = new WeakSet<object>();
+
 export function setupWebhookHandlers() {
   const githubApp = getGithubApp();
 
@@ -78,6 +103,10 @@ export function setupWebhookHandlers() {
     console.log("GitHub App not configured, skipping webhook handlers");
     return;
   }
+
+  // Twice would handle each webhook twice, at the same time.
+  if (listening.has(githubApp)) return;
+  listening.add(githubApp);
 
   githubApp.webhooks.on("issues.opened", async ({ payload }) => {
     console.log("[GitHub Webhook] Handling issues.opened");

@@ -1,8 +1,12 @@
 import { publishEvent } from "../../../events";
 import type { GitHubConfig } from "../config";
+import {
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
 import { createOrUpdateExternalLink } from "../services/link-manager";
 import {
-  findAllIntegrationsByRepo,
+  findIntegrationsForWebhook,
   findTaskByNumber,
   isTaskInFinalState,
   updateTaskStatus,
@@ -10,7 +14,7 @@ import {
 import { extractTaskNumberFromBranch } from "../utils/branch-matcher";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
-type PushPayload = {
+type PushPayload = WebhookSource & {
   ref: string;
   head_commit?: {
     id: string;
@@ -18,11 +22,7 @@ type PushPayload = {
     author?: { name: string };
     timestamp: string;
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-    html_url: string;
-  };
+  repository: { html_url: string };
 };
 
 const PROTECTED_BRANCHES = [
@@ -44,10 +44,8 @@ export async function handlePush(payload: PushPayload) {
     return;
   }
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   if (integrations.length === 0) {
     console.log(
@@ -61,12 +59,8 @@ export async function handlePush(payload: PushPayload) {
   );
 
   for (const integration of integrations) {
-    if (!integration.board) {
-      continue;
-    }
-
     const config = JSON.parse(integration.config) as GitHubConfig;
-    const boardSlug = integration.board.slug;
+    const boardSlug = integration.boardSlug;
     console.log(
       `[Push] Trying board: ${boardSlug}, pattern: ${config.branchPattern}`,
     );
@@ -135,7 +129,7 @@ export async function handlePush(payload: PushPayload) {
       console.log(
         `[Push] Updating task ${task.id} status from ${task.status} to ${targetStatus}`,
       );
-      const statusResult = await updateTaskStatus(task.id, targetStatus);
+      const statusResult = await updateTaskStatus(task, targetStatus);
       if (
         statusResult.applied &&
         statusResult.before.status !== statusResult.after.status

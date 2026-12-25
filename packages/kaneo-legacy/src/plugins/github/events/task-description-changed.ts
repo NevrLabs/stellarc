@@ -1,18 +1,18 @@
 import type { PluginContext, TaskDescriptionChangedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import {
   findExternalLinksByTask,
   updateExternalLink,
 } from "../services/link-manager";
 import { formatIssueBody } from "../utils/format";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 
 export async function handleTaskDescriptionChanged(
   event: TaskDescriptionChangedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -58,15 +58,8 @@ export async function handleTaskDescriptionChanged(
       }
     }
 
-    let installationId = config.installationId;
-    if (!installationId) {
-      installationId = await getInstallationIdForRepo(
-        repositoryOwner,
-        repositoryName,
-      );
-    }
-
-    const octokit = await githubApp.getInstallationOctokit(installationId);
+    const octokit = await clientForTask(event.taskId, context);
+    if (!octokit) return;
     const issueNumber = Number.parseInt(issueLink.externalId, 10);
 
     // Format description with task ID footer
