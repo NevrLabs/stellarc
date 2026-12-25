@@ -19,13 +19,17 @@ type UpdateRepoOptions = {
  * The name is what GitHub is asked for, so another one would show another
  * repository, also one that is hidden here. It may change only as it did on
  * GitHub, where the repository keeps its id. Returns the name as GitHub has it:
- * an old name and another spelling lead to the same repository there.
+ * an old name and another spelling lead to the same repository there, also when
+ * that has gone to another account. Its name there says nothing about this one.
  */
 async function nameOnGitHub(repo: RepoRow, name: string): Promise<string> {
   const { octokit } = await getGitHubRepoClient(repo.id);
   const ask = (repoName: string) =>
     octokit.rest.repos.get({ owner: repo.owner, repo: repoName }).then(
-      ({ data }) => ({ id: String(data.id), name: data.name }),
+      ({ data }) =>
+        data.owner.login.toLowerCase() === repo.owner.toLowerCase()
+          ? { id: String(data.id), name: data.name }
+          : null,
       (error: { status?: number }) => {
         if (error.status === 404) return null;
         throw error;

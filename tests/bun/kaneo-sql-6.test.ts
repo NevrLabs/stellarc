@@ -1654,7 +1654,7 @@ test("R13 a GitHub repository is connected through the organization's own accoun
 	});
 	expect([renamed.status, renamed.text]).toEqual([
 		409,
-		"acme/vault2 is already connected to this organization",
+		"acme/vault2 is already connected to this organization, maybe under a former name",
 	]);
 	const other = await call("member", "POST", "/repo", {
 		...input,
@@ -2137,6 +2137,15 @@ test("R22 a GitHub repository keeps its place under a new name", async () => {
 	expect(
 		(await call("editor", "PATCH", "/repo/r1", { name: "APP" })).body.name,
 	).toBe("moved");
+	// It went to another account, which gave it the name of a hidden one here.
+	remote["GET /repos/acme/APP"] = () => found("globex", 11, "Vault");
+	for (const id of ["11", null]) {
+		await pg`UPDATE repo SET external_id = ${id}, name = 'app' WHERE id = 'r1'`;
+		remote["GET /repos/acme/app"] = remote["GET /repos/acme/APP"];
+		const gone = await call("editor", "PATCH", "/repo/r1", { name: "APP" });
+		expect([gone.status, (await row("repo", "r1")).name]).toEqual([409, "app"]);
+	}
+	remote["GET /repos/acme/APP"] = () => found("acme", 11, "moved");
 	// Connected before ids were stored.
 	await pg`UPDATE repo SET external_id = NULL, name = 'APP' WHERE id = 'r1'`;
 	expect(
@@ -2435,6 +2444,18 @@ test("R28 no answer, event or log holds a token or a secret", async () => {
 		config: { accessToken: SECRETS.gitea, note: "a\u0000b" },
 	});
 	expect(unread.status).toBe(500);
+	// And the row that it does not take.
+	await pg`ALTER TABLE repo ADD CONSTRAINT refuse6 CHECK (name <> 'untaken')`;
+	const untaken = await call("owner", "POST", "/repo", {
+		organizationId: "o1",
+		provider: "gitea",
+		owner: "acme",
+		name: "untaken",
+		url: "u",
+		config: { accessToken: SECRETS.gitea },
+	});
+	await pg`ALTER TABLE repo DROP CONSTRAINT refuse6`;
+	expect(untaken.status).toBe(500);
 	expect(answers.filter((text) => text.includes(INNER))).toEqual([]);
 	const seen = [...answers, ...logged, ...told.map((t) => JSON.stringify(t))];
 	expect(answers.length).toBeGreaterThan(400);

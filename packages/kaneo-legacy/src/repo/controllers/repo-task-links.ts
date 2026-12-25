@@ -174,7 +174,7 @@ type RepoItemOfTask = {
 };
 
 /** The issues and pull requests of a task, from repositories of the same
- * organization; with a user, only from those that they may see. */
+ * organization that the user may see. */
 export async function getTaskRepoItemLinks(
   taskId: string,
   organizationId: string,

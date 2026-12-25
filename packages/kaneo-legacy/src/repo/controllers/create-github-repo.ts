@@ -57,7 +57,7 @@ export async function createGithubRepo({
     );
     if (known) {
       throw new HTTPException(409, {
-        message: `${data.owner.login}/${data.name} is already connected to this organization`,
+        message: `${data.owner.login}/${data.name} is already connected to this organization, maybe under a former name`,
       });
     }
     return await createRepo({
