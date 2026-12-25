@@ -7,6 +7,7 @@ import {
 	fixture,
 	live,
 	lockWaiters,
+	origin,
 	owner,
 	roleName,
 	rows,
@@ -70,11 +71,16 @@ async function proxied() {
 	});
 	await new Promise<void>((ok) => proxy.listen(0, "127.0.0.1", ok));
 	through.port = String((proxy.address() as { port: number }).port);
+	const cut = () => {
+		for (const socket of sockets) socket.destroy();
+	};
 	return {
 		state,
 		url: through.toString(),
+		/** Every connection is gone, without a word. New ones pass. */
+		cut,
 		stop() {
-			for (const socket of sockets) socket.destroy();
+			cut();
 			proxy.close();
 		},
 	};
@@ -257,6 +263,30 @@ await check(async () => {
 		},
 		30_000,
 	);
+
+	// Better Auth's pool: unheard, the loss of a connection in use ends the
+	// process, and this check with it.
+	await scenario("a-connection-lost-in-a-query-fails-only-it", async () => {
+		const proxy = await proxied();
+		const app = await stellarcAuthApp(
+			{ ...env, STELLARC_AUTH_DATABASE_URL: proxy.url },
+			{ plugins: [fixture] },
+		);
+		const keys = () =>
+			app
+				.handler(new Request(`${origin}/api/auth/jwks`))
+				.then((response) => response.status);
+		await owner.begin(async (tx) => {
+			await tx`LOCK TABLE jwks`;
+			const lost = keys();
+			assert.equal(await lockWaiters(1), 1);
+			proxy.cut();
+			assert.ok((await lost) >= 500);
+		});
+		assert.equal(await keys(), 200);
+		await app.dispose();
+		proxy.stop();
+	});
 
 	await scenario("closing-waits-for-what-is-running", async () => {
 		const { sql, close } = await open();

@@ -28,10 +28,9 @@ How this relates to earlier decisions:
     optional legacy Kaneo mount. "App service → server" and "Gateway → server"
     are still not built, and nothing here stands in for them.
   - §6, Gateway exception: narrowed, not ended.
-- **Confirms one principle of [ADR 0016][adr0016]:** a new store gets an
-  owner-run migration and a least-privilege runtime role. It follows neither
-  that ADR's Drizzle rule for new Stellarc-owned persistence nor its Effect
-  path for queries; ADR 0016 names it as an exception.
+- **Confirms one principle of [ADR 0022][adr0022]:** a new store gets an
+  owner-run migration and a least-privilege runtime role. It is no exception to
+  that ADR: its queries are plain SQL, and move to Effect's client.
 - **Crosses two charter boundaries**, by decisions 1 and 3 below.
   [D6][charter] puts authn/z in the kernel; sign-in and app-token issuance move
   to a separate service. [D3][charter] defers RBAC behind a flat org allowlist;
@@ -598,11 +597,10 @@ Each item ends with what it blocks or gates.
   Gateway verifies the result must be shown on the deployment itself, by one call
   with a real user token: a `jwks` row, or a successful read of the public JWKS,
   is not that proof. **Gate: before persistent use.**
-- **Persistence differs from ADR 0016.** The tables are numbered SQL steps that
-  run once ([README][auth-readme]) and the queries plain SQL through Effect's
-  client;
-  [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Gate: the
-  operator, who asked for Drizzle, confirms it before this is deployed.**
+- **Persistence.** The tables are numbered SQL steps that run once, and the
+  queries plain SQL through Effect's client ([README][auth-readme]). The operator
+  ended the Drizzle rule on 2026-12-25 ([ADR 0022][adr0022]), so the gate that
+  asked them to confirm an exception is closed.
 - **Gateway console management through the issuer.** An issuer token cannot
   carry `manage`, so a console that signs in at the issuer needs a reviewed
   contract first. It must name who grants and revokes org-bound management
@@ -638,7 +636,7 @@ Each item ends with what it blocks or gates.
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and
-  [ADR 0016][adr0016-d9] leaves an App's internal layout open. Whether D9
+  [ADR 0022][adr0022-d9] leaves an App's internal layout open. Whether D9
   reaches these stores is undecided. **Blocks nothing until a multi-tenant
   deployment is planned.**
 - **Revocation and introspection endpoints.** Sign-out ends authority at the
@@ -899,8 +897,7 @@ claim; whether it is closed is the reviewer's to judge.
 [domain-authz]: ../../packages/domain/src/authz.ts
 [model-shares]: ../../apps/llmgw/src/model-shares.ts
 [adr0015]: 0015-apps-clients-and-arclet.md
-[adr0016]: 0016-drizzle-and-managed-app-schema.md
-[adr0016-adoption]: 0016-drizzle-and-managed-app-schema.md#proposed-adoption
-[adr0016-d9]: 0016-drizzle-and-managed-app-schema.md#proposed-live-ddl-scope
+[adr0022]: 0022-plain-sql-through-effect.md
+[adr0022-d9]: 0022-plain-sql-through-effect.md#what-stays-from-adr-0016
 [charter]: ../v2-charter.md
 [gap]: ../spikes/auth-llmgw-agent-auth.md

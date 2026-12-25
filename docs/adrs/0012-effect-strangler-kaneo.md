@@ -34,9 +34,9 @@ endpoint group by endpoint group, proven wire-identical at each step.
    outside the strict root typecheck and lint. It is the fallback, and every
    group that goes native deletes its legacy directory.
 3. **Native groups are Effect HttpApi.** `packages/kaneo`:
-   - `Db`: drizzle over `@effect/sql-pg` with Kaneo's exact schema and
-     relations, so every query is an Effect with a span and a typed
-     `SqlError`. Transactions use `SqlClient.withTransaction`.
+   - Plain SQL over `@effect/sql-pg` on Kaneo's own tables
+     ([ADR 0022](0022-plain-sql-through-effect.md)), so every query is an Effect
+     with a span and a typed `SqlError`. Transactions use `SqlClient.withTransaction`.
    - `Authentication`: an HttpApiMiddleware that provides `CurrentUser`
      (BetterAuth session, bearer, or API key; same precedence as Kaneo).
    - `Access`: membership, org permission statements, and the resource
@@ -57,7 +57,7 @@ endpoint group by endpoint group, proven wire-identical at each step.
 The event log, sync engine and agents plugin stay. They are Stellarc's
 future. But the UI needs Kaneo's relational read models today. Event-sourcing
 a domain is a second migration *after* it is native and parity-proven:
-replace a group's drizzle writes with `appendEvents` plus a projection, keep
+replace a group's writes with `appendEvents` plus a projection, keep
 the parity test green, and repeat.
 
 ## Migration order (by UI traffic and coupling)

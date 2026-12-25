@@ -364,6 +364,9 @@ export async function gatewayApp(
 	pool.on("error", (error) =>
 		console.error("Idle database connection lost:", error.message),
 	);
+	// Nor does the pool listen on a connection that is in use: the query on it
+	// fails, and that is enough.
+	pool.on("connect", (client) => client.on("error", () => {}));
 	const sql = postgres(required("GATEWAY_DATABASE_URL"), {
 		max: 4,
 		connect_timeout: 3,

@@ -16,13 +16,17 @@ Local edits (keep minimal):
   the native Effect handlers.
 - `drizzle/0026_*.sql`: existence-guarded. Upstream applies 0026 before 0025
   creates the table, so a fresh database could never boot.
+- `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022).
+  `time-entry/` uses it; the other directories follow, and Drizzle leaves.
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
   (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift
   it back.
-
-Known upstream defects (inherited, typecheck-visible, not fixed here):
-- `auth.ts` calls `deleteAccountData` without importing it, so BetterAuth
-  user deletion throws a ReferenceError.
-- `billing/**` and `user/controllers/delete-account-data.ts` reference tables
-  that do not exist in `database/schema.ts` (dead cloud-billing code).
+- What nothing could reach is removed: cloud billing, account deletion, the
+  board-level Gitea routes (never mounted) with their webhook handlers, the
+  stand-alone server, and one-time migrations without a caller.
+- `auth.ts`: `deleteUser` is off, so `POST /api/auth/delete-user` answers 404
+  to who is signed in.
+  Upstream's hook called a function it never imported, so the route could only
+  answer 500. Turning it on needs a check that the user is not the last owner
+  of an organization.

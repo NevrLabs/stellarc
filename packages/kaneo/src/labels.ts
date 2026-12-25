@@ -4,55 +4,54 @@
  * the DomainEvents port so not-yet-migrated consumers keep working.
  */
 
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
+import { SqlClient } from "effect/sql/SqlClient";
 import { KaneoApi } from "./api";
 import {
 	Access,
 	BadRequest,
 	CurrentUser,
-	Db,
 	DomainEvents,
 	detach,
 	NotFound,
-	schema,
 	sqlDie,
-	transaction,
 } from "./kernel";
+import { LABEL, type LabelRow, now } from "./rows";
 
 export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 	Effect.gen(function* () {
-		const db = yield* Db;
+		const sql = yield* SqlClient;
 		const access = yield* Access;
 		const ports = yield* DomainEvents;
+		// A constant of ./rows: nothing of a request is in it.
+		const columns = sql.literal(LABEL);
 
 		const labelOrg = (id: string) =>
-			db
-				.select({ organizationId: schema.labelTable.organizationId })
-				.from(schema.labelTable)
-				.where(eq(schema.labelTable.id, id))
-				.limit(1)
-				.pipe(Effect.map(([l]) => l?.organizationId ?? null));
+			sql<{ organizationId: string | null }>`
+				SELECT organization_id AS "organizationId" FROM label
+				WHERE id = ${id} LIMIT 1`.pipe(
+				Effect.map(([l]) => l?.organizationId ?? null),
+			);
 
 		const findLabel = (id: string) =>
-			db.query.labelTable.findFirst({ where: eq(schema.labelTable.id, id) });
+			sql<LabelRow>`SELECT ${columns} FROM label
+				WHERE id = ${id} LIMIT 1`.pipe(Effect.map(([l]) => l));
+
+		const setTask = (id: string, taskId: string | null) =>
+			sql<LabelRow>`UPDATE label SET task_id = ${taskId}, updated_at = ${now()}
+				WHERE id = ${id} RETURNING ${columns}`;
+
+		const remove = (id: string) =>
+			sql<LabelRow>`DELETE FROM label WHERE id = ${id} RETURNING ${columns}`;
 
 		const taskWithOrg = (taskId: string) =>
-			db
-				.select({
-					id: schema.taskTable.id,
-					boardId: schema.taskTable.boardId,
-					organizationId: schema.boardTable.organizationId,
-				})
-				.from(schema.taskTable)
-				.innerJoin(
-					schema.boardTable,
-					eq(schema.taskTable.boardId, schema.boardTable.id),
-				)
-				.where(eq(schema.taskTable.id, taskId))
-				.limit(1)
-				.pipe(Effect.map(([t]) => t));
+			sql<{ id: string; boardId: string; organizationId: string }>`
+				SELECT task.id, task.board_id AS "boardId",
+					board.organization_id AS "organizationId"
+				FROM task JOIN board ON task.board_id = board.id
+				WHERE task.id = ${taskId} LIMIT 1`.pipe(Effect.map(([t]) => t));
 
 		const emit = (event: string, data: unknown) =>
 			Effect.promise(() => ports.publish(event, data)).pipe(
@@ -70,19 +69,16 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 				"byTask",
 				Effect.fn("Labels.byTask")(function* ({ params: path }) {
 					yield* access.guardTask(path.taskId, "view");
-					return yield* db.query.labelTable.findMany({
-						where: eq(schema.labelTable.taskId, path.taskId),
-					});
+					return yield* sql<LabelRow>`SELECT ${columns} FROM label
+						WHERE task_id = ${path.taskId}`;
 				}, sqlDie),
 			)
 			.handle(
 				"byOrganization",
 				Effect.fn("Labels.byOrganization")(function* ({ params: path }) {
 					yield* access.guardOrg(path.organizationId);
-					return yield* db
-						.select()
-						.from(schema.labelTable)
-						.where(eq(schema.labelTable.organizationId, path.organizationId));
+					return yield* sql<LabelRow>`SELECT ${columns} FROM label
+						WHERE organization_id = ${path.organizationId}`;
 				}, sqlDie),
 			)
 			.handle(
@@ -98,26 +94,16 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						const task = yield* taskWithOrg(taskId);
 						if (!task || task.organizationId !== organizationId)
 							return yield* new NotFound({ message: "Task not found" });
-						const [inserted] = yield* db
-							.insert(schema.labelTable)
-							.values({
-								name,
-								color,
-								taskId,
-								organizationId: task.organizationId,
-							})
-							.onConflictDoNothing({
-								target: [schema.labelTable.taskId, schema.labelTable.name],
-							})
-							.returning();
+						const [inserted] = yield* sql<LabelRow>`INSERT INTO label
+							(id, name, color, task_id, organization_id)
+							VALUES (${createId()}, ${name}, ${color}, ${taskId},
+								${task.organizationId})
+							ON CONFLICT (task_id, name) DO NOTHING
+							RETURNING ${columns}`;
 						const label =
 							inserted ??
-							(yield* db.query.labelTable.findFirst({
-								where: and(
-									eq(schema.labelTable.taskId, taskId),
-									eq(schema.labelTable.name, name),
-								),
-							}));
+							(yield* sql<LabelRow>`SELECT ${columns} FROM label
+								WHERE task_id = ${taskId} AND name = ${name} LIMIT 1`)[0];
 						if (!label)
 							return yield* Effect.die(
 								new Error("Failed to create or resolve label"),
@@ -133,26 +119,17 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						}
 						return label;
 					}
-					const [inserted] = yield* db
-						.insert(schema.labelTable)
-						.values({ name, color, taskId: null, organizationId })
-						.onConflictDoNothing({
-							target: [
-								schema.labelTable.organizationId,
-								schema.labelTable.name,
-							],
-							where: sql`${schema.labelTable.taskId} is null`,
-						})
-						.returning();
+					const [inserted] = yield* sql<LabelRow>`INSERT INTO label
+						(id, name, color, organization_id)
+						VALUES (${createId()}, ${name}, ${color}, ${organizationId})
+						ON CONFLICT (organization_id, name) WHERE task_id IS NULL
+							DO NOTHING
+						RETURNING ${columns}`;
 					const label =
 						inserted ??
-						(yield* db.query.labelTable.findFirst({
-							where: and(
-								eq(schema.labelTable.organizationId, organizationId),
-								eq(schema.labelTable.name, name),
-								isNull(schema.labelTable.taskId),
-							),
-						}));
+						(yield* sql<LabelRow>`SELECT ${columns} FROM label
+							WHERE organization_id = ${organizationId} AND name = ${name}
+								AND task_id IS NULL LIMIT 1`)[0];
 					if (!label)
 						return yield* Effect.die(
 							new Error("Failed to create or resolve label"),
@@ -190,11 +167,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						return yield* new BadRequest({
 							message: "Label and task must belong to the same organization",
 						});
-					const [updated] = yield* db
-						.update(schema.labelTable)
-						.set({ taskId: payload.taskId })
-						.where(eq(schema.labelTable.id, path.id))
-						.returning();
+					const [updated] = yield* setTask(path.id, payload.taskId);
 					yield* sync(payload.taskId, updated.name, updated.color);
 					yield* emit("task.label_assigned", {
 						label: updated,
@@ -226,11 +199,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						});
 					const task = yield* taskWithOrg(label.taskId);
 					if (!task) return yield* new NotFound({ message: "Task not found" });
-					const [updated] = yield* db
-						.update(schema.labelTable)
-						.set({ taskId: null })
-						.where(eq(schema.labelTable.id, path.id))
-						.returning();
+					const [updated] = yield* setTask(path.id, null);
 					yield* unsync(label.taskId, label.name, false);
 					yield* emit("task.label_unassigned", {
 						label: updated,
@@ -252,30 +221,21 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					yield* access.requirePermission(organizationId, {
 						label: ["update"],
 					});
-					return yield* transaction(
+					return yield* sql.withTransaction(
 						Effect.gen(function* () {
 							const label = yield* findLabel(path.id);
 							if (!label)
 								return yield* new NotFound({ message: "Label not found" });
-							const [updated] = yield* db
-								.update(schema.labelTable)
-								.set({ name: payload.name, color: payload.color })
-								.where(eq(schema.labelTable.id, path.id))
-								.returning();
+							const [updated] = yield* sql<LabelRow>`UPDATE label
+								SET name = ${payload.name}, color = ${payload.color},
+									updated_at = ${now()}
+								WHERE id = ${path.id} RETURNING ${columns}`;
 							if (!label.taskId && label.organizationId)
-								yield* db
-									.update(schema.labelTable)
-									.set({ name: payload.name, color: payload.color })
-									.where(
-										and(
-											eq(
-												schema.labelTable.organizationId,
-												label.organizationId,
-											),
-											eq(schema.labelTable.name, label.name),
-											isNotNull(schema.labelTable.taskId),
-										),
-									);
+								yield* sql`UPDATE label
+									SET name = ${payload.name}, color = ${payload.color},
+										updated_at = ${now()}
+									WHERE organization_id = ${label.organizationId}
+										AND name = ${label.name} AND task_id IS NOT NULL`;
 							return updated;
 						}),
 					);
@@ -298,10 +258,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						const task = yield* taskWithOrg(label.taskId);
 						if (!task)
 							return yield* new NotFound({ message: "Task not found" });
-						const [deleted] = yield* db
-							.delete(schema.labelTable)
-							.where(eq(schema.labelTable.id, path.id))
-							.returning();
+						const [deleted] = yield* remove(path.id);
 						if (!deleted)
 							return yield* new NotFound({ message: "Label not found" });
 						if (deleted.taskId)
@@ -316,45 +273,20 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						});
 						return deleted;
 					}
-					const [deleted] = yield* db
-						.delete(schema.labelTable)
-						.where(eq(schema.labelTable.id, path.id))
-						.returning();
+					const [deleted] = yield* remove(path.id);
 					if (!deleted)
 						return yield* new NotFound({ message: "Label not found" });
-					const affected = yield* db
-						.select({
-							label: schema.labelTable,
-							taskId: schema.taskTable.id,
-							boardId: schema.boardTable.id,
-						})
-						.from(schema.labelTable)
-						.innerJoin(
-							schema.taskTable,
-							eq(schema.labelTable.taskId, schema.taskTable.id),
-						)
-						.innerJoin(
-							schema.boardTable,
-							eq(schema.taskTable.boardId, schema.boardTable.id),
-						)
-						.where(
-							and(
-								sql`${schema.labelTable.organizationId} = ${label.organizationId}`,
-								eq(schema.labelTable.name, label.name),
-								isNotNull(schema.labelTable.taskId),
-							),
-						);
-					yield* db
-						.delete(schema.labelTable)
-						.where(
-							and(
-								sql`${schema.labelTable.organizationId} = ${label.organizationId}`,
-								eq(schema.labelTable.name, label.name),
-								isNotNull(schema.labelTable.taskId),
-							),
-						);
-					for (const { label: l, taskId, boardId } of affected) {
-						if (l.taskId) yield* unsync(l.taskId, l.name, true);
+					const affected = yield* sql<LabelRow & { boardId: string }>`
+						SELECT ${columns}, task.board_id AS "boardId"
+						FROM label JOIN task ON label.task_id = task.id
+						WHERE label.organization_id = ${label.organizationId}
+							AND label.name = ${label.name}`;
+					yield* sql`DELETE FROM label
+						WHERE organization_id = ${label.organizationId}
+							AND name = ${label.name} AND task_id IS NOT NULL`;
+					for (const { boardId, ...l } of affected) {
+						const taskId = l.taskId as string;
+						yield* unsync(taskId, l.name, true);
 						yield* emit("task.label_deleted", {
 							label: l,
 							task: { id: taskId, boardId },

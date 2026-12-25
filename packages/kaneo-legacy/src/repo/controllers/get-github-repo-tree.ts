@@ -64,5 +64,3 @@ export async function getGitHubRepoTree({
     truncated: tree.truncated,
   };
 }
-
-export default getGitHubRepoTree;

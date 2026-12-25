@@ -102,7 +102,8 @@ export const liveSession = Effect.fnUntraced(function* (
 		SELECT banned, "banExpires" FROM "user" WHERE id = ${sub}`;
 	const banned =
 		user?.banned === true &&
-		(!user.banExpires || user.banExpires.getTime() > Date.now());
+		// An end that is no date ('infinity') is none.
+		!(user.banExpires && user.banExpires.getTime() <= Date.now());
 	if (!user || banned) throw new Refused(403, "user_banned");
 	return Math.floor(ends / 1000);
 });

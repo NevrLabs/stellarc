@@ -405,24 +405,16 @@ test("SqlLive exports query metadata without SQL text or parameter values", asyn
 	}
 });
 
-test("failed Drizzle writes keep bind values out of exported exceptions", async () => {
+test("failed writes keep bind values out of exported exceptions", async () => {
 	const { disposablePostgres } = await import("../helpers/postgres");
 	const { migrate } = await import("../../packages/db/src/migrate");
 	const { SqlLive } = await import("../../packages/db/src/index");
 	const { AppConfig } = await import("../../apps/stellarc-api/src/config");
-	const { make } = await import("../../packages/drizzle-effect/src/index");
 	const { TelemetryTest } = await import("../../packages/telemetry/src/index");
 	const { SqlClient } = await import("effect/sql/SqlClient");
 	const { SqlError } = await import("effect/sql/SqlError");
 	const { Effect, ManagedRuntime, Redacted } = await import("effect");
-	const { bigint, pgTable, text } = await import("drizzle-orm/pg-core");
-	const probe = pgTable("sync_probe", {
-		org: text().notNull(),
-		id: text().notNull(),
-		value: text().notNull(),
-		lastSeq: bigint("last_seq", { mode: "number" }).notNull(),
-	});
-	const marker = "private-drizzle-bind-value";
+	const marker = "private-bind-value";
 	const fixture = await disposablePostgres();
 	const telemetry = TelemetryTest();
 	const runtime = ManagedRuntime.make(telemetry.layer);
@@ -431,20 +423,15 @@ test("failed Drizzle writes keep bind values out of exported exceptions", async 
 		const result = await runtime.runPromise(
 			Effect.gen(function* () {
 				const sql = yield* SqlClient;
-				const db = yield* make();
 				return yield* sql.withTransaction(
 					Effect.gen(function* () {
 						yield* sql`SET TRANSACTION READ ONLY`;
-						yield* db.insert(probe).values({
-							org: "fixture",
-							id: "redaction",
-							value: marker,
-							lastSeq: 0,
-						});
+						yield* sql`insert into "sync_probe" (org, id, value, last_seq)
+							values ('fixture', 'redaction', ${marker}, 0)`;
 					}),
 				);
 			}).pipe(
-				Effect.withSpan("drizzle.redaction.fixture"),
+				Effect.withSpan("sql.redaction.fixture"),
 				Effect.result,
 				Effect.provide(SqlLive),
 				Effect.provideService(AppConfig, {
@@ -456,9 +443,7 @@ test("failed Drizzle writes keep bind values out of exported exceptions", async 
 			),
 		);
 		const spans = telemetry.spans.getFinishedSpans();
-		const caller = spans.find(
-			(span) => span.name === "drizzle.redaction.fixture",
-		);
+		const caller = spans.find((span) => span.name === "sql.redaction.fixture");
 		expect(caller?.events.some((event) => event.name === "exception")).toBe(
 			true,
 		);

@@ -219,6 +219,9 @@ export async function stellarcAuthApp(
 	pool.on("error", (error) =>
 		console.error("Idle database connection lost:", error.message),
 	);
+	// Nor does the pool listen on a connection that is in use: the query on it
+	// fails, and that is enough.
+	pool.on("connect", (client) => client.on("error", () => {}));
 	let apps: ReturnType<typeof authApps>;
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	let routes: ReturnType<typeof routesOf>;
@@ -299,7 +302,8 @@ export async function stellarcAuthApp(
 		};
 		if (
 			banned === true &&
-			(!banExpires || new Date(banExpires).getTime() > Date.now())
+			// An end that is no date ('infinity') is none.
+			!(banExpires && new Date(banExpires).getTime() <= Date.now())
 		)
 			throw new Refused(403, "user_banned");
 		return found.user.id;

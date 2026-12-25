@@ -1,7 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import db from "../database";
 import {
-  projectTable,
   projectUpdateTable,
   userTable,
 } from "../database/schema";
@@ -24,19 +23,6 @@ export const projectUpdateSelection = {
   updatedAt: projectUpdateTable.updatedAt,
 } as const;
 
-export type ProjectUpdateRow = {
-  id: string;
-  organizationId: string;
-  projectId: string;
-  authorId: string;
-  authorName: string | null;
-  content: string;
-  health: string;
-  editHistory: Array<{ content: string; editedAt: string; userId: string }>;
-  createdAt: Date | string;
-  updatedAt: Date | string;
-};
-
 export function listProjectUpdates(organizationId: string, projectId: string) {
   return (
     db
@@ -52,22 +38,4 @@ export function listProjectUpdates(organizationId: string, projectId: string) {
       // Newest first. `id` breaks equal-timestamp ties stably.
       .orderBy(desc(projectUpdateTable.createdAt), desc(projectUpdateTable.id))
   );
-}
-
-/** Guard used by every controller: the parent Project must exist in-org. */
-export async function projectExistsInOrganization(
-  organizationId: string,
-  projectId: string,
-) {
-  const [row] = await db
-    .select({ id: projectTable.id })
-    .from(projectTable)
-    .where(
-      and(
-        eq(projectTable.id, projectId),
-        eq(projectTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
-  return !!row;
 }

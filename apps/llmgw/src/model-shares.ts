@@ -1,32 +1,12 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, sql } from "drizzle-orm";
-import {
-	boolean,
-	integer,
-	pgTable,
-	text,
-	timestamp,
-	uuid,
-} from "drizzle-orm/pg-core";
 import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import {
 	Denied,
 	type gatewayStore,
 	type Principal,
 } from "../../../packages/core-auth/src/store";
-import { make } from "../../../packages/drizzle-effect/src/index";
 import type { ProviderRoute } from "./provider-routing";
-
-const shares = pgTable("gw_model_share", {
-	id: uuid().primaryKey(),
-	org: text().notNull(),
-	principal: text().notNull(),
-	connection: text().notNull(),
-	expires: timestamp("expires_at", { withTimezone: true }).notNull(),
-	remaining: integer().notNull(),
-	revoked: boolean().notNull(),
-	issuedBy: text("issued_by").notNull(),
-});
 
 type Store = ReturnType<typeof gatewayStore>;
 type RunSql = Parameters<Parameters<Store["admissionTransaction"]>[0]>[1];
@@ -42,46 +22,32 @@ export function modelShares(
 	const connection = createHash("sha256")
 		.update(JSON.stringify([org, project, alias, endpoint, model, credential]))
 		.digest("hex");
-	const scope = (principal: string) =>
-		and(
-			eq(shares.org, org),
-			eq(shares.principal, principal),
-			eq(shares.connection, connection),
-			eq(shares.revoked, false),
-		);
+	const scope = (sql: SqlClient, principal: string) =>
+		sql`org = ${org} AND principal = ${principal}
+			AND connection = ${connection} AND NOT revoked`;
 	// Issuer-token users, and only they, may use any current share in the
 	// org: a human the issuer vouches for carries the origin marker that
 	// the issuer upsert alone writes. An id prefix is only a name. Everyone
 	// else is principal-scoped, as before the issuer, and must be an agent.
 	const issuerHuman = (actor: Principal) =>
 		actor.kind === "human" && actor.origin === "stellarc-auth";
-	const useScope = (actor: Principal) =>
+	const useScope = (sql: SqlClient, actor: Principal) =>
 		issuerHuman(actor)
-			? and(
-					eq(shares.org, org),
-					eq(shares.connection, connection),
-					eq(shares.revoked, false),
-				)
-			: scope(actor.id);
-	const eligible = (actor: Principal, share?: string) =>
-		and(
-			useScope(actor),
-			gt(shares.expires, sql`clock_timestamp()`),
-			share === undefined ? gt(shares.remaining, 0) : eq(shares.id, share),
-		);
+			? sql`org = ${org} AND connection = ${connection} AND NOT revoked`
+			: scope(sql, actor.id);
+	const eligible = (sql: SqlClient, actor: Principal, share?: string) =>
+		sql`${useScope(sql, actor)} AND expires_at > clock_timestamp()
+			AND ${share === undefined ? sql`remaining > 0` : sql`id = ${share}`}`;
 	const inScope = (actor: Principal) =>
 		actor.org === org && (issuerHuman(actor) || actor.kind === "agent");
 	const current = async (run: RunSql, actor: Principal, share?: string) => {
 		if (!inScope(actor)) return false as const;
 		const [row] = await run(
-			Effect.gen(function* () {
-				const db = yield* make();
-				return yield* db
-					.select({ id: shares.id })
-					.from(shares)
-					.where(eligible(actor, share))
-					.limit(1);
-			}),
+			Effect.flatMap(
+				SqlClient,
+				(sql) => sql<{ id: string }>`SELECT id FROM gw_model_share
+					WHERE ${eligible(sql, actor, share)} LIMIT 1`,
+			),
 		);
 		return row ? { share: row.id, connection, alias } : (false as const);
 	};
@@ -97,20 +63,16 @@ export function modelShares(
 			if (!inScope(actor)) return false as const;
 			const [row] = await run(
 				Effect.gen(function* () {
-					const db = yield* make();
+					const sql = yield* SqlClient;
 					// The admission lock serializes this select+update; reserving one row
 					// matters once an org-scope human can see shares issued to agents.
-					const [candidate] = yield* db
-						.select({ id: shares.id })
-						.from(shares)
-						.where(eligible(actor))
-						.limit(1);
+					const [candidate] = yield* sql<{ id: string }>`
+						SELECT id FROM gw_model_share
+						WHERE ${eligible(sql, actor)} LIMIT 1`;
 					if (!candidate) return [];
-					return yield* db
-						.update(shares)
-						.set({ remaining: sql`${shares.remaining} - 1` })
-						.where(and(eq(shares.id, candidate.id), gt(shares.remaining, 0)))
-						.returning({ id: shares.id });
+					return yield* sql<{ id: string }>`UPDATE gw_model_share
+						SET remaining = remaining - 1
+						WHERE id = ${candidate.id} AND remaining > 0 RETURNING id`;
 				}),
 			);
 			return row ? { share: row.id, connection, alias } : (false as const);
@@ -139,21 +101,15 @@ export function modelShares(
 				const share = crypto.randomUUID();
 				await run(
 					Effect.gen(function* () {
-						const db = yield* make();
-						yield* db
-							.update(shares)
-							.set({ revoked: true })
-							.where(scope(principal));
-						yield* db.insert(shares).values({
-							id: share,
-							org,
-							principal,
-							connection,
-							expires: sql`clock_timestamp() + ${ttl}::int * interval '1 second'`,
-							remaining: calls,
-							revoked: false,
-							issuedBy: operator,
-						});
+						const sql = yield* SqlClient;
+						yield* sql`UPDATE gw_model_share SET revoked = true
+							WHERE ${scope(sql, principal)}`;
+						yield* sql`INSERT INTO gw_model_share
+							(id, org, principal, connection, expires_at, remaining,
+								revoked, issued_by)
+							VALUES (${share}, ${org}, ${principal}, ${connection},
+								clock_timestamp() + ${ttl}::int * interval '1 second',
+								${calls}, false, ${operator})`;
 					}),
 				);
 				await store.audit(
@@ -175,21 +131,14 @@ export function modelShares(
 					await tx`SELECT 1 FROM gw_principal WHERE id=${operator} AND org=${org} AND kind='human' AND enabled AND permissions ? 'manage'`;
 				if (!allowed) throw new Denied(403, "share_scope_denied");
 				const [row] = await run(
-					Effect.gen(function* () {
-						const db = yield* make();
-						return yield* db
-							.update(shares)
-							.set({ revoked: true })
-							.where(
-								and(
-									eq(shares.id, share),
-									eq(shares.org, org),
-									eq(shares.connection, connection),
-									eq(shares.revoked, false),
-								),
-							)
-							.returning({ principal: shares.principal });
-					}),
+					Effect.flatMap(
+						SqlClient,
+						(sql) => sql<{ principal: string }>`UPDATE gw_model_share
+							SET revoked = true
+							WHERE id = ${share} AND org = ${org}
+								AND connection = ${connection} AND NOT revoked
+							RETURNING principal`,
+					),
 				);
 				if (!row) throw new Denied(404, "model_share_not_found");
 				await store.audit(

@@ -3,22 +3,30 @@
  * `/api/board/*` and `/api/column/*` (contract in ./groups).
  */
 
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
+import { SqlClient } from "effect/sql/SqlClient";
 import { KaneoApi } from "./api";
 import {
 	Access,
 	BadRequest,
 	Conflict,
 	CurrentUser,
-	Db,
 	NotFound,
 	privilegeAllows,
-	schema,
 	sqlDie,
-	transaction,
 } from "./kernel";
+import {
+	BOARD,
+	type BoardRow,
+	COLUMN,
+	type ColumnRow,
+	now,
+	TASK,
+	type TaskRow,
+} from "./rows";
 import { isClosedStatus, VIRTUAL_STATUSES } from "./status";
 
 export const DEFAULT_COLUMNS = [
@@ -67,20 +75,33 @@ export const boardStatistics = (tasks: readonly TaskLike[]) => {
 
 export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 	Effect.gen(function* () {
-		const db = yield* Db;
+		const sql = yield* SqlClient;
 		const access = yield* Access;
+		// Constants of ./rows: nothing of a request is in them.
+		const board = sql.literal(BOARD);
+		const task = sql.literal(TASK);
 
 		const findBoard = (id: string, organizationId: string) =>
-			db
-				.select()
-				.from(schema.boardTable)
-				.where(
-					and(
-						eq(schema.boardTable.id, id),
-						eq(schema.boardTable.organizationId, organizationId),
-					),
-				)
-				.pipe(Effect.map(([b]) => b));
+			sql<BoardRow>`SELECT ${board} FROM board
+				WHERE id = ${id} AND organization_id = ${organizationId}
+				LIMIT 1`;
+
+		/** The boards, each with all of its tasks. */
+		const withTasks = (boards: ReadonlyArray<BoardRow>) =>
+			Effect.gen(function* () {
+				if (!boards.length) return [];
+				const tasks = yield* sql<TaskRow>`SELECT ${task} FROM task
+					WHERE board_id = ANY(${boards.map((b) => b.id)})`;
+				const byBoard = new Map<string, TaskRow[]>(
+					boards.map((b) => [b.id, []]),
+				);
+				for (const t of tasks) byBoard.get(t.boardId)?.push(t);
+				return boards.map((b) => ({ ...b, tasks: byBoard.get(b.id) ?? [] }));
+			});
+
+		const setArchivedAt = (id: string, at: Date | null) =>
+			sql<BoardRow>`UPDATE board SET archived_at = ${PgTypes.timestamp(at)}
+				WHERE id = ${id} RETURNING ${board}`.pipe(Effect.map(([b]) => b));
 
 		return h
 			.handle(
@@ -89,22 +110,12 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					const me = yield* CurrentUser;
 					yield* access.requireMember(urlParams.organizationId);
 					const includeArchived = urlParams.includeArchived === "true";
-					const boards = yield* db.query.boardTable.findMany({
-						where: includeArchived
-							? eq(schema.boardTable.organizationId, urlParams.organizationId)
-							: and(
-									eq(
-										schema.boardTable.organizationId,
-										urlParams.organizationId,
-									),
-									isNull(schema.boardTable.archivedAt),
-								),
-						orderBy: [
-							sql`(${schema.boardTable.archivedAt} is not null)`,
-							asc(schema.boardTable.createdAt),
-						],
-						with: { tasks: true },
-					});
+					const boards = yield* withTasks(
+						yield* sql<BoardRow>`SELECT ${board} FROM board
+							WHERE organization_id = ${urlParams.organizationId}
+								${includeArchived ? sql`` : sql`AND archived_at IS NULL`}
+							ORDER BY (archived_at IS NOT NULL), created_at`,
+					);
 					const visible = yield* Effect.filter(
 						boards,
 						(b) =>
@@ -117,22 +128,15 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					if (urlParams.teamId) {
 						const ids = visible.map((b) => b.id);
 						const grants = ids.length
-							? yield* db
-									.select({
-										resourceId: schema.resourceGrantTable.resourceId,
-										teamId: schema.resourceGrantTable.teamId,
-										privilege: schema.resourceGrantTable.privilege,
-									})
-									.from(schema.resourceGrantTable)
-									.where(
-										and(
-											eq(
-												schema.resourceGrantTable.organizationId,
-												urlParams.organizationId,
-											),
-											eq(schema.resourceGrantTable.resourceType, "board"),
-										),
-									)
+							? yield* sql<{
+									resourceId: string;
+									teamId: string | null;
+									privilege: string;
+								}>`SELECT resource_id AS "resourceId", team_id AS "teamId",
+										privilege
+									FROM resource_grant
+									WHERE organization_id = ${urlParams.organizationId}
+										AND resource_type = 'board'`
 							: [];
 						const granted = new Set(grants.map((g) => g.resourceId));
 						scoped = visible.filter(
@@ -164,23 +168,18 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					yield* access.requirePermission(payload.organizationId, {
 						board: ["create"],
 					});
-					const tx = db;
-					return yield* transaction(
+					return yield* sql.withTransaction(
 						Effect.gen(function* () {
-							const [created] = yield* tx
-								.insert(schema.boardTable)
-								.values({
-									organizationId: payload.organizationId,
-									name: payload.name,
-									icon: payload.icon,
-									slug: payload.slug,
-								})
-								.returning();
+							const [created] = yield* sql<BoardRow>`
+								INSERT INTO board (id, organization_id, name, icon, slug)
+								VALUES (${createId()}, ${payload.organizationId},
+									${payload.name}, ${payload.icon}, ${payload.slug})
+								RETURNING ${board}`;
 							for (const col of DEFAULT_COLUMNS)
-								yield* tx.insert(schema.columnTable).values({
-									boardId: created.id,
-									...col,
-								});
+								yield* sql`INSERT INTO "column"
+									(id, board_id, name, slug, position, is_final)
+									VALUES (${createId()}, ${created.id}, ${col.name},
+										${col.slug}, ${col.position}, ${col.isFinal})`;
 							return created;
 						}),
 					);
@@ -190,16 +189,12 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 				"get",
 				Effect.fn("Boards.get")(function* ({ params: path }) {
 					const organizationId = yield* access.guardBoard(path.id, "view");
-					const board = yield* db.query.boardTable.findFirst({
-						where: and(
-							eq(schema.boardTable.id, path.id),
-							eq(schema.boardTable.organizationId, organizationId),
-						),
-						with: { tasks: true },
-					});
-					if (!board)
+					const [found] = yield* withTasks(
+						yield* findBoard(path.id, organizationId),
+					);
+					if (!found)
 						return yield* new NotFound({ message: "Board not found" });
-					return board;
+					return found;
 				}, sqlDie),
 			)
 			.handle(
@@ -209,37 +204,37 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					if (!(yield* findBoard(path.id, organizationId)))
+					if (!(yield* findBoard(path.id, organizationId)).length)
 						return yield* new NotFound({
 							message:
 								"Board doesn't exist or doesn't belong to the specified organization",
 						});
-					const [updated] = yield* db
-						.update(schema.boardTable)
-						.set({
-							name: payload.name,
-							icon: payload.icon,
-							slug: payload.slug,
-							description: payload.description,
-							isPublic: payload.isPublic,
-							...(payload.subtaskDepthLimit === undefined
-								? {}
-								: { subtaskDepthLimit: payload.subtaskDepthLimit }),
-							...(payload.taskStatusOrder === undefined
-								? {}
-								: { taskStatusOrder: [...payload.taskStatusOrder] }),
-							...(payload.backlogStatusOrder === undefined
-								? {}
-								: { backlogStatusOrder: [...payload.backlogStatusOrder] }),
-							...(payload.defaultAssigneeId === undefined
-								? {}
-								: { defaultAssigneeId: payload.defaultAssigneeId }),
-							...(payload.defaultAssigneeTeamId === undefined
-								? {}
-								: { defaultAssigneeTeamId: payload.defaultAssigneeTeamId }),
-						})
-						.where(eq(schema.boardTable.id, path.id))
-						.returning();
+					const [updated] = yield* sql<BoardRow>`UPDATE board SET ${sql.update({
+						name: payload.name,
+						icon: payload.icon,
+						slug: payload.slug,
+						description: payload.description,
+						is_public: payload.isPublic,
+						...(payload.subtaskDepthLimit === undefined
+							? {}
+							: { subtask_depth_limit: payload.subtaskDepthLimit }),
+						...(payload.taskStatusOrder === undefined
+							? {}
+							: { task_status_order: PgTypes.jsonb(payload.taskStatusOrder) }),
+						...(payload.backlogStatusOrder === undefined
+							? {}
+							: {
+									backlog_status_order: PgTypes.jsonb(
+										payload.backlogStatusOrder,
+									),
+								}),
+						...(payload.defaultAssigneeId === undefined
+							? {}
+							: { default_assignee_id: payload.defaultAssigneeId }),
+						...(payload.defaultAssigneeTeamId === undefined
+							? {}
+							: { default_assignee_team_id: payload.defaultAssigneeTeamId }),
+					})} WHERE id = ${path.id} RETURNING ${board}`;
 					return updated;
 				}, sqlDie),
 			)
@@ -250,18 +245,12 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["delete"],
 					});
-					const existing = yield* db.query.boardTable.findFirst({
-						where: and(
-							eq(schema.boardTable.id, path.id),
-							eq(schema.boardTable.organizationId, organizationId),
-						),
-						with: { tasks: true },
-					});
+					const [existing] = yield* withTasks(
+						yield* findBoard(path.id, organizationId),
+					);
 					if (!existing)
 						return yield* new NotFound({ message: "Board not found" });
-					yield* db
-						.delete(schema.boardTable)
-						.where(eq(schema.boardTable.id, path.id));
+					yield* sql`DELETE FROM board WHERE id = ${path.id}`;
 					return existing;
 				}, sqlDie),
 			)
@@ -272,17 +261,12 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					if (!(yield* findBoard(path.id, organizationId)))
+					if (!(yield* findBoard(path.id, organizationId)).length)
 						return yield* new NotFound({
 							message:
 								"Board doesn't exist or doesn't belong to the specified organization",
 						});
-					const [row] = yield* db
-						.update(schema.boardTable)
-						.set({ archivedAt: new Date() })
-						.where(eq(schema.boardTable.id, path.id))
-						.returning();
-					return row;
+					return yield* setArchivedAt(path.id, new Date());
 				}, sqlDie),
 			)
 			.handle(
@@ -292,17 +276,12 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					if (!(yield* findBoard(path.id, organizationId)))
+					if (!(yield* findBoard(path.id, organizationId)).length)
 						return yield* new NotFound({
 							message:
 								"Board doesn't exist or doesn't belong to the specified organization",
 						});
-					const [row] = yield* db
-						.update(schema.boardTable)
-						.set({ archivedAt: null })
-						.where(eq(schema.boardTable.id, path.id))
-						.returning();
-					return row;
+					return yield* setArchivedAt(path.id, null);
 				}, sqlDie),
 			);
 	}),
@@ -310,16 +289,16 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 
 export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 	Effect.gen(function* () {
-		const db = yield* Db;
+		const sql = yield* SqlClient;
 		const access = yield* Access;
+		// A constant of ./rows: nothing of a request is in it.
+		const column = sql.literal(COLUMN);
 
 		const guardColumn = (id: string, required: "view" | "edit") =>
 			Effect.gen(function* () {
-				const [col] = yield* db
-					.select({ boardId: schema.columnTable.boardId })
-					.from(schema.columnTable)
-					.where(eq(schema.columnTable.id, id))
-					.limit(1);
+				const [col] = yield* sql<{ boardId: string }>`
+					SELECT board_id AS "boardId" FROM "column"
+					WHERE id = ${id} LIMIT 1`;
 				if (!col)
 					return yield* new BadRequest({
 						message: "Organization ID could not be determined",
@@ -328,11 +307,13 @@ export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 			});
 
 		const listColumns = (boardId: string) =>
-			db
-				.select()
-				.from(schema.columnTable)
-				.where(eq(schema.columnTable.boardId, boardId))
-				.orderBy(asc(schema.columnTable.position));
+			sql<ColumnRow>`SELECT ${column} FROM "column"
+				WHERE board_id = ${boardId} ORDER BY position`;
+
+		const findColumn = (id: string) =>
+			sql<ColumnRow>`SELECT ${column} FROM "column" WHERE id = ${id}`.pipe(
+				Effect.map(([c]) => c),
+			);
 
 		return h
 			.handle(
@@ -359,37 +340,21 @@ export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 						return yield* new Conflict({
 							message: `Column slug "${slug}" is reserved for virtual task statuses`,
 						});
-					const existing = yield* db
-						.select({ id: schema.columnTable.id })
-						.from(schema.columnTable)
-						.where(
-							and(
-								eq(schema.columnTable.boardId, path.boardId),
-								eq(schema.columnTable.slug, slug),
-							),
-						);
+					const existing = yield* sql`SELECT 1 FROM "column"
+						WHERE board_id = ${path.boardId} AND slug = ${slug}`;
 					if (existing.length)
 						return yield* new Conflict({
 							message: `Column with slug "${slug}" already exists in this board`,
 						});
-					const [max] = yield* db
-						.select({
-							maxPosition: sql<number>`COALESCE(MAX(${schema.columnTable.position}), -1)`,
-						})
-						.from(schema.columnTable)
-						.where(eq(schema.columnTable.boardId, path.boardId));
-					const [created] = yield* db
-						.insert(schema.columnTable)
-						.values({
-							boardId: path.boardId,
-							name: payload.name,
-							slug,
-							position: Number(max?.maxPosition ?? -1) + 1,
-							icon: payload.icon || null,
-							color: payload.color || null,
-							isFinal: payload.isFinal ?? false,
-						})
-						.returning();
+					const [max] = yield* sql<{ position: number }>`
+						SELECT COALESCE(MAX(position), -1) AS position FROM "column"
+						WHERE board_id = ${path.boardId}`;
+					const [created] = yield* sql<ColumnRow>`INSERT INTO "column"
+						(id, board_id, name, slug, position, icon, color, is_final)
+						VALUES (${createId()}, ${path.boardId}, ${payload.name}, ${slug},
+							${max.position + 1}, ${payload.icon || null},
+							${payload.color || null}, ${payload.isFinal ?? false})
+						RETURNING ${column}`;
 					return created;
 				}, sqlDie),
 			)
@@ -400,30 +365,19 @@ export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					const tx = db;
-					return yield* transaction(
+					return yield* sql.withTransaction(
 						Effect.gen(function* () {
 							for (const col of payload.columns) {
-								const [u] = yield* tx
-									.update(schema.columnTable)
-									.set({ position: col.position })
-									.where(
-										and(
-											eq(schema.columnTable.id, col.id),
-											eq(schema.columnTable.boardId, path.boardId),
-										),
-									)
-									.returning({ id: schema.columnTable.id });
+								const [u] = yield* sql`UPDATE "column"
+									SET position = ${col.position}, updated_at = ${now()}
+									WHERE id = ${col.id} AND board_id = ${path.boardId}
+									RETURNING id`;
 								if (!u)
 									return yield* new BadRequest({
 										message: `Column ${col.id} does not belong to this board`,
 									});
 							}
-							return yield* tx
-								.select()
-								.from(schema.columnTable)
-								.where(eq(schema.columnTable.boardId, path.boardId))
-								.orderBy(asc(schema.columnTable.position));
+							return yield* listColumns(path.boardId);
 						}),
 					);
 				}, sqlDie),
@@ -435,24 +389,23 @@ export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					const [existing] = yield* db
-						.select()
-						.from(schema.columnTable)
-						.where(eq(schema.columnTable.id, path.id));
+					const existing = yield* findColumn(path.id);
 					if (!existing)
 						return yield* new NotFound({ message: "Column not found" });
-					const [updated] = yield* db
-						.update(schema.columnTable)
-						.set({
-							...(payload.name !== undefined && { name: payload.name }),
-							...(payload.icon !== undefined && { icon: payload.icon }),
-							...(payload.color !== undefined && { color: payload.color }),
-							...(payload.isFinal !== undefined && {
-								isFinal: payload.isFinal,
-							}),
-						})
-						.where(eq(schema.columnTable.id, path.id))
-						.returning();
+					const changes = {
+						...(payload.name !== undefined && { name: payload.name }),
+						...(payload.icon !== undefined && { icon: payload.icon }),
+						...(payload.color !== undefined && { color: payload.color }),
+						...(payload.isFinal !== undefined && {
+							is_final: payload.isFinal,
+						}),
+					};
+					// Kaneo answers 500 here, and so does its legacy route.
+					if (!Object.keys(changes).length)
+						return yield* Effect.die(new Error("No values to set"));
+					const [updated] = yield* sql<ColumnRow>`UPDATE "column"
+						SET ${sql.update({ ...changes, updated_at: now() })}
+						WHERE id = ${path.id} RETURNING ${column}`;
 					return updated;
 				}, sqlDie),
 			)
@@ -463,24 +416,17 @@ export const ColumnsLive = HttpApiBuilder.group(KaneoApi, "columns", (h) =>
 					yield* access.requirePermission(organizationId, {
 						board: ["update"],
 					});
-					const [existing] = yield* db
-						.select()
-						.from(schema.columnTable)
-						.where(eq(schema.columnTable.id, path.id));
+					const existing = yield* findColumn(path.id);
 					if (!existing)
 						return yield* new NotFound({ message: "Column not found" });
-					const [count] = yield* db
-						.select({ count: sql<number>`count(*)` })
-						.from(schema.taskTable)
-						.where(eq(schema.taskTable.columnId, path.id));
-					if (count && Number(count.count) > 0)
+					const used = yield* sql`SELECT 1 FROM task
+						WHERE column_id = ${path.id} LIMIT 1`;
+					if (used.length)
 						return yield* new Conflict({
 							message:
 								"Cannot delete column that contains tasks. Move or delete tasks first.",
 						});
-					yield* db
-						.delete(schema.columnTable)
-						.where(eq(schema.columnTable.id, path.id));
+					yield* sql`DELETE FROM "column" WHERE id = ${path.id}`;
 					return existing;
 				}, sqlDie),
 			);

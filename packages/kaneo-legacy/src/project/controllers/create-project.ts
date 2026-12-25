@@ -14,8 +14,6 @@ export const PROJECT_STATUSES = [
   "completed",
   "canceled",
 ] as const;
-export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
-
 const PROJECT_SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 function slugify(name: string): string {

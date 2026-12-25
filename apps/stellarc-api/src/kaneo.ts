@@ -70,6 +70,7 @@ export const KaneoDomainLive = Layer.effect(
 		const scheduler = yield* load("scheduler/index.ts");
 		const ws = yield* load("ws/index.ts");
 		const database = yield* load("database/index.ts");
+		const effectSql = yield* load("database/effect-sql.ts");
 		const redis = yield* load("redis/index.ts");
 		const events = yield* load("events/index.ts");
 		yield* Effect.acquireRelease(
@@ -96,6 +97,7 @@ export const KaneoDomainLive = Layer.effect(
 							.end()
 							.catch(() => {}),
 					);
+					yield* Effect.promise(() => effectSql.closeSql().catch(() => {}));
 					yield* Effect.logInfo("kaneo domain stopped");
 				}).pipe(Effect.withSpan("kaneo.shutdown")),
 		);
