@@ -1,13 +1,17 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { flagTypeTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { FLAG_TYPE, type FlagTypeRow } from "../rows";
 
 async function deleteFlagType(id: string) {
-  const [deleted] = await db
-    .delete(flagTypeTable)
-    .where(eq(flagTypeTable.id, id))
-    .returning();
+  const [deleted] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<FlagTypeRow>`DELETE FROM flag_type
+        WHERE id = ${id} RETURNING ${sql.literal(FLAG_TYPE)}`,
+    ),
+  );
 
   if (!deleted) {
     throw new HTTPException(404, { message: "Flag type not found" });

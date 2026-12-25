@@ -16,14 +16,6 @@ packages/kaneo-legacy/src/database/relations.ts
 packages/kaneo-legacy/src/database/schema.ts
 packages/kaneo-legacy/src/discord-integration/index.ts
 packages/kaneo-legacy/src/external-link/index.ts
-packages/kaneo-legacy/src/flag/controllers/create-flag-type.ts
-packages/kaneo-legacy/src/flag/controllers/delete-flag-type.ts
-packages/kaneo-legacy/src/flag/controllers/get-flag-types-by-board-id.ts
-packages/kaneo-legacy/src/flag/controllers/get-flags-for-user.ts
-packages/kaneo-legacy/src/flag/controllers/get-task-flags.ts
-packages/kaneo-legacy/src/flag/controllers/raise-task-flag.ts
-packages/kaneo-legacy/src/flag/controllers/resolve-task-flag.ts
-packages/kaneo-legacy/src/flag/controllers/update-flag-type.ts
 packages/kaneo-legacy/src/generic-webhook-integration/index.ts
 packages/kaneo-legacy/src/github-delegation/index.ts
 packages/kaneo-legacy/src/github-integration/controllers/create-github-integration.ts
