@@ -1,30 +1,31 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import { repoTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { CONNECTED } from "../rows";
 import { syncRepo } from "./sync-gitea-repo";
 
 /**
- * Resolve a provider event to the first-class Repo entity and refresh its
- * provider mirror. Webhooks deliberately do not inspect/create/update tasks.
+ * Resolve a GitHub event to the first-class Repo entity and refresh its
+ * mirror. Webhooks deliberately do not inspect/create/update tasks.
  */
-export async function syncRepoFromWebhook({
-  provider,
+async function syncRepoFromWebhook({
   owner,
   name,
 }: {
-  provider: "github" | "gitea";
   owner: string;
   name: string;
 }): Promise<boolean> {
-  const repo = await db.query.repoTable.findFirst({
-    where: and(
-      eq(repoTable.provider, provider),
-      eq(repoTable.owner, owner),
-      eq(repoTable.name, name),
+  const [repo] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`SELECT id FROM repo
+        WHERE provider = 'github' AND owner = ${owner} AND name = ${name}
+          AND is_active AND ${sql.literal(CONNECTED)}
+        LIMIT 1`,
     ),
-  });
+  );
 
-  if (!repo?.isActive) return false;
+  if (!repo) return false;
   await syncRepo(repo.id);
   return true;
 }
@@ -47,10 +48,5 @@ export function getWebhookRepoSlug(
 
 export async function syncGitHubWebhookPayload(payload: unknown) {
   const slug = getWebhookRepoSlug(payload);
-  return slug ? syncRepoFromWebhook({ provider: "github", ...slug }) : false;
-}
-
-export async function syncGiteaWebhookPayload(payload: unknown) {
-  const slug = getWebhookRepoSlug(payload);
-  return slug ? syncRepoFromWebhook({ provider: "gitea", ...slug }) : false;
+  return slug ? syncRepoFromWebhook(slug) : false;
 }

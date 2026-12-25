@@ -1,13 +1,17 @@
-import { eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { Octokit } from "octokit";
-import db from "../../database";
-import { repoTable, userTable } from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { getUsableDelegatedToken } from "../../github-delegation";
 import {
   getGithubApp,
   getInstallationOctokit,
 } from "../../plugins/github/utils/github-app";
+import { decided } from "../../utils/decided";
+import { findRepo, type RepoRow } from "../rows";
 import { syncGitHubIssue, syncGitHubRepo } from "../services/sync-github-repo";
 import { getRepoIssue } from "./get-repo-issue";
 import { getRepoPullRequest } from "./get-repo-pull-request";
@@ -27,9 +31,7 @@ type UpdateGitHubItemInput = {
   milestone?: number | null;
 };
 
-function configuredInstallationId(
-  repo: typeof repoTable.$inferSelect,
-): number | null {
+function configuredInstallationId(repo: RepoRow): number | null {
   const config = (repo.config ?? {}) as { installationId?: number | string };
   const raw = config.installationId;
   const installationId = typeof raw === "string" ? Number(raw) : raw;
@@ -49,10 +51,11 @@ function configuredInstallationId(
  * Strategy: ask the App which installation owns `repo.owner`, and persist that
  * so subsequent calls stay cheap. Fall back to the cached ID only if the
  * lookup fails for an unrelated reason.
+ *
+ * The App is installed on the accounts of every organization here, so the answer
+ * counts only if this organization is connected to that account.
  */
-export async function resolveInstallationId(
-  repo: typeof repoTable.$inferSelect,
-): Promise<number> {
+export async function resolveInstallationId(repo: RepoRow): Promise<number> {
   const cached = configuredInstallationId(repo);
   const app = getGithubApp();
   if (!app) {
@@ -63,6 +66,7 @@ export async function resolveInstallationId(
   }
 
   let liveId: number | null = null;
+  let accountId: number | null = null;
   try {
     // Works for both user- and organization-owned accounts.
     const { data } = await app.octokit.request(
@@ -70,6 +74,7 @@ export async function resolveInstallationId(
       { username: repo.owner },
     );
     liveId = data.id;
+    accountId = data.account ? Number(data.account.id) : null;
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status !== 404) throw error;
@@ -81,18 +86,39 @@ export async function resolveInstallationId(
     });
   }
 
-  if (liveId !== cached) {
-    // Self-heal the cache so we stop hammering a dead installation.
-    await db
-      .update(repoTable)
-      .set({
-        config: { ...(repo.config ?? {}), installationId: liveId },
-        updatedAt: new Date(),
-      })
-      .where(eq(repoTable.id, repo.id));
+  const installationId = liveId;
+  const [connection] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ id: Schema.String }),
+        sql`SELECT id FROM organization_github_installation
+          WHERE organization_id = ${repo.organizationId}
+            AND (installation_id = ${installationId}
+              OR account_id = ${accountId}) LIMIT 1`,
+      ),
+    ),
+  );
+  if (!connection) {
+    throw new HTTPException(422, {
+      message: `GitHub account "${repo.owner}" is not connected to this organization`,
+    });
   }
 
-  return liveId;
+  if (installationId !== cached) {
+    // Self-heal the cache so we stop hammering a dead installation.
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`UPDATE repo
+          SET config = coalesce(config, '{}')
+              || ${PgTypes.jsonb({ installationId })},
+            updated_at = ${now()}
+          WHERE id = ${repo.id}`,
+      ),
+    );
+  }
+
+  return installationId;
 }
 
 /**
@@ -140,9 +166,7 @@ async function setGitHubAssignees({
 }
 
 export async function getGitHubRepoClient(repoId: string) {
-  const repo = await db.query.repoTable.findFirst({
-    where: eq(repoTable.id, repoId),
-  });
+  const repo = await findRepo(repoId);
   if (!repo) throw new HTTPException(404, { message: "Repo not found" });
   if (repo.provider !== "github") {
     throw new HTTPException(400, {
@@ -236,7 +260,7 @@ export async function getActingOctokit(
   repoId: string,
   userId?: string,
 ): Promise<{
-  repo: typeof repoTable.$inferSelect;
+  repo: RepoRow;
   octokit: Octokit;
   actedAsUser: boolean;
 }> {
@@ -332,11 +356,13 @@ export async function createGitHubComment({
   const githubAccount = delegatedAccessToken
     ? { accessToken: delegatedAccessToken }
     : undefined;
-  const [user] = await db
-    .select({ name: userTable.name })
-    .from(userTable)
-    .where(eq(userTable.id, userId))
-    .limit(1);
+  const [user] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ name: string }>`SELECT name FROM "user"
+        WHERE id = ${userId} LIMIT 1`,
+    ),
+  );
 
   // A delegated grant makes the GitHub user the real author. When that grant is
   // an App user token, GitHub itself renders "with <App>" provenance, so Kaneo

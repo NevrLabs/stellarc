@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
-import db from "../../../database";
-import { externalLinkTable } from "../../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../../database/effect-sql";
 import type { GiteaConfig } from "../config";
 import { createGiteaClient } from "./gitea-api";
 
@@ -45,30 +45,31 @@ function toHexColor(color: string): string {
 }
 
 async function getGiteaIssueContext(taskId: string) {
-  const externalLinks = await db.query.externalLinkTable.findMany({
-    where: eq(externalLinkTable.taskId, taskId),
-    with: {
-      integration: true,
-    },
-  });
-
-  const externalLink = externalLinks.find(
-    (link) =>
-      link.resourceType === "issue" && link.integration?.type === "gitea",
+  // Labels go to an issue of the task's own organization only.
+  const [externalLink] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; externalId: string; config: string }>`
+        SELECT link.id, link.external_id AS "externalId", integration.config
+        FROM external_link link
+          JOIN integration ON link.integration_id = integration.id
+            AND integration.type = 'gitea'
+          JOIN board theirs ON integration.board_id = theirs.id
+          JOIN task ON link.task_id = task.id
+          JOIN board ON task.board_id = board.id
+            AND board.organization_id = theirs.organization_id
+        WHERE link.task_id = ${taskId} AND link.resource_type = 'issue'
+        LIMIT 1`,
+    ),
   );
 
   if (!externalLink) {
     return null;
   }
 
-  const integration = externalLink.integration;
-  if (!integration) {
-    return null;
-  }
-
   let config: GiteaConfig;
   try {
-    config = JSON.parse(integration.config) as GiteaConfig;
+    config = JSON.parse(externalLink.config) as GiteaConfig;
   } catch {
     return null;
   }

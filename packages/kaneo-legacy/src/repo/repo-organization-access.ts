@@ -1,9 +1,10 @@
-import { eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
-import db from "../database";
-import { repoTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { getResourcePrivilege, privilegeAllows } from "../resource-access";
+import { decided } from "../utils/decided";
 import { validateOrganizationAccess } from "../utils/validate-organization-access";
 import { assertReposEnabled } from "./require-repos-enabled";
 
@@ -33,13 +34,17 @@ export function repoOrganizationAccess(idKey = "id") {
       });
     }
 
-    const [repo] = await db
-      .select({ organizationId: repoTable.organizationId })
-      .from(repoTable)
-      .where(eq(repoTable.id, repoId))
-      .limit(1);
+    const [repo] = await runSql(
+      Effect.flatMap(SqlClient, (sql) =>
+        decided(
+          Schema.Struct({ organizationId: Schema.String }),
+          sql`SELECT organization_id AS "organizationId" FROM repo
+            WHERE id = ${repoId} LIMIT 1`,
+        ),
+      ),
+    );
 
-    if (!repo?.organizationId) {
+    if (!repo) {
       throw new HTTPException(404, { message: "Repo not found" });
     }
 

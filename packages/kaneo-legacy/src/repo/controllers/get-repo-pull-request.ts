@@ -1,31 +1,32 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { repoPullRequestTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import type { Viewer } from "../board-access";
+import { REPO_PULL_REQUEST, type RepoPullRequestRow } from "../rows";
 import { getRepoItemTaskLinks } from "./repo-task-links";
 
 export async function getRepoPullRequest(
   repoId: string,
   number: number,
-  organizationId?: string,
+  viewer?: Viewer,
 ) {
-  const pullRequest = await db.query.repoPullRequestTable.findFirst({
-    where: and(
-      eq(repoPullRequestTable.repoId, repoId),
-      eq(repoPullRequestTable.number, number),
+  const [pullRequest] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RepoPullRequestRow>`
+        SELECT ${sql.literal(REPO_PULL_REQUEST)} FROM repo_pull_request
+        WHERE repo_id = ${repoId} AND number = ${PgTypes.int4(number)}
+        LIMIT 1`,
     ),
-  });
+  );
   if (!pullRequest)
     throw new HTTPException(404, { message: "Pull request not found" });
   return {
     ...pullRequest,
-    taskLinks: organizationId
-      ? await getRepoItemTaskLinks(
-          repoId,
-          number,
-          "pullRequest",
-          organizationId,
-        )
+    taskLinks: viewer
+      ? await getRepoItemTaskLinks(repoId, number, "pullRequest", viewer)
       : [],
   };
 }

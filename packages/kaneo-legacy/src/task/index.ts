@@ -455,7 +455,11 @@ const task = new Hono<{
     organizationAccess.fromTask(),
     async (c) => {
       const { id } = c.req.valid("param");
-      const links = await getTaskRepoItemLinks(id, c.get("organizationId"));
+      const links = await getTaskRepoItemLinks(
+        id,
+        c.get("organizationId"),
+        c.get("userId"),
+      );
       return c.json(links);
     },
   )

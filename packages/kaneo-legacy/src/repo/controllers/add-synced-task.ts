@@ -1,99 +1,102 @@
-import { and, eq, max } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  repoIssueTable,
-  taskRepoItemLinkTable,
-  taskTable,
-} from "../../database/schema";
+import { TASK, type TaskRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
+import { mayEditBoard, type Viewer } from "../board-access";
+import { findSyncedLink } from "./synced-link";
 
 export async function addSyncedTask({
   repoId,
   number,
   boardId,
   columnId,
-  organizationId,
+  viewer,
 }: {
   repoId: string;
   number: number;
   boardId: string;
   columnId?: string;
-  organizationId: string;
+  viewer: Viewer;
 }) {
-  const [issue] = await db
-    .select()
-    .from(repoIssueTable)
-    .where(
-      and(eq(repoIssueTable.repoId, repoId), eq(repoIssueTable.number, number)),
-    )
-    .limit(1);
+  const [issue] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; title: string; body: string | null }>`
+        SELECT id, title, body FROM repo_issue
+        WHERE repo_id = ${repoId} AND number = ${PgTypes.int4(number)}
+        LIMIT 1`,
+    ),
+  );
   if (!issue) throw new HTTPException(404, { message: "Issue not found" });
-  const [board] = await db
-    .select({ id: boardTable.id })
-    .from(boardTable)
-    .where(
-      and(
-        eq(boardTable.id, boardId),
-        eq(boardTable.organizationId, organizationId),
+  const [board] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ id: Schema.String }),
+        sql`SELECT id FROM board WHERE id = ${boardId}
+          AND organization_id = ${viewer.organizationId} LIMIT 1`,
       ),
-    )
-    .limit(1);
-  if (!board) throw new HTTPException(404, { message: "Board not found" });
-  const [existing] = await db
-    .select({ taskId: taskTable.id })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.repoIssueId, issue.id),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-        eq(taskTable.boardId, boardId),
-      ),
-    )
-    .limit(1);
+    ),
+  );
+  if (!board || !(await mayEditBoard(viewer, board.id)))
+    throw new HTTPException(404, { message: "Board not found" });
+  const [existing] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ taskId: string }>`SELECT task.id AS "taskId"
+        FROM task_repo_item_link link JOIN task ON link.task_id = task.id
+        WHERE link.repo_issue_id = ${issue.id} AND link.sync_enabled
+          AND task.board_id = ${boardId} LIMIT 1`,
+    ),
+  );
   if (existing)
     throw new HTTPException(409, {
       message: `Board already follows this issue with task ${existing.taskId}`,
     });
-  let column: typeof columnTable.$inferSelect | undefined;
+  let column: { id: string; slug: string } | undefined;
   if (columnId) {
-    column = await db.query.columnTable.findFirst({
-      where: and(
-        eq(columnTable.id, columnId),
-        eq(columnTable.boardId, boardId),
+    [column] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string; slug: string }>`SELECT id, slug
+          FROM "column" WHERE id = ${columnId} AND board_id = ${boardId}
+          LIMIT 1`,
       ),
-    });
+    );
     if (!column)
       throw new HTTPException(404, {
         message: "Column not found on this board",
       });
   }
-  const [maxResult] = await db
-    .select({
-      position: max(taskTable.position),
-      number: max(taskTable.number),
-    })
-    .from(taskTable)
-    .where(eq(taskTable.boardId, boardId));
-  const [task] = await db
-    .insert(taskTable)
-    .values({
-      boardId,
-      columnId: column?.id ?? null,
-      status: column?.slug ?? "to-do",
-      title: issue.title,
-      description: issue.body ?? "",
-      position: (maxResult?.position ?? 0) + 1,
-      number: (maxResult?.number ?? 0) + 1,
-    })
-    .returning();
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`INSERT INTO task (id, board_id, column_id, status,
+          title, description, position, number)
+        SELECT ${createId()}, board.id, ${column?.id ?? null},
+          ${column?.slug ?? "to-do"}, ${issue.title}, ${issue.body ?? ""},
+          (SELECT coalesce(max(position), 0) + 1 FROM task
+            WHERE board_id = board.id),
+          (SELECT coalesce(max(number), 0) + 1 FROM task
+            WHERE board_id = board.id)
+        FROM board WHERE board.id = ${boardId}
+          AND board.organization_id = ${viewer.organizationId}
+        RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
   if (!task)
     throw new HTTPException(500, { message: "Failed to create synced task" });
-  await db
-    .insert(taskRepoItemLinkTable)
-    .values({ taskId: task.id, repoIssueId: issue.id, syncEnabled: true });
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`INSERT INTO task_repo_item_link
+        (id, task_id, repo_issue_id, sync_enabled)
+        VALUES (${createId()}, ${task.id}, ${issue.id}, true)`,
+    ),
+  );
   return task;
 }
 
@@ -101,36 +104,26 @@ export async function unsyncTaskFromIssue({
   repoId,
   number,
   taskId,
-  organizationId,
+  viewer,
 }: {
   repoId: string;
   number: number;
   taskId: string;
-  organizationId: string;
+  viewer: Viewer;
 }) {
-  const [link] = await db
-    .select({ id: taskRepoItemLinkTable.id })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      repoIssueTable,
-      eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-    )
-    .where(
-      and(
-        eq(repoIssueTable.repoId, repoId),
-        eq(repoIssueTable.number, number),
-        eq(taskTable.id, taskId),
-        eq(boardTable.organizationId, organizationId),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-      ),
-    )
-    .limit(1);
-  if (!link) throw new HTTPException(404, { message: "Synced task not found" });
-  await db
-    .update(taskRepoItemLinkTable)
-    .set({ syncEnabled: false, syncBrokenAt: null, syncBrokenReason: null })
-    .where(eq(taskRepoItemLinkTable.id, link.id));
-  return link;
+  const refusal = new HTTPException(404, { message: "Synced task not found" });
+  const link = await findSyncedLink(repoId, number, taskId, viewer);
+  if (!link) throw refusal;
+  const [stopped] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`UPDATE task_repo_item_link link
+        SET sync_enabled = false, sync_broken_at = NULL,
+          sync_broken_reason = NULL
+        FROM task WHERE link.id = ${link.id} AND link.task_id = task.id
+          AND task.board_id = ${link.boardId} RETURNING link.id`,
+    ),
+  );
+  if (!stopped) throw refusal;
+  return stopped;
 }

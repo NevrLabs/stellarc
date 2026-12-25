@@ -1,13 +1,11 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  repoIssueTable,
-  repoTable,
-  taskRepoItemLinkTable,
-  taskTable,
-} from "../../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { resolveTargetStatus } from "../../plugins/github/utils/resolve-column";
+import { CONNECTED } from "../rows";
 
 /**
  * #2: sync an issue's OPEN/CLOSED state onto every task that follows it.
@@ -26,9 +24,10 @@ import { resolveTargetStatus } from "../../plugins/github/utils/resolve-column";
  * above all — walked `external_link` exclusively, so a task linked to an issue
  * on an unsynced board silently received nothing.
  *
- * This resolves followers by repo + issue number, independent of any
- * integration, and is safe to call alongside the external_link path: tasks
- * already updated there are skipped by `alreadyHandledTaskIds`.
+ * This resolves followers by GitHub repo + issue number, independent of any
+ * integration, only on boards of the repo's own organization and only if that
+ * is connected to the account. It is safe to call alongside the external_link
+ * path: tasks already updated there are skipped by `alreadyHandledTaskIds`.
  */
 export async function syncFollowerStatusForIssue({
   owner,
@@ -45,29 +44,27 @@ export async function syncFollowerStatusForIssue({
   fallbackStatus: string;
   alreadyHandledTaskIds?: string[];
 }) {
-  const followers = await db
-    .select({
-      taskId: taskRepoItemLinkTable.taskId,
-      boardId: taskTable.boardId,
-      status: taskTable.status,
-      title: taskTable.title,
-      userId: taskTable.userId,
-    })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(
-      repoIssueTable,
-      eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-    )
-    .innerJoin(repoTable, eq(repoIssueTable.repoId, repoTable.id))
-    .innerJoin(taskTable, eq(taskRepoItemLinkTable.taskId, taskTable.id))
-    .where(
-      and(
-        eq(repoTable.owner, owner),
-        eq(repoTable.name, repo),
-        eq(repoIssueTable.number, issueNumber),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-      ),
-    );
+  const followers = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        taskId: string;
+        boardId: string;
+        status: string;
+      }>`SELECT task.id AS "taskId", task.board_id AS "boardId",
+          task.status
+        FROM task_repo_item_link link
+          JOIN repo_issue ON link.repo_issue_id = repo_issue.id
+          JOIN repo ON repo_issue.repo_id = repo.id
+            AND repo.provider = 'github'
+          JOIN task ON link.task_id = task.id
+          JOIN board ON task.board_id = board.id
+            AND board.organization_id = repo.organization_id
+        WHERE repo.owner = ${owner} AND repo.name = ${repo}
+          AND repo_issue.number = ${PgTypes.int4(issueNumber)}
+          AND link.sync_enabled AND ${sql.literal(CONNECTED)}`,
+    ),
+  );
 
   const handled = new Set(alreadyHandledTaskIds);
   const updated: string[] = [];
@@ -85,11 +82,24 @@ export async function syncFollowerStatusForIssue({
 
     if (follower.status === targetStatus) continue;
 
-    const [after] = await db
-      .update(taskTable)
-      .set({ status: targetStatus })
-      .where(eq(taskTable.id, follower.taskId))
-      .returning();
+    // Only while it is on the board whose column was looked up, and once: the
+    // same webhook may be under way twice, and only one of them changes it.
+    const [after] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{
+          id: string;
+          boardId: string;
+          status: string;
+          title: string;
+          userId: string | null;
+        }>`UPDATE task SET status = ${targetStatus}, updated_at = ${now()}
+          WHERE id = ${follower.taskId} AND board_id = ${follower.boardId}
+            AND status <> ${targetStatus}
+          RETURNING id, board_id AS "boardId", status, title,
+            assignee_id AS "userId"`,
+      ),
+    );
 
     if (!after) continue;
 
