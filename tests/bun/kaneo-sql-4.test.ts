@@ -947,6 +947,19 @@ test("P27 only who manages a project decides who sees it", async () => {
 	expect((await put("pm", "view", "Mine")).body.orgPrivilege).toBe("view");
 	expect((await put("owner", "none", "Mine")).body.orgPrivilege).toBe("none");
 
+	// Changed on the page for grants: whoever has the project open is told.
+	told.length = 0;
+	const at = "/resource-grant/o1/project/p1/org-privilege";
+	expect(
+		(await call("owner", "PUT", at, { orgPrivilege: "edit" })).status,
+	).toBe(200);
+	expect(told).toEqual([
+		{
+			event: "project.updated",
+			data: { organizationId: "o1", projectId: "p1", initiatorId: "owner" },
+		},
+	]);
+
 	// Deleted while it is saved: gone, not refused.
 	expect(
 		await during(

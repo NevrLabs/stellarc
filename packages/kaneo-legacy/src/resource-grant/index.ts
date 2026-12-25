@@ -7,6 +7,7 @@ import { HTTPException } from "hono/http-exception";
 import { validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
+import { publishEvent } from "../events";
 import { RESOURCE_TABLES } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -181,6 +182,12 @@ const resourceGrant = new Hono<{
       );
       if (!updated)
         throw new HTTPException(404, { message: "Resource not found" });
+      // Who saves a project sends this value back: it must not be an old one.
+      if (params.resourceType === "project")
+        await publishEvent("project.updated", {
+          organizationId: params.organizationId,
+          projectId: params.resourceId,
+        });
       return c.json({ orgPrivilege: updated.orgPrivilege ?? null });
     },
   )

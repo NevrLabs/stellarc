@@ -1261,6 +1261,10 @@ test("B9 flags: raise, read and resolve", async () => {
 		status: 403,
 		text: "Insufficient permissions",
 	});
+	expect(await resolve("narrow-key", id)).toMatchObject({
+		status: 403,
+		text: "Insufficient API key scope",
+	});
 	const resolved = await resolve("owner", id);
 	expect(Object.keys(resolved.body)).toEqual(FLAG_KEYS);
 	expect(resolved.body).toMatchObject({
