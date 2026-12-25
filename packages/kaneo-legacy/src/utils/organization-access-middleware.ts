@@ -75,9 +75,8 @@ export function organizationAccessMiddleware(
       if (source.type === "query") {
         organizationId = c.req.query(source.key) || null;
       } else if (source.type === "body") {
-        const body = await readJsonObjectBody(c);
-        organizationId =
-          typeof body[source.key] === "string" ? body[source.key] : null;
+        const value = (await readJsonObjectBody(c))[source.key];
+        organizationId = typeof value === "string" ? value : null;
       } else if (source.type === "param") {
         organizationId = c.req.param(source.key) || null;
       } else if (source.type === "lookup") {

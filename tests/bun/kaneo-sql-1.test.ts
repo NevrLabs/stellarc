@@ -60,16 +60,14 @@ const ask = async (
 };
 const get = (who: string | null, path: string) => ask(who, "GET", path);
 
-/** Seconds between a stored UTC `timestamp` and now: hours, if it was shifted. */
-const age = async (table: string, column: string, id: string, key = "id") =>
-	Math.abs(
-		Number(
-			(
-				await pg`SELECT extract(epoch FROM (now() AT TIME ZONE 'UTC') - ${pg(column)}) AS s
-					FROM ${pg(table)} WHERE ${pg(key)} = ${id}`
-			)[0].s,
-		),
-	);
+/** Seconds between a stored UTC `timestamp` and now: hours, if it was shifted.
+ * Not a number when there is none, which is less than nothing. */
+const age = async (table: string, column: string, id: string, key = "id") => {
+	const [{ s }] =
+		await pg`SELECT extract(epoch FROM (now() AT TIME ZONE 'UTC') - ${pg(column)}) AS s
+			FROM ${pg(table)} WHERE ${pg(key)} = ${id}`;
+	return s === null ? Number.NaN : Math.abs(Number(s));
+};
 /** `hours` from now, as the UTC text that Kaneo stores. */
 const inHours = (hours: number) =>
 	new Date(Date.now() + hours * 3_600_000).toISOString().replace("Z", "");
@@ -879,6 +877,10 @@ test("B2 fixed: who may not manage teams cannot nest one under a team with more 
 
 test("C1 grants on a resource: read, give, change and take, in the org that was asked", async () => {
 	const at = "/resource-grant/org-a/board/open";
+	// The same id in another org and of another kind, and another board.
+	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege)
+		VALUES ('g-beta', 'org-b', 'board', 'open', 'member', 'view'), ('g-repo', 'org-a', 'repo', 'open', 'member', 'view'),
+			('g-view', 'org-a', 'board', 'view', 'member', 'view')`;
 	expect((await get("owner", at)).text).toBe("[]");
 	const give = async (body: object, path = at, who = "owner") => {
 		const res = await ask(who, "PUT", path, body);
@@ -1000,9 +1002,13 @@ test("C1 grants on a resource: read, give, change and take, in the org that was 
 	]);
 
 	// Taking one: only through its own org, kind and resource.
-	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege)
-		VALUES ('g-beta', 'org-b', 'board', 'open', 'other', 'view'), ('g-repo', 'org-a', 'repo', 'open', 'member', 'view')`;
-	for (const grantId of ["g-beta", "g-repo", elsewhere.body.id, "gone"]) {
+	for (const grantId of [
+		"g-beta",
+		"g-repo",
+		"g-view",
+		elsewhere.body.id,
+		"gone",
+	]) {
 		const res = await ask("owner", "DELETE", `${at}/${grantId}`);
 		expect([res.status, res.text], grantId).toEqual([404, "Grant not found"]);
 	}
@@ -1016,10 +1022,12 @@ test("C1 grants on a resource: read, give, change and take, in the org that was 
 	expect(
 		(
 			await pg`SELECT id FROM resource_grant
-				WHERE id IN ('g-beta', 'g-repo', ${id}, ${team.body.id}, ${elsewhere.body.id}) ORDER BY id`
+				WHERE id IN ('g-beta', 'g-repo', 'g-view', ${id}, ${team.body.id}, ${elsewhere.body.id}) ORDER BY id`
 		).map((g) => g.id),
-	).toEqual(["g-beta", "g-repo", team.body.id, elsewhere.body.id].sort());
-	await pg`DELETE FROM resource_grant WHERE id IN ('g-beta', 'g-repo', ${team.body.id}, ${elsewhere.body.id})`;
+	).toEqual(
+		["g-beta", "g-repo", "g-view", team.body.id, elsewhere.body.id].sort(),
+	);
+	await pg`DELETE FROM resource_grant WHERE id IN ('g-beta', 'g-repo', 'g-view', ${team.body.id}, ${elsewhere.body.id})`;
 });
 
 test("C2 what a resource gives its org by itself", async () => {
@@ -1036,6 +1044,8 @@ test("C2 what a resource gives its org by itself", async () => {
 		expect((await get("admin", path)).text).toBe('{"orgPrivilege":"view"}');
 		const set = (orgPrivilege: string | null, who = "admin", at = path) =>
 			ask(who, "PUT", at, { orgPrivilege });
+		if (type !== "board")
+			await pg`UPDATE ${pg(table)} SET updated_at = ${AT} WHERE id = ${`${type}_view`}`;
 		expect((await set("none")).text).toBe('{"orgPrivilege":"none"}');
 		if (type !== "board")
 			expect(await age(table, "updated_at", `${type}_view`)).toBeLessThan(60);
@@ -1183,6 +1193,8 @@ test("D1 agents: made whole or not at all, listed and removed by the org's admin
 	for (const id of ["gone", "no-agent"])
 		expect((await ask("admin", "DELETE", `/agent/${id}`)).status, id).toBe(404);
 
+	// Another agent, which the changes below leave alone.
+	await pg`INSERT INTO "user" (id, name, email, email_verified, role) VALUES ('robot-2', 'R', 'r2@agents.invalid', false, 'agent')`;
 	const people = async () =>
 		Number((await pg`SELECT count(*) AS n FROM "user"`)[0].n);
 	const before = await people();
@@ -1211,6 +1223,7 @@ test("D1 agents: made whole or not at all, listed and removed by the org's admin
 			await pg`SELECT id FROM apikey WHERE id IN (${agent.id}, 'old-agent', 'beta-agent', 'no-agent') ORDER BY id`
 		).map((k) => k.id),
 	).toEqual(["beta-agent", "no-agent"]);
+	await pg`DELETE FROM "user" WHERE id = 'robot-2'`;
 });
 
 test("E1 organizations: whose they are, who is in them, and the default privilege", async () => {
@@ -1226,12 +1239,15 @@ test("E1 organizations: whose they are, who is in them, and the default privileg
 		"organization/controllers/list-organizations.ts",
 	);
 	const meta = { type: "agent", organizationId: "org-a" };
+	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
+		VALUES ('m-both', 'org-b', 'member', 'member', ${AT})`;
 	expect(JSON.stringify(await listOrganizations("member", meta))).toBe(
 		JSON.stringify([alpha]),
 	);
 	expect(await listOrganizations("member", JSON.stringify(meta))).toEqual([
 		alpha,
 	]);
+	await pg`DELETE FROM organization_member WHERE id = 'm-both'`;
 	expect(await listOrganizations("member", "broken")).toEqual([
 		{ ...alpha, role: "member" },
 	]);
@@ -1949,6 +1965,11 @@ test("K1 acting as a GitHub user: one state, for one session, once", async () =>
 		expect(await back("member", lost)).toBe("failed");
 		await pg`UPDATE github_delegation_state SET expires_at = ${inHours(-1)} WHERE user_id = 'member'`;
 		expect(await back("member", state)).toBe("failed");
+		// One that names this session and somebody else.
+		await pg`INSERT INTO github_delegation_state (id, user_id, session_id, state_hash, expires_at)
+			VALUES ('odd', 'viewer', 's-member', ${hash("odd")}, ${inHours(1)})`;
+		expect(await back("member", "odd")).toBe("failed");
+		await pg`DELETE FROM github_delegation_state WHERE id = 'odd'`;
 		expect(await states()).toHaveLength(2);
 		expect(asked).toEqual([]);
 	});
@@ -2019,7 +2040,8 @@ test("K2 a GitHub user token: renewed in time, kept to its owner, revoked on the
 	);
 	await pg`INSERT INTO github_user_grant (id, user_id, provider_id, github_user_id, github_login, access_token, refresh_token, access_token_expires_at)
 		VALUES ('gg-admin', 'admin', 'github-delegation', '7', 'boss', 'admin-token', 'admin-refresh', ${inHours(1)}),
-			('gg-other', 'member', 'another-provider', '8', 'x', 'wrong-token', 'wrong-refresh', NULL)`;
+			('gg-other', 'member', 'another-provider', '8', 'x', 'wrong-token', 'wrong-refresh', NULL),
+			('gg-viewer', 'viewer', 'another-provider', '9', 'y', 'wrong-token-2', 'wrong-refresh', NULL)`;
 	const refresh = (who: string) =>
 		ask(who, "POST", "/github-delegation/refresh");
 	await github({}, async () => {
@@ -2091,7 +2113,12 @@ test("K2 a GitHub user token: renewed in time, kept to its owner, revoked on the
 			expect((await leave("member")).status).toBe(502);
 		},
 	);
-	expect(await left()).toEqual(["admin-token", "t-4", "wrong-token"]);
+	expect(await left()).toEqual([
+		"admin-token",
+		"t-4",
+		"wrong-token",
+		"wrong-token-2",
+	]);
 	await github(
 		{
 			[REVOKE]: ({ body }) => {
@@ -2105,7 +2132,7 @@ test("K2 a GitHub user token: renewed in time, kept to its owner, revoked on the
 		},
 	);
 	expect(revoked).toEqual(["t-4"]);
-	expect(await left()).toEqual(["admin-token", "wrong-token"]);
+	expect(await left()).toEqual(["admin-token", "wrong-token", "wrong-token-2"]);
 });
 
 const INSTALLS = "GET api.github.com/user/installations";
