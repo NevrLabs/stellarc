@@ -111,6 +111,7 @@ const age = async (table: string, column: string, id: string) =>
 const during = async <A>(
 	change: (tx: Sql) => Promise<unknown>,
 	request: () => Promise<A>,
+	meanwhile?: () => Promise<unknown>,
 ): Promise<A> => {
 	let pending: Promise<A> | undefined;
 	await pg.begin(async (tx) => {
@@ -125,6 +126,7 @@ const during = async <A>(
 				).length > 0;
 		}
 		expect(waiting).toBe(true);
+		await meanwhile?.();
 	});
 	return pending as Promise<A>;
 };
@@ -1119,13 +1121,25 @@ test("P8 a ticket's milestone is one of its own project", async () => {
 	expect(await placed()).toEqual(before);
 	expect(told).toHaveLength(3);
 
+	// While its milestone is looked up, nobody else can take the ticket out.
+	const held = await during(
+		(tx) => tx`LOCK TABLE project_milestone IN ACCESS EXCLUSIVE MODE`,
+		() => assign("pm", "t1", "pm0"),
+		async () =>
+			expect(
+				await pg`SELECT id FROM project_ticket WHERE id = 'k1' FOR UPDATE SKIP LOCKED`,
+			).toHaveLength(0),
+	);
+	expect(held.status).toBe(200);
+	expect(told).toHaveLength(4);
+
 	// It is taken out at the same moment: 404, and nobody is told.
 	const late = await during(
 		(tx) => tx`DELETE FROM project_ticket WHERE id = 'k1'`,
 		() => assign("pm", "t1", "pm0"),
 	);
 	expect(late).toMatchObject({ status: 404, text: "Membership not found" });
-	expect(told).toHaveLength(3);
+	expect(told).toHaveLength(4);
 }, 30_000);
 
 const LAND = {
@@ -2094,12 +2108,17 @@ test("P16 the AI settings", async () => {
 	});
 	expect(await key()).toBe(kept);
 	// The key was given for this address: another one is not sent it.
-	const at = async (providerBaseUrl: string) => {
+	const at = async (providerBaseUrl: string | null) => {
 		await set("owner", { providerBaseUrl });
 		return key();
 	};
 	expect(await at("https://ai.test/")).toBe(kept);
 	expect(await at("https://elsewhere.test/")).toBeNull();
+	// A key for the instance's own provider has no address, and stays too.
+	await set("owner", { providerBaseUrl: null, providerApiKey: "secret-2" });
+	const plain = await key();
+	expect(plain).toStartWith("enc:v1:");
+	for (const none of [null, "", " "]) expect(await at(none)).toBe(plain);
 	await set("owner", own);
 	expect(
 		(
