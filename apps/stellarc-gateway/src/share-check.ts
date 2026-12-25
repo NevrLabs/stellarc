@@ -250,16 +250,28 @@ try {
 		assert.equal(r.status, status, reason);
 		assert.match(text, new RegExp(reason));
 	};
+	// Two shares that would do but for one thing: the route, or the org.
+	const elsewhere = await seed("alpha", unshared.principal, 1, "active", "x");
+	await seed("beta", unshared.principal, 1);
+	const issuerHuman = () =>
+		gateway.store.admissionTransaction((_tx, run) =>
+			policy.check(run, {
+				id: "somebody",
+				kind: "human",
+				org: "alpha",
+				permissions: ["llm:stream"],
+				origin: "stellarc-auth",
+			}),
+		);
+	assert.equal(await issuerHuman(), false);
 	const shareA = await policy.issue("operator", a.principal, 60, 2);
+	assert.equal(await issuerHuman(), true);
 	const shareB = await policy.issue("operator", b.principal, 60, 1);
 	const beta = await seed("beta", foreign.principal, 1);
 	const subject = await seed("alpha", "operator", 1);
 	await seed("alpha", expired.principal, 1, "expired");
 	await seed("alpha", revoked.principal, 1, "revoked");
 	await seed("alpha", exhausted.principal, 0);
-	// Two shares that would do but for one thing: the route, or the org.
-	const elsewhere = await seed("alpha", unshared.principal, 1, "active", "x");
-	await seed("beta", unshared.principal, 1);
 	for (const share of [elsewhere, beta])
 		await assert.rejects(policy.revoke("operator", share), {
 			reason: "model_share_not_found",

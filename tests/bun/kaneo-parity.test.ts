@@ -229,7 +229,8 @@ const MEMBER_ACCESS = {
 	// An explicit grant also takes away: without it this board is "manage".
 	"b-team-less": "view",
 	"b-user": "view",
-	// Granted to somebody else, for another kind of resource, by another org.
+	// Granted to a team of others, to somebody else, for another kind of resource, by another org.
+	"b-other-team": "none",
 	"b-other-user": "none",
 	"b-other-type": "none",
 	"b-other-org": "none",
@@ -263,13 +264,16 @@ const seedAccess = async () => {
 			('t-v', 'b-view', 'v', 1, 'to-do', NULL, NULL, '[]', NULL, NULL, NULL),
 			('t-c', 'c-open', 'c', 1, 'to-do', NULL, NULL, '[]', NULL, NULL, NULL)`;
 	await pg`INSERT INTO team (id, name, organization_id, parent_team_id, created_at)
-		VALUES ('team-parent', 'P', ${org}, NULL, now()), ('team-child', 'C', ${org}, 'team-parent', now())`;
+		VALUES ('team-parent', 'P', ${org}, NULL, now()), ('team-child', 'C', ${org}, 'team-parent', now()),
+			('team-other', 'O', ${org}, NULL, now())`;
 	await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm', 'team-child', ${memberId})`;
 	const [admin] =
 		await pg`SELECT id FROM "user" WHERE email = 'admin@parity.test'`;
+	await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm-o', 'team-other', ${admin.id})`;
 	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, team_id, privilege)
 		VALUES ('g1', ${org}, 'board', 'b-team', NULL, 'team-parent', 'edit'),
 			('g6', ${org}, 'board', 'b-team-less', NULL, 'team-child', 'view'),
+			('g7', ${org}, 'board', 'b-other-team', NULL, 'team-other', 'manage'),
 			('g2', ${org}, 'board', 'b-user', ${memberId}, NULL, 'view'),
 			('g3', ${org}, 'board', 'b-other-user', ${admin.id}, NULL, 'manage'),
 			('g4', ${org}, 'repo', 'b-other-type', ${memberId}, NULL, 'manage'),
@@ -428,6 +432,28 @@ test("K5 Access asks the database: the key, the org, the role", async () => {
 	await pg`UPDATE organization_member SET role = 'lead' WHERE id = 'm-parity'`;
 	expect(await as((a) => a.requirePermission(org, update))).toBe(true);
 	await pg`UPDATE organization_member SET role = 'member' WHERE id = 'm-parity'`;
+	// The baseline is the board's own org's: "view" there, "manage" here.
+	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
+		VALUES ('m-2', 'org-2', ${memberId}, 'member', now())`;
+	for (const base of [nativeBase, legacyBase]) {
+		const board = (method: string, body?: object) =>
+			fetch(`${base}/api/board/c-open`, {
+				method,
+				headers: { ...json, cookie: memberCookie },
+				body: body && JSON.stringify(body),
+			}).then((res) => res.status);
+		expect(await board("GET")).toBe(200);
+		expect(
+			await board("PUT", {
+				name: "c",
+				icon: "Box",
+				slug: "c",
+				description: "",
+				isPublic: false,
+			}),
+		).toBe(404);
+	}
+	await pg`DELETE FROM organization_member WHERE id = 'm-2'`;
 }, 30_000);
 
 /** Seconds between a stored UTC `timestamp` and now. */
