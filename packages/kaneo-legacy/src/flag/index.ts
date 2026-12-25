@@ -3,6 +3,7 @@ import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
+import { requireWriter } from "../utils/require-writer";
 import { requireBoardEdit } from "./access";
 import createFlagType from "./controllers/create-flag-type";
 import deleteFlagType from "./controllers/delete-flag-type";
@@ -233,6 +234,7 @@ const flag = new Hono<{
       }),
     ),
     organizationAccess.fromTaskId(),
+    requireWriter("task", "update"),
     async (c) => {
       const { taskId } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -278,6 +280,7 @@ const flag = new Hono<{
       }),
     ),
     requireBoardEdit("flag"),
+    requireWriter("task", "update"),
     async (c) => {
       const { id } = c.req.valid("param");
       const { resolveNote } = c.req.valid("json");

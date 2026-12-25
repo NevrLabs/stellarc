@@ -9,7 +9,7 @@ import {
   requireResourcePrivilege,
 } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
-import { requireKeyScope } from "../utils/require-key-scope";
+import { requireWriter } from "../utils/require-writer";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import {
   addRow,
@@ -32,7 +32,7 @@ const writePermission = requireOrganizationPermission({
 });
 /** Tables have no scope of their own: a key with limits that changes one needs
  * what creating one asks for. */
-const writeScope = requireKeyScope("organization", "update");
+const writeScope = requireWriter("organization", "update");
 const nonEmptyName = v.pipe(v.string(), v.trim(), v.minLength(1));
 
 /**

@@ -117,8 +117,24 @@ export async function hasOrganizationPermission(
     return true;
   }
 
+  const statements = await roleStatements(c);
+  return Boolean(statements && satisfies(statements, permissions));
+}
+
+/** Whether the caller's role allows anything but reading. */
+export async function mayWrite(c: Context) {
+  if (await isInstanceAdmin(c)) return true;
+  const statements = await roleStatements(c);
+  return Object.values(statements ?? {})
+    .flat()
+    .some((action) => action !== "read");
+}
+
+/** What the caller's role in the organization allows. */
+async function roleStatements(c: Context) {
+  const organizationId = c.get("organizationId");
   const userId = c.get("userId");
-  if (!userId) return false;
+  if (!organizationId || !userId) return null;
 
   const [member] = await runSql(
     Effect.flatMap(SqlClient, (sql) =>
@@ -131,7 +147,7 @@ export async function hasOrganizationPermission(
     ),
   );
 
-  if (!member?.role) return false;
+  if (!member?.role) return null;
 
   // Prefer the DB row when present so admin-edited defaults
   // (viewer/member/admin) take effect immediately. Falls back to the
@@ -139,11 +155,10 @@ export async function hasOrganizationPermission(
   // viewer/member/admin users from a 403 if their organization somehow
   // missed the seed (e.g., seed failed during organization creation and
   // the boot-time backfill hasn't run yet).
-  const statements =
+  return (
     (await customRoleStatements(organizationId, member.role)) ??
-    builtInRoleStatements(member.role);
-
-  return Boolean(statements && satisfies(statements, permissions));
+    builtInRoleStatements(member.role)
+  );
 }
 
 export function requireOrganizationPermission(permissions: PermissionMap) {

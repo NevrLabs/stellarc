@@ -504,20 +504,45 @@ test("P1 who may not is refused on every route, and nothing is stored", async ()
 			{ role: true, scope: true },
 		],
 		["GET", "/project/p1/updates", undefined, { scope: true }],
-		["POST", "/project/p1/updates", post, {}],
-		["PUT", "/project/p1/updates/u1", post, {}],
-		["DELETE", "/project/p1/updates/u1", undefined, {}],
+		["POST", "/project/p1/updates", post, { role: true, scope: true }],
+		["PUT", "/project/p1/updates/u1", post, { role: true, scope: true }],
+		[
+			"DELETE",
+			"/project/p1/updates/u1",
+			undefined,
+			{ role: true, scope: true },
+		],
 		["GET", table, undefined, {}],
 		["POST", table, { name: "n" }, { role: true, scope: true }],
 		["GET", `${table}/dt1`, undefined, {}],
-		["PUT", `${table}/dt1`, { name: "n" }, {}],
-		["DELETE", `${table}/dt1`, undefined, {}],
-		["POST", `${table}/dt1/fields`, { name: "n" }, {}],
-		["PUT", `${table}/dt1/fields/f1`, { name: "n" }, {}],
-		["DELETE", `${table}/dt1/fields/f1`, undefined, {}],
-		["POST", `${table}/dt1/rows`, {}, {}],
-		["DELETE", `${table}/dt1/rows/row1`, undefined, {}],
-		["PUT", `${table}/dt1/rows/row1/cells/f1`, { value: "v" }, {}],
+		["PUT", `${table}/dt1`, { name: "n" }, { role: true, scope: true }],
+		["DELETE", `${table}/dt1`, undefined, { role: true, scope: true }],
+		["POST", `${table}/dt1/fields`, { name: "n" }, { role: true, scope: true }],
+		[
+			"PUT",
+			`${table}/dt1/fields/f1`,
+			{ name: "n" },
+			{ role: true, scope: true },
+		],
+		[
+			"DELETE",
+			`${table}/dt1/fields/f1`,
+			undefined,
+			{ role: true, scope: true },
+		],
+		["POST", `${table}/dt1/rows`, {}, { role: true, scope: true }],
+		[
+			"DELETE",
+			`${table}/dt1/rows/row1`,
+			undefined,
+			{ role: true, scope: true },
+		],
+		[
+			"PUT",
+			`${table}/dt1/rows/row1/cells/f1`,
+			{ value: "v" },
+			{ role: true, scope: true },
+		],
 		["GET", "/ai/organization/o1/settings", undefined, {}],
 		["PATCH", "/ai/organization/o1/settings", { enabled: false }, {}],
 		[
@@ -821,9 +846,11 @@ test("P5 changing, archiving and renaming a project", async () => {
 			"orgPrivilege",
 		].map((key) => [key, null]),
 	);
+	// It was open for everybody to manage; now `pm` may only edit it.
+	const { orgPrivilege: _, ...rest } = cleared;
 	expect(
-		(await call("pm", "PUT", "/project/p1", { ...settings, ...cleared })).body,
-	).toMatchObject({ ...cleared, name: "New" });
+		(await call("pm", "PUT", "/project/p1", { ...settings, ...rest })).body,
+	).toMatchObject({ ...rest, name: "New" });
 	for (const body of [
 		{ status: "nope" },
 		{ priority: "nope" },
@@ -869,7 +896,7 @@ test("P5 changing, archiving and renaming a project", async () => {
 	]);
 	expect(
 		(await call("pm", "PUT", "/project/p1/slug", { slug: "Next" })).body,
-	).toMatchObject({ id: "p1", slug: "next", viewerPrivilege: "manage" });
+	).toMatchObject({ id: "p1", slug: "next", viewerPrivilege: "edit" });
 	await pg`DELETE FROM project_slug_alias WHERE project_id = 'p1'`;
 	(others.project_slug_alias as Array<{ id: string }>).splice(0, 1);
 	expect(await stored(TABLES, ["p1"])).toEqual(others);
@@ -892,6 +919,89 @@ test("P5 changing, archiving and renaming a project", async () => {
 	])
 		expect(await status(run())).toBe(404);
 	expect(await stored()).toEqual(before);
+}, 30_000);
+
+test("P27 only who manages a project decides who sees it", async () => {
+	const put = (who: Who, orgPrivilege: string | null, name: string) =>
+		call(who, "PUT", "/project/p1", { ...settings, orgPrivilege, name });
+	await pg`UPDATE project SET org_privilege = 'edit' WHERE id = 'p1'`;
+	for (const privilege of ["none", "view", "manage", null]) {
+		const before = await stored();
+		expect(await put("pm", privilege, "Taken")).toMatchObject({
+			status: 403,
+			text: "Only people who manage this project can change who sees it",
+		});
+		expect(await stored()).toEqual(before);
+	}
+	expect(told).toEqual([]);
+	expect((await put("pm", "edit", "Same")).body.name).toBe("Same");
+	// It follows the organization's default until somebody says otherwise.
+	await pg`UPDATE project SET org_privilege = NULL WHERE id = 'p1'`;
+	await pg`UPDATE organization SET default_resource_privilege = 'edit' WHERE id = 'o1'`;
+	expect((await put("pm", "edit", "Taken")).status).toBe(403);
+	expect((await put("pm", null, "Same")).status).toBe(200);
+
+	// A person who manages it: by a grant, or as the owner.
+	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege)
+		VALUES ('g-pm', 'o1', 'project', 'p1', 'pm', 'manage')`;
+	expect((await put("pm", "view", "Mine")).body.orgPrivilege).toBe("view");
+	expect((await put("owner", "none", "Mine")).body.orgPrivilege).toBe("none");
+
+	// Changed on the page for grants: whoever has the project open is told.
+	told.length = 0;
+	const at = "/resource-grant/o1/project/p1/org-privilege";
+	expect(
+		(await call("owner", "PUT", at, { orgPrivilege: "edit" })).status,
+	).toBe(200);
+	expect(told).toEqual([
+		{
+			event: "project.updated",
+			data: { organizationId: "o1", projectId: "p1", initiatorId: "owner" },
+		},
+	]);
+
+	// Deleted while it is saved: gone, not refused.
+	expect(
+		await during(
+			(tx) => tx`DELETE FROM project WHERE id = 'p1'`,
+			() => put("pm", "none", "Late"),
+		),
+	).toMatchObject({ status: 404, text: "Project not found" });
+}, 30_000);
+
+test("P28 a role that may only read changes nothing, whatever it is open for", async () => {
+	const role = async (name: string, permission: object | null) => {
+		await pg`DELETE FROM organization_role WHERE organization_id = 'o1' AND role = ${name}`;
+		if (permission)
+			await pg`INSERT INTO organization_role (id, organization_id, role, permission, created_at)
+				VALUES (${`role-${name}`}, 'o1', ${name}, ${JSON.stringify(permission)}, now())`;
+		await pg`UPDATE organization_member SET role = ${name}
+			WHERE organization_id = 'o1' AND user_id = 'viewer'`;
+	};
+	const tries = async () => [
+		(await call("viewer", "POST", `${table}/dt1/rows`, {})).status,
+		(await call("viewer", "POST", "/project/p1/updates", post)).status,
+	];
+	await pg`INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege)
+		VALUES ('g-v1', 'o1', 'table', 'dt1', 'viewer', 'manage'),
+			('g-v2', 'o1', 'project', 'p1', 'viewer', 'manage')`;
+	expect(await tries()).toEqual([403, 403]);
+	expect((await call("viewer", "GET", `${table}/dt1`)).status).toBe(200);
+	for (const permission of [
+		null,
+		{ task: ["read"], project: ["read"] },
+		{ ac: ["read"] },
+	]) {
+		await role("guest", permission);
+		expect(await tries(), JSON.stringify(permission)).toEqual([403, 403]);
+	}
+	await role("helper", { task: ["read"], label: ["read", "update"] });
+	expect(await tries()).toEqual([200, 200]);
+	// What an admin made of the built-in role counts, not its name.
+	await role("viewer", { task: ["read", "update"] });
+	expect(await tries()).toEqual([200, 200]);
+	await role("viewer", { task: ["read"] });
+	expect(await tries()).toEqual([403, 403]);
 }, 30_000);
 
 const TICKET = {

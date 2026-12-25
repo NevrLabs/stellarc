@@ -32,8 +32,13 @@ Local edits (keep minimal):
   provider: an organization with a provider address of its own needs its own
   key. Upstream checked neither.
 - An agent's key stays in its organization on project milestones and in search,
-  and a key with limits needs the scope to write project updates and tables
-  (`utils/require-key-scope.ts`).
+  and a key with limits needs the scope to write project updates, tables and
+  flags (`utils/require-writer.ts`).
+- A role that may only read changes no table, project update or flag, whatever
+  they are open for (the same file), and only who manages a project, or the
+  organization's settings, decides who sees it
+  (`project/controllers/update-project.ts`, `resource-grant/`). Upstream asked
+  neither.
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
   (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift
