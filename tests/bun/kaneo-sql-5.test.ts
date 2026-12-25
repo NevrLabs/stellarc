@@ -123,6 +123,8 @@ const SECRETS: Record<string, string> = {
 };
 /** Urls that answer 500. */
 const broken = new Set<string>();
+/** Happens while a message is on its way. */
+let whileSending: (() => Promise<unknown>) | undefined;
 const outbox = () => {
 	const lines = sent.map(
 		(s) => `${s.url} ${JSON.stringify(s.headers)} ${s.body}`,
@@ -189,8 +191,15 @@ beforeAll(async () => {
 	const fake = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = input instanceof Request ? input.url : String(input);
 		if (base && url.startsWith(base)) return real(input, init);
-		const { authorization, title, click, "x-kaneo-signature": signature } =
-			Object.fromEntries(new Headers(init?.headers)) as Record<string, string>;
+		const {
+			authorization,
+			title,
+			click,
+			"x-kaneo-signature": signature,
+		} = Object.fromEntries(new Headers(init?.headers)) as Record<
+			string,
+			string
+		>;
 		const body = String(init?.body ?? "");
 		const signed =
 			signature &&
@@ -206,6 +215,7 @@ beforeAll(async () => {
 			headers: Object.fromEntries(shown.filter(([, value]) => value)),
 			body,
 		});
+		await whileSending?.();
 		return broken.has(url)
 			? new Response("no", { status: 500 })
 			: Response.json({ ok: true });
@@ -261,6 +271,7 @@ afterAll(async () => {
 beforeEach(() => {
 	sent.length = 0;
 	broken.clear();
+	whileSending = undefined;
 });
 
 const seed = async () => {
@@ -479,9 +490,9 @@ test("A6 a comment is changed and deleted by its author only", async () => {
 	const refusal = "404 Comment not found or you are not the author";
 	expect(await put("e3", "mine now")).toBe(refusal);
 	expect(await put("e4", "not a comment")).toBe(refusal);
-	expect(
-		await said("mem", "PUT", "/comment/e3", { content: "mine now" }),
-	).toBe(refusal);
+	expect(await said("mem", "PUT", "/comment/e3", { content: "mine now" })).toBe(
+		refusal,
+	);
 	const drop = (activityId: string) =>
 		said("mem", "DELETE", "/activity/comment", { activityId });
 	expect(await drop("e3")).toBe(refusal);
@@ -679,8 +690,11 @@ test("N2 reading and clearing touch one's own notifications only", async () => {
 		["DELETE", "/n-own"],
 	] as const)
 		expect(
-			(await call("none", method, `/notification${path}`, { type: "x" })
-				.catch(() => ({ status: 401 }))).status,
+			(
+				await call("none", method, `/notification${path}`, { type: "x" }).catch(
+					() => ({ status: 401 }),
+				)
+			).status,
 		).toBe(401);
 	expect(await others()).toBe(before);
 });
@@ -764,7 +778,10 @@ test("N4 who is told what about a task", async () => {
 		],
 		["task.assignee_changed", { ...on, newAssigneeId: "u-mem" }],
 		["task.assignee_changed", { ...on, newAssigneeId: "u-own" }],
-		["task.assignee_changed", { ...on, taskId: "nope", newAssigneeId: "u-mem" }],
+		[
+			"task.assignee_changed",
+			{ ...on, taskId: "nope", newAssigneeId: "u-mem" },
+		],
 		["task.title_changed", { ...on, oldTitle: "a", newTitle: "b" }],
 		["task.title_changed", { ...on, taskId: "nope" }],
 		["task.description_changed", on],
@@ -795,6 +812,16 @@ test("N4 who is told what about a task", async () => {
 		await forget();
 	}
 	expect(lines.join("\n")).toMatchSnapshot();
+	// Nobody has anything to do with this one.
+	await publish("task.title_changed", { ...on, taskId: "t3" });
+	await settled();
+	expect(await told()).toEqual([]);
+	await publish("task.title_changed", { ...on, taskId: "t6" });
+	await settled();
+	const [elsewhere] = await told();
+	expect(elsewhere).toContain('"taskTitle":"foxtrot"');
+	expect(elsewhere).toContain('"boardId":"b2"');
+	await forget();
 	await pg`DELETE FROM activity WHERE task_id = 't1'`;
 	await pg`DELETE FROM task_follower WHERE task_id = 't1'`;
 });
@@ -864,9 +891,9 @@ test("P1 preferences: defaults, each channel, secrets and what they switch", asy
 	] as const)
 		expect(await said("mem", "PUT", PREFERENCES, body)).toMatchSnapshot(name);
 	expect(await row()).toBe(before);
-	expect(
-		await said("view", "PUT", PREFERENCES, { webhookEnabled: true }),
-	).toBe("400 Webhook notifications require an endpoint URL");
+	expect(await said("view", "PUT", PREFERENCES, { webhookEnabled: true })).toBe(
+		"400 Webhook notifications require an endpoint URL",
+	);
 	await pg`DELETE FROM user_notification_org_rule`;
 	await pg`DELETE FROM user_notification_preference`;
 });
@@ -993,13 +1020,16 @@ test("P3 a notification is delivered by the rule of its organization", async () 
 	};
 	await notify(about, 4);
 	expect(outbox()).toMatchSnapshot("everywhere");
-	await notify({
-		userId: "u-mem",
-		type: "organization_created",
-		eventData: { organizationName: "X" },
-		resourceId: "o1",
-		resourceType: "organization",
-	}, 4);
+	await notify(
+		{
+			userId: "u-mem",
+			type: "organization_created",
+			eventData: { organizationName: "X" },
+			resourceId: "o1",
+			resourceType: "organization",
+		},
+		4,
+	);
 	expect(outbox()).toMatchSnapshot("about an organization");
 
 	const count = async (input = about, expected = 0) => {
@@ -1015,8 +1045,11 @@ test("P3 a notification is delivered by the rule of its organization", async () 
 		expect(await count({ ...about, ...resource } as typeof about)).toBe(0);
 	// Nobody else's rule or preference counts.
 	expect(await count({ ...about, userId: "u-own" })).toBe(0);
+	// Also not one's own rule for another organization that one belongs to.
+	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at) VALUES ('om-two', 'o2', 'u-mem', 'member', now())`;
 	await pg`UPDATE user_notification_org_rule SET organization_id = 'o2'`;
 	expect(await count()).toBe(0);
+	await pg`DELETE FROM organization_member WHERE id = 'om-two'`;
 	await pg`UPDATE user_notification_org_rule SET organization_id = 'o1', is_active = false`;
 	expect(await count()).toBe(0);
 	await pg`UPDATE user_notification_org_rule SET is_active = true, board_mode = 'selected'`;
@@ -1029,7 +1062,10 @@ test("P3 a notification is delivered by the rule of its organization", async () 
 		await pg.unsafe(
 			`UPDATE user_notification_org_rule SET ${channel}_enabled = false`,
 		);
-		await notify(about, ["email", "ntfy", "gotify", "webhook"].reverse().indexOf(channel));
+		await notify(
+			about,
+			["email", "ntfy", "gotify", "webhook"].reverse().indexOf(channel),
+		);
 		expect(outbox().map((line) => line.split(" ")[0])).toMatchSnapshot(
 			`without ${channel} in the rule`,
 		);
@@ -1040,6 +1076,78 @@ test("P3 a notification is delivered by the rule of its organization", async () 
 	expect(outbox().map((line) => line.split(" ")[0])).toEqual([
 		"https://hook.test/mem",
 	]);
+	// Two people, each by their own preference, about the task that is meant.
+	await subscribe("own");
+	await notify({ ...about, userId: "u-own", resourceId: "t6" }, 4);
+	const hook = sent.find((s) => s.url === "https://hook.test/own");
+	expect(hook?.body).toContain("/board/b2/task/t6");
+	await unsubscribe();
+});
+
+test("P4 what one person saves changes nothing of another's, or for another organization", async () => {
+	await subscribe("own");
+	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at) VALUES ('om-two', 'o2', 'u-mem', 'member', now())`;
+	await pg.unsafe(`
+		INSERT INTO user_notification_preference (id, user_id, email_enabled) VALUES ('p-mem', 'u-mem', true);
+		INSERT INTO user_notification_org_rule (id, user_id, organization_id, email_enabled, board_mode) VALUES ('r-far', 'u-mem', 'o2', true, 'selected');
+		INSERT INTO user_notification_org_board (id, organization_id, org_rule_id, board_id) VALUES ('rb-far', 'o2', 'r-far', 'c1');
+	`);
+	const others = async () =>
+		[
+			await stored("user_notification_preference", "user_id = 'u-own'"),
+			await stored(
+				"user_notification_org_rule",
+				"user_id = 'u-own' OR organization_id = 'o2'",
+			),
+			await stored("user_notification_org_board", "organization_id = 'o2'"),
+		].join("\n");
+	const before = await others();
+	const path = `${PREFERENCES}/organizations/o1`;
+	const rule = {
+		isActive: false,
+		emailEnabled: false,
+		ntfyEnabled: false,
+		gotifyEnabled: false,
+		webhookEnabled: false,
+		boardMode: "all",
+	};
+	// Created, changed and deleted.
+	for (const [method, body] of [
+		["PUT", rule],
+		["PUT", rule],
+		["DELETE", undefined],
+	] as const) {
+		expect((await call("mem", method, path, body)).status).toBe(200);
+		expect(await others()).toBe(before);
+	}
+	const saved = await call("mem", "PUT", PREFERENCES, {
+		taskCommentEnabled: false,
+	});
+	expect(saved.status).toBe(200);
+	expect(await others()).toBe(before);
+	// A channel turned off in one rule stays off when something else is saved,
+	// and a rule without any channel gets none when one is turned on.
+	const channels = async () =>
+		Object.values(
+			(
+				await pg`SELECT email_enabled, ntfy_enabled FROM user_notification_org_rule WHERE id = 'r-own'`
+			)[0],
+		);
+	await pg`UPDATE user_notification_org_rule SET email_enabled = false WHERE id = 'r-own'`;
+	await call("own", "PUT", PREFERENCES, { taskCommentEnabled: true });
+	expect(await channels()).toEqual([false, true]);
+	await pg`UPDATE user_notification_org_rule SET ntfy_enabled = false, gotify_enabled = false, webhook_enabled = false WHERE id = 'r-own'`;
+	await call("own", "PUT", PREFERENCES, { emailEnabled: false });
+	await call("own", "PUT", PREFERENCES, { emailEnabled: true });
+	expect(await channels()).toEqual([false, false]);
+	// Off for one is not off for the other.
+	const comment = { type: "task_comment" };
+	expect(await said("mem", "POST", "/notification", comment)).toBe("200 null");
+	expect(
+		(await call("own", "POST", "/notification", comment)).body.id,
+	).toBeString();
+	await settled();
+	await pg`DELETE FROM organization_member WHERE id = 'om-two'`;
 	await unsubscribe();
 });
 
@@ -1286,6 +1394,16 @@ test("I2 what the integrations send about a task", async () => {
 	await send("TaskUnassigned", on);
 	await send("TaskUnassigned", on);
 	expect(await rows()).toMatchSnapshot("broken twice");
+	// Turned off meanwhile, it stays off.
+	whileSending = () =>
+		pg`UPDATE integration SET is_active = false WHERE id = 'in-other'`;
+	const [gone] = await send("TaskDeleted", { ...on, boardId: "b2" });
+	expect(gone).toContain('"board":{"id":"b2","name":"Second"');
+	whileSending = undefined;
+	const [other] =
+		await pg`SELECT is_active, config FROM integration WHERE id = 'in-other'`;
+	expect(other.is_active).toBe(false);
+	expect(other.config).toContain("lastSuccessAt");
 	await pg`DELETE FROM integration`;
 });
 
@@ -1339,6 +1457,25 @@ const due = async (
 	pg`INSERT INTO task (id, board_id, number, title, status, column_id, assignee_id, due_date) VALUES
 		(${id}, ${board}, NULL, ${`title of ${id}`}, 'x', ${column}, ${assignee}, ${at === null ? null : minutes(at).toISOString()})`;
 
+/** Runs `job` while another run has recorded this reminder but not committed. */
+const whileAnotherRunSends = async (
+	taskId: string,
+	reminderType: string,
+	job: () => Promise<void>,
+) => {
+	let running: Promise<void> | undefined;
+	await pg.begin(async (tx) => {
+		await tx`INSERT INTO task_reminder_sent (id, task_id, reminder_type) VALUES (${`rs-${taskId}`}, ${taskId}, ${reminderType})`;
+		running = job();
+		const waiting = async () =>
+			(await pg`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`)
+				.length;
+		for (let i = 0; i < 100 && !(await waiting()); i++) await Bun.sleep(20);
+		expect(await waiting()).toBe(1);
+	});
+	await running;
+};
+
 test("T1 due dates: in the window, once, and for who wants it", async () => {
 	await pg`INSERT INTO user_notification_preference (id, user_id, due_date_reminder_lead_time_minutes, due_date_reminder_enabled) VALUES
 		('p-mem', 'u-mem', 60, true), ('p-view', 'u-view', 60, false)`;
@@ -1384,6 +1521,15 @@ test("T1 due dates: in the window, once, and for who wants it", async () => {
 		plain(await stored("task_reminder_sent", "true", "task_id, reminder_type")),
 	).toMatchSnapshot("sent");
 	await checkDueDateReminders();
+	await settled();
+	expect(await rows()).toEqual(first);
+	// Another run is just sending this one: its row is not committed yet.
+	await due("d-race", 55, "u-mem");
+	await whileAnotherRunSends(
+		"d-race",
+		"configured_before",
+		checkDueDateReminders,
+	);
 	await settled();
 	expect(await rows()).toEqual(first);
 	await pg`DELETE FROM task WHERE id LIKE 'd-%'`;
@@ -1442,6 +1588,13 @@ test("T2 due dates by webhook: each integration its own, and again after a failu
 	broken.clear();
 	expect(await run()).toEqual(first);
 	expect(await kept()).toMatchSnapshot("sent");
+	expect(await run()).toEqual([]);
+	await due("d-race", 55, null);
+	await whileAnotherRunSends(
+		"d-race",
+		"generic_webhook:in-due",
+		checkBoardWebhookReminders,
+	);
 	expect(await run()).toEqual([]);
 	await pg`DELETE FROM task WHERE id LIKE 'd-%'`;
 	await pg`DELETE FROM integration`;
@@ -1602,7 +1755,8 @@ test("E4 changing a comment or a link needs what changing the task needs", async
 	await pg`INSERT INTO activity (id, task_id, type, user_id, content) VALUES ('ro-own', 't2', 'comment', 'u-own', 'the owner''s'), ('ro-view', 't2', 'comment', 'u-view', 'from before')`;
 	await pg`INSERT INTO external_link (id, task_id, resource_type, external_id, url) VALUES ('ro-link', 't2', 'link', 'https://x.test', 'https://x.test')`;
 	const rows = async () =>
-		(await stored("activity", "true")) + (await stored("external_link", "true"));
+		(await stored("activity", "true")) +
+		(await stored("external_link", "true"));
 	const before = await rows();
 	for (const [who, refusal] of [
 		["view", "403 Insufficient permissions"],
@@ -1619,12 +1773,18 @@ test("E4 changing a comment or a link needs what changing the task needs", async
 				"/activity/comment",
 				{ activityId: who === "key" ? "ro-own" : "ro-view" },
 			],
+			[
+				"PUT",
+				`/comment/${who === "key" ? "ro-own" : "ro-view"}`,
+				{ content: "c" },
+			],
+			["DELETE", `/comment/${who === "key" ? "ro-own" : "ro-view"}`, undefined],
 			["POST", "/external-link", { taskId: "t2", url: "https://z.test" }],
 			["DELETE", "/external-link/ro-link?taskId=t2", undefined],
 		] as const)
-			expect(
-				`${method} ${path} ${await said(who, method, path, body)}`,
-			).toBe(`${method} ${path} ${refusal}`);
+			expect(`${method} ${path} ${await said(who, method, path, body)}`).toBe(
+				`${method} ${path} ${refusal}`,
+			);
 	expect(await rows()).toBe(before);
 	await pg`DELETE FROM activity WHERE id LIKE 'ro-%'`;
 	await pg`DELETE FROM external_link`;
@@ -1663,7 +1823,8 @@ test("E5 the inbox says nothing about a task that one may not see", async () => 
 			relatedEntityId,
 			relatedEntityType: "task",
 		});
-	for (const id of ["t-c", "t-hid", "nope"]) expect(await make(id)).toBe("200 null");
+	for (const id of ["t-c", "t-hid", "nope"])
+		expect(await make(id)).toBe("200 null");
 	await settled();
 	expect(sent).toEqual([]);
 	expect(await make("t-vis")).toContain('"resourceId":"t-vis"');
