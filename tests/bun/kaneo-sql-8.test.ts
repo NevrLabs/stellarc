@@ -821,7 +821,7 @@ test("E3 signing in at the company's own provider moves a person between its tea
 			('a-boss', '1', 'custom', 'boss', ${other}, ${inHours(1)}),
 			('a-google', '1', 'google', ${id}, ${other}, ${inHours(1)}),
 			('a-older', '2', 'custom', ${id}, ${other}, ${AT})`;
-		// The one that is used now was made first, and lies last in the table.
+		// The one that is used now was made first.
 		await pg`UPDATE account SET created_at = ${AT} WHERE account_id = 'idp-5'`;
 		await signIn("dev");
 		expect(await teams()).toEqual(["dev", "own"]);
@@ -859,12 +859,31 @@ test("E3 signing in at the company's own provider moves a person between its tea
 		await pg`DROP TRIGGER slow ON team_member`;
 		expect(await teams()).toEqual(["dev", "ops", "own"]);
 
+		// One that waits for another applies the token that was stored last.
+		let waited: Promise<unknown> | undefined;
+		await pg.begin(async (tx) => {
+			await tx`SELECT 1 FROM "user" WHERE id = ${id} FOR NO KEY UPDATE`;
+			waited = signIn("dev");
+			const blocked = () =>
+				pg`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`;
+			for (let i = 0; i < 200 && !(await blocked()).length; i++)
+				await Bun.sleep(20);
+			expect(await blocked()).toHaveLength(1);
+			await tx`UPDATE account SET id_token = ${jwt({ roles: ["ops"] })} WHERE account_id = 'idp-5'`;
+		});
+		await waited;
+		expect(await teams()).toEqual(["ops", "own"]);
+
 		// A person whose teams cannot be set does not get in with the old ones.
+		const sessions = async () =>
+			(await pg`SELECT id FROM session ORDER BY id`).map((s) => s.id);
+		const before = await sessions();
 		await pg.unsafe(`CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
 			CREATE TRIGGER no BEFORE DELETE ON team_member FOR EACH ROW EXECUTE FUNCTION no()`);
 		lines.length = 0;
 		expect((await signIn()).status).toBe(500);
 		expect(said()).not.toContain("session_token");
+		expect(await sessions()).toEqual(before);
 		await pg`DROP TRIGGER no ON team_member`;
 		await signIn();
 		expect(await teams()).toEqual(["own"]);

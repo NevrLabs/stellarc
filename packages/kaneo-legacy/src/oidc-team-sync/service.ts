@@ -44,7 +44,7 @@ export function reconcileMappedTeamIds(
   };
 }
 
-export function decodeJwtPayload(
+function decodeJwtPayload(
   token: string,
 ): Record<string, unknown> | null {
   try {
@@ -57,7 +57,8 @@ export function decodeJwtPayload(
   }
 }
 
-export async function syncOidcTeams(userId: string, claims: unknown) {
+/** Puts a person in the teams that their provider's last ID token gives them. */
+export async function syncOidcTeams(userId: string) {
   // Claim mapping is a single-org-mode capability. With multiple organizations
   // a claim has no unambiguous target, so the feature is off rather than
   // guessing which organization an IdP claim was meant for.
@@ -86,6 +87,14 @@ export async function syncOidcTeams(userId: string, claims: unknown) {
         Effect.gen(function* () {
           // Two sign-ins at once would both add the person to the same team.
           yield* sql`SELECT 1 FROM "user" WHERE id = ${userId} FOR NO KEY UPDATE`;
+          // Read behind the lock: whoever comes last applies the newest token.
+          const [account] = yield* sql<{ idToken: string | null }>`
+            SELECT id_token AS "idToken" FROM account
+            WHERE user_id = ${userId} AND provider_id = 'custom'
+            ORDER BY updated_at DESC
+            LIMIT 1`;
+          const claims = account?.idToken && decodeJwtPayload(account.idToken);
+          if (!claims) return;
           for (const config of configs)
             yield* applyMapping(sql, userId, claims, config);
         }),

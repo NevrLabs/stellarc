@@ -1855,6 +1855,13 @@ test("I1 the claim mapping: the instance admin's, for teams the IdP keeps", asyn
 
 test("I2 signing in moves a person between the mapped teams only, all or nothing", async () => {
 	const { syncOidcTeams } = await load("oidc-team-sync/service.ts");
+	const sync = async (user: string, claims: object) => {
+		const token = `.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.`;
+		await pg`DELETE FROM account WHERE id = 'i2'`;
+		await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
+			VALUES ('i2', 'i2', 'custom', ${user}, ${token}, now())`;
+		await syncOidcTeams(user);
+	};
 	const roles = (...names: string[]) => ({ realm: { roles: names } });
 	const map = (role: string, teamId: string) => ({ role, teamId });
 	const configure = (org: string, ...mappings: object[]) =>
@@ -1875,13 +1882,13 @@ test("I2 signing in moves a person between the mapped teams only, all or nothing
 		map("dev", "idp-b"),
 	);
 	await configure("org-b", map("dev", "idp-b"));
-	await syncOidcTeams("viewer", roles("dev"));
+	await sync("viewer", roles("dev"));
 	expect(await teams()).toEqual(["child", "parent"]);
 
 	const restore = env({ SINGLE_ORG_MODE: "true" });
 	try {
 		await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('tm-idp-3', 'idp-3', 'viewer'), ('tm-m-1', 'idp-1', 'member')`;
-		await syncOidcTeams("viewer", roles("dev", "lead"));
+		await sync("viewer", roles("dev", "lead"));
 		expect(await teams()).toEqual([
 			"child",
 			"idp-1",
@@ -1894,12 +1901,12 @@ test("I2 signing in moves a person between the mapped teams only, all or nothing
 		expect(joined.id).toMatch(/^[a-z0-9]{24}$/);
 		expect(await age("team_member", "created_at", joined.id)).toBeLessThan(60);
 		// Already there: nothing is written again.
-		await syncOidcTeams("viewer", roles("dev", "lead"));
+		await sync("viewer", roles("dev", "lead"));
 		expect(
 			await pg`SELECT 1 FROM team_member WHERE id = ${joined.id}`,
 		).toHaveLength(1);
 		expect(await teams()).toHaveLength(5);
-		await syncOidcTeams("viewer", roles("lead"));
+		await sync("viewer", roles("lead"));
 		expect(await teams()).toEqual(["child", "idp-2", "idp-3", "parent"]);
 		expect(await teams("member")).toContain("idp-1");
 		// One team to leave and one to join; joining fails, so it stays put.
@@ -1909,15 +1916,16 @@ test("I2 signing in moves a person between the mapped teams only, all or nothing
 			"team_member",
 			"NEW.team_id = 'idp-1'",
 			async () => {
-				await expect(syncOidcTeams("viewer", roles("dev"))).rejects.toThrow();
+				await expect(sync("viewer", roles("dev"))).rejects.toThrow();
 			},
 		);
 		expect(await teams()).toEqual(["child", "idp-2", "idp-3", "parent"]);
-		await syncOidcTeams("viewer", {});
+		await sync("viewer", {});
 		expect(await teams()).toEqual(["child", "idp-3", "parent"]);
-		await syncOidcTeams("nobody", roles("dev"));
+		await sync("nobody", roles("dev"));
 		expect(await teams("nobody")).toEqual(["ring-1"]);
 	} finally {
+		await pg`DELETE FROM account WHERE id = 'i2'`;
 		restore();
 	}
 });
