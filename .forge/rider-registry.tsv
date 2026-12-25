@@ -35,7 +35,13 @@
 # @effect/{platform-bun,sql-pg,opentelemetry} suite + the better-auth 1.7.32
 # family x3 manifests + 2 overrides + the TanStack tsdown pair + the
 # @aws-sdk pair 3.1197.0 + knip 6.58.0 KNIP_VERSION lockstep + lucide-react
-# 1.96.0).
+# 1.96.0),
+# NEVR-1311 (the 12-25 set: @agentclientprotocol/sdk 2.16.1 (v2-line
+# request-ID hardening; inert at our stable-surface seam) +
+# @hono/node-server 2.2.0 (the Node >=22.12.0 engines floor; no API
+# change) + croner 11.2.1 (patch; the scheduler's unnamed-job surface
+# untouched) + apps/web vite 8.4.6 (the 8.4 bugfix line; 8.5.0-beta.0
+# stays un-ridden)).
 #
 # Re-derived at the NEVR-1282 landing: the superseded triples (NEVR-1269's
 # nodemailer 10.6.7→10.6.10 and @aws-sdk pair 3.1193.0→3.1195.0) are
@@ -145,3 +151,14 @@ lock	NEVR-1296	"lucide-react"
 lock	NEVR-1296	"@stellarc/web/lucide-react"
 lock	NEVR-1296	"parse-standard-args
 lock	NEVR-1296	"@stellarc/web/@tanstack/react-router/@tanstack/router-core/seroval
+manifest	NEVR-1311	package.json	@agentclientprotocol/sdk	2.16.0	2.16.1
+manifest	NEVR-1311	package.json	@hono/node-server	2.1.13	2.2.0
+manifest	NEVR-1311	package.json	croner	11.2.0	11.2.1
+manifest	NEVR-1311	apps/web/package.json	vite	8.4.5	8.4.6
+lock	NEVR-1311	"@agentclientprotocol
+lock	NEVR-1311	"@hono/node-server
+lock	NEVR-1311	"croner
+lock	NEVR-1311	"vite
+lock	NEVR-1311	"rolldown
+lock	NEVR-1311	"@rolldown/
+lock	NEVR-1311	"@oxc-project/types
