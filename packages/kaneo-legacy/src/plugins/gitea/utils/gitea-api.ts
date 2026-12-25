@@ -59,18 +59,19 @@ export class GiteaApiError extends Error {
   }
 }
 
-function authHeaders(token: string): HeadersInit {
+function authHeaders(token: string | null): HeadersInit {
   return {
-    Authorization: `token ${token}`,
+    ...(token !== null && { Authorization: `token ${token}` }),
     "Content-Type": "application/json",
   };
 }
 
 const GITEA_FETCH_TIMEOUT_MS = 10_000;
 
+/** Without a token it asks as anybody who is not signed in. */
 export async function giteaFetch<T>(
   baseUrl: string,
-  token: string,
+  token: string | null,
   path: string,
   init?: RequestInit,
 ): Promise<T | undefined> {

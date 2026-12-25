@@ -1,18 +1,12 @@
 import { PgTypes } from "@effect/sql-pg";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
-import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
 import { resolveInstallationId } from "../controllers/manage-github-repo";
 import { findRepo, type RepoPullRequestRow } from "../rows";
-import {
-  markSynced,
-  mirrorIssue,
-  mirrorPullRequest,
-  setPrivate,
-} from "./mirror";
+import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
  * Mirror a GitHub repository's issues and pull requests into repo_issue /
@@ -108,18 +102,6 @@ export async function syncGitHubRepo(repoId: string): Promise<{
   const octokit = await getInstallationOctokit(
     await resolveInstallationId(repo),
   );
-
-  const { data } = await octokit.rest.repos.get({
-    owner: repo.owner,
-    repo: repo.name,
-  });
-  // An old name can have gone to another repository.
-  if (repo.externalId && repo.externalId !== String(data.id)) {
-    throw new HTTPException(409, {
-      message: `${repo.owner}/${repo.name} is another repository on GitHub`,
-    });
-  }
-  await setPrivate(repo.id, data.private);
 
   // GitHub's issues endpoint returns PRs too; separate them by `pull_request`.
   const rawItems = await octokit.paginate("GET /repos/{owner}/{repo}/issues", {

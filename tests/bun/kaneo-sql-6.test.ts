@@ -143,13 +143,8 @@ const github = (): typeof remote => ({
 			}),
 		]),
 	),
-	"GET /repos/acme/app": () => found("acme", 11, "app", { private: false }),
 	"GET /repos/acme/app/issues": () => [],
 	"GET /repos/acme/app/pulls": () => [],
-	[`GET ${GITEA}/api/v1/repos/acme/app`]: () => ({
-		private: false,
-		internal: false,
-	}),
 });
 
 const TABLES = [
@@ -1341,9 +1336,8 @@ test("R9 Gitea: what it has is stored, and a second time changed", async () => {
 	expect(asked.map((a) => a.auth)).toEqual([
 		`token ${SECRETS.gitea}`,
 		`token ${SECRETS.gitea}`,
-		`token ${SECRETS.gitea}`,
 	]);
-	expect(asked[1].url).toBe(
+	expect(asked[0].url).toBe(
 		`${GITEA}/api/v1/repos/acme/app/issues?state=all&type=issues&page=1&limit=50`,
 	);
 	// What was there keeps its id, its number upstream and its first date.
@@ -1480,44 +1474,107 @@ test("R10 GitHub: what it has is stored, with the size of a change", async () =>
 	).toBe(500);
 }, 30_000);
 
-test("R29 a sync learns whether the repository is private, also when the rest fails", async () => {
-	const at = {
-		r1: "GET /repos/acme/app",
-		rg: `GET ${GITEA}/api/v1/repos/acme/app`,
+test("R29 whether anybody may read a repository is asked of its provider", async () => {
+	const site = `GET ${GITEA}/api/v1/repos/acme/app`;
+	const check = await use(
+		"scheduler/check-repo-visibility",
+		"checkRepoVisibility",
+	);
+	const refuse = (code: number) => new Response("{}", { status: code });
+	const state = async (id: string) => {
+		const { is_private, visibility_checked_at, external_id } = await row(
+			"repo",
+			id,
+		);
+		return [is_private, visibility_checked_at !== null, external_id];
 	};
-	for (const kind of ["issues", "pulls"])
-		remote[`GET ${GITEA}/api/v1/repos/acme/app/${kind}`] = () => [];
-	const learned = async (id: keyof typeof at, answer: Json) => {
-		remote[at[id]] = () =>
-			id === "r1" ? found("acme", 11, "app", answer) : answer;
-		const { status } = await call("owner", "POST", `/repo/${id}/sync`);
-		return [status, (await row("repo", id)).is_private];
+	/** After one look, from either stored value: private, looked at, id. */
+	const after = async (
+		id: string,
+		external: string | null,
+		answer: unknown,
+	) => {
+		remote[id === "r1" ? "GET /repos/acme/app" : site] =
+			typeof answer === "function" ? (answer as () => unknown) : () => answer;
+		const states: unknown[] = [];
+		for (const before of [true, false]) {
+			await pg`UPDATE repo SET is_private = ${before}, visibility_checked_at = NULL,
+				external_id = ${external} WHERE id = ${id}`;
+			await check();
+			states.push(await state(id));
+		}
+		return states;
 	};
-	expect(await learned("r1", { private: true })).toEqual([200, true]);
-	expect(await learned("r1", { private: false })).toEqual([200, false]);
-	expect(await learned("rg", { private: true })).toEqual([200, true]);
-	expect(await learned("rg", { private: false })).toEqual([200, false]);
-	// Public, but its owner is not.
-	expect(await learned("rg", { private: false, internal: true })).toEqual([
-		200,
-		true,
-	]);
-	expect(await learned("rg", { private: false })).toEqual([200, false]);
-	expect(await learned("rg", {})).toEqual([200, true]);
+	const twice = (...one: unknown[]) => [one, one];
+	const unknown = (external: string | null) => [
+		[true, false, external],
+		[false, false, external],
+	];
+	await pg`UPDATE repo SET is_active = false WHERE id NOT IN ('r1', 'rg')`;
+	const open = twice(false, true, "11");
+	const shut = twice(true, true, "11");
+	const app = (more: Json) => found("acme", 11, "app", more);
+	expect(await after("r1", "11", app({ private: false }))).toEqual(open);
+	expect(await after("r1", "11", app({ private: true }))).toEqual(shut);
+	// The name went to another repository, or nobody knows which it was.
+	const other = app({ id: 99, private: false });
+	expect(await after("r1", "11", other)).toEqual(shut);
+	expect(await after("r1", null, other)).toEqual(twice(true, true, null));
+	expect(await after("r1", "11", () => refuse(404))).toEqual(shut);
+	for (const code of [403, 451])
+		expect(await after("r1", "11", () => refuse(code))).toEqual(unknown("11"));
 
-	await pg`UPDATE repo SET is_private = false, last_synced_at = NULL WHERE id IN ('r1', 'rg')`;
-	const gone = () => new Response("{}", { status: 404 });
-	remote["GET /repos/acme/app/issues"] = gone;
-	remote[`GET ${GITEA}/api/v1/repos/acme/app/issues`] = gone;
-	for (const id of ["r1", "rg"] as const) {
-		const [status, isPrivate] = await learned(id, { private: true });
-		expect([id, status === 200, isPrivate]).toEqual([id, false, true]);
+	expect(await after("rg", "11", { id: 11 })).toEqual(open);
+	expect(await after("rg", "11", { id: 99 })).toEqual(shut);
+	expect(await after("rg", "11", () => new Response(""))).toEqual(shut);
+	// With the token it says that it is public, whoever else may see it.
+	for (const code of [401, 403, 404]) {
+		const members = ({ auth }: Asked) =>
+			auth ? { id: 11, private: false, internal: false } : refuse(code);
+		expect(await after("rg", "11", members)).toEqual(shut);
+		expect(await after("rg", null, members)).toEqual([
+			[true, true, null],
+			[true, true, "11"],
+		]);
 	}
-	// Its old name went to another one: that says nothing about this one.
-	remote["GET /repos/acme/app/issues"] = () => [issue(77)];
-	expect(await learned("r1", { id: 99, private: false })).toEqual([409, true]);
-	expect(await pg`SELECT 1 FROM repo_issue WHERE number = 77`).toHaveLength(0);
-	expect((await row("repo", "r1")).last_synced_at).toBeNull();
+	for (const code of [429, 500, 301])
+		expect(await after("rg", "11", () => refuse(code))).toEqual(unknown("11"));
+	// Without an id the first look keeps it; the token is for that only.
+	asked.length = 0;
+	await pg`UPDATE repo SET is_active = false WHERE id = 'r1'`;
+	expect(await after("rg", "11", { id: 11 })).toEqual(open);
+	expect(asked.map((a) => a.auth)).toEqual(["", ""]);
+	// Stored as private, it stays that: the name may mean another one by now.
+	expect(await after("rg", null, { id: 11 })).toEqual([
+		[true, true, null],
+		[false, true, "11"],
+	]);
+	remote[site] = () => ({ id: 99 });
+	await check();
+	expect(await state("rg")).toEqual([true, true, "11"]);
+
+	// An older question whose answer comes late changes nothing.
+	let answer = (_: unknown) => {};
+	remote[site] = () => new Promise((resolve) => (answer = resolve));
+	asked.length = 0;
+	const slow = check();
+	while (!asked.length) await Bun.sleep(5);
+	remote[site] = () => refuse(404);
+	await check();
+	answer({ id: 11 });
+	await slow;
+	expect(await state("rg")).toEqual([true, true, "11"]);
+
+	// One that never answers does not keep the round from ending.
+	remote[site] = () => new Promise(() => {});
+	await check(50);
+	expect(await state("rg")).toEqual([true, true, "11"]);
+
+	// Paused, it is not asked.
+	await pg`UPDATE repo SET is_active = false`;
+	asked.length = 0;
+	await check();
+	expect(asked).toEqual([]);
 }, 30_000);
 
 test("R11 a GitHub App that was installed again is found, and remembered", async () => {
@@ -2191,9 +2248,9 @@ test("R22 a GitHub repository keeps its place under a new name", async () => {
 }, 30_000);
 
 test("R23 Gitea is asked only at a public address, and its error stays inside", async () => {
-	for (const path of ["", "/issues", "/pulls"])
+	for (const path of ["issues", "pulls"])
 		for (const origin of ["http://127.0.0.1:9", "http://169.254.169.254"])
-			remote[`GET ${origin}/api/v1/repos/acme/app${path}`] = () =>
+			remote[`GET ${origin}/api/v1/repos/acme/app/${path}`] = () =>
 				new Response(INNER, { status: 500 });
 	for (const baseUrl of [
 		"http://127.0.0.1:9",
@@ -2208,9 +2265,9 @@ test("R23 Gitea is asked only at a public address, and its error stays inside", 
 	await pg`UPDATE repo SET config = ${config({ baseUrl: GITEA, accessToken: SECRETS.gitea })} WHERE id = 'rg'`;
 	for (const answer of [
 		new Response(INNER, { status: 403 }),
-		Response.redirect("http://169.254.169.254/api/v1/repos/acme/app"),
+		Response.redirect("http://169.254.169.254/api/v1/repos/acme/app/issues"),
 	]) {
-		remote[`GET ${GITEA}/api/v1/repos/acme/app`] = () => answer;
+		remote[`GET ${GITEA}/api/v1/repos/acme/app/issues`] = () => answer;
 		const got = await call("editor", "POST", "/repo/rg/sync");
 		expect(got.status).toBe(500);
 		expect(got.text).not.toContain(INNER);

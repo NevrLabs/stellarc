@@ -75,19 +75,6 @@ export const mirrorPullRequest = (pull: MirroredPullRequest) =>
     ),
   );
 
-/** Stores whether a repository is private. Before its content: that may fail,
- * and a public board must know at once. */
-export const setPrivate = (repoId: string, isPrivate: boolean) =>
-  runSql(
-    Effect.flatMap(
-      SqlClient,
-      (sql) => sql`UPDATE repo
-        SET is_private = ${isPrivate}, updated_at = ${now()}
-        WHERE id = ${repoId} AND is_private <> ${isPrivate}`,
-    ),
-  );
-
-/** All of a repository was read, its visibility included. */
 export const markSynced = (repoId: string) =>
   runSql(
     Effect.flatMap(
