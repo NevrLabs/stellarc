@@ -4,8 +4,6 @@ packages/kaneo-legacy/src/activity/controllers/create-comment.ts
 packages/kaneo-legacy/src/activity/controllers/delete-comment.ts
 packages/kaneo-legacy/src/activity/controllers/get-activities.ts
 packages/kaneo-legacy/src/activity/controllers/update-comment.ts
-packages/kaneo-legacy/src/admin/index.ts
-packages/kaneo-legacy/src/agent/index.ts
 packages/kaneo-legacy/src/ai/index.ts
 packages/kaneo-legacy/src/auth.ts
 packages/kaneo-legacy/src/board/controllers/archive-board.ts
@@ -47,7 +45,6 @@ packages/kaneo-legacy/src/identity/list-identity-aliases.ts
 packages/kaneo-legacy/src/identity/rename-identity.ts
 packages/kaneo-legacy/src/identity/resolve-ticket-identity.ts
 packages/kaneo-legacy/src/index.ts
-packages/kaneo-legacy/src/instance/controllers/get-instance-status.ts
 packages/kaneo-legacy/src/label/controllers/assign-label-to-task.ts
 packages/kaneo-legacy/src/label/controllers/create-label.ts
 packages/kaneo-legacy/src/label/controllers/delete-label.ts
@@ -78,10 +75,6 @@ packages/kaneo-legacy/src/oidc-team-sync/index.ts
 packages/kaneo-legacy/src/oidc-team-sync/service.ts
 packages/kaneo-legacy/src/organization-github/index.ts
 packages/kaneo-legacy/src/organization-github/install-callback.ts
-packages/kaneo-legacy/src/organization/controllers/get-organization-members.ts
-packages/kaneo-legacy/src/organization/controllers/get-organization-principals.ts
-packages/kaneo-legacy/src/organization/controllers/list-organizations.ts
-packages/kaneo-legacy/src/organization/controllers/visibility-defaults.ts
 packages/kaneo-legacy/src/plugins/discord/events.ts
 packages/kaneo-legacy/src/plugins/generic-webhook/events.ts
 packages/kaneo-legacy/src/plugins/gitea/utils/sync-label-to-gitea.ts

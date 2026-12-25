@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { organizationMemberTable, userTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 export type PrincipalKind = "user" | "agent";
 
@@ -24,17 +24,17 @@ export type OrganizationPrincipal = {
 async function getOrganizationPrincipals(
   organizationId: string,
 ): Promise<OrganizationPrincipal[]> {
-  const rows = await db
-    .select({
-      id: userTable.id,
-      name: userTable.name,
-      email: userTable.email,
-      image: userTable.image,
-      role: userTable.role,
-    })
-    .from(organizationMemberTable)
-    .innerJoin(userTable, eq(organizationMemberTable.userId, userTable.id))
-    .where(eq(organizationMemberTable.organizationId, organizationId));
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<
+        Omit<OrganizationPrincipal, "kind"> & { role: string | null }
+      >`SELECT "user".id, "user".name, "user".email, "user".image, "user".role
+        FROM organization_member
+          JOIN "user" ON organization_member.user_id = "user".id
+        WHERE organization_member.organization_id = ${organizationId}`,
+    ),
+  );
 
   return rows.map(({ role, ...user }) => ({
     ...user,

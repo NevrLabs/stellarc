@@ -1,7 +1,8 @@
-import { count, eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
 import { isInstanceAdmin } from "../utils/is-instance-admin";
 
 const admin = new Hono<{
@@ -21,13 +22,19 @@ admin.use("*", async (c, next) => {
 });
 
 admin.get("/status", async (c) => {
-  const [userCount, organizationCount, installationCount] = await Promise.all([
-    db.select({ value: count() }).from(schema.userTable),
-    db.select({ value: count() }).from(schema.organizationTable),
-    db
-      .select({ value: count() })
-      .from(schema.organizationGithubInstallationTable),
-  ]);
+  const [counts] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        users: number;
+        organizations: number;
+        githubInstallations: number;
+      }>`SELECT (SELECT count(*) FROM "user")::int AS users,
+          (SELECT count(*) FROM organization)::int AS organizations,
+          (SELECT count(*) FROM organization_github_installation)::int
+            AS "githubInstallations"`,
+    ),
+  );
 
   const githubApp = {
     configured: Boolean(
@@ -43,16 +50,12 @@ admin.get("/status", async (c) => {
       process.env.GITHUB_PRIVATE_KEY || process.env.GITHUB_PRIVATE_KEY_BASE64,
     ),
     webhookSecretConfigured: Boolean(process.env.GITHUB_WEBHOOK_SECRET),
-    installationCount: installationCount[0]?.value ?? 0,
+    installationCount: counts.githubInstallations,
     source: "Environment variables",
   };
 
   return c.json({
-    counts: {
-      users: userCount[0]?.value ?? 0,
-      organizations: organizationCount[0]?.value ?? 0,
-      githubInstallations: installationCount[0]?.value ?? 0,
-    },
+    counts,
     githubApp,
     authentication: {
       password: process.env.DISABLE_PASSWORD_REGISTRATION !== "true",
@@ -99,33 +102,31 @@ admin.get("/status", async (c) => {
 });
 
 admin.get("/organizations", async (c) => {
-  const organizations = await db
-    .select({
-      id: schema.organizationTable.id,
-      name: schema.organizationTable.name,
-      slug: schema.organizationTable.slug,
-      reposEnabled: schema.organizationTable.reposEnabled,
-      createdAt: schema.organizationTable.createdAt,
-      memberCount: sql<number>`count(distinct ${schema.organizationMemberTable.id})::int`,
-      githubInstallationCount: sql<number>`count(distinct ${schema.organizationGithubInstallationTable.id})::int`,
-    })
-    .from(schema.organizationTable)
-    .leftJoin(
-      schema.organizationMemberTable,
-      eq(
-        schema.organizationMemberTable.organizationId,
-        schema.organizationTable.id,
-      ),
-    )
-    .leftJoin(
-      schema.organizationGithubInstallationTable,
-      eq(
-        schema.organizationGithubInstallationTable.organizationId,
-        schema.organizationTable.id,
-      ),
-    )
-    .groupBy(schema.organizationTable.id)
-    .orderBy(schema.organizationTable.name);
+  const organizations = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        name: string;
+        slug: string;
+        reposEnabled: boolean;
+        createdAt: Date;
+        memberCount: number;
+        githubInstallationCount: number;
+      }>`SELECT organization.id, organization.name, organization.slug,
+          organization.repos_enabled AS "reposEnabled",
+          organization.created_at AS "createdAt",
+          count(DISTINCT member.id)::int AS "memberCount",
+          count(DISTINCT installation.id)::int AS "githubInstallationCount"
+        FROM organization
+          LEFT JOIN organization_member member
+            ON member.organization_id = organization.id
+          LEFT JOIN organization_github_installation installation
+            ON installation.organization_id = organization.id
+        GROUP BY organization.id
+        ORDER BY organization.name`,
+    ),
+  );
 
   return c.json(organizations);
 });
