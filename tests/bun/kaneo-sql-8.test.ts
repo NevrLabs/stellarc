@@ -1442,6 +1442,8 @@ test("J2 lists filtered by a date or by one value to leave out, which Drizzle's 
 test("J3 every table and column that Better Auth asks for is there, and no other has to be filled", async () => {
 	const { getAuthTables } = await import("better-auth/db");
 	const { auth } = await load("auth.ts");
+	// Better Auth's own comparison would refuse every request after a difference.
+	expect(auth.options.advanced.database.validateSchema).toBe(false);
 	const columns =
 		await pg`SELECT table_name AS "table", column_name AS "column",
 			is_nullable = 'NO' AND column_default IS NULL AS required
