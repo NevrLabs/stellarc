@@ -12,7 +12,6 @@ import {
 	Tracer,
 } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
-
 import { Pool } from "pg";
 import postgres, { type Row } from "postgres";
 import { auditExporter } from "../../../packages/core-auth/src/audit";
@@ -21,6 +20,7 @@ import {
 	assertRuntimeDatabase,
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
+import { requestScoped } from "../../../packages/core-auth/src/request-scoped";
 import {
 	type AdmissionTransaction,
 	Denied,
@@ -68,6 +68,9 @@ import { cloudflareProjection } from "../../toolgw/src/integrations/cloudflare";
 import { mcpGateway } from "../../toolgw/src/mcp";
 import { createToolApprovals } from "../../toolgw/src/tool-approval";
 import { upstreamConnections } from "../../toolgw/src/upstream-connections";
+import consoleCss from "./console.css" with { type: "text" };
+import consoleHtml from "./console.html" with { type: "text" };
+import consoleJs from "./console.js" with { type: "text" };
 import { issuerTokens } from "./issuer-tokens";
 
 const operationsOf = (
@@ -382,19 +385,24 @@ export async function gatewayApp(
 			throw new Error("Invalid approval key configuration");
 		approvalKey = new Uint8Array(decoded);
 	}
-	const pool = new Pool({
-		connectionString: required("GATEWAY_DATABASE_URL"),
-		max: 4,
-		connectionTimeoutMillis: 3000,
-		idleTimeoutMillis: 10000,
-	});
-	const sql = postgres(required("GATEWAY_DATABASE_URL"), {
-		max: 4,
-		connect_timeout: 3,
-		idle_timeout: 10,
-		onnotice: () => {},
-		connection: { statement_timeout: 3000, lock_timeout: 2000 },
-	});
+	const pool = requestScoped(
+		() =>
+			new Pool({
+				connectionString: required("GATEWAY_DATABASE_URL"),
+				max: 4,
+				connectionTimeoutMillis: 3000,
+				idleTimeoutMillis: 10000,
+			}),
+	);
+	const sql = requestScoped(() =>
+		postgres(required("GATEWAY_DATABASE_URL"), {
+			max: 4,
+			connect_timeout: 3,
+			idle_timeout: 10,
+			onnotice: () => {},
+			connection: { statement_timeout: 3000, lock_timeout: 2000 },
+		}),
+	);
 	try {
 		await assertRuntimeDatabase(sql);
 		await bindIdentity(sql, issuer, required("GATEWAY_OIDC_CLIENT"));
@@ -406,17 +414,24 @@ export async function gatewayApp(
 	const telemetry = injectedTelemetry ?? TelemetryLive("stellarc-gateway");
 	const memoMap = Effect.runSync(Layer.makeMemoMap);
 	const runtime = ManagedRuntime.make(telemetry, { memoMap });
-	const admissionRuntime = ManagedRuntime.make(
-		PgClient.layer({
-			url: Redacted.make(required("GATEWAY_DATABASE_URL")),
-			maxConnections: 4,
-			connectTimeout: 3000,
-			acquireTimeout: 3000,
-			idleTimeout: 10000,
-			applicationName: "stellarc-gateway-admission",
-			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
-		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
-		{ memoMap },
+	// The telemetry already built, handed over as a value: a per-request runtime
+	// must not rebuild it, nor stay in `memoMap` after its request.
+	const telemetryContext = await runtime.context();
+	const admissionRuntime = requestScoped(() =>
+		ManagedRuntime.make(
+			PgClient.layer({
+				url: Redacted.make(required("GATEWAY_DATABASE_URL")),
+				maxConnections: 4,
+				connectTimeout: 3000,
+				acquireTimeout: 3000,
+				idleTimeout: 10000,
+				applicationName: "stellarc-gateway-admission",
+				startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+			}).pipe(
+				Layer.provideMerge(SqlTracing),
+				Layer.provide(Layer.succeedContext(telemetryContext)),
+			),
+		),
 	);
 	// Built now, outside any request: built lazily, the pool's long-lived
 	// fibers would start inside the first request's context and keep it.
@@ -575,10 +590,19 @@ export async function gatewayApp(
 						}),
 					);
 	}
+	// OTel standard "k=v,k=v" pair list; values here are safe token chars
+	// (no percent-encoding round trip needed for the keys we set).
+	const otlpHeaders = Object.fromEntries(
+		(env.OTEL_EXPORTER_OTLP_HEADERS ?? "")
+			.split(",")
+			.map((pair) => pair.split("=", 2))
+			.filter((kv) => kv.length === 2 && kv[0] && kv[1]),
+	);
 	const audit = auditExporter(
 		sql,
 		required("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		(line) => void runtime.runFork(Effect.logError(line)),
+		Object.keys(otlpHeaders).length ? otlpHeaders : undefined,
 	);
 	const auth = gatewayAuth({
 		origin,
@@ -1042,20 +1066,17 @@ export async function gatewayApp(
 			);
 		}
 		if (url.pathname === "/" && request.method === "GET")
-			return new Response(
-				await Bun.file(new URL("./console.html", import.meta.url)).text(),
-				{ headers: { ...headers, "content-type": "text/html; charset=utf-8" } },
-			);
+			return new Response(consoleHtml, {
+				headers: { ...headers, "content-type": "text/html; charset=utf-8" },
+			});
 		if (url.pathname === "/console.js" && request.method === "GET")
-			return new Response(
-				await Bun.file(new URL("./console.js", import.meta.url)).text(),
-				{ headers: { ...headers, "content-type": "text/javascript" } },
-			);
+			return new Response(consoleJs, {
+				headers: { ...headers, "content-type": "text/javascript" },
+			});
 		if (url.pathname === "/console.css" && request.method === "GET")
-			return new Response(
-				await Bun.file(new URL("./console.css", import.meta.url)).text(),
-				{ headers: { ...headers, "content-type": "text/css" } },
-			);
+			return new Response(consoleCss, {
+				headers: { ...headers, "content-type": "text/css" },
+			});
 		if (stopping || active >= 8) {
 			if (
 				adapterChatPath(url.pathname) ||
@@ -2163,7 +2184,7 @@ export async function gatewayApp(
 		},
 	};
 }
-if (import.meta.main) {
+if (import.meta.main && typeof Bun !== "undefined") {
 	const app = await gatewayApp();
 	const gatewayOrigin = process.env.GATEWAY_ORIGIN;
 	if (typeof gatewayOrigin !== "string")

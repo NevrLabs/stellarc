@@ -18,3 +18,7 @@ __pycache__/
 # Captured 166MB Maple collector fixture binary; evidence lives in
 # audit-retention-central-r3 receipts, not in git.
 tools/spikes/auth-llmgw/audit-retention-review/fixture/otelcol-maple-agent
+# wrangler local state + local dev secrets
+.wrangler/
+deploy/**/.dev.vars
+deploy/**/.wrangler/

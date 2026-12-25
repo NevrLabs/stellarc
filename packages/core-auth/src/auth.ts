@@ -91,7 +91,8 @@ export function gatewayAuth(config: {
 					const { payload } = await jwtVerify(tokens.idToken, keys, {
 						issuer: config.issuer,
 						audience: config.clientId,
-						algorithms: ["RS256"],
+						// Zitadel signs with RS256, stellarc-auth with EdDSA.
+						algorithms: ["RS256", "EdDSA"],
 						requiredClaims: ["iss", "sub", "aud", "exp", "iat", "nonce"],
 						maxTokenAge: "5 minutes",
 						clockTolerance: 0,

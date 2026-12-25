@@ -1,0 +1,42 @@
+// stellarc-auth worker: the issuer (Better Auth + OAuth provider + owner
+// apps API). Production serves auth.stellarc.app; staging serves
+// stellarc-auth.nevr.cloud (one level under the zone: Universal SSL only
+// covers *.nevr.cloud, so auth.stellarc.nevr.cloud cannot get TLS without
+// Advanced Certificate Manager). Secrets are set with wrangler secret put
+// per env — never committed here. See deploy/README.md.
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "stellarc-auth",
+	"main": "../../apps/stellarc-auth/src/worker.ts",
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": { "enabled": true, "head_sampling_rate": 1 },
+	"workers_dev": false,
+	// Production: created with
+	//   wrangler hyperdrive create stellarc-auth-pg --connection-string "$AUTH_PG_URL"
+	"hyperdrive": [
+		{ "binding": "HYPERDRIVE", "id": "77c7d6522bc14ac48b48101471dd90c3" }
+	],
+	"vars": {
+		"STELLARC_AUTH_ORIGIN": "https://auth.stellarc.app"
+	},
+	"routes": [
+		{ "pattern": "auth.stellarc.app/*", "zone_name": "stellarc.app" }
+	],
+	"env": {
+		"staging": {
+			"name": "stellarc-auth-staging",
+			"vars": {
+				"STELLARC_AUTH_ORIGIN": "https://stellarc-auth.nevr.cloud"
+			},
+			// auth-staging config: origin DSN is the auth runtime role — the
+			// gateway-staging config's role fails assertAuthRuntimeDatabase.
+			"hyperdrive": [
+				{ "binding": "HYPERDRIVE", "id": "119cf85db2774cfd94a4fb628881205d" }
+			],
+			"routes": [
+				{ "pattern": "stellarc-auth.nevr.cloud/*", "zone_name": "nevr.cloud" }
+			]
+		}
+	}
+}

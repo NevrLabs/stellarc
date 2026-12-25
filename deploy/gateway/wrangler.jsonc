@@ -1,0 +1,64 @@
+// stellarc-gateway worker: toolgw (MCP + approvals) + llmgw (model shares,
+// streaming chat). Production serves stellarc.app; staging serves
+// stellarc.nevr.cloud. The OAuth callback lands here
+// (<gateway origin>/oauth/callback). Secrets via wrangler secret put —
+// never committed. See deploy/README.md.
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "stellarc-gateway",
+	"main": "../../apps/stellarc-gateway/src/worker.ts",
+	"compatibility_date": "2026-12-01",
+	// global_fetch_strictly_public: the issuer is a Worker on this zone, and
+	// without it fetch() goes to the zone's origin, which does not exist.
+	// fetch_redirect_error: the code relies on redirect: "error" (on by
+	// default from compatibility date 2026-12-22).
+	"compatibility_flags": [
+		"nodejs_compat",
+		"global_fetch_strictly_public",
+		"fetch_redirect_error"
+	],
+	"observability": { "enabled": true, "head_sampling_rate": 1 },
+	"workers_dev": false,
+	// Production: created with
+	//   wrangler hyperdrive create stellarc-gateway-pg --connection-string "$GW_PG_URL"
+	"hyperdrive": [
+		{ "binding": "HYPERDRIVE", "id": "2e7836a6486e450dadc48c5c8841e405" }
+	],
+	"vars": {
+		"GATEWAY_ORIGIN": "https://stellarc.app",
+		"GATEWAY_OIDC_ISSUER": "https://auth.stellarc.app",
+		"GATEWAY_OIDC_CLIENT": "_XVDcl-WzNvwsJJK1RouEw",
+		"GATEWAY_ISSUER_ORIGIN": "https://auth.stellarc.app",
+		"GATEWAY_OIDC_AUTHORIZE": "https://auth.stellarc.app/api/auth/oauth2/authorize",
+		"GATEWAY_OIDC_TOKEN": "https://auth.stellarc.app/api/auth/oauth2/token",
+		"GATEWAY_OIDC_JWKS": "https://auth.stellarc.app/api/auth/jwks",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://maple-ingest.entelechia.cloud"
+	},
+	"routes": [
+		{ "pattern": "stellarc.app/*", "zone_name": "stellarc.app" },
+		{ "pattern": "www.stellarc.app/*", "zone_name": "stellarc.app" }
+	],
+	"env": {
+		"staging": {
+			"name": "stellarc-gateway-staging",
+			"vars": {
+				"GATEWAY_ORIGIN": "https://stellarc.nevr.cloud",
+				"GATEWAY_OIDC_ISSUER": "https://stellarc-auth.nevr.cloud",
+				"GATEWAY_OIDC_CLIENT": "4XFOt2Jr_PRyps6Bk7Zzmw",
+				"GATEWAY_ISSUER_ORIGIN": "https://stellarc-auth.nevr.cloud",
+				"GATEWAY_OIDC_AUTHORIZE": "https://stellarc-auth.nevr.cloud/api/auth/oauth2/authorize",
+				"GATEWAY_OIDC_TOKEN": "https://stellarc-auth.nevr.cloud/api/auth/oauth2/token",
+				"GATEWAY_OIDC_JWKS": "https://stellarc-auth.nevr.cloud/api/auth/jwks",
+				"OTEL_EXPORTER_OTLP_ENDPOINT": "https://maple-ingest.entelechia.cloud"
+			},
+			// gateway-staging config: origin DSN is the gateway runtime role —
+			// assertRuntimeDatabase rejects any other role as unsafe.
+			"hyperdrive": [
+				{ "binding": "HYPERDRIVE", "id": "f8083857db92400e85db5e1d7ef42292" }
+			],
+			"routes": [
+				{ "pattern": "stellarc.nevr.cloud/*", "zone_name": "nevr.cloud" }
+			]
+		}
+	}
+}

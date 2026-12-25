@@ -1,0 +1,10 @@
+# copy to .dev.vars for wrangler dev (never committed)
+GATEWAY_ORIGIN=https://stellarc.app
+GATEWAY_DATABASE_URL=postgres://<runtime-role>:<password>@127.0.0.1:5432/gateway
+GATEWAY_ISSUER_ORIGIN=https://auth.stellarc.app
+GATEWAY_OIDC_ISSUER=https://auth.stellarc.app
+GATEWAY_OIDC_CLIENT=<client id>
+GATEWAY_OIDC_SECRET=<client secret>
+GATEWAY_OIDC_AUTHORIZE=https://auth.stellarc.app/api/auth/oauth2/authorize
+GATEWAY_OIDC_TOKEN=https://auth.stellarc.app/api/auth/oauth2/token
+GATEWAY_OIDC_JWKS=https://auth.stellarc.app/api/auth/jwks

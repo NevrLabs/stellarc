@@ -56,6 +56,9 @@ export function auditExporter(
 	endpoint: string,
 	/** Receives the one loud line per permanent rejection. */
 	alarm: (line: string) => void,
+	/** Extra request headers (OTEL_EXPORTER_OTLP_HEADERS, "k=v,k=v" parsed
+	 * by the caller): auth for collectors that sit behind an edge. */
+	headers?: Record<string, string>,
 ) {
 	// ponytail: a permanently rejected batch stays at the cursor and alarms on
 	// every pass; single-record quarantine is the follow-up slice.
@@ -105,7 +108,10 @@ export function auditExporter(
 						// Never followed: a 3xx is answered below, with its status.
 						redirect: "manual",
 						signal: AbortSignal.timeout(3000),
-						headers: { "content-type": "application/json" },
+						headers: {
+						"content-type": "application/json",
+						...headers,
+					},
 						body: JSON.stringify({
 							resourceLogs: [
 								{

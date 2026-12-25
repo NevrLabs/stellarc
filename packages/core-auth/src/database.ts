@@ -16,7 +16,7 @@ export async function bindIdentity(
 		rows[0].issuer !== issuer ||
 		rows[0].client !== client
 	)
-		throw new Error("Installation OIDC binding mismatch");
+		throw new Error(`Installation OIDC binding mismatch (db_rows=${rows.length} db_issuer=${rows[0]?.issuer} db_client=${rows[0]?.client} expected_issuer=${issuer} expected_client=${client})`);
 }
 
 // Evaluate effective privileges as the actual runtime login, not the owner CLI.

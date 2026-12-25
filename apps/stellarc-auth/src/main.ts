@@ -2,6 +2,7 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
+import { requestScoped } from "../../../packages/core-auth/src/request-scoped";
 import { agentFinalBody, authApps, Refused, signInEmail } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
@@ -182,19 +183,24 @@ export async function stellarcAuthApp(
 	if (secret.length < 32)
 		throw new Error("STELLARC_AUTH_SECRET must be at least 32 characters");
 
-	const sql = postgres(databaseUrl, {
-		max: 4,
-		connect_timeout: 3,
-		idle_timeout: 10,
-		onnotice: () => {},
-		connection: { statement_timeout: 3000, lock_timeout: 2000 },
-	});
-	const pool = new Pool({
-		connectionString: databaseUrl,
-		max: 4,
-		connectionTimeoutMillis: 3000,
-		idleTimeoutMillis: 10000,
-	});
+	const sql = requestScoped(() =>
+		postgres(databaseUrl, {
+			max: 4,
+			connect_timeout: 3,
+			idle_timeout: 10,
+			onnotice: () => {},
+			connection: { statement_timeout: 3000, lock_timeout: 2000 },
+		}),
+	);
+	const pool = requestScoped(
+		() =>
+			new Pool({
+				connectionString: databaseUrl,
+				max: 4,
+				connectionTimeoutMillis: 3000,
+				idleTimeoutMillis: 10000,
+			}),
+	);
 	let apps: ReturnType<typeof authApps>;
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	try {
@@ -697,7 +703,7 @@ export async function stellarcAuthApp(
 	};
 }
 
-if (import.meta.main) {
+if (import.meta.main && typeof Bun !== "undefined") {
 	const app = await stellarcAuthApp();
 	const configured = new URL(required(process.env, "STELLARC_AUTH_ORIGIN"));
 	// Only the loopback ingress may translate HTTP transport to the pinned
