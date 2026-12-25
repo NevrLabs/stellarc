@@ -4,7 +4,9 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
-import createNotification from "../../notification/controllers/create-notification";
+import createNotification, {
+  notifyEach,
+} from "../../notification/controllers/create-notification";
 import { getTaskNotificationRecipientIds } from "../../notification/task-notification-recipients";
 import { whoMaySeeTask } from "../../notification/who-may-see-task";
 import { createGitHubItemComment } from "../../repo/controllers/manage-github-repo";
@@ -121,23 +123,18 @@ async function createComment(taskId: string, userId: string, content: string) {
     const commentRecipients = recipients.filter(
       (recipientId) => !mentionedIds.includes(recipientId),
     );
-    await Promise.all(
-      commentRecipients.map((recipientId) =>
-        createNotification({
-          userId: recipientId,
-          type: "task_comment",
-          eventData: {
-            taskTitle: task.title,
-            commenterName: user?.name ?? null,
-            commentPreview: content.slice(0, 160),
-            boardId: task.boardId,
-            organizationId: task.organizationId,
-          },
-          resourceId: taskId,
-          resourceType: "task",
-        }),
-      ),
-    );
+    await notifyEach(commentRecipients, {
+      type: "task_comment",
+      eventData: {
+        taskTitle: task.title,
+        commenterName: user?.name ?? null,
+        commentPreview: content.slice(0, 160),
+        boardId: task.boardId,
+        organizationId: task.organizationId,
+      },
+      resourceId: taskId,
+      resourceType: "task",
+    });
   }
 
   return activity;

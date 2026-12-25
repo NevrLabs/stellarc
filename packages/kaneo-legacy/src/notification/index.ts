@@ -7,7 +7,9 @@ import { runSql } from "../database/effect-sql";
 import { subscribeToEvent } from "../events";
 import { notificationSchema } from "../schemas";
 import clearNotifications from "./controllers/clear-notifications";
-import createNotification from "./controllers/create-notification";
+import createNotification, {
+  notifyEach,
+} from "./controllers/create-notification";
 import getNotifications from "./controllers/get-notifications";
 import getUnreadNotificationCount from "./controllers/get-unread-notification-count";
 import markAllNotificationsAsRead from "./controllers/mark-all-notifications-as-read";
@@ -39,23 +41,18 @@ async function notifyTaskParticipants(
     directUserIds,
   });
 
-  await Promise.all(
-    recipients.map((userId) =>
-      createNotification({
-        userId,
-        type: notificationType,
-        eventData: {
-          taskTitle: context.title,
-          taskNumber: context.number,
-          boardId: context.boardId,
-          organizationId: context.organizationId,
-          ...eventData,
-        },
-        resourceId: data.taskId,
-        resourceType: "task",
-      }),
-    ),
-  );
+  await notifyEach(recipients, {
+    type: notificationType,
+    eventData: {
+      taskTitle: context.title,
+      taskNumber: context.number,
+      boardId: context.boardId,
+      organizationId: context.organizationId,
+      ...eventData,
+    },
+    resourceId: data.taskId,
+    resourceType: "task",
+  });
 }
 
 const bulkResultSchema = v.object({

@@ -106,4 +106,19 @@ async function createNotification({
   return notification;
 }
 
+/** Tells several people the same, a few at a time: each is asked for, and all of
+ * a busy task's followers at once would use up the connection pool. */
+export async function notifyEach(
+  userIds: string[],
+  notification: Omit<Parameters<typeof createNotification>[0], "userId">,
+) {
+  const waiting = [...userIds];
+  const tellNext = async () => {
+    for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
+      await createNotification({ ...notification, userId: id });
+    }
+  };
+  await Promise.all([tellNext(), tellNext(), tellNext(), tellNext()]);
+}
+
 export default createNotification;

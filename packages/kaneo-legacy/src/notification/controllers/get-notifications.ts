@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
-import { listAccessibleResourceIds } from "../../resource-access";
+import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 import { NOTIFICATION, type NotificationRow } from "../rows";
 
 type InboxRow = NotificationRow & {
@@ -16,25 +16,21 @@ type InboxRow = NotificationRow & {
   flagName: string | null;
 };
 
-/** The boards of these rows that the user may see. */
+/** The boards of these rows that the user may see. One after the other: each
+ * asks several questions, and many inboxes at once must not use up the pool. */
 async function visibleBoardIds(userId: string, rows: readonly InboxRow[]) {
-  const boards = new Map<string, Set<string>>();
+  const boards = new Map<string, boolean>();
   for (const { boardId, organizationId } of rows) {
-    if (!boardId || !organizationId) continue;
-    const ids = boards.get(organizationId) ?? new Set();
-    boards.set(organizationId, ids.add(boardId));
-  }
-  const visible = new Set<string>();
-  for (const [organizationId, ids] of boards) {
-    for (const id of await listAccessibleResourceIds({
+    if (!boardId || !organizationId || boards.has(boardId)) continue;
+    const privilege = await getResourcePrivilege({
       organizationId,
       resourceType: "board",
+      resourceId: boardId,
       userId,
-      resourceIds: [...ids],
-    }))
-      visible.add(id);
+    });
+    boards.set(boardId, privilegeAllows(privilege, "view"));
   }
-  return visible;
+  return boards;
 }
 
 async function getNotifications(userId: string) {
@@ -84,7 +80,7 @@ async function getNotifications(userId: string) {
       flagName,
       ...notification
     }) => {
-      if (!boardId || !visible.has(boardId)) {
+      if (!boardId || !visible.get(boardId)) {
         return notification;
       }
 
