@@ -114,6 +114,9 @@ async function moveTask({
       sourceProject.organizationId === destinationProject.organizationId,
   });
 
+  const changesOrganization =
+    sourceProject.organizationId !== destinationProject.organizationId;
+
   // Capture memberships before the move. Cross-organization moves remove the
   // membership atomically instead of leaving an invalid cross-org relation;
   // same-org moves keep the membership but change its board identity.
@@ -125,17 +128,21 @@ async function moveTask({
     destinationStatus,
   );
 
-  const crossOrgProjectIds = memberships
-    .filter(
-      (membership) =>
-        membership.organizationId !== destinationProject.organizationId,
-    )
-    .map((membership) => membership.projectId);
-
   const movedTask = await runSql(
     Effect.flatMap(SqlClient, (sql) =>
       sql.withTransaction(
         Effect.gen(function* () {
+          // What was checked, and what is left behind, depends on where it is.
+          const [held] = yield* sql`SELECT id FROM task WHERE id = ${taskId}
+            AND board_id = ${sourceProject.id} FOR UPDATE`;
+          if (!held) {
+            return yield* Effect.fail(
+              new HTTPException(409, {
+                message: "The task was moved in the meantime",
+              }),
+            );
+          }
+
           const nextTaskNumber = yield* claimNumbers(destinationBoardId, 1);
           const [last] = yield* sql<{ position: number | null }>`
             SELECT max(position) AS position FROM task
@@ -145,9 +152,7 @@ async function moveTask({
 
           // Nobody of the old organization stays on a task of the new one: an
           // assignee is notified of everything that happens to it.
-          if (
-            sourceProject.organizationId !== destinationProject.organizationId
-          ) {
+          if (changesOrganization) {
             yield* sql`UPDATE task SET team_assignee_id = NULL,
                 milestone_id = NULL,
                 assignee_id = (SELECT member.user_id
@@ -159,6 +164,15 @@ async function moveTask({
             yield* sql`UPDATE label
               SET organization_id = ${destinationProject.organizationId}
               WHERE task_id = ${taskId}`;
+            // Nor does the old one's repository: it would write to the task, and
+            // be written to. A link that somebody added by hand goes along.
+            yield* sql`DELETE FROM task_repo_item_link WHERE task_id = ${taskId}`;
+            yield* sql`DELETE FROM external_link
+              WHERE task_id = ${taskId} AND integration_id IS NOT NULL`;
+            yield* sql`DELETE FROM project_ticket USING project
+              WHERE project_ticket.project_id = project.id
+                AND project_ticket.task_id = ${taskId}
+                AND project.organization_id <> ${destinationProject.organizationId}`;
           }
 
           const [updatedTask] = yield* sql<TaskRow>`UPDATE task
@@ -181,11 +195,6 @@ async function moveTask({
           yield* sql`UPDATE asset SET board_id = ${destinationBoardId},
               organization_id = ${destinationProject.organizationId}
             WHERE task_id = ${taskId}`;
-
-          if (crossOrgProjectIds.length > 0) {
-            yield* sql`DELETE FROM project_ticket WHERE task_id = ${taskId}
-              AND project_id IN ${sql.in(crossOrgProjectIds)}`;
-          }
 
           return updatedTask;
         }),

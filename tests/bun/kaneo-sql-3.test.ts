@@ -1203,6 +1203,24 @@ test("S18 a move needs the destination too", async () => {
 	await pg`UPDATE task SET assignee_id = 'u-mem', team_assignee_id = 'tm1', milestone_id = 'ms1' WHERE id = 'w16'`;
 	await pg`UPDATE task SET assignee_id = 'u-two' WHERE id = 'w17'`;
 	await pg`INSERT INTO label (id, name, color, task_id, organization_id) VALUES ('l-w16', 'goes', '#1', 'w16', 'o1')`;
+	// The old organization's repository writes to a task, and is written to.
+	await pg.unsafe(`INSERT INTO integration (id, board_id, type, config) VALUES ('in-w16', 'bw', 'github', '{}');
+		INSERT INTO task_repo_item_link (id, task_id, repo_issue_id, sync_enabled) VALUES ('ril-w16', 'w16', 'ri1', true);
+		INSERT INTO external_link (id, task_id, integration_id, resource_type, external_id, url) VALUES
+			('x-sync', 'w16', 'in-w16', 'issue', '7', 'https://g.test/7'), ('x-hand', 'w16', NULL, 'link', 'h', 'https://h.test')`);
+	const all = async (id: string) => ({
+		...(
+			await pg`SELECT board_id, assignee_id, team_assignee_id, milestone_id,
+				ARRAY(SELECT organization_id FROM label WHERE task_id = task.id) AS labels,
+				ARRAY(SELECT id FROM task_repo_item_link WHERE task_id = task.id) AS issues,
+				ARRAY(SELECT id FROM external_link WHERE task_id = task.id ORDER BY id) AS links
+				FROM task WHERE id = ${id}`
+		)[0],
+	});
+	// Within the organization all of it stays.
+	const kept = await all("w16");
+	expect(await move("mem", "b2")).toBe(200);
+	expect(await all("w16")).toEqual({ ...kept, board_id: "b2" });
 	const byAgent = await fetch(`${base}/api/task/move/w16`, {
 		method: "PUT",
 		headers: await agentOf("u-two", "o1"),
@@ -1210,14 +1228,15 @@ test("S18 a move needs the destination too", async () => {
 	});
 	expect(byAgent.status).toBe(403);
 	expect(await move("two", "c1")).toBe(200);
-	const [left] =
-		await pg`SELECT assignee_id, team_assignee_id, milestone_id FROM task WHERE id = 'w16'`;
-	expect({ ...left }).toEqual({
+	expect(await all("w16")).toEqual({
+		board_id: "c1",
 		assignee_id: null,
 		team_assignee_id: null,
 		milestone_id: null,
+		labels: ["o2"],
+		issues: [],
+		links: ["x-hand"],
 	});
-	expect(await stored("label", "id = 'l-w16'")).toContain('"o2"');
 	const both = await call("two", "PUT", "/task/move/w17", {
 		destinationBoardId: "c1",
 	});
@@ -1468,6 +1487,17 @@ test("S22 what somebody else changed in the meantime counts", async () => {
 	const [m3] =
 		await pg`SELECT board_id, position, status FROM task WHERE id = 'm3'`;
 	expect({ ...m3 }).toEqual({ board_id: "b2", position: 0, status: "to-do" });
+
+	// Moved by somebody else in the meantime: what was checked holds no more.
+	await pg`INSERT INTO task (id, board_id, number, title, status) VALUES ('m5', 'bw', 905, 'm5', 'to-do')`;
+	const late = await meanwhile(
+		(tx) => tx`UPDATE task SET board_id = 'c1' WHERE id = 'm5'`,
+		() => call("mem", "PUT", "/task/move/m5", { destinationBoardId: "b2" }),
+	);
+	expect(late.status).toBe(409);
+	expect(
+		(await pg`SELECT board_id FROM task WHERE id = 'm5'`)[0].board_id,
+	).toBe("c1");
 
 	// Moved to a hidden board after the check: not changed, not deleted, and
 	// nobody is told that it was.
