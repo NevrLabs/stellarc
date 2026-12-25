@@ -1,12 +1,46 @@
-import { and, asc, eq, max } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../database";
-import {
-  dataTableCellTable,
-  dataTableFieldTable,
-  dataTableRowTable,
-  dataTableTable,
-} from "../database/schema";
+import { now } from "../../../kaneo/src/rows";
+import { runSql } from "../database/effect-sql";
+
+// The columns of each table under the API's names, in its key order. Constants,
+// so `sql.literal` may take them: nothing of a request is in them.
+type TableRow = {
+  id: string;
+  organizationId: string;
+  name: string;
+  icon: string | null;
+  orgPrivilege: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+const TABLE = `id, organization_id AS "organizationId", name, icon,
+  org_privilege AS "orgPrivilege", created_at AS "createdAt",
+  updated_at AS "updatedAt"`;
+type FieldRow = {
+  id: string;
+  tableId: string;
+  name: string;
+  position: number;
+  type: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+const FIELD = `id, table_id AS "tableId", name, position, type,
+  created_at AS "createdAt", updated_at AS "updatedAt"`;
+type LineRow = {
+  id: string;
+  tableId: string;
+  position: number;
+  createdAt: Date;
+  updatedAt: Date;
+};
+const LINE = `id, table_id AS "tableId", position, created_at AS "createdAt",
+  updated_at AS "updatedAt"`;
+type CellRow = { rowId: string; fieldId: string; value: string | null };
 
 const notFound = (resource: string): never => {
   throw new HTTPException(404, { message: `${resource} not found` });
@@ -15,7 +49,7 @@ const notFound = (resource: string): never => {
 export function attachCellsToRows<
   TRow extends { id: string },
   TCell extends { rowId: string },
->(rows: TRow[], cells: TCell[]) {
+>(rows: ReadonlyArray<TRow>, cells: ReadonlyArray<TCell>) {
   const cellsByRow = new Map<string, TCell[]>();
   for (const cell of cells) {
     const rowCells = cellsByRow.get(cell.rowId) ?? [];
@@ -30,64 +64,63 @@ export function attachCellsToRows<
 }
 
 async function requireTable(organizationId: string, tableId: string) {
-  const [table] = await db
-    .select()
-    .from(dataTableTable)
-    .where(
-      and(
-        eq(dataTableTable.id, tableId),
-        eq(dataTableTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [table] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TableRow>`SELECT ${sql.literal(TABLE)} FROM data_table
+        WHERE id = ${tableId} AND organization_id = ${organizationId} LIMIT 1`,
+    ),
+  );
   return table ?? notFound("Data table");
 }
 
 export async function listDataTables(organizationId: string) {
-  return db
-    .select()
-    .from(dataTableTable)
-    .where(eq(dataTableTable.organizationId, organizationId))
-    .orderBy(asc(dataTableTable.name));
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TableRow>`SELECT ${sql.literal(TABLE)} FROM data_table
+        WHERE organization_id = ${organizationId} ORDER BY name`,
+    ),
+  );
 }
 
 export async function createDataTable(
   organizationId: string,
   values: { name: string; icon?: string | null },
 ) {
-  const [created] = await db
-    .insert(dataTableTable)
-    .values({ organizationId, name: values.name, icon: values.icon ?? null })
-    .returning();
+  const [created] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TableRow>`INSERT INTO data_table
+        (id, organization_id, name, icon)
+        VALUES (${createId()}, ${organizationId}, ${values.name},
+          ${values.icon ?? null})
+        RETURNING ${sql.literal(TABLE)}`,
+    ),
+  );
   return created ?? notFound("Created data table");
 }
 
 export async function getDataTable(organizationId: string, tableId: string) {
   const table = await requireTable(organizationId, tableId);
-  const [fields, rows, cells] = await Promise.all([
-    db
-      .select()
-      .from(dataTableFieldTable)
-      .where(eq(dataTableFieldTable.tableId, tableId))
-      .orderBy(asc(dataTableFieldTable.position)),
-    db
-      .select()
-      .from(dataTableRowTable)
-      .where(eq(dataTableRowTable.tableId, tableId))
-      .orderBy(asc(dataTableRowTable.position)),
-    db
-      .select({
-        rowId: dataTableCellTable.rowId,
-        fieldId: dataTableCellTable.fieldId,
-        value: dataTableCellTable.value,
-      })
-      .from(dataTableCellTable)
-      .innerJoin(
-        dataTableRowTable,
-        eq(dataTableCellTable.rowId, dataTableRowTable.id),
-      )
-      .where(eq(dataTableRowTable.tableId, tableId)),
-  ]);
+  const [fields, rows, cells] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      Effect.all(
+        [
+          sql<FieldRow>`SELECT ${sql.literal(FIELD)} FROM data_table_field
+            WHERE table_id = ${tableId} ORDER BY position`,
+          sql<LineRow>`SELECT ${sql.literal(LINE)} FROM data_table_row
+            WHERE table_id = ${tableId} ORDER BY position`,
+          sql<CellRow>`SELECT cell.row_id AS "rowId", cell.field_id AS "fieldId",
+              cell.value
+            FROM data_table_cell cell
+              JOIN data_table_row line ON cell.row_id = line.id
+            WHERE line.table_id = ${tableId}`,
+        ],
+        { concurrency: "unbounded" },
+      ),
+    ),
+  );
   return {
     ...table,
     fields,
@@ -100,29 +133,29 @@ export async function updateDataTable(
   tableId: string,
   values: { name?: string; icon?: string | null },
 ) {
-  const [updated] = await db
-    .update(dataTableTable)
-    .set({ ...values, updatedAt: new Date() })
-    .where(
-      and(
-        eq(dataTableTable.id, tableId),
-        eq(dataTableTable.organizationId, organizationId),
-      ),
-    )
-    .returning();
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TableRow>`UPDATE data_table SET ${sql.update({
+        ...(values.name !== undefined && { name: values.name }),
+        ...(values.icon !== undefined && { icon: values.icon }),
+        updated_at: now(),
+      })} WHERE id = ${tableId} AND organization_id = ${organizationId}
+        RETURNING ${sql.literal(TABLE)}`,
+    ),
+  );
   return updated ?? notFound("Data table");
 }
 
 export async function deleteDataTable(organizationId: string, tableId: string) {
-  const [deleted] = await db
-    .delete(dataTableTable)
-    .where(
-      and(
-        eq(dataTableTable.id, tableId),
-        eq(dataTableTable.organizationId, organizationId),
-      ),
-    )
-    .returning();
+  const [deleted] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TableRow>`DELETE FROM data_table
+        WHERE id = ${tableId} AND organization_id = ${organizationId}
+        RETURNING ${sql.literal(TABLE)}`,
+    ),
+  );
   return deleted ?? notFound("Data table");
 }
 
@@ -134,16 +167,27 @@ export async function addTextField(
   await requireTable(organizationId, tableId);
   let position = values.position;
   if (position === undefined) {
-    const [result] = await db
-      .select({ position: max(dataTableFieldTable.position) })
-      .from(dataTableFieldTable)
-      .where(eq(dataTableFieldTable.tableId, tableId));
+    const [result] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ position: number | null }>`
+          SELECT max(position) AS position FROM data_table_field
+          WHERE table_id = ${tableId}`,
+      ),
+    );
     position = (result?.position ?? -1) + 1;
   }
-  const [created] = await db
-    .insert(dataTableFieldTable)
-    .values({ tableId, name: values.name, position, type: "text" })
-    .returning();
+  // `int4` refuses a fraction, here and below; a bare number would be rounded.
+  const [created] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<FieldRow>`INSERT INTO data_table_field
+        (id, table_id, name, position, type)
+        VALUES (${createId()}, ${tableId}, ${values.name},
+          ${PgTypes.int4(position)}, 'text')
+        RETURNING ${sql.literal(FIELD)}`,
+    ),
+  );
   return created ?? notFound("Created data table field");
 }
 
@@ -154,17 +198,24 @@ export async function updateTextField(
   values: { name?: string; position?: number },
 ) {
   await requireTable(organizationId, tableId);
-  const [updated] = await db
-    .update(dataTableFieldTable)
-    .set(values)
-    .where(
-      and(
-        eq(dataTableFieldTable.id, fieldId),
-        eq(dataTableFieldTable.tableId, tableId),
-        eq(dataTableFieldTable.type, "text"),
-      ),
-    )
-    .returning();
+  const changes = {
+    ...(values.name !== undefined && { name: values.name }),
+    ...(values.position !== undefined && {
+      position: PgTypes.int4(values.position),
+    }),
+  };
+  // The route answers 500 to an empty change.
+  if (Object.keys(changes).length === 0) throw new Error("No values to set");
+
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<FieldRow>`UPDATE data_table_field
+        SET ${sql.update({ ...changes, updated_at: now() })}
+        WHERE id = ${fieldId} AND table_id = ${tableId} AND type = 'text'
+        RETURNING ${sql.literal(FIELD)}`,
+    ),
+  );
   return updated ?? notFound("Data table field");
 }
 
@@ -174,16 +225,14 @@ export async function deleteTextField(
   fieldId: string,
 ) {
   await requireTable(organizationId, tableId);
-  const [deleted] = await db
-    .delete(dataTableFieldTable)
-    .where(
-      and(
-        eq(dataTableFieldTable.id, fieldId),
-        eq(dataTableFieldTable.tableId, tableId),
-        eq(dataTableFieldTable.type, "text"),
-      ),
-    )
-    .returning();
+  const [deleted] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<FieldRow>`DELETE FROM data_table_field
+        WHERE id = ${fieldId} AND table_id = ${tableId} AND type = 'text'
+        RETURNING ${sql.literal(FIELD)}`,
+    ),
+  );
   return deleted ?? notFound("Data table field");
 }
 
@@ -195,16 +244,24 @@ export async function addRow(
   await requireTable(organizationId, tableId);
   let position = requestedPosition;
   if (position === undefined) {
-    const [result] = await db
-      .select({ position: max(dataTableRowTable.position) })
-      .from(dataTableRowTable)
-      .where(eq(dataTableRowTable.tableId, tableId));
+    const [result] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ position: number | null }>`
+          SELECT max(position) AS position FROM data_table_row
+          WHERE table_id = ${tableId}`,
+      ),
+    );
     position = (result?.position ?? -1) + 1;
   }
-  const [created] = await db
-    .insert(dataTableRowTable)
-    .values({ tableId, position })
-    .returning();
+  const [created] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<LineRow>`INSERT INTO data_table_row (id, table_id, position)
+        VALUES (${createId()}, ${tableId}, ${PgTypes.int4(position)})
+        RETURNING ${sql.literal(LINE)}`,
+    ),
+  );
   return created ?? notFound("Created data table row");
 }
 
@@ -214,15 +271,14 @@ export async function deleteRow(
   rowId: string,
 ) {
   await requireTable(organizationId, tableId);
-  const [deleted] = await db
-    .delete(dataTableRowTable)
-    .where(
-      and(
-        eq(dataTableRowTable.id, rowId),
-        eq(dataTableRowTable.tableId, tableId),
-      ),
-    )
-    .returning();
+  const [deleted] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<LineRow>`DELETE FROM data_table_row
+        WHERE id = ${rowId} AND table_id = ${tableId}
+        RETURNING ${sql.literal(LINE)}`,
+    ),
+  );
   return deleted ?? notFound("Data table row");
 }
 
@@ -234,39 +290,34 @@ export async function updateCell(
   value: string | null,
 ) {
   await requireTable(organizationId, tableId);
-  const [[row], [field]] = await Promise.all([
-    db
-      .select({ id: dataTableRowTable.id })
-      .from(dataTableRowTable)
-      .where(
-        and(
-          eq(dataTableRowTable.id, rowId),
-          eq(dataTableRowTable.tableId, tableId),
-        ),
-      )
-      .limit(1),
-    db
-      .select({ id: dataTableFieldTable.id })
-      .from(dataTableFieldTable)
-      .where(
-        and(
-          eq(dataTableFieldTable.id, fieldId),
-          eq(dataTableFieldTable.tableId, tableId),
-          eq(dataTableFieldTable.type, "text"),
-        ),
-      )
-      .limit(1),
-  ]);
+  const [[row], [field]] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      Effect.all(
+        [
+          sql`SELECT id FROM data_table_row
+            WHERE id = ${rowId} AND table_id = ${tableId} LIMIT 1`,
+          sql`SELECT id FROM data_table_field
+            WHERE id = ${fieldId} AND table_id = ${tableId} AND type = 'text'
+            LIMIT 1`,
+        ],
+        { concurrency: "unbounded" },
+      ),
+    ),
+  );
   if (!row) notFound("Data table row");
   if (!field) notFound("Data table field");
 
-  const [cell] = await db
-    .insert(dataTableCellTable)
-    .values({ rowId, fieldId, value })
-    .onConflictDoUpdate({
-      target: [dataTableCellTable.rowId, dataTableCellTable.fieldId],
-      set: { value },
-    })
-    .returning();
+  const [cell] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<CellRow & { createdAt: Date; updatedAt: Date }>`
+        INSERT INTO data_table_cell (row_id, field_id, value)
+        VALUES (${rowId}, ${fieldId}, ${value})
+        ON CONFLICT (row_id, field_id)
+          DO UPDATE SET value = EXCLUDED.value, updated_at = ${now()}
+        RETURNING row_id AS "rowId", field_id AS "fieldId", value,
+          created_at AS "createdAt", updated_at AS "updatedAt"`,
+    ),
+  );
   return cell ?? notFound("Updated data table cell");
 }
