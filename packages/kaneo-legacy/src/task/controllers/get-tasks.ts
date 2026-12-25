@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import getTaskFlags from "../../flag/controllers/get-task-flags";
+import { shownOfRepos } from "../../repo/board-access";
 import { onVisibleBoards } from "../board-access";
 
 type GetTasksOptions = {
@@ -233,6 +234,7 @@ async function getTasks(
               (sql) => sql<{
                 id: string;
                 taskId: string;
+                repoId: string | null;
                 syncEnabled: boolean;
                 issueNumber: number | null;
                 issueTitle: string | null;
@@ -241,6 +243,8 @@ async function getTasks(
                 pullRequestTitle: string | null;
                 pullRequestUrl: string | null;
               }>`SELECT link.id, link.task_id AS "taskId",
+                  coalesce(repo_issue.repo_id, repo_pull_request.repo_id)
+                    AS "repoId",
                   link.sync_enabled AS "syncEnabled",
                   repo_issue.number AS "issueNumber",
                   repo_issue.title AS "issueTitle",
@@ -255,9 +259,15 @@ async function getTasks(
                 WHERE link.task_id IN ${sql.in(taskIds)}`,
             ),
           ),
-          getTaskFlags(taskIds),
+          // They name people and hold their notes: not for a public board.
+          viewerId ? getTaskFlags(taskIds) : [],
         ])
       : [[], [], [], []];
+
+  const shown =
+    externalLinksData.length + repoLinksData.length > 0
+      ? await shownOfRepos(board.organizationId, viewerId)
+      : null;
 
   const taskLabelsMap = new Map<
     string,
@@ -295,6 +305,7 @@ async function getTasks(
     }>
   >();
   for (const externalLink of externalLinksData) {
+    if (!shown?.link(externalLink)) continue;
     if (!taskExternalLinksMap.has(externalLink.taskId)) {
       taskExternalLinksMap.set(externalLink.taskId, []);
     }
@@ -318,6 +329,7 @@ async function getTasks(
     }>
   >();
   for (const link of repoLinksData) {
+    if (!shown?.item(link)) continue;
     const isIssue = link.issueNumber != null;
     const number = isIssue ? link.issueNumber : link.pullRequestNumber;
     const title = isIssue ? link.issueTitle : link.pullRequestTitle;

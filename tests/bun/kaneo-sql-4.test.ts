@@ -149,6 +149,7 @@ const AI_ENV = [
 	"AI_MODEL",
 	"AI_SECRET_ENCRYPTION_KEY",
 	"NOTIFICATION_SECRET_ENCRYPTION_KEY",
+	"KANEO_ALLOW_PRIVATE_WEBHOOK_DESTINATIONS",
 ];
 const envBefore = Object.fromEntries(AI_ENV.map((k) => [k, process.env[k]]));
 
@@ -164,6 +165,8 @@ beforeAll(async () => {
 	process.env.KANEO_CLIENT_URL = ORIGIN;
 	process.env.KANEO_API_URL = "http://localhost";
 	for (const key of AI_ENV) delete process.env[key];
+	// The provider below listens on this machine.
+	process.env.KANEO_ALLOW_PRIVATE_WEBHOOK_DESTINATIONS = "true";
 	const legacy = await import(`${L}/index.ts`);
 	(await use("plugins/registry", "__resetPluginRegistryForTests"))();
 	await legacy.runStartupTasks();
@@ -2941,6 +2944,40 @@ test("P24 the instance's AI key goes to the instance's provider only", async () 
 		expect(asked[0].authorization).toBe("Bearer org-key");
 	} finally {
 		delete process.env.AI_API_KEY;
+		delete process.env.AI_API_URL;
+	}
+}, 30_000);
+
+test("P26 an organization's AI provider is asked at a public address only", async () => {
+	const refused = { status: 502, text: "AI provider request failed" };
+	const allow = "KANEO_ALLOW_PRIVATE_WEBHOOK_DESTINATIONS";
+	reply = { message: "ok" };
+	const moved = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: () => Response.redirect(`${provider}/chat/completions`, 307),
+	});
+	try {
+		await connect();
+		delete process.env[allow];
+		expect(await chat("member")).toMatchObject(refused);
+		expect(asked).toEqual([]);
+		// The platform's own provider may be internal.
+		process.env.AI_API_URL = provider;
+		expect((await chat("member")).status).toBe(200);
+		process.env.AI_API_URL = "http://127.0.0.1:9/v1";
+		expect(await chat("member")).toMatchObject(refused);
+		// So may another one, when the platform's owner allows it.
+		process.env[allow] = "true";
+		expect((await chat("member")).status).toBe(200);
+		expect(asked).toHaveLength(2);
+		// It does not send the request on.
+		await pg`UPDATE organization SET ai_provider_base_url = ${moved.url.origin} WHERE id = 'o1'`;
+		expect(await chat("member")).toMatchObject(refused);
+		expect(asked).toHaveLength(2);
+	} finally {
+		moved.stop(true);
+		process.env[allow] = "true";
 		delete process.env.AI_API_URL;
 	}
 }, 30_000);

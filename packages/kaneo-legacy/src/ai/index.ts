@@ -12,6 +12,7 @@ import {
 } from "../resource-access";
 import createTask from "../task/controllers/create-task";
 import updateTaskAssignee from "../task/controllers/update-task-assignee";
+import { fetchPublic } from "../utils/assert-public-destination";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { hasOrganizationPermission } from "../utils/require-organization-permission";
 import { decryptAiSecret, encryptAiSecret } from "./secrets";
@@ -52,6 +53,8 @@ type Variables = {
   organizationId: string;
   apiKey?: { id: string };
 };
+
+const PROVIDER_TIMEOUT_MS = 300_000;
 
 type ProviderConfig = {
   apiKey: string;
@@ -234,7 +237,8 @@ async function callProvider(
   tokenLimit: number,
   provider: ProviderConfig,
 ) {
-  const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+  const url = `${provider.baseUrl}/chat/completions`;
+  const request = {
     method: "POST",
     headers: {
       Authorization: `Bearer ${provider.apiKey}`,
@@ -255,7 +259,22 @@ async function callProvider(
         { role: "user", content: message },
       ],
     }),
-  });
+  };
+  // The platform's owner chose the instance's address, and it may be internal.
+  const response =
+    provider.baseUrl === instanceUrl()
+      ? await fetch(url, request)
+      : await fetchPublic(
+          url,
+          "AI provider",
+          request,
+          PROVIDER_TIMEOUT_MS,
+        ).catch((cause) => {
+          throw new HTTPException(502, {
+            message: "AI provider request failed",
+            cause,
+          });
+        });
   if (!response.ok) {
     throw new HTTPException(502, { message: "AI provider request failed" });
   }

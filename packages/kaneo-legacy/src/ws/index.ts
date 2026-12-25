@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import type { WSContext } from "hono/ws";
 import { subscribeToEvent } from "../events";
 import { isRedisConfigured } from "../redis";
@@ -13,6 +14,8 @@ type BoardConnection = {
   ws: WSContext;
   userId: string;
   initiatorId: string;
+  /** Asks again what was asked when the socket opened, and throws the same. */
+  authorize?: () => Promise<void>;
 };
 
 type UserConnection = {
@@ -81,6 +84,30 @@ const boardBroadcastTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 
 let adapter: BroadcastAdapter | null = null;
 
+/** Access ends in many ways, and not all of them tell: a grant or a team that
+ * changes, a membership, a session, a key. So each open socket is asked about. */
+const ACCESS_CHECK_INTERVAL_MS = 60_000;
+let accessCheck: ReturnType<typeof setInterval> | null = null;
+
+/** Closes the board sockets whose access has ended. */
+export async function closeEndedConnections() {
+  for (const [boardId, connections] of [...boardConnections]) {
+    for (const conn of [...connections]) {
+      try {
+        await conn.authorize?.();
+      } catch (error) {
+        // A failure is not an answer: the next round asks again.
+        if (!(error instanceof HTTPException) || error.status >= 500) {
+          console.error("Failed to check a board socket's access:", error);
+          continue;
+        }
+        removeConnection(boardId, conn);
+        conn.ws.close(1008, "Access ended");
+      }
+    }
+  }
+}
+
 // --- Subscribe to incoming broadcasts and deliver to local connections ---
 export async function initializeWebSocketAdapter() {
   if (adapter) return;
@@ -103,10 +130,21 @@ export async function initializeWebSocketAdapter() {
   }
 
   adapter = nextAdapter;
+  let checking = false;
+  accessCheck = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    await closeEndedConnections().finally(() => {
+      checking = false;
+    });
+  }, ACCESS_CHECK_INTERVAL_MS);
+  accessCheck.unref?.();
   console.log(`📡 WebSockets Initialized using: "${adapter.constructor.name}"`);
 }
 
 export async function shutdownWebSocketAdapter() {
+  if (accessCheck) clearInterval(accessCheck);
+  accessCheck = null;
   const pendingQueues = [...boardBroadcastQueues.entries()];
 
   for (const timeout of boardBroadcastTimeouts.values()) {
@@ -157,11 +195,12 @@ export function addConnection(
   ws: WSContext,
   userId: string,
   initiatorId: string,
+  authorize?: () => Promise<void>,
 ) {
   if (!boardConnections.has(boardId)) {
     boardConnections.set(boardId, new Set());
   }
-  const conn: BoardConnection = { ws, userId, initiatorId };
+  const conn: BoardConnection = { ws, userId, initiatorId, authorize };
   const connections = boardConnections.get(boardId);
   if (!connections) throw new Error("Board connection set was not initialized");
   connections.add(conn);

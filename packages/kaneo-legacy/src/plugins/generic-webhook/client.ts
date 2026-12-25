@@ -1,17 +1,13 @@
 import { createHmac } from "node:crypto";
-import { assertPublicWebhookDestination } from "./config";
+import { fetchPublic } from "../../utils/assert-public-destination";
 
 type GenericWebhookPayload = Record<string, unknown>;
-
-const GENERIC_WEBHOOK_TIMEOUT_MS = 10_000;
 
 export async function postToGenericWebhook(
   webhookUrl: string,
   payload: GenericWebhookPayload,
   secret?: string,
 ): Promise<void> {
-  await assertPublicWebhookDestination(webhookUrl);
-
   const body = JSON.stringify(payload);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -23,35 +19,16 @@ export async function postToGenericWebhook(
       .digest("hex");
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(
-    () => controller.abort(),
-    GENERIC_WEBHOOK_TIMEOUT_MS,
-  );
+  const response = await fetchPublic(webhookUrl, "Generic webhook", {
+    method: "POST",
+    headers,
+    body,
+  });
 
-  try {
-    const response = await fetch(webhookUrl, {
-      method: "POST",
-      headers,
-      body,
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Generic webhook request failed (${response.status}): ${errorText}`,
-      );
-    }
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(
-        `Generic webhook request timed out after ${GENERIC_WEBHOOK_TIMEOUT_MS}ms`,
-      );
-    }
-
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(
+      `Generic webhook request failed (${response.status}): ${errorText}`,
+    );
   }
 }

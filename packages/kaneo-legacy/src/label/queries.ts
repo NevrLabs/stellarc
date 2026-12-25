@@ -1,6 +1,9 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
+import { HTTPException } from "hono/http-exception";
 import { LABEL, type LabelRow, now } from "../../../kaneo/src/rows";
+import { runSql } from "../database/effect-sql";
+import { mayEditBoard } from "../repo/board-access";
 
 // `LABEL` is a constant, so `sql.literal` may take it: nothing of a request is
 // in it.
@@ -37,3 +40,18 @@ export const findTask = (taskId: string) =>
       FROM task JOIN board ON task.board_id = board.id
       WHERE task.id = ${taskId} LIMIT 1`,
   );
+
+/** The task whose label changes, for who may edit its board. */
+export async function requireEditableTask(taskId: string, userId: string) {
+  const [task] = await runSql(findTask(taskId));
+  if (
+    !task ||
+    !(await mayEditBoard(
+      { userId, organizationId: task.organizationId },
+      task.boardId,
+    ))
+  ) {
+    throw new HTTPException(404, { message: "Task not found" });
+  }
+  return task;
+}

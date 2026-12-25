@@ -770,3 +770,103 @@ test("K11 a database connection that is lost between two queries of a transactio
 	client.release(true);
 	expect((await getDatabasePool().query("SELECT 1 AS n")).rows[0].n).toBe(1);
 }, 30_000);
+
+test("K12 native ≡ legacy: a label needs its task's board, a default assignee the organization", async () => {
+	await pg`INSERT INTO board (id, name, slug, organization_id, org_privilege)
+		VALUES ('k-look', 'look', 'k-look', ${org}, 'view'), ('k-hidden', 'hidden', 'k-hidden', ${org}, 'none'),
+			('k-open', 'open', 'k-open', ${org}, 'edit')`;
+	await pg`INSERT INTO task (id, board_id, title, number, status)
+		VALUES ('k-tl', 'k-look', 'l', 1, 'to-do'), ('k-th', 'k-hidden', 'h', 1, 'to-do'), ('k-to', 'k-open', 'o', 1, 'to-do')`;
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		VALUES ('k-ll', 'l', '#1', 'k-tl', ${org}), ('k-lh', 'h', '#1', 'k-th', ${org}), ('k-lo', 'o', '#1', NULL, ${org})`;
+	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('k-org', 'K', 'k-org', now())`;
+	await pg`INSERT INTO team (id, name, organization_id, created_at) VALUES ('k-team', 'T', 'k-org', now())`;
+	const answers = (
+		cookie: string,
+		method: string,
+		path: string,
+		body?: object,
+	) =>
+		Promise.all(
+			[nativeBase, legacyBase].map(async (base) => {
+				const res = await fetch(`${base}/api${path}`, {
+					method,
+					headers: { ...json, cookie },
+					body: body && JSON.stringify(body),
+				});
+				return [res.status, (await res.text()).includes("not")];
+			}),
+		);
+	const rows = () =>
+		pg`SELECT id, name, color, task_id FROM label WHERE organization_id = ${org} ORDER BY id`;
+	const before = await rows();
+	for (const [task, label] of [
+		["k-tl", "k-ll"],
+		["k-th", "k-lh"],
+	])
+		for (const [method, path, body] of [
+			[
+				"POST",
+				"/label",
+				{ name: "n", color: "#2", organizationId: org, taskId: task },
+			],
+			["PUT", "/label/k-lo/task", { taskId: task }],
+			["PUT", `/label/${label}/task`, { taskId: "k-to" }],
+			["DELETE", `/label/${label}/task`, undefined],
+			["PUT", `/label/${label}`, { name: "n", color: "#2" }],
+			["DELETE", `/label/${label}`, undefined],
+		] as const)
+			expect(
+				[method, path, await answers(memberCookie, method, path, body)],
+				task,
+			).toEqual([
+				method,
+				path,
+				[
+					[404, true],
+					[404, true],
+				],
+			]);
+	expect(await rows()).toEqual(before);
+	const [stranger] =
+		await pg`INSERT INTO "user" (id, name, email, email_verified)
+		VALUES ('k-stranger', 'S', 'stranger@parity.test', true) RETURNING id`;
+	const settings = {
+		name: "open",
+		icon: "Box",
+		slug: "k-open",
+		description: "",
+		isPublic: false,
+	};
+	for (const target of [
+		{ defaultAssigneeId: stranger.id },
+		{ defaultAssigneeTeamId: "k-team" },
+	])
+		expect(
+			await answers(adminCookie, "PUT", "/board/k-open", {
+				...settings,
+				...target,
+			}),
+		).toEqual([
+			[400, true],
+			[400, true],
+		]);
+	const [open] =
+		await pg`SELECT default_assignee_id, default_assignee_team_id FROM board WHERE id = 'k-open'`;
+	expect(Object.values(open)).toEqual([null, null]);
+	// Who may, still may.
+	expect(
+		await answers(adminCookie, "PUT", "/board/k-open", {
+			...settings,
+			defaultAssigneeId: memberId,
+		}),
+	).toEqual([
+		[200, false],
+		[200, false],
+	]);
+	const change = { name: "h2", color: "#2" };
+	expect(await answers(adminCookie, "PUT", "/label/k-lh", change)).toEqual([
+		[200, false],
+		[200, false],
+	]);
+}, 30_000);

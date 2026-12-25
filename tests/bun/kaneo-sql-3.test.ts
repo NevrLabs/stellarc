@@ -1547,3 +1547,93 @@ test("S22 what somebody else changed in the meantime counts", async () => {
 	expect([labelled.status, labelled.body.updatedCount]).toEqual([200, 0]);
 	expect(await pg`SELECT 1 FROM label WHERE task_id = 'm4'`).toHaveLength(1);
 });
+
+test("S23 a board shows nothing of a repository that the reader may not see", async () => {
+	await pg.unsafe(`
+		INSERT INTO repo (id, organization_id, provider, owner, name, url, org_privilege, is_private) VALUES
+			('r-hid', 'o1', 'github', 'acme', 'hush', 'https://g.test/acme/hush', 'none', false),
+			('r-prv', 'o1', 'github', 'acme', 'own', 'https://g.test/acme/own/', NULL, true),
+			('r-far', 'o2', 'github', 'far', 'far', 'https://g.test/far/far', NULL, false);
+		INSERT INTO repo_issue (id, repo_id, number, title, state, url) VALUES
+			('ri-hid', 'r-hid', 1, 'Hushed', 'open', 'https://g.test/acme/hush/issues/1'),
+			('ri-far', 'r-far', 1, 'Far', 'open', 'https://g.test/far/far/issues/1');
+		INSERT INTO repo_pull_request (id, repo_id, number, title, state, url) VALUES
+			('rp-hid', 'r-hid', 2, 'Hushed too', 'open', 'https://g.test/acme/hush/pull/2');
+	`);
+	for (const task of ["t-vis", "t-pub"])
+		await pg.unsafe(`
+			INSERT INTO task_repo_item_link (id, task_id, repo_issue_id, repo_pull_request_id) VALUES
+				('i-hid', '${task}', 'ri-hid', NULL), ('p-hid', '${task}', NULL, 'rp-hid'),
+				('i-far', '${task}', 'ri-far', NULL), ('i-app', '${task}', 'ri1', NULL);
+			INSERT INTO external_link (id, task_id, resource_type, external_id, url, title) VALUES
+				('e-hid', '${task}', 'issue', '1', 'https://G.test/acme/Hush/issues/1', 'Hushed'),
+				('e-prv', '${task}', 'pull_request', '3', 'https://g.test/acme/own/pull/3', 'Private'),
+				('e-near', '${task}', 'issue', '4', 'https://g.test/acme/hush-hush/issues/4', 'Another'),
+				('e-hand', '${task}', 'link', 'x', 'https://g.test/acme/hush/wiki', 'By hand');
+			UPDATE external_link SET id = id || '-${task}' WHERE task_id = '${task}';
+			UPDATE task_repo_item_link SET id = id || '-${task}' WHERE task_id = '${task}';
+		`);
+	const shown = async (who: Who, path: string) => {
+		const { body } = await call(who, "GET", path);
+		const tasks = (body.data ?? body).columns.flatMap(
+			(column: { tasks: unknown[] }) => column.tasks,
+		) as Array<Record<"repoLinks" | "externalLinks", Array<{ id: string }>>>;
+		return tasks
+			.flatMap((task) => [...task.repoLinks, ...task.externalLinks])
+			.map((link) => link.id.replace(/-t-(vis|pub)$/, ""))
+			.sort();
+	};
+	const board = "/task/tasks/b-vis";
+	const all = ["e-hand", "e-hid", "e-near", "e-prv", "i-app", "i-hid", "p-hid"];
+	expect(await shown("own", board)).toEqual(all);
+	expect(await shown("view", board)).toEqual(
+		all.filter((id) => !id.endsWith("-hid")),
+	);
+	// Nobody signed in for the public board: a private repository is not theirs.
+	expect(await shown("none", "/public-board/b-pub")).toEqual([
+		"e-hand",
+		"e-near",
+		"i-app",
+	]);
+	// A repository that follows its organization is hidden with it, and with 'r1'
+	// here all that is at its host.
+	await pg`UPDATE organization SET default_resource_privilege = 'none' WHERE id = 'o1'`;
+	expect(await shown("none", "/public-board/b-pub")).toEqual(["e-hand"]);
+	await pg`UPDATE organization SET default_resource_privilege = 'manage' WHERE id = 'o1'`;
+	await pg`DELETE FROM external_link WHERE id LIKE 'e-%'`;
+	await pg`DELETE FROM repo WHERE id IN ('r-hid', 'r-prv', 'r-far')`;
+	await pg`DELETE FROM task_repo_item_link WHERE id LIKE 'i-%'`;
+});
+
+test("S24 a public board says nothing of its flags", async () => {
+	await pg`INSERT INTO flag_type (id, board_id, name) VALUES ('ft-pub', 'b-pub', 'Blocked')`;
+	await pg`INSERT INTO task_flag (id, task_id, flag_type_id, flagged_by, target_user_id, note)
+		VALUES ('fl-pub', 't-pub', 'ft-pub', 'u-own', 'u-mem', 'between us')`;
+	const flags = (body: {
+		columns: Array<{ tasks: Array<{ flags: Array<{ note: string }> }> }>;
+	}) => body.columns.flatMap((c) => c.tasks).flatMap((t) => t.flags);
+	const inside = await call("mem", "GET", "/task/tasks/b-pub");
+	expect(flags(inside.body.data).map((f) => f.note)).toEqual(["between us"]);
+	const outside = await call("none", "GET", "/public-board/b-pub");
+	expect(outside.status).toBe(200);
+	expect(flags(outside.body)).toEqual([]);
+	await pg`DELETE FROM flag_type WHERE id = 'ft-pub'`;
+});
+
+test("S25 a new task goes to the board's default assignee only while they belong to the organization", async () => {
+	const assigned = async (user: string | null, team: string | null) => {
+		await pg`UPDATE board SET default_assignee_id = ${user}, default_assignee_team_id = ${team} WHERE id = 'b-def'`;
+		const { status, body } = await call("own", "POST", "/task/b-def", {
+			title: "by default",
+			description: "",
+			priority: "low",
+			status: "to-do",
+		});
+		return [status, body.userId, body.teamId, body.assigneeName];
+	};
+	expect(await assigned("u-mem", null)).toEqual([200, "u-mem", null, "Ben"]);
+	expect(await assigned(null, "tm1")).toEqual([200, null, "tm1", undefined]);
+	expect(await assigned("u-out", null)).toEqual([200, null, null, undefined]);
+	expect(await assigned(null, "tm2")).toEqual([200, null, null, undefined]);
+	await pg`UPDATE board SET default_assignee_id = 'u-mem', default_assignee_team_id = NULL WHERE id = 'b-def'`;
+});

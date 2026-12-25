@@ -6,7 +6,7 @@ import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { removeLabelFromGitea } from "../../plugins/gitea/utils/sync-label-to-gitea";
 import { removeLabelFromGitHub } from "../../plugins/github/utils/sync-label-to-github";
-import { findLabel, findTask, removeLabel } from "../queries";
+import { findLabel, removeLabel, requireEditableTask } from "../queries";
 
 async function deleteLabel(id: string, userId: string) {
   const [label] = await runSql(findLabel(id));
@@ -19,13 +19,7 @@ async function deleteLabel(id: string, userId: string) {
 
   if (label.taskId) {
     // Task-level label: fetch task, delete with event + GitHub sync
-    const [task] = await runSql(findTask(label.taskId));
-
-    if (!task) {
-      throw new HTTPException(404, {
-        message: "Task not found",
-      });
-    }
+    const task = await requireEditableTask(label.taskId, userId);
 
     const [deletedLabel] = await runSql(removeLabel(id));
 

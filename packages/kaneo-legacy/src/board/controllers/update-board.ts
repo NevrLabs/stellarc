@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
+import { findAssigneeName } from "../../task/controllers/find-assignee-name";
 import { findBoard } from "../queries";
 
 async function updateBoard(
@@ -30,6 +31,12 @@ async function updateBoard(
         "Board doesn't exist or doesn't belong to the specified organization",
     });
   }
+
+  await findAssigneeName({
+    userId: defaultAssigneeId,
+    teamId: defaultAssigneeTeamId,
+    organizationId,
+  });
 
   const [updatedOrganization] = await runSql(
     Effect.flatMap(

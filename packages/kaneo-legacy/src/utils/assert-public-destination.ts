@@ -112,3 +112,39 @@ export async function assertPublicDestination(
     throw new Error(`${label} destination resolves to a non-routable address`);
   }
 }
+
+const FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Sends a request to an address that somebody entered. It must be public, and
+ * no redirect is followed: that would lead to an address nobody checked.
+ */
+export async function fetchPublic(
+  url: string,
+  label: string,
+  init: RequestInit,
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  await assertPublicDestination(url, label);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new Error(`${label} request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(
+      `${label} request was redirected (HTTP ${response.status})`,
+    );
+  }
+  return response;
+}

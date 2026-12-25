@@ -103,6 +103,34 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 			sql<BoardRow>`UPDATE board SET archived_at = ${PgTypes.timestamp(at)}
 				WHERE id = ${id} RETURNING ${board}`.pipe(Effect.map(([b]) => b));
 
+		/** A board's default assignee is a member or a team of its organization. */
+		const requireOfOrganization = Effect.fn("Boards.requireOfOrganization")(
+			function* (
+				organizationId: string,
+				userId: string | null | undefined,
+				teamId: string | null | undefined,
+			) {
+				if (
+					userId &&
+					!(yield* sql`SELECT 1 FROM organization_member
+						WHERE organization_id = ${organizationId} AND user_id = ${userId}
+						LIMIT 1`).length
+				)
+					return yield* new BadRequest({
+						message: "User does not belong to the organization",
+					});
+				if (
+					teamId &&
+					!(yield* sql`SELECT 1 FROM team
+						WHERE organization_id = ${organizationId} AND id = ${teamId}
+						LIMIT 1`).length
+				)
+					return yield* new BadRequest({
+						message: "Team does not belong to the organization",
+					});
+			},
+		);
+
 		return h
 			.handle(
 				"list",
@@ -209,6 +237,11 @@ export const BoardsLive = HttpApiBuilder.group(KaneoApi, "boards", (h) =>
 							message:
 								"Board doesn't exist or doesn't belong to the specified organization",
 						});
+					yield* requireOfOrganization(
+						organizationId,
+						payload.defaultAssigneeId,
+						payload.defaultAssigneeTeamId,
+					);
 					const [updated] = yield* sql<BoardRow>`UPDATE board SET ${sql.update({
 						name: payload.name,
 						icon: payload.icon,

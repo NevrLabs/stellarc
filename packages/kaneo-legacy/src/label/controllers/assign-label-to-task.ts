@@ -9,7 +9,12 @@ import {
   removeLabelFromGitHub,
   syncLabelToGitHub,
 } from "../../plugins/github/utils/sync-label-to-github";
-import { findLabel, findTask, setLabelTask } from "../queries";
+import {
+  findLabel,
+  findTask,
+  requireEditableTask,
+  setLabelTask,
+} from "../queries";
 
 async function assignLabelToTask(id: string, taskId: string, userId: string) {
   const [label] = await runSql(findLabel(id));
@@ -32,6 +37,11 @@ async function assignLabelToTask(id: string, taskId: string, userId: string) {
     throw new HTTPException(400, {
       message: "Label and task must belong to the same organization",
     });
+  }
+
+  await requireEditableTask(taskId, userId);
+  if (label.taskId && label.taskId !== taskId) {
+    await requireEditableTask(label.taskId, userId);
   }
 
   const [updatedLabel] = await runSql(setLabelTask(id, taskId));

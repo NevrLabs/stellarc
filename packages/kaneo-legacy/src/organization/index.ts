@@ -74,7 +74,10 @@ const organization = new Hono<{
     validator("param", v.object({ organizationId: v.string() })),
     organizationAccess.fromParam("organizationId"),
     async (c) => {
-      const inventory = await listIdentityAliases(c.get("organizationId"));
+      const inventory = await listIdentityAliases(
+        c.get("organizationId"),
+        c.get("userId"),
+      );
       if (!inventory) {
         throw new HTTPException(404, { message: "Organization not found" });
       }

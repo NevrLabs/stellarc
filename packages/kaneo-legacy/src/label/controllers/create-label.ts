@@ -7,7 +7,7 @@ import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { syncLabelToGitea } from "../../plugins/gitea/utils/sync-label-to-gitea";
 import { syncLabelToGitHub } from "../../plugins/github/utils/sync-label-to-github";
-import { findTask } from "../queries";
+import { requireEditableTask } from "../queries";
 
 async function createLabel(
   name: string,
@@ -17,13 +17,7 @@ async function createLabel(
   userId: string,
 ) {
   if (taskId) {
-    const [task] = await runSql(findTask(taskId));
-
-    if (!task) {
-      throw new HTTPException(404, {
-        message: "Task not found",
-      });
-    }
+    const task = await requireEditableTask(taskId, userId);
 
     if (task.organizationId !== organizationId) {
       throw new HTTPException(404, {

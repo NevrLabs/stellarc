@@ -43,6 +43,7 @@ async function createTask({
 
   await assertValidTaskStatus(resolvedStatus, boardId);
 
+  // The default only while it belongs to the organization: who left gets nothing.
   const [board] = await runSql(
     Effect.flatMap(
       SqlClient,
@@ -50,10 +51,16 @@ async function createTask({
         organizationId: string;
         defaultAssigneeId: string | null;
         defaultAssigneeTeamId: string | null;
-      }>`SELECT organization_id AS "organizationId",
-          default_assignee_id AS "defaultAssigneeId",
-          default_assignee_team_id AS "defaultAssigneeTeamId"
-        FROM board WHERE id = ${boardId} LIMIT 1`,
+      }>`SELECT board.organization_id AS "organizationId",
+          member.user_id AS "defaultAssigneeId",
+          team.id AS "defaultAssigneeTeamId"
+        FROM board
+          LEFT JOIN organization_member member
+            ON member.organization_id = board.organization_id
+              AND member.user_id = board.default_assignee_id
+          LEFT JOIN team ON team.organization_id = board.organization_id
+            AND team.id = board.default_assignee_team_id
+        WHERE board.id = ${boardId} LIMIT 1`,
     ),
   );
   if (!board) {

@@ -206,7 +206,7 @@ const label = new Hono<{
     async (c) => {
       const { id } = c.req.valid("param");
       const { name, color } = c.req.valid("json");
-      const label = await updateLabel(id, name, color);
+      const label = await updateLabel(id, name, color, c.get("userId"));
       return c.json(label);
     },
   )

@@ -828,19 +828,20 @@ export function createApp() {
     upgradeWebSocket(async (c) => {
       const boardId = c.req.param("boardId");
 
-      try {
-        await authenticateApiRequest(c);
-      } catch (error) {
-        if (error instanceof HTTPException) {
-          throw error;
+      const authorize = async () => {
+        try {
+          await authenticateApiRequest(c);
+        } catch (error) {
+          if (error instanceof HTTPException) {
+            throw error;
+          }
+          console.error("API authentication failed:", error);
+          throw new HTTPException(500, { message: "Internal Server Error" });
         }
-        console.error("API authentication failed:", error);
-        throw new HTTPException(500, { message: "Internal Server Error" });
-      }
 
-      const userId = c.get("userId");
+        if (!boardId) return;
 
-      if (boardId) {
+        const userId = c.get("userId");
         const [board] = await runSql(
           Effect.flatMap(SqlClient, (sql) =>
             decided(
@@ -855,7 +856,11 @@ export function createApp() {
           throw new HTTPException(401, { message: "Unauthorized" });
         }
 
-        await validateOrganizationAccess(userId, board.organizationId);
+        await validateOrganizationAccess(
+          userId,
+          board.organizationId,
+          c.get("apiKey")?.id,
+        );
         const privilege = await getResourcePrivilege({
           organizationId: board.organizationId,
           resourceType: "board",
@@ -865,8 +870,10 @@ export function createApp() {
         if (!privilegeAllows(privilege, "view")) {
           throw new HTTPException(404, { message: "Board not found" });
         }
-      }
+      };
+      await authorize();
 
+      const userId = c.get("userId");
       const windowId = c.req.query("windowId");
       const initiatorId = windowId ? `${userId}:${windowId}` : userId;
       let conn: ReturnType<typeof addConnection> | null = null;
@@ -874,7 +881,13 @@ export function createApp() {
       return {
         onOpen(_evt, ws) {
           if (boardId) {
-            conn = addConnection(boardId, ws, userId, initiatorId);
+            conn = addConnection(
+              boardId,
+              ws,
+              userId,
+              initiatorId,
+              authorize,
+            );
           }
         },
         onMessage(evt) {

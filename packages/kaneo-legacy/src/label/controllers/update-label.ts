@@ -3,9 +3,17 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { LABEL, type LabelRow, now } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
-import { findLabel } from "../queries";
+import { findLabel, requireEditableTask } from "../queries";
 
-async function updateLabel(id: string, name: string, color: string) {
+async function updateLabel(
+  id: string,
+  name: string,
+  color: string,
+  userId: string,
+) {
+  const [current] = await runSql(findLabel(id));
+  if (current?.taskId) await requireEditableTask(current.taskId, userId);
+
   return runSql(
     Effect.gen(function* () {
       const sql = yield* SqlClient;

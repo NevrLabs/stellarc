@@ -8,6 +8,7 @@ import {
 	test,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
+import { websocket } from "hono/bun";
 import nodemailer from "nodemailer";
 import { disposablePostgres, quiet } from "../helpers/postgres";
 
@@ -123,6 +124,8 @@ const SECRETS: Record<string, string> = {
 };
 /** Urls that answer 500. */
 const broken = new Set<string>();
+/** Urls that send a request on to another. */
+const moved = new Map<string, string>();
 /** Happens while a message is on its way. */
 let whileSending: (() => Promise<unknown>) | undefined;
 const outbox = () => {
@@ -174,7 +177,10 @@ beforeAll(async () => {
 	});
 
 	const real = globalThis.fetch;
-	const fake = async (input: string | URL | Request, init?: RequestInit) => {
+	const fake = async (
+		input: string | URL | Request,
+		init?: RequestInit,
+	): Promise<Response> => {
 		const url = input instanceof Request ? input.url : String(input);
 		if (base && url.startsWith(base)) return real(input, init);
 		const {
@@ -202,6 +208,11 @@ beforeAll(async () => {
 			body,
 		});
 		await whileSending?.();
+		const to = moved.get(url);
+		if (to)
+			return init?.redirect === "manual"
+				? Response.redirect(to, 307)
+				: fake(to, init);
 		return broken.has(url)
 			? new Response("no", { status: 500 })
 			: Response.json({ ok: true });
@@ -257,6 +268,7 @@ afterAll(async () => {
 beforeEach(() => {
 	sent.length = 0;
 	broken.clear();
+	moved.clear();
 	whileSending = undefined;
 });
 
@@ -1911,4 +1923,191 @@ test("E7 a task that moved to another organization lets go of the old one's issu
 	await pg`DELETE FROM repo`;
 	await pg`DELETE FROM integration`;
 	await forget();
+});
+
+test("P5 what is sent to an address that somebody entered goes nowhere else", async () => {
+	await subscribe("mem");
+	const about = {
+		userId: "u-mem",
+		type: "task_comment",
+		eventData: { taskTitle: "alpha", commenterName: "Ann" },
+		resourceId: "t1",
+		resourceType: "task",
+	};
+	const urls = async () =>
+		sent
+			.splice(0)
+			.map((s) => s.url)
+			.filter((url) => !url.startsWith("mailto:"))
+			.sort();
+	await notify(about, 4);
+	const first = await urls();
+	expect(first).toHaveLength(3);
+	for (const url of first) moved.set(url, "http://inside.test/");
+	await notify(about, 4);
+	expect(await urls()).toEqual(first);
+	await unsubscribe();
+
+	await connect("in-moved", "b1", "generic-webhook", {
+		webhookUrl: "https://hook.test/moved",
+	});
+	moved.set("https://hook.test/moved", "http://inside.test/");
+	await (await load("plugins/registry.ts")).broadcastTaskCreated({
+		taskId: "t1",
+		boardId: "b1",
+		userId: "u-own",
+		title: "alpha",
+		description: "d",
+		priority: "low",
+		status: "to-do",
+		number: 1,
+	});
+	await settled();
+	expect(await urls()).toEqual(["https://hook.test/moved"]);
+	const [{ config }] =
+		await pg`SELECT config FROM integration WHERE id = 'in-moved'`;
+	expect(config).toContain("was redirected (HTTP 307)");
+	await pg`DELETE FROM integration`;
+
+	// The rule for a public address is one, when it is saved and when it is used.
+	const allow = "KANEO_ALLOW_PRIVATE_WEBHOOK_DESTINATIONS";
+	const { assertPublicWebhookDestination } = await load(
+		"plugins/generic-webhook/config.ts",
+	);
+	const { fetchPublic } = await load("utils/assert-public-destination.ts");
+	delete process.env[allow];
+	try {
+		for (const url of [
+			"http://127.0.0.1/",
+			"http://[::1]/",
+			"http://[::ffff:127.0.0.1]/",
+			"http://100.64.0.1/",
+		]) {
+			const refusal = "destination resolves to a non-routable address";
+			await expect(assertPublicWebhookDestination(url), url).rejects.toThrow(
+				refusal,
+			);
+			await expect(fetchPublic(url, "Test", {}), url).rejects.toThrow(refusal);
+		}
+	} finally {
+		process.env[allow] = "true";
+	}
+	expect(sent).toEqual([]);
+});
+
+test("X2 the links of a task show nothing of a repository that the reader may not see", async () => {
+	await pg.unsafe(`
+		INSERT INTO repo (id, organization_id, provider, owner, name, url, org_privilege)
+			VALUES ('r-hush', 'o1', 'github', 'acme', 'hush', 'https://g.test/acme/hush', 'none');
+		INSERT INTO external_link (id, task_id, resource_type, external_id, url, title) VALUES
+			('x1', 't2', 'issue', '7', 'https://g.test/acme/hush/issues/7', 'Seven'),
+			('x2', 't2', 'issue', '8', 'https://g.test/acme/app/issues/8', 'Eight');
+	`);
+	const titles = async (who: Who) =>
+		(await call(who, "GET", "/external-link/task/t2")).body
+			.map((link: { title: string }) => link.title)
+			.sort();
+	expect(await titles("own")).toEqual(["Eight", "Seven"]);
+	expect(await titles("mem")).toEqual(["Eight"]);
+	await pg`DELETE FROM external_link`;
+	await pg`DELETE FROM repo WHERE id = 'r-hush'`;
+});
+
+test("W2 a board's socket is for who may see the board, and closes when that ends", async () => {
+	const legacy = await load("index.ts");
+	const ws = await load("ws/index.ts");
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: (r, self) => legacy.default.fetch(r, self),
+		websocket,
+	});
+	const agent = (id: string, organizationId: string) =>
+		pg`INSERT INTO apikey (id, name, key, enabled, reference_id, metadata, created_at, updated_at)
+			VALUES (${id}, 'agent', ${createHash("sha256").update(id).digest("base64url")}, true, 'u-own',
+				${JSON.stringify({ type: "agent", organizationId })}, now(), now())`;
+	await agent("agent-one", "o1");
+	await agent("agent-two", "o2");
+	await pg`INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)
+		VALUES ('s-ends', 'session-that-ends', 'u-mem', now() + interval '2 days', now(), now())`;
+	/** How the socket was closed, once it was; `null` when it never opened. */
+	const open = (header: Record<string, string>, board = "b1") =>
+		new Promise<{ closed?: number } | null>((resolve) => {
+			const state: { closed?: number } = {};
+			const socket = new WebSocket(
+				`${server.url.origin.replace("http", "ws")}/api/ws/${board}`,
+				{ headers: header } as never,
+			);
+			let opened = false;
+			socket.onopen = () => {
+				opened = true;
+				resolve(state);
+			};
+			socket.onclose = (event) => {
+				state.closed = event.code;
+				if (!opened) resolve(null);
+			};
+		});
+	const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+	const as = (who: string, board?: string) =>
+		open(bearer(`session-token-of-${who}`), board);
+	try {
+		expect(await open({})).toBeNull();
+		expect(await as("out")).toBeNull();
+		expect(await as("mem", "b-hid")).toBeNull();
+		expect(await open({ "x-api-key": "agent-two" })).toBeNull();
+
+		const owner = await as("own");
+		const member = await as("mem");
+		const viewer = await as("view");
+		const key = await open({ "x-api-key": "agent-one" });
+		const session = await open(bearer("session-that-ends"));
+		const closed = async () => {
+			await ws.closeEndedConnections();
+			await Bun.sleep(100);
+			return [owner, member, viewer, key, session].map((s) => s?.closed);
+		};
+		const still = undefined;
+		expect(await closed()).toEqual([still, still, still, still, still]);
+		await pg`DELETE FROM session WHERE id = 's-ends'`;
+		expect(await closed()).toEqual([still, still, still, still, 1008]);
+		await pg`UPDATE apikey SET enabled = false WHERE id = 'agent-one'`;
+		expect(await closed()).toEqual([still, still, still, 1008, 1008]);
+		await pg`DELETE FROM organization_member WHERE id = 'om3'`;
+		expect(await closed()).toEqual([still, still, 1008, 1008, 1008]);
+
+		// The server asks by itself, every minute.
+		const every = spyOn(globalThis, "setInterval");
+		await ws.shutdownWebSocketAdapter();
+		await ws.initializeWebSocketAdapter();
+		const round = every.mock.calls.find(([, ms]) => ms === 60_000)?.[0];
+		every.mockRestore();
+		await pg`UPDATE board SET org_privilege = 'none' WHERE id = 'b1'`;
+		await (round as unknown as () => Promise<void>)();
+		await Bun.sleep(100);
+		expect([owner, member].map((s) => s?.closed)).toEqual([still, 1008]);
+
+		// A question that fails closes nothing.
+		let left = 0;
+		const conn = ws.addConnection(
+			"b1",
+			{ send: () => {}, close: () => left++ },
+			"u-own",
+			"u-own",
+			async () => {
+				throw new Error("no database");
+			},
+		);
+		const quietly = spyOn(console, "error").mockImplementation(() => {});
+		await ws.closeEndedConnections();
+		quietly.mockRestore();
+		expect(left).toBe(0);
+		ws.removeConnection("b1", conn);
+	} finally {
+		server.stop(true);
+		await pg`UPDATE board SET org_privilege = NULL WHERE id = 'b1'`;
+		await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
+			VALUES ('om3', 'o1', 'u-view', 'viewer', now()) ON CONFLICT DO NOTHING`;
+		await pg`DELETE FROM apikey WHERE id LIKE 'agent-%'`;
+	}
 });

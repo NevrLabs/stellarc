@@ -6,6 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
+import { shownOfRepos } from "../repo/board-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
@@ -119,13 +120,19 @@ const externalLink = new Hono<{
         ),
       );
 
-      const formattedLinks = links.map(({ integrationType, ...link }) => ({
-        ...link,
-        metadata: link.metadata ? JSON.parse(link.metadata) : null,
-        integration: integrationType
-          ? { id: link.integrationId, type: integrationType }
-          : null,
-      }));
+      const shown = await shownOfRepos(
+        c.get("organizationId"),
+        c.get("userId"),
+      );
+      const formattedLinks = links
+        .filter(shown.link)
+        .map(({ integrationType, ...link }) => ({
+          ...link,
+          metadata: link.metadata ? JSON.parse(link.metadata) : null,
+          integration: integrationType
+            ? { id: link.integrationId, type: integrationType }
+            : null,
+        }));
 
       return c.json(formattedLinks);
     },

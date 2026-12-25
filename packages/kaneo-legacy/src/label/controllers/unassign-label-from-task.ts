@@ -2,7 +2,7 @@ import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { removeLabelFromGitHub } from "../../plugins/github/utils/sync-label-to-github";
-import { findLabel, findTask, setLabelTask } from "../queries";
+import { findLabel, requireEditableTask, setLabelTask } from "../queries";
 
 async function unassignLabelFromTask(id: string, userId: string) {
   const [label] = await runSql(findLabel(id));
@@ -19,13 +19,7 @@ async function unassignLabelFromTask(id: string, userId: string) {
     });
   }
 
-  const [task] = await runSql(findTask(label.taskId));
-
-  if (!task) {
-    throw new HTTPException(404, {
-      message: "Task not found",
-    });
-  }
+  const task = await requireEditableTask(label.taskId, userId);
 
   const [updatedLabel] = await runSql(setLabelTask(id, null));
 

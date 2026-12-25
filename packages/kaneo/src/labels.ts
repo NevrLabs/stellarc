@@ -16,6 +16,7 @@ import {
 	DomainEvents,
 	detach,
 	NotFound,
+	privilegeAllows,
 	sqlDie,
 } from "./kernel";
 import { LABEL, type LabelRow, now } from "./rows";
@@ -52,6 +53,22 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					board.organization_id AS "organizationId"
 				FROM task JOIN board ON task.board_id = board.id
 				WHERE task.id = ${taskId} LIMIT 1`.pipe(Effect.map(([t]) => t));
+
+		/** The task whose label changes, for who may edit its board. */
+		const editableTask = Effect.fn("Labels.editableTask")(function* (
+			taskId: string,
+		) {
+			const task = yield* taskWithOrg(taskId);
+			if (
+				!task ||
+				!privilegeAllows(
+					yield* access.boardPrivilege(task.organizationId, task.boardId),
+					"edit",
+				)
+			)
+				return yield* new NotFound({ message: "Task not found" });
+			return task;
+		});
 
 		const emit = (event: string, data: unknown) =>
 			Effect.promise(() => ports.publish(event, data)).pipe(
@@ -91,8 +108,8 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					});
 					const { name, color, taskId } = payload;
 					if (taskId) {
-						const task = yield* taskWithOrg(taskId);
-						if (!task || task.organizationId !== organizationId)
+						const task = yield* editableTask(taskId);
+						if (task.organizationId !== organizationId)
 							return yield* new NotFound({ message: "Task not found" });
 						const [inserted] = yield* sql<LabelRow>`INSERT INTO label
 							(id, name, color, task_id, organization_id)
@@ -167,6 +184,9 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						return yield* new BadRequest({
 							message: "Label and task must belong to the same organization",
 						});
+					yield* editableTask(payload.taskId);
+					if (label.taskId && label.taskId !== payload.taskId)
+						yield* editableTask(label.taskId);
 					const [updated] = yield* setTask(path.id, payload.taskId);
 					yield* sync(payload.taskId, updated.name, updated.color);
 					yield* emit("task.label_assigned", {
@@ -197,8 +217,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 						return yield* new BadRequest({
 							message: "Label is not assigned to a task",
 						});
-					const task = yield* taskWithOrg(label.taskId);
-					if (!task) return yield* new NotFound({ message: "Task not found" });
+					const task = yield* editableTask(label.taskId);
 					const [updated] = yield* setTask(path.id, null);
 					yield* unsync(label.taskId, label.name, false);
 					yield* emit("task.label_unassigned", {
@@ -226,6 +245,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 							const label = yield* findLabel(path.id);
 							if (!label)
 								return yield* new NotFound({ message: "Label not found" });
+							if (label.taskId) yield* editableTask(label.taskId);
 							const [updated] = yield* sql<LabelRow>`UPDATE label
 								SET name = ${payload.name}, color = ${payload.color},
 									updated_at = ${now()}
@@ -255,9 +275,7 @@ export const LabelsLive = HttpApiBuilder.group(KaneoApi, "labels", (h) =>
 					if (!label)
 						return yield* new NotFound({ message: "Label not found" });
 					if (label.taskId) {
-						const task = yield* taskWithOrg(label.taskId);
-						if (!task)
-							return yield* new NotFound({ message: "Task not found" });
+						const task = yield* editableTask(label.taskId);
 						const [deleted] = yield* remove(path.id);
 						if (!deleted)
 							return yield* new NotFound({ message: "Label not found" });
