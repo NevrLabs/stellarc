@@ -461,7 +461,7 @@ session (7)
 verification (0)"
 `;
 
-exports[`E2 the company's own provider, and the teams that its claims name 1`] = `
+exports[`E2 the company's own provider: a new person, and the same one again 1`] = `
 "- POST /sign-in/social {"provider":"custom","callbackURL":"http://localhost:5273/done"}
   200 {"url":"https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…
   cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
@@ -478,17 +478,11 @@ exports[`E2 the company's own provider, and the teams that its claims name 1`] =
   cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
   cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
   cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
-team_member (0)
-team_member (1)
-  {"id":"<id 1>","team_id":"dev","user_id":"<id 2>","created_at":"<now>"}
-account (3)
-  {"id":"<id 3>","account_id":"idp-5","provider_id":"custom","user_id":"<id 2>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
-  {"id":"a-boss","account_id":"1","provider_id":"custom","user_id":"boss","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
-  {"id":"a-google","account_id":"1","provider_id":"google","user_id":"<id 2>","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
-team_member (0)
+account (1)
+  {"id":"<id 1>","account_id":"idp-5","provider_id":"custom","user_id":"<id 2>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
 session (2)
-  {"id":"<id 4>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
-  {"id":"<id 6>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 7>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+  {"id":"<id 3>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 4>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 5>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
 `;
 
 exports[`F1 organizations: made by the instance admin, seen and changed by their own 1`] = `

@@ -8,6 +8,7 @@ async function getIdToken(userId: string) {
       SqlClient,
       (sql) => sql<{ idToken: string | null }>`SELECT id_token AS "idToken"
         FROM account WHERE user_id = ${userId} AND provider_id = 'custom'
+        ORDER BY updated_at DESC
         LIMIT 1`,
     ),
   );

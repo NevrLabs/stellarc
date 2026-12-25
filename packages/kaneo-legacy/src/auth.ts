@@ -39,7 +39,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { getDatabasePool } from "./database";
 import { runSql } from "./database/effect-sql";
 import { publishEvent } from "./events";
-import { decodeJwtPayload, syncOidcTeams } from "./oidc-team-sync/service";
+import { syncOidcTeams } from "./oidc-team-sync/service";
 import { checkOrganizationName } from "./utils/check-organization-name";
 import {
   checkRegistrationAllowed,
@@ -923,26 +923,24 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
-      if (
-        ctx.path === "/oauth2/callback/custom" ||
-        ctx.path === "/callback/custom"
-      ) {
+      // `path` is the route's template, never the address that was asked for.
+      // An app that holds an ID token already signs in without the callback.
+      const provider =
+        ctx.path === "/callback/:id"
+          ? ctx.params?.id
+          : ctx.path === "/sign-in/social" && ctx.body?.provider;
+      if (provider === "custom") {
         const newSession = ctx.context.newSession;
         if (newSession) {
-          const [account] = await runSql(
-            Effect.flatMap(
-              SqlClient,
-              (sql) => sql<{ idToken: string | null }>`
-                SELECT id_token AS "idToken" FROM account
-                WHERE user_id = ${newSession.user.id}
-                  AND provider_id = 'custom'
-                LIMIT 1`,
-            ),
-          );
-          const claims = account?.idToken
-            ? decodeJwtPayload(account.idToken)
-            : null;
-          if (claims) await syncOidcTeams(newSession.user.id, claims);
+          try {
+            await syncOidcTeams(newSession.user.id);
+          } catch (error) {
+            // Nobody gets in, so nothing of the sign-in may stay either.
+            await ctx.context.internalAdapter.deleteSession(
+              newSession.session.token,
+            );
+            throw error;
+          }
         }
       }
       if (ctx.path.startsWith("/sign-up") || ctx.path.startsWith("/sign-in")) {
