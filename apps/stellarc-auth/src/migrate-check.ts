@@ -7,6 +7,7 @@ import { authApps } from "./apps";
 import { Refused } from "./area";
 import { areas } from "./areas";
 import {
+	auditFaults,
 	build,
 	callback,
 	check,
@@ -732,6 +733,7 @@ await check(async () => {
 					),
 					0,
 				);
+				assert.deepEqual(await auditFaults(fresh), [], "its audit trail");
 			} finally {
 				await fresh.end();
 				await freshDb.close();

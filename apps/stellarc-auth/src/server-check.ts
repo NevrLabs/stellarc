@@ -16,6 +16,7 @@ import {
 	cookie,
 	env,
 	expect,
+	fixtureKinds,
 	grantAlice,
 	json,
 	live,
@@ -420,13 +421,18 @@ await check(async () => {
 				method: "GET",
 				path: "/v1/claims",
 				deny: "claims.deny",
-				about: () => ({ actor: "owner-user", subject: "claims", org: "acme" }),
+				about: () => ({
+					actor: "owner-user",
+					subject: "org:acme",
+					org: "acme",
+				}),
 				caller: "person",
 				answer: async () => new Response(),
 			},
 		],
 	} as Area;
 	(areas as Area[]).push(claiming);
+	fixtureKinds.add("claims.deny").add("fixture.deny");
 	try {
 		const app = await build();
 		const answer = await app.handler(new Request(`${origin}/v1/claims`));
@@ -438,8 +444,8 @@ await check(async () => {
 			{ ...row },
 			{
 				actor: "anonymous",
-				subject: "claims",
-				detail: { reason: "cross_site_refused", org: "acme" },
+				subject: "org:acme",
+				detail: { reason: "cross_site_refused", asked_org: "acme" },
 			},
 		);
 	} finally {

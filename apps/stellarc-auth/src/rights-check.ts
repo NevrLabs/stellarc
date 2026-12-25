@@ -145,8 +145,8 @@ await check(async () => {
 				`auth_opened EXECUTE is held by ${roleName}`,
 			],
 			[
-				"GRANT USAGE ON SEQUENCE auth_audit_id_seq TO stranger",
-				"auth_audit_id_seq USAGE is held by stranger",
+				"CREATE SEQUENCE counter; GRANT USAGE ON SEQUENCE counter TO stranger",
+				"counter USAGE is held by stranger",
 			],
 			[
 				"GRANT CREATE ON SCHEMA public TO stranger",
@@ -175,6 +175,7 @@ await check(async () => {
 		}
 		assert.deepEqual(await given("stranger"), []);
 		await owner`DROP FUNCTION auth_opened()`;
+		await owner`DROP SEQUENCE counter`;
 		// Refused if it still held anything.
 		await owner.unsafe(`DROP ROLE "Odd ""one"""`);
 		const [open] =
@@ -307,6 +308,17 @@ await check(async () => {
 				`${watch}; CREATE TRIGGER session_watch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION session_watch()`,
 				"DROP FUNCTION session_watch() CASCADE",
 				'CREATE TRIGGER session_watch BEFORE UPDATE ON public."user"',
+			],
+			// Or that another trigger has too, on a table whose name also fits.
+			[
+				`RESET ROLE; GRANT TRIGGER ON auth_agent TO stranger;
+				CREATE FUNCTION auth_agent_role_see() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
+				CREATE TRIGGER auth_agent_role_see BEFORE UPDATE ON auth_agent_role FOR EACH ROW EXECUTE FUNCTION auth_agent_role_see();
+				SET ROLE stranger;
+				CREATE TRIGGER auth_agent_role_see BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_role_see();
+				RESET ROLE; REVOKE TRIGGER ON auth_agent FROM stranger`,
+				"DROP FUNCTION auth_agent_role_see() CASCADE",
+				"CREATE TRIGGER auth_agent_role_see BEFORE UPDATE ON public.auth_agent FOR EACH ROW",
 			],
 			[
 				`RESET ROLE; GRANT CREATE ON DATABASE ${here?.name} TO stranger; SET ROLE stranger;

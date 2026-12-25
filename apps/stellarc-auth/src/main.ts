@@ -441,8 +441,8 @@ export async function stellarcAuthApp(
 			throw new Refused(401, "invalid_token");
 		const payload = await issuer.verifyAccessToken(token).catch(() => null);
 		if (!payload) throw new Refused(401, "invalid_token");
-		context.subject =
-			typeof payload.sub === "string" ? `user:${payload.sub}` : "token";
+		// The subject of an app's own token is its client.
+		context.subject = `${payload.sub === payload.azp ? "client" : "user"}:${payload.sub}`;
 		if (
 			payload.azp !== client.clientId ||
 			!audiences(payload.aud, client.audience)
@@ -519,7 +519,7 @@ export async function stellarcAuthApp(
 			if (request.method !== "GET") sameOrigin(request);
 			if (route.caller === "browser") return await route.answer(ask);
 			const userId = await session(request);
-			context.actor = userId;
+			context.actor = `user:${userId}`;
 			return await route.answer({ ...ask, userId });
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, hkdfSync } from "node:crypto";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { type Area, Refused, SECURITY, type Server } from "./area";
@@ -105,10 +106,39 @@ export async function sessionSeconds(apps: Server["apps"]) {
 	return seconds;
 }
 
+/** What stands for an address without an account in the audit trail: the same one
+ * each time, and nothing that a reader can turn back or guess at without the
+ * issuer's secret. Its key is made for this alone, so it equals nothing else
+ * that comes from the secret. */
+export const emailTag = (secret: string, email: string) =>
+	createHmac(
+		"sha256",
+		Buffer.from(hkdfSync("sha256", secret, "", "stellarc-auth email tag", 32)),
+	)
+		.update(email)
+		.digest("hex")
+		.slice(0, 32);
+
 /** The sign-in page and what it posts. */
 export const area: Area = {
 	restore: {},
+	events: {
+		"signin.deny": { says: "Someone could not sign in", to: "platform" },
+	},
 	routes({ apps, issuer, secret, sql }) {
+		/** Who a refused sign-in is about, never by address. It works out and asks
+		 * as much whether there is an account or not: Better Auth has looked for the
+		 * password of a user it found, so this looks when there is none. */
+		async function attempted(email: string | null) {
+			if (!email) return "email:invalid";
+			const tag = emailTag(secret, email);
+			const [user] = await run(
+				sql<{ id: string }>`SELECT id FROM "user" WHERE email = ${email}`,
+			);
+			if (user) return `user:${user.id}`;
+			await run(sql`SELECT 1 FROM account WHERE "userId" = ${tag} LIMIT 1`);
+			return `email:${tag}`;
+		}
 		/** The signed authorize request the sign-in page resumes, or 400. */
 		async function signedQuery(query: string) {
 			if (!(await verifyOAuthQueryParams(query, secret)))
@@ -202,8 +232,6 @@ export const area: Area = {
 				caller: "browser",
 				async answer({ context, form }) {
 					const fields = await form();
-					// Never raw input: a NUL cannot reach a text column.
-					context.subject = `email:${signInEmail(fields.get("email") ?? "") ?? "invalid"}`;
 					const query = fields.get("oauth_query") ?? "";
 					if (!query) throw new Refused(400, "oauth_query_required");
 					// A wrong password gets the page again, still resuming the request.
@@ -211,7 +239,15 @@ export const area: Area = {
 						error.reason === "invalid_credentials"
 							? page(query, 401)
 							: undefined;
-					return await signIn(fields, await signedQuery(query));
+					await signedQuery(query);
+					return await signIn(fields, query).catch(async (error: unknown) => {
+						// Only what is recorded is worth a question.
+						if (error instanceof Refused && error.status !== 429)
+							context.subject = await attempted(
+								signInEmail(fields.get("email") ?? ""),
+							);
+						throw error;
+					});
 				},
 			},
 		];

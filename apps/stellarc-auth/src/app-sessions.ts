@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import { type Area, json, Refused, unready } from "./area";
+import { audit } from "./audit";
 import { run, type Sql, transaction } from "./db";
 
 /** App sessions one App may hold on one browser session. */
@@ -18,6 +19,15 @@ export const area: Area = {
 		auth_app_session: "SELECT, INSERT, DELETE",
 		// A used one is never forgotten.
 		auth_app_session_token: "SELECT, INSERT",
+	},
+	events: {
+		"session.open": { says: "An app opened a session", to: "platform" },
+		"session.end": { says: "Someone signed out of an app", to: "platform" },
+		"session.limit": {
+			says: "An app had too many sessions, so the oldest or all of them ended",
+			to: "platform",
+		},
+		"session.deny": { says: "An app was refused a session", to: "platform" },
 	},
 	// Both gone with their browser session.
 	async assertReady(sql) {
@@ -116,13 +126,12 @@ export const appSession = Effect.fnUntraced(function* (
 });
 
 function appSessions(sql: Sql) {
-	const audit = (
+	const record = (
 		clientId: string,
 		kind: string,
 		userId: string,
 		detail: Record<string, unknown>,
-	) =>
-		sql`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${`client:${clientId}`}, ${kind}, ${`user:${userId}`}, ${sql.json(detail)})`;
+	) => audit(sql, `client:${clientId}`, kind, `user:${userId}`, detail);
 
 	return {
 		/** One key for a verified user token, which works here once. The
@@ -147,6 +156,7 @@ function appSessions(sql: Sql) {
 					const [held] = yield* sql<{ n: number }>`
 						SELECT count(*)::int AS n FROM auth_app_session
 						WHERE session_id = ${token.sid} AND client_id = ${clientId}`;
+					let ended: "app" | "all" | undefined;
 					if (held.n >= MAX_PER_SESSION) {
 						// The oldest "this app only" key may go: signing it out
 						// claims no more than that. Without one, the whole session
@@ -161,17 +171,17 @@ function appSessions(sql: Sql) {
 						// Nor may an App that is now "this app only" end it.
 						if (!dropped && app.sign_out === "app")
 							throw new Refused(403, "session_limit");
-						if (!dropped)
-							yield* sql`DELETE FROM session WHERE id = ${token.sid}`;
-						yield* audit(clientId, "session.limit", token.sub, {
-							ended: dropped ? "app" : "all",
-						});
-						if (!dropped) return null;
+						ended = dropped ? "app" : "all";
 					}
-					yield* sql`
-						INSERT INTO auth_app_session(key_hash, client_id, session_id, user_id, sign_out)
-						VALUES (${sessionKey(key)}, ${clientId}, ${token.sid}, ${token.sub}, ${app.sign_out})`;
-					yield* audit(clientId, "session.open", token.sub, {
+					yield* ended === "all"
+						? sql`DELETE FROM session WHERE id = ${token.sid}`
+						: sql`
+							INSERT INTO auth_app_session(key_hash, client_id, session_id, user_id, sign_out)
+							VALUES (${sessionKey(key)}, ${clientId}, ${token.sid}, ${token.sub}, ${app.sign_out})`;
+					if (ended)
+						yield* record(clientId, "session.limit", token.sub, { ended });
+					if (ended === "all") return null;
+					yield* record(clientId, "session.open", token.sub, {
 						sign_out: app.sign_out,
 					});
 					return {
@@ -206,7 +216,7 @@ function appSessions(sql: Sql) {
 							? yield* sql`DELETE FROM auth_app_session WHERE key_hash = ${keyHash} RETURNING 1`
 							: yield* sql`DELETE FROM session WHERE id = ${row.session_id} RETURNING 1`;
 					if (!gone.length) return { ended: "already" };
-					yield* audit(clientId, "session.end", String(row.user_id), {
+					yield* record(clientId, "session.end", String(row.user_id), {
 						sign_out: row.sign_out,
 					});
 					return { ended: String(row.sign_out) };

@@ -15,6 +15,11 @@ import { SNAPSHOT, transaction } from "./db";
  * session key. */
 export const area: Area = {
 	restore: {},
+	events: {
+		"decision.deny": {
+			says: "An app asked what someone may do, and was refused",
+		},
+	},
 	routes: (server) => [
 		{
 			method: "POST",

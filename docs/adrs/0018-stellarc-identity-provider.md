@@ -114,7 +114,7 @@ per org.
 **Two kinds of table.** Better Auth owns its tables (`user`, `session`,
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
-`auth_role_grant`, `auth_platform`, `auth_audit`), written as plain SQL DDL and
+`auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`), written as plain SQL DDL and
 plain SQL queries through Effect's client ([platform.ts][platform],
 [apps.ts][apps], [orgs.ts][orgs]).
 
@@ -136,7 +136,9 @@ connection. It refuses a role that:
 - has an effective schema list other than exactly `public`
   (`current_schemas(false)`);
 - can update, delete, truncate or trigger `auth_audit`, or update any column
-  of it; inserting into it is what the runtime role is for;
+  of it. It may insert who, what kind, about what and the details; the database
+  chooses the number and the time, from `auth_audit_head`, on which the role
+  has no right at all;
 - can write `auth_migration`, the record of the steps, or any column of it;
 - can do anything but read `auth_platform` or `jwks`, on a column or through
   `PUBLIC` too.
@@ -290,7 +292,8 @@ signature verifies, and its CSP omits `form-action`, since the redirect after
 the post leaves for the App's origin. A wrong, malformed or over-long email or
 password is 401 with the page again, a missing or unverifiable signed request
 400, a banned user 403, an expired ban included; every 401 and 403 is written
-to `auth_audit` as `signin.deny`. Before the password hash, at most 4
+to `auth_audit` as `signin.deny`, with the account or a keyed hash of the
+address, never the address. Before the password hash, at most 4
 sign-ins run at once and each email has 10 attempts per sliding 15 minutes
 (10,000 emails remembered, per process): 429 with `Retry-After` beyond
 either. Password hashing runs in the request, outside any transaction.

@@ -1,7 +1,8 @@
 import { getMigrations } from "better-auth/db/migration";
 import { Effect } from "effect";
 import { Pool } from "pg";
-import { audit, ORG, Refused, roles } from "./area";
+import { ORG, Refused, roles } from "./area";
+import { audit } from "./audit";
 import { openDatabase, type Sql, transaction } from "./db";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
@@ -120,10 +121,16 @@ export async function migrateAuth(config: {
 			yield* assertRights(sql);
 			if (role) yield* setRights(sql, role);
 			if (to)
-				yield* audit(sql, "owner-migration", "platform.migrate", "platform", {
-					from,
-					to,
-				});
+				yield* audit(
+					sql,
+					"system:owner-command",
+					"platform.migrate",
+					"platform",
+					{
+						from,
+						to,
+					},
+				);
 		}),
 	);
 	const issuer = ownerIssuer(config);
@@ -163,10 +170,6 @@ async function bootstrapOwner(
 			const [pinned] = yield* sql`
 				INSERT INTO auth_platform(one, org_id) VALUES (true, ${org})
 				ON CONFLICT (one) DO NOTHING RETURNING org_id`;
-			if (pinned)
-				yield* sql`
-					INSERT INTO auth_audit(actor, kind, subject, detail)
-					VALUES ('owner-migration', 'platform.pin', ${org}, '{}')`;
 			const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
 			if (pin?.org_id !== org) throw new Refused(409, "platform_org_pinned");
 			const owners = (yield* sql<{ email: string; role: string }>`
@@ -174,7 +177,12 @@ async function bootstrapOwner(
 					WHERE m."organizationId" = ${org}`).filter((row) =>
 				roles(row.role).includes("owner"),
 			);
-			if (owners.some((row) => row.email === email)) return;
+			const record = (kind: string, subject: string) =>
+				audit(sql, "system:owner-command", kind, subject, { org });
+			const recordPin = pinned
+				? record("platform.pin", `org:${org}`)
+				: Effect.void;
+			if (owners.some((row) => row.email === email)) return yield* recordPin;
 			if (owners.length) throw new Refused(409, "platform_owner_exists");
 			const [taken] =
 				yield* sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
@@ -192,9 +200,8 @@ async function bootstrapOwner(
 			yield* sql`
 				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
 				VALUES (${crypto.randomUUID()}, ${org}, ${userId}, 'owner', now())`;
-			yield* sql`
-				INSERT INTO auth_audit(actor, kind, subject, detail)
-				VALUES ('owner-migration', 'owner.bootstrap', ${userId}, ${sql.json({ org })})`;
+			yield* recordPin;
+			yield* record("owner.bootstrap", `user:${userId}`);
 		}),
 	);
 }

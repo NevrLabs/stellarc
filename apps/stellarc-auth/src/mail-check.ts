@@ -591,7 +591,11 @@ await check(async () => {
 			);
 			assert.ok(server.mails[0].includes("Hello &#60;b&#62;Ann Bcc:"));
 			assert.deepEqual((await audited()).slice(before.length), [
-				{ actor: "owner-user", subject: "mail", detail: { sent: true } },
+				{
+					actor: "user:owner-user",
+					subject: "platform",
+					detail: { sent: true },
+				},
 			]);
 
 			// What was refused before did not count; a failed one does.

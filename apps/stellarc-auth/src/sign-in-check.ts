@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import {
 	authorize,
 	call,
@@ -21,13 +21,43 @@ import {
 	rootEmail,
 	rootPassword,
 	rows,
+	runtimeDsn,
 	scenario,
+	secret,
 	signedIn,
 	signIn,
 	start,
 	withGateway,
 	withKernel,
 } from "./check-harness";
+import { hashClientSecret } from "./issuer";
+import { emailTag } from "./sign-in";
+
+/** The statements that the runtime role sends while this runs, without their
+ * values, as PostgreSQL itself writes them down. */
+async function sent(run: () => Promise<unknown>) {
+	const log = "current_setting('data_directory') || '/../log'";
+	const size = async () =>
+		Number(
+			(await owner.unsafe(`SELECT size FROM pg_stat_file(${log})`))[0]?.size,
+		);
+	await owner`ALTER SYSTEM SET log_statement = 'all'`;
+	await owner`ALTER SYSTEM SET log_line_prefix = '%u|'`;
+	await owner`SELECT pg_reload_conf()`;
+	await Bun.sleep(200);
+	const from = await size();
+	await run();
+	const [{ text }] = await owner.unsafe(
+		`SELECT pg_read_file(${log}, ${from}, ${(await size()) - from}) AS text`,
+	);
+	await owner`ALTER SYSTEM RESET ALL`;
+	await owner`SELECT pg_reload_conf()`;
+	const { username } = new URL(runtimeDsn);
+	return String(text)
+		.split(/^(?=\w*\|)/m)
+		.filter((entry) => entry.startsWith(`${username}|LOG:`))
+		.map((entry) => entry.replace(/\s+/g, " ").trim());
+}
 
 await check(async () => {
 	const { apps, bootstrap } = await start();
@@ -128,8 +158,11 @@ await check(async () => {
 		assert.deepEqual(
 			denied.map((row) => [row.subject, row.detail?.reason]),
 			[
-				[`email:${rootEmail}`, "invalid_credentials"],
-				["email:nobody@identity.invalid", "invalid_credentials"],
+				["user:root", "invalid_credentials"],
+				[
+					`email:${emailTag(secret, "nobody@identity.invalid")}`,
+					"invalid_credentials",
+				],
 			],
 		);
 		assert.ok(
@@ -174,6 +207,52 @@ await check(async () => {
 			});
 			await expect(oversized, 413);
 			assert.equal(await rootSessions(), 0, "no refusal signs anyone in");
+		},
+	);
+
+	await scenario(
+		"a-wrong-password-says-nothing-about-the-account",
+		async () => {
+			const attempt = (email: string) =>
+				signIn({
+					email,
+					password: "wrong-password-0123",
+					oauth_query: oauthQuery,
+				});
+			const answer = async (r: Response) => [
+				r.status,
+				[...r.headers],
+				await r.text(),
+			];
+			assert.deepEqual(
+				await answer(await attempt(rootEmail)),
+				await answer(await attempt("stranger@identity.invalid")),
+			);
+			const known = await sent(() => attempt(rootEmail));
+			const unknown = await sent(() => attempt("stranger@identity.invalid"));
+			assert.ok(known.length > 3, `${known.length} statements`);
+			// As many, of the same tables; Better Auth's own among them.
+			const tables = (statements: string[]) =>
+				statements.map((one) => /(?:from|into) "?(\w+)/i.exec(one)?.[1]).sort();
+			assert.deepEqual(tables(known), tables(unknown));
+			// One tag for one address, however it is typed. Nothing else that comes
+			// from the secret is like it.
+			await attempt("Stranger@Identity.invalid");
+			const tags = (
+				await owner`
+				SELECT subject FROM auth_audit WHERE kind='signin.deny' AND subject LIKE 'email:%' ORDER BY id DESC LIMIT 3`
+			).map((row) => String(row.subject).slice(6));
+			assert.equal(new Set(tags).size, 1);
+			assert.match(tags[0], /^[0-9a-f]{32}$/);
+			const address = "stranger@identity.invalid";
+			for (const other of [
+				hashClientSecret(secret, address),
+				createHmac("sha256", secret).update(address).digest("base64url"),
+			])
+				assert.ok(
+					!Buffer.from(other, "base64url").toString("hex").includes(tags[0]),
+				);
+			assert.notEqual(emailTag(`${secret}.`, address), tags[0]);
 		},
 	);
 
@@ -418,7 +497,7 @@ await check(async () => {
 			assert.equal(
 				await rows(owner`
 					SELECT count(*)::int AS n FROM auth_audit
-					WHERE kind='signin.deny' AND subject=${`email:${rootEmail}`} AND detail->>'reason'='sign_in_refused'`),
+					WHERE kind='signin.deny' AND subject='user:root' AND detail->>'reason'='sign_in_refused'`),
 				2,
 				"both bans are recorded",
 			);

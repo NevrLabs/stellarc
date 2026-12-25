@@ -113,6 +113,8 @@ await check(async () => {
 		owner`SELECT position, id FROM auth_migration ORDER BY position`.then(
 			(all) => all.map((row) => `${row.position} ${row.id}`),
 		);
+	const made = steps.map((step, i) => `${i + 1} ${step.id}`);
+	const last = steps.at(-1)?.id;
 	const audits = () =>
 		owner`SELECT detail FROM auth_audit WHERE kind='platform.migrate' ORDER BY id`.then(
 			(all) => all.map((row) => row.detail),
@@ -121,8 +123,8 @@ await check(async () => {
 		"two-first-migrations-at-once-run-each-step-once",
 		async () => {
 			await Promise.all([migrate(), migrate()]);
-			assert.deepEqual(await ledger(), ["1 baseline"]);
-			assert.deepEqual(await audits(), [{ from: null, to: "baseline" }]);
+			assert.deepEqual(await ledger(), made);
+			assert.deepEqual(await audits(), [{ from: null, to: last }]);
 		},
 	);
 	await scenario("a-second-migration-writes-nothing", async () => {
@@ -334,14 +336,16 @@ await check(async () => {
 		await having([...real, a, b], async () => {
 			await assert.rejects(starts(), /Migration step missing: a\./);
 			await Promise.all([migrate(), migrate()]);
-			assert.deepEqual(await ledger(), ["1 baseline", "2 a", "3 b"]);
+			assert.deepEqual(await ledger(), [
+				...made,
+				`${made.length + 1} a`,
+				`${made.length + 2} b`,
+			]);
 			assert.equal(
 				await rows(owner`SELECT count(*)::int AS n FROM planted`),
 				1,
 			);
-			assert.deepEqual((await audits()).slice(1), [
-				{ from: "baseline", to: "b" },
-			]);
+			assert.deepEqual((await audits()).slice(1), [{ from: last, to: "b" }]);
 			await starts();
 		});
 		// The build before: it runs, and says what it found; it migrates nothing.

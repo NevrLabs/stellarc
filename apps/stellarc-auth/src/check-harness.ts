@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { z } from "zod";
 import { authApps } from "./apps";
+import { areas } from "./areas";
 import { openDatabase, transaction } from "./db";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
@@ -89,6 +90,51 @@ export const env = {
 };
 export const build = () => stellarcAuthApp(env, { plugins: [fixture] });
 
+/** What must never be in an audit row, by what it is: every address, name and
+ * credential that a request or an answer of `call` held, and what the database
+ * keeps of them. */
+type Kept =
+	| "email"
+	| "name"
+	| "password"
+	| "secret"
+	| "token"
+	| "cookie"
+	| "key"
+	| "code";
+export const handedOut = new Map<string, Kept>();
+/** Shorter ones are nobody's credential, and are found in anything. */
+const handOut = (kind: Kept, value: unknown) => {
+	if (typeof value !== "string" || !value) return;
+	if (kind !== "name" && value.length < 8) return;
+	handedOut.set(value, kind);
+	if (kind === "email") handedOut.set(value.toLowerCase(), kind);
+};
+/** The fields of a form, an answer or a JSON body that hold one. */
+const FIELDS: Record<string, Kept> = {
+	email: "email",
+	password: "password",
+	client_secret: "secret",
+	access_token: "token",
+	id_token: "token",
+	token: "token",
+	session: "key",
+	code: "code",
+	code_verifier: "code",
+};
+const handOutFields = (fields: Iterable<[string, unknown]>) => {
+	for (const [field, value] of fields)
+		if (Object.hasOwn(FIELDS, field)) handOut(FIELDS[field], value);
+};
+/** A cookie's value, and what its signature is of. */
+const handOutCookies = (cookies: string[]) => {
+	for (const cookie of cookies) {
+		const value = cookie.split(";")[0].replace(/^[^=]*=/, "");
+		handOut("cookie", value);
+		handOut("cookie", decodeURIComponent(value).split(".")[0]);
+	}
+};
+
 type Call = { body?: unknown; headers?: Record<string, string> };
 export async function call(method: string, path: string, init: Call = {}) {
 	const headers = new Headers(init.headers);
@@ -100,10 +146,35 @@ export async function call(method: string, path: string, init: Call = {}) {
 	else if (init.body !== undefined) {
 		headers.set("content-type", "application/json");
 		body = JSON.stringify(init.body);
+		handOutFields(Object.entries(init.body ?? {}));
 	}
-	return live().handler(
+	if (headers.get("content-type")?.includes("form"))
+		handOutFields(new URLSearchParams(body));
+	const [scheme, credential] = (headers.get("authorization") ?? "").split(" ");
+	if (scheme === "Bearer") handOut("token", credential);
+	if (scheme === "Basic")
+		handOut(
+			"secret",
+			Buffer.from(credential ?? "", "base64")
+				.toString()
+				.split(":")[1],
+		);
+	const answer = await live().handler(
 		new Request(`${origin}${path}`, { method, headers, body }),
 	);
+	handOutCookies(answer.headers.getSetCookie());
+	const to = answer.headers.get("location");
+	if (to) handOutFields(new URL(to, origin).searchParams);
+	if (answer.headers.get("content-type")?.includes("json"))
+		handOutFields(
+			Object.entries(
+				((await answer
+					.clone()
+					.json()
+					.catch(() => null)) as object | null) ?? {},
+			),
+		);
+	return answer;
 }
 export const json = async (r: Response) =>
 	(await r.json()) as Record<string, unknown>;
@@ -158,18 +229,77 @@ export async function scenario(
 /** A check file is one call of this. Its exit status is a failure until the
  * end, so a check that stops early, or never runs a case, fails too. */
 process.exitCode = 1;
+/** Kinds that only a check writes. Every other one is in an area's `events`. */
+export const fixtureKinds = new Set<string>();
+/** A name counts as a word only: three letters are in many an id. */
+const holds = (text: string, value: string, what: Kept) => {
+	if (what !== "name") return text.includes(value);
+	const inWord = (c?: string) => !!c && /[A-Za-z0-9]/.test(c);
+	for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1))
+		if (!inWord(text[at - 1]) && !inWord(text[at + value.length])) return true;
+	return false;
+};
+/** What an audit row is about: ids, or the path of a refused request. */
+const SUBJECT =
+	/^(anonymous|platform|email:(invalid|erased|[0-9a-f]{32})|(user|client|agent|service|directory|app|org|role|connection|system):[^\s@]+)$/;
+/** All that is wrong with the audit rows, without the values. Runs after every
+ * check. */
+export async function auditFaults(db = owner) {
+	const faults: string[] = [];
+	const declared = new Set([
+		...areas.flatMap((area) => Object.keys(area.events ?? {})),
+		...fixtureKinds,
+	]);
+	for (const row of await db`SELECT name, email FROM "user"`) {
+		handOut("name", row.name);
+		handOut("email", row.email);
+	}
+	for (const row of await db`SELECT password AS hash FROM account`)
+		handOut("password", row.hash);
+	for (const row of await db`SELECT token FROM session`)
+		handOut("cookie", row.token);
+	for (const row of await db`SELECT "clientSecret" AS hash FROM "oauthClient"`)
+		handOut("secret", row.hash);
+	for (const row of await db`SELECT key_hash AS hash FROM auth_app_session`)
+		handOut("key", row.hash);
+	handOut("secret", secret);
+	for (const { id, kind, actor, subject, detail } of await db`
+		SELECT id, kind, actor, subject, detail FROM auth_audit ORDER BY id`) {
+		const row = `${kind} (${id})`;
+		if (!declared.has(kind)) faults.push(`${row}: no area names this kind`);
+		if (
+			!SUBJECT.test(subject) &&
+			!(kind.endsWith(".deny") && subject.startsWith("/v1/"))
+		)
+			faults.push(`${row}: a malformed subject`);
+		// As written: JSON would escape some of it.
+		const texts: string[] = [actor, subject];
+		JSON.stringify(detail, (key, value) => {
+			texts.push(key, String(value));
+			return value;
+		});
+		for (const [value, what] of handedOut)
+			if (texts.some((text) => holds(text, value, what)))
+				faults.push(`${row}: holds a ${what}`);
+	}
+	// It comes last in its transaction. PostgreSQL numbers a transaction's
+	// statements, and a row keeps the number of the one that wrote it. A step may
+	// rewrite old audit rows before it is itself written down.
+	for (const { name } of await db`
+		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+			AND relname NOT IN ('auth_audit', 'auth_audit_head', 'auth_migration') ORDER BY 1`)
+		for (const { kind } of await db`
+			SELECT DISTINCT a.kind FROM auth_audit a JOIN ${db.unsafe(name)} t ON t.xmin = a.xmin
+			WHERE t.cmin::text::bigint > a.cmin::text::bigint`)
+			faults.push(`${kind}: ${name} is written after it`);
+	return faults;
+}
 export async function check(run: () => Promise<void>) {
 	try {
 		await run();
 		assert.deepEqual(failures, [], "failed cases");
 		assert.ok(passed > 0, "a check has cases");
-		const audit = JSON.stringify(
-			await owner`SELECT actor, subject, detail FROM auth_audit`,
-		);
-		assert.ok(
-			!issued.some((secret) => audit.includes(secret)),
-			"no credential in the audit trail",
-		);
+		assert.deepEqual(await auditFaults(), [], "the audit trail");
 	} finally {
 		await started?.dispose();
 		await owner.end();
@@ -195,6 +325,7 @@ export async function cookie(userId: string) {
 		asResponse: true,
 	});
 	await expect(r, 200);
+	handOutCookies(r.headers.getSetCookie());
 	const value = r.headers
 		.getSetCookie()
 		.map((c) => c.split(";")[0])
@@ -208,6 +339,10 @@ export async function create(
 	model: "user" | "organization" | "member",
 	data: Record<string, unknown>,
 ) {
+	if (model === "user") {
+		handOut("name", data.name);
+		handOut("email", data.email);
+	}
 	// forceAllowId: the adapter otherwise generates its own id and drops ours.
 	await (await issuer.auth.$context).adapter.create({
 		model,
@@ -219,8 +354,6 @@ export const basic = (client: Client) =>
 	`Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`;
 export const form = (params: Record<string, string>) =>
 	new URLSearchParams(params).toString();
-/** Every credential handed out: none may reach the audit trail. */
-const issued: string[] = [];
 export async function token(
 	client: Client,
 	params: Record<string, string>,
@@ -235,9 +368,7 @@ export async function token(
 	});
 	const raw = await r.text();
 	assert.equal(r.status, status, raw);
-	const answer = JSON.parse(raw) as Record<string, unknown>;
-	if (answer.access_token) issued.push(String(answer.access_token));
-	return answer;
+	return JSON.parse(raw) as Record<string, unknown>;
 }
 export async function machine(client: Client) {
 	const t = await token(client, {
@@ -346,15 +477,8 @@ export const exchange = (
 		status,
 	);
 export const as = (headers: Record<string, string>) => ({ origin, ...headers });
-export const provision = async (
-	body: unknown,
-	headers: Record<string, string>,
-) => {
-	const r = await call("POST", "/v1/apps", { headers, body });
-	if (r.status === 201)
-		issued.push(((await r.clone().json()) as Client).client_secret);
-	return r;
-};
+export const provision = (body: unknown, headers: Record<string, string>) =>
+	call("POST", "/v1/apps", { headers, body });
 export const rows = async (
 	query: PromiseLike<readonly Record<string, unknown>[]>,
 ) => Number((await query)[0]?.n);
@@ -383,20 +507,21 @@ export const why = async (r: Response, status: number) =>
 export const userToken = async (client: Client, session: string) =>
 	String((await exchange(client, await code(client, session))).access_token);
 /** The issuer's own signature over a real token's claims, changed. */
-export const mint = async (bearer: string, edit: Record<string, unknown>) =>
-	(
-		await (
-			live().auth.api as unknown as {
-				signJWT(args: {
-					body: { payload: Record<string, unknown> };
-					headers: Headers;
-				}): Promise<{ token: string }>;
-			}
-		).signJWT({
-			body: { payload: { ...(await claims(bearer)), ...edit } },
-			headers: new Headers(),
-		})
-	).token;
+export const mint = async (bearer: string, edit: Record<string, unknown>) => {
+	const { token } = await (
+		live().auth.api as unknown as {
+			signJWT(args: {
+				body: { payload: Record<string, unknown> };
+				headers: Headers;
+			}): Promise<{ token: string }>;
+		}
+	).signJWT({
+		body: { payload: { ...(await claims(bearer)), ...edit } },
+		headers: new Headers(),
+	});
+	handOut("token", token);
+	return token;
+};
 /** Until this many statements wait for a lock. Bounded by the issuer's
  * own two-second lock timeout. Not joined to pg_stat_activity: a
  * transaction sees that as at its first read, without newer

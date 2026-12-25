@@ -137,8 +137,8 @@ await check(async () => {
 		assert.deepEqual(
 			{ ...audited[1] },
 			{
-				actor: "owner-user",
-				subject: "kernel",
+				actor: "user:owner-user",
+				subject: "app:kernel",
 				detail: { ...app, access_token_seconds: 600, previous: app },
 			},
 		);
@@ -217,7 +217,7 @@ await check(async () => {
 			assert.deepEqual(
 				{ ...changed },
 				{
-					actor: "owner-user",
+					actor: "user:owner-user",
 					detail: {
 						session_seconds: 600,
 						stay_signed_in_seconds: 2_592_000,

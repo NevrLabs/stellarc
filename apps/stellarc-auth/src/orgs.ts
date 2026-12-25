@@ -1,7 +1,6 @@
 import { Effect } from "effect";
 import {
 	type Area,
-	audit,
 	existingOrg,
 	json,
 	ORG,
@@ -11,6 +10,7 @@ import {
 	requirePlatformOwner,
 	roles,
 } from "./area";
+import { audit } from "./audit";
 import { SNAPSHOT, type Sql, transaction } from "./db";
 
 /** What an org may be granted, and what its role names grant. */
@@ -20,11 +20,16 @@ export const area: Area = {
 		auth_org_ceiling: "SELECT, INSERT, UPDATE, DELETE",
 		auth_role_grant: "SELECT, INSERT, UPDATE, DELETE",
 	},
+	events: {
+		"org.ceiling": { says: "What an organization may be granted was changed" },
+		"org.role_grants": { says: "What a role may do was changed" },
+	},
 	routes: ({ apps }) => [
 		{
 			method: "PUT",
 			path: "/v1/orgs/:org/ceiling",
 			deny: "manage.deny",
+			about: ({ org }) => ({ org }),
 			caller: "person",
 			answer: async ({ userId, params, body }) =>
 				json(
@@ -106,7 +111,8 @@ export const orgStore = (
 					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
 					for (const permission of ceiling)
 						yield* sql`INSERT INTO auth_org_ceiling(org_id, permission) VALUES (${orgId}, ${permission})`;
-					yield* audit(sql, owner, "org.ceiling", orgId, {
+					yield* audit(sql, `user:${owner}`, "org.ceiling", `org:${orgId}`, {
+						org: orgId,
 						permissions: ceiling,
 					});
 					return { org: orgId, permissions: ceiling };
@@ -134,9 +140,16 @@ export const orgStore = (
 					yield* sql`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
 					for (const permission of grants)
 						yield* sql`INSERT INTO auth_role_grant(org_id, role, permission) VALUES (${orgId}, ${role}, ${permission})`;
-					yield* audit(sql, owner, "org.role_grants", `${orgId}/${role}`, {
-						permissions: grants,
-					});
+					yield* audit(
+						sql,
+						`user:${owner}`,
+						"org.role_grants",
+						`role:${orgId}/${role}`,
+						{
+							org: orgId,
+							permissions: grants,
+						},
+					);
 					return { org: orgId, role, permissions: grants };
 				}),
 			);

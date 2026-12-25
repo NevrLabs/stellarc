@@ -154,13 +154,15 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
 			SELECT format('operator %s of %s', oid::regoperator, pg_get_userbyid(oprowner))
 			FROM pg_operator WHERE oprnamespace = 'public'::regnamespace AND oprowner NOT IN (SELECT oid FROM trusted)
 			UNION ALL
-			-- One of ours is named like its function, after its table. Nothing says who
-			-- made a trigger, and its WHEN may call anything.
+			-- One of ours is named like its function, after its table, and is the only
+			-- one with that function. Nothing says who made a trigger, and its WHEN may
+			-- call anything.
 			SELECT format('%s, a function of %s', pg_get_triggerdef(t.oid), pg_get_userbyid(p.proowner))
 			FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
 			WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
 				AND (p.pronamespace <> c.relnamespace OR t.tgqual IS NOT NULL
-					OR t.tgname <> p.proname OR NOT starts_with(t.tgname::text, c.relname || '_'))
+					OR t.tgname <> p.proname OR NOT starts_with(t.tgname::text, c.relname || '_')
+					OR EXISTS (SELECT 1 FROM pg_trigger o WHERE o.tgfoid = t.tgfoid AND o.oid <> t.oid))
 			UNION ALL
 			-- The owner of a table in public is compared, but not an extension's. What
 			-- extensions have between their own tables is theirs.
