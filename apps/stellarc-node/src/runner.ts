@@ -16,6 +16,7 @@ import type {
 	Usage,
 } from "../../../packages/agents/src/protocol";
 import { RESUME_ITEM_RENDER_CAP } from "../../../packages/agents/src/protocol";
+import { sanitizeFailureDiagnostics } from "./failure-diagnostics";
 
 // Re-exported for the unit tests: the canonical constant lives in the agents
 // package so the plane's replay budget and this renderer cannot drift apart.
@@ -448,8 +449,11 @@ export async function runTask(
 			resolve({
 				outcome: "failed",
 				failureCode: "platform.harness_exited",
-				failureMessage:
-					`harness exited (code=${code}, signal=${signal}) ${stderrTail.slice(-500)}`.trim(),
+				// FD1: the stderr tail is sanitized where it enters the system
+				// (the only boundary — the plane stores failure_message as-is).
+				failureMessage: sanitizeFailureDiagnostics(
+					`harness exited (code=${code}, signal=${signal}) ${stderrTail.slice(-500)}`,
+				).trim(),
 			}),
 		);
 	});
@@ -730,7 +734,10 @@ export async function runTask(
 			return {
 				outcome: "failed",
 				failureCode: "platform.protocol_error",
-				failureMessage: `${message} ${stderrTail.slice(-500)}`
+				// FD1, second embed site: same ingest sanitizer, same reason.
+				failureMessage: sanitizeFailureDiagnostics(
+					`${message} ${stderrTail.slice(-500)}`,
+				)
 					.trim()
 					.slice(0, 4000),
 			};
