@@ -23,27 +23,32 @@ const required = (env: AppEnv, key: string): string => {
 	return value;
 };
 
-let boot: Promise<{
-	handler: (request: Request) => Promise<Response>;
-	configured: URL;
-}> | undefined;
+let boot:
+	| Promise<{
+			handler: (request: Request) => Promise<Response>;
+			configured: URL;
+	  }>
+	| undefined;
 
 const init = (raw: AppEnv) => {
 	const env: AppEnv = { ...raw };
 	const hyperdrive = (raw as { HYPERDRIVE?: { connectionString?: string } })
 		.HYPERDRIVE;
 	env.STELLARC_AUTH_DATABASE_URL ??= hyperdrive?.connectionString;
-	return (boot ??= import("./main").then(async ({ stellarcAuthApp }) => {
-		const app = await stellarcAuthApp(env);
-		return {
-			handler: app.handler,
-			configured: new URL(required(env, "STELLARC_AUTH_ORIGIN")),
-		};
-	}).catch((error) => {
-		// A failed boot is retried by the next request, not remembered.
-		boot = undefined;
-		throw error;
-	}));
+	boot ??= import("./main")
+		.then(async ({ stellarcAuthApp }) => {
+			const app = await stellarcAuthApp(env);
+			return {
+				handler: app.handler,
+				configured: new URL(required(env, "STELLARC_AUTH_ORIGIN")),
+			};
+		})
+		.catch((error) => {
+			// A failed boot is retried by the next request, not remembered.
+			boot = undefined;
+			throw error;
+		});
+	return boot;
 };
 
 export default {

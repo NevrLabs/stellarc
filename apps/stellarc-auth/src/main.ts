@@ -192,13 +192,14 @@ export async function stellarcAuthApp(
 			connection: { statement_timeout: 3000, lock_timeout: 2000 },
 		}),
 	);
-	const pool = requestScoped(() =>
-		new Pool({
-			connectionString: databaseUrl,
-			max: 4,
-			connectionTimeoutMillis: 3000,
-			idleTimeoutMillis: 10000,
-		}),
+	const pool = requestScoped(
+		() =>
+			new Pool({
+				connectionString: databaseUrl,
+				max: 4,
+				connectionTimeoutMillis: 3000,
+				idleTimeoutMillis: 10000,
+			}),
 	);
 	let apps: ReturnType<typeof authApps>;
 	let issuer: ReturnType<typeof stellarcIssuer>;
