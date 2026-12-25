@@ -162,12 +162,14 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
 				AND (p.pronamespace <> c.relnamespace OR t.tgqual IS NOT NULL
 					OR t.tgname <> p.proname OR NOT starts_with(t.tgname::text, c.relname || '_'))
 			UNION ALL
-			-- The owner of a table in public is compared, but not an extension's.
+			-- The owner of a table in public is compared, but not an extension's. What
+			-- extensions have between their own tables is theirs.
 			SELECT format('foreign key %I from %s of %s to %s', k.conname, k.conrelid::regclass, pg_get_userbyid(f.relowner), k.confrelid::regclass)
 			FROM pg_constraint k JOIN pg_class c ON c.oid = k.confrelid JOIN pg_class f ON f.oid = k.conrelid
 			WHERE k.contype = 'f' AND c.relnamespace = 'public'::regnamespace
 				AND (f.relnamespace <> 'public'::regnamespace
 					OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = f.oid AND d.deptype = 'e'))
+				AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 				AND f.relowner NOT IN (SELECT oid FROM ours)
 			UNION ALL
 			SELECT format('schema public of %s', pg_get_userbyid(nspowner))

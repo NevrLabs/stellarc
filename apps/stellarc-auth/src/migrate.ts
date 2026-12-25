@@ -86,6 +86,8 @@ export async function migrateAuth(config: {
 		sql,
 		Effect.gen(function* () {
 			const { from, to } = yield* applySteps(sql);
+			// Again, for what the steps made: no start would accept it later.
+			yield* assertNoStrangers(sql, true);
 			if (from && to && !role)
 				throw new Error(
 					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",

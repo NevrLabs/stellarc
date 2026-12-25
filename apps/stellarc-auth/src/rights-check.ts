@@ -334,6 +334,15 @@ await check(async () => {
 			await owner.unsafe(drop);
 			await starts();
 		}
+		// An extension's tables may refer to each other.
+		await owner.unsafe(`CREATE EXTENSION hstore SCHEMA trap;
+			CREATE TABLE part(id text PRIMARY KEY);
+			CREATE TABLE part_sub(id text REFERENCES part(id));
+			ALTER TABLE part OWNER TO stranger; ALTER TABLE part_sub OWNER TO stranger;
+			ALTER EXTENSION hstore ADD TABLE part; ALTER EXTENSION hstore ADD TABLE part_sub`);
+		await starts();
+		await migrate();
+		await owner`DROP EXTENSION hstore CASCADE`;
 		// What the library still wants is asked with the owner's login too.
 		await owner.unsafe(`CREATE FUNCTION trap.see() RETURNS trigger ${body("RETURN new")};
 			ALTER FUNCTION trap.see() OWNER TO stranger;
@@ -477,6 +486,21 @@ await check(async () => {
 			old_code_ok: true,
 			sql: "SELECT 1",
 		});
+		// A step that no start would accept leaves nothing.
+		(steps as Step[]).push({
+			...step("conditional"),
+			sql: `CREATE FUNCTION session_note() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
+				CREATE TRIGGER session_note BEFORE INSERT ON session FOR EACH ROW WHEN (true) EXECUTE FUNCTION session_note()`,
+		});
+		try {
+			await assert.rejects(
+				migrate(),
+				says("foreign_objects: CREATE TRIGGER session_note"),
+			);
+		} finally {
+			(steps as Step[]).pop();
+		}
+		await starts();
 		(steps as Step[]).push(step("wider"));
 		try {
 			apps.grants.auth_app = "SELECT, INSERT, UPDATE";
