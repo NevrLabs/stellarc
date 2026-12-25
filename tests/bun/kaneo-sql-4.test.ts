@@ -309,7 +309,7 @@ beforeEach(async () => {
 			completed_at, completed_by, created_at, updated_at)
 		VALUES ('pm2', 'p1', 'Land', NULL, '2026-07-20', 1, NULL, NULL, '2026-01-01', '2026-01-01'),
 			('pm1', 'p1', 'Orbit', 'round', NULL, 0, '2026-01-05 06:07:08.910111', 'member', '2026-01-02', '2026-01-01'),
-			('pm0', 'p1', 'Launch', NULL, NULL, 0, NULL, NULL, '2026-01-01', '2026-01-01'),
+			('pm0', 'p1', 'Launch', NULL, NULL, 0, NULL, NULL, '2026-01-03', '2026-01-01'),
 			('pmh', 'p-hidden', 'Hidden', NULL, NULL, 0, NULL, NULL, '2026-01-01', '2026-01-01'),
 			('pmx', 'p2', 'Theirs', NULL, NULL, 0, NULL, NULL, '2026-01-01', '2026-01-01')`;
 	await pg`INSERT INTO project_ticket (id, project_id, task_id, project_milestone_id, rank, added_by, added_at)
@@ -1142,14 +1142,6 @@ test("P9 a project's milestones", async () => {
 		JSON.stringify([
 			{
 				...LAND,
-				id: "pm0",
-				name: "Launch",
-				targetDate: null,
-				rank: 0,
-				progress: NONE,
-			},
-			{
-				...LAND,
 				id: "pm1",
 				name: "Orbit",
 				description: "round",
@@ -1160,6 +1152,15 @@ test("P9 a project's milestones", async () => {
 				createdAt: "2026-01-02T00:00:00.000Z",
 				progress: NONE,
 			},
+			{
+				...LAND,
+				id: "pm0",
+				name: "Launch",
+				targetDate: null,
+				rank: 0,
+				createdAt: "2026-01-03T00:00:00.000Z",
+				progress: NONE,
+			},
 			LAND,
 		]),
 	);
@@ -1168,6 +1169,17 @@ test("P9 a project's milestones", async () => {
 		eligible: 2,
 		percent: 50,
 	});
+
+	// The same rank and moment: by id.
+	const places =
+		await pg`SELECT id, rank, created_at::text AS at FROM project_milestone`;
+	await pg`UPDATE project_milestone SET rank = 0, created_at = '2026-01-01'`;
+	expect(
+		(await call("viewer", "GET", at)).body.map((m: { id: string }) => m.id),
+	).toEqual(["pm0", "pm1", "pm2"]);
+	for (const m of places)
+		await pg`UPDATE project_milestone SET rank = ${m.rank}, created_at = ${m.at}::text::timestamp
+			WHERE id = ${m.id}`;
 
 	const rows = await stored();
 	const made = await call("pm", "POST", at, { name: " New " });
