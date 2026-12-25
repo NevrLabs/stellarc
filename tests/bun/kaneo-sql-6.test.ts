@@ -1759,6 +1759,7 @@ test("R15 a GitHub webhook reaches the tasks that follow the issue", async () =>
 		action,
 		issue: issue(1, { title: "From GitHub", body: null }),
 		changes: { title: { from: "x" } },
+		installation: { id: 7 },
 		repository: {
 			name: "app",
 			full_name: "acme/app",
