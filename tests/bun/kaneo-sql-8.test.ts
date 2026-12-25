@@ -74,6 +74,8 @@ const plain = (text: string) =>
 		.replace(/temp-[A-Za-z0-9]{20,}@/g, "<temp>@")
 		.replace(/"name":"[a-z]+-[a-z]+"/g, '"name":"<guest>"')
 		.replace(/"start":"[A-Za-z]{6}"/g, '"start":"<start>"')
+		// The whole seconds left of 7 days, when no millisecond has passed yet.
+		.replace(/"expires_in":604800\b/g, '"expires_in":604799')
 		.replace(/\b9(?:\.\d+){3}\b/g, "<ip>")
 		.replace(/((?:[?&]|\\u0026)(?:state|code_challenge)=)[^&"\\\s]*/g, "$1…")
 		// With a digit in it, or as long as Better Auth's ids, or Kaneo's.
