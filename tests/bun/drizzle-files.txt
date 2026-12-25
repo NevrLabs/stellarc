@@ -156,7 +156,6 @@ packages/kaneo-legacy/src/repo/require-repos-enabled.ts
 packages/kaneo-legacy/src/repo/services/sync-gitea-repo.ts
 packages/kaneo-legacy/src/repo/services/sync-github-repo.ts
 packages/kaneo-legacy/src/repo/services/webhook-sync.ts
-packages/kaneo-legacy/src/resource-grant/index.ts
 packages/kaneo-legacy/src/scheduler/board-webhook-reminders.ts
 packages/kaneo-legacy/src/scheduler/due-date-reminders.ts
 packages/kaneo-legacy/src/scheduler/sync-stale-repos.ts
@@ -197,7 +196,6 @@ packages/kaneo-legacy/src/task/controllers/update-task-title.ts
 packages/kaneo-legacy/src/task/controllers/update-task.ts
 packages/kaneo-legacy/src/task/index.ts
 packages/kaneo-legacy/src/task/validate-task-fields.ts
-packages/kaneo-legacy/src/team/index.ts
 packages/kaneo-legacy/src/telegram-integration/controllers/telegram-controller.ts
 packages/kaneo-legacy/src/telegram-integration/index.ts
 packages/kaneo-legacy/src/user/controllers/delete-avatar.ts
