@@ -241,6 +241,30 @@ verification (0)
 account (0)"
 `;
 
+exports[`C3 who proves that an address is theirs ends what was made with it before 1`] = `
+"- POST /sign-in/magic-link {"email":"ann@sql8.test"}
+  200 {"status":true}
+- GET /magic-link/verify?token=<id 1>
+  200 {"token":"<id 2>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},"session":{"expiresAt":"<+168h>","token":"<id 2>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 3>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/magic-link {"email":"ben@sql8.test"}
+  200 {"status":true}
+- GET /magic-link/verify?token=<id 4>
+  200 {"token":"<id 5>","user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"expiresAt":"<+168h>","token":"<id 5>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ben","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 6>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (2)
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ben","name":"Name ben","email":"ben@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+account (1)
+  {"id":"a-ben","account_id":"ben","provider_id":"credential","user_id":"ben","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}
+session (3)
+  {"id":"<id 3>","user_id":"ann","expires_at":"<+168h>","token":"<id 2>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 6>","user_id":"ben","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}"
+`;
+
 exports[`C2 a code by mail: the right one, a few tries, once 1`] = `
 "- POST /email-otp/send-verification-otp {"email":"ann@sql8.test","type":"sign-in"}
   200 {"success":true}
@@ -440,11 +464,13 @@ exports[`E2 the company's own provider: its teams follow at each sign-in 1`] = `
   cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
   cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
 team_member (0)
-account (1)
-  {"id":"<id 1>","account_id":"idp-5","provider_id":"custom","user_id":"<id 2>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
+account (3)
+  {"id":"<id 2>","account_id":"idp-5","provider_id":"custom","user_id":"<id 1>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
+  {"id":"a-boss","account_id":"1","provider_id":"custom","user_id":"boss","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-google","account_id":"1","provider_id":"google","user_id":"<id 1>","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
 session (2)
-  {"id":"<id 3>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 4>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
-  {"id":"<id 5>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+  {"id":"<id 3>","user_id":"<id 1>","expires_at":"<+168h>","token":"<id 4>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 5>","user_id":"<id 1>","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
 `;
 
 exports[`F1 organizations: made by the instance admin, seen and changed by their own 1`] = `
@@ -470,6 +496,13 @@ boss POST /organization/create {"name":"https://spam.test","slug":"spam"}
   400 {"message":"Organization name may not contain URLs."}
 boss POST /organization/create {"name":"Beta","slug":"beta"}
   200 {"name":"Beta","slug":"beta","logo":null,"createdAt":"<now>","description":null,"reposEnabled":false,"tablesEnabled":false,"id":"<id 7>","members":[{"organizationId":"<id 7>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 8>"}]}
+organization_role (6)
+  {"id":"<id 10>","organization_id":"<id 7>","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 11>","organization_id":"<id 7>","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 3>","organization_id":"<id 1>","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 4>","organization_id":"<id 1>","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 5>","organization_id":"<id 1>","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 9>","organization_id":"<id 7>","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
 boss POST /organization/create {"name":"Gamma","slug":"gamma"}
   400 {"message":"This instance runs in single-organization mode and already has an organization"}
 boss POST /organization/check-slug {"slug":"acme"}

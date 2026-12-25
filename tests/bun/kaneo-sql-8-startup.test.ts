@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	cp,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,16 +32,28 @@ const load = (path: string) => import(`${L}/${path}`);
 type Entry = { idx: number; when: number; tag: string; breakpoints: boolean };
 
 let cluster: Awaited<ReturnType<typeof disposablePostgres>>;
-const before = process.env.DATABASE_URL;
+const URL_NAME = "DATABASE_URL";
+/** The tree reads these once, for every test file of the process. */
+const ENV: Record<string, string> = {
+	AUTH_SECRET: "kaneo-sql-8-0123456789abcdef0123",
+	KANEO_CLIENT_URL: "http://localhost:5273",
+	KANEO_API_URL: "http://localhost",
+	DISABLE_REGISTRATION: "false",
+};
+const before = [URL_NAME, ...Object.keys(ENV)].map(
+	(name) => [name, process.env[name]] as const,
+);
 const folders: string[] = [];
 let count = 0;
 
 beforeAll(async () => {
+	Object.assign(process.env, ENV);
 	cluster = await disposablePostgres();
 }, 60_000);
 afterAll(async () => {
-	if (before === undefined) delete process.env.DATABASE_URL;
-	else process.env.DATABASE_URL = before;
+	for (const [name, value] of before)
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
 	for (const folder of folders) await rm(folder, { recursive: true });
 	await cluster.close();
 });
@@ -58,7 +77,7 @@ const database = async (run: (sql: Sql, url: string) => Promise<void>) => {
 		max: 2,
 		onnotice: () => {},
 	});
-	process.env.DATABASE_URL = url;
+	process.env[URL_NAME] = url;
 	try {
 		await run(sql, url);
 	} finally {
@@ -93,9 +112,7 @@ const upTo = (last: number) =>
 const migrate = async (url: string, folder: string) => {
 	const pool = new Pool({ connectionString: url, max: 2 });
 	try {
-		const { drizzle } = await import("drizzle-orm/node-postgres");
-		const orm = await import("drizzle-orm/node-postgres/migrator");
-		await orm.migrate(drizzle(pool), { migrationsFolder: folder });
+		await (await load("database/migrate.ts")).migrate(pool, folder);
 	} finally {
 		await pool.end();
 	}
@@ -159,6 +176,205 @@ test("M1 an empty database becomes what Drizzle made of it, with the same ledger
 		});
 }, 60_000);
 
+test("M2 a deployed database runs only what it lacks, and ends the same", async () => {
+	let whole = {};
+	await database(async (sql, url) => {
+		await migrate(url, FOLDER);
+		whole = await schema(sql);
+	});
+	const entries = await journal();
+	for (const last of [77, 78, 79, 80])
+		await database(async (sql, url) => {
+			await migrate(url, await upTo(last));
+			const had = await ledger(sql);
+			await migrate(url, FOLDER);
+			const now = await ledger(sql);
+			expect(had).toHaveLength(entries.filter(({ idx }) => idx <= last).length);
+			expect(now.slice(0, had.length)).toEqual(had);
+			expect(now).toHaveLength(entries.length);
+			expect(await schema(sql)).toEqual(whole);
+			await migrate(url, FOLDER);
+			expect(await ledger(sql)).toEqual(now);
+		});
+	// The repairs change nothing in what the folder made, but for two empty tables
+	// that a migration has given shorter names since.
+	await database(async (sql, url) => {
+		await migrate(url, FOLDER);
+		for (const [file, name] of [
+			["migrate-organization-user-email", "migrateOrganizationUserEmail"],
+			["migrate-session-column", "migrateSessionColumn"],
+			["migrate-apikey-reference-id", "migrateApiKeyReferenceId"],
+		])
+			await (await load(`utils/${file}.ts`))[name]();
+		expect(await schema(sql)).toEqual(whole);
+		await (
+			await load("utils/migrate-notification-preferences-schema.ts")
+		).migrateNotificationPreferencesSchema();
+		const {
+			user_notification_organization_rule: rule,
+			user_notification_organization_board: board,
+			...rest
+		} = await schema(sql);
+		expect(rest).toEqual(whole);
+		expect([rule, board].every(Boolean)).toBe(true);
+	});
+}, 60_000);
+
+test("M3 a migration that fails halfway leaves nothing behind", async () => {
+	const last = Math.max(...(await journal()).map(({ when }) => when));
+	const entry = (tag: string, later: number): Entry => ({
+		idx: 80 + later,
+		when: last + later,
+		tag,
+		breakpoints: true,
+	});
+	const folder = await copy(
+		(entries) => [...entries, entry("0081_whole", 1), entry("0082_half", 2)],
+		{
+			"0081_whole": "CREATE TABLE whole (id text);",
+			"0082_half":
+				"CREATE TABLE half (id text);\n--> statement-breakpoint\nCREATE TABLE other (id text); SELECT nothing;",
+		},
+	);
+	const tables = (sql: Sql) =>
+		sql`SELECT table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')`;
+	await database(async (sql, url) => {
+		await expect(migrate(url, folder)).rejects.toThrow("nothing");
+		expect(await tables(sql)).toHaveLength(0);
+	});
+	await database(async (sql, url) => {
+		await migrate(url, await upTo(79));
+		const [had, made] = [await ledger(sql), await tables(sql)];
+		await expect(migrate(url, folder)).rejects.toThrow("nothing");
+		expect(await ledger(sql)).toEqual(had);
+		expect(await tables(sql)).toEqual(made);
+		// What was wrong is put right: it goes on from there.
+		await writeFile(join(folder, "0082_half.sql"), "CREATE TABLE half ();");
+		await migrate(url, folder);
+		expect(await ledger(sql)).toHaveLength(had.length + 3);
+	});
+}, 60_000);
+
+test("M4 what counts is when a migration was made, not its name or its text", async () => {
+	const folder = await copy(
+		(entries) => [
+			...entries,
+			{ ...entries[0], tag: "9999_late", when: entries[0].when },
+			{ ...entries[0], tag: "9999_same", when: entries.at(-1)?.when ?? 0 },
+		],
+		{
+			"0000_confused_pixie": "SELECT nothing;",
+			"9999_late": "SELECT nothing;",
+			"9999_same": "SELECT nothing;",
+		},
+	);
+	await database(async (sql, url) => {
+		await migrate(url, FOLDER);
+		const had = await ledger(sql);
+		await migrate(url, folder);
+		expect(await ledger(sql)).toEqual(had);
+	});
+	// A file that the journal names has to be there, also when it ran long ago.
+	const without = await copy((entries) => [
+		...entries,
+		{ ...entries[0], tag: "9999_gone" },
+	]);
+	await database(async (_, url) => {
+		await expect(migrate(url, without)).rejects.toThrow("9999_gone");
+	});
+}, 60_000);
+
+test("M5 servers that start at the same moment migrate once", async () => {
+	for (const from of [null, 78])
+		await database(async (sql, url) => {
+			if (from) await migrate(url, await upTo(from));
+			await Promise.all([1, 2, 3].map(() => migrate(url, FOLDER)));
+			const when =
+				await sql`SELECT created_at FROM drizzle.__drizzle_migrations ORDER BY id`;
+			expect(when.map(({ created_at }) => Number(created_at))).toEqual(
+				(await journal()).map(({ when }) => when),
+			);
+		});
+}, 60_000);
+
+test("M6 the links of a project: made where they lack, left alone where somebody made them", async () => {
+	const seed = async (sql: Sql) => {
+		await sql`INSERT INTO "user" (id, name, email, email_verified) VALUES ('ann', 'Ann', 'ann@x.test', true)`;
+		await sql`INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', ${AT})`;
+		await sql`INSERT INTO board (id, name, slug, organization_id) VALUES ('b', 'b', 'b', 'o')`;
+		for (const id of ["one", "two"]) {
+			await sql`INSERT INTO project (id, organization_id, slug, name, summary, lead_user_id, created_by)
+				VALUES (${id}, 'o', ${id}, ${id}, '', 'ann', 'ann')`;
+			await sql`INSERT INTO project_milestone (id, project_id, name) VALUES (${`m-${id}`}, ${id}, 'm')`;
+		}
+		for (const [n, id] of ["mine", "none", "theirs"].entries())
+			await sql`INSERT INTO task (id, board_id, title, number) VALUES (${id}, 'b', ${id}, ${n + 1})`;
+		await sql`INSERT INTO project_ticket (id, project_id, task_id, added_by, project_milestone_id)
+			VALUES ('mine', 'one', 'mine', 'ann', 'm-one'), ('none', 'one', 'none', 'ann', NULL)`;
+	};
+	const milestones = async (sql: Sql) =>
+		Object.fromEntries(
+			(await sql`SELECT id, project_milestone_id AS m FROM project_ticket`).map(
+				({ id, m }) => [id, m],
+			),
+		);
+	const answers = async () => {
+		const { default: app } = await load("index.ts");
+		const { status } = await app.fetch(
+			new Request(
+				"http://localhost/api/project/one/resources?organizationId=o",
+				{
+					headers: { authorization: "Bearer tok" },
+				},
+			),
+		);
+		return status;
+	};
+	let made = {};
+	await database(async (sql, url) => {
+		await migrate(url, await upTo(79));
+		await seed(sql);
+		await sql`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at) VALUES ('m', 'o', 'ann', 'owner', ${AT})`;
+		await sql`INSERT INTO session (id, token, user_id, expires_at, updated_at) VALUES ('s', 'tok', 'ann', now() + interval '3 days', now())`;
+		await sql`INSERT INTO project_ticket (id, project_id, task_id, added_by, project_milestone_id)
+			VALUES ('theirs', 'one', 'theirs', 'ann', 'm-two')`;
+		expect(await answers()).toBe(500);
+		await migrate(url, FOLDER);
+		expect(await answers()).toBe(200);
+		// The milestone of another project is what the constraint forbids.
+		expect(await milestones(sql)).toEqual({
+			mine: "m-one",
+			none: null,
+			theirs: null,
+		});
+		await expect(
+			sql`UPDATE project_ticket SET project_milestone_id = 'm-two' WHERE id = 'mine'`.execute(),
+		).rejects.toThrow("project_ticket_project_milestone_project_id_fk");
+		made = await schema(sql);
+	});
+	await database(async (sql, url) => {
+		await migrate(url, await upTo(79));
+		await seed(sql);
+		for (const tag of ["0075_pale_kingpin", "0076_project_resource_links"])
+			await sql.unsafe(await readFile(join(FOLDER, `${tag}.sql`), "utf8"));
+		await sql`INSERT INTO project_board (id, organization_id, project_id, board_id, relationship, created_by)
+			VALUES ('pb', 'o', 'one', 'b', 'context', 'ann')`;
+		const [had, links] = [await schema(sql), await rows(sql, "project_board")];
+		await migrate(url, FOLDER);
+		expect(await schema(sql)).toEqual(had);
+		expect(had).toEqual(made);
+		expect(await rows(sql, "project_board")).toEqual(links);
+		expect(await milestones(sql)).toEqual({ mine: "m-one", none: null });
+	});
+	// No other file is left out of the journal.
+	const tags = (await journal()).map(({ tag }) => `${tag}.sql`);
+	const files = (await readdir(FOLDER)).filter((name) => name.endsWith(".sql"));
+	expect(files.filter((name) => !tags.includes(name)).sort()).toEqual([
+		"0075_pale_kingpin.sql",
+		"0076_project_resource_links.sql",
+	]);
+}, 60_000);
+
 // ---- The repairs: a database in the state each one is for, and once more. ----
 
 const twice = async (
@@ -219,7 +435,9 @@ test("R1 members that were named by their address get the id of their person", a
 }, 30_000);
 
 test("R2 invitations from before they had a date get one", async () => {
-	const { migrateSessionColumn } = await load("utils/migrate-session-column.ts");
+	const { migrateSessionColumn } = await load(
+		"utils/migrate-session-column.ts",
+	);
 	await database(async (sql) => {
 		await migrateSessionColumn();
 		await sql`CREATE TABLE invitation (id text, expires_at timestamp)`;
@@ -383,8 +601,8 @@ test("R6 organizations get the roles they lack, and keep those they changed", as
 		await sql`INSERT INTO organization (id, name, slug, created_at)
 			SELECT 'n' || n, 'N', 'n' || n, ${AT} FROM generate_series(1, 4000) n`;
 		await seedDefaultOrganizationRoles();
-		expect(
-			await sql`SELECT count(*)::int AS n, count(DISTINCT (organization_id, role))::int AS d FROM organization_role`,
-		).toEqual([{ n: 12_007, d: 12_007 }]);
+		const [{ n, d }] =
+			await sql`SELECT count(*)::int AS n, count(DISTINCT (organization_id, role))::int AS d FROM organization_role`;
+		expect([n, d]).toEqual([12_007, 12_007]);
 	});
 }, 60_000);

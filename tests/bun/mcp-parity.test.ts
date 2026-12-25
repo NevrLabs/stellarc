@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, McpTest, Tool, Toolkit } from "effect/ai";
+import { Pool } from "pg";
 import { Access } from "../../packages/kaneo/src/kernel";
 import { mcpGuardsLive } from "../../packages/kaneo/src/mcp/guards";
 import {
@@ -15,6 +16,7 @@ import {
 	mcpTools,
 	type PrincipalResolver,
 } from "../../packages/kaneo/src/mcp/tools";
+import { migrate } from "../../packages/kaneo-legacy/src/database/migrate";
 import { disposablePostgres } from "../helpers/postgres";
 
 /**
@@ -58,6 +60,12 @@ import { disposablePostgres } from "../helpers/postgres";
  *       parameters decode with their JSON codec, results encode with it
  *       (NEVR-484 fold).
  */
+
+const migrateKaneo = async (url: string) => {
+	const pool = new Pool({ connectionString: url });
+	await migrate(pool, "packages/kaneo-legacy/drizzle");
+	await pool.end();
+};
 
 const resources: Array<() => Promise<void>> = [];
 let effBase = "";
@@ -444,11 +452,7 @@ test("M16 production wiring: kaneoNativeHandler's own MCP assembly proxies with 
 	};
 	const url = `postgresql://${opts.user}@localhost/${opts.database}?host=${encodeURIComponent(opts.host[0])}`;
 	process.env.DATABASE_URL = url;
-	const { migrate } = await import("drizzle-orm/postgres-js/migrator");
-	const { drizzle } = await import("drizzle-orm/postgres-js");
-	await migrate(drizzle(db.sql), {
-		migrationsFolder: "packages/kaneo-legacy/drizzle",
-	});
+	await migrateKaneo(url);
 
 	// Seed a task whose board belongs to an org the caller does NOT belong
 	// to: only the instance-admin branch can pass guardTask.
@@ -680,14 +684,10 @@ test("M10 instance-admin non-member passes the board guard; plain non-member is 
 	const url = `postgresql://${opts.user}@localhost/${opts.database}?host=${encodeURIComponent(opts.host[0])}`;
 	process.env.DATABASE_URL = url;
 
-	// Kaneo's own drizzle migrations build the schema the guards query.
-	// (Applied directly with node-postgres — importing the legacy tree here
-	// would poison the shared module cache for kaneo-parity.test.ts.)
-	const { migrate } = await import("drizzle-orm/postgres-js/migrator");
-	const { drizzle } = await import("drizzle-orm/postgres-js");
-	await migrate(drizzle(db.sql), {
-		migrationsFolder: "packages/kaneo-legacy/drizzle",
-	});
+	// Kaneo's own migrations build the schema the guards query. (Only the
+	// migrator: importing the legacy tree here would poison the shared module
+	// cache for kaneo-parity.test.ts.)
+	await migrateKaneo(url);
 
 	const adminId = "mcp-guard-admin";
 	const plebId = "mcp-guard-pleb";

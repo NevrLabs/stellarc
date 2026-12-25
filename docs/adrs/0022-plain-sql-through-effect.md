@@ -63,24 +63,32 @@ must show that the change and the event are one physical transaction. The
 [append helper][append] takes a postgres.js transaction, so it cannot join an
 Effect transaction: it moves to the same `SqlClient` before the first such store.
 
-## How Drizzle leaves
+## How Drizzle left
 
-Bit by bit, and never back. [`drizzle-files.txt`][list] names every file that
-still imports it, or Kaneo's client made with it. A [gate][gate] in CI fails for any other file, for a listed
-file that no longer needs to be there, and for a list that grew.
+Bit by bit, and never back: a [gate][gate] in CI fails for any source file that
+imports it, and the packages are gone from `package.json`. Better Auth still
+brings its Drizzle adapter as a dependency of its own; nothing loads it.
 
-`packages/kaneo` and `apps/llmgw` are converted and the bridge between Drizzle
-and Effect is deleted. The old Kaneo tree converts one directory at
-a time through [`runSql`][runsql], on the same database as its `pg` pool.
-Last are Better Auth's Drizzle adapter and Kaneo's migrator; only then do the
-packages leave `package.json`.
+Two parts of the old Kaneo tree do not go through [`runSql`][runsql]. They share
+one small `pg` pool:
+
+- **Better Auth**, on its own PostgreSQL adapter. Tables and columns have the
+  names that [`auth.ts`][auth] lists. The pool reads and writes `timestamp` as
+  UTC, whatever the time zone of the process.
+- **[Kaneo's migrator][migrate]**, on the folder and the ledger that Drizzle's
+  had (`drizzle.__drizzle_migrations`), by the same rule: what runs is what is
+  later than the last one that ran. Many of its files hold several statements
+  between two breakpoints, and Effect's client sends one statement at a time.
+  The migrator also takes a lock, so that two servers can start at once.
 
 ## Consequences
 
 - SQL is read as it runs. The compiler no longer checks column names; the tests
   against a migrated PostgreSQL do.
-- While both are in use, the old Kaneo tree holds two pools of at most 10
-  connections each, besides the 10 of the native handlers.
+- The old Kaneo tree holds two pools of at most 10 connections each, besides the
+  10 of the native handlers.
+- Better Auth does its work without transactions, as it did with Drizzle. In one,
+  a refused insert that it recovers from would end the request.
 
 [adr0016]: 0016-drizzle-and-managed-app-schema.md
 [adr0018]: 0018-stellarc-identity-provider.md
@@ -92,6 +100,7 @@ packages leave `package.json`.
 [apps]: 0015-apps-clients-and-arclet.md#6-what-an-app-is
 [charter]: ../v2-charter.md#events--storage
 [append]: ../../packages/agents/src/store.ts
-[list]: ../../tests/bun/drizzle-files.txt
 [gate]: ../../tests/bun/drizzle-gate.test.ts
 [runsql]: ../../packages/kaneo-legacy/src/database/effect-sql.ts
+[auth]: ../../packages/kaneo-legacy/src/auth.ts
+[migrate]: ../../packages/kaneo-legacy/src/database/migrate.ts

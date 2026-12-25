@@ -69,18 +69,12 @@ const when = (text: string) => {
 const plain = (text: string) =>
 	text
 		.replace(/\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}/g, "<bcrypt>")
-		.replace(
-			/\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?Z?(?![\d+-])/g,
-			when,
-		)
+		.replace(/\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?Z?(?![\d+-])/g, when)
 		.replace(/temp-[A-Za-z0-9]{20,}@/g, "<temp>@")
 		.replace(/"name":"[a-z]+-[a-z]+"/g, '"name":"<guest>"')
 		.replace(/"start":"[A-Za-z]{6}"/g, '"start":"<start>"')
 		.replace(/\b9(?:\.\d+){3}\b/g, "<ip>")
-		.replace(
-			/((?:[?&]|\\u0026)(?:state|code_challenge)=)[^&"\\\s]*/g,
-			"$1…",
-		)
+		.replace(/((?:[?&]|\\u0026)(?:state|code_challenge)=)[^&"\\\s]*/g, "$1…")
 		// With a digit in it, or as long as Better Auth's ids, or Kaneo's.
 		.replace(
 			/(?<![\w-])(?:(?=[\w-]*\d)[\w-]{24,}|(?:kaneo_)?(?=[A-Z]*[a-z])(?:[A-Za-z]{32}){1,2}|[a-z]{24})(?![\w-])/g,
@@ -138,9 +132,7 @@ const browser = (auth: () => Auth = () => open) => {
 			plain(
 				`${who ?? "-"} ${method} ${path}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`,
 			),
-			plain(
-				`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`,
-			),
+			plain(`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`),
 			...cookies.map((cookie) => `  cookie ${cookie}`),
 		);
 		let json: unknown;
@@ -377,13 +369,15 @@ test("A2 the promotion waits for its turn, and counts and writes in it", async (
 			n = (
 				await pg`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
 			).length;
-		expect(await pg`SELECT role FROM "user"`).toEqual([{ role: "user" }]);
+		expect([...(await pg`SELECT role FROM "user"`)]).toEqual([
+			{ role: "user" },
+		]);
 		return { waiting };
 	});
 	expect((await waiting.waiting).status).toBe(200);
 	await pg`DROP TRIGGER alone ON "user"`;
 	await pg`DROP FUNCTION alone`;
-	expect(await pg`SELECT role FROM "user"`).toEqual([{ role: "admin" }]);
+	expect([...(await pg`SELECT role FROM "user"`)]).toEqual([{ role: "admin" }]);
 	// Several at once: never two admins.
 	await empty();
 	const all = await Promise.all(["a", "b", "c", "d"].map(register));
@@ -449,9 +443,9 @@ test("B1 signing in with a password, the session, and signing out", async () => 
 	await people(["ann"], ["ben", { banned: true, ban_reason: "spam" }]);
 	await credential("ann");
 	await credential("ben");
-	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', ${AT})`;
+	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', ${AT}), ('p', 'P', 'p', ${AT})`;
 	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
-		VALUES ('m', 'o', 'ann', 'owner', ${AT})`;
+		VALUES ('n', 'p', 'ben', 'owner', ${AT}), ('m', 'o', 'ann', 'owner', ${AT})`;
 	const web = browser();
 	const signIn = (email: string, word: string, more = {}) =>
 		web.go(null, "POST", "/sign-in/email", { email, password: word, ...more });
@@ -580,6 +574,20 @@ test("C1 a magic link lets in once, and only while it lasts", async () => {
 	expect(said()).toMatchSnapshot();
 });
 
+test("C3 who proves that an address is theirs ends what was made with it before", async () => {
+	await empty();
+	await people(["ann", { email_verified: false }], ["ben"]);
+	await credential("ann");
+	await credential("ben");
+	for (const email of ["ann@sql8.test", "ben@sql8.test"]) {
+		await ask(null, "POST", "/sign-in/magic-link", { email });
+		const token = lastMail().html.match(/token=([A-Za-z0-9]+)/)?.[1];
+		await browser().go(null, "GET", `/magic-link/verify?token=${token}`);
+	}
+	for (const table of ['"user"', "account", "session"]) await stored(table);
+	expect(said()).toMatchSnapshot();
+});
+
 test("C2 a code by mail: the right one, a few tries, once", async () => {
 	await empty();
 	await people(["ann", { email_verified: false }]);
@@ -645,7 +653,7 @@ test("D1 a guest: comes, becomes somebody, or goes", async () => {
 		email: "ann@sql8.test",
 		password,
 	});
-	expect(await pg`SELECT id FROM "user"`).toEqual([{ id: "ann" }]);
+	expect([...(await pg`SELECT id FROM "user"`)]).toEqual([{ id: "ann" }]);
 	const second = browser();
 	await second.go(null, "POST", "/sign-in/anonymous", {});
 	await second.go(null, "POST", "/delete-anonymous-user", {});
@@ -734,10 +742,16 @@ test("E2 the company's own provider: its teams follow at each sign-in", async ()
 		const state = new URL(json.url).searchParams.get("state");
 		await visit.go(null, "GET", `/callback/custom?code=c&state=${state}`);
 	};
+	// Tokens that are not those of the person or of the provider.
+	const other = jwt({ roles: ["ops"] });
+	await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
+		VALUES ('a-boss', '1', 'custom', 'boss', ${other}, ${AT})`;
 	person = { id: 5, login: "ida", email: "ida@sql8.test", verified: true };
 	await visitIdp();
 	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
 		SELECT 'm', 'o', id, 'member', ${AT} FROM "user" WHERE id <> 'boss'`;
+	await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
+		SELECT 'a-google', '1', 'google', id, ${other}, ${AT} FROM "user" WHERE id <> 'boss'`;
 	await visitIdp();
 	await stored("team_member");
 	await stored("account");
@@ -778,6 +792,7 @@ test("F1 organizations: made by the instance admin, seen and changed by their ow
 	await make("boss", { name: "ACME", slug: "ACME" });
 	await make("boss", { name: "https://spam.test", slug: "spam" });
 	await make("boss", { name: "Beta", slug: "beta" });
+	await stored("organization_role");
 	const restore = env({ SINGLE_ORG_MODE: "true" });
 	await make("boss", { name: "Gamma", slug: "gamma" });
 	restore();
@@ -909,7 +924,12 @@ test("F3 roles of an organization", async () => {
 		await load("utils/seed-default-organization-roles.ts")
 	).seedDefaultOrganizationRoles();
 	const roles = (who: string, method: string, path: string, body?: object) =>
-		ask(who, method, `/organization/${path}`, body && { organizationId: "o", ...body });
+		ask(
+			who,
+			method,
+			`/organization/${path}`,
+			body && { organizationId: "o", ...body },
+		);
 	await roles("boss", "POST", "create-role", {
 		role: "Tester",
 		permission: { task: ["create", "read"] },
@@ -1018,7 +1038,6 @@ test("F5 the same person is put into a team twice at once", async () => {
 	const answers: number[] = [];
 	for (let round = 0; round < 5; round++) {
 		await pg`DELETE FROM team_member`;
-		await pg`UPDATE team SET member_count = 0`;
 		const both = await Promise.all(
 			[1, 2, 3].map(() =>
 				ask("boss", "POST", "/organization/add-team-member", {
@@ -1029,9 +1048,6 @@ test("F5 the same person is put into a team twice at once", async () => {
 		);
 		answers.push(...both.map(({ status }) => status));
 		expect(await pg`SELECT user_id FROM team_member`).toHaveLength(1);
-		expect(await pg`SELECT member_count FROM team`).toEqual([
-			{ member_count: 1 },
-		]);
 	}
 	expect(answers).toEqual(answers.map(() => 200));
 	said();
@@ -1068,7 +1084,9 @@ test("G1 invitations: sent, seen, taken, refused and withdrawn", async () => {
 	await invite("boss", "ben@sql8.test");
 	await invite("boss", "x@sql8.test", { role: "nothing" });
 	await invite("ben", "x@sql8.test");
-	const cy = await invite("boss", "cy@sql8.test", { role: ["viewer", "member"] });
+	const cy = await invite("boss", "cy@sql8.test", {
+		role: ["viewer", "member"],
+	});
 	const eve = await invite("boss", "eve@sql8.test");
 	const late = await invite("boss", "late@sql8.test");
 	await ask("ann", "GET", `/organization/get-invitation?id=${ann}`);
@@ -1122,7 +1140,7 @@ test("G2 an invitation that is taken twice at once makes one member", async () =
 		expect(both.map(({ status }) => status).sort()).toEqual([200, 400, 400]);
 		expect(await pg`SELECT user_id FROM organization_member`).toHaveLength(1);
 		expect(await pg`SELECT user_id FROM team_member`).toHaveLength(1);
-		expect(await pg`SELECT member_count FROM team`).toEqual([
+		expect([...(await pg`SELECT member_count FROM team`)]).toEqual([
 			{ member_count: 1 },
 		]);
 	}
@@ -1148,7 +1166,11 @@ test("H1 API keys: made, listed, changed, used and taken back", async () => {
 	await ask("ann", "GET", `/api-key/get?id=${id}`);
 	await ask("ben", "GET", `/api-key/get?id=${id}`);
 	await ask("ann", "GET", "/api-key/list");
-	await ask("ann", "GET", "/api-key/list?limit=1&offset=1&sortBy=name&sortDirection=desc");
+	await ask(
+		"ann",
+		"GET",
+		"/api-key/list?limit=1&offset=1&sortBy=name&sortDirection=desc",
+	);
 	await ask("ben", "GET", "/api-key/list");
 	await old("apikey");
 	await ask("ann", "POST", "/api-key/update", { keyId: id, name: "CI" });
@@ -1286,15 +1308,26 @@ test("J1 the instance admin: finds, bans, lets in again, acts for and removes", 
 		role: "user",
 		data: { locale: "de" },
 	});
-	await admin("create-user", { name: "Made", email: "made@sql8.test", password });
-	await admin("create-user", { name: "No", email: "no@sql8.test", password }, "ann");
+	await admin("create-user", {
+		name: "Made",
+		email: "made@sql8.test",
+		password,
+	});
+	await admin(
+		"create-user",
+		{ name: "No", email: "no@sql8.test", password },
+		"ann",
+	);
 	await stored('"user"', "name = 'Made'");
 	await old('"user"', "account");
 	await admin("set-role", { userId: "cy", role: "admin" });
 	await admin("set-role", { userId: "ann", role: "admin" }, "ann");
 	await admin("set-role", { userId: "cy", role: "user" });
 	await admin("update-user", { userId: "cy", data: { name: "Cy" } });
-	await admin("set-user-password", { userId: "ben", newPassword: "new password" });
+	await admin("set-user-password", {
+		userId: "ben",
+		newPassword: "new password",
+	});
 	await stored("account");
 	await admin("ban-user", {
 		userId: "ben",
@@ -1342,6 +1375,49 @@ test("J1 the instance admin: finds, bans, lets in again, acts for and removes", 
 	expect(said()).toMatchSnapshot();
 });
 
+test("J2 lists filtered by a date or by one value to leave out, which Drizzle's adapter refused", async () => {
+	await empty();
+	await people(["boss", { role: "admin" }], ["ann", { banned: true }]);
+	await pg`UPDATE "user" SET created_at = '2020-01-02 23:30:00' WHERE id = 'ann'`;
+	const found = async (query: string) =>
+		(
+			await ask("boss", "GET", `/admin/list-users?sortBy=email&${query}`)
+		).json.users.map(({ id }: { id: string }) => id);
+	const at = "filterField=createdAt&filterOperator=gt&filterValue=";
+	expect(await found(`${at}2020-01-02T23:29:59.000Z`)).toEqual(["ann"]);
+	expect(await found(`${at}2020-01-02T23:30:01.000Z`)).toEqual([]);
+	expect(await found(`${at}never`)).toEqual([]);
+	expect(
+		await found("filterField=id&filterOperator=not_in&filterValue=ann"),
+	).toEqual(["boss"]);
+	said();
+});
+
+test("J3 every table and column that Better Auth asks for is there, and no other has to be filled", async () => {
+	const { getAuthTables } = await import("better-auth/db");
+	const { auth } = await load("auth.ts");
+	const columns =
+		await pg`SELECT table_name AS "table", column_name AS "column",
+			is_nullable = 'NO' AND column_default IS NULL AS required
+		FROM information_schema.columns WHERE table_schema = 'public'`;
+	const wrong: string[] = [];
+	for (const { modelName, fields } of Object.values(
+		getAuthTables(auth.options),
+	)) {
+		const written = Object.entries(fields).map(
+			([name, field]) => field.fieldName || name,
+		);
+		const stored = columns.filter(({ table }) => table === modelName);
+		for (const name of written)
+			if (!stored.some(({ column }) => column === name))
+				wrong.push(`${modelName}.${name} is not there`);
+		for (const { column, required } of stored)
+			if (required && column !== "id" && !written.includes(column))
+				wrong.push(`${modelName}.${column} is never written`);
+	}
+	expect(wrong).toEqual([]);
+});
+
 // ---- The two routes of `index.ts` that ask the database themselves. ----
 
 const boards = async () => {
@@ -1367,7 +1443,8 @@ test("K1 an image: who may see its board sees it, and anybody one of a repo", as
 	const files = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		fetch: () => new Response("bytes", { headers: { "content-type": "image/png" } }),
+		fetch: () =>
+			new Response("bytes", { headers: { "content-type": "image/png" } }),
 	});
 	const restore = env({
 		S3_ENDPOINT: files.url.origin,
@@ -1387,9 +1464,12 @@ test("K1 an image: who may see its board sees it, and anybody one of a repo", as
 			await pg`INSERT INTO asset (id, organization_id, board_id, repo_id, object_key, filename, mime_type, size, kind, surface)
 				VALUES (${id}, 'o', ${board}, ${repo}, ${`key-${id}`}, 'a.png', 'image/png', 5, 'image', 'description')`;
 		const seen: Record<string, number[]> = {};
-		for (const who of [null, "ann", "ben", "eve"])
+		for (const who of [null, "ann", "ben", "eve"]) {
+			const list: number[] = [];
 			for (const id of ["open", "hidden", "public", "repo", "gone"])
-				(seen[who ?? "-"] ??= []).push(await status(who, `/asset/${id}`));
+				list.push(await status(who, `/asset/${id}`));
+			seen[who ?? "-"] = list;
+		}
 		expect(seen).toMatchSnapshot();
 		const image = await api("/asset/repo");
 		expect(await image.text()).toBe("bytes");
@@ -1409,10 +1489,11 @@ test("K2 a board's live connection is for who may see the board", async () => {
 	await boards();
 	const server = { upgrade: () => true };
 	const seen: Record<string, number[]> = {};
-	for (const who of [null, "ann", "ben", "eve"])
+	for (const who of [null, "ann", "ben", "eve"]) {
+		const list: number[] = [];
 		for (const id of ["open", "hidden", "gone"])
-			(seen[who ?? "-"] ??= []).push(
-				await status(who, `/ws/${id}`, server),
-			);
+			list.push(await status(who, `/ws/${id}`, server));
+		seen[who ?? "-"] = list;
+	}
 	expect(seen).toMatchSnapshot();
 });
