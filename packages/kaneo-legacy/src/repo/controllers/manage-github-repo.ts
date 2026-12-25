@@ -10,7 +10,8 @@ import {
   getGithubApp,
   getInstallationOctokit,
 } from "../../plugins/github/utils/github-app";
-import { decided, findRepo, type RepoRow } from "../rows";
+import { decided } from "../../utils/decided";
+import { findRepo, type RepoRow } from "../rows";
 import { syncGitHubIssue, syncGitHubRepo } from "../services/sync-github-repo";
 import { getRepoIssue } from "./get-repo-issue";
 import { getRepoPullRequest } from "./get-repo-pull-request";

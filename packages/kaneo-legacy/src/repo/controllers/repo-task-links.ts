@@ -4,12 +4,9 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
 import { mayEditBoard, onlyVisible, type Viewer } from "../board-access";
-import {
-  decided,
-  TASK_REPO_ITEM_LINK,
-  type TaskRepoItemLinkRow,
-} from "../rows";
+import { TASK_REPO_ITEM_LINK, type TaskRepoItemLinkRow } from "../rows";
 
 type RepoItemType = "issue" | "pullRequest";
 

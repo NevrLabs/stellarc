@@ -4,8 +4,8 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
 import { mayEditBoard, type Viewer } from "../board-access";
-import { decided } from "../rows";
 import { syncGitHubIssue } from "../services/sync-github-repo";
 import { getActingOctokit } from "./manage-github-repo";
 

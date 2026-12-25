@@ -5,8 +5,8 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { TASK, type TaskRow } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
 import { mayEditBoard, type Viewer } from "../board-access";
-import { decided } from "../rows";
 import { findSyncedLink } from "./synced-link";
 
 export async function addSyncedTask({

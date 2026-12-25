@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
-import { decided } from "../../repo/rows";
 import { syncRepo } from "../../repo/services/sync-gitea-repo";
 import { getWebhookRepoSlug } from "../../repo/services/webhook-sync";
+import { decided } from "../../utils/decided";
 import { verifyGiteaSignature } from "./utils/verify-signature";
 
 const Hook = Schema.Struct({

@@ -2,8 +2,8 @@ import { PgTypes } from "@effect/sql-pg";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
 import { mayEditBoard, type Viewer } from "../board-access";
-import { decided } from "../rows";
 
 /** The link through which a task follows an issue, if the viewer may edit the
  * board of the task. */

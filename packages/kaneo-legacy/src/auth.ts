@@ -16,7 +16,6 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import {
   APIError,
   createAuthMiddleware,
-  getSessionFromCtx,
 } from "better-auth/api";
 import {
   admin as adminPlugin,
@@ -52,6 +51,7 @@ import { isCloud } from "./utils/is-cloud";
 import { isDisposableEmail } from "./utils/is-disposable-email";
 import { isLocalSignInPath } from "./utils/is-local-sign-in-path";
 import { verifyTurnstile } from "./utils/verify-turnstile";
+import { verifyApiKey } from "./utils/verify-api-key";
 
 config();
 
@@ -539,6 +539,9 @@ export const auth = betterAuth({
     apiKey({
       enableSessionForAPIKeys: true,
       apiKeyHeaders: "x-api-key",
+      // The plugin does not ask whether the key's owner is banned.
+      customAPIKeyValidator: async ({ key }) =>
+        (await verifyApiKey(key)) !== null,
       rateLimit: {
         enabled: true,
         maxRequests: 100,
@@ -557,10 +560,8 @@ export const auth = betterAuth({
     openAPI(),
   ],
   session: {
-    cookieCache: {
-      enabled: true,
-      maxAge: 5 * 60,
-    },
+    // A cached session outlives a ban, a demotion and a sign-out elsewhere.
+    cookieCache: { enabled: false },
   },
   rateLimit: {
     // NEVR-603 (Plane v1.5.0-rc1 #9335 pattern): credential surfaces are
@@ -697,16 +698,7 @@ export const auth = betterAuth({
       // invites sent from throwaway disposable-email signups; gating here
       // shuts that path off without affecting self-hosted instances.
       if (ctx.path === "/organization/invite-member" && isCloud()) {
-        // `before` hooks don't auto-populate ctx.context.session; load it
-        // explicitly. `disableRefresh` keeps this gate cheap — we only need
-        // the user record, not a session refresh side-effect.
-        const session = await getSessionFromCtx(ctx, {
-          disableRefresh: true,
-        }).catch(() => null);
-        const sessionUser = session?.user as
-          | { isAnonymous?: boolean | null }
-          | undefined;
-        if (sessionUser?.isAnonymous) {
+        if (await isGuest(ctx.headers)) {
           throw new APIError("FORBIDDEN", {
             message: "Guest accounts may not send organization invitations.",
           });
@@ -866,3 +858,13 @@ export const auth = betterAuth({
     },
   },
 });
+
+/** Asks as the request itself will: a cookie, a bearer token or an API key.
+ * The session is not in a `before` hook yet. An error is not a "no". */
+async function isGuest(headers = new Headers()): Promise<boolean> {
+  const session = await auth.api.getSession({
+    headers,
+    query: { disableRefresh: true },
+  });
+  return (session?.user as UserWithAnonymous | undefined)?.isAnonymous === true;
+}

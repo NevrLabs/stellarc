@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../database/effect-sql";
 
@@ -128,16 +128,6 @@ export const TASK_REPO_ITEM_LINK = `link.id, link.task_id AS "taskId",
   link.sync_enabled AS "syncEnabled", link.sync_broken_at AS "syncBrokenAt",
   link.sync_broken_reason AS "syncBrokenReason",
   link.created_at AS "createdAt"`;
-
-/** Rows that decide access are decoded: a column that is missing or renamed is
- * a fault (500), never a rule that silently does not apply. */
-export const decided = <A, E, R>(
-  row: Schema.Decoder<A>,
-  statement: Effect.Effect<ReadonlyArray<unknown>, E, R>,
-) =>
-  Effect.flatMap(statement, (rows) =>
-    Effect.orDie(Schema.decodeUnknownEffect(Schema.Array(row))(rows)),
-  );
 
 /** A repository by its id alone: for one that a guard, a webhook's signature or
  * the scheduler has chosen. */

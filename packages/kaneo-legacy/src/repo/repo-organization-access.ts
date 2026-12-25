@@ -4,9 +4,9 @@ import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../database/effect-sql";
 import { getResourcePrivilege, privilegeAllows } from "../resource-access";
+import { decided } from "../utils/decided";
 import { validateOrganizationAccess } from "../utils/validate-organization-access";
 import { assertReposEnabled } from "./require-repos-enabled";
-import { decided } from "./rows";
 
 /**
  * Mirrors `organizationAccess.fromBoard()` from

@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
-import { decided } from "../rows";
+import { decided } from "../../utils/decided";
 import createRepo from "./create-repo";
 
 export async function createGithubRepo({

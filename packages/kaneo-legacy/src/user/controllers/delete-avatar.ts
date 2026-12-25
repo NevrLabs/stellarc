@@ -1,12 +1,15 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { userAvatarTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 export async function deleteAvatar(userId: string) {
-  const deleted = await db
-    .delete(userAvatarTable)
-    .where(eq(userAvatarTable.userId, userId))
-    .returning({ id: userAvatarTable.id });
+  const deleted = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM user_avatar
+        WHERE user_id = ${userId} RETURNING id`,
+    ),
+  );
 
   return { deleted: deleted.length > 0 };
 }

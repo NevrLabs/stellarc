@@ -1,10 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { organizationGithubInstallationTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { getGithubApp } from "../plugins/github/utils/github-app";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -16,6 +16,7 @@ import {
   buildOrganizationGithubInstallUrl,
   saveOrganizationInstallation,
 } from "./install-callback";
+import { installationsOf } from "./rows";
 
 const organizationGithub = new Hono<{
   Variables: { organizationId: string; userId: string };
@@ -37,20 +38,7 @@ const organizationGithub = new Hono<{
     "/",
     validator("query", v.object({ organizationId: v.string() })),
     organizationAccess.fromQuery(),
-    async (c) => {
-      const organizationId = c.get("organizationId");
-      return c.json(
-        await db
-          .select()
-          .from(organizationGithubInstallationTable)
-          .where(
-            eq(
-              organizationGithubInstallationTable.organizationId,
-              organizationId,
-            ),
-          ),
-      );
-    },
+    async (c) => c.json(await installationsOf(c.get("organizationId"))),
   )
   .get(
     "/available",
@@ -105,16 +93,7 @@ const organizationGithub = new Hono<{
     validator("query", v.object({ organizationId: v.string() })),
     organizationAccess.fromQuery(),
     async (c) => {
-      const organizationId = c.get("organizationId");
-      const installations = await db
-        .select()
-        .from(organizationGithubInstallationTable)
-        .where(
-          eq(
-            organizationGithubInstallationTable.organizationId,
-            organizationId,
-          ),
-        );
+      const installations = await installationsOf(c.get("organizationId"));
       const app = getGithubApp();
       if (!app)
         throw new HTTPException(503, {
@@ -158,20 +137,15 @@ const organizationGithub = new Hono<{
     async (c) => {
       const { installationId } = c.req.valid("param");
       const organizationId = c.get("organizationId");
-      await db
-        .delete(organizationGithubInstallationTable)
-        .where(
-          and(
-            eq(
-              organizationGithubInstallationTable.organizationId,
-              organizationId,
-            ),
-            eq(
-              organizationGithubInstallationTable.installationId,
-              installationId,
-            ),
-          ),
-        );
+      // As text: PostgreSQL refuses what is no integer, as it did before.
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM organization_github_installation
+            WHERE organization_id = ${organizationId}
+              AND installation_id = ${String(installationId)}`,
+        ),
+      );
       return c.json({ success: true });
     },
   );

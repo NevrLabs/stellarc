@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../database/effect-sql";
-import { decided } from "./rows";
+import { decided } from "../utils/decided";
 
 /** Gates only the dedicated organization-level Repos product.
  * Board GitHub/Gitea integrations and webhook sync never pass through this middleware.
