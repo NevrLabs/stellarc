@@ -2068,7 +2068,13 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 			return [owner, member, viewer, key, session].map((s) => s?.closed);
 		};
 		const still = undefined;
+		// Old enough to be extended by who uses it, which an open socket does not.
+		const ends = () =>
+			pg`SELECT expires_at::text FROM session WHERE id = 's-ends'`;
+		await pg`UPDATE session SET expires_at = now() + interval '2 days' WHERE id = 's-ends'`;
+		const before = await ends();
 		expect(await closed()).toEqual([still, still, still, still, still]);
+		expect(await ends()).toEqual(before);
 		await pg`DELETE FROM session WHERE id = 's-ends'`;
 		expect(await closed()).toEqual([still, still, still, still, 1008]);
 		await pg`UPDATE apikey SET enabled = false WHERE id = 'agent-one'`;

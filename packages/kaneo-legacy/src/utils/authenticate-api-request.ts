@@ -12,9 +12,14 @@ function isAuthRejection(error: unknown) {
   return status >= 400 && status < 500;
 }
 
-async function getSession(headers: Headers) {
+type Asking = {
+  /** Leaves the session's end as it is: nobody is using it just now. */
+  disableRefresh?: boolean;
+};
+
+async function getSession(headers: Headers, query?: Asking) {
   try {
-    return await auth.api.getSession({ headers });
+    return await auth.api.getSession({ headers, query });
   } catch (error) {
     if (isAuthRejection(error)) {
       return null;
@@ -23,13 +28,13 @@ async function getSession(headers: Headers) {
   }
 }
 
-async function getSessionFromBearerOnlyHeaders(c: Context) {
+async function getSessionFromBearerOnlyHeaders(c: Context, query?: Asking) {
   const headers = new Headers(c.req.raw.headers);
   headers.delete("cookie");
   // Better Auth makes a session of this one, without the key's scope.
   headers.delete("x-api-key");
 
-  return getSession(headers);
+  return getSession(headers, query);
 }
 
 function parseBearerToken(authHeader: string | undefined): {
@@ -55,7 +60,10 @@ function parseBearerToken(authHeader: string | undefined): {
   };
 }
 
-export async function authenticateApiRequest(c: Context): Promise<void> {
+export async function authenticateApiRequest(
+  c: Context,
+  query?: Asking,
+): Promise<void> {
   const { token, malformed } = parseBearerToken(c.req.header("Authorization"));
   if (malformed) {
     throw new HTTPException(401, { message: "Unauthorized" });
@@ -101,7 +109,7 @@ export async function authenticateApiRequest(c: Context): Promise<void> {
       });
       return;
     }
-    const sessionResult = await getSessionFromBearerOnlyHeaders(c);
+    const sessionResult = await getSessionFromBearerOnlyHeaders(c, query);
     if (sessionResult?.user && sessionResult.session) {
       c.set("user", sessionResult.user);
       c.set("session", sessionResult.session);
@@ -112,7 +120,7 @@ export async function authenticateApiRequest(c: Context): Promise<void> {
     throw new HTTPException(401, { message: "Unauthorized" });
   }
 
-  const sessionResult = await getSession(c.req.raw.headers);
+  const sessionResult = await getSession(c.req.raw.headers, query);
   c.set("user", sessionResult?.user ?? null);
   c.set("session", sessionResult?.session ?? null);
   c.set("userId", sessionResult?.user?.id ?? "");

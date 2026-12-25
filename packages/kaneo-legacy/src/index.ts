@@ -828,9 +828,9 @@ export function createApp() {
     upgradeWebSocket(async (c) => {
       const boardId = c.req.param("boardId");
 
-      const authorize = async () => {
+      const authorize = async (again?: { disableRefresh: true }) => {
         try {
-          await authenticateApiRequest(c);
+          await authenticateApiRequest(c, again);
         } catch (error) {
           if (error instanceof HTTPException) {
             throw error;
@@ -886,7 +886,8 @@ export function createApp() {
               ws,
               userId,
               initiatorId,
-              authorize,
+              // An open tab alone must not keep somebody signed in.
+              () => authorize({ disableRefresh: true }),
             );
           }
         },
