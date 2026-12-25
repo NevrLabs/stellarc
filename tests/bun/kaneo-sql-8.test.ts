@@ -24,12 +24,13 @@ const sha = (key: string) =>
 const load = (path: string) => import(`${L}/${path}`);
 type Auth = {
 	handler: (request: Request) => Promise<Response>;
-	$context: Promise<Record<string, never>>;
+	options: { hooks: { after: (context: object) => Promise<unknown> } };
 };
 /** Read with the settings of this file; `closed` lets nobody register. */
 let api: (path: string, init?: RequestInit, env?: object) => Promise<Response>;
 let open: Auth;
 let closed: Auth;
+let noPasswords: Auth;
 
 /** Sets variables and puts back what was there. */
 const env = (values: Record<string, string | undefined>) => {
@@ -315,6 +316,9 @@ beforeAll(async () => {
 	const reopen = env({ DISABLE_REGISTRATION: "true" });
 	closed = (await load("auth.ts?sql8-closed")).auth;
 	reopen();
+	const again = env({ DISABLE_PASSWORD_REGISTRATION: "true" });
+	noPasswords = (await load("auth.ts?sql8-no-passwords")).auth;
+	again();
 }, 120_000);
 
 afterAll(async () => {
@@ -435,6 +439,27 @@ test("A3 where registration is closed, an open invitation lets its own person in
 	}
 	await stored('"user"');
 	await stored("account");
+	expect(said()).toMatchSnapshot();
+});
+
+test("A4 what is asked of everybody but the first person", async () => {
+	const register = (auth: Auth, id: string, email = `${id}@sql8.test`) =>
+		browser(() => auth).go(null, "POST", "/sign-up/email", {
+			name: id,
+			email,
+			password,
+		});
+	await empty();
+	await register(noPasswords, "one");
+	await register(noPasswords, "two");
+	await pg`DELETE FROM "user"`;
+	const restore = env({ KANEO_CLOUD: "true", TURNSTILE_SECRET_KEY: undefined });
+	try {
+		await register(open, "one", "one@mailinator.com");
+		await register(open, "two", "two@mailinator.com");
+	} finally {
+		restore();
+	}
 	expect(said()).toMatchSnapshot();
 });
 
@@ -726,13 +751,13 @@ test("E1 GitHub: a new person, the same one again, and an account that is linked
 	expect(said()).toMatchSnapshot();
 });
 
-test("E2 the company's own provider: its teams follow at each sign-in", async () => {
+test("E2 the company's own provider, and the teams that its claims name", async () => {
 	await empty();
 	await people(["boss", { role: "admin" }]);
 	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', ${AT})`;
-	await pg`INSERT INTO team (id, name, organization_id, source, created_at) VALUES ('dev', 'Dev', 'o', 'idp', ${AT})`;
+	await pg`INSERT INTO team (id, name, organization_id, source, created_at) VALUES ('dev', 'Dev', 'o', 'oidc', ${AT}), ('ops', 'Ops', 'o', 'oidc', ${AT})`;
 	await pg`INSERT INTO oidc_team_sync_config (organization_id, claim_path, role_mappings)
-		VALUES ('o', 'roles', '[{"role":"dev","teamId":"dev"}]')`;
+		VALUES ('o', 'roles', '[{"role":"dev","teamId":"dev"},{"role":"ops","teamId":"ops"}]')`;
 	const visitIdp = async () => {
 		const visit = browser();
 		const { json } = await visit.go(null, "POST", "/sign-in/social", {
@@ -752,9 +777,28 @@ test("E2 the company's own provider: its teams follow at each sign-in", async ()
 		SELECT 'm', 'o', id, 'member', ${AT} FROM "user" WHERE id <> 'boss'`;
 	await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
 		SELECT 'a-google', '1', 'google', id, ${other}, ${AT} FROM "user" WHERE id <> 'boss'`;
-	await visitIdp();
+	const restore = env({ SINGLE_ORG_MODE: "true" });
+	try {
+		await visitIdp();
+		await stored("team_member");
+		// The hook by itself, as it is asked for the teams.
+		const [user] = await pg`SELECT id FROM "user" WHERE id <> 'boss'`;
+		const claims = () =>
+			open.options.hooks.after({
+				path: "/callback/custom",
+				context: { newSession: { user, session: {} } },
+			});
+		await claims();
+		await stored("team_member");
+		await stored("account");
+		// What another provider says about the same person is not asked.
+		await pg`DELETE FROM team_member`;
+		await pg`DELETE FROM account WHERE provider_id = 'custom' AND user_id = ${user.id}`;
+		await claims();
+	} finally {
+		restore();
+	}
 	await stored("team_member");
-	await stored("account");
 	await stored("session", "user_id <> 'boss'");
 	expect(said()).toMatchSnapshot();
 });

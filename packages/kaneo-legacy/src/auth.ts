@@ -197,28 +197,24 @@ function getDeviceAuthVerificationUri(): string {
   return `${base}/device`;
 }
 
-const updatedAt = {
-  type: "date",
-  fieldName: "updated_at",
-  required: false,
-  onUpdate: () => new Date(),
-} as const;
-
 /**
  * What Kaneo's tables and Better Auth's Drizzle adapter did, and its own
- * PostgreSQL adapter does not. After the plugins whose tables it adds to: the
- * table name of the last one counts, so it is here as well.
+ * PostgreSQL adapter does not.
  */
 const storesAsBefore = {
   id: "stores-as-before",
   schema: {
-    // Better Auth has no such field.
-    deviceCode: { modelName: "device_code", fields: { updatedAt } },
-    // Nor does it date the team that it makes with an organization.
-    team: {
-      modelName: "team",
+    // Better Auth has no such field. The table's name is here as well, because
+    // that of the last plugin with the table counts.
+    deviceCode: {
+      modelName: "device_code",
       fields: {
-        updatedAt: { ...updatedAt, defaultValue: () => new Date() },
+        updatedAt: {
+          type: "date",
+          fieldName: "updated_at",
+          required: false,
+          onUpdate: () => new Date(),
+        },
       },
     },
   },

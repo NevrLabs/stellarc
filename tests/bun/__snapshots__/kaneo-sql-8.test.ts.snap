@@ -78,6 +78,21 @@ account (2)
   {"id":"<id 5>","account_id":"2","provider_id":"github","user_id":"<id 3>","access_token":"gh-access-2","refresh_token":"gh-refresh-2","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"<now>"}"
 `;
 
+exports[`A4 what is asked of everybody but the first person 1`] = `
+"- POST /sign-up/email {"name":"one","email":"one@sql8.test","password":"correct horse battery"}
+  200 {"token":"<id 1>","user":{"name":"one","email":"one@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"two","email":"two@sql8.test","password":"correct horse battery"}
+  403 {"message":"Password registration is currently disabled. Please use a configured social or OIDC sign-in method."}
+- POST /sign-up/email {"name":"one","email":"one@mailinator.com","password":"correct horse battery"}
+  200 {"token":"<id 3>","user":{"name":"one","email":"one@mailinator.com","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 4>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"two","email":"two@mailinator.com","password":"correct horse battery"}
+  400 {"message":"Sign-up with disposable email addresses is not allowed."}"
+`;
+
 exports[`B1 signing in with a password, the session, and signing out 1`] = `
 "- POST /sign-in/email {"email":"ann@sql8.test","password":"wrong wrong"}
   401 {"message":"Invalid email or password","code":"INVALID_EMAIL_OR_PASSWORD"}
@@ -446,7 +461,7 @@ session (7)
 verification (0)"
 `;
 
-exports[`E2 the company's own provider: its teams follow at each sign-in 1`] = `
+exports[`E2 the company's own provider, and the teams that its claims name 1`] = `
 "- POST /sign-in/social {"provider":"custom","callbackURL":"http://localhost:5273/done"}
   200 {"url":"https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…
   cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
@@ -464,13 +479,16 @@ exports[`E2 the company's own provider: its teams follow at each sign-in 1`] = `
   cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
   cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
 team_member (0)
+team_member (1)
+  {"id":"<id 1>","team_id":"dev","user_id":"<id 2>","created_at":"<now>"}
 account (3)
-  {"id":"<id 2>","account_id":"idp-5","provider_id":"custom","user_id":"<id 1>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 3>","account_id":"idp-5","provider_id":"custom","user_id":"<id 2>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
   {"id":"a-boss","account_id":"1","provider_id":"custom","user_id":"boss","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
-  {"id":"a-google","account_id":"1","provider_id":"google","user_id":"<id 1>","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-google","account_id":"1","provider_id":"google","user_id":"<id 2>","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+team_member (0)
 session (2)
-  {"id":"<id 3>","user_id":"<id 1>","expires_at":"<+168h>","token":"<id 4>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
-  {"id":"<id 5>","user_id":"<id 1>","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+  {"id":"<id 4>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 6>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 7>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
 `;
 
 exports[`F1 organizations: made by the instance admin, seen and changed by their own 1`] = `
