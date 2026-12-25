@@ -557,6 +557,7 @@ await check(async () => {
 					`holds a ${what}`,
 				]);
 			}
+			await plant({ detail: { name: "helper" } }, ["holds a name"]);
 			// A name inside another word is none.
 			await plant({ detail: { id: "xBoby" } }, []);
 			await plant({ detail: { id: "xBoby Bob" } }, ["holds a name"]);

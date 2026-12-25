@@ -163,7 +163,7 @@ await check(async () => {
 		await Bun.sleep(1_500);
 		await run(change);
 		between(Date.now() - since, 2_500, 4_500);
-		assert.notEqual(await stalled, undefined, "what stalled is undone");
+		assert.notEqual(await stalled, "allowed", "what stalled is undone");
 		const [{ n }] = await owner`SELECT n FROM db_check WHERE id = 2`;
 		assert.equal(n, 1);
 		await owner`UPDATE db_check SET n = 0`;

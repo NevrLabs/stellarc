@@ -254,6 +254,10 @@ export async function auditFaults(db = owner) {
 		handOut("name", row.name);
 		handOut("email", row.email);
 	}
+	// Not a name that is also somebody's id, which may be there.
+	for (const row of await db`
+		SELECT name FROM auth_agent WHERE name NOT IN (SELECT id FROM "user")`)
+		handOut("name", row.name);
 	for (const row of await db`SELECT password AS hash FROM account`)
 		handOut("password", row.hash);
 	for (const row of await db`SELECT token FROM session`)

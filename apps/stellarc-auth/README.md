@@ -248,7 +248,8 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
 
 Every check ends with a look at all its audit rows. It fails on a kind that no area
 names, a malformed subject, a row that something was written after, and any address, name
-or credential that the check handed out. A kind that only a check writes goes in
+or credential that the check handed out. It proves no order: a lock, a delete, or a row
+that has been written again since does not show. A kind that only a check writes goes in
 `fixtureKinds`.
 
 Rows from before the step `audit-rows` keep their number and time and were brought to
