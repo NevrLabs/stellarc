@@ -85,19 +85,19 @@ async function updateProject(projectId: string, input: UpdateProjectInput) {
           RETURNING id`,
     ),
   );
-  if (!updated) {
-    throw new HTTPException(403, {
-      message: "Only people who manage this project can change who sees it",
-    });
-  }
-
   const project = await findProjectById(
     input.organizationId,
     projectId,
     input.updatedBy,
   );
+  // Deleted meanwhile.
   if (!project) {
-    throw new HTTPException(500, { message: "Failed to load updated project" });
+    throw new HTTPException(404, { message: "Project not found" });
+  }
+  if (!updated) {
+    throw new HTTPException(403, {
+      message: "Only people who manage this project can change who sees it",
+    });
   }
   await publishEvent("project.updated", {
     organizationId: input.organizationId,

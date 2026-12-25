@@ -946,6 +946,14 @@ test("P27 only who manages a project decides who sees it", async () => {
 		VALUES ('g-pm', 'o1', 'project', 'p1', 'pm', 'manage')`;
 	expect((await put("pm", "view", "Mine")).body.orgPrivilege).toBe("view");
 	expect((await put("owner", "none", "Mine")).body.orgPrivilege).toBe("none");
+
+	// Deleted while it is saved: gone, not refused.
+	expect(
+		await during(
+			(tx) => tx`DELETE FROM project WHERE id = 'p1'`,
+			() => put("pm", "none", "Late"),
+		),
+	).toMatchObject({ status: 404, text: "Project not found" });
 }, 30_000);
 
 test("P28 a role that may only read changes nothing, whatever it is open for", async () => {
