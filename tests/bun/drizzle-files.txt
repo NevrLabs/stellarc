@@ -202,9 +202,6 @@ packages/kaneo-legacy/src/utils/require-organization-permission.ts
 packages/kaneo-legacy/src/utils/seed-default-organization-roles.ts
 packages/kaneo-legacy/src/utils/validate-organization-access.ts
 packages/kaneo-legacy/src/utils/verify-api-key.ts
-packages/kaneo-legacy/src/workflow-rule/controllers/delete-workflow-rule.ts
-packages/kaneo-legacy/src/workflow-rule/controllers/get-workflow-rules.ts
-packages/kaneo-legacy/src/workflow-rule/controllers/upsert-workflow-rule.ts
 packages/kaneo-legacy/src/ws/project-sync-broadcast.ts
 packages/kaneo-legacy/src/ws/repo-sync-broadcast.ts
 tests/bun/kaneo-upgrade-path.test.ts
