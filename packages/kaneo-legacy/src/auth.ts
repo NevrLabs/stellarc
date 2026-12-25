@@ -923,10 +923,8 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
-      if (
-        ctx.path === "/oauth2/callback/custom" ||
-        ctx.path === "/callback/custom"
-      ) {
+      // `path` is the route's template, never the address that was asked for.
+      if (ctx.path === "/callback/:id" && ctx.params?.id === "custom") {
         const newSession = ctx.context.newSession;
         if (newSession) {
           const [account] = await runSql(
@@ -936,6 +934,7 @@ export const auth = betterAuth({
                 SELECT id_token AS "idToken" FROM account
                 WHERE user_id = ${newSession.user.id}
                   AND provider_id = 'custom'
+                ORDER BY updated_at DESC
                 LIMIT 1`,
             ),
           );

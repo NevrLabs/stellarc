@@ -84,6 +84,8 @@ export async function syncOidcTeams(userId: string, claims: unknown) {
     Effect.flatMap(SqlClient, (sql) =>
       sql.withTransaction(
         Effect.gen(function* () {
+          // Two sign-ins at once would both add the person to the same team.
+          yield* sql`SELECT 1 FROM "user" WHERE id = ${userId} FOR NO KEY UPDATE`;
           for (const config of configs)
             yield* applyMapping(sql, userId, claims, config);
         }),

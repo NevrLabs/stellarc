@@ -183,6 +183,8 @@ const mails: Array<{ to: string; subject: string; html: string }> = [];
 const lastMail = () => mails.at(-1) ?? { to: "", subject: "", html: "" };
 const jwt = (claims: object) =>
 	`${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.c2ln`;
+/** What the company's own provider says in its token. */
+let roles = ["dev"];
 let person = { id: 77, login: "octo", email: "octo@sql8.test", verified: true };
 const world = async (input: string | URL | Request) => {
 	const url = String(input instanceof Request ? input.url : input);
@@ -211,7 +213,7 @@ const world = async (input: string | URL | Request) => {
 			access_token: "idp-access",
 			token_type: "bearer",
 			expires_in: 3600,
-			id_token: jwt({ sub: `idp-${person.id}`, roles: ["dev"] }),
+			id_token: jwt({ sub: `idp-${person.id}`, roles }),
 		});
 	if (url === "https://idp.test/userinfo")
 		return Response.json({
@@ -753,56 +755,107 @@ test("E1 GitHub: a new person, the same one again, and an account that is linked
 	expect(said()).toMatchSnapshot();
 });
 
-test("E2 the company's own provider, and the teams that its claims name", async () => {
+/** Signs in with the company's own provider, up to the way back to the app. */
+const atIdp = async () => {
+	const visit = browser();
+	const { json } = await visit.go(null, "POST", "/sign-in/social", {
+		provider: "custom",
+		callbackURL: `${ORIGIN}/done`,
+	});
+	const state = new URL(json.url).searchParams.get("state");
+	return () => visit.go(null, "GET", `/callback/custom?code=c&state=${state}`);
+};
+
+test("E2 the company's own provider: a new person, and the same one again", async () => {
+	await empty();
+	await people(["boss", { role: "admin" }]);
+	person = { id: 5, login: "ida", email: "ida@sql8.test", verified: true };
+	await (await atIdp())();
+	await old("account");
+	await (await atIdp())();
+	await stored("account");
+	await stored("session", "user_id <> 'boss'");
+	expect(said()).toMatchSnapshot();
+});
+
+test("E3 signing in at the company's own provider moves a person between its teams", async () => {
 	await empty();
 	await people(["boss", { role: "admin" }]);
 	await pg`INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', ${AT})`;
-	await pg`INSERT INTO team (id, name, organization_id, source, created_at) VALUES ('dev', 'Dev', 'o', 'oidc', ${AT}), ('ops', 'Ops', 'o', 'oidc', ${AT})`;
+	await pg`INSERT INTO team (id, name, organization_id, source, created_at) VALUES
+		('dev', 'Dev', 'o', 'oidc', ${AT}), ('ops', 'Ops', 'o', 'oidc', ${AT}), ('own', 'Own', 'o', 'manual', ${AT})`;
 	await pg`INSERT INTO oidc_team_sync_config (organization_id, claim_path, role_mappings)
 		VALUES ('o', 'roles', '[{"role":"dev","teamId":"dev"},{"role":"ops","teamId":"ops"}]')`;
-	const visitIdp = async () => {
+	const teams = async () =>
+		(await pg`SELECT team_id FROM team_member ORDER BY 1`).map(
+			(t) => t.team_id,
+		);
+	const signIn = async (...now: string[]) => {
+		roles = now;
+		return (await atIdp())();
+	};
+	const restore = env({ SINGLE_ORG_MODE: "true" });
+	try {
+		person = { id: 5, login: "ida", email: "ida@sql8.test", verified: true };
+		// Not in the organization yet, so in none of its teams.
+		await signIn("dev");
+		expect(await teams()).toEqual([]);
+		const [{ id }] = await pg`SELECT id FROM "user" WHERE id <> 'boss'`;
+		await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at) VALUES ('m', 'o', ${id}, 'member', ${AT})`;
+		await pg`INSERT INTO team_member (id, team_id, user_id) VALUES ('by-hand', 'own', ${id})`;
+		// Tokens of somebody else, of another provider and of an older account.
+		const other = jwt({ roles: ["ops"] });
+		await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at) VALUES
+			('a-boss', '1', 'custom', 'boss', ${other}, ${inHours(1)}),
+			('a-google', '1', 'google', ${id}, ${other}, ${inHours(1)}),
+			('a-older', '2', 'custom', ${id}, ${other}, ${AT})`;
+		// So that the older one comes first in the table.
+		await pg`DELETE FROM account WHERE account_id = 'idp-5'`;
+		await signIn("dev");
+		expect(await teams()).toEqual(["dev", "own"]);
+		await signIn("ops");
+		expect(await teams()).toEqual(["ops", "own"]);
+
+		// Another provider says nothing about the teams.
+		roles = [];
+		await pg`DELETE FROM team_member WHERE team_id = 'ops'`;
 		const visit = browser();
 		const { json } = await visit.go(null, "POST", "/sign-in/social", {
-			provider: "custom",
+			provider: "github",
 			callbackURL: `${ORIGIN}/done`,
 		});
 		const state = new URL(json.url).searchParams.get("state");
-		await visit.go(null, "GET", `/callback/custom?code=c&state=${state}`);
-	};
-	// Tokens that are not those of the person or of the provider.
-	const other = jwt({ roles: ["ops"] });
-	await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
-		VALUES ('a-boss', '1', 'custom', 'boss', ${other}, ${AT})`;
-	person = { id: 5, login: "ida", email: "ida@sql8.test", verified: true };
-	await visitIdp();
-	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
-		SELECT 'm', 'o', id, 'member', ${AT} FROM "user" WHERE id <> 'boss'`;
-	await pg`INSERT INTO account (id, account_id, provider_id, user_id, id_token, updated_at)
-		SELECT 'a-google', '1', 'google', id, ${other}, ${AT} FROM "user" WHERE id <> 'boss'`;
-	const restore = env({ SINGLE_ORG_MODE: "true" });
-	try {
-		await visitIdp();
-		await stored("team_member");
-		// The hook by itself, as it is asked for the teams.
-		const [user] = await pg`SELECT id FROM "user" WHERE id <> 'boss'`;
-		const claims = () =>
-			open.options.hooks.after({
-				path: "/callback/custom",
-				context: { newSession: { user, session: {} } },
-			});
-		await claims();
-		await stored("team_member");
-		await stored("account");
-		// What another provider says about the same person is not asked.
-		await pg`DELETE FROM team_member`;
-		await pg`DELETE FROM account WHERE provider_id = 'custom' AND user_id = ${user.id}`;
-		await claims();
+		await visit.go(null, "GET", `/callback/github?code=c&state=${state}`);
+		expect(
+			await pg`SELECT 1 FROM account WHERE provider_id = 'github' AND user_id = ${id}`,
+		).toHaveLength(1);
+		expect(await teams()).toEqual(["own"]);
+
+		// Two at once: in each team once.
+		await pg.unsafe(`CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$;
+			CREATE TRIGGER slow BEFORE INSERT ON team_member FOR EACH ROW EXECUTE FUNCTION slow()`);
+		roles = ["dev", "ops"];
+		const both = [await atIdp(), await atIdp()];
+		await Promise.all(both.map((back) => back()));
+		await pg`DROP TRIGGER slow ON team_member`;
+		expect(await teams()).toEqual(["dev", "ops", "own"]);
+
+		// A person whose teams cannot be set does not get in with the old ones.
+		await pg.unsafe(`CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+			CREATE TRIGGER no BEFORE DELETE ON team_member FOR EACH ROW EXECUTE FUNCTION no()`);
+		lines.length = 0;
+		expect((await signIn()).status).toBe(500);
+		expect(said()).not.toContain("session_token");
+		await pg`DROP TRIGGER no ON team_member`;
+		await signIn();
+		expect(await teams()).toEqual(["own"]);
 	} finally {
 		restore();
+		roles = ["dev"];
 	}
-	await stored("team_member");
-	await stored("session", "user_id <> 'boss'");
-	expect(said()).toMatchSnapshot();
+	// With several organizations a role does not say which one it is for.
+	await signIn("dev");
+	expect(await teams()).toEqual(["own"]);
 });
 
 const org = async () => {
