@@ -18,7 +18,7 @@ our own on top.
 - **Rows are decoded where their shape decides something.** Rows that grant
   access are, in [`kernel.ts`][kernel]: a missing column is a fault, not a rule
   that silently does not apply.
-- **Spans hold neither SQL text nor values.** Every client is built with
+- **Spans hold neither SQL text nor values.** Every serving client is built with
   [`SqlTracing`][tracing] ([ADR 0010][otel]).
 - **A security rule in a query has a test that fails without it.**
 
