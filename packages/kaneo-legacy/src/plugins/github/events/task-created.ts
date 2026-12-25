@@ -1,5 +1,6 @@
 import type { PluginContext, TaskCreatedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import {
   createExternalLink,
   findExternalLinkByTaskAndType,
@@ -10,15 +11,14 @@ import {
   formatIssueTitle,
   getLabelsForIssue,
 } from "../utils/format";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 import { addLabelsToIssue } from "../utils/labels";
 
 export async function handleTaskCreated(
   event: TaskCreatedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -36,15 +36,8 @@ export async function handleTaskCreated(
   }
 
   try {
-    let installationId = config.installationId;
-    if (!installationId) {
-      installationId = await getInstallationIdForRepo(
-        repositoryOwner,
-        repositoryName,
-      );
-    }
-
-    const octokit = await githubApp.getInstallationOctokit(installationId);
+    const octokit = await clientForTask(event.taskId, context);
+    if (!octokit) return;
 
     const createdIssue = await octokit.rest.issues.create({
       owner: repositoryOwner,

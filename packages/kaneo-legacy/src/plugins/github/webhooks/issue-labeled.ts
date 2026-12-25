@@ -1,10 +1,17 @@
-import { eq } from "drizzle-orm";
-import db from "../../../database";
-import { labelTable, taskTable } from "../../../database/schema";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { now } from "../../../../../kaneo/src/rows";
+import { runSql } from "../../../database/effect-sql";
 import { publishEvent } from "../../../events";
+import {
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
 import { findExternalLink } from "../services/link-manager";
 import {
-  findAllIntegrationsByRepo,
+  findIntegrationsForWebhook,
+  findLinkedTask,
   updateTaskStatus,
 } from "../services/task-service";
 import {
@@ -12,7 +19,7 @@ import {
   extractIssueStatus,
 } from "../utils/extract-priority";
 
-type IssueLabeledPayload = {
+type IssueLabeledPayload = WebhookSource & {
   action: string;
   issue: {
     number: number;
@@ -22,19 +29,13 @@ type IssueLabeledPayload = {
     name: string;
     color: string;
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-  };
 };
 
 export async function handleIssueLabeled(payload: IssueLabeledPayload) {
-  const { issue, repository, label: addedLabel } = payload;
+  const { issue, label: addedLabel } = payload;
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   for (const integration of integrations) {
     const existingLink = await findExternalLink(
@@ -47,18 +48,31 @@ export async function handleIssueLabeled(payload: IssueLabeledPayload) {
       continue;
     }
 
+    const task = await findLinkedTask(
+      existingLink.taskId,
+      integration.organizationId,
+    );
+
+    if (!task) {
+      continue;
+    }
+
     const priority = extractIssuePriority(issue.labels);
     const status = extractIssueStatus(issue.labels);
 
     if (priority) {
-      await db
-        .update(taskTable)
-        .set({ priority })
-        .where(eq(taskTable.id, existingLink.taskId));
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`UPDATE task
+            SET priority = ${priority}, updated_at = ${now()}
+            WHERE id = ${task.id} AND board_id = ${task.boardId}`,
+        ),
+      );
     }
 
     if (status) {
-      const statusResult = await updateTaskStatus(existingLink.taskId, status);
+      const statusResult = await updateTaskStatus(task, status);
       if (
         statusResult.applied &&
         statusResult.before.status !== statusResult.after.status
@@ -89,60 +103,40 @@ export async function handleIssueLabeled(payload: IssueLabeledPayload) {
     }
 
     if (payload.action === "labeled") {
-      const task = await db.query.taskTable.findFirst({
-        where: eq(taskTable.id, existingLink.taskId),
-        with: {
-          board: true,
-        },
-      });
-
-      if (task?.board?.organizationId) {
-        const existingLabel = await db.query.labelTable.findFirst({
-          where: (table, { and, eq }) =>
-            and(
-              eq(table.organizationId, task.board.organizationId),
-              eq(table.name, addedLabel.name),
-              eq(table.taskId, task.id),
-            ),
-        });
-
-        if (existingLabel) {
-          if (existingLabel.source !== "repo") {
-            await db
-              .update(labelTable)
-              .set({ source: "repo" })
-              .where(eq(labelTable.id, existingLabel.id));
+      const color = addedLabel.color ? `#${addedLabel.color}` : "#6B7280";
+      await runSql(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient;
+          const [existingLabel] = yield* sql<{ id: string; source: string }>`
+            SELECT id, source FROM label
+            WHERE organization_id = ${integration.organizationId}
+              AND name = ${addedLabel.name} AND task_id = ${task.id}
+            LIMIT 1`;
+          if (!existingLabel) {
+            yield* sql`INSERT INTO label
+                (id, name, color, task_id, organization_id, source)
+              SELECT ${createId()}, ${addedLabel.name}, ${color}, id,
+                ${integration.organizationId}, 'repo'
+              FROM task WHERE id = ${task.id} AND board_id = ${task.boardId}
+              FOR KEY SHARE
+              ON CONFLICT (task_id, name) DO NOTHING`;
+          } else if (existingLabel.source !== "repo") {
+            yield* sql`UPDATE label
+              SET source = 'repo', updated_at = ${now()}
+              WHERE id = ${existingLabel.id}`;
           }
-        } else {
-          const color = addedLabel.color ? `#${addedLabel.color}` : "#6B7280";
-          await db
-            .insert(labelTable)
-            .values({
-              name: addedLabel.name,
-              color,
-              taskId: task.id,
-              organizationId: task.board.organizationId,
-              source: "repo",
-            })
-            .onConflictDoNothing({
-              target: [labelTable.taskId, labelTable.name],
-            });
-        }
-      }
+        }),
+      );
     }
 
     if (payload.action === "unlabeled") {
-      const labelsToDelete = await db.query.labelTable.findMany({
-        where: (table, { and, eq }) =>
-          and(
-            eq(table.taskId, existingLink.taskId),
-            eq(table.name, addedLabel.name),
-          ),
-      });
-
-      for (const label of labelsToDelete) {
-        await db.delete(labelTable).where(eq(labelTable.id, label.id));
-      }
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM label
+            WHERE task_id = ${task.id} AND name = ${addedLabel.name}`,
+        ),
+      );
     }
 
     return;

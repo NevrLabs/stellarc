@@ -30,13 +30,6 @@ export const REPO = `repo.id, repo.organization_id AS "organizationId",
   repo.org_privilege AS "orgPrivilege", repo.last_synced_at AS "lastSyncedAt",
   repo.created_at AS "createdAt", repo.updated_at AS "updatedAt"`;
 
-/** Of `repo`: its organization is connected to the GitHub account that owns it.
- * What GitHub's webhook says about a repository is for those only. */
-export const CONNECTED = `EXISTS (SELECT 1
-  FROM organization_github_installation connection
-  WHERE connection.organization_id = repo.organization_id
-    AND lower(connection.account_login) = lower(repo.owner))`;
-
 export type RepoIssueRow = {
   id: string;
   repoId: string;

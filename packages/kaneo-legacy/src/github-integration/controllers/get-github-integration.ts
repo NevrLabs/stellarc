@@ -1,18 +1,11 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import { integrationTable } from "../../database/schema";
 import {
   defaultGitHubConfig,
   type GitHubConfig,
 } from "../../plugins/github/config";
+import { findGithubIntegration } from "../rows";
 
 async function getGithubIntegration(boardId: string) {
-  const integration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "github"),
-    ),
-  });
+  const integration = await findGithubIntegration(boardId);
 
   if (!integration) {
     return null;

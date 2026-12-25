@@ -1,19 +1,19 @@
 import { isClosedStatus } from "../../../task/status-taxonomy";
 import type { PluginContext, TaskStatusChangedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import {
   findExternalLinksByTask,
   updateExternalLink,
 } from "../services/link-manager";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 import { addLabelsToIssue, removeLabel } from "../utils/labels";
 
 export async function handleTaskStatusChanged(
   event: TaskStatusChangedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -32,15 +32,8 @@ export async function handleTaskStatusChanged(
       return;
     }
 
-    let installationId = config.installationId;
-    if (!installationId) {
-      installationId = await getInstallationIdForRepo(
-        repositoryOwner,
-        repositoryName,
-      );
-    }
-
-    const octokit = await githubApp.getInstallationOctokit(installationId);
+    const octokit = await clientForTask(event.taskId, context);
+    if (!octokit) return;
     const issueNumber = Number.parseInt(issueLink.externalId, 10);
 
     await removeLabel(

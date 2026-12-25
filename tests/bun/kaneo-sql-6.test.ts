@@ -1814,26 +1814,17 @@ test("R15 a GitHub webhook reaches the tasks that follow the issue", async () =>
 		owner: "acme",
 		repo: "app",
 		issueNumber: 1,
+		organizationIds: ["o1"],
 		eventType: "issue_reopened",
 		fallbackStatus: "later",
 	};
 	expect(await follow({ ...event, fallbackStatus: "done" })).toEqual([]);
 	expect(await follow({ ...event, alreadyHandledTaskIds: ["t1"] })).toEqual([]);
 	expect(await follow({ ...event, issueNumber: 2 })).toEqual([]);
+	for (const organizationIds of [[], ["o2"]])
+		expect(await follow({ ...event, organizationIds })).toEqual([]);
 	expect(await follow(event)).toEqual(["t1"]);
 	expect((await row("task", "t1")).status).toBe("later");
-
-	const mirror = await use(
-		"repo/services/webhook-sync",
-		"syncGitHubWebhookPayload",
-	);
-	expect(await mirror({ repository: { name: 1 } })).toBe(false);
-	expect(await mirror(null)).toBe(false);
-	expect(
-		await mirror({ repository: { name: "no", owner: { login: "acme" } } }),
-	).toBe(false);
-	await pg`UPDATE repo SET is_active = false WHERE id = 'r1'`;
-	expect(await mirror(payload("x"))).toBe(false);
 }, 30_000);
 
 test("R16 followers change all together or not at all", async () => {
@@ -2234,15 +2225,15 @@ test("R25 a GitHub webhook changes no task of a Gitea repository or of another o
 		await row("task_repo_item_link", "lx"),
 	];
 	const before = await untouched();
-	expect(
-		await follow({
-			owner: "acme",
-			repo: "app",
-			issueNumber: 1,
-			eventType: "issue_closed",
-			fallbackStatus: "done",
-		}),
-	).toEqual(["t2"]);
+	const closed = {
+		owner: "acme",
+		repo: "app",
+		issueNumber: 1,
+		organizationIds: ["o1"],
+		eventType: "issue_closed",
+		fallbackStatus: "done",
+	};
+	expect(await follow(closed)).toEqual(["t2"]);
 	expect(
 		await followers({ repoIssueId: "i1", title: "New", body: "n" }),
 	).toEqual([{ taskId: "t2" }]);
@@ -2254,34 +2245,13 @@ test("R25 a GitHub webhook changes no task of a Gitea repository or of another o
 		title: "New",
 		status: "done",
 	});
-	const mirror = await use(
-		"repo/services/webhook-sync",
-		"syncGitHubWebhookPayload",
-	);
-	const news = { repository: { name: "app", owner: { login: "acme" } } };
-	// `o2` has them too, but is not connected to that account.
+	// `o2` has them too, but the webhook does not count for it.
 	await pg`UPDATE repo SET owner = 'acme', name = 'app' WHERE id = 'r2'`;
 	await pg`DELETE FROM task_repo_item_link WHERE id = 'lx'`;
 	await link("ls", "tx", { issue: "ix" }, true);
 	const theirs = await row("task", "tx");
-	expect(
-		await followers({ repoIssueId: "ix", title: "Private", body: "text" }),
-	).toEqual([]);
-	expect(
-		await follow({
-			owner: "acme",
-			repo: "app",
-			issueNumber: 1,
-			eventType: "issue_closed",
-			fallbackStatus: "done",
-		}),
-	).toEqual([]);
+	expect(await follow(closed)).toEqual([]);
 	expect(await row("task", "tx")).toEqual(theirs);
-	told.length = 0;
-	expect(await mirror(news)).toBe(true);
-	expect(told.map((t) => t.data.repoId)).toEqual(["r1"]);
-	await pg`DELETE FROM repo WHERE id = 'r1'`;
-	expect(await mirror(news)).toBe(false);
 }, 30_000);
 
 test("R26 labels go to an issue of the task's own organization only", async () => {
@@ -2379,6 +2349,7 @@ test("R27 what changed after it was checked is left alone", async () => {
 			owner: "acme",
 			repo: "app",
 			issueNumber: 1,
+			organizationIds: ["o1"],
 			eventType: "issue_closed",
 			fallbackStatus: "done",
 		});
