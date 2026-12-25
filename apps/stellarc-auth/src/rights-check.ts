@@ -306,6 +306,17 @@ await check(async () => {
 			await owner.unsafe(drop);
 			await starts();
 		}
+		// With `public` before PostgreSQL's own, the first question would do.
+		await owner.unsafe(`GRANT CREATE ON SCHEMA public TO stranger; SET ROLE stranger;
+			CREATE FUNCTION public.current_schema() RETURNS name ${body("RETURN 'public'")};
+			RESET ROLE; REVOKE CREATE ON SCHEMA public FROM stranger;
+			ALTER ROLE ${role} SET search_path TO public, pg_catalog`);
+		await assert.rejects(
+			build(),
+			says('foreign_objects: function public."current_schema"() of stranger'),
+		);
+		await owner.unsafe(`ALTER ROLE ${role} RESET search_path;
+			DROP FUNCTION public.current_schema()`);
 		await owner`ALTER SCHEMA public OWNER TO stranger`;
 		const theirs = says("foreign_objects: schema public of stranger");
 		await assert.rejects(build(), theirs);

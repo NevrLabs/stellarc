@@ -126,10 +126,11 @@ export const assertNoStrangers = Effect.fnUntraced(function* (
 	sql: Sql,
 	migrating = false,
 ) {
-	// What names no schema, the steps and Better Auth included, means `public`.
+	// What names no schema, the steps and Better Auth included, means `public`. A
+	// login's path may put that before `pg_catalog`, so this names its own.
 	const [at] = yield* sql<{
 		name: string | null;
-	}>`SELECT current_schema() AS name`;
+	}>`SELECT pg_catalog.current_schema() AS name`;
 	if (at?.name !== "public")
 		throw new Error(`wrong_schema: ${at?.name}, not public`);
 	yield* sql`SET LOCAL search_path = pg_catalog`;
