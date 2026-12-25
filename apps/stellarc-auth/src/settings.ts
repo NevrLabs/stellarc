@@ -1,12 +1,12 @@
 import { Effect } from "effect";
 import {
 	type Area,
-	audit,
 	json,
 	Refused,
 	requirePlatformOwner,
 	unready,
 } from "./area";
+import { audit } from "./audit";
 import { run, type Sql, transaction } from "./db";
 
 /** Lifetimes in seconds, until a platform owner sets others. */
@@ -59,6 +59,16 @@ export const area: Area = {
 		auth_settings: "SELECT, UPDATE",
 		// All that the runtime may change about an audience.
 		'"oauthResource"': 'UPDATE ("accessTokenTtl", "updatedAt")',
+	},
+	events: {
+		"platform.settings": {
+			says: "How long sign-ins last was changed",
+			to: "platform",
+		},
+		"app.settings": {
+			says: "An app's token lifetime or app sessions were changed",
+			to: "platform",
+		},
 	},
 	async assertReady(sql) {
 		const [settings] = await run(sql`
@@ -117,7 +127,7 @@ export const settingsStore = (sql: Sql) => ({
 						? null
 						: seconds(next, "stay_signed_in_seconds", session, 90 * DAY);
 				yield* sql`UPDATE auth_settings SET session_seconds = ${session}, stay_signed_in_seconds = ${stay}`;
-				yield* audit(sql, owner, "platform.settings", "platform", {
+				yield* audit(sql, `user:${owner}`, "platform.settings", "platform", {
 					...next,
 					previous,
 				});
@@ -162,7 +172,10 @@ export const settingsStore = (sql: Sql) => ({
 				yield* sql`
 					UPDATE "oauthResource" SET "accessTokenTtl" = ${lifetime}, "updatedAt" = now()
 					WHERE identifier = ${audience}`;
-				yield* audit(sql, owner, "app.settings", app, { ...next, previous });
+				yield* audit(sql, `user:${owner}`, "app.settings", `app:${app}`, {
+					...next,
+					previous,
+				});
 				return { app, ...next };
 			}),
 		),

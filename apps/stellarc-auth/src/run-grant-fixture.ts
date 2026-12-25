@@ -8,6 +8,7 @@ import { z } from "zod";
 import { readActiveAgent } from "./agents";
 import { authApps } from "./apps";
 import { Refused, roles } from "./area";
+import { audit } from "./audit";
 import { openDatabase, type Sql, transaction } from "./db";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
@@ -102,9 +103,25 @@ export function fixtureRunGrants(
 		);
 	}
 	return async (value: z.input<typeof command>) => {
-		let actor = "unverified";
-		let subject = "unknown";
+		let actor = "anonymous";
+		let subject = "anonymous";
 		const detail: Record<string, unknown> = {};
+		let recording = false;
+		/** An audit row that somebody else committed since the snapshot refuses ours
+		 * (40001). Nothing was kept, so this decides again, on what is true now. */
+		const afresh = async <A, E>(
+			...work: Parameters<typeof transaction<A, E>>
+		): Promise<A> => {
+			for (let left = 9; ; left--) {
+				recording = false;
+				try {
+					return await transaction(...work);
+				} catch (e) {
+					const lost = recording && (e as { code?: string })?.code === "40001";
+					if (!lost || !left) throw e;
+				}
+			}
+		};
 		try {
 			const parsed = command.safeParse(value);
 			requireGrant(parsed.success, "command");
@@ -117,11 +134,11 @@ export function fixtureRunGrants(
 			const user = input.action === "issue" ? await token(input.user) : null;
 			const target = input.action === "consume";
 			const revoke = input.action === "revoke";
-			return await transaction(
+			return await afresh(
 				sql,
 				Effect.gen(function* () {
 					// Updating the same row fences all contenders, including two issuers.
-					// A stale waiter gets 40001; never retry an uncertain spend.
+					// A stale waiter gets 40001 here, which ends it.
 					const key =
 						input.action === "issue"
 							? sql`assignment=${input.id}`
@@ -287,7 +304,8 @@ export function fixtureRunGrants(
 						yield* sql`UPDATE fixture_run SET state=${state}, locator=${id}, expires=${expires}, sid=${sid}
 	 WHERE assignment=${assignment} AND clock_timestamp()<${new Date(deadline)} RETURNING state`;
 					requireGrant(changed, "expired");
-					yield* sql`INSERT INTO auth_audit(actor,kind,subject,detail) VALUES (${actor},${`run.${input.action}`},${subject},${sql.json(detail)})`;
+					recording = true;
+					yield* audit(sql, actor, `run.${input.action}`, subject, detail);
 					requireGrant(Date.now() < deadline, "expired");
 					return { id: id ?? assignment, expires: expires ?? new Date(0) };
 				}),

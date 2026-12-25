@@ -5,13 +5,13 @@ import { agentStore } from "./agents";
 import {
 	type Area,
 	audience,
-	audit,
 	id,
 	json,
 	permissions,
 	Refused,
 	requirePlatformOwner,
 } from "./area";
+import { audit } from "./audit";
 import { run, type Sql, transaction } from "./db";
 import { orgStore } from "./orgs";
 import { platformStore } from "./platform";
@@ -39,6 +39,13 @@ export const area: Area = {
 		'"oauthClient"': "SELECT, INSERT",
 		'"oauthResource"': "SELECT, INSERT",
 		'"oauthClientResource"': "SELECT, INSERT",
+	},
+	events: {
+		"app.provision": { says: "An app was added", to: "platform" },
+		"app.manifest": {
+			says: "An app replaced its list of permissions",
+			to: "platform",
+		},
 	},
 	routes: ({ apps }) => [
 		{
@@ -231,7 +238,7 @@ const appStore = (
 							VALUES (${id()}, ${clientId}, ${target}, now())`;
 						yield* sql`
 							INSERT INTO auth_app(app, audience, client_id) VALUES (${app}, ${target}, ${clientId})`;
-						yield* audit(sql, owner, "app.provision", app, {
+						yield* audit(sql, `user:${owner}`, "app.provision", `app:${app}`, {
 							audience: target,
 							client_id: clientId,
 							grant_types: grantTypes,
@@ -328,11 +335,17 @@ const appStore = (
 					yield* sql`
 						UPDATE auth_app SET manifest = ${sql.json({ permissions: next })}, version = version + 1
 						WHERE app = ${app}`;
-					yield* audit(sql, `client:${clientId}`, "app.manifest", app, {
-						permissions: next,
-						removed,
-						version: version + 1,
-					});
+					yield* audit(
+						sql,
+						`client:${clientId}`,
+						"app.manifest",
+						`app:${app}`,
+						{
+							permissions: next,
+							removed,
+							version: version + 1,
+						},
+					);
 					return {
 						app,
 						permissions: next,

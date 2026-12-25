@@ -14,6 +14,7 @@ import {
 	exchange,
 	expect,
 	failures,
+	fixtureKinds,
 	joinBeta,
 	lockWaiters,
 	machine,
@@ -46,7 +47,9 @@ await check(async () => {
 
 	// Disposable store only. Neither the issuer migration nor its HTTP router
 	// knows about the assignment ledger.
+	fixtureKinds.add("run.deny");
 	for (const action of ["issue", "consume", "revoke"]) {
+		fixtureKinds.add(`run.${action}`);
 		await expect(await call("POST", `/v1/run-grants/${action}`), 404);
 	}
 	assert.equal(
@@ -605,6 +608,19 @@ await check(async () => {
 		}
 		await act(issue(r.assignment));
 		await act(use);
+	});
+	await scenario("run-goes-on-beside-other-audit-rows", async () => {
+		const { use } = await prepare();
+		const { r } = await assign();
+		for (const input of [issue(r.assignment), use]) {
+			let times = 0;
+			const beside = runGrant(runtimeSql, async () => {
+				if (!times++)
+					await apps.record("run.deny", "anonymous", "anonymous", {});
+			});
+			assert.equal(await outcome(input, beside), "allow");
+			assert.equal(times, 2, "decided again");
+		}
 	});
 	await scenario("run-snapshot", async () => {
 		const { use } = await prepare(); // Neither snapshot grants this operation.

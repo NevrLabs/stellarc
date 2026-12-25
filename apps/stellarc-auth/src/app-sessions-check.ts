@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+	auditFaults,
 	build,
 	type Client,
 	call,
@@ -457,6 +458,8 @@ await check(async () => {
 					(await open(kernel, await mint(real, { jti: `app-only-${i}` })))
 						.session,
 				);
+			// While the rows of these opens are as they were written.
+			assert.deepEqual(await auditFaults(), []);
 			// The two oldest are gone, and say so truthfully.
 			for (const [i, key] of keys.entries())
 				if (i < 2)
@@ -507,7 +510,9 @@ await check(async () => {
 		try {
 			await expect(await post(caller, "/v1/sessions", { token: bearer }), 503);
 		} finally {
-			await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			await owner.unsafe(
+				`GRANT INSERT (actor, kind, subject, detail) ON auth_audit TO "${roleName}"`,
+			);
 		}
 		assert.equal(await held(), before);
 		const { session } = await open(kernel, bearer);
@@ -515,7 +520,9 @@ await check(async () => {
 		try {
 			await expect(await end(kernel, session), 503);
 		} finally {
-			await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			await owner.unsafe(
+				`GRANT INSERT (actor, kind, subject, detail) ON auth_audit TO "${roleName}"`,
+			);
 		}
 		await expect(await by(kernel, session), 200);
 	});

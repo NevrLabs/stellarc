@@ -173,6 +173,9 @@ async function ownMailbox(sql: Sql, userId: string) {
 /** Mail, and the one request that sends it. */
 export const area: Area = {
 	restore: {},
+	events: {
+		"mail.test": { says: "A platform owner tried the mail", to: "platform" },
+	},
 	routes({ apps, origin, send, sql }) {
 		// ponytail: in memory, per process, so a restart forgets them; 11-2 counts
 		// them in its table.
@@ -209,7 +212,7 @@ export const area: Area = {
 					const why = sent.ok
 						? {}
 						: { code: sent.code, smtp_status: sent.smtpStatus };
-					await apps.record("mail.test", userId, "mail", {
+					await apps.record("mail.test", `user:${userId}`, "platform", {
 						sent: sent.ok,
 						...why,
 					});

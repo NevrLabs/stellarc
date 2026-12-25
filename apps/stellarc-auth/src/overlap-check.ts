@@ -4,6 +4,7 @@ import {
 	check,
 	cookie,
 	during,
+	fixtureKinds,
 	overlap,
 	owner,
 	pass,
@@ -66,6 +67,27 @@ async function cases() {
 				["won", "won"],
 			);
 			assert.equal(await seats(), 2);
+		}
+	});
+
+	// Audit rows are written one after another. That is no lock on what was
+	// checked before, and must not look like one.
+	await scenario("nor-does-an-audit-row-take-its-place", async () => {
+		fixtureKinds.add("overlap.fixture");
+		const audited = () =>
+			sql.begin(async (tx) => {
+				const [seat] = await tx`SELECT 1 FROM overlap_seat`;
+				if (seat) return "taken";
+				await tx`INSERT INTO overlap_seat(who) VALUES ('someone')`;
+				await tx`INSERT INTO auth_audit(actor, kind, subject) VALUES ('anonymous', 'overlap.fixture', 'platform')`;
+				return "won";
+			});
+		for (let i = 0; i < 20; i++) {
+			await owner`DELETE FROM overlap_seat`;
+			assert.deepEqual(
+				await overlap("auth_audit", [audited, audited, audited]),
+				["won", "won", "won"],
+			);
 		}
 	});
 

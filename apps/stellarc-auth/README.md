@@ -17,6 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
 | `src/keys.ts` | An area without routes: the signing keys, and the proof at startup that the service can sign |
 | `src/rights.ts` | Who may do what in the database: a migration sets it and compares, every startup compares again (*Rights*) |
@@ -43,6 +44,8 @@ Add two files (three with a table), and edit the list and this README:
    - `assertReady`: throws `unready("<what>")` when a trigger or constraint that
      holds one of the area's rules is gone. Never for `grants`: those are compared
      without a line of yours.
+   - `events`: every kind of audit row it writes, with one sentence that says what
+     happened, and `to` when only the platform or only the organization may see it.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
      A path is literal segments (letters, digits, `-`, `.`) and named values:
      `:app`, `:domain`, `:hash` (SHA-256 in hex), `:file` (one of the route's
@@ -76,12 +79,12 @@ return transaction(
 	Effect.gen(function* () {
 		const owner = yield* requirePlatformOwner(sql, actor);
 		yield* sql`UPDATE ... WHERE id = ${id}`;
-		yield* audit(sql, owner, "thing.change", id, {});
+		yield* audit(sql, `user:${owner}`, "thing.change", `thing:${id}`, { org });
 	}),
 );
 ```
 
-Throw a `Refused` to take all of it back. `SNAPSHOT` as the last argument makes
+The audit row comes **last** (*Audit trail*). Throw a `Refused` to take all of it back. `SNAPSHOT` as the last argument makes
 it reads of one moment. Prove both: leave the transaction out and see a case fail.
 
 If two people can make the change at once and only one may win (one name, one
@@ -135,7 +138,8 @@ that both add a step conflict on that line, which is wanted: the second goes las
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
    index. A `SECURITY DEFINER` function sets its `search_path`. A trigger has the name
    of its function, which begins with the table's (`auth_agent_final` on `auth_agent`),
-   and no `WHEN`: any other is refused as a stranger's.
+   and no `WHEN`, and no other trigger uses that function: any other is refused as a
+   stranger's.
 6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
    and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`. A table that no area names
@@ -190,7 +194,8 @@ put the rows in, `migrate()`, look at them.
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, test mails, migrations, every deny |
+| `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
+| `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
@@ -202,6 +207,67 @@ Effective permissions for a user, an app audience and an org are
 **role grants ∩ the app's catalog ∩ the org ceiling**, read in one
 repeatable-read snapshot. A live decision reads the session, the ban, the
 membership and those permissions in one snapshot too.
+
+## Audit trail
+
+A change and its audit row are one transaction. A 401 or 403 of a route under `/v1/`
+gets one of its own, before it is answered; not one for want of a place (*Limits*), nor
+what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes all of them.
+
+| Column | Holds |
+|---|---|
+| `id`, `at` | The number and the time. The database chooses both: a trigger takes them from `auth_audit_head`, and the runtime role can name neither |
+| `actor` | Who did it: `user:<id>`, `client:<id>`, `agent:<id>`, `service:<id>`, `directory:<id>`, `system:<what>` or `anonymous`. Anything else is refused. The owner's commands are `system:owner-command` |
+| `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to |
+| `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the route (`/v1/orgs/:org/ceiling`) |
+| `org_id` | The organization it belongs to: `org` in the details, or nothing |
+| `detail` | The rest, with `previous` when something was replaced (not yet for a ceiling or a role's grants) |
+
+- **Numbers have no gaps and follow the commits.** Whoever has read up to number *n*
+  never finds a new row below it, and a change that is undone leaves no hole. (Rows from
+  before the step `audit-rows` may have some between them.) For that,
+  the row in `auth_audit_head` is locked from the audit row until the commit, by
+  one change at a time in the whole installation. So the audit row comes **last**:
+  who takes another lock after it can deadlock with a change that does the reverse,
+  and one of the two gets 503. An issuer that goes silent in between holds up everyone
+  for 3 seconds (an owner's command for 30), then PostgreSQL ends its transaction. A
+  repeatable-read transaction that writes one fails with 40001 whenever another audit
+  row was committed since it began: take a lock and stay in the usual isolation, or
+  begin again.
+- **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
+  the rows are never changed, so nothing in them can be erased. A failed sign-in names
+  the account. When the address has none, or the password was too long to be tried, it is
+  `email:<tag>`, a keyed hash: the same address gets the same tag, and it takes
+  `STELLARC_AUTH_SECRET` to work one out. Who can read the trail can still sign in with a
+  guess and see whether the tag is the same. Another secret means other tags. What is no
+  address is `email:invalid`. Nothing that somebody typed in a path is kept: not the path,
+  not an organization that does not exist, not what does not have the form of an
+  agent's id.
+- **Nobody writes in the log of an organization that is not theirs.** A refused caller
+  can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
+  an agent of it at that moment, or when an app asked and the subject is. Otherwise it is
+  `asked_org`, which `org_id` does not follow, or nothing if there is no such organization.
+
+Every check ends with a look at all its audit rows. It fails on a kind that no area
+names, a malformed subject, a row that something was written after, and any address, name
+or credential that the check handed out. It proves no order: a lock, a delete, or a row
+that has been written again since does not show. A kind that only a check writes goes in
+`fixtureKinds`.
+
+Rows from before the step `audit-rows` keep their number and time and were brought to
+these shapes. Addresses in them became `email:erased`, what a refused caller had
+asked for `asked_org`, and a path with a name in it only its beginning (`/v1/orgs`).
+
+**After a restore** of tables and rows together (`pg_restore` of a whole dump),
+numbers and times are as they were, and counting goes on from the newest in the
+backup. So numbers that were given after it are given again, to other events: whoever
+keeps a copy elsewhere must start again from there. **Do not restore the rows alone**
+(`--data-only`). In tables that a migration made, the trigger counts them as new, so
+every row gets another number and the time of the restore. In empty tables from a dump
+of the schema there is no head yet, so the first row fails and the table stays empty,
+which `psql` only reports as a failure with `ON_ERROR_STOP`. With `--disable-triggers`
+the rows keep both, but PostgreSQL leaves the trigger switched on in the usual
+way instead of always, so the issuer refuses to start.
 
 ## Tokens
 
@@ -286,7 +352,8 @@ and Better Auth's own check; padding is refused, case is not), or a password ove
 signature does not verify is 400; a banned user is 403 `sign_in_refused`,
 also when the ban has expired (lifting it is a write to `user`, which the
 runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
-against the lowercased email, or `email:invalid` when it is not one. Before the password hash, at most 4 sign-ins
+against the account, or a tag (*Audit trail*). Whether there is an account or not, the answer
+and the number of queries are the same. Before the password hash, at most 4 sign-ins
 run at once and each email gets 10 attempts per sliding 15 minutes (at most
 10,000 emails remembered, per process); beyond either the answer is 429 with
 `Retry-After`. Password hashing (scrypt) runs in the request, outside any
@@ -419,14 +486,14 @@ unique in its org for good; another org may reuse it.
 
 Only the platform owner manages agents, with the browser session and exact
 `Origin` every other management mutation needs. Create and disable write the
-agent and an `agent.create` / `agent.disable` audit row (actor = the owner,
+agent and an `agent.create` / `agent.disable` audit row (actor `user:<owner>`,
 subject `agent:<id>`) in one transaction. Resolving answers the agent only
 when it is active and in the org named in the path: an agent of another org
 or an unknown id is 404 `unknown_agent`, a disabled one 403 `agent_disabled`.
 Disabling is final (a second disable is 409 `agent_disabled`; there is no
 enable route), and the runtime role can change only `status`, `disabled_by` and
 `disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
-is recorded as `manage.deny` with the org.
+is recorded as `manage.deny` with the org, as `asked_org` when the caller is not of it.
 
 The database enforces the same, for the runtime role too: a trigger refuses
 any change to a disabled agent (`restrict_violation`, so no reactivation and
@@ -485,7 +552,8 @@ signature over the grant, assignment, run, attempt, runtime, identities,
 target and operation. The window ends at the earliest of 30 seconds, the
 original user token, session and lease. A live sponsor, platform owner or
 permitted Harness can cancel by assignment or grant. A row lock serializes
-changes; spent and revoked are final. A simultaneous loser may get a conflict;
+changes; spent and revoked are final. An audit row that somebody else commits
+meanwhile makes it decide again from the start, at most ten times. A simultaneous loser may get a conflict;
 retry a cancellation against fresh state. Never refund a lost spend reply.
 This proves one committed authorization, not exactly-once execution.
 

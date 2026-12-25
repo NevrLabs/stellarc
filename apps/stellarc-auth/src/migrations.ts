@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
+import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
@@ -22,6 +23,9 @@ export type Step = {
  * a bundle carries them. */
 export const steps: readonly Step[] = [
 	{ id: "baseline", old_code_ok: false, sql: baseline },
+	// An older build writes actors that the new CHECK refuses, and does not know
+	// the new table and rights.
+	{ id: "audit-rows", old_code_ok: false, sql: auditRows },
 ];
 
 const checksum = (step: Step) =>

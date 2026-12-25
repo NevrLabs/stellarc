@@ -25,6 +25,11 @@ export type Area = {
 	/** Throws unless the triggers and constraints that hold this area's rules
 	 * are there. Not for `grants`. Runs at every startup. */
 	assertReady?: (sql: Sql) => Promise<void>;
+	/** Every kind of audit row it writes, refusals included: what one says, in a
+	 * sentence, and who may see it, if not both the platform's owners and the
+	 * organization it belongs to. A kind is never renamed or reused. A row of a
+	 * kind that no area names is written all the same; a check refuses it. */
+	events?: Record<string, { says: string; to?: "org" | "platform" }>;
 	routes?: (server: Server) => readonly Route[];
 };
 
@@ -58,8 +63,10 @@ export type Client = {
 
 /** What is known of the caller so far: a refusal is recorded against it. */
 export type Context = {
+	/** As `audit()` takes them. */
 	actor: string;
 	subject: string;
+	/** What was asked for, theirs or not. */
 	org: string;
 	/** A page that answers a refusal itself, once it is recorded. */
 	page?: (error: Refused) => Promise<Response> | undefined;
@@ -96,10 +103,12 @@ export type Route = {
 	/** The media types a body may have, instead of `application/json`; a form's
 	 * is not looked at unless this names it. */
 	types?: readonly Lowercase<string>[];
-	/** The audit kind of a refusal here. */
+	/** The audit kind of a refusal here, one of an area's `events`. */
 	deny: string;
 	/** What the path alone says a refusal is about, before the caller is known.
-	 * Never who the caller is: `main.ts` takes nothing else from it. */
+	 * Never who the caller is: `main.ts` takes nothing else from it. Nor what
+	 * somebody typed: a subject has the form of an id. Without one it is `path`,
+	 * as it stands here. */
 	about?: (
 		params: Record<string, string>,
 	) => Partial<Pick<Context, "subject" | "org">>;
@@ -207,14 +216,6 @@ export function audience(value: unknown): string {
 	return url.pathname === "/" ? url.origin : url.href;
 }
 
-export const audit = (
-	sql: Sql,
-	actor: string,
-	kind: string,
-	subject: string,
-	detail: Record<string, unknown>,
-) =>
-	sql`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${sql.json(detail)})`;
 /** Platform authority is membership of the pinned org with the `owner`
  * role, read in the caller's transaction. An owner demoted after this read and
  * before the commit still gets that one change through: no route demotes yet,

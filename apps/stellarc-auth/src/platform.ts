@@ -1,25 +1,32 @@
 import { Effect } from "effect";
-import {
-	type Area,
-	audit,
-	existingOrg,
-	Refused,
-	requirePlatformOwner,
-} from "./area";
+import { type Area, existingOrg, Refused, requirePlatformOwner } from "./area";
+import { audit } from "./audit";
 import { run, type Sql, transaction } from "./db";
 
-/** The record of migrations, the platform org pin and the audit trail. */
+/** The record of migrations and the platform org pin. */
 export const area: Area = {
 	restore: {
 		auth_migration: "keep",
 		auth_platform: "keep",
-		auth_audit: "keep",
 	},
 	grants: {
-		// Append-only.
-		auth_audit: "SELECT, INSERT",
 		auth_platform: "SELECT",
 		auth_migration: "SELECT",
+	},
+	events: {
+		"platform.migrate": {
+			says: "The database was brought up to date",
+			to: "platform",
+		},
+		"platform.pin": {
+			says: "An organization became the platform's own",
+			to: "platform",
+		},
+		"owner.bootstrap": {
+			says: "The first platform owner was made",
+			to: "platform",
+		},
+		"manage.deny": { says: "A request to manage something was refused" },
 	},
 };
 
@@ -43,7 +50,13 @@ export const platformStore = (sql: Sql) => ({
 					INSERT INTO auth_platform(one, org_id) VALUES (true, ${orgId})
 					ON CONFLICT (one) DO NOTHING RETURNING org_id`;
 				if (pinned)
-					yield* audit(sql, "owner-migration", "platform.pin", orgId, {});
+					yield* audit(
+						sql,
+						"system:owner-command",
+						"platform.pin",
+						`org:${orgId}`,
+						{ org: orgId },
+					);
 			}),
 		);
 		const [row] = await run(sql`SELECT org_id FROM auth_platform`);

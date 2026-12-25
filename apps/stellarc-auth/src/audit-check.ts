@@ -139,7 +139,9 @@ await check(async () => {
 		Number((await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n),
 		audited,
 	);
-	await owner.unsafe(`GRANT SELECT,INSERT ON auth_audit TO "${roleName}"`);
+	await owner.unsafe(
+		`GRANT INSERT (actor, kind, subject, detail) ON auth_audit TO "${roleName}"`,
+	);
 	const recordedAgain = await decision(gatewayToken, bobToken, "acme");
 	await expect(recordedAgain, 403);
 	const anyMatch = await manifest(

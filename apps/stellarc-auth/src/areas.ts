@@ -2,6 +2,7 @@ import { area as agents } from "./agents";
 import { area as sessions } from "./app-sessions";
 import { area as apps } from "./apps";
 import type { Area } from "./area";
+import { area as audit } from "./audit";
 import { area as decisions } from "./decisions";
 import { area as betterAuth } from "./issuer";
 import { area as keys } from "./keys";
@@ -16,6 +17,7 @@ import { area as signIn } from "./sign-in";
 export const areas: readonly Area[] = [
 	betterAuth,
 	platform,
+	audit,
 	keys,
 	apps,
 	orgs,

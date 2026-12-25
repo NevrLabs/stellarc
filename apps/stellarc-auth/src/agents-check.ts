@@ -66,7 +66,7 @@ await check(async () => {
 	const agentAudits = (kind: string, agentId: string) =>
 		rows(owner`
 			SELECT count(*)::int AS n FROM auth_audit
-			WHERE kind=${kind} AND actor='owner-user' AND subject=${`agent:${agentId}`}`);
+			WHERE kind=${kind} AND actor='user:owner-user' AND subject=${`agent:${agentId}`}`);
 	const reason = async (r: Response) => (await json(r)).error;
 	let builderId = "";
 
@@ -213,7 +213,7 @@ await check(async () => {
 				const denials = () =>
 					rows(owner`
 						SELECT count(*)::int AS n FROM auth_audit
-						WHERE kind='manage.deny' AND actor=${who} AND detail->>'org'='acme'
+						WHERE kind='manage.deny' AND actor=${`user:${who}`} AND coalesce(detail->>'org', detail->>'asked_org')='acme'
 							AND detail->>'reason'='platform_owner_required'`);
 				const denied = await denials();
 				const create = await createAgent(
@@ -422,7 +422,7 @@ await check(async () => {
 			assert.equal(
 				await rows(owner`
 					SELECT count(*)::int AS n FROM auth_audit
-					WHERE kind='manage.deny' AND actor='owner-user' AND subject=${`agent:${builderId}`}
+					WHERE kind='manage.deny' AND actor='user:owner-user' AND subject=${`agent:${builderId}`}
 						AND detail->>'reason'='agent_disabled'`),
 				1,
 				"the disabled-agent denial is recorded",
@@ -475,7 +475,9 @@ await check(async () => {
 				"an unrecorded create does not land",
 			);
 		} finally {
-			await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			await owner.unsafe(
+				`GRANT INSERT (actor, kind, subject, detail) ON auth_audit TO "${roleName}"`,
+			);
 		}
 	});
 
@@ -577,7 +579,7 @@ await check(async () => {
 	const roleAudits = (agentId: string) =>
 		rows(owner`
 			SELECT count(*)::int AS n FROM auth_audit
-			WHERE kind='agent.roles' AND actor='owner-user' AND subject=${`agent:${agentId}`}`);
+			WHERE kind='agent.roles' AND actor='user:owner-user' AND subject=${`agent:${agentId}`}`);
 	const lastRoleAudit = async (agentId: string) =>
 		(
 			await owner`
@@ -1034,7 +1036,9 @@ await check(async () => {
 				503,
 			);
 		} finally {
-			await owner.unsafe(`GRANT INSERT ON auth_audit TO "${roleName}"`);
+			await owner.unsafe(
+				`GRANT INSERT (actor, kind, subject, detail) ON auth_audit TO "${roleName}"`,
+			);
 		}
 		assert.deepEqual(
 			{
@@ -1072,8 +1076,8 @@ await check(async () => {
 			const denied = () =>
 				rows(owner`
 					SELECT count(*)::int AS n FROM auth_audit
-					WHERE kind='manage.deny' AND actor='owner-user' AND subject=${`agent:${runnerId}`}
-						AND detail->>'reason'='agent_disabled' AND detail->>'org'='acme'`);
+					WHERE kind='manage.deny' AND actor='user:owner-user' AND subject=${`agent:${runnerId}`}
+						AND detail->>'reason'='agent_disabled' AND detail->>'asked_org'='acme'`);
 			const before = await denied();
 			const after = await perms("acme", runnerId, agentOwner);
 			await expect(after, 403);

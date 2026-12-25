@@ -2,7 +2,6 @@ import { Effect } from "effect";
 import {
 	type Area,
 	audience,
-	audit,
 	existingOrg,
 	id,
 	json,
@@ -12,6 +11,7 @@ import {
 	requirePlatformOwner,
 	unready,
 } from "./area";
+import { audit } from "./audit";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { granted } from "./orgs";
 
@@ -29,10 +29,10 @@ BEGIN
 	RETURN NEW;
 END `;
 
-/** A refusal about an agent names it and its org. */
+/** A refusal about an agent names it and its org; not what is no agent's id. */
 const about = ({ org, agent }: Record<string, string>) => ({
 	org,
-	...(agent ? { subject: `agent:${agent}` } : {}),
+	...(/^agent_[0-9a-f]{32}$/.test(agent) ? { subject: `agent:${agent}` } : {}),
 });
 
 /** Agent identities and the role names they hold in their org. */
@@ -43,6 +43,11 @@ export const area: Area = {
 		auth_agent: "SELECT, INSERT, UPDATE (status, disabled_by, disabled_at)",
 		// Replaced whole, never rewritten in place.
 		auth_agent_role: "SELECT, INSERT, DELETE",
+	},
+	events: {
+		"agent.create": { says: "An agent was made" },
+		"agent.disable": { says: "An agent was disabled for good" },
+		"agent.roles": { says: "An agent was given other roles" },
 	},
 	// Disable is final and its metadata paired at the database.
 	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
@@ -194,10 +199,13 @@ export const agentStore = (
 					const [row] = yield* sql`
 						INSERT INTO auth_agent(id, org_id, name, created_by)
 						VALUES (${`agent_${id()}`}, ${orgId}, ${name}, ${owner}) RETURNING *`;
-					yield* audit(sql, owner, "agent.create", `agent:${row.id}`, {
-						org: orgId,
-						name,
-					});
+					yield* audit(
+						sql,
+						`user:${owner}`,
+						"agent.create",
+						`agent:${row.id}`,
+						{ org: orgId },
+					);
 					return agentOut(row);
 				}),
 			);
@@ -240,7 +248,9 @@ export const agentStore = (
 						? new Refused(409, "agent_disabled")
 						: new Refused(404, "unknown_agent");
 				}
-				yield* audit(sql, owner, "agent.disable", `agent:${row.id}`, { org });
+				yield* audit(sql, `user:${owner}`, "agent.disable", `agent:${row.id}`, {
+					org,
+				});
 				return agentOut(row);
 			}),
 		);
@@ -272,7 +282,7 @@ export const agentStore = (
 						.sort();
 				for (const role of next)
 					yield* sql`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
-				yield* audit(sql, owner, "agent.roles", `agent:${agentId}`, {
+				yield* audit(sql, `user:${owner}`, "agent.roles", `agent:${agentId}`, {
 					org,
 					roles: next,
 					previous,
