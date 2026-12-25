@@ -203,6 +203,8 @@ export function organizationAccessMiddleware(
   };
 }
 
+/** Fails when the database does: "not found" would let the guard go on to the
+ * organization that the query names. */
 async function lookupOrganizationId(
   resource:
     | "board"
@@ -216,15 +218,10 @@ async function lookupOrganizationId(
     | "project",
   id: string,
 ): Promise<string | null> {
-  try {
-    const [row] = await runSql(
-      Effect.flatMap(SqlClient, (sql) => organizationOf(sql, resource, id)),
-    );
-    return row?.organizationId || null;
-  } catch (error) {
-    console.error(`Error looking up organizationId for ${resource}:`, error);
-    return null;
-  }
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) => organizationOf(sql, resource, id)),
+  );
+  return row?.organizationId || null;
 }
 
 function organizationOf(

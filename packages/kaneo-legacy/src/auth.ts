@@ -52,6 +52,7 @@ import { isCloud } from "./utils/is-cloud";
 import { isDisposableEmail } from "./utils/is-disposable-email";
 import { isLocalSignInPath } from "./utils/is-local-sign-in-path";
 import { verifyTurnstile } from "./utils/verify-turnstile";
+import { verifyApiKey } from "./utils/verify-api-key";
 
 config();
 
@@ -539,6 +540,9 @@ export const auth = betterAuth({
     apiKey({
       enableSessionForAPIKeys: true,
       apiKeyHeaders: "x-api-key",
+      // The plugin does not ask whether the key's owner is banned.
+      customAPIKeyValidator: async ({ key }) =>
+        (await verifyApiKey(key)) !== null,
       rateLimit: {
         enabled: true,
         maxRequests: 100,
@@ -557,10 +561,8 @@ export const auth = betterAuth({
     openAPI(),
   ],
   session: {
-    cookieCache: {
-      enabled: true,
-      maxAge: 5 * 60,
-    },
+    // A cached session outlives a ban, a demotion and a sign-out elsewhere.
+    cookieCache: { enabled: false },
   },
   rateLimit: {
     // NEVR-603 (Plane v1.5.0-rc1 #9335 pattern): credential surfaces are

@@ -75,6 +75,8 @@ export async function resolvePrincipal(
     if (viaKey) return viaKey;
     const bearerOnly = new Headers(headers);
     bearerOnly.delete("cookie");
+    // Better Auth makes a session of this one, without the key's scope.
+    bearerOnly.delete("x-api-key");
     const s = await session(bearerOnly);
     return s?.user
       ? {

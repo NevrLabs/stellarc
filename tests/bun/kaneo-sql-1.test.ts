@@ -377,6 +377,25 @@ test("A7 fixed: the resource that was checked is the one that is changed", async
 	}
 });
 
+test("A9 fixed: a guard whose lookup fails lets nobody in", async () => {
+	const path = "/task/task-open?organizationId=org-b";
+	expect((await get("other", path)).status).toBe(403);
+	const { waiting } = await pg.begin(async (tx) => {
+		// The lookup waits for the board, and loses its connection meanwhile.
+		await tx`LOCK TABLE board`;
+		const waiting = get("other", path);
+		for (let cut = 0; !cut; await Bun.sleep(10))
+			cut = (
+				await pg`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND query LIKE '%FROM task JOIN board%'`
+			).length;
+		return { waiting };
+	});
+	const answer = await waiting;
+	expect(answer.status).toBe(500);
+	expect(answer.text).not.toContain("task-open");
+});
+
 test("A8 access to an org: the membership, the key and what the key is for", async () => {
 	const { validateOrganizationAccess } = await load(
 		"utils/validate-organization-access.ts",
@@ -1385,14 +1404,30 @@ test("F2 fixed: a role that only the session cookie remembers makes nobody an in
 	});
 	const cached = session.headers.getSetCookie().map((c) => c.split(";")[0]);
 	const cookie = [token, ...cached].join("; ");
-	expect(cookie).toContain("session_data");
-	const read = () =>
-		ask(null, "GET", "/admin/organizations", undefined, { cookie });
-	expect((await read()).status).toBe(200);
+	const read = async () =>
+		(await ask(null, "GET", "/admin/organizations", undefined, { cookie }))
+			.status;
+	const found = async (slug: string) =>
+		(
+			await ask(
+				null,
+				"POST",
+				"/auth/organization/create",
+				{ name: slug, slug },
+				{ cookie, origin: ORIGIN },
+			)
+		).status;
+	expect([await read(), await found("made-by-inst")]).toEqual([200, 200]);
+	await pg`DELETE FROM organization WHERE slug = 'made-by-inst'`;
 	await pg`UPDATE "user" SET role = 'user' WHERE id = 'inst'`;
-	const demoted = (await read()).status;
+	const demoted = [await read(), await found("made-later")];
 	await pg`UPDATE "user" SET role = 'admin' WHERE id = 'inst'`;
-	expect(demoted).toBe(403);
+	expect(demoted).toEqual([403, 403]);
+	// A ban deletes the sessions: they end at once, whatever the cookie holds.
+	await pg`UPDATE session SET token = 'gone' WHERE id = 's-inst'`;
+	const ended = await read();
+	await pg`UPDATE session SET token = 'tok-inst' WHERE id = 's-inst'`;
+	expect(ended).toBe(401);
 	const { hasOrganizationPermission } = await load(
 		"utils/require-organization-permission.ts",
 	);
@@ -1433,6 +1468,31 @@ test("F3 fixed: a banned person's API key opens nothing while the ban lasts", as
 	await pg`UPDATE "user" SET banned = true WHERE id = 'admin'`;
 	expect(await works()).toBe(true);
 	await pg`UPDATE "user" SET banned = false WHERE id IN ('admin', 'member')`;
+
+	// Better Auth takes keys too, of 64 characters and more.
+	const long = "k".repeat(64);
+	await pg`INSERT INTO apikey (id, key, reference_id, enabled, permissions, created_at, updated_at)
+		VALUES ('k-long', ${sha(long)}, 'member', true, '{"task":["read"]}', ${AT}, ${AT})`;
+	const { resolvePrincipal } = await load("stellarc-auth.ts");
+	const opens = async (path: string, headers: Record<string, string>) =>
+		(await ask(null, "GET", path, undefined, headers)).status;
+	const key = { "x-api-key": long };
+	const both = { ...key, authorization: "Bearer x" };
+	expect(await opens("/organization", key)).toBe(200);
+	expect(await opens("/auth/organization/list", key)).toBe(200);
+	// A bearer token decides alone: the key beside it would lose its scope.
+	expect(await opens("/organization", both)).toBe(401);
+	expect(await resolvePrincipal(new Headers(both))).toBeNull();
+	await pg`UPDATE "user" SET banned = true WHERE id = 'member'`;
+	const banned = [
+		await opens("/organization", key),
+		await opens("/organization", both),
+		await opens("/auth/organization/list", key),
+		await opens("/auth/organization/list", { authorization: `Bearer ${long}` }),
+	];
+	await pg`UPDATE "user" SET banned = false WHERE id = 'member'`;
+	await pg`DELETE FROM apikey WHERE id = 'k-long'`;
+	expect(banned).toEqual([401, 401, 403, 403]);
 });
 
 test("G1 sign-in identities and the ID token are the caller's own", async () => {
