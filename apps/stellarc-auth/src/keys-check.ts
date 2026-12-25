@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { connect, createServer, type Socket } from "node:net";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { decodeJwt, exportJWK, generateKeyPair } from "jose";
-import postgres from "postgres";
 import {
 	basic,
 	build,
@@ -33,6 +32,7 @@ import {
 	why,
 	withGateway,
 } from "./check-harness";
+import { openDatabase } from "./db";
 import { stellarcIssuer } from "./issuer";
 import { assertSigns, PROBE } from "./keys";
 import { migrateAuth } from "./migrate";
@@ -294,9 +294,9 @@ await check(async () => {
 				}
 			// Not the owner itself, who would lose the right to write them.
 			await owner`CREATE ROLE ordinary NOLOGIN`;
-			const ordinary = postgres(ownerDsn, {
-				max: 1,
-				connection: { role: "ordinary" },
+			const ordinary = await openDatabase(ownerDsn, {
+				maxConnections: 1,
+				startupParameters: { role: "ordinary" },
 			});
 			try {
 				await assert.rejects(
@@ -304,13 +304,13 @@ await check(async () => {
 						origin,
 						secret,
 						database: ownerPool,
-						sql: ordinary,
+						sql: ordinary.sql,
 						runtimeRole: "ordinary",
 					}),
 					/a privileged role, or the owner/,
 				);
 			} finally {
-				await ordinary.end();
+				await ordinary.close();
 			}
 			// What the role passed on goes with it.
 			await owner.unsafe(`CREATE ROLE passed_on NOLOGIN;

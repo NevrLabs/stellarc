@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import type { Sql, TransactionSql } from "postgres";
+import { Effect } from "effect";
 import type { authApps } from "./apps";
+import type { Sql } from "./db";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
 
@@ -165,7 +166,6 @@ const PERMISSION =
 export const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
 export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 export const MAX_LIST = 256;
-export type Tx = Sql | TransactionSql;
 export const id = () => randomBytes(16).toString("hex");
 /** A member's role names, as Better Auth stores them: comma-separated. */
 export const roles = (value: unknown) =>
@@ -206,37 +206,39 @@ export function audience(value: unknown): string {
 	return url.pathname === "/" ? url.origin : url.href;
 }
 
-export async function audit(
-	tx: TransactionSql,
+export const audit = (
+	sql: Sql,
 	actor: string,
 	kind: string,
 	subject: string,
 	detail: Record<string, unknown>,
-) {
-	await tx`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${tx.json(detail as never)})`;
-}
+) =>
+	sql`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${sql.json(detail)})`;
 /** Platform authority is membership of the pinned org with the `owner`
  * role, read in the caller's transaction. An owner demoted after this read and
  * before the commit still gets that one change through: no route demotes yet,
  * and the first one must take a lock that this read shares. Not a row lock:
  * the runtime role may only read `member`. */
-export async function requirePlatformOwner(
-	tx: Tx,
+export const requirePlatformOwner = Effect.fnUntraced(function* (
+	sql: Sql,
 	userId: unknown,
-): Promise<string> {
+) {
 	if (typeof userId !== "string" || !userId)
 		throw new Refused(401, "sign_in_required");
-	const [row] = await tx`
+	const [row] = yield* sql<{ role: string }>`
 		SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
 		WHERE m."userId" = ${userId}`;
 	if (!row || !roles(row.role).includes("owner"))
 		throw new Refused(403, "platform_owner_required");
 	return userId;
-}
-export async function existingOrg(tx: Tx, org: unknown) {
+});
+export const existingOrg = Effect.fnUntraced(function* (
+	sql: Sql,
+	org: unknown,
+) {
 	if (typeof org !== "string" || !ORG.test(org))
 		throw new Refused(400, "invalid_org");
-	const [row] = await tx`SELECT 1 FROM organization WHERE id = ${org}`;
+	const [row] = yield* sql`SELECT 1 FROM organization WHERE id = ${org}`;
 	if (!row) throw new Refused(404, "unknown_org");
 	return org;
-}
+});

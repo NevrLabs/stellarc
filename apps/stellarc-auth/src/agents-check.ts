@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import postgres from "postgres";
 import { authApps } from "./apps";
 import {
 	as,
@@ -8,6 +7,7 @@ import {
 	call,
 	check,
 	cookie,
+	during,
 	expect,
 	failures,
 	json,
@@ -25,12 +25,14 @@ import {
 	rows,
 	runtime,
 	runtimeDsn,
+	runtimeSql,
 	scenario,
 	secret,
 	sqlState,
 	start,
 	withGateway,
 } from "./check-harness";
+import { openDatabase, type Sql } from "./db";
 import { hashClientSecret } from "./issuer";
 import { assertAuthRuntimeDatabase } from "./main";
 
@@ -582,7 +584,7 @@ await check(async () => {
 				SELECT detail FROM auth_audit WHERE kind='agent.roles' AND subject=${`agent:${agentId}`}
 				ORDER BY id DESC LIMIT 1`
 		)[0]?.detail;
-	const readiness = (db: typeof runtime) =>
+	const readiness = (db: Sql) =>
 		assertAuthRuntimeDatabase(db).then(
 			() => "ready",
 			(e: Error) => e.message,
@@ -882,7 +884,7 @@ await check(async () => {
 				200,
 			);
 			let between = false;
-			const snapshotApps = authApps(runtime, {
+			const snapshotApps = authApps(runtimeSql, {
 				issuerOrigin: origin,
 				hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
 				afterMembershipRead: async () => {
@@ -920,6 +922,20 @@ await check(async () => {
 			}
 		},
 	);
+
+	await scenario("agent-resolve-is-one-moment", async () => {
+		const id = await newAgent("acme", "one-moment");
+		const resolve = () => live().apps.resolveAgent("owner-user", "acme", id);
+		// Its first read is done when it waits here.
+		const found = await during(
+			(tx) => tx`LOCK TABLE auth_agent IN ACCESS EXCLUSIVE MODE`,
+			resolve,
+			(tx) =>
+				tx`UPDATE auth_agent SET status='disabled', disabled_by='owner-user', disabled_at=clock_timestamp() WHERE id=${id}`,
+		);
+		assert.equal(found.status, "active");
+		await assert.rejects(resolve(), /agent_disabled/);
+	});
 
 	await scenario(
 		"agent-role-change-waits-for-a-concurrent-disable",
@@ -1173,7 +1189,7 @@ await check(async () => {
 		);
 		try {
 			assert.match(
-				await readiness(db),
+				await readiness(runtimeSql),
 				/agent privileges/,
 				"refuse replication SET privilege",
 			);
@@ -1220,7 +1236,7 @@ await check(async () => {
 				"the runtime role holds exactly the agent grants the issuer uses",
 			);
 			assert.equal(
-				await readiness(runtime),
+				await readiness(runtimeSql),
 				"ready",
 				"a migrated database is ready",
 			);
@@ -1236,15 +1252,15 @@ await check(async () => {
 			await owner.unsafe(
 				`ALTER ROLE ${r} SET session_replication_role = replica`,
 			);
-			const replica = postgres(runtimeDsn, { max: 1 });
+			const replica = await openDatabase(runtimeDsn, { maxConnections: 1 });
 			try {
 				assert.match(
-					await readiness(replica),
+					await readiness(replica.sql),
 					/agent privileges/,
 					"refuse a replica session even without SET",
 				);
 			} finally {
-				await replica.end();
+				await replica.close();
 				await owner.unsafe(`ALTER ROLE ${r} RESET session_replication_role`);
 			}
 			for (const [label, change, undo] of [
@@ -1347,7 +1363,7 @@ await check(async () => {
 				await owner.unsafe(change);
 				try {
 					assert.match(
-						await readiness(runtime),
+						await readiness(runtimeSql),
 						/agent privileges/,
 						`readiness refuses ${label}`,
 					);
@@ -1355,7 +1371,7 @@ await check(async () => {
 					await owner.unsafe(undo || repair);
 				}
 				assert.equal(
-					await readiness(runtime),
+					await readiness(runtimeSql),
 					"ready",
 					`ready again after restoring ${label}`,
 				);

@@ -1,13 +1,13 @@
-import type { Sql } from "postgres";
+import { Effect } from "effect";
 import {
 	type Area,
 	audit,
 	json,
 	Refused,
 	requirePlatformOwner,
-	type Tx,
 	unready,
 } from "./area";
+import { run, type Sql, transaction } from "./db";
 
 /** Lifetimes in seconds, until a platform owner sets others. */
 export const DEFAULTS = { session: 8 * 60 * 60, accessToken: 300 } as const;
@@ -38,8 +38,8 @@ function merged(
 }
 /** What applies to the whole installation (ADR 0021 §6). `null`: no "Stay
  * signed in" box. */
-async function settings(tx: Tx) {
-	const [row] = await tx`
+const settings = Effect.fnUntraced(function* (sql: Sql) {
+	const [row] = yield* sql`
 		SELECT session_seconds, stay_signed_in_seconds FROM auth_settings`;
 	if (!row) throw new Error("auth_settings has lost its row");
 	return {
@@ -49,7 +49,7 @@ async function settings(tx: Tx) {
 				? null
 				: Number(row.stay_signed_in_seconds),
 	};
-}
+});
 
 /** How long sign-ins and tokens last. Every audience has its own token
  * lifetime: without one, the provider's limit of an hour would apply instead. */
@@ -60,7 +60,7 @@ export const area: Area = {
 		'"oauthResource"': 'UPDATE ("accessTokenTtl", "updatedAt")',
 	},
 	async assertReady(sql) {
-		const [settings] = await sql`
+		const [settings] = await run(sql`
 			SELECT CASE WHEN to_regclass('auth_settings') IS NULL THEN false ELSE
 				has_table_privilege('auth_settings', 'SELECT')
 				AND has_table_privilege('auth_settings', 'UPDATE')
@@ -75,7 +75,7 @@ export const area: Area = {
 					WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attnum > 0 AND NOT a.attisdropped
 						AND a.attname NOT IN ('accessTokenTtl', 'updatedAt') AND has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
 				)
-			END AS ready`;
+			END AS ready`);
 		if (!settings?.ready) throw unready("session");
 	},
 	routes: ({ apps }) => [
@@ -109,28 +109,31 @@ export const area: Area = {
 };
 
 export const settingsStore = (sql: Sql) => ({
-	settings: () => settings(sql),
+	settings: () => run(settings(sql)),
 
 	/** Platform owner only. Changes only what it is given, so a stale form
 	 * cannot undo another owner's change. Counts for the next sign-in. */
 	setSettings: (actor: unknown, change: Record<string, unknown>) =>
-		sql.begin(async (tx) => {
-			const owner = await requirePlatformOwner(tx, actor);
-			await tx`SELECT 1 FROM auth_settings FOR UPDATE`;
-			const previous = await settings(tx);
-			const next = merged(previous, change);
-			const session = seconds(next, "session_seconds", 300, 30 * DAY);
-			const stay =
-				next.stay_signed_in_seconds === null
-					? null
-					: seconds(next, "stay_signed_in_seconds", session, 90 * DAY);
-			await tx`UPDATE auth_settings SET session_seconds = ${session}, stay_signed_in_seconds = ${stay}`;
-			await audit(tx, owner, "platform.settings", "platform", {
-				...next,
-				previous,
-			});
-			return next;
-		}),
+		transaction(
+			sql,
+			Effect.gen(function* () {
+				const owner = yield* requirePlatformOwner(sql, actor);
+				yield* sql`SELECT 1 FROM auth_settings FOR UPDATE`;
+				const previous = yield* settings(sql);
+				const next = merged(previous, change);
+				const session = seconds(next, "session_seconds", 300, 30 * DAY);
+				const stay =
+					next.stay_signed_in_seconds === null
+						? null
+						: seconds(next, "stay_signed_in_seconds", session, 90 * DAY);
+				yield* sql`UPDATE auth_settings SET session_seconds = ${session}, stay_signed_in_seconds = ${stay}`;
+				yield* audit(sql, owner, "platform.settings", "platform", {
+					...next,
+					previous,
+				});
+				return next;
+			}),
+		),
 
 	/** Platform owner only. Changes only what it is given; counts for the
 	 * app's next tokens and app sessions. Turning app sessions off refuses
@@ -140,34 +143,37 @@ export const settingsStore = (sql: Sql) => ({
 		app: string,
 		change: Record<string, unknown>,
 	) =>
-		sql.begin(async (tx) => {
-			const owner = await requirePlatformOwner(tx, actor);
-			// Alone first: a join would keep the lifetime from before the wait.
-			await tx`SELECT 1 FROM auth_app WHERE app = ${app} FOR UPDATE`;
-			const [row] = await tx`
-				SELECT a.audience, a.app_sessions, a.sign_out, r."accessTokenTtl" AS access_token_seconds
-				FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience
-				WHERE a.app = ${app}`;
-			if (!row) throw new Refused(404, "unknown_app");
-			const { audience, ...previous } = row;
-			const next = merged(previous, change);
-			const { app_sessions, sign_out } = next;
-			if (typeof app_sessions !== "boolean")
-				throw new Refused(400, "invalid_settings", { field: "app_sessions" });
-			if (sign_out !== "all" && sign_out !== "app")
-				throw new Refused(400, "invalid_settings", { field: "sign_out" });
-			const lifetime = seconds(
-				next,
-				"access_token_seconds",
-				60,
-				MAX_ACCESS_TOKEN_SECONDS,
-			);
-			await tx`UPDATE auth_app SET app_sessions = ${app_sessions}, sign_out = ${sign_out} WHERE app = ${app}`;
-			// The provider reads it from here at every issuance.
-			await tx`
-				UPDATE "oauthResource" SET "accessTokenTtl" = ${lifetime}, "updatedAt" = now()
-				WHERE identifier = ${audience}`;
-			await audit(tx, owner, "app.settings", app, { ...next, previous });
-			return { app, ...next };
-		}),
+		transaction(
+			sql,
+			Effect.gen(function* () {
+				const owner = yield* requirePlatformOwner(sql, actor);
+				// Alone first: a join would keep the lifetime from before the wait.
+				yield* sql`SELECT 1 FROM auth_app WHERE app = ${app} FOR UPDATE`;
+				const [row] = yield* sql`
+					SELECT a.audience, a.app_sessions, a.sign_out, r."accessTokenTtl" AS access_token_seconds
+					FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience
+					WHERE a.app = ${app}`;
+				if (!row) throw new Refused(404, "unknown_app");
+				const { audience, ...previous } = row;
+				const next = merged(previous, change);
+				const { app_sessions, sign_out } = next;
+				if (typeof app_sessions !== "boolean")
+					throw new Refused(400, "invalid_settings", { field: "app_sessions" });
+				if (sign_out !== "all" && sign_out !== "app")
+					throw new Refused(400, "invalid_settings", { field: "sign_out" });
+				const lifetime = seconds(
+					next,
+					"access_token_seconds",
+					60,
+					MAX_ACCESS_TOKEN_SECONDS,
+				);
+				yield* sql`UPDATE auth_app SET app_sessions = ${app_sessions}, sign_out = ${sign_out} WHERE app = ${app}`;
+				// The provider reads it from here at every issuance.
+				yield* sql`
+					UPDATE "oauthResource" SET "accessTokenTtl" = ${lifetime}, "updatedAt" = now()
+					WHERE identifier = ${audience}`;
+				yield* audit(sql, owner, "app.settings", app, { ...next, previous });
+				return { app, ...next };
+			}),
+		),
 });

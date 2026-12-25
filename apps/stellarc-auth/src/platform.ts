@@ -1,4 +1,4 @@
-import type { Sql } from "postgres";
+import { Effect } from "effect";
 import {
 	type Area,
 	audit,
@@ -6,6 +6,7 @@ import {
 	Refused,
 	requirePlatformOwner,
 } from "./area";
+import { run, type Sql, transaction } from "./db";
 
 /** The record of migrations, the platform org pin and the audit trail. What the
  * runtime role must never do is asserted in `keys.ts` for the pin, and with the
@@ -26,23 +27,28 @@ export const area: Area = {
 
 export const platformStore = (sql: Sql) => ({
 	isPlatformOwner: (userId: string) =>
-		requirePlatformOwner(sql, userId).then(
+		run(requirePlatformOwner(sql, userId)).then(
 			() => true,
 			() => false,
 		),
-	requirePlatformOwner: (userId: unknown) => requirePlatformOwner(sql, userId),
+	requirePlatformOwner: (userId: unknown) =>
+		run(requirePlatformOwner(sql, userId)),
 
 	/** Write-once: the same org again is a no-op, another org is refused.
 	 * Owner migration only; the runtime role cannot write the pin. */
 	async pinPlatformOrg(org: string) {
-		await sql.begin(async (tx) => {
-			const orgId = await existingOrg(tx, org);
-			const [pinned] = await tx`
-				INSERT INTO auth_platform(one, org_id) VALUES (true, ${orgId})
-				ON CONFLICT (one) DO NOTHING RETURNING org_id`;
-			if (pinned) await audit(tx, "owner-migration", "platform.pin", orgId, {});
-		});
-		const [row] = await sql`SELECT org_id FROM auth_platform`;
+		await transaction(
+			sql,
+			Effect.gen(function* () {
+				const orgId = yield* existingOrg(sql, org);
+				const [pinned] = yield* sql`
+					INSERT INTO auth_platform(one, org_id) VALUES (true, ${orgId})
+					ON CONFLICT (one) DO NOTHING RETURNING org_id`;
+				if (pinned)
+					yield* audit(sql, "owner-migration", "platform.pin", orgId, {});
+			}),
+		);
+		const [row] = await run(sql`SELECT org_id FROM auth_platform`);
 		if (row?.org_id !== org) throw new Refused(409, "platform_org_pinned");
 	},
 
@@ -53,6 +59,5 @@ export const platformStore = (sql: Sql) => ({
 		actor: string,
 		subject: string,
 		detail: Record<string, unknown>,
-	) =>
-		sql`INSERT INTO auth_audit(actor, kind, subject, detail) VALUES (${actor}, ${kind}, ${subject}, ${sql.json(detail as never)})`,
+	) => run(audit(sql, actor, kind, subject, detail)),
 });

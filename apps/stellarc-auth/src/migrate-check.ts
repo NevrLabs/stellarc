@@ -20,6 +20,7 @@ import {
 	owner,
 	ownerDsn,
 	ownerPool,
+	ownerSql,
 	pass,
 	roleName,
 	rootEmail,
@@ -32,6 +33,7 @@ import {
 	seed,
 	sqlState,
 } from "./check-harness";
+import { openDatabase } from "./db";
 import { hashClientSecret } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
@@ -127,7 +129,7 @@ await check(async () => {
 		origin,
 		secret,
 		database: ownerPool,
-		sql: owner,
+		sql: ownerSql,
 		runtimeRole: roleName,
 		platformOrg: "platform-org",
 	});
@@ -259,6 +261,7 @@ await check(async () => {
 			freshUrl.pathname = "/owner_bootstrap";
 			const freshDsn = freshUrl.toString();
 			const fresh = postgres(freshDsn, { max: 2, onnotice: () => {} });
+			const freshDb = await openDatabase(freshDsn, { maxConnections: 2 });
 			const freshPool = new Pool({ connectionString: freshDsn, max: 1 });
 			const users = (email: string) =>
 				rows(fresh`SELECT count(*)::int AS n FROM "user" WHERE email=${email}`);
@@ -441,7 +444,12 @@ await check(async () => {
 						`no tables (so no keys) created in public: ${label}`,
 					);
 				}
-				await migrateAuth({ origin, secret, database: freshPool, sql: fresh });
+				await migrateAuth({
+					origin,
+					secret,
+					database: freshPool,
+					sql: freshDb.sql,
+				});
 				// An existing user is never adopted as the owner.
 				await fresh`
 					INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
@@ -522,7 +530,7 @@ await check(async () => {
 				);
 				// The owner signs in through the issuer's own page, typing the
 				// email as configured (mixed case), and the request resumes.
-				const gatewayApp = await authApps(fresh, {
+				const gatewayApp = await authApps(freshDb.sql, {
 					issuerOrigin: origin,
 					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
 				}).provisionApp(ownerId, "gateway", {
@@ -725,6 +733,7 @@ await check(async () => {
 				);
 			} finally {
 				await fresh.end();
+				await freshDb.close();
 				await freshPool.end();
 			}
 			// This installation already has its owner (`owner-user`): another

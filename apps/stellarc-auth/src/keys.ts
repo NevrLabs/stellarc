@@ -1,5 +1,6 @@
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from "jose";
 import { type Area, unready } from "./area";
+import { run } from "./db";
 import type { stellarcIssuer } from "./issuer";
 
 /** What the issuer believes without asking anyone else: which keys are its own
@@ -19,7 +20,7 @@ export const area: Area = {
 	// a member of nothing: these are all the rights it has.
 	async assertReady(sql) {
 		for (const table of READ_ONLY) {
-			const [rights] = await sql`
+			const [rights] = await run(sql`
 				SELECT has_table_privilege(c.oid, 'SELECT') AND NOT EXISTS (
 					SELECT 1 FROM (
 						SELECT c.relacl AS acl
@@ -28,7 +29,7 @@ export const area: Area = {
 					WHERE r.grantee IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user))
 						AND (r.privilege_type <> 'SELECT' OR r.is_grantable)
 				) AS ready
-				FROM pg_class c WHERE c.oid = to_regclass(${table})`;
+				FROM pg_class c WHERE c.oid = to_regclass(${table})`);
 			if (!rights?.ready) throw unready(table);
 		}
 	},

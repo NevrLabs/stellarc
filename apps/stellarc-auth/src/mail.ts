@@ -1,5 +1,6 @@
 import { createTransport } from "nodemailer";
-import { type Area, json, Refused, type Tx } from "./area";
+import { type Area, json, Refused } from "./area";
+import { run, type Sql } from "./db";
 import { type Message, testMail } from "./mail-templates";
 import { signInEmail, signInWindow } from "./sign-in";
 
@@ -160,9 +161,9 @@ export function smtp(
 
 /** Someone's own address, the only one a test is sent to. Proven to be theirs:
  * else an owner could send to a stranger by giving that address as their own. */
-async function ownMailbox(sql: Tx, userId: string) {
-	const [user] = await sql`
-		SELECT name, email, "emailVerified" AS verified FROM "user" WHERE id = ${userId}`;
+async function ownMailbox(sql: Sql, userId: string) {
+	const [user] = await run(sql`
+		SELECT name, email, "emailVerified" AS verified FROM "user" WHERE id = ${userId}`);
 	if (!user?.verified) throw new Refused(409, "email_unverified");
 	const address = deliverable(String(user.email));
 	if (!address) throw new Refused(409, "email_undeliverable");
