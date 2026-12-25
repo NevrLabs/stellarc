@@ -436,7 +436,12 @@ test("P1 who may not is refused on every route, and nothing is stored", async ()
 			{ taskId: "t6" },
 			{ role: true, scope: true },
 		],
-		["DELETE", "/project/p1/tickets/t1", undefined, { role: true, scope: true }],
+		[
+			"DELETE",
+			"/project/p1/tickets/t1",
+			undefined,
+			{ role: true, scope: true },
+		],
 		[
 			"PUT",
 			"/project/p1/tickets/t1",
@@ -638,9 +643,8 @@ test("P2 projects: one, all, and by an old or a present name", async () => {
 	});
 
 	const list = async (who: Who, query = "") =>
-		(await call(who, "GET", `/project?organizationId=o1${query}`)).body as Array<
-			typeof P1
-		>;
+		(await call(who, "GET", `/project?organizationId=o1${query}`))
+			.body as Array<typeof P1>;
 	expect((await list("owner")).map((p) => p.id)).toEqual([
 		"p-look",
 		"p-hidden",
@@ -649,9 +653,9 @@ test("P2 projects: one, all, and by an old or a present name", async () => {
 	const seen = await list("member");
 	expect(JSON.stringify(seen[1])).toBe(JSON.stringify(answer(FOR_MEMBER)));
 	expect(seen.map((p) => p.id)).toEqual(["p-look", "p1"]);
-	expect((await list("member", "&includeArchived=true")).map((p) => p.id)).toEqual(
-		["p-look", "p1", "p-old"],
-	);
+	expect(
+		(await list("member", "&includeArchived=true")).map((p) => p.id),
+	).toEqual(["p-look", "p1", "p-old"]);
 	expect((await list("member", "&includeArchived=1")).map((p) => p.id)).toEqual(
 		["p-look", "p1"],
 	);
@@ -1103,7 +1107,9 @@ test("P8 a ticket's milestone is one of its own project", async () => {
 	);
 	expect(await status(direct("o1", "none", "t1", null, "owner"))).toBe(404);
 	// The ticket is in p1, not in p-hidden.
-	expect(await status(direct("o1", "p-hidden", "t1", "pmh", "owner"))).toBe(404);
+	expect(await status(direct("o1", "p-hidden", "t1", "pmh", "owner"))).toBe(
+		404,
+	);
 	expect(await placed()).toEqual(before);
 	expect(told).toHaveLength(3);
 
@@ -1224,9 +1230,10 @@ test("P9 a project's milestones", async () => {
 		(await call("pm", "PUT", `${at}/pm1/complete`)).body.completedBy,
 	).toEqual({ id: "member", name: "The member" });
 	expect(await row("project_milestone", "pm1")).toEqual(orbit);
-	expect(
-		(await call("pm", "PUT", `${at}/pm1/reopen`)).body,
-	).toMatchObject({ completedAt: null, completedBy: null });
+	expect((await call("pm", "PUT", `${at}/pm1/reopen`)).body).toMatchObject({
+		completedAt: null,
+		completedBy: null,
+	});
 	expect(await age("project_milestone", "updated_at", "pm1")).toBeLessThan(60);
 	const launch = await row("project_milestone", "pm0");
 	expect((await call("pm", "PUT", `${at}/pm0/reopen`)).status).toBe(200);
@@ -1352,7 +1359,12 @@ test("P11 what a project is linked to, as far as the reader may see it", async (
 	);
 
 	const rows = await stored();
-	const link = (who: Caller, resourceType: string, resourceId: string, body = {}) =>
+	const link = (
+		who: Caller,
+		resourceType: string,
+		resourceId: string,
+		body = {},
+	) =>
 		call(who, "POST", at, {
 			resourceType,
 			resourceId,
@@ -1435,9 +1447,9 @@ test("P11 what a project is linked to, as far as the reader may see it", async (
 	await pg`DELETE FROM project_board WHERE id = 'lb-hidden'`;
 	expect((await link("pm", "board", "hidden")).status).toBe(404);
 	expect((await link("owner", "board", "hidden")).status).toBe(200);
-	expect((await link("pm", "board", "b1", { rank: 3_000_000_000 })).status).toBe(
-		500,
-	);
+	expect(
+		(await link("pm", "board", "b1", { rank: 3_000_000_000 })).status,
+	).toBe(500);
 	expect(await stored(["project_repo", "project_table_link"])).toEqual({
 		project_repo: after.project_repo,
 		project_table_link: after.project_table_link,
@@ -1514,7 +1526,12 @@ test("P12 changing and removing a link", async () => {
 	for (const linkId of ["lb1", "lr1", "lt1"])
 		expect(
 			await status(
-				direct({ organizationId: "o2", projectId: "p1", linkId, userId: "root" }),
+				direct({
+					organizationId: "o2",
+					projectId: "p1",
+					linkId,
+					userId: "root",
+				}),
 			),
 		).toBe(200);
 	expect(await stored()).toEqual(before);
@@ -1549,8 +1566,14 @@ test("P13 a project's updates belong to their author", async () => {
 	const list = await call("member", "GET", at);
 	expect(JSON.stringify(list.body[0])).toBe(JSON.stringify(LATE));
 	// The same moment: by id, the last first.
-	expect(list.body.map((u: { id: string }) => u.id)).toEqual(["u2", "u1", "u0"]);
-	expect((await call("owner", "GET", "/project/p-look/updates")).text).toBe("[]");
+	expect(list.body.map((u: { id: string }) => u.id)).toEqual([
+		"u2",
+		"u1",
+		"u0",
+	]);
+	expect((await call("owner", "GET", "/project/p-look/updates")).text).toBe(
+		"[]",
+	);
 
 	const rows = await stored(TABLES, ["u2"]);
 	const made = await call("member", "POST", at, {
@@ -1645,7 +1668,10 @@ test("P13 a project's updates belong to their author", async () => {
 	expect(await status(mine(as("o1", "p1", "u1")))).toBe(200);
 	expect(await status(mine(as("o2", "p1", "u1")))).toBe(404);
 	expect(await status(mine(as("o1", "p-look", "u1")))).toBe(404);
-	const all = await use("project/project-update-projection", "listProjectUpdates");
+	const all = await use(
+		"project/project-update-projection",
+		"listProjectUpdates",
+	);
 	expect(await all("o2", "p1")).toEqual([]);
 	const open = await use(`${C}/update-guards`, "requireAccessibleProject");
 	expect(await status(open(as("o1", "p1", "")))).toBe(200);
@@ -1654,8 +1680,12 @@ test("P13 a project's updates belong to their author", async () => {
 		`${C}/update-guards`,
 		"requireCurrentOrganizationMember",
 	);
-	expect(await status(member({ organizationId: "o1", userId: "pm" }))).toBe(200);
-	expect(await status(member({ organizationId: "o2", userId: "pm" }))).toBe(404);
+	expect(await status(member({ organizationId: "o1", userId: "pm" }))).toBe(
+		200,
+	);
+	expect(await status(member({ organizationId: "o2", userId: "pm" }))).toBe(
+		404,
+	);
 	// An instance admin who is no member writes none.
 	expect((await call("root", "POST", at, post)).status).toBe(404);
 	expect(await stored()).toEqual(before);
@@ -1909,9 +1939,9 @@ test("P15 a table's fields, rows and cells", async () => {
 			updatedAt: cell.body.updatedAt,
 		}),
 	);
-	expect(
-		Math.abs(Date.now() - Date.parse(cell.body.updatedAt)),
-	).toBeLessThan(60_000);
+	expect(Math.abs(Date.now() - Date.parse(cell.body.updatedAt))).toBeLessThan(
+		60_000,
+	);
 	expect((await put("row1", "f1", null)).body.value).toBeNull();
 	expect((await put("row2", "f1", "new")).body).toMatchObject({
 		rowId: "row2",
@@ -2179,9 +2209,10 @@ test("P17 the AI chat: what it is told", async () => {
 			authorization: "Bearer instance-key",
 			body: { model: "gpt-4o-mini", max_tokens: 1024 },
 		});
-		expect(
-			(await call("member", "GET", `${ai}/settings`)).body,
-		).toMatchObject({ configured: true, providerApiKeySet: false });
+		expect((await call("member", "GET", `${ai}/settings`)).body).toMatchObject({
+			configured: true,
+			providerApiKeySet: false,
+		});
 		// The same address, written in the organization's settings.
 		await pg`UPDATE organization SET ai_provider_base_url = ${`${provider}/`} WHERE id = 'o1'`;
 		expect((await chat("member")).status).toBe(200);
@@ -2216,7 +2247,8 @@ test("P18 the AI chat: what it does", async () => {
 	]);
 	expect(task).toMatchObject({ board_id: "b1", assignee_id: null });
 	expect(
-		(await act("owner", { ...create, title: "for pm", assigneeId: "pm" })).status,
+		(await act("owner", { ...create, title: "for pm", assigneeId: "pm" }))
+			.status,
 	).toBe(200);
 	expect(
 		(await pg`SELECT assignee_id FROM task WHERE title = 'for pm'`)[0]
@@ -2364,9 +2396,9 @@ test("P19 searching: tasks, boards and organizations", async () => {
 		"th 3",
 		"t2 2",
 	]);
-	expect(hits(await find("owner", "comet", "&type=tasks&boardId=hidden"))).toEqual(
-		["th 3"],
-	);
+	expect(
+		hits(await find("owner", "comet", "&type=tasks&boardId=hidden")),
+	).toEqual(["th 3"]);
 	expect(hits(await find("owner", "comet", "&type=tasks", 1))).toEqual([
 		"t3 3",
 	]);
@@ -2399,7 +2431,8 @@ test("P19 searching: tasks, boards and organizations", async () => {
 		).toEqual([key, []]);
 	for (const key of ["3000000000", "ONE-3000000000"])
 		expect(
-			(await call("owner", "GET", `/search?organizationId=o1&limit=5&q=${key}`)).status,
+			(await call("owner", "GET", `/search?organizationId=o1&limit=5&q=${key}`))
+				.status,
 		).toBe(500);
 
 	const boards = await find("member", "comet", "&type=boards");
@@ -2467,8 +2500,10 @@ test("P19 searching: tasks, boards and organizations", async () => {
 	// Without an organization, as other callers of the function may ask.
 	const search = await use("search/controllers/global-search");
 	const ids = async (params: object) =>
-		((await search({ query: "comet", type: "boards", ...params })) as Found)
-			.results.map((r) => r.id)
+		(
+			(await search({ query: "comet", type: "boards", ...params })) as Found
+		).results
+			.map((r) => r.id)
 			.sort();
 	expect(await ids({ userId: "outsider" })).toEqual(["b2"]);
 	expect(await ids({ userEmail: "owner@projects.test" })).toEqual([
@@ -2642,9 +2677,7 @@ test("P20 searching: comments, activities, repositories, issues and pull request
 			`${kind}1 4`,
 			`${kind}2 2`,
 		]);
-		expect(hits(await items("owner", "comet", 1))).toEqual([
-			`${kind}3 3`,
-		]);
+		expect(hits(await items("owner", "comet", 1))).toEqual([`${kind}3 3`]);
 		expect(
 			(
 				await call(
@@ -2657,16 +2690,11 @@ test("P20 searching: comments, activities, repositories, issues and pull request
 	}
 	// All kinds at once: the best first, then the newest.
 	const all = await find("member", "comet");
-	expect(hits(all)).toEqual([
-		"P1 3",
-		"I1 3",
-		"t2 3",
-		"x2 2",
-		"P2 2",
-		"I2 2",
-		"x1 2",
-		"x3 1",
-	].sort((a, b) => hits(all).indexOf(a) - hits(all).indexOf(b)));
+	expect(hits(all)).toEqual(
+		["P1 3", "I1 3", "t2 3", "x2 2", "P2 2", "I2 2", "x1 2", "x3 1"].sort(
+			(a, b) => hits(all).indexOf(a) - hits(all).indexOf(b),
+		),
+	);
 	expect(all.totalCount).toBe(8);
 	// Without an organization: those of the person.
 	const search = await use("search/controllers/global-search");
@@ -2696,9 +2724,9 @@ test("P21 an agent's key stays in its organization", async () => {
 			`${method} ${path}`,
 		).toMatchObject({ status: 404, text: "Project not found" });
 	expect(await stored()).toEqual(before);
-	expect((await call("agent-key", "GET", "/project/p2/milestones")).status).toBe(
-		200,
-	);
+	expect(
+		(await call("agent-key", "GET", "/project/p2/milestones")).status,
+	).toBe(200);
 	expect((await call("key", "GET", at)).status).toBe(200);
 
 	// `owner` is in both organizations; the agent is in one.
@@ -2736,8 +2764,13 @@ test("P22 a key with limits writes no update and no table without the scope", as
 		expect(
 			[path, await call("narrow-key", method, path, body)],
 			method,
-		).toMatchObject([path, { status: 403, text: "Insufficient API key scope" }]);
-	expect((await call("project-key", "PUT", `${table}/dt1`, {})).status).toBe(403);
+		).toMatchObject([
+			path,
+			{ status: 403, text: "Insufficient API key scope" },
+		]);
+	expect((await call("project-key", "PUT", `${table}/dt1`, {})).status).toBe(
+		403,
+	);
 	expect(await stored()).toEqual(before);
 	// With the scope, without limits, and for a person: as before.
 	expect(

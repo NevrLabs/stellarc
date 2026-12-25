@@ -30,3 +30,10 @@ Local edits (keep minimal):
   Upstream's hook called a function it never imported, so the route could only
   answer 500. Turning it on needs a check that the user is not the last owner
   of an organization.
+- `ai/`: the chat is told about, and changes, only boards that the caller may
+  see and edit, and the instance's `AI_API_KEY` goes only to the instance's
+  provider: an organization with a provider address of its own needs its own
+  key. Upstream checked neither.
+- An agent's key stays in its organization on project milestones and in search,
+  and a key with limits needs the scope to write project updates and tables
+  (`utils/require-key-scope.ts`).
