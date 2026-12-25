@@ -2312,7 +2312,8 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 	const restore = env({
 		GITHUB_APP_ID: "1",
 		GITHUB_APP_NAME: "app",
-		GITHUB_WEBHOOK_SECRET: "hook",
+		// The process keeps one App: `kaneo-sql-6` signs its webhooks with this.
+		GITHUB_WEBHOOK_SECRET: "app-webhook-secret-33dd",
 		GITHUB_PRIVATE_KEY: generateKeyPairSync("rsa", {
 			modulusLength: 2048,
 			publicKeyEncoding: { type: "spki", format: "pem" },
