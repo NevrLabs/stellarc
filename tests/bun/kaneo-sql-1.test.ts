@@ -1497,6 +1497,67 @@ test("F3 fixed: a banned person's API key opens nothing while the ban lasts", as
 	expect(banned).toEqual([401, 401, 403, 403]);
 });
 
+test("F4 fixed: a guest invites nobody, however they sign in", async () => {
+	const restore = env({ KANEO_CLOUD: "true" });
+	const long = "g".repeat(64);
+	await pg`INSERT INTO "user" (id, name, email, email_verified, is_anonymous, created_at, updated_at)
+		VALUES ('guest', 'Guest', 'guest@sql1.test', false, true, ${AT}, ${AT})`;
+	await pg`INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)
+		VALUES ('s-guest', 'tok-guest', 'guest', ${inHours(200)}, ${inHours(0)}, ${inHours(0)})`;
+	await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
+		VALUES ('m-guest', 'org-a', 'guest', 'admin', ${AT})`;
+	await pg`INSERT INTO apikey (id, key, reference_id, enabled, created_at, updated_at)
+		VALUES ('k-guest', ${sha(long)}, 'guest', true, ${AT}, ${AT})`;
+	const { auth } = await load("auth.ts");
+	const signed = `tok-guest.${createHmac("sha256", auth.options.secret).update("tok-guest").digest("base64")}`;
+	const cookie = `better-auth.session_token=${encodeURIComponent(signed)}`;
+	const invite = async (
+		who: string | null,
+		headers: Record<string, string> = {},
+		body: object = {},
+	) =>
+		(
+			await ask(
+				who,
+				"POST",
+				"/auth/organization/invite-member",
+				{
+					email: "new@sql1.test",
+					role: "member",
+					organizationId: "org-a",
+					...body,
+				},
+				headers,
+			)
+		).status;
+	try {
+		expect(await invite("guest")).toBe(403);
+		expect(await invite(null, { "x-api-key": long })).toBe(403);
+		// The first question about the session loses its connection.
+		const { waiting } = await pg.begin(async (tx) => {
+			await tx`LOCK TABLE session`;
+			const waiting = invite(null, { cookie });
+			for (let cut = 0; !cut; await Bun.sleep(10))
+				cut = (
+					await pg`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+						WHERE wait_event_type = 'Lock' AND query LIKE '%session%'`
+				).length;
+			return { waiting };
+		});
+		expect(await waiting).toBe(500);
+		expect(
+			await pg`SELECT id FROM invitation WHERE email = 'new@sql1.test'`,
+		).toHaveLength(0);
+		// Somebody with an account may, and a guest cannot send it once more.
+		expect(await invite("owner")).toBe(200);
+		expect(await invite("guest", {}, { resend: true })).toBe(403);
+	} finally {
+		restore();
+		await pg`DELETE FROM invitation WHERE email = 'new@sql1.test'`;
+		await pg`DELETE FROM "user" WHERE id = 'guest'`;
+	}
+});
+
 test("G1 sign-in identities and the ID token are the caller's own", async () => {
 	await pg`INSERT INTO account (id, account_id, provider_id, user_id, access_token, id_token, password, created_at, updated_at)
 		VALUES ('a-1', 'mail', 'credential', 'member', 'hush', NULL, 'hush', ${AT}, ${AT}),

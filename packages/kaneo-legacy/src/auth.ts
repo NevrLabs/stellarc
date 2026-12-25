@@ -16,7 +16,6 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import {
   APIError,
   createAuthMiddleware,
-  getSessionFromCtx,
 } from "better-auth/api";
 import {
   admin as adminPlugin,
@@ -699,16 +698,7 @@ export const auth = betterAuth({
       // invites sent from throwaway disposable-email signups; gating here
       // shuts that path off without affecting self-hosted instances.
       if (ctx.path === "/organization/invite-member" && isCloud()) {
-        // `before` hooks don't auto-populate ctx.context.session; load it
-        // explicitly. `disableRefresh` keeps this gate cheap — we only need
-        // the user record, not a session refresh side-effect.
-        const session = await getSessionFromCtx(ctx, {
-          disableRefresh: true,
-        }).catch(() => null);
-        const sessionUser = session?.user as
-          | { isAnonymous?: boolean | null }
-          | undefined;
-        if (sessionUser?.isAnonymous) {
+        if (await isGuest(ctx.headers)) {
           throw new APIError("FORBIDDEN", {
             message: "Guest accounts may not send organization invitations.",
           });
@@ -868,3 +858,13 @@ export const auth = betterAuth({
     },
   },
 });
+
+/** Asks as the request itself will: a cookie, a bearer token or an API key.
+ * The session is not in a `before` hook yet. An error is not a "no". */
+async function isGuest(headers = new Headers()): Promise<boolean> {
+  const session = await auth.api.getSession({
+    headers,
+    query: { disableRefresh: true },
+  });
+  return (session?.user as UserWithAnonymous | undefined)?.isAnonymous === true;
+}
