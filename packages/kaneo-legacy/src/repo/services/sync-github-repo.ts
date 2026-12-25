@@ -1,13 +1,12 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  repoIssueTable,
-  repoPullRequestTable,
-  repoTable,
-} from "../../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
 import { resolveInstallationId } from "../controllers/manage-github-repo";
+import { findRepo, type RepoPullRequestRow } from "../rows";
+import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
  * Mirror a GitHub repository's issues and pull requests into repo_issue /
@@ -32,26 +31,7 @@ export async function syncGitHubIssue(
   item: Record<string, unknown>,
 ) {
   const values = toRepoIssueValues(repoId, item);
-  await db
-    .insert(repoIssueTable)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [repoIssueTable.repoId, repoIssueTable.number],
-      set: {
-        title: values.title,
-        body: values.body,
-        state: values.state,
-        authorLogin: values.authorLogin,
-        authorAvatarUrl: values.authorAvatarUrl,
-        assigneeLogins: values.assigneeLogins,
-        labels: values.labels,
-        commentCount: values.commentCount,
-        url: values.url,
-        externalUpdatedAt: values.externalUpdatedAt,
-        closedAt: values.closedAt,
-        updatedAt: new Date(),
-      },
-    });
+  await mirrorIssue(values);
   return values.number;
 }
 
@@ -109,9 +89,7 @@ export async function syncGitHubRepo(repoId: string): Promise<{
   issues: number;
   pullRequests: number;
 }> {
-  const repo = await db.query.repoTable.findFirst({
-    where: eq(repoTable.id, repoId),
-  });
+  const repo = await findRepo(repoId);
 
   if (!repo) {
     throw new Error("Repo not found");
@@ -137,28 +115,7 @@ export async function syncGitHubRepo(repoId: string): Promise<{
   for (const item of rawItems as Array<Record<string, unknown>>) {
     if (item.pull_request) continue;
 
-    const values = toRepoIssueValues(repo.id, item);
-
-    await db
-      .insert(repoIssueTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [repoIssueTable.repoId, repoIssueTable.number],
-        set: {
-          title: values.title,
-          body: values.body,
-          state: values.state,
-          authorLogin: values.authorLogin,
-          authorAvatarUrl: values.authorAvatarUrl,
-          assigneeLogins: values.assigneeLogins,
-          labels: values.labels,
-          commentCount: values.commentCount,
-          url: values.url,
-          externalUpdatedAt: values.externalUpdatedAt,
-          closedAt: values.closedAt,
-          updatedAt: new Date(),
-        },
-      });
+    await mirrorIssue(toRepoIssueValues(repo.id, item));
     issueCount++;
   }
 
@@ -179,21 +136,20 @@ export async function syncGitHubRepo(repoId: string): Promise<{
     // and only spend a detail request when they are missing or the PR changed
     // upstream. Re-fetching every PR on every sync would burn rate limit.
     const externalUpdatedAt = toDate(item.updated_at as string);
-    const [existing] = await db
-      .select({
-        additions: repoPullRequestTable.additions,
-        deletions: repoPullRequestTable.deletions,
-        changedFiles: repoPullRequestTable.changedFiles,
-        externalUpdatedAt: repoPullRequestTable.externalUpdatedAt,
-      })
-      .from(repoPullRequestTable)
-      .where(
-        and(
-          eq(repoPullRequestTable.repoId, repo.id),
-          eq(repoPullRequestTable.number, item.number as number),
-        ),
-      )
-      .limit(1);
+    const [existing] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<
+          Pick<
+            RepoPullRequestRow,
+            "additions" | "deletions" | "changedFiles" | "externalUpdatedAt"
+          >
+        >`SELECT additions, deletions, changed_files AS "changedFiles",
+            external_updated_at AS "externalUpdatedAt"
+          FROM repo_pull_request WHERE repo_id = ${repo.id}
+            AND number = ${PgTypes.int4(item.number as number)} LIMIT 1`,
+      ),
+    );
 
     let delta = {
       additions: existing?.additions ?? null,
@@ -232,7 +188,7 @@ export async function syncGitHubRepo(repoId: string): Promise<{
       }
     }
 
-    const values = {
+    await mirrorPullRequest({
       repoId: repo.id,
       number: item.number as number,
       externalId: item.id != null ? String(item.id) : null,
@@ -259,41 +215,11 @@ export async function syncGitHubRepo(repoId: string): Promise<{
       externalUpdatedAt,
       mergedAt,
       closedAt: toDate(item.closed_at as string | null),
-    };
-
-    await db
-      .insert(repoPullRequestTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [repoPullRequestTable.repoId, repoPullRequestTable.number],
-        set: {
-          title: values.title,
-          body: values.body,
-          state: values.state,
-          isDraft: values.isDraft,
-          authorLogin: values.authorLogin,
-          authorAvatarUrl: values.authorAvatarUrl,
-          headBranch: values.headBranch,
-          baseBranch: values.baseBranch,
-          labels: values.labels,
-          commentCount: values.commentCount,
-          additions: values.additions,
-          deletions: values.deletions,
-          changedFiles: values.changedFiles,
-          url: values.url,
-          externalUpdatedAt: values.externalUpdatedAt,
-          mergedAt: values.mergedAt,
-          closedAt: values.closedAt,
-          updatedAt: new Date(),
-        },
-      });
+    });
     prCount++;
   }
 
-  await db
-    .update(repoTable)
-    .set({ lastSyncedAt: new Date() })
-    .where(eq(repoTable.id, repo.id));
+  await markSynced(repo.id);
 
   // Tell connected clients the mirror changed so they can drop cached repo
   // queries. Every sync path (manual resync, webhooks, the stale-repo

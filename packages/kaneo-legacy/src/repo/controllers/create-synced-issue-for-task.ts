@@ -1,13 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  repoIssueTable,
-  repoTable,
-  taskRepoItemLinkTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { decided } from "../../utils/decided";
+import { mayEditBoard, type Viewer } from "../board-access";
 import { syncGitHubIssue } from "../services/sync-github-repo";
 import { getActingOctokit } from "./manage-github-repo";
 
@@ -27,55 +25,49 @@ import { getActingOctokit } from "./manage-github-repo";
 export async function createSyncedIssueForTask({
   taskId,
   repoId,
-  organizationId,
-  userId,
+  viewer,
 }: {
   taskId: string;
   repoId: string;
-  organizationId: string;
-  userId?: string;
+  viewer: Viewer;
 }) {
-  const [task] = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      description: taskTable.description,
-      boardId: taskTable.boardId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(taskTable.id, taskId),
-        eq(boardTable.organizationId, organizationId),
+  const [task] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({
+          id: Schema.String,
+          title: Schema.String,
+          description: Schema.NullOr(Schema.String),
+          boardId: Schema.String,
+        }),
+        sql`SELECT task.id, task.title, task.description,
+            board.id AS "boardId"
+          FROM task JOIN board ON task.board_id = board.id
+          WHERE task.id = ${taskId}
+            AND board.organization_id = ${viewer.organizationId} LIMIT 1`,
       ),
-    )
-    .limit(1);
-  if (!task) throw new HTTPException(404, { message: "Task not found" });
+    ),
+  );
+  if (!task || !(await mayEditBoard(viewer, task.boardId)))
+    throw new HTTPException(404, { message: "Task not found" });
 
-  const [repo] = await db
-    .select({ id: repoTable.id })
-    .from(repoTable)
-    .where(
-      and(
-        eq(repoTable.id, repoId),
-        eq(repoTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [repo] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM repo WHERE id = ${repoId}
+        AND organization_id = ${viewer.organizationId} LIMIT 1`,
+    ),
+  );
   if (!repo) throw new HTTPException(404, { message: "Repo not found" });
 
   // Reject before touching GitHub so a failure can't orphan a remote issue.
-  const [alreadySynced] = await db
-    .select({ id: taskRepoItemLinkTable.id })
-    .from(taskRepoItemLinkTable)
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.taskId, taskId),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-      ),
-    )
-    .limit(1);
+  const [alreadySynced] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM task_repo_item_link
+        WHERE task_id = ${taskId} AND sync_enabled LIMIT 1`,
+    ),
+  );
   if (alreadySynced) {
     throw new HTTPException(409, {
       message: "This task already follows a GitHub issue",
@@ -84,7 +76,10 @@ export async function createSyncedIssueForTask({
 
   // Attribute the issue to the acting member when they have delegated access,
   // falling back to the Kaneo App installation.
-  const { repo: githubRepo, octokit } = await getActingOctokit(repoId, userId);
+  const { repo: githubRepo, octokit } = await getActingOctokit(
+    repoId,
+    viewer.userId,
+  );
 
   const { data: created } = await octokit.rest.issues.create({
     owner: githubRepo.owner,
@@ -112,16 +107,14 @@ export async function createSyncedIssueForTask({
     });
   }
 
-  const [mirrored] = await db
-    .select({ id: repoIssueTable.id, number: repoIssueTable.number })
-    .from(repoIssueTable)
-    .where(
-      and(
-        eq(repoIssueTable.repoId, repoId),
-        eq(repoIssueTable.number, created.number),
-      ),
-    )
-    .limit(1);
+  const [mirrored] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; number: number }>`SELECT id, number
+        FROM repo_issue WHERE repo_id = ${repoId}
+          AND number = ${PgTypes.int4(created.number)} LIMIT 1`,
+    ),
+  );
   if (!mirrored) {
     throw new HTTPException(502, {
       message: `Created GitHub issue #${created.number} but it did not mirror into Kaneo`,
@@ -131,12 +124,19 @@ export async function createSyncedIssueForTask({
   // A plain insert is correct here: the "already follows an issue" case was
   // rejected above, and the (task_id, repo_issue_id) unique constraint is not
   // usable as an ON CONFLICT target because repo_pull_request_id is nullable.
+  // GitHub took its time: the task is still on the board that was checked.
   try {
-    await db.insert(taskRepoItemLinkTable).values({
-      taskId: task.id,
-      repoIssueId: mirrored.id,
-      syncEnabled: true,
-    });
+    const [link] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`INSERT INTO task_repo_item_link
+            (id, task_id, repo_issue_id, sync_enabled)
+          SELECT ${createId()}, task.id, ${mirrored.id}, true FROM task
+          WHERE task.id = ${task.id} AND task.board_id = ${task.boardId}
+          RETURNING id`,
+      ),
+    );
+    if (!link) throw new Error("the task is no longer on its board");
   } catch (error) {
     console.error("[create-synced-issue] link insert failed", error);
     throw new HTTPException(502, {

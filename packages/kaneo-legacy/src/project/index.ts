@@ -39,7 +39,7 @@ import unarchiveProjectCtrl from "./controllers/unarchive-project";
 import updateProjectCtrl from "./controllers/update-project";
 import updateProjectMilestoneCtrl from "./controllers/update-project-milestone";
 import updateProjectUpdateCtrl from "./controllers/update-project-update";
-import { decided } from "./decided";
+import { decided } from "../utils/decided";
 import {
   projectResourceLinkSchema,
   projectResourceRelationshipSchema,

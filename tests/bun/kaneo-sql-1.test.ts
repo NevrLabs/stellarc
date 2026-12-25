@@ -2312,7 +2312,8 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 	const restore = env({
 		GITHUB_APP_ID: "1",
 		GITHUB_APP_NAME: "app",
-		GITHUB_WEBHOOK_SECRET: "hook",
+		// The process keeps one App: `kaneo-sql-6` signs its webhooks with this.
+		GITHUB_WEBHOOK_SECRET: "app-webhook-secret-33dd",
 		GITHUB_PRIVATE_KEY: generateKeyPairSync("rsa", {
 			modulusLength: 2048,
 			publicKeyEncoding: { type: "spki", format: "pem" },
@@ -2357,7 +2358,7 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 		// Linking again refreshes it, and touches no other org's.
 		expect(JSON.parse((await link("admin", 11)).text)).toMatchObject({
 			id: "i-1",
-			accountId: 1,
+			accountId: 511,
 			accountLogin: "acme-2",
 			accountAvatarUrl: "pic",
 			createdAt: AT_JSON,

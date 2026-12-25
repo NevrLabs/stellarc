@@ -1,7 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { repoIssueTable, repoTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import type { Viewer } from "../board-access";
+import { findRepo, REPO_ISSUE, type RepoIssueRow } from "../rows";
 import { getGitHubRepoClient } from "./manage-github-repo";
 import { getRepoItemTaskLinks } from "./repo-task-links";
 
@@ -79,24 +82,25 @@ export async function getGitHubIssueRelations(
 export async function getRepoIssue(
   repoId: string,
   number: number,
-  organizationId?: string,
+  viewer?: Viewer,
 ) {
-  const issue = await db.query.repoIssueTable.findFirst({
-    where: and(
-      eq(repoIssueTable.repoId, repoId),
-      eq(repoIssueTable.number, number),
+  const [issue] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RepoIssueRow>`SELECT ${sql.literal(REPO_ISSUE)}
+        FROM repo_issue
+        WHERE repo_id = ${repoId} AND number = ${PgTypes.int4(number)}
+        LIMIT 1`,
     ),
-  });
+  );
   if (!issue) throw new HTTPException(404, { message: "Issue not found" });
   const result = {
     ...issue,
-    taskLinks: organizationId
-      ? await getRepoItemTaskLinks(repoId, number, "issue", organizationId)
+    taskLinks: viewer
+      ? await getRepoItemTaskLinks(repoId, number, "issue", viewer)
       : [],
   };
-  const repo = await db.query.repoTable.findFirst({
-    where: eq(repoTable.id, repoId),
-  });
+  const repo = await findRepo(repoId);
   if (repo?.provider !== "github") return result;
 
   let octokit: Awaited<ReturnType<typeof getGitHubRepoClient>>["octokit"];

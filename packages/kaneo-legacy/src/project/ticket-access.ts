@@ -6,7 +6,7 @@ import {
   CurrentUser,
   privilegeAllows,
 } from "../../../kaneo/src/kernel";
-import { decided } from "./decided";
+import { decided } from "../utils/decided";
 
 const refuse = (message: string) =>
   Effect.fail(new HTTPException(404, { message }));

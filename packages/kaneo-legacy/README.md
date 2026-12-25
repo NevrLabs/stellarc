@@ -47,3 +47,11 @@ Local edits (keep minimal):
   board (`access.ts`), and `GET /flag/mine` leaves out boards that the caller
   may not see. Upstream checked neither. Creating, changing and deleting a flag
   type also take `board: update`, like columns and the other board settings.
+- `repo/`: a board or task that a request names needs edit access to that board,
+  and an issue lists only tasks that the caller may see (`board-access.ts`).
+  Upstream checked the organization only. A GitHub repository is reached only if
+  its account is connected to the organization, and its name changes only as it
+  did on GitHub.
+- `plugins/gitea/`: a webhook counts for the repositories whose own secret signed
+  it. Mirroring asks public addresses only (`giteaFetch`), as the board
+  integration does.

@@ -1,6 +1,7 @@
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
-import db from "../../database";
-import { repoIssueTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { REPO_ISSUE, type RepoIssueRow } from "../rows";
 import getRepo from "./get-repo";
 
 type ListRepoIssuesOptions = {
@@ -18,44 +19,35 @@ async function listRepoIssues(
   // repo belongs to another organization.
   await getRepo(repoId, organizationId);
 
-  const conditions: SQL[] = [eq(repoIssueTable.repoId, repoId)];
-
   const state = options.state ?? "all";
-  if (state !== "all") {
-    conditions.push(eq(repoIssueTable.state, state));
-  }
-
-  const whereClause = and(...conditions);
-
   const page = options.page && options.page > 0 ? options.page : 1;
   const pageSize =
     options.limit && options.limit > 0 ? Math.min(options.limit, 100) : 50;
   const offset = (page - 1) * pageSize;
 
-  const [issueCount] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(repoIssueTable)
-    .where(whereClause);
-
-  const total = Number(issueCount?.count ?? 0);
-
-  const issues = await db
-    .select()
-    .from(repoIssueTable)
-    .where(whereClause)
-    .orderBy(desc(repoIssueTable.number))
-    .limit(pageSize)
-    .offset(offset);
-
-  return {
-    data: issues,
-    pagination: {
-      total,
-      page,
-      pageSize,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    },
-  };
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      const where = sql`repo_id = ${repoId}
+        ${state === "all" ? sql`` : sql`AND state = ${state}`}`;
+      const [counted] = yield* sql<{ total: number }>`
+        SELECT count(*)::int AS total FROM repo_issue WHERE ${where}`;
+      const total = counted?.total ?? 0;
+      // As text, so that PostgreSQL refuses a fraction and does not round it.
+      const issues = yield* sql<RepoIssueRow>`
+        SELECT ${sql.literal(REPO_ISSUE)} FROM repo_issue WHERE ${where}
+        ORDER BY number DESC LIMIT ${String(pageSize)} OFFSET ${String(offset)}`;
+      return {
+        data: issues,
+        pagination: {
+          total,
+          page,
+          pageSize,
+          totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        },
+      };
+    }),
+  );
 }
 
 export default listRepoIssues;
