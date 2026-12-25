@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import nodemailer from "nodemailer";
 import { disposablePostgres } from "../helpers/postgres";
 
@@ -184,7 +184,8 @@ const lastMail = () => mails.at(-1) ?? { to: "", subject: "", html: "" };
 const jwt = (claims: object) =>
 	`${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.c2ln`;
 /** What the company's own provider says in its token. */
-let roles = ["dev"];
+let roles: string[] | null = ["dev"];
+const idpKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 let person = { id: 77, login: "octo", email: "octo@sql8.test", verified: true };
 const world = async (input: string | URL | Request) => {
 	const url = String(input instanceof Request ? input.url : input);
@@ -213,7 +214,18 @@ const world = async (input: string | URL | Request) => {
 			access_token: "idp-access",
 			token_type: "bearer",
 			expires_in: 3600,
-			id_token: jwt({ sub: `idp-${person.id}`, roles }),
+			// Not every provider sends one.
+			...(roles && { id_token: jwt({ sub: `idp-${person.id}`, roles }) }),
+		});
+	if (url === "https://idp.test/discovery")
+		return Response.json({
+			issuer: "https://idp.test",
+			jwks_uri: "https://idp.test/jwks",
+			id_token_signing_alg_values_supported: ["RS256"],
+		});
+	if (url === "https://idp.test/jwks")
+		return Response.json({
+			keys: [{ ...idpKey.publicKey.export({ format: "jwk" }), kid: "k" }],
 		});
 	if (url === "https://idp.test/userinfo")
 		return Response.json({
@@ -809,11 +821,17 @@ test("E3 signing in at the company's own provider moves a person between its tea
 			('a-boss', '1', 'custom', 'boss', ${other}, ${inHours(1)}),
 			('a-google', '1', 'google', ${id}, ${other}, ${inHours(1)}),
 			('a-older', '2', 'custom', ${id}, ${other}, ${AT})`;
-		// So that the older one comes first in the table.
-		await pg`DELETE FROM account WHERE account_id = 'idp-5'`;
+		// The one that is used now was made first, and lies last in the table.
+		await pg`UPDATE account SET created_at = ${AT} WHERE account_id = 'idp-5'`;
 		await signIn("dev");
 		expect(await teams()).toEqual(["dev", "own"]);
 		await signIn("ops");
+		expect(await teams()).toEqual(["ops", "own"]);
+
+		// Without a token nothing is known of the roles.
+		await pg`UPDATE account SET id_token = NULL WHERE account_id = 'idp-5'`;
+		roles = null;
+		expect((await (await atIdp())()).status).toBe(302);
 		expect(await teams()).toEqual(["ops", "own"]);
 
 		// Another provider says nothing about the teams.
@@ -836,7 +854,8 @@ test("E3 signing in at the company's own provider moves a person between its tea
 			CREATE TRIGGER slow BEFORE INSERT ON team_member FOR EACH ROW EXECUTE FUNCTION slow()`);
 		roles = ["dev", "ops"];
 		const both = [await atIdp(), await atIdp()];
-		await Promise.all(both.map((back) => back()));
+		const answers = await Promise.all(both.map((back) => back()));
+		expect(answers.map((answer) => answer.status)).toEqual([302, 302]);
 		await pg`DROP TRIGGER slow ON team_member`;
 		expect(await teams()).toEqual(["dev", "ops", "own"]);
 
@@ -856,6 +875,42 @@ test("E3 signing in at the company's own provider moves a person between its tea
 	// With several organizations a role does not say which one it is for.
 	await signIn("dev");
 	expect(await teams()).toEqual(["own"]);
+
+	// An app that holds a token of the provider signs in with that.
+	const reset = env({
+		SINGLE_ORG_MODE: "true",
+		CUSTOM_OAUTH_DISCOVERY_URL: "https://idp.test/discovery",
+	});
+	try {
+		const { auth } = await load("auth.ts?sql8-discovery");
+		const withToken = (provider: string, ...now: string[]) => {
+			const part = (value: object) =>
+				Buffer.from(JSON.stringify(value)).toString("base64url");
+			const seconds = Math.floor(Date.now() / 1000);
+			const signed = `${part({ alg: "RS256", kid: "k" })}.${part({
+				iss: "https://idp.test",
+				aud: "idp-id",
+				iat: seconds,
+				exp: seconds + 60,
+				sub: "idp-5",
+				email: person.email,
+				email_verified: true,
+				name: "Ida Pea",
+				roles: now,
+			})}`;
+			const by = sign("RSA-SHA256", Buffer.from(signed), idpKey.privateKey);
+			return browser(() => auth).go(null, "POST", "/sign-in/social", {
+				provider,
+				idToken: { token: `${signed}.${by.toString("base64url")}` },
+			});
+		};
+		expect((await withToken("custom", "ops")).status).toBe(200);
+		expect(await teams()).toEqual(["ops", "own"]);
+		expect((await withToken("custom")).status).toBe(200);
+		expect(await teams()).toEqual(["own"]);
+	} finally {
+		reset();
+	}
 });
 
 const org = async () => {

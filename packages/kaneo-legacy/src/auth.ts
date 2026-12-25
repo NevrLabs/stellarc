@@ -924,7 +924,12 @@ export const auth = betterAuth({
     }),
     after: createAuthMiddleware(async (ctx) => {
       // `path` is the route's template, never the address that was asked for.
-      if (ctx.path === "/callback/:id" && ctx.params?.id === "custom") {
+      // An app that holds an ID token already signs in without the callback.
+      const provider =
+        ctx.path === "/callback/:id"
+          ? ctx.params?.id
+          : ctx.path === "/sign-in/social" && ctx.body?.provider;
+      if (provider === "custom") {
         const newSession = ctx.context.newSession;
         if (newSession) {
           const [account] = await runSql(
