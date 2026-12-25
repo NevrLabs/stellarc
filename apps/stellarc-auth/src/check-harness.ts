@@ -10,6 +10,7 @@ import { authApps } from "./apps";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
+import { applySteps } from "./migrations";
 
 // What every `*-check.ts` here shares: the issuer, its people and clients, and
 // the PASS/FAIL list. Each check runs alone, on its own empty cluster.
@@ -536,6 +537,11 @@ export const migrate = () =>
 		sql: owner,
 		runtimeRole: roleName,
 	});
+
+/** Only the steps up to and including this one, with no key and no grant: rows
+ * can go in before a later step, which `migrate()` then runs. */
+export const migrateTo = (step: string) =>
+	owner.begin((tx) => applySteps(tx, step));
 
 /** On a migrated database: people, orgs, the platform pin and a running
  * issuer. `bob` belongs to the platform org without owning it; `alice` is an

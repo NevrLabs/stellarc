@@ -10,6 +10,8 @@ export const READ_ONLY = ["auth_platform", "jwks"] as const;
 
 /** The signing keys. Only the owner migration makes one. */
 export const area: Area = {
+	// A key replaced after a leak stays dead: the restore makes a new one.
+	restore: { jwks: "clear" },
 	grants: { jwks: "SELECT" },
 	// Any right but SELECT, on a table or on one column of it, the role's own or
 	// everyone's. Read from the lists of rights, so one that a later PostgreSQL

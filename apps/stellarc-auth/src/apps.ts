@@ -23,12 +23,13 @@ const MAX_REDIRECTS = 16;
 
 /** The App registry: each app's audience, OAuth client and catalog. */
 export const area: Area = {
-	schema: `
-CREATE TABLE IF NOT EXISTS auth_app(app text PRIMARY KEY, audience text UNIQUE NOT NULL, client_id text UNIQUE NOT NULL, manifest jsonb, version integer NOT NULL DEFAULT 0 CHECK (version >= 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
-CREATE TABLE IF NOT EXISTS auth_permission(app text NOT NULL REFERENCES auth_app(app) ON DELETE CASCADE, permission text NOT NULL, PRIMARY KEY (app, permission));
-ALTER TABLE auth_app ADD COLUMN IF NOT EXISTS app_sessions boolean NOT NULL DEFAULT false,
-	ADD COLUMN IF NOT EXISTS sign_out text NOT NULL DEFAULT 'all' CHECK (sign_out IN ('all', 'app'));
-`,
+	restore: {
+		auth_app: "keep",
+		auth_permission: "keep",
+		'"oauthClient"': "keep",
+		'"oauthResource"': "keep",
+		'"oauthClientResource"': "keep",
+	},
 	grants: {
 		auth_app: "SELECT, INSERT, UPDATE",
 		auth_permission: "SELECT, INSERT, UPDATE, DELETE",

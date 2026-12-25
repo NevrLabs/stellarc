@@ -36,6 +36,11 @@ Do not add another ledger for that database, alter applied migrations, or use
 Gateway migration mechanisms unchanged. For each new store, run its typed
 queries against the SQL-migrated schema in CI to catch mapping drift.
 
+Stellarc Auth is an exception to the Drizzle rule and the Effect path above. Its
+tables are plain SQL steps and its queries postgres.js: half of the tables belong
+to Better Auth, and what the rest needs is locks, snapshots, triggers and column
+rights.
+
 ## Proposed live DDL scope
 
 Here, a *Stellarc-managed app* means an out-of-process service in

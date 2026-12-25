@@ -13,7 +13,6 @@ import {
 	grantAlice,
 	json,
 	machine,
-	migrate,
 	mint,
 	overlap,
 	owner,
@@ -555,25 +554,6 @@ await check(async () => {
 				await owner`ALTER TABLE auth_app_session DROP CONSTRAINT IF EXISTS loose`;
 				await owner`ALTER TABLE auth_app_session ADD CONSTRAINT auth_app_session_session_id_fkey FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE`;
 			}
-			// A database from before this change: refused until migrated,
-			// then apps have the defaults and sign-ins survive.
-			const survivor = await cookie("sam");
-			await owner`DROP TABLE auth_app_session, auth_app_session_token, auth_settings`;
-			await owner`ALTER TABLE auth_app DROP COLUMN app_sessions, DROP COLUMN sign_out`;
-			await owner`ALTER TABLE "oauthResource" ALTER COLUMN "accessTokenTtl" DROP NOT NULL, ALTER COLUMN "accessTokenTtl" DROP DEFAULT, DROP CONSTRAINT auth_token_lifetime`;
-			await owner`UPDATE "oauthResource" SET "accessTokenTtl"=NULL`;
-			await refusesToStart();
-			await migrate();
-			await (await build()).dispose();
-			assert.deepEqual(
-				(
-					await owner`
-						SELECT DISTINCT a.app_sessions, a.sign_out, r."accessTokenTtl" AS ttl
-						FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience`
-				).map((row) => ({ ...row })),
-				[{ app_sessions: false, sign_out: "all", ttl: 300 }],
-			);
-			assert.equal(await signedIn(survivor), true);
 		},
 	);
 	assert.deepEqual(failures, [], "app session cases");

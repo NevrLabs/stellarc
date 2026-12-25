@@ -7,18 +7,20 @@ import {
 	requirePlatformOwner,
 } from "./area";
 
-/** The platform org pin and the audit trail. What the runtime role must never
- * do is asserted in `keys.ts` for the pin, and with the role's own attributes
- * in `main.ts` for the trail. */
+/** The record of migrations, the platform org pin and the audit trail. What the
+ * runtime role must never do is asserted in `keys.ts` for the pin, and with the
+ * role's own attributes in `main.ts` for the others. */
 export const area: Area = {
-	schema: `
-CREATE TABLE IF NOT EXISTS auth_platform(one boolean PRIMARY KEY CHECK (one), org_id text UNIQUE NOT NULL);
-CREATE TABLE IF NOT EXISTS auth_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, kind text NOT NULL, subject text NOT NULL, detail jsonb NOT NULL DEFAULT '{}');
-`,
+	restore: {
+		auth_migration: "keep",
+		auth_platform: "keep",
+		auth_audit: "keep",
+	},
 	grants: {
 		// Append-only.
 		auth_audit: "SELECT, INSERT",
 		auth_platform: "SELECT",
+		auth_migration: "SELECT",
 	},
 };
 

@@ -18,6 +18,8 @@ import { granted } from "./orgs";
  * sign-in; never the agent's id, which is `agent_<32 hex>`. */
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,62}$/;
 
+/** The body of the trigger that makes disabling final, as the last step that
+ * touched it has it. A step that changes one changes the other. */
 const agentFinalBody = `
 BEGIN
 	IF OLD.status = 'disabled' THEN
@@ -34,15 +36,7 @@ const about = ({ org, agent }: Record<string, string>) => ({
 
 /** Agent identities and the role names they hold in their org. */
 export const area: Area = {
-	schema: `
-CREATE TABLE IF NOT EXISTS auth_agent(id text PRIMARY KEY CHECK (id ~ '^agent_[0-9a-f]{32}$'), org_id text NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), disabled_by text, disabled_at timestamptz, CHECK ((status = 'disabled') = (disabled_by IS NOT NULL AND disabled_at IS NOT NULL)), UNIQUE (org_id, name));
-CREATE TABLE IF NOT EXISTS auth_agent_role(agent_id text NOT NULL REFERENCES auth_agent(id), role text NOT NULL CHECK (role ~ '^[a-z][a-z0-9_-]{0,63}$' AND role <> 'owner'), PRIMARY KEY (agent_id, role));
-ALTER TABLE auth_agent DROP CONSTRAINT IF EXISTS auth_agent_disabled_paired,
-	ADD CONSTRAINT auth_agent_disabled_paired CHECK ((status = 'disabled') = (disabled_by IS NOT NULL) AND (status = 'disabled') = (disabled_at IS NOT NULL));
-CREATE OR REPLACE FUNCTION auth_agent_final() RETURNS trigger LANGUAGE plpgsql AS $$${agentFinalBody}$$;
-CREATE OR REPLACE TRIGGER auth_agent_final BEFORE UPDATE ON auth_agent FOR EACH ROW EXECUTE FUNCTION auth_agent_final();
-ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
-`,
+	restore: { auth_agent: "keep", auth_agent_role: "keep" },
 	grants: {
 		// Never deleted, renamed or moved: only disabled.
 		auth_agent: "SELECT, INSERT, UPDATE (status, disabled_by, disabled_at)",
@@ -51,7 +45,7 @@ ALTER TABLE auth_agent ENABLE ALWAYS TRIGGER auth_agent_final;
 	},
 	// Disable is final and its metadata paired at the database, and the
 	// runtime role holds exactly the agent privileges the issuer uses.
-	// A database the agent migration has not reached is not ready either.
+	// Nor is a database ready whose agent tables are gone.
 	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
 	async assertReady(sql) {
 		const [agents] = await sql`

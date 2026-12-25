@@ -10,9 +10,25 @@ import type { Area } from "./area";
 import type { OrgPermissions } from "./orgs";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
-/** Better Auth's own tables, which its migration creates. Password credentials
+/** Better Auth's own tables, as `migrations/` creates them. Password credentials
  * are read-only; the signing keys are in `keys.ts`. */
 export const area: Area = {
+	restore: {
+		'"user"': "keep",
+		account: "keep",
+		organization: "keep",
+		member: "keep",
+		// Nothing in the database says who signed out since.
+		session: "clear",
+		verification: "clear",
+		'"oauthRefreshToken"': "clear",
+		'"oauthAccessToken"': "clear",
+		// A withdrawn yes, or a withdrawn invitation, must not return.
+		'"oauthConsent"': "clear",
+		invitation: "clear",
+		// A used one stays used until it expires.
+		'"oauthClientAssertion"': "keep",
+	},
 	grants: {
 		session: "SELECT, INSERT, UPDATE, DELETE",
 		verification: "SELECT, INSERT, UPDATE, DELETE",

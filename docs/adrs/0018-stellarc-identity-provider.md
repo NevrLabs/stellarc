@@ -31,7 +31,7 @@ How this relates to earlier decisions:
 - **Confirms one principle of [ADR 0016][adr0016]:** a new store gets an
   owner-run migration and a least-privilege runtime role. It follows neither
   that ADR's Drizzle rule for new Stellarc-owned persistence nor its Effect
-  path for queries (*Open*).
+  path for queries; ADR 0016 names it as an exception.
 - **Crosses two charter boundaries**, by decisions 1 and 3 below.
   [D6][charter] puts authn/z in the kernel; sign-in and app-token issuance move
   to a separate service. [D3][charter] defers RBAC behind a flat org allowlist;
@@ -119,9 +119,10 @@ the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
 postgres.js queries ([platform.ts][platform], [apps.ts][apps], [orgs.ts][orgs]).
 
 **Owner and runtime are different database roles.**
-[`src/migrate.ts`][auth-migrate] is owner-only: it creates the registry tables,
-runs Better Auth's schema, provisions the first signing key, pins the platform
-org and grants the runtime role.
+[`src/migrate.ts`][auth-migrate] is owner-only: it runs the numbered SQL
+steps the database has not had, Better Auth's tables included, and grants the
+runtime role in one transaction; then it provisions the first signing key and
+pins the platform org.
 
 **What startup checks today** ([main.ts][auth-main]), on the runtime
 connection. It refuses a role that:
@@ -136,10 +137,13 @@ connection. It refuses a role that:
   (`current_schemas(false)`);
 - can update, delete, truncate or trigger `auth_audit`, or update any column
   of it; inserting into it is what the runtime role is for;
+- can write `auth_migration`, the record of the steps, or any column of it;
 - can do anything but read `auth_platform` or `jwks`, on a column or through
   `PUBLIC` too.
 
-It also refuses a pinned platform org that no longer exists, a database with no
+Before that it compares that record with its own steps, and refuses a database
+with a missing, changed or reordered one, or with a later one that it cannot run
+with. It also refuses a pinned platform org that no longer exists, a database with no
 `jwks` row, and an origin that is not exact and `https:` (loopback development
 excepted).
 
@@ -593,11 +597,10 @@ Each item ends with what it blocks or gates.
   Gateway verifies the result must be shown on the deployment itself, by one call
   with a real user token: a `jwks` row, or a successful read of the public JWKS,
   is not that proof. **Gate: before persistent use.**
-- **Persistence differs from ADR 0016.** The registry tables are raw SQL DDL
-  and postgres.js queries, not Drizzle, and run outside Effect;
-  [ADR 0016][adr0016-adoption] asks for Drizzle for new Stellarc-owned
-  persistence and Effect for its queries. **Gate: a disposition is needed
-  before the registry is first deployed.**
+- **Persistence differs from ADR 0016.** The tables are numbered SQL steps that
+  run once ([README][auth-readme]) and the queries postgres.js;
+  [ADR 0016][adr0016-adoption] names Stellarc Auth as an exception. **Gate: the
+  operator, who asked for Drizzle, confirms it before this is deployed.**
 - **Gateway console management through the issuer.** An issuer token cannot
   carry `manage`, so a console that signs in at the issuer needs a reviewed
   contract first. It must name who grants and revokes org-bound management

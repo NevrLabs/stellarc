@@ -15,6 +15,7 @@ import { areas } from "./areas";
 import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
+import { assertMigrated } from "./migrations";
 import { places } from "./places";
 import { sessionSeconds } from "./sign-in";
 
@@ -35,7 +36,7 @@ const PUBLISHED = [
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
  * membership that reaches the owner, no DDL, and no way to rewrite the audit
- * trail. Then each area's own rules. */
+ * trail or the record of migrations. Then each area's own rules. */
 export async function assertAuthRuntimeDatabase(sql: Sql) {
 	const [role] = await sql`
 		SELECT r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
@@ -45,6 +46,8 @@ export async function assertAuthRuntimeDatabase(sql: Sql) {
 			OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
 			OR has_table_privilege('auth_audit', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
 			OR has_any_column_privilege('auth_audit', 'UPDATE')
+			OR has_table_privilege('auth_migration', 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+			OR has_any_column_privilege('auth_migration', 'INSERT,UPDATE')
 			OR current_schemas(false) <> ARRAY['public']::name[]
 		AS unsafe
 		FROM pg_roles r WHERE r.rolname = current_user`;
@@ -226,6 +229,9 @@ export async function stellarcAuthApp(
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	let routes: ReturnType<typeof routesOf>;
 	try {
+		// First, or a missing table would be reported as a missing privilege.
+		for (const step of await assertMigrated(sql))
+			console.log(`Database has a later step this build can run with: ${step}`);
 		await assertAuthRuntimeDatabase(sql);
 		const [pin] = await sql`
 			SELECT p.org_id FROM auth_platform p JOIN organization o ON o.id = p.org_id`;
@@ -475,11 +481,11 @@ export async function stellarcAuthApp(
 		token: MachineToken,
 	): Promise<Response> {
 		if (!route) return refuse(new Refused(404, "not_found"));
+		const about = route.about?.(params);
 		const context: Context = {
 			actor: "anonymous",
-			subject: path,
-			org: "",
-			...route.about?.(params),
+			subject: about?.subject ?? path,
+			org: about?.org ?? "",
 		};
 		const limits: Limits = route;
 		const ask = {

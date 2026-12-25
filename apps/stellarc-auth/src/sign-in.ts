@@ -106,6 +106,7 @@ export async function sessionSeconds(apps: Server["apps"]) {
 
 /** The sign-in page and what it posts. */
 export const area: Area = {
+	restore: {},
 	routes({ apps, issuer, secret, sql }) {
 		/** The signed authorize request the sign-in page resumes, or 400. */
 		async function signedQuery(query: string) {

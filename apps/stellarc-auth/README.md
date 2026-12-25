@@ -18,7 +18,8 @@ and issuing a token never activates an app in the kernel registry
 | `src/areas.ts` | The list of areas, in order |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
 | `src/keys.ts` | An area without routes: nothing but reading for the runtime role on the signing keys and the platform pin, and the proof at startup that the service can sign |
-| `src/migrate.ts` | Owner-only migrate: every area's tables, Better Auth schema, first signing key, first platform owner, platform pin, every area's runtime grants |
+| `migrations/*.sql`, `src/migrations.ts` | The numbered steps that make the tables, Better Auth's included; their order; running and comparing them |
+| `src/migrate.ts` | Owner-only migrate: the missing steps and every area's runtime grants in one transaction, then first signing key, first platform owner, platform pin |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
 | `src/mail-templates.ts` | What mails say, and their one layout |
 | `src/places.ts` | How many requests are answered at once, by who asks |
@@ -27,18 +28,17 @@ and issuing a token never activates an app in the kernel registry
 
 ## Adding a feature
 
-Add two files, and edit the list and this README:
+Add two files (three with a table), and edit the list and this README:
 
 1. `src/<area>.ts` exports `area`, a plain object of type `Area` (`src/area.ts`).
-   Every field is optional:
-   - `schema` or `schemaAfterAuth`: the DDL, safe to re-run. The second is for
-     tables that refer to Better Auth's.
+   Only `restore` is required:
+   - `restore`: each of its tables, and what happens to the rows after a backup is
+     restored: `clear`, `keep`, or `{ sql }` that ends what must stay ended
+     (*Changing a table*). `{}` for an area without tables.
    - `grants`: what the runtime role gets, by table. It cannot read a table that
      no area names, a new Better Auth plugin's included.
    - `assertReady`: throws `unready("<what>")` when the runtime role holds too
-     little or too much, or a rule the database must enforce is gone. An area with
-     tables needs one: without it the issuer starts on a database that the new
-     migration has not reached, and nothing says so.
+     little or too much, or a rule the database must enforce is gone.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
      A path is literal segments (letters, digits, `-`, `.`) and named values:
      `:app`, `:domain`, `:hash` (SHA-256 in hex), `:file` (one of the route's
@@ -47,12 +47,16 @@ Add two files, and edit the list and this README:
      The caller is a `person`, a `browser` not signed in yet, an `app`, or
      `public`: anyone, from anywhere, with no `Origin` check. A `public` route
      is never told who is signed in: its request has no cookie.
+     `caller: "person"` means signed in, **not** allowed: every management route
+     calls `requirePlatformOwner` itself, in the transaction of its change (the
+     two that only read, `GET /v1/apps` and `GET /v1/settings`, just before they
+     read). `about` names the subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
    feature's cases. `await start()` gives it a running issuer. Name it exactly so:
    the runner finds it by name, and fails if a check has another name or no cases.
-3. `src/areas.ts`: import the area and put it in the list, after the areas whose
-   tables it refers to.
-4. This README: the new tables under Registry and the new routes under Routes,
+3. `src/areas.ts`: import the area and put it in the list.
+4. New tables: a step in `migrations/`, as *Changing a table* says.
+5. This README: the new tables under Registry and the new routes under Routes,
    which says that everything it does not list is 404.
 
 If two people can make the change at once and only one may win (one name, one
@@ -89,10 +93,52 @@ bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer-<area>
 bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer
 ```
 
+## Changing a table
+
+Every change is one SQL file, `migrations/<area>-<what>.sql`, its import and one
+line at the end of the list in `src/migrations.ts`. It runs once per database. Two branches
+that both add a step conflict on that line, which is wanted: the second goes last.
+
+1. Never edit, move or remove a merged step. Its checksum and its `old_code_ok` are
+   in every database, which then refuses the build.
+2. Literals only, no constants from the code: a step means the same in a year.
+3. Add; do not remove. `old_code_ok: true` promises that **every** build since the
+   last `false` step still works on the result, not only the one before. So a drop
+   or a rename is `false`, unless none of those builds uses what goes away.
+4. A step that meets bad rows refuses and names them, or repairs them with an
+   audit row. It never guesses.
+5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
+   index. A `SECURITY DEFINER` function sets its `search_path`.
+6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
+   and the whole upgrade is undone.
+7. Name the table in its area's `restore` and `grants`.
+
+`restore` says what a restored backup must not bring back. `clear` what a person
+or program gets back by itself or with one click: sessions, tokens, consents, open
+invitations. `keep` the rest: people, roles, clients, settings. A table that is
+cleared may not take kept rows with it. The check fails on a table that no area
+names. Nothing uses the field yet: there is no restore command.
+
+**A kept table comes back as it was when the backup was made.** Whoever was banned,
+removed, demoted or given a new password since is as before, and an agent disabled
+since is active again. The database cannot list them: its audit rows since then are
+gone too. After a restore, the operator does those changes again by hand, before
+the issuer starts.
+
+**Upgrading Better Auth, or adding one of its plugins:** it never changes the
+database by itself. `bun src/migrate.ts --plan`, with the owner's settings below,
+prints the SQL it wants on a migrated database; that goes into a new step. The
+plan misses an index or link that is new on a column that is there. The check does
+not: it lets Better Auth make its tables in an empty database and compares.
+
+**A case for a step with rows:** `migrateTo("<the step before>")` from the harness,
+put the rows in, `migrate()`, look at them.
+
 ## Registry
 
 | Table | Holds |
 |---|---|
+| `auth_migration` | One row per step this database has: its place, id, checksum, whether older builds still work with it |
 | `auth_app` | One row per app: id, audience, OAuth client id, manifest, version, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
@@ -101,7 +147,7 @@ bash tools/spikes/auth-llmgw/run-checks.sh auth-issuer
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, test mails, every deny |
+| `auth_audit` | Append-only for the runtime role: provision, manifest, ceiling, role, agent create, roles and disable, app sessions opened, ended and over the limit, settings, test mails, migrations, every deny |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
@@ -423,13 +469,35 @@ STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
 STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
 ```
 
+The migration runs the missing steps and the grants in **one transaction**: it
+finishes, or nothing has changed. It waits 2 seconds for a lock and then gives
+up; run it again. What it added is recorded as `platform.migrate { from, to }`; a
+second run adds nothing. The signing key and the first owner come after it, each
+safe to repeat. It refuses, naming the step or the tables:
+
+| Refusal | Means |
+|---|---|
+| `migration_changed` | a step was edited after this database had it |
+| `migration_out_of_order` | the database and this build have different steps in one place |
+| `wrong_schema` | the owner's `search_path` does not start at `public` |
+| `database_newer` | the database has steps of a later build |
+| `database_without_history` | it has Auth's tables and no record of how they came |
+
+The issuer compares the same list at every startup. With a step missing it does
+not start: run the owner migration. With later steps it does not know, it starts
+if all of them say `old_code_ok`, and logs their ids.
+
+**Going back.** A failed upgrade undoes itself. After a bad release, run the build
+before it, if every new step is `old_code_ok`; otherwise restore the backup made
+before the upgrade. There are no steps back.
+
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
 origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
 pinned platform org, with half or bad mail settings (*Mail*), or on a database
-role that can create objects, reach the owner role, rewrite the audit trail, or
-do anything but read the platform pin (`auth_platform`) and the signing keys
-(`jwks`), by column and through `PUBLIC` too.
+role that can create objects, reach the owner role, rewrite the audit trail or the
+record of migrations, or do anything but read the platform pin (`auth_platform`)
+and the signing keys (`jwks`), by column and through `PUBLIC` too.
 
 It also refuses to start when it cannot sign. It signs a probe and verifies it
 against the keys exactly as `GET /api/auth/jwks` answers them, so another
@@ -473,23 +541,14 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 Stop the issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted.
 
-An issuer migrated before app sessions existed needs the owner migration again
-too. That part is
-a transaction of its own, after the schema one below; if it fails, run it again. The session cookie has a new name, so everyone signs in once more.
-
 Changes to one org's ceiling and role grants run one at a time; the later one
 replaces the earlier one whole.
 
 Role grants have no HTTP route: `authApps(sql).setRoleGrants(actor, org,
 role, permissions)` is the platform-owner store call.
 
-An issuer migrated before agents existed, or before agent roles, needs the
-owner migration again before it starts: it adds `auth_agent`,
-`auth_agent_role`, the final-disable trigger, the paired-metadata check and
-their grants, and re-running it changes nothing. The migration is one
-transaction for the schema: if a stored agent already has only one of
-`disabled_by` / `disabled_at` set, it refuses with nothing changed, and the
-operator repairs that row first.
+A database made before there was a record of steps is refused
+(`database_without_history`): make a new one.
 
 ## Not built
 

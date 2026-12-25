@@ -171,6 +171,7 @@ async function ownMailbox(sql: Tx, userId: string) {
 
 /** Mail, and the one request that sends it. */
 export const area: Area = {
+	restore: {},
 	routes({ apps, origin, send, sql }) {
 		// ponytail: in memory, per process, so a restart forgets them; 11-2 counts
 		// them in its table.

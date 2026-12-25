@@ -4,6 +4,7 @@
   "workingDirectory": "repository-root",
   "requiredSourceDirectories": [
     "apps/stellarc-auth/src",
+    "apps/stellarc-auth/migrations",
     "packages/core-auth/src",
     "packages/telemetry/src",
     "apps/llmgw/src",

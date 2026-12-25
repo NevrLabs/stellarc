@@ -15,10 +15,7 @@ import {
 
 /** What an org may be granted, and what its role names grant. */
 export const area: Area = {
-	schema: `
-CREATE TABLE IF NOT EXISTS auth_org_ceiling(org_id text NOT NULL, permission text NOT NULL, PRIMARY KEY (org_id, permission));
-CREATE TABLE IF NOT EXISTS auth_role_grant(org_id text NOT NULL, role text NOT NULL, permission text NOT NULL, PRIMARY KEY (org_id, role, permission));
-`,
+	restore: { auth_org_ceiling: "keep", auth_role_grant: "keep" },
 	grants: {
 		auth_org_ceiling: "SELECT, INSERT, UPDATE, DELETE",
 		auth_role_grant: "SELECT, INSERT, UPDATE, DELETE",

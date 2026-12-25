@@ -10,12 +10,8 @@ const MAX_PER_SESSION = 10;
  * key relies on that (ADR 0021 §4). A used token id is kept as long as the
  * session it could open. */
 export const area: Area = {
-	schemaAfterAuth: `
-CREATE TABLE IF NOT EXISTS auth_app_session(key_hash text PRIMARY KEY CHECK (key_hash ~ '^[0-9a-f]{64}$'), client_id text NOT NULL REFERENCES auth_app(client_id), session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE, user_id text NOT NULL, sign_out text NOT NULL CHECK (sign_out IN ('all', 'app')), created_at timestamptz NOT NULL DEFAULT clock_timestamp());
-CREATE INDEX IF NOT EXISTS auth_app_session_by_session ON auth_app_session(session_id);
-CREATE TABLE IF NOT EXISTS auth_app_session_token(jti text PRIMARY KEY, session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS auth_app_session_token_by_session ON auth_app_session_token(session_id);
-`,
+	// Gone with their browser session.
+	restore: { auth_app_session: "clear", auth_app_session_token: "clear" },
 	grants: {
 		// Opened and ended, never changed.
 		auth_app_session: "SELECT, INSERT, DELETE",
