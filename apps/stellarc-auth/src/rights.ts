@@ -29,6 +29,7 @@ const held = (sql: Sql, role: string | null) => sql<Held>`
 		UNION ALL
 		SELECT 'pg_class'::regclass, c.oid, 'TABLE', c.relname, a.attname::text, c.oid::regclass::text, c.relowner, a.attacl
 		FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+		-- A dropped column may keep its list before PostgreSQL 17.
 		WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL AND NOT a.attisdropped
 		UNION ALL
 		SELECT 'pg_proc'::regclass, oid, 'ROUTINE', proname, NULL, oid::regprocedure::text, proowner, coalesce(proacl, acldefault('f', proowner))

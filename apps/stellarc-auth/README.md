@@ -589,10 +589,10 @@ during the proof ends it within about 15 seconds.
 see it succeed. The service proves its own half; only that call proves that the
 Gateway reaches these keys and accepts the signature.
 
-Every input is checked before any table is created: the org id, the owner
+Every input is checked, and a bad one leaves nothing behind: the org id, the owner
 email and password (no line breaks; a browser password field strips them),
-and the runtime role, which must be an existing role (NOLOGIN group roles
-included), not `public` or a `pg_` role, and neither itself nor through any
+and the runtime role, which must be an existing role that can log in (a group's
+rights are its members'), not `public` or a `pg_` role, and neither itself nor through any
 (nested) membership a superuser or holder of BYPASSRLS, CREATEROLE, CREATEDB
 or REPLICATION. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
 sign-in accepts (same rule, stored lowercased), the migrate bootstraps the
