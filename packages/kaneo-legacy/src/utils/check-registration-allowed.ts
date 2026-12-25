@@ -1,10 +1,7 @@
-import { and, eq, gt } from "drizzle-orm";
-import db from "../database";
-import {
-  invitationTable,
-  organizationTable,
-  userTable,
-} from "../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 
 type RegistrationCheckResult = {
   allowed: boolean;
@@ -64,17 +61,15 @@ export async function checkRegistrationAllowed(
 export async function hasPendingInvitationForEmail(
   email: string,
 ): Promise<boolean> {
-  const [invitation] = await db
-    .select({ id: invitationTable.id })
-    .from(invitationTable)
-    .where(
-      and(
-        eq(invitationTable.email, email.toLowerCase()),
-        eq(invitationTable.status, "pending"),
-        gt(invitationTable.expiresAt, new Date()),
-      ),
-    )
-    .limit(1);
+  const [invitation] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM invitation
+        WHERE email = ${email.toLowerCase()} AND status = 'pending'
+          AND expires_at > ${PgTypes.timestamp(new Date())}
+        LIMIT 1`,
+    ),
+  );
   return Boolean(invitation);
 }
 
@@ -82,50 +77,35 @@ async function findValidInvitation(
   email?: string,
   invitationId?: string,
 ): Promise<RegistrationCheckResult["invitation"] | null> {
-  const now = new Date();
-
-  const conditions = [
-    eq(invitationTable.status, "pending"),
-    gt(invitationTable.expiresAt, now),
-  ];
-
-  if (invitationId) {
-    conditions.push(eq(invitationTable.id, invitationId));
-  }
-
-  if (email) {
-    conditions.push(eq(invitationTable.email, email.toLowerCase()));
-  }
-
   if (!invitationId && !email) {
     return null;
   }
 
-  const result = await db
-    .select({
-      id: invitationTable.id,
-      email: invitationTable.email,
-      organizationId: invitationTable.organizationId,
-      organizationName: organizationTable.name,
-      inviterName: userTable.name,
-      expiresAt: invitationTable.expiresAt,
-      status: invitationTable.status,
-    })
-    .from(invitationTable)
-    .innerJoin(
-      organizationTable,
-      eq(invitationTable.organizationId, organizationTable.id),
-    )
-    .innerJoin(userTable, eq(invitationTable.inviterId, userTable.id))
-    .where(and(...conditions))
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) => {
+      const conditions = [
+        sql`invitation.status = 'pending'`,
+        sql`invitation.expires_at > ${PgTypes.timestamp(new Date())}`,
+      ];
+      if (invitationId) conditions.push(sql`invitation.id = ${invitationId}`);
+      if (email) {
+        conditions.push(sql`invitation.email = ${email.toLowerCase()}`);
+      }
+      return sql<NonNullable<RegistrationCheckResult["invitation"]>>`
+        SELECT invitation.id, invitation.email,
+          invitation.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          "user".name AS "inviterName",
+          invitation.expires_at AS "expiresAt", invitation.status
+        FROM invitation
+          JOIN organization ON invitation.organization_id = organization.id
+          JOIN "user" ON invitation.inviter_id = "user".id
+        WHERE ${sql.and(conditions)}
+        LIMIT 1`;
+    }),
+  );
 
-  const row = result[0];
-  if (!row) {
-    return null;
-  }
-
-  return row;
+  return row ?? null;
 }
 
 type InvitationDetails = {
@@ -149,25 +129,22 @@ export async function getInvitationDetails(
 ): Promise<InvitationDetailsResult> {
   const now = new Date();
 
-  const result = await db
-    .select({
-      id: invitationTable.id,
-      email: invitationTable.email,
-      organizationName: organizationTable.name,
-      inviterName: userTable.name,
-      expiresAt: invitationTable.expiresAt,
-      status: invitationTable.status,
-    })
-    .from(invitationTable)
-    .innerJoin(
-      organizationTable,
-      eq(invitationTable.organizationId, organizationTable.id),
-    )
-    .innerJoin(userTable, eq(invitationTable.inviterId, userTable.id))
-    .where(eq(invitationTable.id, invitationId))
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<Omit<InvitationDetails, "expired">>`
+        SELECT invitation.id, invitation.email,
+          organization.name AS "organizationName",
+          "user".name AS "inviterName",
+          invitation.expires_at AS "expiresAt", invitation.status
+        FROM invitation
+          JOIN organization ON invitation.organization_id = organization.id
+          JOIN "user" ON invitation.inviter_id = "user".id
+        WHERE invitation.id = ${invitationId}
+        LIMIT 1`,
+    ),
+  );
 
-  const row = result[0];
   if (!row) {
     return {
       valid: false,
@@ -218,33 +195,32 @@ export async function getInvitationDetails(
 }
 
 export async function getUserPendingInvitations(userEmail: string) {
-  const now = new Date();
-
-  const result = await db
-    .select({
-      id: invitationTable.id,
-      email: invitationTable.email,
-      organizationId: invitationTable.organizationId,
-      organizationName: organizationTable.name,
-      inviterName: userTable.name,
-      expiresAt: invitationTable.expiresAt,
-      createdAt: invitationTable.createdAt,
-      status: invitationTable.status,
-    })
-    .from(invitationTable)
-    .innerJoin(
-      organizationTable,
-      eq(invitationTable.organizationId, organizationTable.id),
-    )
-    .innerJoin(userTable, eq(invitationTable.inviterId, userTable.id))
-    .where(
-      and(
-        eq(invitationTable.email, userEmail.toLowerCase()),
-        eq(invitationTable.status, "pending"),
-        gt(invitationTable.expiresAt, now),
-      ),
-    )
-    .orderBy(invitationTable.createdAt);
-
-  return result;
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        email: string;
+        organizationId: string;
+        organizationName: string;
+        inviterName: string;
+        expiresAt: Date;
+        createdAt: Date;
+        status: string;
+      }>`
+        SELECT invitation.id, invitation.email,
+          invitation.organization_id AS "organizationId",
+          organization.name AS "organizationName",
+          "user".name AS "inviterName",
+          invitation.expires_at AS "expiresAt",
+          invitation.created_at AS "createdAt", invitation.status
+        FROM invitation
+          JOIN organization ON invitation.organization_id = organization.id
+          JOIN "user" ON invitation.inviter_id = "user".id
+        WHERE invitation.email = ${userEmail.toLowerCase()}
+          AND invitation.status = 'pending'
+          AND invitation.expires_at > ${PgTypes.timestamp(new Date())}
+        ORDER BY invitation.created_at`,
+    ),
+  );
 }

@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
 import { getResourcePrivilege, privilegeAllows } from "../resource-access";
 import { validateOrganizationAccess } from "./validate-organization-access";
 
@@ -38,6 +39,26 @@ async function readJsonObjectBody(
   return raw as Record<string, unknown>;
 }
 
+/** The id in the path, else the one in the query or the body. Two that differ
+ * are refused: the handler could act on the one that was not checked. */
+function requestedId(
+  c: Context,
+  body: Record<string, unknown>,
+  key: string,
+): string | null {
+  const inPath = c.req.param(key);
+  if (inPath) return inPath;
+  const inQuery = c.req.query(key) || null;
+  const value = body[key];
+  const inBody = typeof value === "string" ? value : null;
+  if (inQuery && inBody && inQuery !== inBody) {
+    throw new HTTPException(400, {
+      message: `${key} differs between the query and the body`,
+    });
+  }
+  return inQuery || inBody;
+}
+
 export function organizationAccessMiddleware(
   config: OrganizationAccessMiddlewareConfig,
 ) {
@@ -61,10 +82,7 @@ export function organizationAccessMiddleware(
         organizationId = c.req.param(source.key) || null;
       } else if (source.type === "lookup") {
         const body = await readJsonObjectBody(c);
-        const idFromBody =
-          typeof body[source.idKey] === "string" ? body[source.idKey] : null;
-        const id =
-          c.req.param(source.idKey) || c.req.query(source.idKey) || idFromBody;
+        const id = requestedId(c, body, source.idKey);
         if (id) {
           organizationId = await lookupOrganizationId(source.resource, id);
         }
@@ -134,12 +152,7 @@ export function organizationAccessMiddleware(
     const boardSource = guardedSource;
     if (boardSource?.type === "lookup") {
       const body = await readJsonObjectBody(c);
-      const resourceId =
-        c.req.param(boardSource.idKey) ||
-        c.req.query(boardSource.idKey) ||
-        (typeof body[boardSource.idKey] === "string"
-          ? body[boardSource.idKey]
-          : null);
+      const resourceId = requestedId(c, body, boardSource.idKey);
       if (resourceId) {
         const boardId = await lookupBoardId(boardSource.resource, resourceId);
         if (!boardId) {
@@ -159,23 +172,16 @@ export function organizationAccessMiddleware(
     }
     if (projectSource?.type === "lookup") {
       const body = await readJsonObjectBody(c);
-      const resourceId: string | null =
-        c.req.param(projectSource.idKey) ||
-        c.req.query(projectSource.idKey) ||
-        (typeof body[projectSource.idKey] === "string"
-          ? (body[projectSource.idKey] as string)
-          : null);
+      const resourceId = requestedId(c, body, projectSource.idKey);
       if (resourceId) {
-        const [project] = await db
-          .select({ id: schema.projectTable.id })
-          .from(schema.projectTable)
-          .where(
-            and(
-              eq(schema.projectTable.id, resourceId),
-              eq(schema.projectTable.organizationId, organizationId),
-            ),
-          )
-          .limit(1);
+        const [project] = await runSql(
+          Effect.flatMap(
+            SqlClient,
+            (sql) => sql<{ id: string }>`SELECT id FROM project
+              WHERE id = ${resourceId} AND organization_id = ${organizationId}
+              LIMIT 1`,
+          ),
+        );
         if (!project) {
           throw new HTTPException(404, { message: "Project not found" });
         }
@@ -212,216 +218,106 @@ async function lookupOrganizationId(
   id: string,
 ): Promise<string | null> {
   try {
-    switch (resource) {
-      case "board": {
-        const [board] = await db
-          .select({ organizationId: schema.boardTable.organizationId })
-          .from(schema.boardTable)
-          .where(eq(schema.boardTable.id, id))
-          .limit(1);
-        return board?.organizationId || null;
-      }
-
-      case "project": {
-        const [project] = await db
-          .select({ organizationId: schema.projectTable.organizationId })
-          .from(schema.projectTable)
-          .where(eq(schema.projectTable.id, id))
-          .limit(1);
-        return project?.organizationId || null;
-      }
-
-      case "task": {
-        const [task] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.taskTable)
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.taskTable.boardId, schema.boardTable.id),
-          )
-          .where(eq(schema.taskTable.id, id))
-          .limit(1);
-        return task?.organizationId || null;
-      }
-
-      case "label": {
-        const [label] = await db
-          .select({ organizationId: schema.labelTable.organizationId })
-          .from(schema.labelTable)
-          .where(eq(schema.labelTable.id, id))
-          .limit(1);
-        return label?.organizationId || null;
-      }
-
-      case "timeEntry": {
-        const [timeEntry] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.timeEntryTable)
-          .innerJoin(
-            schema.taskTable,
-            eq(schema.timeEntryTable.taskId, schema.taskTable.id),
-          )
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.taskTable.boardId, schema.boardTable.id),
-          )
-          .where(eq(schema.timeEntryTable.id, id))
-          .limit(1);
-        return timeEntry?.organizationId || null;
-      }
-
-      case "activity": {
-        const [activity] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.activityTable)
-          .innerJoin(
-            schema.taskTable,
-            eq(schema.activityTable.taskId, schema.taskTable.id),
-          )
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.taskTable.boardId, schema.boardTable.id),
-          )
-          .where(eq(schema.activityTable.id, id))
-          .limit(1);
-        return activity?.organizationId || null;
-      }
-
-      case "comment": {
-        const [comment] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.activityTable)
-          .innerJoin(
-            schema.taskTable,
-            eq(schema.activityTable.taskId, schema.taskTable.id),
-          )
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.taskTable.boardId, schema.boardTable.id),
-          )
-          .where(
-            and(
-              eq(schema.activityTable.id, id),
-              eq(schema.activityTable.type, "comment"),
-            ),
-          )
-          .limit(1);
-        return comment?.organizationId || null;
-      }
-
-      case "column": {
-        const [column] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.columnTable)
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.columnTable.boardId, schema.boardTable.id),
-          )
-          .where(eq(schema.columnTable.id, id))
-          .limit(1);
-        return column?.organizationId || null;
-      }
-
-      case "workflowRule": {
-        const [workflowRule] = await db
-          .select({
-            organizationId: schema.boardTable.organizationId,
-          })
-          .from(schema.workflowRuleTable)
-          .innerJoin(
-            schema.boardTable,
-            eq(schema.workflowRuleTable.boardId, schema.boardTable.id),
-          )
-          .where(eq(schema.workflowRuleTable.id, id))
-          .limit(1);
-        return workflowRule?.organizationId || null;
-      }
-
-      default:
-        return null;
-    }
+    const [row] = await runSql(
+      Effect.flatMap(SqlClient, (sql) => organizationOf(sql, resource, id)),
+    );
+    return row?.organizationId || null;
   } catch (error) {
     console.error(`Error looking up organizationId for ${resource}:`, error);
     return null;
   }
 }
 
-async function lookupBoardId(
-  resource: Exclude<
-    Extract<OrganizationIdSource, { type: "lookup" }>["resource"],
-    "label" | "project"
-  >,
+function organizationOf(
+  sql: SqlClient,
+  resource: Extract<OrganizationIdSource, { type: "lookup" }>["resource"],
   id: string,
-): Promise<string | null> {
+) {
+  type Row = { organizationId: string | null };
   switch (resource) {
     case "board":
-      return id;
-    case "task": {
-      const [row] = await db
-        .select({ boardId: schema.taskTable.boardId })
-        .from(schema.taskTable)
-        .where(eq(schema.taskTable.id, id))
-        .limit(1);
-      return row?.boardId ?? null;
-    }
-    case "timeEntry": {
-      const [row] = await db
-        .select({ boardId: schema.taskTable.boardId })
-        .from(schema.timeEntryTable)
-        .innerJoin(
-          schema.taskTable,
-          eq(schema.timeEntryTable.taskId, schema.taskTable.id),
-        )
-        .where(eq(schema.timeEntryTable.id, id))
-        .limit(1);
-      return row?.boardId ?? null;
-    }
+      return sql<Row>`SELECT organization_id AS "organizationId" FROM board
+        WHERE id = ${id} LIMIT 1`;
+    case "project":
+      return sql<Row>`SELECT organization_id AS "organizationId" FROM project
+        WHERE id = ${id} LIMIT 1`;
+    case "label":
+      return sql<Row>`SELECT organization_id AS "organizationId" FROM label
+        WHERE id = ${id} LIMIT 1`;
+    case "task":
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${id} LIMIT 1`;
+    case "timeEntry":
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM time_entry JOIN task ON time_entry.task_id = task.id
+          JOIN board ON task.board_id = board.id
+        WHERE time_entry.id = ${id} LIMIT 1`;
     case "activity":
-    case "comment": {
-      const [row] = await db
-        .select({ boardId: schema.taskTable.boardId })
-        .from(schema.activityTable)
-        .innerJoin(
-          schema.taskTable,
-          eq(schema.activityTable.taskId, schema.taskTable.id),
-        )
-        .where(
-          resource === "comment"
-            ? and(
-                eq(schema.activityTable.id, id),
-                eq(schema.activityTable.type, "comment"),
-              )
-            : eq(schema.activityTable.id, id),
-        )
-        .limit(1);
-      return row?.boardId ?? null;
-    }
-    case "column": {
-      const [row] = await db
-        .select({ boardId: schema.columnTable.boardId })
-        .from(schema.columnTable)
-        .where(eq(schema.columnTable.id, id))
-        .limit(1);
-      return row?.boardId ?? null;
-    }
-    case "workflowRule": {
-      const [row] = await db
-        .select({ boardId: schema.workflowRuleTable.boardId })
-        .from(schema.workflowRuleTable)
-        .where(eq(schema.workflowRuleTable.id, id))
-        .limit(1);
-      return row?.boardId ?? null;
-    }
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM activity JOIN task ON activity.task_id = task.id
+          JOIN board ON task.board_id = board.id
+        WHERE activity.id = ${id} LIMIT 1`;
+    case "comment":
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM activity JOIN task ON activity.task_id = task.id
+          JOIN board ON task.board_id = board.id
+        WHERE activity.id = ${id} AND activity.type = 'comment' LIMIT 1`;
+    case "column":
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM "column" JOIN board ON "column".board_id = board.id
+        WHERE "column".id = ${id} LIMIT 1`;
+    case "workflowRule":
+      return sql<Row>`SELECT board.organization_id AS "organizationId"
+        FROM workflow_rule JOIN board ON workflow_rule.board_id = board.id
+        WHERE workflow_rule.id = ${id} LIMIT 1`;
+  }
+}
+
+type BoardResource = Exclude<
+  Extract<OrganizationIdSource, { type: "lookup" }>["resource"],
+  "label" | "project"
+>;
+
+async function lookupBoardId(
+  resource: BoardResource,
+  id: string,
+): Promise<string | null> {
+  if (resource === "board") return id;
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) => boardOf(sql, resource, id)),
+  );
+  return row?.boardId ?? null;
+}
+
+function boardOf(
+  sql: SqlClient,
+  resource: Exclude<BoardResource, "board">,
+  id: string,
+) {
+  type Row = { boardId: string };
+  switch (resource) {
+    case "task":
+      return sql<Row>`SELECT board_id AS "boardId" FROM task
+        WHERE id = ${id} LIMIT 1`;
+    case "timeEntry":
+      return sql<Row>`SELECT task.board_id AS "boardId"
+        FROM time_entry JOIN task ON time_entry.task_id = task.id
+        WHERE time_entry.id = ${id} LIMIT 1`;
+    case "activity":
+      return sql<Row>`SELECT task.board_id AS "boardId"
+        FROM activity JOIN task ON activity.task_id = task.id
+        WHERE activity.id = ${id} LIMIT 1`;
+    case "comment":
+      return sql<Row>`SELECT task.board_id AS "boardId"
+        FROM activity JOIN task ON activity.task_id = task.id
+        WHERE activity.id = ${id} AND activity.type = 'comment' LIMIT 1`;
+    case "column":
+      return sql<Row>`SELECT board_id AS "boardId" FROM "column"
+        WHERE id = ${id} LIMIT 1`;
+    case "workflowRule":
+      return sql<Row>`SELECT board_id AS "boardId" FROM workflow_rule
+        WHERE id = ${id} LIMIT 1`;
   }
 }
 

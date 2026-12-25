@@ -1,17 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm";
-import db from "./database";
-import {
-  boardTable,
-  dataTableTable,
-  organizationMemberTable,
-  organizationTable,
-  projectTable,
-  repoTable,
-  resourceGrantTable,
-  userTable,
-} from "./database/schema";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "./database/effect-sql";
 import { hasOrganizationWideResourceAccess } from "./resource-access-roles";
 import { getEffectiveTeamIdsForUser } from "./team/effective-membership";
+import { decided, RoleRow } from "./utils/decided";
 
 export const RESOURCE_PRIVILEGES = ["none", "view", "edit", "manage"] as const;
 export type ResourcePrivilege = (typeof RESOURCE_PRIVILEGES)[number];
@@ -35,29 +27,19 @@ export function resolveDefaultPrivilege(input: {
     : "manage";
 }
 
-const RESOURCE_TABLES = {
-  board: boardTable,
-  repo: repoTable,
-  table: dataTableTable,
-  project: projectTable,
-} as const;
+/** The table that holds each kind of resource. */
+export const RESOURCE_TABLES = {
+  board: "board",
+  repo: "repo",
+  table: "data_table",
+  project: "project",
+} as const satisfies Record<ResourceType, string>;
 
-/** The resource's own org baseline column, NULL when it follows the org. */
-async function getResourceOrgPrivilege(
-  resourceType: ResourceType,
-  organizationId: string,
-  resourceId: string,
-): Promise<string | null> {
-  const table = RESOURCE_TABLES[resourceType];
-  const [row] = await db
-    .select({ orgPrivilege: table.orgPrivilege })
-    .from(table)
-    .where(
-      and(eq(table.id, resourceId), eq(table.organizationId, organizationId)),
-    )
-    .limit(1);
-  return row?.orgPrivilege ?? null;
-}
+const GrantRow = Schema.Struct({
+  privilege: Schema.Literals(["view", "edit", "manage"]),
+  teamId: Schema.NullOr(Schema.String),
+  userId: Schema.NullOr(Schema.String),
+});
 
 const rank = new Map(RESOURCE_PRIVILEGES.map((value, index) => [value, index]));
 
@@ -88,75 +70,74 @@ export async function getResourcePrivilege(input: {
   resourceId: string;
   userId: string;
 }): Promise<ResourcePrivilege> {
-  const [user, membership, organization, resourceBaseline, grants, teams] =
+  const { organizationId, resourceType, resourceId, userId } = input;
+  const [[users, members, organizations, resources, grants], teamIds] =
     await Promise.all([
-      db
-        .select({ role: userTable.role })
-        .from(userTable)
-        .where(eq(userTable.id, input.userId))
-        .limit(1),
-      db
-        .select({ role: organizationMemberTable.role })
-        .from(organizationMemberTable)
-        .where(
-          and(
-            eq(organizationMemberTable.organizationId, input.organizationId),
-            eq(organizationMemberTable.userId, input.userId),
-          ),
-        )
-        .limit(1),
-      db
-        .select({
-          defaultResourcePrivilege: organizationTable.defaultResourcePrivilege,
-        })
-        .from(organizationTable)
-        .where(eq(organizationTable.id, input.organizationId))
-        .limit(1),
-      getResourceOrgPrivilege(
-        input.resourceType,
-        input.organizationId,
-        input.resourceId,
-      ),
-      db
-        .select({
-          privilege: resourceGrantTable.privilege,
-          teamId: resourceGrantTable.teamId,
-          userId: resourceGrantTable.userId,
-        })
-        .from(resourceGrantTable)
-        .where(
-          and(
-            eq(resourceGrantTable.organizationId, input.organizationId),
-            eq(resourceGrantTable.resourceType, input.resourceType),
-            eq(resourceGrantTable.resourceId, input.resourceId),
+      runSql(
+        Effect.flatMap(SqlClient, (sql) =>
+          Effect.all(
+            [
+              decided(
+                RoleRow,
+                sql`SELECT role FROM "user" WHERE id = ${userId} LIMIT 1`,
+              ),
+              decided(
+                RoleRow,
+                sql`SELECT role FROM organization_member
+                  WHERE organization_id = ${organizationId}
+                    AND user_id = ${userId}
+                  LIMIT 1`,
+              ),
+              decided(
+                Schema.Struct({ privilege: Schema.String }),
+                sql`SELECT default_resource_privilege AS privilege
+                  FROM organization WHERE id = ${organizationId} LIMIT 1`,
+              ),
+              // The resource's own baseline, NULL when it follows the org.
+              decided(
+                Schema.Struct({ orgPrivilege: Schema.NullOr(Schema.String) }),
+                sql`SELECT org_privilege AS "orgPrivilege"
+                  FROM ${sql(RESOURCE_TABLES[resourceType])}
+                  WHERE id = ${resourceId}
+                    AND organization_id = ${organizationId}
+                  LIMIT 1`,
+              ),
+              decided(
+                GrantRow,
+                sql`SELECT privilege, team_id AS "teamId", user_id AS "userId"
+                  FROM resource_grant
+                  WHERE organization_id = ${organizationId}
+                    AND resource_type = ${resourceType}
+                    AND resource_id = ${resourceId}`,
+              ),
+            ],
+            { concurrency: "unbounded" },
           ),
         ),
-      // Transitive: a sub-team member inherits every ancestor team's grants.
-      getEffectiveTeamIdsForUser(input.userId).then((ids) =>
-        ids.map((teamId) => ({ teamId })),
       ),
+      // Transitive: a sub-team member inherits every ancestor team's grants.
+      getEffectiveTeamIdsForUser(userId).then((ids) => new Set(ids)),
     ]);
 
-  if (hasOrganizationWideResourceAccess(user[0]?.role, membership[0]?.role)) {
+  if (hasOrganizationWideResourceAccess(users[0]?.role, members[0]?.role)) {
     return "manage";
   }
 
-  if (membership.length === 0) return "none";
+  if (members.length === 0) return "none";
 
-  const teamIds = new Set(teams.map((team) => team.teamId));
   const applicable = grants
     .filter(
       (grant) =>
-        grant.userId === input.userId ||
+        grant.userId === userId ||
         (grant.teamId !== null && teamIds.has(grant.teamId)),
     )
-    .map((grant) => grant.privilege as ResourcePrivilege);
+    .map((grant) => grant.privilege);
   // Explicit user/team grant wins; otherwise the resource's own org baseline,
   // and when that is NULL ("follow org"), the organization-wide default.
   if (applicable.length > 0) return highestPrivilege(applicable);
   return resolveDefaultPrivilege({
-    resourceOrgPrivilege: resourceBaseline,
-    defaultResourcePrivilege: organization[0]?.defaultResourcePrivilege,
+    resourceOrgPrivilege: resources[0]?.orgPrivilege,
+    defaultResourcePrivilege: organizations[0]?.privilege,
   });
 }
 
@@ -227,25 +208,23 @@ async function listTeamAccessibleResourceIds(input: {
   teamId: string;
   resourceIds: string[];
 }) {
-  const grants = await db
-    .select({
-      resourceId: resourceGrantTable.resourceId,
-      teamId: resourceGrantTable.teamId,
-      userId: resourceGrantTable.userId,
-      privilege: resourceGrantTable.privilege,
-    })
-    .from(resourceGrantTable)
-    .where(
-      and(
-        eq(resourceGrantTable.organizationId, input.organizationId),
-        eq(resourceGrantTable.resourceType, input.resourceType),
-        inArray(resourceGrantTable.resourceId, input.resourceIds),
+  const grants = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ ...GrantRow.fields, resourceId: Schema.String }),
+        sql`SELECT resource_id AS "resourceId", team_id AS "teamId",
+            user_id AS "userId", privilege
+          FROM resource_grant
+          WHERE organization_id = ${input.organizationId}
+            AND resource_type = ${input.resourceType}
+            AND resource_id IN ${sql.in(input.resourceIds)}`,
       ),
-    );
+    ),
+  );
 
   return filterResourceIdsForTeam({
     resourceIds: input.resourceIds,
-    grants: grants as ResourceGrantRow[],
+    grants,
     teamId: input.teamId,
   });
 }
