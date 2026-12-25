@@ -35,6 +35,8 @@ export async function openDatabase(
 			PgClient.make({
 				applicationName: "stellarc-auth",
 				...limits,
+				// Hyperdrive supports the named ones of two other clients only.
+				prepare: false,
 				url: Redacted.make(url),
 			}).pipe(Scope.provide(scope), Effect.provide(Reactivity.layer)),
 		);

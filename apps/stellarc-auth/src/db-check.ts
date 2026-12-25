@@ -122,6 +122,16 @@ await check(async () => {
 		await close();
 	});
 
+	await scenario("no-statement-stays-prepared", async () => {
+		const { sql, close } = await open({ maxConnections: 1 });
+		const count = (id: number) =>
+			run(sql<{ n: number }>`
+				SELECT count(*)::int AS n FROM pg_prepared_statements WHERE ${id}::int > 0`);
+		await count(1);
+		assert.equal((await count(2))[0].n, 0);
+		await close();
+	});
+
 	await scenario("never-more-connections-than-allowed", async () => {
 		const { sql, close } = await open();
 		const seen = await Promise.all(

@@ -394,6 +394,8 @@ export async function gatewayApp(
 			idleTimeout: 10000,
 			applicationName: "stellarc-gateway-admission",
 			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+			// Hyperdrive supports the named ones of two other clients only.
+			prepare: false,
 		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
 		{ memoMap },
 	);
