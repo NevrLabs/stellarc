@@ -1,10 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { externalLinkTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
 
 const externalLinkSchema = v.object({
@@ -19,6 +20,29 @@ const externalLinkSchema = v.object({
   createdAt: v.date(),
   updatedAt: v.date(),
 });
+
+type ExternalLinkRow = {
+  id: string;
+  taskId: string;
+  integrationId: string | null;
+  resourceType: string;
+  externalId: string;
+  url: string;
+  title: string | null;
+  metadata: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** The columns of `external_link` under the API's names, in its key order.
+ * A constant, so `sql.literal` may take it: nothing of a request is in it. */
+const EXTERNAL_LINK = `external_link.id, external_link.task_id AS "taskId",
+  external_link.integration_id AS "integrationId",
+  external_link.resource_type AS "resourceType",
+  external_link.external_id AS "externalId", external_link.url,
+  external_link.title, external_link.metadata,
+  external_link.created_at AS "createdAt",
+  external_link.updated_at AS "updatedAt"`;
 
 /**
  * #265: a resource is literally a link to wherever something already lives.
@@ -80,18 +104,26 @@ const externalLink = new Hono<{
     async (c) => {
       const { taskId } = c.req.valid("param");
 
-      const links = await db.query.externalLinkTable.findMany({
-        where: eq(externalLinkTable.taskId, taskId),
-        with: {
-          // Never widen this: integration.config holds plaintext provider
-          // secrets and this route is reachable by any workspace member.
-          integration: { columns: { id: true, type: true } },
-        },
-      });
+      // Never widen this: integration.config holds plaintext provider secrets
+      // and this route is reachable by any workspace member.
+      const links = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<ExternalLinkRow & { integrationType: string | null }>`
+            SELECT ${sql.literal(EXTERNAL_LINK)},
+              integration.type AS "integrationType"
+            FROM external_link LEFT JOIN integration
+              ON external_link.integration_id = integration.id
+            WHERE external_link.task_id = ${taskId}`,
+        ),
+      );
 
-      const formattedLinks = links.map((link) => ({
+      const formattedLinks = links.map(({ integrationType, ...link }) => ({
         ...link,
         metadata: link.metadata ? JSON.parse(link.metadata) : null,
+        integration: integrationType
+          ? { id: link.integrationId, type: integrationType }
+          : null,
       }));
 
       return c.json(formattedLinks);
@@ -129,12 +161,14 @@ const externalLink = new Hono<{
       // Re-adding a URL the task already carries is a no-op rather than an
       // error: the same link can legitimately arrive from the description and
       // from a manual add, and the user asked for links, not a conflict dialog.
-      const existing = await db.query.externalLinkTable.findFirst({
-        where: and(
-          eq(externalLinkTable.taskId, taskId),
-          eq(externalLinkTable.url, url),
+      const [existing] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<ExternalLinkRow>`SELECT ${sql.literal(EXTERNAL_LINK)}
+            FROM external_link WHERE task_id = ${taskId} AND url = ${url}
+            LIMIT 1`,
         ),
-      });
+      );
 
       if (existing) {
         return c.json({
@@ -145,19 +179,18 @@ const externalLink = new Hono<{
 
       const trimmedTitle = title?.trim();
 
-      const [created] = await db
-        .insert(externalLinkTable)
-        .values({
-          taskId,
-          integrationId: null,
-          // The URL is the manual link's own identifier; `externalId` stays
-          // NOT NULL so integration sync paths can keep treating it as a string.
-          externalId: url,
-          resourceType: MANUAL_RESOURCE_TYPE,
-          url,
-          title: trimmedTitle ? trimmedTitle : null,
-        })
-        .returning();
+      // The URL is the manual link's own identifier; `external_id` stays
+      // NOT NULL so integration sync paths can keep treating it as a string.
+      const [created] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<ExternalLinkRow>`INSERT INTO external_link
+            (id, task_id, external_id, resource_type, url, title)
+            VALUES (${createId()}, ${taskId}, ${url}, ${MANUAL_RESOURCE_TYPE},
+              ${url}, ${trimmedTitle || null})
+            RETURNING ${sql.literal(EXTERNAL_LINK)}`,
+        ),
+      );
 
       return c.json({ ...created, metadata: null });
     },
@@ -192,9 +225,14 @@ const externalLink = new Hono<{
       const { id } = c.req.valid("param");
       const { taskId } = c.req.valid("query");
 
-      const link = await db.query.externalLinkTable.findFirst({
-        where: eq(externalLinkTable.id, id),
-      });
+      const [link] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<Pick<ExternalLinkRow, "taskId" | "resourceType">>`
+            SELECT task_id AS "taskId", resource_type AS "resourceType"
+            FROM external_link WHERE id = ${id}`,
+        ),
+      );
 
       if (!link || link.taskId !== taskId) {
         throw new HTTPException(404, { message: "Resource link not found" });
@@ -209,14 +247,13 @@ const externalLink = new Hono<{
         });
       }
 
-      await db
-        .delete(externalLinkTable)
-        .where(
-          and(
-            eq(externalLinkTable.id, id),
-            eq(externalLinkTable.resourceType, MANUAL_RESOURCE_TYPE),
-          ),
-        );
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM external_link
+            WHERE id = ${id} AND resource_type = ${MANUAL_RESOURCE_TYPE}`,
+        ),
+      );
 
       return c.json({ success: true });
     },

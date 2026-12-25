@@ -1,19 +1,17 @@
-import { and, count, eq } from "drizzle-orm";
-import db from "../../database";
-import { notificationTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 async function getUnreadNotificationCount(userId: string) {
-  const [result] = await db
-    .select({ count: count() })
-    .from(notificationTable)
-    .where(
-      and(
-        eq(notificationTable.userId, userId),
-        eq(notificationTable.isRead, false),
-      ),
-    );
+  const [result] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ count: number }>`SELECT count(*)::int AS count
+        FROM notification WHERE user_id = ${userId} AND is_read = false`,
+    ),
+  );
 
-  return Number(result?.count ?? 0);
+  return result?.count ?? 0;
 }
 
 export default getUnreadNotificationCount;

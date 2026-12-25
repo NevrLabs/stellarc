@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
-import db from "../database";
-import { repoTable } from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import { syncRepo } from "../repo/services/sync-gitea-repo";
 
 const STALE_AFTER_MINUTES = 30;
@@ -14,14 +14,14 @@ const STALE_AFTER_MINUTES = 30;
 export async function syncStaleRepos(): Promise<void> {
   const cutoff = new Date(Date.now() - STALE_AFTER_MINUTES * 60 * 1000);
 
-  const repos = await db
-    .select({
-      id: repoTable.id,
-      name: repoTable.name,
-      lastSyncedAt: repoTable.lastSyncedAt,
-    })
-    .from(repoTable)
-    .where(eq(repoTable.isActive, true));
+  const repos = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; name: string; lastSyncedAt: Date | null }>`
+        SELECT id, name, last_synced_at AS "lastSyncedAt"
+        FROM repo WHERE is_active`,
+    ),
+  );
 
   let synced = 0;
   for (const repo of repos) {

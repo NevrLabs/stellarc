@@ -1,8 +1,11 @@
+import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
-import db from "../../database";
-import { notificationTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { deliverNotification } from "../../notification-preferences/delivery";
+import { NOTIFICATION, type NotificationRow } from "../rows";
 
 async function createNotification({
   userId,
@@ -46,10 +49,16 @@ async function createNotification({
             : null;
 
   if (preferenceKey) {
-    const preference = await db.query.userNotificationPreferenceTable.findFirst(
-      {
-        where: (table, { eq }) => eq(table.userId, userId),
-      },
+    const [preference] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<Record<typeof preferenceKey, boolean>>`
+          SELECT task_assignment_enabled AS "taskAssignmentEnabled",
+            task_comment_enabled AS "taskCommentEnabled",
+            task_status_change_enabled AS "taskStatusChangeEnabled",
+            due_date_reminder_enabled AS "dueDateReminderEnabled"
+          FROM user_notification_preference WHERE user_id = ${userId}`,
+      ),
     );
 
     if (preference?.[preferenceKey] === false) {
@@ -57,19 +66,18 @@ async function createNotification({
     }
   }
 
-  const [notification] = await db
-    .insert(notificationTable)
-    .values({
-      id: createId(),
-      userId,
-      title: title ?? null,
-      content: content ?? null,
-      type: type || "info",
-      eventData: eventData ?? null,
-      resourceId: resourceId || null,
-      resourceType: resourceType || null,
-    })
-    .returning();
+  const [notification] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<NotificationRow>`INSERT INTO notification
+        (id, user_id, title, content, type, event_data, resource_id,
+          resource_type)
+        VALUES (${createId()}, ${userId}, ${title ?? null}, ${content ?? null},
+          ${type || "info"}, ${eventData ? PgTypes.jsonb(eventData) : null},
+          ${resourceId || null}, ${resourceType || null})
+        RETURNING ${sql.literal(NOTIFICATION)}`,
+    ),
+  );
 
   if (notification) {
     await publishEvent("notification.created", {

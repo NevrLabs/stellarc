@@ -1,8 +1,6 @@
-import { eq } from "drizzle-orm";
-import db from "../database";
-import { organizationMemberTable } from "../database/schema";
 import { subscribeToEvent } from "../events";
 import { broadcastToUser } from "./index";
+import { organizationMemberIds } from "./organization-members";
 
 /**
  * Fan repo.synced out to every member of the repo's organization.
@@ -18,12 +16,7 @@ export async function registerRepoSyncBroadcast(): Promise<void> {
     async ({ repoId, organizationId }) => {
       if (!repoId || !organizationId) return;
 
-      const members = await db
-        .select({ userId: organizationMemberTable.userId })
-        .from(organizationMemberTable)
-        .where(eq(organizationMemberTable.organizationId, organizationId));
-
-      for (const { userId } of members) {
+      for (const userId of await organizationMemberIds(organizationId)) {
         broadcastToUser(userId, { type: "REPO_SYNCED", repoId });
       }
     },

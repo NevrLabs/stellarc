@@ -1,60 +1,31 @@
-import { and, eq } from "drizzle-orm";
-import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { activityTable, taskTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { deleteOrphanedAssets } from "../../storage/cleanup-assets";
+import { ACTIVITY, type ActivityRow } from "../rows";
+import { findBoardId, findOwnComment, notTheAuthor } from "./find-own-comment";
 
 async function deleteComment(userId: string, id: string) {
-  const [existing] = await db
-    .select({
-      id: activityTable.id,
-      content: activityTable.content,
-      taskId: activityTable.taskId,
-    })
-    .from(activityTable)
-    .where(
-      and(
-        eq(activityTable.id, id),
-        eq(activityTable.userId, userId),
-        eq(activityTable.type, "comment"),
-      ),
-    )
-    .limit(1);
+  const existing = await findOwnComment(userId, id);
 
-  if (!existing) {
-    throw new HTTPException(404, {
-      message: "Comment not found or you are not the author",
-    });
-  }
+  const [deletedComment] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActivityRow>`DELETE FROM activity
+        WHERE id = ${id} AND user_id = ${userId} AND type = 'comment'
+        RETURNING ${sql.literal(ACTIVITY)}`,
+    ),
+  );
 
-  const [deletedComment] = await db
-    .delete(activityTable)
-    .where(
-      and(
-        eq(activityTable.id, id),
-        eq(activityTable.userId, userId),
-        eq(activityTable.type, "comment"),
-      ),
-    )
-    .returning();
+  if (!deletedComment) throw notTheAuthor();
 
-  if (!deletedComment) {
-    throw new HTTPException(404, {
-      message: "Comment not found or you are not the author",
-    });
-  }
+  const boardId = await findBoardId(deletedComment.taskId);
 
-  const [task] = await db
-    .select({ boardId: taskTable.boardId })
-    .from(taskTable)
-    .where(eq(taskTable.id, deletedComment.taskId))
-    .limit(1);
-
-  if (task) {
+  if (boardId) {
     await publishEvent("comment.deleted", {
       ...deletedComment,
-      boardId: task.boardId,
+      boardId,
       userId,
     });
   }

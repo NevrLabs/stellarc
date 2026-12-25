@@ -1,72 +1,52 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  flagTypeTable,
-  notificationTable,
-  organizationTable,
-  taskFlagTable,
-  taskTable,
-} from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { NOTIFICATION, type NotificationRow } from "../rows";
+
+type InboxRow = NotificationRow & {
+  boardId: string | null;
+  boardName: string | null;
+  organizationId: string | null;
+  taskStatus: string | null;
+  taskStatusName: string | null;
+  taskStatusIcon: string | null;
+  taskStatusIsFinal: boolean | null;
+  flagColor: string | null;
+  flagName: string | null;
+};
 
 async function getNotifications(userId: string) {
   // The task's newest UNRESOLVED flag drives the colour + label shown on flag
   // notifications. A task can carry several active flags; the most recent one
   // is the freshest signal, so it wins.
-  const activeFlag = db
-    .select({
-      taskId: taskFlagTable.taskId,
-      color: flagTypeTable.color,
-      name: flagTypeTable.name,
-      rn: sql<number>`row_number() over (
-        partition by ${taskFlagTable.taskId}
-        order by ${taskFlagTable.createdAt} desc
-      )`.as("rn"),
-    })
-    .from(taskFlagTable)
-    .innerJoin(flagTypeTable, eq(taskFlagTable.flagTypeId, flagTypeTable.id))
-    .where(isNull(taskFlagTable.resolvedAt))
-    .as("active_flag");
-
-  const rows = await db
-    .select({
-      notification: notificationTable,
-      boardId: boardTable.id,
-      boardName: boardTable.name,
-      organizationId: organizationTable.id,
-      taskStatus: taskTable.status,
-      taskStatusName: columnTable.name,
-      taskStatusIcon: columnTable.icon,
-      taskStatusIsFinal: columnTable.isFinal,
-      flagColor: activeFlag.color,
-      flagName: activeFlag.name,
-    })
-    .from(notificationTable)
-    .leftJoin(
-      taskTable,
-      and(
-        eq(notificationTable.resourceId, taskTable.id),
-        eq(notificationTable.resourceType, "task"),
-      ),
-    )
-    .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .leftJoin(columnTable, eq(taskTable.columnId, columnTable.id))
-    .leftJoin(
-      organizationTable,
-      eq(boardTable.organizationId, organizationTable.id),
-    )
-    .leftJoin(
-      activeFlag,
-      and(eq(activeFlag.taskId, taskTable.id), eq(activeFlag.rn, 1)),
-    )
-    .where(eq(notificationTable.userId, userId))
-    .orderBy(desc(notificationTable.createdAt))
-    .limit(50);
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<InboxRow>`SELECT ${sql.literal(NOTIFICATION)},
+          board.id AS "boardId", board.name AS "boardName",
+          board.organization_id AS "organizationId",
+          task.status AS "taskStatus", "column".name AS "taskStatusName",
+          "column".icon AS "taskStatusIcon",
+          "column".is_final AS "taskStatusIsFinal",
+          flag.color AS "flagColor", flag.name AS "flagName"
+        FROM notification
+          LEFT JOIN task ON notification.resource_id = task.id
+            AND notification.resource_type = 'task'
+          LEFT JOIN board ON task.board_id = board.id
+          LEFT JOIN "column" ON task.column_id = "column".id
+          LEFT JOIN LATERAL (
+            SELECT flag_type.color, flag_type.name
+            FROM task_flag JOIN flag_type ON task_flag.flag_type_id = flag_type.id
+            WHERE task_flag.task_id = task.id AND task_flag.resolved_at IS NULL
+            ORDER BY task_flag.created_at DESC LIMIT 1) flag ON true
+        WHERE notification.user_id = ${userId}
+        ORDER BY notification.created_at DESC
+        LIMIT 50`,
+    ),
+  );
 
   return rows.map(
     ({
-      notification,
       boardId,
       boardName,
       organizationId,
@@ -76,6 +56,7 @@ async function getNotifications(userId: string) {
       taskStatusIsFinal,
       flagColor,
       flagName,
+      ...notification
     }) => {
       if (!boardId && !organizationId) {
         return notification;

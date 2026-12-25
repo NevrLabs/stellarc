@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  organizationTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { findTaskOnBoard, findUserName } from "../event-data";
 import type {
   PluginContext,
   TaskCommentCreatedEvent,
@@ -102,34 +95,10 @@ async function getTelegramEventData(
   boardId: string,
   userId: string | null,
 ): Promise<TelegramEventData | null> {
-  const taskPromise = db
-    .select({
-      title: taskTable.title,
-      number: taskTable.number,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      boardName: boardTable.name,
-      boardId: boardTable.id,
-      organizationId: organizationTable.id,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      organizationTable,
-      eq(boardTable.organizationId, organizationTable.id),
-    )
-    .where(and(eq(taskTable.id, taskId), eq(boardTable.id, boardId)))
-    .limit(1);
-
-  const userPromise = userId
-    ? db
-        .select({ name: userTable.name })
-        .from(userTable)
-        .where(eq(userTable.id, userId))
-        .limit(1)
-    : Promise.resolve([]);
-
-  const [[taskRow], [user]] = await Promise.all([taskPromise, userPromise]);
+  const [taskRow, actorName] = await Promise.all([
+    findTaskOnBoard(taskId, boardId),
+    findUserName(userId),
+  ]);
 
   if (!taskRow) {
     return null;
@@ -145,7 +114,7 @@ async function getTelegramEventData(
       taskRow.boardId,
       taskId,
     ),
-    actorName: user?.name ?? null,
+    actorName,
     status: taskRow.status,
     priority: taskRow.priority,
   };

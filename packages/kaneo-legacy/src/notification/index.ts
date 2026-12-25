@@ -1,9 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { boardTable, notificationTable, taskTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { subscribeToEvent } from "../events";
 import { notificationSchema } from "../schemas";
 import clearNotifications from "./controllers/clear-notifications";
@@ -249,14 +249,13 @@ const notification = new Hono<{
     async (c) => {
       const userId = c.get("userId");
       const { id } = c.req.valid("param");
-      await db
-        .delete(notificationTable)
-        .where(
-          and(
-            eq(notificationTable.id, id),
-            eq(notificationTable.userId, userId),
-          ),
-        );
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`
+            DELETE FROM notification WHERE id = ${id} AND user_id = ${userId}`,
+        ),
+      );
       return c.json({ success: true });
     },
   );
@@ -269,11 +268,14 @@ subscribeToEvent<{
   boardId: string;
 }>("task.created", async (data) => {
   if (data.userId && data.userId !== data.currentUserId) {
-    const [board] = await db
-      .select({ organizationId: boardTable.organizationId })
-      .from(boardTable)
-      .where(eq(boardTable.id, data.boardId))
-      .limit(1);
+    const [board] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ organizationId: string }>`
+          SELECT organization_id AS "organizationId"
+          FROM board WHERE id = ${data.boardId}`,
+      ),
+    );
 
     await createNotification({
       userId: data.userId,
@@ -441,27 +443,15 @@ subscribeToEvent<{
   taskTitle?: string;
 }>("time-entry.created", async (data) => {
   if (data.taskOwnerId && data.taskOwnerId !== data.userId) {
-    const [task] = await db
-      .select({ boardId: taskTable.boardId })
-      .from(taskTable)
-      .where(eq(taskTable.id, data.taskId))
-      .limit(1);
-
-    const [board] = task
-      ? await db
-          .select({ organizationId: boardTable.organizationId })
-          .from(boardTable)
-          .where(eq(boardTable.id, task.boardId))
-          .limit(1)
-      : [];
+    const context = await getTaskNotificationContext(data.taskId);
 
     await createNotification({
       userId: data.taskOwnerId,
       type: "time_entry_created",
       eventData: {
         taskTitle: data.taskTitle ?? null,
-        boardId: task?.boardId ?? null,
-        organizationId: board?.organizationId ?? null,
+        boardId: context?.boardId ?? null,
+        organizationId: context?.organizationId ?? null,
       },
       resourceId: data.taskId,
       resourceType: "task",

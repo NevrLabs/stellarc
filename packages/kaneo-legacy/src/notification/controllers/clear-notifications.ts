@@ -1,11 +1,14 @@
-import { eq } from "drizzle-orm";
-import db from "../../database";
-import { notificationTable } from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 async function clearNotifications(userId: string) {
-  await db
-    .delete(notificationTable)
-    .where(eq(notificationTable.userId, userId));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM notification WHERE user_id = ${userId}`,
+    ),
+  );
 
   return { success: true };
 }

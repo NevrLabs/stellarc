@@ -1,33 +1,26 @@
-import { and, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  activityTable,
-  boardTable,
-  externalLinkTable,
-  repoIssueTable,
-  repoTable,
-  taskRepoItemLinkTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import createNotification from "../../notification/controllers/create-notification";
 import { getTaskNotificationRecipientIds } from "../../notification/task-notification-recipients";
 import { createGitHubItemComment } from "../../repo/controllers/manage-github-repo";
 import ensureTaskFollowers from "../../task/controllers/ensure-task-followers";
 import { parseMentionIds } from "../../utils/parse-mentions";
+import { ACTIVITY, type ActivityRow } from "../rows";
 
 async function createComment(taskId: string, userId: string, content: string) {
-  const [activity] = await db
-    .insert(activityTable)
-    .values({
-      taskId,
-      type: "comment",
-      userId,
-      content,
-    })
-    .returning();
+  const [activity] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ActivityRow>`INSERT INTO activity
+        (id, task_id, type, user_id, content)
+        VALUES (${createId()}, ${taskId}, 'comment', ${userId}, ${content})
+        RETURNING ${sql.literal(ACTIVITY)}`,
+    ),
+  );
 
   if (!activity) {
     throw new HTTPException(500, {
@@ -35,21 +28,28 @@ async function createComment(taskId: string, userId: string, content: string) {
     });
   }
 
-  const [user] = await db
-    .select({ name: userTable.name })
-    .from(userTable)
-    .where(eq(userTable.id, userId));
+  const [user] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ name: string }>`
+        SELECT name FROM "user" WHERE id = ${userId}`,
+    ),
+  );
 
-  const [task] = await db
-    .select({
-      assigneeId: taskTable.userId,
-      boardId: taskTable.boardId,
-      title: taskTable.title,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(eq(taskTable.id, taskId));
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        assigneeId: string | null;
+        boardId: string;
+        title: string;
+        organizationId: string;
+      }>`SELECT task.assignee_id AS "assigneeId", task.board_id AS "boardId",
+          task.title, board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId}`,
+    ),
+  );
 
   if (task) {
     await publishEvent("comment.created", {
@@ -60,32 +60,21 @@ async function createComment(taskId: string, userId: string, content: string) {
     });
   }
 
-  const [syncedIssue] = await db
-    .select({ repoId: repoTable.id, number: repoIssueTable.number })
-    .from(taskRepoItemLinkTable)
-    .innerJoin(
-      repoIssueTable,
-      eq(taskRepoItemLinkTable.repoIssueId, repoIssueTable.id),
-    )
-    .innerJoin(repoTable, eq(repoIssueTable.repoId, repoTable.id))
-    .where(
-      and(
-        eq(taskRepoItemLinkTable.taskId, taskId),
-        eq(taskRepoItemLinkTable.syncEnabled, true),
-      ),
-    )
-    .limit(1);
-  const [integrationLink] = await db
-    .select({ id: externalLinkTable.id })
-    .from(externalLinkTable)
-    .where(
-      and(
-        eq(externalLinkTable.taskId, taskId),
-        eq(externalLinkTable.resourceType, "issue"),
-      ),
-    )
-    .limit(1);
-  if (syncedIssue && !integrationLink) {
+  // Not when the integration mirrors the comment itself, by the link it made.
+  const [syncedIssue] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ repoId: string; number: number }>`
+        SELECT repo_issue.repo_id AS "repoId", repo_issue.number
+        FROM task_repo_item_link link
+          JOIN repo_issue ON link.repo_issue_id = repo_issue.id
+        WHERE link.task_id = ${taskId} AND link.sync_enabled
+          AND NOT EXISTS (SELECT 1 FROM external_link
+            WHERE task_id = ${taskId} AND resource_type = 'issue')
+        LIMIT 1`,
+    ),
+  );
+  if (syncedIssue) {
     await createGitHubItemComment({
       repoId: syncedIssue.repoId,
       number: syncedIssue.number,

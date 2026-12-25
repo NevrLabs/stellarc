@@ -1,12 +1,6 @@
-import { and, eq, ne } from "drizzle-orm";
-import db from "../database";
-import {
-  activityTable,
-  boardTable,
-  organizationMemberTable,
-  taskFollowerTable,
-  taskTable,
-} from "../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 
 /**
  * Users with a durable relationship to a ticket. Creation is canonicalized in
@@ -22,52 +16,37 @@ export async function getTaskNotificationRecipientIds({
   actorId: string;
   directUserIds?: Array<string | null | undefined>;
 }) {
-  const [taskRows, activityUsers, followerRows] = await Promise.all([
-    db
-      .select({ assigneeId: taskTable.userId })
-      .from(taskTable)
-      .where(eq(taskTable.id, taskId))
-      .limit(1),
-    db
-      .selectDistinct({ userId: activityTable.userId })
-      .from(activityTable)
-      .innerJoin(taskTable, eq(activityTable.taskId, taskTable.id))
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .innerJoin(
-        organizationMemberTable,
-        and(
-          eq(organizationMemberTable.organizationId, boardTable.organizationId),
-          eq(organizationMemberTable.userId, activityTable.userId),
-        ),
-      )
-      .where(
-        and(
-          eq(activityTable.taskId, taskId),
-          ne(activityTable.userId, actorId),
-        ),
-      ),
-    // KFL-339: explicit followers. Gated on org membership for the same reason
-    // participants are — a user who lost access must stop receiving mail even
-    // if their follow row survives.
-    db
-      .selectDistinct({ userId: taskFollowerTable.userId })
-      .from(taskFollowerTable)
-      .innerJoin(taskTable, eq(taskFollowerTable.taskId, taskTable.id))
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .innerJoin(
-        organizationMemberTable,
-        and(
-          eq(organizationMemberTable.organizationId, boardTable.organizationId),
-          eq(organizationMemberTable.userId, taskFollowerTable.userId),
-        ),
-      )
-      .where(eq(taskFollowerTable.taskId, taskId)),
-  ]);
+  type UserRow = { userId: string | null };
+  const [taskRows, activityUsers, followerRows] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      Effect.all([
+        sql<UserRow>`
+          SELECT assignee_id AS "userId" FROM task WHERE id = ${taskId}`,
+        sql<UserRow>`SELECT DISTINCT activity.user_id AS "userId"
+          FROM activity JOIN task ON activity.task_id = task.id
+            JOIN board ON task.board_id = board.id
+            JOIN organization_member member
+              ON member.organization_id = board.organization_id
+              AND member.user_id = activity.user_id
+          WHERE activity.task_id = ${taskId}`,
+        // KFL-339: explicit followers. Gated on org membership for the same
+        // reason participants are — a user who lost access must stop receiving
+        // mail even if their follow row survives.
+        sql<UserRow>`SELECT follower.user_id AS "userId"
+          FROM task_follower follower JOIN task ON follower.task_id = task.id
+            JOIN board ON task.board_id = board.id
+            JOIN organization_member member
+              ON member.organization_id = board.organization_id
+              AND member.user_id = follower.user_id
+          WHERE follower.task_id = ${taskId}`,
+      ]),
+    ),
+  );
 
   const task = taskRows[0];
   return mergeTaskNotificationRecipientIds({
     actorId,
-    assigneeId: task?.assigneeId,
+    assigneeId: task?.userId,
     participantIds: activityUsers.map((row) => row.userId),
     followerIds: followerRows.map((row) => row.userId),
     directUserIds,
@@ -112,17 +91,20 @@ export function mergeTaskNotificationRecipientIds({
 }
 
 export async function getTaskNotificationContext(taskId: string) {
-  const [task] = await db
-    .select({
-      title: taskTable.title,
-      number: taskTable.number,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        title: string;
+        number: number | null;
+        boardId: string;
+        organizationId: string;
+      }>`SELECT task.title, task.number, task.board_id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId}`,
+    ),
+  );
 
   return task ?? null;
 }

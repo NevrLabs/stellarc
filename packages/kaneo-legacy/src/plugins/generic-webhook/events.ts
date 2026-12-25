@@ -1,13 +1,8 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  columnTable,
-  integrationTable,
-  organizationTable,
-  taskTable,
-  userTable,
-} from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+import { findTaskOnBoard, findUserName } from "../event-data";
+import { findIntegration, updateIntegration } from "../integration-rows";
 import type {
   PluginContext,
   TaskAssigneeChangedEvent,
@@ -50,33 +45,7 @@ async function getTaskData(
   taskId: string,
   boardId: string,
 ): Promise<GenericWebhookTaskData | null> {
-  const [taskRow] = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      number: taskTable.number,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      columnName: columnTable.name,
-      boardId: boardTable.id,
-      boardName: boardTable.name,
-      organizationId: organizationTable.id,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .innerJoin(
-      organizationTable,
-      eq(boardTable.organizationId, organizationTable.id),
-    )
-    .leftJoin(
-      columnTable,
-      and(
-        eq(taskTable.columnId, columnTable.id),
-        eq(columnTable.boardId, boardTable.id),
-      ),
-    )
-    .where(and(eq(taskTable.id, taskId), eq(boardTable.id, boardId)))
-    .limit(1);
+  const taskRow = await findTaskOnBoard(taskId, boardId);
 
   if (!taskRow) {
     return null;
@@ -96,23 +65,7 @@ async function getActor(userId: string | null): Promise<{
   id: string | null;
   name: string | null;
 }> {
-  if (!userId) {
-    return {
-      id: null,
-      name: null,
-    };
-  }
-
-  const [user] = await db
-    .select({ id: userTable.id, name: userTable.name })
-    .from(userTable)
-    .where(eq(userTable.id, userId))
-    .limit(1);
-
-  return {
-    id: user?.id ?? userId,
-    name: user?.name ?? null,
-  };
+  return { id: userId || null, name: await findUserName(userId) };
 }
 
 async function persistWebhookHealth(
@@ -120,12 +73,7 @@ async function persistWebhookHealth(
   update: (config: GenericWebhookConfig) => GenericWebhookConfig,
 ): Promise<void> {
   try {
-    const integration = await db.query.integrationTable.findFirst({
-      where: and(
-        eq(integrationTable.boardId, boardId),
-        eq(integrationTable.type, "generic-webhook"),
-      ),
-    });
+    const integration = await findIntegration(boardId, "generic-webhook");
 
     if (!integration) {
       return;
@@ -135,13 +83,7 @@ async function persistWebhookHealth(
       JSON.parse(integration.config) as GenericWebhookConfig,
     );
 
-    await db
-      .update(integrationTable)
-      .set({
-        config: JSON.stringify(update(currentConfig)),
-        updatedAt: new Date(),
-      })
-      .where(eq(integrationTable.id, integration.id));
+    await updateIntegration(integration.id, { config: update(currentConfig) });
   } catch (error) {
     console.error("persistWebhookHealth failed", {
       error,
@@ -404,15 +346,14 @@ async function sendTaskDeletedEvent(
   config: GenericWebhookConfig,
   event: TaskDeletedEvent,
 ): Promise<boolean> {
-  const [board] = await db
-    .select({
-      id: boardTable.id,
-      name: boardTable.name,
-      organizationId: boardTable.organizationId,
-    })
-    .from(boardTable)
-    .where(eq(boardTable.id, event.boardId))
-    .limit(1);
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; name: string; organizationId: string }>`
+        SELECT id, name, organization_id AS "organizationId"
+        FROM board WHERE id = ${event.boardId}`,
+    ),
+  );
 
   if (!board) return false;
 
