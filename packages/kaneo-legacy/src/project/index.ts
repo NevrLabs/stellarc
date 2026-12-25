@@ -8,7 +8,7 @@ import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
 import { requireResourcePrivilege } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
-import { requireKeyScope } from "../utils/require-key-scope";
+import { requireWriter } from "../utils/require-writer";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import { validateOrganizationAccess } from "../utils/validate-organization-access";
 import addProjectTicketCtrl from "./controllers/add-project-ticket";
@@ -1037,7 +1037,7 @@ const project = new Hono<{
       }),
     ),
     organizationAccess.fromProject(),
-    requireKeyScope("project", "update"),
+    requireWriter("project", "update"),
     async (c) => {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -1081,7 +1081,7 @@ const project = new Hono<{
       }),
     ),
     organizationAccess.fromProject(),
-    requireKeyScope("project", "update"),
+    requireWriter("project", "update"),
     async (c) => {
       const { id, updateId } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -1116,7 +1116,7 @@ const project = new Hono<{
     }),
     validator("param", v.object({ id: v.string(), updateId: v.string() })),
     organizationAccess.fromProject(),
-    requireKeyScope("project", "update"),
+    requireWriter("project", "update"),
     async (c) => {
       const { id, updateId } = c.req.valid("param");
       const organizationId = c.get("organizationId");

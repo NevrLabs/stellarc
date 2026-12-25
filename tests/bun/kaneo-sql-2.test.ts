@@ -342,7 +342,7 @@ test("B1 who may not is refused on every route, and nothing is stored", async ()
 			"POST",
 			"/flag/task/t1",
 			{ flagTypeId: "ft1", targetUserId: "owner" },
-			false,
+			true,
 		],
 		["GET", "/organization/o1/identity-aliases", undefined, false],
 		["PUT", "/organization/o1/slug", { slug: "acme-two" }, false],
@@ -1217,7 +1217,7 @@ test("B9 flags: raise, read and resolve", async () => {
 			},
 		},
 	]);
-	expect(await raise("viewer", "t1", { targetUserId: "owner" })).toMatchObject({
+	expect(await raise("owner", "t1", { targetUserId: "owner" })).toMatchObject({
 		status: 409,
 		text: "This flag is already active for that target",
 	});
@@ -1256,12 +1256,17 @@ test("B9 flags: raise, read and resolve", async () => {
 		),
 	).toBe(404);
 
-	const resolved = await resolve("viewer", id);
+	// Who may only read does not take it away either.
+	expect(await resolve("viewer", id)).toMatchObject({
+		status: 403,
+		text: "Insufficient permissions",
+	});
+	const resolved = await resolve("owner", id);
 	expect(Object.keys(resolved.body)).toEqual(FLAG_KEYS);
 	expect(resolved.body).toMatchObject({
 		id,
 		resolveNote: "done",
-		resolvedBy: "viewer",
+		resolvedBy: "owner",
 		note: "look",
 	});
 	for (const column of ["resolved_at", "updated_at"])
@@ -1271,18 +1276,18 @@ test("B9 flags: raise, read and resolve", async () => {
 		data: {
 			boardId: "b1",
 			taskId: "t1",
-			userId: "viewer",
+			userId: "owner",
 			type: "flag_resolved",
 			flagId: id,
 			flagTypeId: "ft1",
 			flagTypeName: "Blocked",
 			flagTypeColor: "#f00",
 			flagTypeIcon: "ban",
-			resolvedBy: "viewer",
+			resolvedBy: "owner",
 			resolveNote: "done",
 			targetUserId: "owner",
 			targetTeamId: null,
-			initiatorId: "viewer",
+			initiatorId: "owner",
 		},
 	});
 	expect(await resolve("member", id)).toMatchObject({
@@ -1321,8 +1326,8 @@ test("B9 flags: raise, read and resolve", async () => {
 	expect(history.body[3]).toMatchObject({
 		id,
 		targetUserName: "The owner",
-		resolvedBy: "viewer",
-		resolvedByName: "The viewer",
+		resolvedBy: "owner",
+		resolvedByName: "The owner",
 		createdAt: "2026-01-02T03:04:05.678Z",
 	});
 	expect(Object.keys(history.body[3])).toEqual([
@@ -1365,7 +1370,7 @@ test("B9 flags: raise, read and resolve", async () => {
 			tx,
 		) => tx`UPDATE task_flag SET resolved_at = '2026-01-01', resolved_by = 'owner',
 			resolve_note = 'mine' WHERE id = ${again.body.id}`,
-		() => resolve("viewer", again.body.id),
+		() => resolve("member", again.body.id),
 	);
 	expect(late).toMatchObject({ status: 409, text: "Flag is already resolved" });
 	expect(

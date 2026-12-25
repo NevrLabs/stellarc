@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { now } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { requireResourcePrivilege } from "../../resource-access";
 import { findProjectById } from "../project-projection";
 import { validateProjectLeads } from "../validate-project-leads";
 import {
@@ -51,7 +52,16 @@ async function updateProject(projectId: string, input: UpdateProjectInput) {
     throw new HTTPException(404, { message: "Project not found" });
   }
 
-  await runSql(
+  // Who may edit it sends the value back as it is: only who manages the
+  // project decides who sees it.
+  const mayOpenOrHide = await requireResourcePrivilege({
+    organizationId: input.organizationId,
+    resourceType: "project",
+    resourceId: projectId,
+    userId: input.updatedBy,
+    required: "manage",
+  });
+  const [updated] = await runSql(
     Effect.flatMap(
       SqlClient,
       (sql) =>
@@ -70,9 +80,16 @@ async function updateProject(projectId: string, input: UpdateProjectInput) {
           target_date: input.targetDate,
           org_privilege: input.orgPrivilege,
           updated_at: now(),
-        })} WHERE id = ${projectId}`,
+        })} WHERE id = ${projectId} AND (${mayOpenOrHide}
+          OR org_privilege IS NOT DISTINCT FROM ${input.orgPrivilege})
+          RETURNING id`,
     ),
   );
+  if (!updated) {
+    throw new HTTPException(403, {
+      message: "Only people who manage this project can change who sees it",
+    });
+  }
 
   const project = await findProjectById(
     input.organizationId,
