@@ -1,0 +1,1167 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`A1 the first person becomes the admin, also where registration is closed 1`] = `
+"- POST /sign-in/anonymous {}
+  200 {"token":"<id 1>","user":{"name":"<guest>","email":"<temp>@kaneo.app","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":true,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+"user" (1)
+  {"id":"<id 2>","name":"<guest>","email":"<temp>@kaneo.app","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":true,"role":"user","banned":false}
+- POST /sign-up/email {"name":"Name first","email":"first@SQL8.test","password":"correct horse battery","locale":"de-DE"}
+  200 {"token":"<id 3>","user":{"name":"Name first","email":"first@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":"de-DE","id":"<id 4>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"Name second","email":"second@SQL8.test","password":"correct horse battery"}
+  403 {"message":"Registration is currently disabled. Please use a valid invitation link to create an account."}
+- POST /sign-up/email {"name":"Name third","email":"third@SQL8.test","password":"correct horse battery","image":"https://img.test/3"}
+  200 {"token":"<id 5>","user":{"name":"Name third","email":"third@sql8.test","emailVerified":false,"image":"https://img.test/3","createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 6>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"Name third","email":"third@SQL8.test","password":"correct horse battery"}
+  422 {"message":"User already exists. Use another email.","code":"USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL"}
+- POST /sign-up/email {"name":"Name short","email":"short@SQL8.test","password":"short"}
+  400 {"message":"Password too short","code":"PASSWORD_TOO_SHORT"}
+- POST /sign-up/email {"name":"Name bad","email":"not an email","password":"correct horse battery"}
+  400 {"message":"[body.email] Invalid email address","code":"VALIDATION_ERROR"}
+- POST /sign-up/email {"name":"Name role","email":"role@SQL8.test","password":"correct horse battery","role":"admin"}
+  400 {"message":"role is not allowed to be set","code":"FIELD_NOT_ALLOWED"}
+- POST /sign-up/email {"name":"Name guest","email":"guest@SQL8.test","password":"correct horse battery","isAnonymous":true}
+  200 {"token":"<id 7>","user":{"name":"Name guest","email":"guest@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 8>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (3)
+  {"id":"<id 4>","name":"Name first","email":"first@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":false,"locale":"de-DE","role":"admin","banned":false}
+  {"id":"<id 6>","name":"Name third","email":"third@sql8.test","created_at":"<now>","email_verified":false,"image":"https://img.test/3","updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"<id 8>","name":"Name guest","email":"guest@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+account (3)
+  {"id":"<id 10>","account_id":"<id 6>","provider_id":"credential","user_id":"<id 6>","password":"<bcrypt>","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 11>","account_id":"<id 8>","provider_id":"credential","user_id":"<id 8>","password":"<bcrypt>","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 9>","account_id":"<id 4>","provider_id":"credential","user_id":"<id 4>","password":"<bcrypt>","created_at":"<now>","updated_at":"<now>"}
+session (3)
+  {"id":"<id 12>","user_id":"<id 4>","expires_at":"<+168h>","token":"<id 3>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 13>","user_id":"<id 6>","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 14>","user_id":"<id 8>","expires_at":"<+168h>","token":"<id 7>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+`;
+
+exports[`A3 where registration is closed, an open invitation lets its own person in 1`] = `
+"- POST /sign-up/email {"name":"mine","email":"mine@sql8.test","password":"correct horse battery"}
+  403 {"message":"Registration is currently disabled. Please use a valid invitation link to create an account."}
+- POST /sign-up/email {"name":"other","email":"other@sql8.test","password":"correct horse battery","invitationId":"mine"}
+  403 {"message":"Registration is currently disabled. You need a valid invitation to create an account."}
+- POST /sign-up/email {"name":"late","email":"late@sql8.test","password":"correct horse battery","invitationId":"late"}
+  403 {"message":"Registration is currently disabled. You need a valid invitation to create an account."}
+- POST /sign-up/email {"name":"gone","email":"gone@sql8.test","password":"correct horse battery","invitationId":"gone"}
+  403 {"message":"Registration is currently disabled. You need a valid invitation to create an account."}
+- POST /sign-up/email {"name":"mine","email":"mine@sql8.test","password":"correct horse battery"}
+  200 {"token":"<id 1>","user":{"name":"mine","email":"mine@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  403 {"message":"Registration is currently disabled. You need a valid invitation to create an account."}
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (3)
+  {"id":"<id 2>","name":"mine","email":"mine@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"<id 3>","name":"Octo Cat","email":"byname@sql8.test","created_at":"<now>","email_verified":true,"image":"https://img.test/octo","updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"boss","name":"Name boss","email":"boss@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"admin","banned":false}
+account (2)
+  {"id":"<id 4>","account_id":"<id 2>","provider_id":"credential","user_id":"<id 2>","password":"<bcrypt>","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 5>","account_id":"2","provider_id":"github","user_id":"<id 3>","access_token":"gh-access-2","refresh_token":"gh-refresh-2","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`A4 what is asked of everybody but the first person 1`] = `
+"- POST /sign-up/email {"name":"one","email":"one@sql8.test","password":"correct horse battery"}
+  200 {"token":"<id 1>","user":{"name":"one","email":"one@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"two","email":"two@sql8.test","password":"correct horse battery"}
+  403 {"message":"Password registration is currently disabled. Please use a configured social or OIDC sign-in method."}
+- POST /sign-up/email {"name":"one","email":"one@mailinator.com","password":"correct horse battery"}
+  200 {"token":"<id 3>","user":{"name":"one","email":"one@mailinator.com","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 4>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-up/email {"name":"two","email":"two@mailinator.com","password":"correct horse battery"}
+  400 {"message":"Sign-up with disposable email addresses is not allowed."}"
+`;
+
+exports[`B1 signing in with a password, the session, and signing out 1`] = `
+"- POST /sign-in/email {"email":"ann@sql8.test","password":"wrong wrong"}
+  401 {"message":"Invalid email or password","code":"INVALID_EMAIL_OR_PASSWORD"}
+- POST /sign-in/email {"email":"nobody@sql8.test","password":"correct horse battery"}
+  401 {"message":"Invalid email or password","code":"INVALID_EMAIL_OR_PASSWORD"}
+- POST /sign-in/email {"email":"ben@sql8.test","password":"correct horse battery"}
+  403 {"message":"You have been banned from this application. Please contact support if you believe this is an error.","code":"BANNED_USER"}
+- POST /sign-in/email {"email":"ANN@sql8.test","password":"correct horse battery"}
+  200 {"redirect":false,"token":"<id 1>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 1>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":"o","activeTeamId":null,"impersonatedBy":null,"id":"<id 2>"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+session (3)
+  {"id":"<id 2>","user_id":"ann","expires_at":"<+168h>","token":"<id 1>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":"","active_organization_id":"o"}
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/email {"email":"ann@sql8.test","password":"correct horse battery","rememberMe":false}
+  200 {"redirect":false,"token":"<id 3>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- GET /list-sessions
+  200 [{"expiresAt":"<+200h>","token":"tok-ann","createdAt":"<now>","updatedAt":"<now>","ipAddress":null,"userAgent":null,"userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"s-ann"},{"expiresAt":"<+168h>","token":"<id 1>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":"o","activeTeamId":null,"impersonatedBy":null,"id":"<id 2>"},{"expiresAt":"<+24h>","token":"<id 3>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":"o","activeTeamId":null,"impersonatedBy":null,"id":"<id 4>"}]
+nobody GET /list-sessions
+  401 {"message":"Unauthorized","code":"UNAUTHORIZED"}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- POST /sign-out {}
+  200 {"success":true}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- GET /get-session
+  200 null
+- GET /get-session
+  200 {"session":{"expiresAt":"<+24h>","token":"<id 3>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":"o","activeTeamId":null,"impersonatedBy":null,"id":"<id 4>"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+ben POST /revoke-session {"token":"<id 1>"}
+  200 {"status":true}
+session (2)
+  {"id":"<id 2>","user_id":"ann","expires_at":"<+168h>","token":"<id 1>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":"","active_organization_id":"o"}
+  {"id":"<id 4>","user_id":"ann","expires_at":"<+24h>","token":"<id 3>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":"","active_organization_id":"o"}
+- POST /revoke-other-sessions {}
+  200 {"status":true}
+session (2)
+  {"id":"<id 4>","user_id":"ann","expires_at":"<+24h>","token":"<id 3>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":"","active_organization_id":"o"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}
+- POST /revoke-sessions {}
+  200 {"status":true}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+session (1)
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`B2 a session is extended when it is old, and ends when it is over 1`] = `
+"ann GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"tok-ann","createdAt":"<now>","updatedAt":"<now>","ipAddress":"1.2.3.4","userAgent":"ua","userId":"ann","activeOrganizationId":"o","activeTeamId":"t","impersonatedBy":"x","id":"s-ann"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+ben GET /get-session
+  200 {"session":{"expiresAt":"<+156h>","token":"tok-ben","createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","ipAddress":"1.2.3.4","userAgent":"ua","userId":"ben","activeOrganizationId":"o","activeTeamId":"t","impersonatedBy":"x","id":"s-ben"},"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}}
+cy GET /get-session
+  200 null
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+new GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"tok-new","createdAt":"<now>","updatedAt":"<now>","ipAddress":"1.2.3.4","userAgent":"ua","userId":"new","activeOrganizationId":"o","activeTeamId":"t","impersonatedBy":"x","id":"s-new"},"user":{"name":"Name new","email":"new@sql8.test","emailVerified":true,"image":null,"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"new"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+ann POST /update-session {"activeTeamId":"mine"}
+  400 {"message":"activeTeamId is not allowed to be set","code":"FIELD_NOT_ALLOWED"}
+session (3)
+  {"id":"s-ann","user_id":"ann","expires_at":"<+168h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>","ip_address":"1.2.3.4","user_agent":"ua","active_organization_id":"o","active_team_id":"t","impersonated_by":"x"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+156h>","token":"tok-ben","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678","ip_address":"1.2.3.4","user_agent":"ua","active_organization_id":"o","active_team_id":"t","impersonated_by":"x"}
+  {"id":"s-new","user_id":"new","expires_at":"<+168h>","token":"tok-new","created_at":"<now>","updated_at":"<now>","ip_address":"1.2.3.4","user_agent":"ua","active_organization_id":"o","active_team_id":"t","impersonated_by":"x"}"
+`;
+
+exports[`B3 one's own account: name, language, password and address 1`] = `
+"ann POST /update-user {"name":"Ann","locale":"de"}
+  200 {"status":true}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+ann POST /update-user {"image":null}
+  200 {"status":true}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+ann POST /update-user {"role":"admin"}
+  400 {"message":"role is not allowed to be set","code":"FIELD_NOT_ALLOWED"}
+ann POST /update-user {"email":"x@sql8.test"}
+  400 {"message":"Email can not be updated","code":"EMAIL_CAN_NOT_BE_UPDATED"}
+ann POST /update-user {}
+  400 {"message":"No fields to update"}
+"user" (2)
+  {"id":"ann","name":"Ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"locale":"de","role":"user","banned":false}
+  {"id":"ben","name":"Name ben","email":"ben@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+ann POST /change-password {"currentPassword":"wrong wrong","newPassword":"another password"}
+  400 {"message":"Invalid password","code":"INVALID_PASSWORD"}
+ann POST /verify-password {"password":"correct horse battery"}
+  200 {"status":true}
+ann POST /change-password {"currentPassword":"correct horse battery","newPassword":"another password","revokeOtherSessions":true}
+  200 {"token":"<id 1>","user":{"name":"Ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":"de","id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+account (1)
+  {"id":"a-ann","account_id":"ann","provider_id":"credential","user_id":"ann","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>"}
+session (2)
+  {"id":"<id 2>","user_id":"ann","expires_at":"<+168h>","token":"<id 1>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/email {"email":"ann@sql8.test","password":"another password"}
+  200 {"redirect":false,"token":"<id 3>","user":{"name":"Ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":"de","id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+ben GET /list-accounts
+  200 []
+ben POST /delete-user {}
+  404 
+ben POST /change-email {"newEmail":"new@sql8.test"}
+  400 {"message":"Change email is disabled","code":"CHANGE_EMAIL_DISABLED"}
+- POST /request-password-reset {"email":"ben@sql8.test"}
+  400 {"message":"Reset password isn't enabled","code":"RESET_PASSWORD_DISABLED"}"
+`;
+
+exports[`C1 a magic link lets in once, and only while it lasts 1`] = `
+"- POST /sign-in/magic-link {"email":"ann@sql8.test","name":"New One","callbackURL":"http://localhost:5273/in"}
+  200 {"status":true}
+  mail ann@sql8.test Anmeldelink fuer Kaneo
+verification (1)
+  {"id":"<id 1>","identifier":"magic-link:<id 2>","value":"{\\"type\\":\\"magic-link\\",\\"email\\":\\"ann@sql8.test\\",\\"name\\":\\"New One\\"}","expires_at":"<+5m>","created_at":"<now>","updated_at":"<now>"}
+- GET /magic-link/verify?token=<id 2>&callbackURL=http%3A%2F%2Flocalhost%3A5273%2Fin
+  302  -> http://localhost:5273/in
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- GET /magic-link/verify?token=<id 2>&callbackURL=http%3A%2F%2Flocalhost%3A5273%2Fin
+  302  -> http://localhost:5273/in?error=INVALID_TOKEN
+- POST /sign-in/magic-link {"email":"New@sql8.test","name":"New One","callbackURL":"http://localhost:5273/in"}
+  200 {"status":true}
+  mail New@sql8.test Login for Kaneo
+- GET /magic-link/verify?token=<id 3>&callbackURL=http%3A%2F%2Flocalhost%3A5273%2Fin
+  302  -> http://localhost:5273/in
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/magic-link {"email":"ben@sql8.test","name":"New One","callbackURL":"http://localhost:5273/in"}
+  200 {"status":true}
+  mail ben@sql8.test Login for Kaneo
+- GET /magic-link/verify?token=<id 4>&callbackURL=http%3A%2F%2Flocalhost%3A5273%2Fin
+  403 {"message":"You have been banned from this application. Please contact support if you believe this is an error.","code":"BANNED_USER"}
+- POST /sign-in/magic-link {"email":"ann@sql8.test","name":"New One","callbackURL":"http://localhost:5273/in"}
+  200 {"status":true}
+  mail ann@sql8.test Anmeldelink fuer Kaneo
+- GET /magic-link/verify?token=<id 5>&callbackURL=http%3A%2F%2Flocalhost%3A5273%2Fin
+  302  -> http://localhost:5273/in?error=INVALID_TOKEN
+"user" (3)
+  {"id":"<id 6>","name":"New One","email":"new@sql8.test","created_at":"<now>","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"locale":"de","role":"user","banned":false}
+  {"id":"ben","name":"Name ben","email":"ben@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":true,"ban_expires":"<+60m>"}
+session (4)
+  {"id":"<id 7>","user_id":"ann","expires_at":"<+168h>","token":"<id 8>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 9>","user_id":"<id 6>","expires_at":"<+168h>","token":"<id 10>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}
+verification (0)
+account (0)"
+`;
+
+exports[`C3 who proves that an address is theirs ends what was made with it before 1`] = `
+"- POST /sign-in/magic-link {"email":"ann@sql8.test"}
+  200 {"status":true}
+- GET /magic-link/verify?token=<id 1>
+  200 {"token":"<id 2>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},"session":{"expiresAt":"<+168h>","token":"<id 2>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 3>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/magic-link {"email":"ben@sql8.test"}
+  200 {"status":true}
+- GET /magic-link/verify?token=<id 4>
+  200 {"token":"<id 5>","user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"expiresAt":"<+168h>","token":"<id 5>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ben","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 6>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (2)
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ben","name":"Name ben","email":"ben@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+account (1)
+  {"id":"a-ben","account_id":"ben","provider_id":"credential","user_id":"ben","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}
+session (3)
+  {"id":"<id 3>","user_id":"ann","expires_at":"<+168h>","token":"<id 2>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 6>","user_id":"ben","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`C2 a code by mail: the right one, a few tries, once 1`] = `
+"- POST /email-otp/send-verification-otp {"email":"ann@sql8.test","type":"sign-in"}
+  200 {"success":true}
+  mail ann@sql8.test Authentication code for Kaneo
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+verification (1)
+  {"id":"<id 1>","identifier":"sign-in-otp-ann@sql8.test","value":"…:2","expires_at":"<+5m>","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  200 {"token":"<id 2>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+- POST /email-otp/send-verification-otp {"email":"ann@sql8.test","type":"sign-in"}
+  200 {"success":true}
+  mail ann@sql8.test Authentication code for Kaneo
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"Invalid OTP","code":"INVALID_OTP"}
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  403 {"message":"Too many attempts","code":"TOO_MANY_ATTEMPTS"}
+- POST /email-otp/send-verification-otp {"email":"ann@sql8.test","type":"sign-in"}
+  200 {"success":true}
+  mail ann@sql8.test Authentication code for Kaneo
+- POST /sign-in/email-otp {"email":"ann@sql8.test","otp":"…"}
+  400 {"message":"OTP expired","code":"OTP_EXPIRED"}
+- POST /email-otp/send-verification-otp {"email":"Fresh@sql8.test","type":"sign-in"}
+  200 {"success":true}
+  mail fresh@sql8.test Authentication code for Kaneo
+- POST /sign-in/email-otp {"email":"fresh@sql8.test","otp":"…"}
+  200 {"token":"<id 3>","user":{"name":"","email":"fresh@sql8.test","emailVerified":true,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 4>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+verification (0)
+"user" (2)
+  {"id":"<id 4>","name":"","email":"fresh@sql8.test","created_at":"<now>","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+session (2)
+  {"id":"<id 5>","user_id":"ann","expires_at":"<+168h>","token":"<id 2>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 6>","user_id":"<id 4>","expires_at":"<+168h>","token":"<id 3>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+`;
+
+exports[`D1 a guest: comes, becomes somebody, or goes 1`] = `
+"- POST /sign-in/anonymous {}
+  200 {"token":"<id 1>","user":{"name":"<guest>","email":"<temp>@kaneo.app","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":true,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+- POST /sign-in/anonymous {}
+  400 {"message":"Anonymous users cannot sign in again anonymously","code":"ANONYMOUS_USERS_CANNOT_SIGN_IN_AGAIN_ANONYMOUSLY"}
+"user" (1)
+  {"id":"<id 2>","name":"<guest>","email":"<temp>@kaneo.app","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":true,"role":"user","banned":false}
+session (1)
+  {"id":"<id 3>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 1>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+- POST /sign-in/email {"email":"ann@sql8.test","password":"correct horse battery"}
+  200 {"redirect":false,"token":"<id 4>","user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/anonymous {}
+  200 {"token":"<id 5>","user":{"name":"<guest>","email":"<temp>@kaneo.app","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":true,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 6>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+- POST /delete-anonymous-user {}
+  200 {"success":true}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+"user" (0)
+- POST /sign-in/anonymous {}
+  200 {"token":"<id 7>","user":{"name":"<guest>","email":"<temp>@kaneo.app","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":true,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 8>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+- POST /sign-up/email {"name":"Real","email":"real@sql8.test","password":"correct horse battery"}
+  200 {"token":"<id 9>","user":{"name":"Real","email":"real@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 10>"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 9>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"<id 10>","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 11>"},"user":{"name":"Real","email":"real@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 10>"}}
+"user" (1)
+  {"id":"<id 10>","name":"Real","email":"real@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+account (2)
+  {"id":"<id 12>","account_id":"<id 10>","provider_id":"credential","user_id":"<id 10>","password":"<bcrypt>","created_at":"<now>","updated_at":"<now>"}
+  {"id":"a-ann","account_id":"ann","provider_id":"credential","user_id":"ann","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}"
+`;
+
+exports[`E1 GitHub: a new person, the same one again, and an account that is linked 1`] = `
+"- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 1>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"<id 2>","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 3>"},"user":{"name":"Octo Cat","email":"octo@sql8.test","emailVerified":true,"image":"https://img.test/octo","createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"<id 2>"}}
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost/api/auth/error?error=state_mismatch
+account (1)
+  {"id":"<id 4>","account_id":"10","provider_id":"github","user_id":"<id 2>","access_token":"gh-access-10","refresh_token":"gh-refresh-10","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost/api/auth/error?error=account_not_linked
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- POST /sign-in/social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost/api/auth/error?error=BANNED_USER&error_description=You+have+been+banned+from+this+application.+Please+contact+support+if+you+believe+this+is+an+error.
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+cy POST /link-social {"provider":"github","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://github.com/login/oauth/authorize?response_type=code&client_id=oauth-id&state=…&scope=read%3Auser+user%3Aemail+user%3Aemail&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fgithub&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/github?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+cy GET /list-accounts
+  200 [{"accountId":"14","providerId":"github","userId":"cy","createdAt":"<now>","updatedAt":"<now>","id":"<id 5>","scopes":["user:email"]}]
+cy GET /account-info?accountId=<id 5>
+  200 {"user":{"name":"Octo Cat","email":"cy@sql8.test","image":"https://img.test/octo","emailVerified":true},"data":{"id":14,"login":"octo","name":"Octo Cat","email":"cy@sql8.test","avatar_url":"https://img.test/octo"},"account":{"id":"<id 5>","providerId":"github","accountId":"14"}}
+ann GET /account-info?accountId=<id 5>
+  400 {"message":"Account not found","code":"ACCOUNT_NOT_FOUND"}
+cy POST /get-access-token {"accountId":"<id 5>"}
+  200 {"accessToken":"gh-access-14","accessTokenExpiresAt":"<+8h>","scopes":["user:email"]}
+cy POST /get-access-token {"accountId":"<id 5>"}
+  200 {"accessToken":"gh-access-14","accessTokenExpiresAt":"<+8h>","scopes":["user:email"]}
+cy POST /refresh-token {"accountId":"<id 5>"}
+  200 {"accessToken":"gh-access-14","refreshToken":"gh-refresh-14","accessTokenExpiresAt":"<+8h>","refreshTokenExpiresAt":null,"scope":"user:email","idToken":null,"providerId":"github","accountId":"<id 5>"}
+account (4)
+  {"id":"<id 4>","account_id":"10","provider_id":"github","user_id":"<id 2>","access_token":"gh-access-10","refresh_token":"gh-refresh-10","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 5>","account_id":"14","provider_id":"github","user_id":"cy","access_token":"gh-access-14","refresh_token":"gh-refresh-14","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 6>","account_id":"11","provider_id":"github","user_id":"ann","access_token":"gh-access-11","refresh_token":"gh-refresh-11","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 7>","account_id":"13","provider_id":"github","user_id":"dan","access_token":"gh-access-13","refresh_token":"gh-refresh-13","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+cy POST /unlink-account {"accountId":"<id 5>"}
+  400 {"message":"You can't unlink your last account","code":"FAILED_TO_UNLINK_LAST_ACCOUNT"}
+ann POST /unlink-account {"accountId":"<id 5>"}
+  400 {"message":"You can't unlink your last account","code":"FAILED_TO_UNLINK_LAST_ACCOUNT"}
+cy POST /unlink-account {"accountId":"<id 5>"}
+  200 {"status":true}
+"user" (5)
+  {"id":"<id 2>","name":"Octo Cat","email":"octo@sql8.test","created_at":"<now>","email_verified":true,"image":"https://img.test/octo","updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ben","name":"Name ben","email":"ben@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":false,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+  {"id":"cy","name":"Name cy","email":"cy@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+  {"id":"dan","name":"Name dan","email":"dan@sql8.test","created_at":"2020-01-02T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":true,"ban_reason":"no"}
+account (4)
+  {"id":"<id 4>","account_id":"10","provider_id":"github","user_id":"<id 2>","access_token":"gh-access-10","refresh_token":"gh-refresh-10","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 6>","account_id":"11","provider_id":"github","user_id":"ann","access_token":"gh-access-11","refresh_token":"gh-refresh-11","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 7>","account_id":"13","provider_id":"github","user_id":"dan","access_token":"gh-access-13","refresh_token":"gh-refresh-13","access_token_expires_at":"<+8h>","scope":"user:email","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-cy","account_id":"cy","provider_id":"credential","user_id":"cy","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}
+session (7)
+  {"id":"<id 10>","user_id":"ann","expires_at":"<+168h>","token":"<id 11>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 3>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 1>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 8>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 9>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-cy","user_id":"cy","expires_at":"<+200h>","token":"tok-cy","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-dan","user_id":"dan","expires_at":"<+200h>","token":"tok-dan","created_at":"<now>","updated_at":"<now>"}
+verification (0)"
+`;
+
+exports[`E2 the company's own provider, and the teams that its claims name 1`] = `
+"- POST /sign-in/social {"provider":"custom","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/custom?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /sign-in/social {"provider":"custom","callbackURL":"http://localhost:5273/done"}
+  200 {"url":"https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…","redirect":true} -> https://idp.test/authorize?response_type=code&client_id=idp-id&state=…&scope=profile+email&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fauth%2Fcallback%2Fcustom&code_challenge_method=S256&code_challenge=…
+  cookie better-auth.state Max-Age=300 Path=/ HttpOnly SameSite=Lax
+- GET /callback/custom?code=c&state=…
+  302  -> http://localhost:5273/done
+  cookie better-auth.state= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+team_member (0)
+team_member (1)
+  {"id":"<id 1>","team_id":"dev","user_id":"<id 2>","created_at":"<now>"}
+account (3)
+  {"id":"<id 3>","account_id":"idp-5","provider_id":"custom","user_id":"<id 2>","access_token":"idp-access","id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJpZHAtNSIsInJvbGVzIjpbImRldiJdfQ.c2ln","access_token_expires_at":"<+60m>","scope":"","created_at":"<now>","updated_at":"<now>"}
+  {"id":"a-boss","account_id":"1","provider_id":"custom","user_id":"boss","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-google","account_id":"1","provider_id":"google","user_id":"<id 2>","id_token":"eyJhbGciOiJub25lIn0.eyJyb2xlcyI6WyJvcHMiXX0.c2ln","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+team_member (0)
+session (2)
+  {"id":"<id 4>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 5>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"<id 6>","user_id":"<id 2>","expires_at":"<+168h>","token":"<id 7>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}"
+`;
+
+exports[`F1 organizations: made by the instance admin, seen and changed by their own 1`] = `
+"boss POST /organization/create {"name":"Acme","slug":"acme","logo":"l","metadata":{"a":[1,"x"]},"description":"d","reposEnabled":true}
+  200 {"name":"Acme","slug":"acme","logo":"l","createdAt":"<now>","metadata":{"a":[1,"x"]},"description":"d","reposEnabled":true,"tablesEnabled":false,"id":"<id 1>","members":[{"organizationId":"<id 1>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 2>"}]}
+organization (1)
+  {"id":"<id 1>","name":"Acme","description":"d","created_at":"<now>","slug":"acme","logo":"l","metadata":"{\\"a\\":[1,\\"x\\"]}","repos_enabled":true,"ai_enabled":false,"ai_default_token_limit":1024,"ai_default_character_limit":4000,"trash_retention_days":30,"tables_enabled":false,"default_resource_privilege":"manage"}
+organization_role (3)
+  {"id":"<id 3>","organization_id":"<id 1>","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 4>","organization_id":"<id 1>","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 5>","organization_id":"<id 1>","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+organization_member (1)
+  {"id":"<id 2>","organization_id":"<id 1>","role":"owner","joined_at":"<now>","user_id":"boss"}
+session (1)
+  {"id":"s-boss","user_id":"boss","expires_at":"<+200h>","token":"tok-boss","created_at":"<now>","updated_at":"<now>","active_organization_id":"<id 1>","active_team_id":"<id 6>"}
+ann POST /organization/create {"name":"Ann","slug":"ann"}
+  403 {"message":"You are not allowed to create a new organization","code":"YOU_ARE_NOT_ALLOWED_TO_CREATE_A_NEW_ORGANIZATION"}
+boss POST /organization/create {"name":"Acme","slug":"acme"}
+  400 {"message":"Organization already exists","code":"ORGANIZATION_ALREADY_EXISTS"}
+boss POST /organization/create {"name":"ACME","slug":"ACME"}
+  500 
+boss POST /organization/create {"name":"https://spam.test","slug":"spam"}
+  400 {"message":"Organization name may not contain URLs."}
+boss POST /organization/create {"name":"Beta","slug":"beta"}
+  200 {"name":"Beta","slug":"beta","logo":null,"createdAt":"<now>","description":null,"reposEnabled":false,"tablesEnabled":false,"id":"<id 7>","members":[{"organizationId":"<id 7>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 8>"}]}
+organization_role (6)
+  {"id":"<id 10>","organization_id":"<id 7>","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 11>","organization_id":"<id 7>","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 3>","organization_id":"<id 1>","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 4>","organization_id":"<id 1>","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 5>","organization_id":"<id 1>","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}
+  {"id":"<id 9>","organization_id":"<id 7>","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
+boss POST /organization/create {"name":"Gamma","slug":"gamma"}
+  400 {"message":"This instance runs in single-organization mode and already has an organization"}
+boss POST /organization/check-slug {"slug":"acme"}
+  400 {"message":"Organization slug already taken","code":"ORGANIZATION_SLUG_ALREADY_TAKEN"}
+boss POST /organization/check-slug {"slug":"free"}
+  200 {"status":true}
+boss GET /organization/list
+  200 [{"name":"Acme","slug":"acme","logo":"l","createdAt":"<now>","metadata":"{\\"a\\":[1,\\"x\\"]}","description":"d","reposEnabled":true,"tablesEnabled":false,"id":"<id 1>"},{"name":"Beta","slug":"beta","logo":null,"createdAt":"<now>","metadata":null,"description":null,"reposEnabled":false,"tablesEnabled":false,"id":"<id 7>"}]
+ann GET /organization/list
+  200 []
+boss POST /organization/update {"organizationId":"<id 1>","data":{"name":"Acme 2","tablesEnabled":true,"description":null}}
+  200 {"name":"Acme 2","slug":"acme","logo":"l","createdAt":"<now>","metadata":{"a":[1,"x"]},"description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>"}
+boss POST /organization/update {"organizationId":"<id 1>","data":{"slug":"acme-2","metadata":{"b":null}}}
+  200 {"name":"Acme 2","slug":"acme-2","logo":"l","createdAt":"<now>","metadata":{"b":null},"description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>"}
+boss POST /organization/update {"organizationId":"<id 1>","data":{"slug":"beta"}}
+  400 {"message":"Organization slug already taken","code":"ORGANIZATION_SLUG_ALREADY_TAKEN"}
+ann POST /organization/update {"organizationId":"<id 1>","data":{"name":"Mine"}}
+  400 {"message":"User is not a member of the organization","code":"USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION"}
+ann POST /organization/update {"organizationId":"<id 1>","data":{"slug":"mine"}}
+  403 {"message":"Instance administrator required to change organization slug"}
+ann POST /organization/update {"organizationId":"<id 1>","data":{"logo":"new"}}
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":{"b":null},"description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>"}
+ben POST /organization/update {"organizationId":"<id 1>","data":{"logo":"no"}}
+  403 {"message":"You are not allowed to update this organization","code":"YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_ORGANIZATION"}
+ann POST /organization/set-active {"organizationId":"<id 1>"}
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":"{\\"b\\":null}","description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>"}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+eve POST /organization/set-active {"organizationId":"<id 1>"}
+  403 {"message":"User is not a member of the organization","code":"USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION"}
+session (2)
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>","active_organization_id":"<id 1>"}
+  {"id":"s-eve","user_id":"eve","expires_at":"<+200h>","token":"tok-eve","created_at":"<now>","updated_at":"<now>"}
+ann GET /organization/get-full-organization
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":"{\\"b\\":null}","description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>","invitations":[],"members":[{"organizationId":"<id 1>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 2>","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}],"teams":[{"name":"Acme","memberCount":1,"organizationId":"<id 1>","createdAt":"<now>","updatedAt":"<now>","icon":null,"parentTeamId":null,"id":"<id 6>"}]}
+ann GET /organization/get-full-organization?organizationId=<id 1>
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":"{\\"b\\":null}","description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>","invitations":[],"members":[{"organizationId":"<id 1>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 2>","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}],"teams":[{"name":"Acme","memberCount":1,"organizationId":"<id 1>","createdAt":"<now>","updatedAt":"<now>","icon":null,"parentTeamId":null,"id":"<id 6>"}]}
+ann GET /organization/get-full-organization?organizationSlug=acme-2
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":"{\\"b\\":null}","description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>","invitations":[],"members":[{"organizationId":"<id 1>","userId":"boss","role":"owner","createdAt":"<now>","id":"<id 2>","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"<id 1>","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}],"teams":[{"name":"Acme","memberCount":1,"organizationId":"<id 1>","createdAt":"<now>","updatedAt":"<now>","icon":null,"parentTeamId":null,"id":"<id 6>"}]}
+eve GET /organization/get-full-organization?organizationId=<id 1>
+  403 {"message":"User is not a member of the organization","code":"USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION"}
+ann POST /organization/set-active {"organizationId":null}
+  200 null
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+ann GET /organization/get-full-organization
+  200 null
+ann POST /organization/delete {"organizationId":"<id 1>"}
+  403 {"message":"You are not allowed to delete this organization","code":"YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_ORGANIZATION"}
+boss POST /organization/delete {"organizationId":"<id 1>"}
+  200 {"name":"Acme 2","slug":"acme-2","logo":"new","createdAt":"<now>","metadata":"{\\"b\\":null}","description":null,"reposEnabled":true,"tablesEnabled":true,"id":"<id 1>"}
+organization (1)
+  {"id":"<id 7>","name":"Beta","created_at":"<now>","slug":"beta","repos_enabled":false,"ai_enabled":false,"ai_default_token_limit":1024,"ai_default_character_limit":4000,"trash_retention_days":30,"tables_enabled":false,"default_resource_privilege":"manage"}
+organization_member (1)
+  {"id":"<id 8>","organization_id":"<id 7>","role":"owner","joined_at":"<now>","user_id":"boss"}"
+`;
+
+exports[`F2 members: listed as asked, their roles, and out 1`] = `
+"ann GET /organization/list-members?organizationId=o
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":4}
+ann GET /organization/list-members?organizationId=o&limit=2
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}}],"total":4}
+ann GET /organization/list-members?organizationId=o&limit=2&offset=3
+  200 {"members":[{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":4}
+ann GET /organization/list-members?organizationId=o&sortBy=createdAt&sortDirection=desc
+  200 {"members":[{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}},{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}}],"total":4}
+ann GET /organization/list-members?organizationId=o&sortBy=createdAt&sortDirection=asc&limit=2&offset=1
+  200 {"members":[{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}],"total":4}
+ann GET /organization/list-members?organizationId=o&sortBy=role
+  200 {"members":[{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":4}
+ann GET /organization/list-members?organizationId=o&sortBy=nothing
+  500 
+ann GET /organization/list-members?organizationId=o&filterField=role&filterValue=member
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}],"total":1}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=ne&filterValue=member
+  200 {"members":[{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":3}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=in&filterValue=member&filterValue=owner
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}}],"total":2}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=not_in&filterValue=member&filterValue=owner
+  200 {"members":[{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":2}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=contains&filterValue=m
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}}],"total":2}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=starts_with&filterValue=%25
+  200 {"members":[],"total":0}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=ends_with&filterValue=er
+  200 {"members":[{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":3}
+ann GET /organization/list-members?organizationId=o&filterField=role&filterOperator=gt&filterValue=member&sortBy=role
+  200 {"members":[{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:01.000Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}],"total":2}
+ann GET /organization/list-members?organizationId=o&filterField=userId&filterValue=eve
+  200 {"members":[],"total":0}
+ann GET /organization/list-members?organizationId=o&filterField=nothing&filterValue=x
+  500 
+eve GET /organization/list-members?organizationId=o
+  403 {"message":"You are not a member of this organization","code":"YOU_ARE_NOT_A_MEMBER_OF_THIS_ORGANIZATION"}
+ann GET /organization/get-active-member
+  400 {"message":"No active organization","code":"NO_ACTIVE_ORGANIZATION"}
+ann GET /organization/get-active-member
+  200 {"organizationId":"o","userId":"ann","role":"admin","createdAt":"2020-01-02T03:04:02.000Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}}
+ann GET /organization/get-active-member-role
+  200 {"role":"admin"}
+ann GET /organization/get-active-member-role?userId=ben&organizationId=o
+  200 {"role":"member"}
+ann POST /organization/has-permission {"permissions":{"board":["create"]}}
+  200 {"error":null,"success":true}
+cy POST /organization/has-permission {"permissions":{"board":["create"]}}
+  200 {"error":null,"success":false}
+ann POST /organization/has-permission {"permissions":{"organization":["delete"]}}
+  200 {"error":null,"success":false}
+ann POST /organization/update-member-role {"organizationId":"o","memberId":"m-ben","role":"viewer"}
+  200 {"organizationId":"o","userId":"ben","role":"viewer","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben"}
+ann POST /organization/update-member-role {"organizationId":"o","memberId":"m-ben","role":["viewer","member"]}
+  200 {"organizationId":"o","userId":"ben","role":"viewer,member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben"}
+ann POST /organization/update-member-role {"organizationId":"o","memberId":"m-ben","role":"nothing"}
+  400 {"code":"ROLE_NOT_FOUND","message":"ROLE_NOT_FOUND: nothing"}
+ann POST /organization/update-member-role {"organizationId":"o","memberId":"m-ben","role":"owner"}
+  403 {"message":"You are not allowed to update this member","code":"YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER"}
+cy POST /organization/update-member-role {"organizationId":"o","memberId":"m-ben","role":"admin"}
+  403 {"message":"You are not allowed to update this member","code":"YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER"}
+ann POST /organization/update-member-role {"organizationId":"o","memberId":"m-eve","role":"member"}
+  403 {"message":"You are not allowed to update this member","code":"YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER"}
+boss POST /organization/update-member-role {"organizationId":"o","memberId":"m-boss","role":"member"}
+  400 {"message":"You cannot leave the organization without an owner","code":"YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER"}
+cy POST /organization/remove-member {"organizationId":"o","memberIdOrEmail":"m-ben"}
+  401 {"message":"You are not allowed to delete this member","code":"YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_MEMBER"}
+ann POST /organization/remove-member {"organizationId":"o","memberIdOrEmail":"m-boss"}
+  400 {"message":"You cannot leave the organization as the only owner","code":"YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER"}
+ann POST /organization/remove-member {"organizationId":"o","memberIdOrEmail":"BEN@sql8.test"}
+  200 {"member":{"organizationId":"o","userId":"ben","role":"viewer,member","createdAt":"2020-01-02T03:04:03.000Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}}}
+ann POST /organization/remove-member {"organizationId":"o","memberIdOrEmail":"m-eve"}
+  400 {"message":"You cannot leave the organization as the only owner","code":"YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER"}
+cy POST /organization/leave {"organizationId":"o"}
+  200 {"organizationId":"o","userId":"cy","role":"viewer","createdAt":"2020-01-02T03:04:04.000Z","id":"m-cy","user":{"id":"cy","name":"Name cy","email":"cy@sql8.test","image":"pic"}}
+boss POST /organization/leave {"organizationId":"o"}
+  400 {"message":"You cannot leave the organization as the only owner","code":"YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER"}
+organization_member (3)
+  {"id":"m-ann","organization_id":"o","role":"admin","joined_at":"2020-01-02T03:04:02","user_id":"ann"}
+  {"id":"m-boss","organization_id":"o","role":"owner","joined_at":"2020-01-02T03:04:01","user_id":"boss"}
+  {"id":"m-eve","organization_id":"p","role":"owner","joined_at":"2020-01-02T03:04:05","user_id":"eve"}
+session (1)
+  {"id":"s-cy","user_id":"cy","expires_at":"<+200h>","token":"tok-cy","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`F3 roles of an organization 1`] = `
+"boss POST /organization/create-role {"organizationId":"o","role":"Tester","permission":{"task":["create","read"]}}
+  200 {"success":true,"roleData":{"organizationId":"o","role":"tester","permission":{"task":["create","read"]},"createdAt":"<now>","updatedAt":"<+7h>","id":"<id 1>"},"statements":{"task":["create","read"]}}
+boss POST /organization/create-role {"organizationId":"o","role":"tester","permission":{"task":["read"]}}
+  400 {"message":"That role name is already taken","code":"ROLE_NAME_IS_ALREADY_TAKEN"}
+ben POST /organization/create-role {"organizationId":"o","role":"mine","permission":{"task":["read"]}}
+  403 {"message":"You are not allowed to create a role","code":"YOU_ARE_NOT_ALLOWED_TO_CREATE_A_ROLE"}
+boss POST /organization/update-role {"organizationId":"o","roleName":"tester","data":{"permission":{"task":["read"]}}}
+  200 {"success":true,"roleData":{"organizationId":"o","role":"tester","permission":{"task":["read"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 1>"}}
+organization_role (1)
+  {"id":"<id 1>","organization_id":"o","role":"tester","permission":"{\\"task\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}
+boss POST /organization/update-role {"organizationId":"o","roleName":"tester","data":{"roleName":"checker"}}
+  200 {"success":true,"roleData":{"organizationId":"o","role":"checker","permission":{"task":["read"]},"createdAt":"<now>","updatedAt":"<now>","id":"<id 1>"}}
+organization_member (2)
+  {"id":"m-ben","organization_id":"o","role":"viewer,tester","joined_at":"2020-01-02T03:04:05.678","user_id":"ben"}
+  {"id":"m-boss","organization_id":"o","role":"owner","joined_at":"2020-01-02T03:04:05.678","user_id":"boss"}
+boss GET /organization/list-roles?organizationId=o
+  200 [{"organizationId":"o","role":"viewer","permission":{"organization":["read"],"member":[],"invitation":[],"team":[],"ac":["read"],"board":["read"],"project":["read"],"task":["read"],"label":["read"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 2>"},{"organizationId":"o","role":"member","permission":{"organization":["read"],"member":[],"invitation":[],"team":[],"ac":["read"],"board":["create","read"],"project":["create","read"],"task":["create","read","update"],"label":["create","read","update","delete"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 3>"},{"organizationId":"o","role":"admin","permission":{"organization":["read","update","manage_settings","manage_connections","manage_members"],"invitation":["create","cancel"],"member":["create","update","delete"],"team":["create","update","delete"],"ac":["create","read","update","delete"],"board":["create","read","update","delete","share"],"project":["create","read","update","delete","share"],"task":["create","read","update","delete","assign"],"label":["create","read","update","delete"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 4>"},{"organizationId":"o","role":"checker","permission":{"task":["read"]},"createdAt":"<now>","updatedAt":"<now>","id":"<id 1>"}]
+boss GET /organization/get-role?organizationId=o&roleName=checker
+  200 {"organizationId":"o","role":"checker","permission":{"task":["read"]},"createdAt":"<now>","updatedAt":"<now>","id":"<id 1>"}
+ben GET /organization/list-roles?organizationId=o
+  200 [{"organizationId":"o","role":"viewer","permission":{"organization":["read"],"member":[],"invitation":[],"team":[],"ac":["read"],"board":["read"],"project":["read"],"task":["read"],"label":["read"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 2>"},{"organizationId":"o","role":"member","permission":{"organization":["read"],"member":[],"invitation":[],"team":[],"ac":["read"],"board":["create","read"],"project":["create","read"],"task":["create","read","update"],"label":["create","read","update","delete"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 3>"},{"organizationId":"o","role":"admin","permission":{"organization":["read","update","manage_settings","manage_connections","manage_members"],"invitation":["create","cancel"],"member":["create","update","delete"],"team":["create","update","delete"],"ac":["create","read","update","delete"],"board":["create","read","update","delete","share"],"project":["create","read","update","delete","share"],"task":["create","read","update","delete","assign"],"label":["create","read","update","delete"]},"createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","id":"<id 4>"},{"organizationId":"o","role":"checker","permission":{"task":["read"]},"createdAt":"<now>","updatedAt":"<now>","id":"<id 1>"}]
+boss POST /organization/delete-role {"organizationId":"o","roleName":"checker"}
+  200 {"success":true}
+boss POST /organization/delete-role {"organizationId":"o","roleName":"checker"}
+  400 {"message":"Role not found","code":"ROLE_NOT_FOUND"}
+ben POST /organization/delete-role {"organizationId":"o","roleName":"viewer"}
+  403 {"message":"You are not allowed to delete a role","code":"YOU_ARE_NOT_ALLOWED_TO_DELETE_A_ROLE"}
+organization_role (3)
+  {"id":"<id 2>","organization_id":"o","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 3>","organization_id":"o","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"<id 4>","organization_id":"o","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}"
+`;
+
+exports[`F4 teams and who is in them 1`] = `
+"boss POST /organization/create-team {"name":"Core","organizationId":"o","icon":"rocket"}
+  200 {"name":"Core","organizationId":"o","createdAt":"<now>","updatedAt":"<now>","icon":"rocket","parentTeamId":null,"id":"<id 1>"}
+team (2)
+  {"id":"<id 1>","name":"Core","organization_id":"o","created_at":"<now>","updated_at":"<now>","source":"kaneo","icon":"rocket","member_count":0}
+  {"id":"old","name":"Old","organization_id":"o","created_at":"2020-01-02T03:04:05.678","source":"kaneo","member_count":0}
+ben POST /organization/create-team {"name":"No","organizationId":"o"}
+  403 {"message":"You are not allowed to create teams in this organization","code":"YOU_ARE_NOT_ALLOWED_TO_CREATE_TEAMS_IN_THIS_ORGANIZATION"}
+boss POST /organization/update-team {"teamId":"<id 1>","data":{"name":"Kernel","icon":"🦀","parentTeamId":"old","memberCount":9}}
+  200 {"name":"Kernel","organizationId":"o","createdAt":"<now>","updatedAt":"<now>","icon":"🦀","parentTeamId":null,"id":"<id 1>"}
+boss POST /organization/update-team {"teamId":"old","data":{"icon":"x"}}
+  200 {"name":"Old","organizationId":"o","createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","icon":"x","parentTeamId":null,"id":"old"}
+ann GET /organization/list-teams?organizationId=o
+  200 [{"name":"Old","organizationId":"o","createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","icon":"x","parentTeamId":null,"id":"old"},{"name":"Kernel","organizationId":"o","createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","icon":"🦀","parentTeamId":null,"id":"<id 1>"}]
+boss POST /organization/add-team-member {"teamId":"<id 1>","userId":"ben"}
+  200 {"teamId":"<id 1>","userId":"ben","createdAt":"<now>","id":"<id 2>"}
+boss POST /organization/add-team-member {"teamId":"<id 1>","userId":"ben"}
+  200 {"teamId":"<id 1>","userId":"ben","createdAt":"<now>","id":"<id 2>"}
+boss POST /organization/add-team-member {"teamId":"<id 1>","userId":"ann"}
+  200 {"teamId":"<id 1>","userId":"ann","createdAt":"<now>","id":"<id 3>"}
+boss POST /organization/add-team-member {"teamId":"<id 1>","userId":"eve"}
+  400 {"message":"User is not a member of the organization","code":"USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION"}
+boss POST /organization/add-team-member {"teamId":"old","userId":"ben"}
+  200 {"teamId":"old","userId":"ben","createdAt":"<now>","id":"<id 4>"}
+ben POST /organization/add-team-member {"teamId":"<id 1>","userId":"boss"}
+  403 {"message":"You are not allowed to create a new member","code":"YOU_ARE_NOT_ALLOWED_TO_CREATE_A_NEW_TEAM_MEMBER"}
+team (2)
+  {"id":"<id 1>","name":"Kernel","organization_id":"o","created_at":"<now>","updated_at":"<now>","source":"kaneo","icon":"🦀","member_count":2}
+  {"id":"old","name":"Old","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","icon":"x","member_count":2}
+team_member (4)
+  {"id":"<id 2>","team_id":"<id 1>","user_id":"ben","created_at":"<now>","membership_key":"<id 5>"}
+  {"id":"<id 3>","team_id":"<id 1>","user_id":"ann","created_at":"<now>","membership_key":"<id 6>"}
+  {"id":"<id 4>","team_id":"old","user_id":"ben","created_at":"<now>","membership_key":"<id 7>"}
+  {"id":"tm-ann","team_id":"old","user_id":"ann","created_at":"2020-01-02T03:04:05.678"}
+ben GET /organization/list-team-members?teamId=<id 1>
+  200 [{"teamId":"<id 1>","userId":"ben","createdAt":"<now>","id":"<id 2>"},{"teamId":"<id 1>","userId":"ann","createdAt":"<now>","id":"<id 3>"}]
+eve GET /organization/list-team-members?teamId=<id 1>
+  400 {"message":"User is not a member of the team","code":"USER_IS_NOT_A_MEMBER_OF_THE_TEAM"}
+ben GET /organization/list-user-teams
+  200 [{"name":"Kernel","organizationId":"o","createdAt":"<now>","updatedAt":"<now>","icon":"🦀","parentTeamId":null,"id":"<id 1>"},{"name":"Old","organizationId":"o","createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","icon":"x","parentTeamId":null,"id":"old"}]
+ben POST /organization/set-active-team {"teamId":"<id 1>"}
+  200 {"name":"Kernel","organizationId":"o","createdAt":"<now>","updatedAt":"<now>","icon":"🦀","parentTeamId":null,"id":"<id 1>"}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+eve POST /organization/set-active-team {"teamId":"<id 1>"}
+  403 {"message":"User is not a member of the team","code":"USER_IS_NOT_A_MEMBER_OF_THE_TEAM"}
+session (1)
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>","active_organization_id":"o","active_team_id":"<id 1>"}
+boss GET /organization/get-full-organization?organizationId=o
+  200 {"name":"O","slug":"o","logo":null,"createdAt":"2020-01-02T03:04:05.678Z","metadata":null,"description":null,"reposEnabled":false,"tablesEnabled":false,"id":"o","invitations":[],"members":[{"organizationId":"o","userId":"boss","role":"owner","createdAt":"2020-01-02T03:04:05.678Z","id":"m-boss","user":{"id":"boss","name":"Name boss","email":"boss@sql8.test","image":null}},{"organizationId":"o","userId":"ben","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ben","user":{"id":"ben","name":"Name ben","email":"ben@sql8.test","image":null}},{"organizationId":"o","userId":"ann","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ann","user":{"id":"ann","name":"Name ann","email":"ann@sql8.test","image":null}}],"teams":[{"name":"Old","memberCount":2,"organizationId":"o","createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"<now>","icon":"x","parentTeamId":null,"id":"old"},{"name":"Kernel","memberCount":2,"organizationId":"o","createdAt":"<now>","updatedAt":"<now>","icon":"🦀","parentTeamId":null,"id":"<id 1>"}]}
+boss POST /organization/remove-team-member {"teamId":"<id 1>","userId":"ben"}
+  200 {"message":"Team member removed successfully."}
+boss POST /organization/remove-team-member {"teamId":"<id 1>","userId":"ben"}
+  400 {"message":"User is not a member of the team","code":"USER_IS_NOT_A_MEMBER_OF_THE_TEAM"}
+team (2)
+  {"id":"<id 1>","name":"Kernel","organization_id":"o","created_at":"<now>","updated_at":"<now>","source":"kaneo","icon":"🦀","member_count":1}
+  {"id":"old","name":"Old","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","icon":"x","member_count":2}
+boss POST /organization/remove-member {"organizationId":"o","memberIdOrEmail":"m-ann"}
+  200 {"member":{"organizationId":"o","userId":"ann","role":"member","createdAt":"2020-01-02T03:04:05.678Z","id":"m-ann"}}
+team (2)
+  {"id":"<id 1>","name":"Kernel","organization_id":"o","created_at":"<now>","updated_at":"<now>","source":"kaneo","icon":"🦀","member_count":0}
+  {"id":"old","name":"Old","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","icon":"x","member_count":1}
+team_member (1)
+  {"id":"<id 4>","team_id":"old","user_id":"ben","created_at":"<now>","membership_key":"<id 7>"}
+boss POST /organization/remove-team {"teamId":"<id 1>","organizationId":"o"}
+  200 {"message":"Team removed successfully."}
+boss POST /organization/remove-team {"teamId":"old","organizationId":"o"}
+  400 {"message":"Unable to remove last team","code":"UNABLE_TO_REMOVE_LAST_TEAM"}
+team (1)
+  {"id":"old","name":"Old","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","icon":"x","member_count":1}"
+`;
+
+exports[`G1 invitations: sent, seen, taken, refused and withdrawn 1`] = `
+"boss POST /organization/invite-member {"organizationId":"o","email":"ANN@sql8.test","role":"member","teamId":["t","u"]}
+  200 {"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>"}
+  mail ann@sql8.test Name boss invited you to join O on Kaneo true
+invitation (1)
+  {"id":"<id 1>","organization_id":"o","email":"ann@sql8.test","role":"member","team_id":"t,u","status":"pending","expires_at":"<+48h>","inviter_id":"boss","created_at":"<now>"}
+boss POST /organization/invite-member {"organizationId":"o","email":"ann@sql8.test","role":"member"}
+  400 {"message":"User is already invited to this organization","code":"USER_IS_ALREADY_INVITED_TO_THIS_ORGANIZATION"}
+boss POST /organization/invite-member {"organizationId":"o","email":"ann@sql8.test","role":"member","resend":true}
+  200 {"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>"}
+  mail ann@sql8.test Name boss invited you to join O on Kaneo true
+boss POST /organization/invite-member {"organizationId":"o","email":"ben@sql8.test","role":"member"}
+  400 {"message":"User is already a member of this organization","code":"USER_IS_ALREADY_A_MEMBER_OF_THIS_ORGANIZATION"}
+boss POST /organization/invite-member {"organizationId":"o","email":"x@sql8.test","role":"nothing"}
+  400 {"message":"ROLE_NOT_FOUND: nothing"}
+ben POST /organization/invite-member {"organizationId":"o","email":"x@sql8.test","role":"member"}
+  403 {"message":"You are not allowed to invite users to this organization","code":"YOU_ARE_NOT_ALLOWED_TO_INVITE_USERS_TO_THIS_ORGANIZATION"}
+boss POST /organization/invite-member {"organizationId":"o","email":"cy@sql8.test","role":["viewer","member"]}
+  200 {"organizationId":"o","email":"cy@sql8.test","role":"viewer,member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 2>"}
+  mail cy@sql8.test Name boss invited you to join O on Kaneo true
+boss POST /organization/invite-member {"organizationId":"o","email":"eve@sql8.test","role":"member"}
+  200 {"organizationId":"o","email":"eve@sql8.test","role":"member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 3>"}
+  mail eve@sql8.test Name boss invited you to join O on Kaneo true
+boss POST /organization/invite-member {"organizationId":"o","email":"late@sql8.test","role":"member"}
+  200 {"organizationId":"o","email":"late@sql8.test","role":"member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 4>"}
+  mail late@sql8.test Name boss invited you to join O on Kaneo true
+ann GET /organization/get-invitation?id=<id 1>
+  200 {"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>","organizationName":"O","organizationSlug":"o","inviterEmail":"boss@sql8.test"}
+eve GET /organization/get-invitation?id=<id 1>
+  403 {"message":"You are not the recipient of the invitation","code":"YOU_ARE_NOT_THE_RECIPIENT_OF_THE_INVITATION"}
+ann GET /organization/list-user-invitations
+  200 [{"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>","organizationName":"O"}]
+boss GET /organization/list-invitations?organizationId=o
+  200 [{"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>"},{"organizationId":"o","email":"cy@sql8.test","role":"viewer,member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 2>"},{"organizationId":"o","email":"eve@sql8.test","role":"member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 3>"},{"organizationId":"o","email":"late@sql8.test","role":"member","teamId":null,"status":"pending","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 4>"}]
+eve GET /organization/list-invitations?organizationId=o
+  403 {"message":"You are not a member of this organization"}
+eve POST /organization/accept-invitation {"invitationId":"<id 1>"}
+  403 {"message":"You are not the recipient of the invitation","code":"YOU_ARE_NOT_THE_RECIPIENT_OF_THE_INVITATION"}
+ann POST /organization/accept-invitation {"invitationId":"<id 1>"}
+  200 {"invitation":{"organizationId":"o","email":"ann@sql8.test","role":"member","teamId":"t,u","status":"accepted","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 1>"},"member":{"organizationId":"o","userId":"ann","role":"member","createdAt":"<now>","id":"<id 5>"}}
+ann POST /organization/accept-invitation {"invitationId":"<id 1>"}
+  400 {"message":"Invitation not found","code":"INVITATION_NOT_FOUND"}
+cy POST /organization/reject-invitation {"invitationId":"<id 2>"}
+  200 {"invitation":{"organizationId":"o","email":"cy@sql8.test","role":"viewer,member","teamId":null,"status":"rejected","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 2>"},"member":null}
+cy POST /organization/accept-invitation {"invitationId":"<id 2>"}
+  400 {"message":"Invitation not found","code":"INVITATION_NOT_FOUND"}
+ben POST /organization/cancel-invitation {"invitationId":"<id 3>"}
+  403 {"message":"You are not allowed to cancel this invitation","code":"YOU_ARE_NOT_ALLOWED_TO_CANCEL_THIS_INVITATION"}
+boss POST /organization/cancel-invitation {"invitationId":"<id 3>"}
+  200 {"organizationId":"o","email":"eve@sql8.test","role":"member","teamId":null,"status":"canceled","expiresAt":"<+48h>","createdAt":"<now>","inviterId":"boss","id":"<id 3>"}
+eve POST /organization/accept-invitation {"invitationId":"<id 3>"}
+  400 {"message":"Invitation not found","code":"INVITATION_NOT_FOUND"}
+eve POST /organization/accept-invitation {"invitationId":"<id 4>"}
+  400 {"message":"Invitation not found","code":"INVITATION_NOT_FOUND"}
+eve GET /organization/list-user-invitations
+  200 [{"organizationId":"o","email":"eve@sql8.test","role":"member","teamId":null,"status":"pending","expiresAt":"<-60m>","createdAt":"<now>","inviterId":"boss","id":"<id 4>","organizationName":"O"}]
+invitation (4)
+  {"id":"<id 1>","organization_id":"o","email":"ann@sql8.test","role":"member","team_id":"t,u","status":"accepted","expires_at":"<+48h>","inviter_id":"boss","created_at":"<now>"}
+  {"id":"<id 2>","organization_id":"o","email":"cy@sql8.test","role":"viewer,member","status":"rejected","expires_at":"<+48h>","inviter_id":"boss","created_at":"<now>"}
+  {"id":"<id 3>","organization_id":"o","email":"eve@sql8.test","role":"member","status":"canceled","expires_at":"<+48h>","inviter_id":"boss","created_at":"<now>"}
+  {"id":"<id 4>","organization_id":"o","email":"eve@sql8.test","role":"member","status":"pending","expires_at":"<-60m>","inviter_id":"boss","created_at":"<now>"}
+organization_member (3)
+  {"id":"<id 5>","organization_id":"o","role":"member","joined_at":"<now>","user_id":"ann"}
+  {"id":"m-ben","organization_id":"o","role":"member","joined_at":"2020-01-02T03:04:05.678","user_id":"ben"}
+  {"id":"m-boss","organization_id":"o","role":"owner","joined_at":"2020-01-02T03:04:05.678","user_id":"boss"}
+team (2)
+  {"id":"t","name":"T","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","member_count":1}
+  {"id":"u","name":"U","organization_id":"o","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","source":"kaneo","member_count":1}
+team_member (2)
+  {"id":"<id 6>","team_id":"t","user_id":"ann","created_at":"<now>","membership_key":"<id 7>"}
+  {"id":"<id 8>","team_id":"u","user_id":"ann","created_at":"<now>","membership_key":"<id 9>"}
+session (2)
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>","active_organization_id":"o"}
+  {"id":"s-cy","user_id":"cy","expires_at":"<+200h>","token":"tok-cy","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`H1 API keys: made, listed, changed, used and taken back 1`] = `
+"ann POST /api-key/create {"name":"ci","prefix":"kaneo_","expiresIn":604800}
+  200 {"configId":"default","name":"ci","start":"kaneo_","referenceId":"ann","prefix":"kaneo_","key":"<id 1>","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":"<+168h>","createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 2>"}
+ann POST /api-key/create {"name":"plain"}
+  200 {"configId":"default","name":"plain","start":"<start>","referenceId":"ann","prefix":null,"key":"<id 3>","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":null,"createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 4>"}
+ann POST /api-key/create {"name":"no","expiresIn":1}
+  400 {"message":"The expiresIn is smaller than the predefined minimum value.","code":"EXPIRES_IN_IS_TOO_SMALL"}
+ann POST /api-key/create {"name":"no","permissions":{"task":["read"]}}
+  400 {"message":"The property you're trying to set can only be set from the server auth instance only.","code":"SERVER_ONLY_PROPERTY"}
+ann POST /api-key/create {"name":"no","metadata":{"a":1}}
+  400 {"message":"Metadata is disabled.","code":"METADATA_DISABLED"}
+apikey (2)
+  {"id":"<id 2>","name":"ci","start":"kaneo_","prefix":"kaneo_","key":"<id 5>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":60000,"rate_limit_max":100,"request_count":0,"expires_at":"<+168h>","created_at":"<now>","updated_at":"<now>","metadata":"null","config_id":"default","reference_id":"ann"}
+  {"id":"<id 4>","name":"plain","start":"<start>","key":"<id 6>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":60000,"rate_limit_max":100,"request_count":0,"created_at":"<now>","updated_at":"<now>","metadata":"null","config_id":"default","reference_id":"ann"}
+ann GET /api-key/get?id=<id 2>
+  200 {"configId":"default","name":"ci","start":"kaneo_","referenceId":"ann","prefix":"kaneo_","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":"<+168h>","createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 2>"}
+ben GET /api-key/get?id=<id 2>
+  404 {"message":"API Key not found","code":"KEY_NOT_FOUND"}
+ann GET /api-key/list
+  200 {"apiKeys":[{"configId":"default","name":"ci","start":"kaneo_","referenceId":"ann","prefix":"kaneo_","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":"<+168h>","createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 2>"},{"configId":"default","name":"plain","start":"<start>","referenceId":"ann","prefix":null,"refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":null,"createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 4>"}],"total":2}
+ann GET /api-key/list?limit=1&offset=1&sortBy=name&sortDirection=desc
+  200 {"apiKeys":[{"configId":"default","name":"ci","start":"kaneo_","referenceId":"ann","prefix":"kaneo_","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":"<+168h>","createdAt":"<now>","updatedAt":"<now>","permissions":null,"metadata":null,"id":"<id 2>"}],"total":2,"limit":1,"offset":1}
+ben GET /api-key/list
+  200 {"apiKeys":[],"total":0}
+ann POST /api-key/update {"keyId":"<id 2>","name":"CI"}
+  200 {"configId":"default","name":"CI","start":"kaneo_","referenceId":"ann","prefix":"kaneo_","refillInterval":null,"refillAmount":null,"lastRefillAt":null,"enabled":true,"rateLimitEnabled":true,"rateLimitTimeWindow":60000,"rateLimitMax":100,"requestCount":0,"remaining":null,"lastRequest":null,"expiresAt":"<+168h>","createdAt":"<now>","updatedAt":"2020-01-02T03:04:05.678Z","permissions":null,"metadata":null,"id":"<id 2>"}
+ben POST /api-key/update {"keyId":"<id 2>","name":"mine"}
+  404 {"message":"API Key not found","code":"KEY_NOT_FOUND"}
+apikey (1)
+  {"id":"<id 2>","name":"CI","start":"kaneo_","prefix":"kaneo_","key":"<id 5>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":60000,"rate_limit_max":100,"request_count":0,"expires_at":"<+168h>","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678","metadata":"null","config_id":"default","reference_id":"ann"}
+- GET /organization/list
+  200 []
+apikey (1)
+  {"id":"k-old","key":"<id 7>","refill_interval":3600000,"refill_amount":2,"last_refill_at":"<-30m>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":600000,"rate_limit_max":3,"request_count":2,"remaining":1,"last_request":"<now>","expires_at":"<+60m>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","permissions":"{\\"task\\":[\\"read\\"]}","metadata":"{\\"type\\":\\"agent\\"}","config_id":"default","reference_id":"ben"}
+- GET /get-session
+  200 {"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"id":"k-old","token":"<id 8>","userId":"ben","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+60m>"}}
+- GET /get-session
+  429 {"message":"API Key has reached its usage limit","code":"USAGE_EXCEEDED"}
+apikey (1)
+  {"id":"k-old","key":"<id 7>","refill_interval":3600000,"refill_amount":2,"last_refill_at":"<-30m>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":600000,"rate_limit_max":3,"request_count":3,"remaining":0,"last_request":"<now>","expires_at":"<+60m>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","permissions":"{\\"task\\":[\\"read\\"]}","metadata":"{\\"type\\":\\"agent\\"}","config_id":"default","reference_id":"ben"}
+- GET /get-session
+  200 {"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"id":"k-old","token":"<id 8>","userId":"ben","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+60m>"}}
+apikey (1)
+  {"id":"k-old","key":"<id 7>","refill_interval":3600000,"refill_amount":2,"last_refill_at":"<now>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":600000,"rate_limit_max":3,"request_count":1,"remaining":1,"last_request":"<now>","expires_at":"<+60m>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","permissions":"{\\"task\\":[\\"read\\"]}","metadata":"{\\"type\\":\\"agent\\"}","config_id":"default","reference_id":"ben"}
+- GET /get-session
+  403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
+- GET /get-session
+  403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
+- GET /get-session
+  200 {"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"id":"k-old","token":"<id 8>","userId":"ben","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+10m>"}}
+- GET /get-session
+  403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
+- GET /get-session
+  200 {"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},"session":{"id":"<id 2>","token":"<id 1>","userId":"ann","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+168h>"}}
+ben POST /api-key/delete {"keyId":"<id 2>"}
+  404 {"message":"API Key not found","code":"KEY_NOT_FOUND"}
+ann POST /api-key/delete {"keyId":"<id 2>"}
+  200 {"success":true}
+- GET /get-session
+  403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
+apikey (2)
+  {"id":"<id 4>","name":"plain","start":"<start>","key":"<id 6>","enabled":true,"rate_limit_enabled":true,"rate_limit_time_window":60000,"rate_limit_max":100,"request_count":0,"created_at":"<now>","updated_at":"2020-01-02T03:04:05.678","metadata":"null","config_id":"default","reference_id":"ann"}
+  {"id":"k-old","key":"<id 7>","refill_interval":3600000,"refill_amount":2,"last_refill_at":"<now>","enabled":true,"rate_limit_enabled":false,"rate_limit_time_window":600000,"rate_limit_max":3,"request_count":1,"last_request":"<now>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>","permissions":"{\\"task\\":[\\"read\\"]}","metadata":"{\\"type\\":\\"agent\\"}","config_id":"default","reference_id":"ben"}"
+`;
+
+exports[`I1 a device: asks for a code, waits, is let in once or refused 1`] = `
+"- POST /device/code {"client_id":"stranger","scope":"all"}
+  400 {"error":"invalid_client","error_description":"Invalid client ID"}
+- POST /device/code {"client_id":"kaneo-cli","scope":"all"}
+  200 {"device_code":"<id 1>","user_code":"…","verification_uri":"http://localhost:5273/device","verification_uri_complete":"http://localhost:5273/device?user_code=…","expires_in":1800,"interval":5}
+device_code (1)
+  {"id":"<id 2>","device_code":"<id 1>","user_code":"…","expires_at":"<+30m>","status":"pending","polling_interval":5000,"client_id":"kaneo-cli","scope":"all","created_at":"<+7h>","updated_at":"2020-01-02T03:04:05.678"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 1>","client_id":"kaneo-mcp"}
+  400 {"error":"invalid_grant","error_description":"Client ID mismatch"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 1>","client_id":"kaneo-cli"}
+  400 {"error":"authorization_pending","error_description":"Authorization pending"}
+device_code (1)
+  {"id":"<id 2>","device_code":"<id 1>","user_code":"…","expires_at":"<+30m>","status":"pending","last_polled_at":"<now>","polling_interval":5000,"client_id":"kaneo-cli","scope":"all","created_at":"<+7h>","updated_at":"<now>"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 1>","client_id":"kaneo-cli"}
+  400 {"error":"slow_down","error_description":"Polling too frequently"}
+ann GET /device?user_code=…
+  200 {"user_code":"…","status":"pending","client_id":"kaneo-cli","scope":"all"}
+device_code (1)
+  {"id":"<id 2>","device_code":"<id 1>","user_code":"…","user_id":"ann","expires_at":"<+30m>","status":"pending","last_polled_at":"<now>","polling_interval":5000,"client_id":"kaneo-cli","scope":"all","created_at":"<+7h>","updated_at":"<now>"}
+ben POST /device/approve {"userCode":"…"}
+  403 {"error":"access_denied","error_description":"You are not authorized to approve this device authorization"}
+ann POST /device/approve {"userCode":"…"}
+  200 {"success":true}
+ann POST /device/approve {"userCode":"…"}
+  400 {"error":"invalid_request","error_description":"Device code already processed"}
+device_code (1)
+  {"id":"<id 2>","device_code":"<id 1>","user_code":"…","user_id":"ann","expires_at":"<+30m>","status":"approved","last_polled_at":"<now>","polling_interval":5000,"client_id":"kaneo-cli","scope":"all","created_at":"<+7h>","updated_at":"<now>"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 1>","client_id":"kaneo-cli"}
+  200 {"access_token":"<id 3>","token_type":"Bearer","expires_in":604799,"scope":"all"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 1>","client_id":"kaneo-cli"}
+  400 {"error":"invalid_grant","error_description":"Invalid device code"}
+- GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 3>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 4>"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+- POST /device/code {"client_id":"kaneo-cli","scope":"all"}
+  200 {"device_code":"<id 5>","user_code":"…","verification_uri":"http://localhost:5273/device","verification_uri_complete":"http://localhost:5273/device?user_code=…","expires_in":1800,"interval":5}
+ann GET /device?user_code=…
+  200 {"user_code":"…","status":"pending","client_id":"kaneo-cli","scope":"all"}
+ann POST /device/deny {"userCode":"…"}
+  200 {"success":true}
+device_code (1)
+  {"id":"<id 6>","device_code":"<id 5>","user_code":"…","user_id":"ann","expires_at":"<+30m>","status":"denied","polling_interval":5000,"client_id":"kaneo-cli","scope":"all","created_at":"<+7h>","updated_at":"<now>"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 5>","client_id":"kaneo-cli"}
+  400 {"error":"access_denied","error_description":"Access denied"}
+- POST /device/code {"client_id":"kaneo-cli","scope":"all"}
+  200 {"device_code":"<id 7>","user_code":"…","verification_uri":"http://localhost:5273/device","verification_uri_complete":"http://localhost:5273/device?user_code=…","expires_in":1800,"interval":5}
+ann GET /device?user_code=…
+  400 {"error":"expired_token","error_description":"User code has expired"}
+- POST /device/token {"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"<id 7>","client_id":"kaneo-cli"}
+  400 {"error":"expired_token","error_description":"Device code has expired"}
+device_code (0)
+session (3)
+  {"id":"<id 4>","user_id":"ann","expires_at":"<+168h>","token":"<id 3>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-ben","user_id":"ben","expires_at":"<+200h>","token":"tok-ben","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`J1 the instance admin: finds, bans, lets in again, acts for and removes 1`] = `
+"boss GET /admin/list-users?sortBy=createdAt
+  200 {"users":[{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"},{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"Name cy","email":"cy@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-14T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":null,"banned":null,"banReason":null,"banExpires":null,"locale":null,"id":"cy"}],"total":4}
+boss GET /admin/list-users?limit=2&offset=1&sortBy=createdAt&sortDirection=desc
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}],"total":4,"limit":2,"offset":1}
+boss GET /admin/list-users?searchValue=ann
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}],"total":1}
+boss GET /admin/list-users?searchValue=%25&searchField=name
+  200 {"users":[{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}],"total":1}
+boss GET /admin/list-users?searchValue=Name&searchField=name&searchOperator=starts_with&sortBy=email
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"},{"name":"Name cy","email":"cy@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-14T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":null,"banned":null,"banReason":null,"banExpires":null,"locale":null,"id":"cy"}],"total":3}
+boss GET /admin/list-users?searchValue=sql8.test&searchOperator=ends_with&sortBy=name&limit=1
+  200 {"users":[{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}],"total":4,"limit":1}
+boss GET /admin/list-users?filterField=role&filterValue=admin
+  200 {"users":[{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"}],"total":1}
+boss GET /admin/list-users?filterField=role&filterOperator=ne&filterValue=admin
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}],"total":2}
+boss GET /admin/list-users?filterField=banned&filterValue=false&sortBy=email
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"}],"total":3}
+boss GET /admin/list-users?filterField=emailVerified&filterValue=true&sortBy=email&limit=1
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}],"total":4,"limit":1}
+boss GET /admin/list-users?filterField=id&filterOperator=in&filterValue=ann&filterValue=ben&sortBy=email
+  200 {"users":[{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"},{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}],"total":2}
+boss GET /admin/list-users?filterField=nothing&filterValue=1
+  200 {"users":[],"total":0}
+ann GET /admin/list-users?
+  403 {"message":"You are not allowed to list users","code":"YOU_ARE_NOT_ALLOWED_TO_LIST_USERS"}
+boss GET /admin/get-user?id=ann
+  200 {"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}
+boss POST /admin/create-user {"name":"Made","email":"Made@sql8.test","password":"correct horse battery","role":"user","data":{"locale":"de"}}
+  200 {"user":{"name":"Made","email":"made@sql8.test","emailVerified":false,"image":null,"createdAt":"<now>","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":"de","id":"<id 1>"}}
+boss POST /admin/create-user {"name":"Made","email":"made@sql8.test","password":"correct horse battery"}
+  400 {"message":"User already exists. Use another email.","code":"USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL"}
+ann POST /admin/create-user {"name":"No","email":"no@sql8.test","password":"correct horse battery"}
+  403 {"message":"You are not allowed to create users","code":"YOU_ARE_NOT_ALLOWED_TO_CREATE_USERS"}
+"user" (1)
+  {"id":"<id 1>","name":"Made","email":"made@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"<now>","is_anonymous":false,"locale":"de","role":"user","banned":false}
+boss POST /admin/set-role {"userId":"cy","role":"admin"}
+  200 {"user":{"name":"Name cy","email":"cy@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-14T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"admin","banned":null,"banReason":null,"banExpires":null,"locale":null,"id":"cy"}}
+ann POST /admin/set-role {"userId":"ann","role":"admin"}
+  403 {"message":"You are not allowed to change users role","code":"YOU_ARE_NOT_ALLOWED_TO_CHANGE_USERS_ROLE"}
+boss POST /admin/set-role {"userId":"cy","role":"user"}
+  200 {"user":{"name":"Name cy","email":"cy@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-14T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":null,"banReason":null,"banExpires":null,"locale":null,"id":"cy"}}
+boss POST /admin/update-user {"userId":"cy","data":{"name":"Cy"}}
+  200 {"name":"Cy","email":"cy@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-14T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":null,"banReason":null,"banExpires":null,"locale":null,"id":"cy"}
+boss POST /admin/set-user-password {"userId":"ben","newPassword":"new password"}
+  200 {"status":true}
+account (2)
+  {"id":"<id 2>","account_id":"<id 1>","provider_id":"credential","user_id":"<id 1>","password":"<bcrypt>","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-ben","account_id":"ben","provider_id":"credential","user_id":"ben","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>"}
+boss POST /admin/ban-user {"userId":"ben","banReason":"spam","banExpiresIn":3600}
+  200 {"user":{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":true,"banReason":"spam","banExpires":"<+60m>","locale":null,"id":"ben"}}
+boss POST /admin/ban-user {"userId":"boss"}
+  400 {"message":"You cannot ban yourself","code":"YOU_CANNOT_BAN_YOURSELF"}
+"user" (5)
+  {"id":"<id 1>","name":"Made","email":"made@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"locale":"de","role":"user","banned":false}
+  {"id":"ann","name":"Name ann","email":"ann@sql8.test","created_at":"2020-01-13T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"user","banned":false}
+  {"id":"ben","name":"100% _ben_","email":"ben@sql8.test","created_at":"2020-01-12T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":true,"ban_reason":"spam","ban_expires":"<+60m>"}
+  {"id":"boss","name":"Name boss","email":"boss@sql8.test","created_at":"2020-01-11T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"admin","banned":false}
+  {"id":"cy","name":"Cy","email":"cy@sql8.test","created_at":"2020-01-14T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user"}
+session (3)
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-boss","user_id":"boss","expires_at":"<+200h>","token":"tok-boss","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-cy","user_id":"cy","expires_at":"<+200h>","token":"tok-cy","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/email {"email":"ben@sql8.test","password":"new password"}
+  403 {"message":"You have been banned from this application. Please contact support if you believe this is an error.","code":"BANNED_USER"}
+ben GET /get-session
+  200 null
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- POST /sign-in/email {"email":"ben@sql8.test","password":"new password"}
+  200 {"redirect":false,"token":"<id 3>","user":{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":true,"banReason":"spam","banExpires":"<-30m>","locale":null,"id":"ben"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (1)
+  {"id":"ben","name":"100% _ben_","email":"ben@sql8.test","created_at":"2020-01-12T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+boss POST /admin/ban-user {"userId":"ben"}
+  200 {"user":{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":true,"banReason":"No reason","banExpires":null,"locale":null,"id":"ben"}}
+- POST /sign-in/email {"email":"ben@sql8.test","password":"new password"}
+  403 {"message":"You have been banned from this application. Please contact support if you believe this is an error.","code":"BANNED_USER"}
+boss POST /admin/unban-user {"userId":"ben"}
+  200 {"user":{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}}
+- POST /sign-in/email {"email":"ben@sql8.test","password":"new password"}
+  200 {"redirect":false,"token":"<id 4>","user":{"name":"100% _ben_","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-12T03:04:05.678Z","updatedAt":"<now>","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"}}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+"user" (1)
+  {"id":"ben","name":"100% _ben_","email":"ben@sql8.test","created_at":"2020-01-12T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+boss POST /admin/list-user-sessions {"userId":"ben"}
+  200 {"sessions":[{"expiresAt":"<+168h>","token":"<id 4>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ben","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 5>"}]}
+boss POST /admin/revoke-user-session {"sessionToken":"<id 4>"}
+  200 {"success":true}
+boss POST /admin/revoke-user-sessions {"userId":"cy"}
+  200 {"success":true}
+session (2)
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-boss","user_id":"boss","expires_at":"<+200h>","token":"tok-boss","created_at":"<now>","updated_at":"<now>"}
+- POST /sign-in/email {"email":"boss@sql8.test","password":"new password"}
+  200 {"redirect":false,"token":"<id 6>","user":{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.last_used_login_method Max-Age=2592000 Path=/ SameSite=Lax
+- POST /admin/impersonate-user {"userId":"ann"}
+  200 {"session":{"expiresAt":"<+60m>","token":"<id 7>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":"boss","id":"<id 8>"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+  cookie better-auth.session_token= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_data= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.admin_session Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.session_token Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember Path=/ HttpOnly SameSite=Lax
+- GET /get-session
+  200 {"session":{"expiresAt":"<+60m>","token":"<id 7>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"ann","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":"boss","id":"<id 8>"},"user":{"name":"Name ann","email":"ann@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-13T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ann"}}
+session (4)
+  {"id":"<id 8>","user_id":"ann","expires_at":"<+60m>","token":"<id 7>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":"","impersonated_by":"boss"}
+  {"id":"<id 9>","user_id":"boss","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-ann","user_id":"ann","expires_at":"<+200h>","token":"tok-ann","created_at":"<now>","updated_at":"<now>"}
+  {"id":"s-boss","user_id":"boss","expires_at":"<+200h>","token":"tok-boss","created_at":"<now>","updated_at":"<now>"}
+- POST /admin/stop-impersonating {}
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 6>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"boss","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 9>"},"user":{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"}}
+  cookie better-auth.session_token Max-Age=604800 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.dont_remember= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+  cookie better-auth.admin_session= Max-Age=0 Path=/ HttpOnly SameSite=Lax
+- GET /get-session
+  200 {"session":{"expiresAt":"<+168h>","token":"<id 6>","createdAt":"<now>","updatedAt":"<now>","ipAddress":"<ip>","userAgent":"","userId":"boss","activeOrganizationId":null,"activeTeamId":null,"impersonatedBy":null,"id":"<id 9>"},"user":{"name":"Name boss","email":"boss@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-11T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"admin","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"boss"}}
+boss POST /admin/remove-user {"userId":"boss"}
+  400 {"message":"You cannot remove yourself","code":"YOU_CANNOT_REMOVE_YOURSELF"}
+boss POST /admin/remove-user {"userId":"ann"}
+  200 {"success":true}
+boss POST /admin/remove-user {"userId":"ann"}
+  404 {"message":"User not found","code":"USER_NOT_FOUND"}
+"user" (4)
+  {"id":"<id 1>","name":"Made","email":"made@sql8.test","created_at":"<now>","email_verified":false,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"locale":"de","role":"user","banned":false}
+  {"id":"ben","name":"100% _ben_","email":"ben@sql8.test","created_at":"2020-01-12T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user","banned":false}
+  {"id":"boss","name":"Name boss","email":"boss@sql8.test","created_at":"2020-01-11T03:04:05.678","email_verified":true,"updated_at":"2020-01-02T03:04:05.678","is_anonymous":false,"role":"admin","banned":false}
+  {"id":"cy","name":"Cy","email":"cy@sql8.test","created_at":"2020-01-14T03:04:05.678","email_verified":true,"updated_at":"<now>","is_anonymous":false,"role":"user"}
+account (2)
+  {"id":"<id 2>","account_id":"<id 1>","provider_id":"credential","user_id":"<id 1>","password":"<bcrypt>","created_at":"<now>","updated_at":"2020-01-02T03:04:05.678"}
+  {"id":"a-ben","account_id":"boss","provider_id":"credential","user_id":"boss","password":"<bcrypt>","created_at":"2020-01-02T03:04:05.678","updated_at":"<now>"}
+session (2)
+  {"id":"<id 9>","user_id":"boss","expires_at":"<+168h>","token":"<id 6>","created_at":"<now>","updated_at":"<now>","ip_address":"<ip>","user_agent":""}
+  {"id":"s-boss","user_id":"boss","expires_at":"<+200h>","token":"tok-boss","created_at":"<now>","updated_at":"<now>"}"
+`;
+
+exports[`K1 an image: who may see its board sees it, and anybody one of a repo 1`] = `
+{
+  "-": [
+    401,
+    401,
+    401,
+    200,
+    404,
+  ],
+  "ann": [
+    200,
+    404,
+    404,
+    200,
+    404,
+  ],
+  "ben": [
+    200,
+    200,
+    200,
+    200,
+    404,
+  ],
+  "eve": [
+    403,
+    403,
+    403,
+    403,
+    404,
+  ],
+}
+`;
+
+exports[`K2 a board's live connection is for who may see the board 1`] = `
+{
+  "-": [
+    401,
+    401,
+    401,
+  ],
+  "ann": [
+    200,
+    404,
+    401,
+  ],
+  "ben": [
+    200,
+    200,
+    401,
+  ],
+  "eve": [
+    403,
+    403,
+    401,
+  ],
+}
+`;

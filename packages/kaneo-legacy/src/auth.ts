@@ -1,4 +1,5 @@
 import { apiKey } from "@better-auth/api-key";
+import { PgTypes } from "@effect/sql-pg";
 import {
   sendMagicLinkEmail,
   sendOrganizationInvitationEmail,
@@ -12,7 +13,6 @@ import {
 } from "@kaneo/permissions";
 import bcrypt from "bcryptjs";
 import { betterAuth } from "better-auth";
-import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import {
   APIError,
   createAuthMiddleware,
@@ -31,9 +31,13 @@ import {
 } from "better-auth/plugins";
 import type { AccessControl } from "better-auth/plugins/access";
 import type { UserWithAnonymous } from "better-auth/plugins/anonymous";
+import type { BetterAuthPlugin } from "better-auth/types";
 import { config } from "dotenv-mono";
-import { and, count, eq, sql } from "drizzle-orm";
-import db, { schema } from "./database";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { getDatabasePool } from "./database";
+import { runSql } from "./database/effect-sql";
 import { publishEvent } from "./events";
 import { decodeJwtPayload, syncOidcTeams } from "./oidc-team-sync/service";
 import { checkOrganizationName } from "./utils/check-organization-name";
@@ -119,13 +123,25 @@ if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.length < 32) {
 }
 
 async function getUserLocale(email: string) {
-  const [user] = await db
-    .select({ locale: schema.userTable.locale })
-    .from(schema.userTable)
-    .where(eq(schema.userTable.email, email))
-    .limit(1);
+  const [user] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ locale: string | null }>`
+        SELECT locale FROM "user" WHERE email = ${email} LIMIT 1`,
+    ),
+  );
 
   return user?.locale ?? null;
+}
+
+async function countUsers() {
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ count: number }>`SELECT count(*)::int AS count FROM "user"`,
+    ),
+  );
+  return row.count;
 }
 
 function getLocaleKey(locale?: string | null) {
@@ -181,29 +197,53 @@ function getDeviceAuthVerificationUri(): string {
   return `${base}/device`;
 }
 
+/**
+ * What Kaneo's tables and Better Auth's Drizzle adapter did, and its own
+ * PostgreSQL adapter does not.
+ */
+const storesAsBefore = {
+  id: "stores-as-before",
+  schema: {
+    // Better Auth has no such field. The table's name is here as well, because
+    // that of the last plugin with the table counts.
+    deviceCode: {
+      modelName: "device_code",
+      fields: {
+        updatedAt: {
+          type: "date",
+          fieldName: "updated_at",
+          required: false,
+          onUpdate: () => new Date(),
+        },
+      },
+    },
+  },
+  init({ adapter }) {
+    // No transactions. Better Auth finds out from a refused insert that somebody
+    // was put into a team at the same moment, and then reads the row: in a
+    // transaction PostgreSQL refuses that too, and the request ends in a 500.
+    if (adapter.options) adapter.options.adapterConfig.transaction = false;
+    // Counting a team's members up or down is a change of the team. With `set`,
+    // even an empty one, Better Auth writes `onUpdate` columns here as well.
+    const { incrementOne } = adapter;
+    adapter.incrementOne = (change) =>
+      incrementOne({ ...change, set: change.set ?? {} });
+  },
+} satisfies BetterAuthPlugin;
+
 export const auth = betterAuth({
   baseURL: baseURLWithoutPath,
   trustedOrigins,
   secret: process.env.AUTH_SECRET || "",
   basePath: "/api/auth",
-  database: drizzleAdapter(db, {
-    provider: "pg",
-    schema: {
-      ...schema,
-      user: schema.userTable,
-      account: schema.accountTable,
-      session: schema.sessionTable,
-      verification: schema.verificationTable,
-      organization: schema.organizationTable,
-      organization_member: schema.organizationMemberTable,
-      invitation: schema.invitationTable,
-      organization_role: schema.organizationRoleTable,
-      team: schema.teamTable,
-      teamMember: schema.teamMemberTable,
-      apikey: schema.apikeyTable,
-      deviceCode: schema.deviceCodeTable,
-    },
-  }),
+  // Better Auth's own PostgreSQL adapter. A pool that ended is replaced, so it
+  // asks for the current one each time. It writes where the names below say:
+  // every column whose name is not that of the field has to be listed.
+  database: {
+    connect: () => getDatabasePool().connect(),
+    end: () => getDatabasePool().end(),
+    options: {},
+  },
   user: {
     additionalFields: {
       locale: {
@@ -215,8 +255,32 @@ export const auth = betterAuth({
     // Off, so POST /auth/delete-user answers 404. Turning it on needs a check
     // that the user is not the only owner of an organization.
     deleteUser: { enabled: false },
+    fields: {
+      emailVerified: "email_verified",
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
+  },
+  verification: {
+    fields: {
+      expiresAt: "expires_at",
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   },
   account: {
+    fields: {
+      accountId: "account_id",
+      providerId: "provider_id",
+      userId: "user_id",
+      accessToken: "access_token",
+      refreshToken: "refresh_token",
+      idToken: "id_token",
+      accessTokenExpiresAt: "access_token_expires_at",
+      refreshTokenExpiresAt: "refresh_token_expires_at",
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
     accountLinking: {
       // Link an OAuth/OIDC sign-in to an existing account that shares the same
       // email instead of failing with error=account_not_linked. The listed
@@ -263,6 +327,7 @@ export const auth = betterAuth({
           anonymous({
             generateName: async () => generateDemoName(),
             emailDomainName: "kaneo.app",
+            schema: { user: { fields: { isAnonymous: "is_anonymous" } } },
           }),
         ]
       : []),
@@ -323,6 +388,7 @@ export const auth = betterAuth({
       schema: {
         organization: {
           modelName: "organization",
+          fields: { createdAt: "created_at" },
           additionalFields: {
             // in metadata
             description: {
@@ -332,12 +398,14 @@ export const auth = betterAuth({
             },
             reposEnabled: {
               type: "boolean",
+              fieldName: "repos_enabled",
               input: true,
               required: false,
               defaultValue: false,
             },
             tablesEnabled: {
               type: "boolean",
+              fieldName: "tables_enabled",
               input: true,
               required: false,
               defaultValue: false,
@@ -347,26 +415,36 @@ export const auth = betterAuth({
         member: {
           modelName: "organization_member",
           fields: {
-            organizationId: "organizationId",
-            createdAt: "joinedAt",
+            organizationId: "organization_id",
+            userId: "user_id",
+            createdAt: "joined_at",
           },
         },
         invitation: {
           modelName: "invitation",
           fields: {
-            organizationId: "organizationId",
+            organizationId: "organization_id",
+            teamId: "team_id",
+            expiresAt: "expires_at",
+            createdAt: "created_at",
+            inviterId: "inviter_id",
           },
         },
         organizationRole: {
           modelName: "organization_role",
           fields: {
-            organizationId: "organizationId",
+            organizationId: "organization_id",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
           },
         },
         team: {
           modelName: "team",
           fields: {
-            organizationId: "organizationId",
+            organizationId: "organization_id",
+            memberCount: "member_count",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
           },
           additionalFields: {
             /*
@@ -392,9 +470,25 @@ export const auth = betterAuth({
             */
             parentTeamId: {
               type: "string",
+              fieldName: "parent_team_id",
               input: false,
               required: false,
             },
+          },
+        },
+        teamMember: {
+          modelName: "team_member",
+          fields: {
+            teamId: "team_id",
+            userId: "user_id",
+            membershipKey: "membership_key",
+            createdAt: "created_at",
+          },
+        },
+        session: {
+          fields: {
+            activeOrganizationId: "active_organization_id",
+            activeTeamId: "active_team_id",
           },
         },
       },
@@ -423,10 +517,12 @@ export const auth = betterAuth({
           // Single-org mode permits exactly one organization. Enforced here
           // rather than in the UI so the API cannot be used to bypass it.
           if (getSettings().singleOrgMode) {
-            const [existing] = await db
-              .select({ id: schema.organizationTable.id })
-              .from(schema.organizationTable)
-              .limit(1);
+            const [existing] = await runSql(
+              Effect.flatMap(
+                SqlClient,
+                (sql) => sql`SELECT id FROM organization LIMIT 1`,
+              ),
+            );
             if (existing) {
               throw new APIError("BAD_REQUEST", {
                 message:
@@ -443,29 +539,29 @@ export const auth = betterAuth({
           // is best-effort idempotent — the boot-time backfill is the
           // belt-and-braces path).
           try {
-            const existing = await db
-              .select({ role: schema.organizationRoleTable.role })
-              .from(schema.organizationRoleTable)
-              .where(
-                eq(
-                  schema.organizationRoleTable.organizationId,
-                  organization.id,
-                ),
-              );
-            const taken = new Set(existing.map((r) => r.role));
-            const now = new Date();
-            const rows = DEFAULT_ROLE_NAMES.filter(
-              (name) => !taken.has(name),
-            ).map((name) => ({
-              organizationId: organization.id,
-              role: name,
-              permission: JSON.stringify(defaultRolePayloads[name]),
-              createdAt: now,
-              updatedAt: now,
-            }));
-            if (rows.length > 0) {
-              await db.insert(schema.organizationRoleTable).values(rows);
-            }
+            await runSql(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient;
+                const existing = yield* sql<{ role: string }>`
+                  SELECT role FROM organization_role
+                  WHERE organization_id = ${organization.id}`;
+                const taken = new Set(existing.map((r) => r.role));
+                const now = PgTypes.timestamp(new Date());
+                const [first, ...rest] = DEFAULT_ROLE_NAMES.filter(
+                  (name) => !taken.has(name),
+                ).map((name) => ({
+                  id: createId(),
+                  organization_id: organization.id,
+                  role: name,
+                  permission: JSON.stringify(defaultRolePayloads[name]),
+                  created_at: now,
+                  updated_at: now,
+                }));
+                if (first) {
+                  yield* sql`INSERT INTO organization_role ${sql.insert([first, ...rest])}`;
+                }
+              }),
+            );
           } catch (error) {
             console.error(
               "Failed to seed default organization roles for organization",
@@ -539,6 +635,25 @@ export const auth = betterAuth({
     apiKey({
       enableSessionForAPIKeys: true,
       apiKeyHeaders: "x-api-key",
+      schema: {
+        apikey: {
+          fields: {
+            configId: "config_id",
+            referenceId: "reference_id",
+            refillInterval: "refill_interval",
+            refillAmount: "refill_amount",
+            lastRefillAt: "last_refill_at",
+            rateLimitEnabled: "rate_limit_enabled",
+            rateLimitTimeWindow: "rate_limit_time_window",
+            rateLimitMax: "rate_limit_max",
+            requestCount: "request_count",
+            lastRequest: "last_request",
+            expiresAt: "expires_at",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
+          },
+        },
+      },
       // The plugin does not ask whether the key's owner is banned.
       customAPIKeyValidator: async ({ key }) =>
         (await verifyApiKey(key)) !== null,
@@ -552,16 +667,42 @@ export const auth = betterAuth({
       verificationUri: getDeviceAuthVerificationUri(),
       validateClient: async (clientId) =>
         getDeviceAuthClientIds().has(clientId),
+      schema: {
+        deviceCode: {
+          fields: {
+            deviceCode: "device_code",
+            userCode: "user_code",
+            userId: "user_id",
+            expiresAt: "expires_at",
+            lastPolledAt: "last_polled_at",
+            pollingInterval: "polling_interval",
+            clientId: "client_id",
+          },
+        },
+      },
     }),
+    storesAsBefore,
     adminPlugin({
       defaultRole: "user",
       adminRoles: ["admin"],
+      schema: {
+        user: { fields: { banReason: "ban_reason", banExpires: "ban_expires" } },
+        session: { fields: { impersonatedBy: "impersonated_by" } },
+      },
     }),
     openAPI(),
   ],
   session: {
     // A cached session outlives a ban, a demotion and a sign-out elsewhere.
     cookieCache: { enabled: false },
+    fields: {
+      userId: "user_id",
+      expiresAt: "expires_at",
+      ipAddress: "ip_address",
+      userAgent: "user_agent",
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   },
   rateLimit: {
     // NEVR-603 (Plane v1.5.0-rc1 #9335 pattern): credential surfaces are
@@ -599,10 +740,7 @@ export const auth = betterAuth({
           // Otherwise a fresh instance with DISABLE_REGISTRATION=true
           // could never be set up because `checkRegistrationAllowed`
           // would reject the first user (qodo bot #3).
-          const [{ value: existingUserCount }] = await db
-            .select({ value: count() })
-            .from(schema.userTable);
-          if (existingUserCount === 0) {
+          if ((await countUsers()) === 0) {
             return;
           }
 
@@ -661,25 +799,29 @@ export const auth = betterAuth({
           // an existing instance — where every existing user has
           // role=NULL from the new column — doesn't promote the next
           // signup to admin (qodo bot #4).
-          await db.transaction(async (tx) => {
-            await tx.execute(sql`SELECT pg_advisory_xact_lock(2026)`);
+          await runSql(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient;
+              yield* sql.withTransaction(
+                Effect.gen(function* () {
+                  yield* sql`SELECT pg_advisory_xact_lock(2026)`;
 
-            const totalRows = await tx
-              .select({ value: count() })
-              .from(schema.userTable);
-            const totalUserCount = totalRows[0]?.value ?? 0;
-
-            // This hook runs after the user row is inserted, so the
-            // just-created user is included in the count. If they are
-            // the only row in the table, this is a fresh-instance
-            // bootstrap and they get promoted to admin.
-            if (totalUserCount === 1) {
-              await tx
-                .update(schema.userTable)
-                .set({ role: "admin" })
-                .where(eq(schema.userTable.id, user.id));
-            }
-          });
+                  // This hook runs after the user row is committed, so the
+                  // just-created user is included in the count. If they are
+                  // the only row in the table, this is a fresh-instance
+                  // bootstrap and they get promoted to admin.
+                  const [row] = yield* sql<{ count: number }>`
+                    SELECT count(*)::int AS count FROM "user"`;
+                  if (row.count === 1) {
+                    yield* sql`UPDATE "user"
+                      SET role = 'admin',
+                        updated_at = ${PgTypes.timestamp(new Date())}
+                      WHERE id = ${user.id}`;
+                  }
+                }),
+              );
+            }),
+          );
         },
       },
     },
@@ -721,11 +863,7 @@ export const auth = betterAuth({
         return;
       }
 
-      const userCountRows = await db
-        .select({ value: count() })
-        .from(schema.userTable);
-      const existingUserCount = userCountRows[0]?.value ?? 0;
-      const isInstanceAdminSetup = existingUserCount === 0;
+      const isInstanceAdminSetup = (await countUsers()) === 0;
 
       if (ctx.path === "/sign-up/email") {
         if (isPasswordRegistrationDisabled && !isInstanceAdminSetup) {
@@ -791,16 +929,16 @@ export const auth = betterAuth({
       ) {
         const newSession = ctx.context.newSession;
         if (newSession) {
-          const [account] = await db
-            .select({ idToken: schema.accountTable.idToken })
-            .from(schema.accountTable)
-            .where(
-              and(
-                eq(schema.accountTable.userId, newSession.user.id),
-                eq(schema.accountTable.providerId, "custom"),
-              ),
-            )
-            .limit(1);
+          const [account] = await runSql(
+            Effect.flatMap(
+              SqlClient,
+              (sql) => sql<{ idToken: string | null }>`
+                SELECT id_token AS "idToken" FROM account
+                WHERE user_id = ${newSession.user.id}
+                  AND provider_id = 'custom'
+                LIMIT 1`,
+            ),
+          );
           const claims = account?.idToken
             ? decodeJwtPayload(account.idToken)
             : null;
@@ -810,30 +948,30 @@ export const auth = betterAuth({
       if (ctx.path.startsWith("/sign-up") || ctx.path.startsWith("/sign-in")) {
         const newSession = ctx.context.newSession;
         if (newSession) {
-          const organizationMember = await db
-            .select({
-              organizationId: schema.organizationMemberTable.organizationId,
-            })
-            .from(schema.organizationMemberTable)
-            .where(
-              eq(schema.organizationMemberTable.userId, newSession.user.id),
-            )
-            .limit(1);
-
-          const activeOrganizationId =
-            organizationMember[0]?.organizationId || null;
-
-          if (activeOrganizationId) {
-            await db
-              .update(schema.sessionTable)
-              .set({ activeOrganizationId: activeOrganizationId })
-              .where(eq(schema.sessionTable.id, newSession.session.id));
-          }
+          await runSql(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient;
+              const [member] = yield* sql<{ organizationId: string }>`
+                SELECT organization_id AS "organizationId"
+                FROM organization_member
+                WHERE user_id = ${newSession.user.id}
+                LIMIT 1`;
+              if (member) {
+                yield* sql`UPDATE session
+                  SET active_organization_id = ${member.organizationId},
+                    updated_at = ${PgTypes.timestamp(new Date())}
+                  WHERE id = ${newSession.session.id}`;
+              }
+            }),
+          );
         }
       }
     }),
   },
   advanced: {
+    // Better Auth would compare its fields with the live tables at the first
+    // request, and refuse every request after a difference. A test does it.
+    database: { validateSchema: false },
     ipAddress: {
       // SECURITY (NEVR-604 defect 3): the rate limiter keys on these headers,
       // which are only trustworthy when the deployment actually sits behind a

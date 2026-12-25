@@ -16,8 +16,14 @@ Local edits (keep minimal):
   the native Effect handlers.
 - `drizzle/0026_*.sql`: existence-guarded. Upstream applies 0026 before 0025
   creates the table, so a fresh database could never boot.
-- `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022).
-  `time-entry/` uses it; the other directories follow, and Drizzle leaves.
+- `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022);
+  every query uses it. `database/index.ts` is a `pg` pool for Better Auth and for
+  `database/migrate.ts`, which took over from Drizzle's migrator. The files in
+  `drizzle/` keep their place and names: deployed databases have run them. A new
+  one needs an entry in `drizzle/meta/_journal.json` with a later `when` than all
+  others, or it is skipped.
+- `drizzle/0080_*.sql` brings in 0075 and 0076, which upstream left out of the
+  journal: the links of a project had no tables.
 - `ai/`: the chat is told about, and changes, only boards that the caller may
   see and edit, and the instance's `AI_API_KEY` goes only to the instance's
   provider: an organization with a provider address of its own needs its own

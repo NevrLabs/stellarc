@@ -1,12 +1,8 @@
-import { and, eq, sql } from "drizzle-orm";
-import db from "../database";
-import {
-  boardTable,
-  columnTable,
-  integrationTable,
-  taskTable,
-  workflowRuleTable,
-} from "../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 
 const DEFAULT_COLUMNS = [
   { name: "To Do", slug: "to-do", position: 0, isFinal: false },
@@ -23,8 +19,13 @@ const EVENT_MAPPING: Record<string, string> = {
 
 export async function migrateColumns() {
   console.log("🔄 Starting column migration...");
+  await runSql(migration);
+}
 
-  const boards = await db.select().from(boardTable);
+const migration = Effect.gen(function* () {
+  const sql = yield* SqlClient;
+
+  const boards = yield* sql<{ id: string }>`SELECT id FROM board`;
 
   if (boards.length === 0) {
     console.log("No boards found, skipping column migration");
@@ -32,13 +33,8 @@ export async function migrateColumns() {
   }
 
   for (const board of boards) {
-    const boardColumns = await db
-      .select({
-        id: columnTable.id,
-        slug: columnTable.slug,
-      })
-      .from(columnTable)
-      .where(eq(columnTable.boardId, board.id));
+    const boardColumns = yield* sql<{ id: string; slug: string }>`
+      SELECT id, slug FROM "column" WHERE board_id = ${board.id}`;
 
     const columnMap = new Map<string, string>(
       boardColumns.map((column) => [column.slug, column.id]),
@@ -48,126 +44,109 @@ export async function migrateColumns() {
     // If the board already has columns, missing slugs are intentional (user removed them);
     // re-inserting on every startup would undo deletions after each API restart.
     if (boardColumns.length === 0) {
-      for (const defaultColumn of DEFAULT_COLUMNS) {
-        if (columnMap.has(defaultColumn.slug)) {
-          continue;
-        }
-
-        const [inserted] = await db
-          .insert(columnTable)
-          .values({
-            boardId: board.id,
-            name: defaultColumn.name,
-            slug: defaultColumn.slug,
-            position: defaultColumn.position,
-            isFinal: defaultColumn.isFinal,
-          })
-          .returning({ id: columnTable.id, slug: columnTable.slug });
-
-        if (inserted) {
-          columnMap.set(inserted.slug, inserted.id);
-        }
+      for (const { name, slug, position, isFinal } of DEFAULT_COLUMNS) {
+        const id = createId();
+        yield* sql`INSERT INTO "column" (id, board_id, name, slug, position, is_final)
+          VALUES (${id}, ${board.id}, ${name}, ${slug}, ${position}, ${isFinal})`;
+        columnMap.set(slug, id);
       }
     }
 
     for (const [slug, columnId] of columnMap) {
-      await db
-        .update(taskTable)
-        .set({ columnId })
-        .where(
-          sql`${taskTable.boardId} = ${board.id}
-              AND ${taskTable.status} = ${slug}
-              AND ${taskTable.columnId} IS DISTINCT FROM ${columnId}`,
-        );
+      yield* sql`UPDATE task
+        SET column_id = ${columnId}, updated_at = ${PgTypes.timestamp(new Date())}
+        WHERE board_id = ${board.id} AND status = ${slug}
+          AND column_id IS DISTINCT FROM ${columnId}`;
     }
 
-    const integrations = await db.query.integrationTable.findMany({
-      where: eq(integrationTable.boardId, board.id),
-    });
+    const integrations = yield* sql<{
+      id: string;
+      type: string;
+      config: string;
+    }>`SELECT id, type, config FROM integration
+      WHERE board_id = ${board.id} AND is_active
+        AND type IN ('github', 'gitea')`;
 
     for (const integration of integrations) {
-      if (
-        (integration.type !== "github" && integration.type !== "gitea") ||
-        !integration.isActive
-      ) {
-        continue;
-      }
-
-      const forgeType = integration.type as "github" | "gitea";
-
-      try {
-        const config = JSON.parse(integration.config);
-        const transitions = config.statusTransitions || {};
-
-        for (const [configKey, eventType] of Object.entries(EVENT_MAPPING)) {
-          const targetSlug = transitions[configKey];
-          if (!targetSlug) continue;
-
-          const targetColumnId = columnMap.get(targetSlug);
-          if (!targetColumnId) continue;
-
-          await ensureMigrationWorkflowRule(
-            board.id,
-            forgeType,
-            eventType as string,
-            targetColumnId,
-          );
-        }
-
-        // Add default rules for issue events
-        const todoColumnId = columnMap.get("to-do");
-        const doneColumnId = columnMap.get("done");
-
-        if (todoColumnId) {
-          await ensureMigrationWorkflowRule(
-            board.id,
-            forgeType,
-            "issue_opened",
-            todoColumnId,
-          );
-        }
-
-        if (doneColumnId) {
-          await ensureMigrationWorkflowRule(
-            board.id,
-            forgeType,
-            "issue_closed",
-            doneColumnId,
-          );
-        }
-      } catch {
-        console.error(
-          `Failed to migrate workflow rules for integration ${integration.id}`,
-        );
-      }
+      // One integration that fails does not keep the others from their rules.
+      yield* workflowRules(board.id, integration, columnMap).pipe(
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            console.error(
+              `Failed to migrate workflow rules for integration ${integration.id}`,
+            ),
+          ),
+        ),
+      );
     }
   }
 
   console.log(`✅ Column migration complete! Migrated ${boards.length} boards`);
-}
+});
 
-async function ensureMigrationWorkflowRule(
+const workflowRules = Effect.fnUntraced(function* (
   boardId: string,
-  integrationType: "github" | "gitea",
+  integration: { type: string; config: string },
+  columnMap: Map<string, string>,
+) {
+  const config = JSON.parse(integration.config);
+  const transitions = config.statusTransitions || {};
+
+  for (const [configKey, eventType] of Object.entries(EVENT_MAPPING)) {
+    const targetSlug = transitions[configKey];
+    if (!targetSlug) continue;
+
+    const targetColumnId = columnMap.get(targetSlug);
+    if (!targetColumnId) continue;
+
+    yield* ensureMigrationWorkflowRule(
+      boardId,
+      integration.type,
+      eventType,
+      targetColumnId,
+    );
+  }
+
+  // Add default rules for issue events
+  const todoColumnId = columnMap.get("to-do");
+  const doneColumnId = columnMap.get("done");
+
+  if (todoColumnId) {
+    yield* ensureMigrationWorkflowRule(
+      boardId,
+      integration.type,
+      "issue_opened",
+      todoColumnId,
+    );
+  }
+
+  if (doneColumnId) {
+    yield* ensureMigrationWorkflowRule(
+      boardId,
+      integration.type,
+      "issue_closed",
+      doneColumnId,
+    );
+  }
+});
+
+const ensureMigrationWorkflowRule = Effect.fnUntraced(function* (
+  boardId: string,
+  integrationType: string,
   eventType: string,
   columnId: string,
 ) {
-  const existing = await db.query.workflowRuleTable.findFirst({
-    where: and(
-      eq(workflowRuleTable.boardId, boardId),
-      eq(workflowRuleTable.integrationType, integrationType),
-      eq(workflowRuleTable.eventType, eventType),
-    ),
-  });
+  const sql = yield* SqlClient;
+  const [existing] = yield* sql`SELECT id FROM workflow_rule
+    WHERE board_id = ${boardId} AND integration_type = ${integrationType}
+      AND event_type = ${eventType}
+    LIMIT 1`;
 
   if (existing) {
     return;
   }
 
-  await db.insert(workflowRuleTable).values({
-    boardId,
-    integrationType,
-    eventType,
-    columnId,
-  });
-}
+  yield* sql`INSERT INTO workflow_rule
+    (id, board_id, integration_type, event_type, column_id)
+    VALUES (${createId()}, ${boardId}, ${integrationType}, ${eventType}, ${columnId})`;
+});

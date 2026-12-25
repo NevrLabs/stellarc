@@ -6,8 +6,8 @@ import { createNodeWebSocket } from "@hono/node-ws";
 import { upgradeWebSocket as bunUpgradeWebSocket } from "hono/bun";
 import * as Sentry from "@sentry/node";
 import type { Session, User } from "better-auth/types";
-import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
@@ -30,7 +30,9 @@ import column from "./column";
 import comment from "./comment";
 import config from "./config";
 import dataTable from "./data-table";
-import db, { getDatabase, schema } from "./database";
+import { getDatabasePool } from "./database";
+import { runSql } from "./database/effect-sql";
+import { migrate } from "./database/migrate";
 import { prepareDatabaseStartup } from "./database/prepare-database-startup";
 import { waitForDatabase } from "./database/wait-for-database";
 import discordIntegration from "./discord-integration";
@@ -80,6 +82,7 @@ import {
   resolveAssetBearerOrCookie,
 } from "./utils/authenticate-api-request";
 import { getInvitationDetails } from "./utils/check-registration-allowed";
+import { decided } from "./utils/decided";
 import { migrateApiKeyReferenceId } from "./utils/migrate-apikey-reference-id";
 import { migrateNotificationPreferencesSchema } from "./utils/migrate-notification-preferences-schema";
 import { migrateOrganizationUserEmail } from "./utils/migrate-organization-user-email";
@@ -136,6 +139,17 @@ type ApiVariables = {
     apiKey?: ApiKey;
   };
 };
+
+const AssetRow = Schema.Struct({
+  objectKey: Schema.String,
+  mimeType: Schema.String,
+  filename: Schema.String,
+  organizationId: Schema.String,
+  boardId: Schema.NullOr(Schema.String),
+  repoId: Schema.NullOr(Schema.String),
+  isPublic: Schema.NullOr(Schema.Boolean),
+});
+const BoardRow = Schema.Struct({ organizationId: Schema.String });
 
 const SAFE_INLINE_ASSET_TYPES = new Set([
   "image/apng",
@@ -355,24 +369,21 @@ export function createApp() {
     validator("param", v.object({ id: v.string() })),
     async (c) => {
       const { id } = c.req.param();
-      const [asset] = await db
-        .select({
-          id: schema.assetTable.id,
-          objectKey: schema.assetTable.objectKey,
-          mimeType: schema.assetTable.mimeType,
-          filename: schema.assetTable.filename,
-          organizationId: schema.assetTable.organizationId,
-          boardId: schema.assetTable.boardId,
-          repoId: schema.assetTable.repoId,
-          isPublic: schema.boardTable.isPublic,
-        })
-        .from(schema.assetTable)
-        .leftJoin(
-          schema.boardTable,
-          eq(schema.assetTable.boardId, schema.boardTable.id),
-        )
-        .where(eq(schema.assetTable.id, id))
-        .limit(1);
+      const [asset] = await runSql(
+        Effect.flatMap(SqlClient, (sql) =>
+          decided(
+            AssetRow,
+            sql`SELECT asset.object_key AS "objectKey",
+                asset.mime_type AS "mimeType", asset.filename,
+                asset.organization_id AS "organizationId",
+                asset.board_id AS "boardId", asset.repo_id AS "repoId",
+                board.is_public AS "isPublic"
+              FROM asset LEFT JOIN board ON asset.board_id = board.id
+              WHERE asset.id = ${id}
+              LIMIT 1`,
+          ),
+        ),
+      );
 
       if (!asset) {
         throw new HTTPException(404, { message: "Asset not found" });
@@ -830,11 +841,15 @@ export function createApp() {
       const userId = c.get("userId");
 
       if (boardId) {
-        const [board] = await db
-          .select({ organizationId: schema.boardTable.organizationId })
-          .from(schema.boardTable)
-          .where(eq(schema.boardTable.id, boardId))
-          .limit(1);
+        const [board] = await runSql(
+          Effect.flatMap(SqlClient, (sql) =>
+            decided(
+              BoardRow,
+              sql`SELECT organization_id AS "organizationId" FROM board
+                WHERE id = ${boardId} LIMIT 1`,
+            ),
+          ),
+        );
 
         if (!board) {
           throw new HTTPException(401, { message: "Unauthorized" });
@@ -942,7 +957,7 @@ export async function runStartupTasks() {
     waitForDatabase: async () => {
       await waitForDatabase({
         query: async () => {
-          await getDatabase().execute(sql`SELECT 1`);
+          await runSql(Effect.flatMap(SqlClient, (sql) => sql`SELECT 1`));
         },
       });
     },
@@ -951,14 +966,12 @@ export async function runStartupTasks() {
       await migrateSessionColumn();
 
       console.log("🔄 Migrating database...");
-      await migrate(getDatabase(), {
-        migrationsFolder: `${currentDir}/../drizzle`,
-      });
+      await migrate(getDatabasePool(), `${currentDir}/../drizzle`);
       console.log("✅ Database migrated successfully!");
     },
   });
 
-  // After Drizzle migrations: apikey table must exist so we can align columns
+  // After the migrations: apikey table must exist so we can align columns
   // with Better Auth (reference_id + nullable user_id).
   await migrateApiKeyReferenceId();
 

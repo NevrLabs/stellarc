@@ -1,5 +1,5 @@
 /**
- * NEVR-553 review defect 3: drizzle's node-postgres migrator skips any journal
+ * NEVR-553 review defect 3: the migrator skips any journal
  * entry whose `when` is not strictly greater than the last applied migration's
  * timestamp. 0078 originally reused 0077's `when` (1788316800000), so every
  * database already sitting at 0077 would silently skip the better-auth 1.7
@@ -11,9 +11,8 @@ import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
+import { migrate } from "../../packages/kaneo-legacy/src/database/migrate";
 import { disposablePostgres } from "../helpers/postgres";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +27,6 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 	};
 	const url = `postgresql://${opts.user}@localhost/${opts.database}?host=${encodeURIComponent(opts.host[0])}`;
 	const pool = new Pool({ connectionString: url, max: 1 });
-	const drz = drizzle(pool);
 	try {
 		// A copy of the migration folder truncated at idx 77 — the state of a
 		// production database that had already applied everything before the
@@ -44,7 +42,7 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 			(e: { idx: number }) => e.idx <= 77,
 		);
 		await writeFile(journalPath, `${JSON.stringify(journal, null, 2)}\n`);
-		await migrate(drz, { migrationsFolder: folder });
+		await migrate(pool, folder);
 
 		const columnsAt0077 = await pool.query<{ column_name: string }>(
 			"SELECT column_name FROM information_schema.columns WHERE table_name = 'team' AND column_name = 'member_count'",
@@ -63,7 +61,7 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 
 		// The full migrator (journal now carries idx 78 with a strictly
 		// greater `when`) must apply 0078 on top of the 0077 database.
-		await migrate(drz, { migrationsFolder: drizzleDir });
+		await migrate(pool, drizzleDir);
 
 		const connections = await pool.query<{ id: string }>(
 			"SELECT id FROM organization_github_installation ORDER BY id",

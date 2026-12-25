@@ -13,8 +13,8 @@
  *
  * A transaction is `sql.withTransaction(effect)` inside the one Effect given to
  * `runSql`; a failure rolls it back and rejects with that same error, so a
- * handler may fail with an `HTTPException`. Never call `runSql` or `db` inside
- * it: both would use another connection.
+ * handler may fail with an `HTTPException`. Never call `runSql` inside
+ * it: that would use another connection.
  *
  * Bind a `Date` for a `timestamp` column with `PgTypes.timestamp`, and one from a
  * request with `date.toISOString()`: PostgreSQL then refuses a year outside its
@@ -27,7 +27,7 @@ import type { SqlClient } from "effect/sql/SqlClient";
 import { SqlTracing } from "../../../db/src/index";
 import { resolveDatabaseConnectionString } from "./resolve-database-url";
 
-// The limits of the `pg` pool in ./index, which this one replaces query by query.
+// The same limits as the `pg` pool in ./index.
 const connect = (url: string) =>
   ManagedRuntime.make(
     PgClient.layer({

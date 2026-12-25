@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import nodemailer from "nodemailer";
-import { disposablePostgres } from "../helpers/postgres";
+import { disposablePostgres, quiet } from "../helpers/postgres";
 
 /**
  * Activity, comments, notifications, external links, the chat and webhook
@@ -134,21 +134,7 @@ const outbox = () => {
 };
 
 /** Events and deliveries run after the answer: wait until nothing changes. */
-const settled = async () => {
-	const now = async () =>
-		JSON.stringify(
-			await pg`SELECT (SELECT count(*) FROM notification) AS n, (SELECT count(*) FROM activity) AS a,
-				(SELECT count(*) FROM task_reminder_sent) AS r, (SELECT max(updated_at) FROM integration) AS i,
-				(SELECT count(*) FROM pg_stat_activity WHERE state = 'active') AS q`,
-		) + sent.length;
-	let before = await now();
-	for (let same = 0; same < 4; ) {
-		await Bun.sleep(25);
-		const after = await now();
-		same = after === before ? same + 1 : 0;
-		before = after;
-	}
-};
+const settled = () => quiet(pg, () => sent.length);
 
 const setEnv = (values: Record<string, string>) => {
 	const before = Object.keys(values).map((k) => [k, process.env[k]] as const);

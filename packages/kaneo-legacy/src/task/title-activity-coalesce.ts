@@ -7,7 +7,7 @@
  * consecutive title changes by the same user inside a short window read as one
  * rename — from the original title to the final one.
  *
- * The rule lives here, free of Drizzle and HTTP, so the window arithmetic can
+ * The rule lives here, free of SQL and HTTP, so the window arithmetic can
  * be tested directly instead of through a live database.
  */
 
