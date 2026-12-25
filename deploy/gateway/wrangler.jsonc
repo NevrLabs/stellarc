@@ -14,7 +14,7 @@
 	// Production: created with
 	//   wrangler hyperdrive create stellarc-gateway-pg --connection-string "$GW_PG_URL"
 	"hyperdrive": [
-		{ "binding": "HYPERDRIVE", "id": "475e4f6f204f483bbefd80fa8cf16b3d" }
+		{ "binding": "HYPERDRIVE", "id": "2e7836a6486e450dadc48c5c8841e405" }
 	],
 	"vars": {
 		"GATEWAY_ORIGIN": "https://stellarc.app",
@@ -46,7 +46,7 @@
 			// gateway-staging config: origin DSN is the gateway runtime role —
 			// assertRuntimeDatabase rejects any other role as unsafe.
 			"hyperdrive": [
-				{ "binding": "HYPERDRIVE", "id": "37370e7a02a64668a3a6b32ea52fae8e" }
+				{ "binding": "HYPERDRIVE", "id": "f8083857db92400e85db5e1d7ef42292" }
 			],
 			"routes": [
 				{ "pattern": "stellarc.nevr.cloud/*", "zone_name": "nevr.cloud" }

@@ -18,7 +18,7 @@ You are taking over the Stellarc gateway + console work. Everything below is ver
 - GitHub Actions `deploy.yml` on branch `feat/deploy-workerd` (open PR #563, base `effect/v4`).
 - **Production** = top-level configs in `deploy/{gateway,auth}/wrangler.jsonc`, deployed on dispatch `-f environment=production` or push to main (main is currently a Rust implementation with NO common ancestor — owner said do stellarc.app first; branch reconciliation pending).
 - **Staging** = `env.staging`, deployed on every push to the branch.
-- CF account `af929c6a14e6727705756335d931c86c` (personal). Repo secret `CLOUDFLARE_API_TOKEN` = account-owned token `stellarc-gha-deploy` (expires 2027-12-21).
+- CF account `423aa7be7e8c3fa6fe4100a8faab599f` (NevrLabs, since 2026-12-25). Repo secret `CLOUDFLARE_API_TOKEN` = account-owned token `stellarc-gha-deploy` (expires 2027-12-21).
 - Debug helpers on main: `debug-tail.yml` (wrangler tail from Actions — THE way to read worker exceptions; the CF MCP proxy 405s the tail API and telemetry query returns 0 events) and `debug-env.yml` (dump deployed bindings).
 
 ## Open branches / PRs
@@ -42,7 +42,7 @@ Slices (spec in `docs/spec/agent-console.md`): 1 control plane ✓ (needs React-
 
 ## Root causes already fixed (do not re-litigate)
 
-1. Hyperdrive ids swapped between configs (top-level gateway prod carried the STAGING id → prod read the staging DB → "Installation OIDC binding mismatch"). Prod gateway id = 475e4f6f (gateway-prod), staging = 37370e7a; auth prod = 5f20160d, staging = a0e4ab94.
+1. Hyperdrive ids swapped between configs (top-level gateway prod carried the STAGING id → prod read the staging DB → "Installation OIDC binding mismatch"). Prod gateway id = 2e7836a6 (gateway-prod), staging = f8083857; auth prod = 77c7d652, staging = 119cf85d.
 2. Shared DB logins can NEVER pass the least-privilege guards (`assertRuntimeDatabase` / `assertAuthRuntimeDatabase`) — dedicated per-app runtime roles are mandatory (template: `deploy/provision-runtime-roles.sql`).
 3. Route patterns must carry `/*` (bare-host routes 522).
 4. Universal SSL covers only ONE level under the zone: auth.stellarc.app OK, auth.stellarc.nevr.cloud impossible (hence stellarc-auth.nevr.cloud).
