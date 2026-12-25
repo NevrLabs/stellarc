@@ -24,6 +24,7 @@ import {
 	assertRuntimeDatabase,
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
+import { requestScoped } from "../../../packages/core-auth/src/request-scoped";
 import {
 	type AdmissionTransaction,
 	Denied,
@@ -385,19 +386,23 @@ export async function gatewayApp(
 			throw new Error("Invalid approval key configuration");
 		approvalKey = new Uint8Array(decoded);
 	}
-	const pool = new Pool({
-		connectionString: required("GATEWAY_DATABASE_URL"),
-		max: 4,
-		connectionTimeoutMillis: 3000,
-		idleTimeoutMillis: 10000,
-	});
-	const sql = postgres(required("GATEWAY_DATABASE_URL"), {
-		max: 4,
-		connect_timeout: 3,
-		idle_timeout: 10,
-		onnotice: () => {},
-		connection: { statement_timeout: 3000, lock_timeout: 2000 },
-	});
+	const pool = requestScoped(() =>
+		new Pool({
+			connectionString: required("GATEWAY_DATABASE_URL"),
+			max: 4,
+			connectionTimeoutMillis: 3000,
+			idleTimeoutMillis: 10000,
+		}),
+	);
+	const sql = requestScoped(() =>
+		postgres(required("GATEWAY_DATABASE_URL"), {
+			max: 4,
+			connect_timeout: 3,
+			idle_timeout: 10,
+			onnotice: () => {},
+			connection: { statement_timeout: 3000, lock_timeout: 2000 },
+		}),
+	);
 	try {
 		await assertRuntimeDatabase(sql);
 		await bindIdentity(sql, issuer, required("GATEWAY_OIDC_CLIENT"));
@@ -409,17 +414,24 @@ export async function gatewayApp(
 	const telemetry = injectedTelemetry ?? TelemetryLive("stellarc-gateway");
 	const memoMap = Effect.runSync(Layer.makeMemoMap);
 	const runtime = ManagedRuntime.make(telemetry, { memoMap });
-	const admissionRuntime = ManagedRuntime.make(
-		PgClient.layer({
-			url: Redacted.make(required("GATEWAY_DATABASE_URL")),
-			maxConnections: 4,
-			connectTimeout: 3000,
-			acquireTimeout: 3000,
-			idleTimeout: 10000,
-			applicationName: "stellarc-gateway-admission",
-			startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
-		}).pipe(Layer.provideMerge(SqlTracing), Layer.provide(telemetry)),
-		{ memoMap },
+	// The telemetry already built, handed over as a value: a per-request runtime
+	// must not rebuild it, nor stay in `memoMap` after its request.
+	const telemetryContext = await runtime.context();
+	const admissionRuntime = requestScoped(() =>
+		ManagedRuntime.make(
+			PgClient.layer({
+				url: Redacted.make(required("GATEWAY_DATABASE_URL")),
+				maxConnections: 4,
+				connectTimeout: 3000,
+				acquireTimeout: 3000,
+				idleTimeout: 10000,
+				applicationName: "stellarc-gateway-admission",
+				startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+			}).pipe(
+				Layer.provideMerge(SqlTracing),
+				Layer.provide(Layer.succeedContext(telemetryContext)),
+			),
+		),
 	);
 	// Built now, outside any request: built lazily, the pool's long-lived
 	// fibers would start inside the first request's context and keep it.
