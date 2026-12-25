@@ -1,0 +1,462 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`M1 an empty database becomes what Drizzle made of it, with the same ledger: schema at 77 1`] = `
+{
+  "account": "17 d42eecd55a7ca41a",
+  "activity": "21 7ed2363c34d9afe1",
+  "apikey": "30 bd9f493fa8914669",
+  "asset": "31 ce3f2bb4caa065fd",
+  "board": "30 8a553c1bc090f979",
+  "board_key_alias": "11 234a6e92a2e355ff",
+  "column": "14 cc76756db6909c19",
+  "comment": "12 a7a25f86c7ac59ca",
+  "data_table": "12 093c14dc0c6bc6e9",
+  "data_table_cell": "10 13e5225eb98157a1",
+  "data_table_field": "12 e232ee30c9bb0297",
+  "data_table_row": "9 76b2dbcef6174844",
+  "device_code": "18 2d20d19c6bd316ee",
+  "external_link": "18 aff69bb3bd70d3f3",
+  "flag_type": "14 d329e85a054f324c",
+  "github_delegation_state": "13 a9f87acee678b33b",
+  "github_integration": "13 db89db29d9fafd54",
+  "github_user_grant": "18 b7a0c945e7fd9943",
+  "integration": "14 a1b8c0d90b7fa036",
+  "invitation": "16 498dd684c8e42724",
+  "label": "17 2a86b61ff60c965b",
+  "milestone": "17 cb514683beea7750",
+  "notification": "15 ab1565302829aa9e",
+  "oidc_team_sync_config": "8 cb889cef3381451c",
+  "organization": "25 1b8a0cf655f5bf1b",
+  "organization_github_installation": "17 7afa178259092250",
+  "organization_member": "15 9f5ce9d8798a648c",
+  "organization_role": "11 6fce6f35e6c3f142",
+  "organization_slug_alias": "9 826aba0f0c0c8539",
+  "project": "35 cbe695d08c89c6b4",
+  "project_milestone": "19 14f1c7233c8257fe",
+  "project_slug_alias": "11 0254fb9f03039b23",
+  "project_ticket": "20 bbe803fc1820680a",
+  "project_update": "18 2b315c55e8c4e893",
+  "repo": "23 f223c392933f3b83",
+  "repo_issue": "25 630be5ca24fd9ecc",
+  "repo_pull_request": "31 e407374230daff81",
+  "resource_grant": "22 ca2dac395dc54ee1",
+  "session": "17 a7abbd1aecd9c41f",
+  "task": "40 a68469bdb38744f2",
+  "task_flag": "25 f2c37eeb413f7e34",
+  "task_follower": "12 9f28f6c96001c4f2",
+  "task_relation": "11 fe6eed64f6301960",
+  "task_reminder_sent": "11 522488ea1cb0f22d",
+  "task_repo_item_link": "21 d20488a5200b1d21",
+  "task_template": "12 2ac0ba2774c48fdf",
+  "team": "14 559d2361e79b2a3e",
+  "team_member": "10 3abeb1f6349011ad",
+  "time_entry": "15 834b79d167d53f70",
+  "trial_grant": "5 bc30913e6454b643",
+  "user": "17 5ac6393210f8fad5",
+  "user_avatar": "13 17c9862e8f37fac5",
+  "user_notification_org_board": "17 be66ed39e640b752",
+  "user_notification_org_rule": "21 8753ba6b3fc3c494",
+  "user_notification_preference": "25 c6e2b782366af261",
+  "verification": "9 c20cfbc2de5b965c",
+  "workflow_rule": "13 aa5643608da241ea",
+}
+`;
+
+exports[`M1 an empty database becomes what Drizzle made of it, with the same ledger: schema at 78 1`] = `
+{
+  "account": "17 d42eecd55a7ca41a",
+  "activity": "21 7ed2363c34d9afe1",
+  "apikey": "30 bd9f493fa8914669",
+  "asset": "31 ce3f2bb4caa065fd",
+  "board": "30 8a553c1bc090f979",
+  "board_key_alias": "11 234a6e92a2e355ff",
+  "column": "14 cc76756db6909c19",
+  "comment": "12 a7a25f86c7ac59ca",
+  "data_table": "12 093c14dc0c6bc6e9",
+  "data_table_cell": "10 13e5225eb98157a1",
+  "data_table_field": "12 e232ee30c9bb0297",
+  "data_table_row": "9 76b2dbcef6174844",
+  "device_code": "18 2d20d19c6bd316ee",
+  "external_link": "18 aff69bb3bd70d3f3",
+  "flag_type": "14 d329e85a054f324c",
+  "github_delegation_state": "13 a9f87acee678b33b",
+  "github_integration": "13 db89db29d9fafd54",
+  "github_user_grant": "18 b7a0c945e7fd9943",
+  "integration": "14 a1b8c0d90b7fa036",
+  "invitation": "16 498dd684c8e42724",
+  "label": "17 2a86b61ff60c965b",
+  "milestone": "17 cb514683beea7750",
+  "notification": "15 ab1565302829aa9e",
+  "oidc_team_sync_config": "8 cb889cef3381451c",
+  "organization": "25 1b8a0cf655f5bf1b",
+  "organization_github_installation": "17 7afa178259092250",
+  "organization_member": "15 9f5ce9d8798a648c",
+  "organization_role": "11 6fce6f35e6c3f142",
+  "organization_slug_alias": "9 826aba0f0c0c8539",
+  "project": "35 cbe695d08c89c6b4",
+  "project_milestone": "19 14f1c7233c8257fe",
+  "project_slug_alias": "11 0254fb9f03039b23",
+  "project_ticket": "20 bbe803fc1820680a",
+  "project_update": "18 2b315c55e8c4e893",
+  "repo": "23 f223c392933f3b83",
+  "repo_issue": "25 630be5ca24fd9ecc",
+  "repo_pull_request": "31 e407374230daff81",
+  "resource_grant": "22 ca2dac395dc54ee1",
+  "session": "17 a7abbd1aecd9c41f",
+  "task": "40 a68469bdb38744f2",
+  "task_flag": "25 f2c37eeb413f7e34",
+  "task_follower": "12 9f28f6c96001c4f2",
+  "task_relation": "11 fe6eed64f6301960",
+  "task_reminder_sent": "11 522488ea1cb0f22d",
+  "task_repo_item_link": "21 d20488a5200b1d21",
+  "task_template": "12 2ac0ba2774c48fdf",
+  "team": "15 5468a5e8cbae32cb",
+  "team_member": "12 59765262d3a07066",
+  "time_entry": "15 834b79d167d53f70",
+  "trial_grant": "5 bc30913e6454b643",
+  "user": "17 5ac6393210f8fad5",
+  "user_avatar": "13 17c9862e8f37fac5",
+  "user_notification_org_board": "17 be66ed39e640b752",
+  "user_notification_org_rule": "21 8753ba6b3fc3c494",
+  "user_notification_preference": "25 c6e2b782366af261",
+  "verification": "9 c20cfbc2de5b965c",
+  "workflow_rule": "13 aa5643608da241ea",
+}
+`;
+
+exports[`M1 an empty database becomes what Drizzle made of it, with the same ledger: schema at 79 1`] = `
+{
+  "account": "17 d42eecd55a7ca41a",
+  "activity": "21 7ed2363c34d9afe1",
+  "apikey": "30 bd9f493fa8914669",
+  "asset": "31 ce3f2bb4caa065fd",
+  "board": "30 8a553c1bc090f979",
+  "board_key_alias": "11 234a6e92a2e355ff",
+  "column": "14 cc76756db6909c19",
+  "comment": "12 a7a25f86c7ac59ca",
+  "data_table": "12 093c14dc0c6bc6e9",
+  "data_table_cell": "10 13e5225eb98157a1",
+  "data_table_field": "12 e232ee30c9bb0297",
+  "data_table_row": "9 76b2dbcef6174844",
+  "device_code": "18 2d20d19c6bd316ee",
+  "external_link": "18 aff69bb3bd70d3f3",
+  "flag_type": "14 d329e85a054f324c",
+  "github_delegation_state": "13 a9f87acee678b33b",
+  "github_integration": "13 db89db29d9fafd54",
+  "github_user_grant": "18 b7a0c945e7fd9943",
+  "integration": "14 a1b8c0d90b7fa036",
+  "invitation": "16 498dd684c8e42724",
+  "label": "17 2a86b61ff60c965b",
+  "milestone": "17 cb514683beea7750",
+  "notification": "15 ab1565302829aa9e",
+  "oidc_team_sync_config": "8 cb889cef3381451c",
+  "organization": "25 1b8a0cf655f5bf1b",
+  "organization_github_installation": "17 7afa178259092250",
+  "organization_member": "15 9f5ce9d8798a648c",
+  "organization_role": "11 6fce6f35e6c3f142",
+  "organization_slug_alias": "9 826aba0f0c0c8539",
+  "project": "35 cbe695d08c89c6b4",
+  "project_milestone": "19 14f1c7233c8257fe",
+  "project_slug_alias": "11 0254fb9f03039b23",
+  "project_ticket": "20 bbe803fc1820680a",
+  "project_update": "18 2b315c55e8c4e893",
+  "repo": "23 f223c392933f3b83",
+  "repo_issue": "25 630be5ca24fd9ecc",
+  "repo_pull_request": "31 e407374230daff81",
+  "resource_grant": "22 ca2dac395dc54ee1",
+  "session": "17 a7abbd1aecd9c41f",
+  "task": "40 a68469bdb38744f2",
+  "task_flag": "25 f2c37eeb413f7e34",
+  "task_follower": "12 9f28f6c96001c4f2",
+  "task_relation": "11 fe6eed64f6301960",
+  "task_reminder_sent": "11 522488ea1cb0f22d",
+  "task_repo_item_link": "21 d20488a5200b1d21",
+  "task_template": "12 2ac0ba2774c48fdf",
+  "team": "15 5468a5e8cbae32cb",
+  "team_member": "12 59765262d3a07066",
+  "time_entry": "15 834b79d167d53f70",
+  "trial_grant": "5 bc30913e6454b643",
+  "user": "17 5ac6393210f8fad5",
+  "user_avatar": "13 17c9862e8f37fac5",
+  "user_notification_org_board": "17 be66ed39e640b752",
+  "user_notification_org_rule": "21 8753ba6b3fc3c494",
+  "user_notification_preference": "25 c6e2b782366af261",
+  "verification": "9 c20cfbc2de5b965c",
+  "workflow_rule": "13 aa5643608da241ea",
+}
+`;
+
+exports[`M1 an empty database becomes what Drizzle made of it, with the same ledger: ledger 1`] = `
+[
+  "1 1733703124000 08a79d38302970e3039c2eee3021d029354a4c452ce7b379c098a86ed23072fb",
+  "2 1750083630484 b260c2b01a3d2030b5a924eeb11305302ab13a5c0498d2cb93edb9112b3dde71",
+  "3 1750504871903 3c4b548ce7cdf0bf6cc4fec1cb73cb00f01a525f3a0e2188fa6f88f022fd625d",
+  "4 1752666410349 845c282432f6c4be9f82d5a1f5309c50f7e263693387228be1affd085a92b80b",
+  "5 1755016234993 2fc29147458f7b8e8f204135d7cc81923f64d9fe8cf47bc42cf1cfddf531e2b6",
+  "6 1755720143109 36047e0142be9a9116e7bc3161611b22ae6707be94da8a81e323a089c5f16784",
+  "7 1759234332200 9686755d2f09c67083ace74519c0d784fc9cf4b157bc03ccec80394e52f8a2a3",
+  "8 1765390825431 9f135f70d95c1355749a07082712b7eeb73f6f63e821f2011c360ff7c28a5bd3",
+  "9 1765392072530 ae5f68f0a5187b36a831e6f707566bad2813677ab5c7478f21822605a9abe28c",
+  "10 1766950050412 5e75651f8385aaaf35a538fc18c55bd84ff716268097922767b6a598aca8eb48",
+  "11 1767037216750 3371c73e5843ed7e7289dd2e00f19ecdcb984fd75c507f9c637c4d1d10e9d69b",
+  "12 1767037714394 d536ab7c57ce4a585f009891ee8e2d2cdc64d43b0d7e63bf89d21956fbac6b86",
+  "13 1770375054098 d72e65ecfed17ef4f649b6766d7b168eafa571397ee8d9b6f7a481a65eabb522",
+  "14 1772660160328 6dbc75913eee9f948f1dc052e429d77016270d5dfa511b6cd92147659a76b832",
+  "15 1773259300000 a149ab1763656d59b99f38a8f1cb71f63faf6d387352c76260a129391cab956a",
+  "16 1773947411304 a8816c3cfcf4ddb8fc8b79851d787bbb76de059051e5e3f8811057a430803905",
+  "17 1773952461673 cfee3448166bc0113651700c3c6b4f421c51b8fe00a1142f6b2a9cab7cc480d8",
+  "18 1774269662424 5c63cd4ff4bfcb358dba7b2d9c0b46ee3d8a512b44f6aee7c680fc4e5baa9903",
+  "19 1774726270729 3922e485e757116a87d1c238eeb6e5ced2bdf6a87db60512ab3807852d93c7fb",
+  "20 1774823200346 1b0a216b800b861456e939176a74c8e8e9320690fcc00382337bf482e007f8b0",
+  "21 1774908000000 568c631c8354a759bcc529161e0a32c9b1551524f103ed4f5683588b49239e21",
+  "22 1774942282393 4efbb5730b03a613cb8944b265214daa1a34f9cd0c45e0cd0c03d5f6763201f3",
+  "23 1774944216644 6154244f4aa5042fd75c27881c478a77f95add2204a8f319d768a46bf08dff10",
+  "24 1775102400000 cf42787bf755865e7cbf7e20b62d87a3024c5710ea20f0dc8ae8db595fb70217",
+  "25 1775156843372 7d261c7c571752d2ca9cdc45d65a8ada2bba4853922ca5c43b9d85cde1b83d7c",
+  "26 1775215568801 c2d87938c6d22f44205126f4fae0cb1e442201a43dd421f1b3d10effa10504e3",
+  "27 1775215568802 f981a807b9b9d340eec6b538ef3963286b92e4af15afbc65d0d54b8b66653e5a",
+  "28 1775245262351 37e5badc43f7310f15c782a42fa6bfce734cf6bfa1099c77367568d1d513e176",
+  "29 1777245262351 fb0e0a24de45af4530c857ad55121c93e1605e531863c0660782c70ec092fd35",
+  "30 1778000000000 32c55e81207e6e64a44d34d0e91c59ca280112b4723bb9bb27cfd9a0234268e8",
+  "31 1778334176370 8f56a017c710e73d8158b2a71113d1649733df0c4f1624355b0c9b673494dcdc",
+  "32 1778335540111 0db3178f0a7dcebb746bfbd3c4de4b58c0162d8c8c5278c095c897e005a9c53a",
+  "33 1783761933880 99b706305772b0e7129bd4c19e64ead8239bb755af0f33be55f920050ead5c5f",
+  "34 1784374645880 936333d6f15f322cf6b4aca5643085037cc5cfead4a303d6a75321edba710f11",
+  "35 1785083041546 ad750f688ba6e42f740c921200b2f831644709bd3a2f7a5c4b87588be90befe0",
+  "36 1785083042546 cd40b22c11be2b23e66658fb828324ef1aab0750465ec2046d7525b596c3ff74",
+  "37 1785083042547 21a6c15ac3d4e72dd21dad43f3541c5338c1c4b363434ef55cf2a78638e8865c",
+  "38 1785125569978 0870dbba1df1fea22e5ef2360bedbd73b512e4d1b6b16e1a4167ee4e25d4889e",
+  "39 1785128400000 9913b3bf849d28796a8ec0ebdba2abf17ab6f59af7e67a200f0e0ed4c3a36a29",
+  "40 1785128400001 b6bcf062bf940bf8bf84b65a59be25a48fa42b6d9daf5b01e2ea9724a20ae614",
+  "41 1785218400000 3e49edc34926a7a1053596588dd358134a61799e23556fd6df6a1d0f1a272f61",
+  "42 1785231000000 84572def54a7cbcf7e442f88f9ed5e841b2f5bb00cd410b8237e8979d90e11de",
+  "43 1785232000000 436291807af99038b515f7cb40526320e35cbc7ee5ac270be8e7bd90cb71257e",
+  "44 1785240000000 f2161e568cc9439f79f5479132e3154306302de674917d0e92d79a9852123851",
+  "45 1785291000000 5e9fa0097ea677744a391aad053b905fb810b7ceb195c6f1c3c823ee1d4a4bea",
+  "46 1785387000000 89972884726a1af8a7f3c5267665ba330a4e3079cdb0de29b3d0e6e7d79006f5",
+  "47 1785388000000 309be6c855a8db22b96011a4139de25a82a60fdf23d001bd538d07f3fe900ec8",
+  "48 1785390000000 1e11e2ee1d2628be9dac4fcf80d1dbb616e0ba76afe623c43d39e6beb32a6014",
+  "49 1785391000000 d9e49d4e4397d1134fc4be9eb5dba447f4b26f5c2633527753b5208adf18a1fd",
+  "50 1785393000000 825ce2911c331eb4f61aa96d5ca3c6e66bfb066ca7cfc48d1235a651f1a46eb7",
+  "51 1785395000000 ec6de94dada4d3260656b51fe4bdf1b768bab192583f8b2358a5e882068ea118",
+  "52 1785397000000 f0ad22e832b04ae77a389ba1e6184c63b19489891668e91688b6f07043b420ec",
+  "53 1785399000000 e9f7b020d26aa9aa1c80dbf2a1db6c5825b4a3b9781e2be8d51f5a050f0608b0",
+  "54 1785401000000 8acd76267c7492f4675d78e0b8c6e7020829972571500639ec651e868248b377",
+  "55 1785403000000 c04131ecd59bf10007d9ca676af2a4c1ed60675046e9db4230953a30e069fcbd",
+  "56 1785405000000 aaed04dcf5995dfea77c574d43c0e9344cb2683338b9c34a9694851fea527f16",
+  "57 1785407000000 5c05bf56c511a7be60266fb5a294e6a894342cffd803f719dc862fc77d428f81",
+  "58 1785665000000 2c528f9ab38078988642f3206437f4f35a6cecd95d13c9cc846e3978927b9085",
+  "59 1785729600000 de2928b37ce4940c06b790f01d6b3b896908f150a75931132fd66ce877dfa099",
+  "60 1785752930846 999b66966b7034f72fc4f27be3ad30f212edbdf1a7cc8e0f7a73e7472a5237e8",
+  "61 1785761000000 6e001ea35f35d8839743da36fc022dc602132f6374b1efd39ead8494185a8720",
+  "62 1785847400000 c8c5b40913cf2585e5deb5b6a3faa091280dfb89b90d98279bec353d06fd9b49",
+  "63 1785851000000 5500d389d7042600085ba7c73b9d62aa11f2d6e02d0587c0ec127edafce8f465",
+  "64 1785853700000 5a64c483b6f5795c486ea96939e6aca24ee30e09e3907884ab1617bb59503d0a",
+  "65 1785911000000 4948d4323fb0ca5e2bc69c975782a2b1392de4c8742723936568a4fb6468e426",
+  "66 1786013000000 112fa03a67a6ca8dbada6a89af95abf03be5656a6f1dbdef2b86319e98be2161",
+  "67 1786114000000 a916b8fd213797d5825424c6b225112d03af8ae99e9a6e2fa2c6393cbb881742",
+  "68 1786118000000 569950cfebdea0fec1ac86c9091d70297c438c0a92a0f43d6cd6479a961910b1",
+  "69 1786122000000 b633dade228e3e8c786566d21f348a770d57a87d0bb7a591c07e6d130ff5ef49",
+  "70 1786185172966 198e874353737f3d5f971200d3741957d22675a1a9da6fdcee4cc9e439422ec6",
+  "71 1786260000000 57c6a9d1d365d335359f13e22d64d1afcb6df7f3682c3abb8b81d9787968e3e1",
+  "72 1786555508802 a2994ef1a9d8cf19d7d6a8ee3d0f724ecdf4f24ba16ea95b7cff16f64afcf222",
+  "73 1786557281986 e9fbdb4f4e86ac8b8ba9d6ac7e5727d907a6f8bafae5003c9531216335b9e2c0",
+  "74 1786848000000 ce77e9c6890721ecd1e6990f10f0b3dcd597168a63383b87fe8ecaeb5d3cc62a",
+  "75 1786852000000 7d3547f991830ab6ed3f213a6d8f7587b5780f9e1243811ca9e974b95a382274",
+  "76 1787717524094 0fe075647366f67fb1b2a09bbd249bb04ae1649779d366561c1dc084ba70a0d0",
+  "77 1787800000000 895e6ae50e9f0a8acfbbaf8cddb338dc71b8f610d6a26feb1a4a6047d7904c1a",
+  "78 1787895112641 77c5c06256dc59257f5b4d3d2949c8dc52908f2e016b2a6dc3b3f40bda9cfc05",
+  "79 1788316800000 d0342b4cc9b13420668e780064f7fbc4d5544585a9ddaa5a2f671c1f4114d337",
+  "80 1788403200000 edc93eea4c4d4ecde4fa7ed1eb721931fa2cf76a0b3fb929aa1da474fa177003",
+  "81 1788489600000 86e18b80b29a39e6d71d6af61cf407b7199b13d03e872fcb8cbdefb713eb14c6",
+]
+`;
+
+exports[`R1 members that were named by their address get the id of their person: address 1`] = `
+{
+  "organization_member": [
+    "{"id":"1","user_id":"ann"}",
+  ],
+  "schema": {
+    "organization_member": "2 87f4fcb511d27988",
+    "user": "2 5940d75417bd8f68",
+  },
+}
+`;
+
+exports[`R1 members that were named by their address get the id of their person: both 1`] = `
+{
+  "organization_member": [
+    "{"id":"1","user_id":"ann"}",
+    "{"id":"5","user_id":"ann"}",
+    "{"id":"6","user_id":"ben"}",
+  ],
+  "schema": {
+    "organization_member": "2 87f4fcb511d27988",
+    "user": "2 5940d75417bd8f68",
+  },
+}
+`;
+
+exports[`R1 members that were named by their address get the id of their person: id 1`] = `
+{
+  "organization_member": [
+    "{"id":"6","user_id":"ben"}",
+  ],
+  "schema": {
+    "organization_member": "2 87f4fcb511d27988",
+    "user": "2 5940d75417bd8f68",
+  },
+}
+`;
+
+exports[`R1 members that were named by their address get the id of their person: neither 1`] = `
+{
+  "organization_member": [],
+  "schema": {
+    "organization_member": "3 aeb1f3e707f45334",
+    "user": "2 5940d75417bd8f68",
+  },
+}
+`;
+
+exports[`R2 invitations from before they had a date get one: without 1`] = `
+{
+  "invitation": [
+    "{"id":"a","expires_at":"2020-01-02T03:04:05.678","created_at":"2019-12-02T03:04:05.678"}",
+    "{"id":"b","expires_at":null,"created_at":"<7h>"}",
+  ],
+  "schema": {
+    "invitation": "3 a8c529ed30e999b8",
+  },
+}
+`;
+
+exports[`R2 invitations from before they had a date get one: with 1`] = `
+{
+  "invitation": [
+    "{"id":"a","expires_at":"2020-01-02T03:04:05.678","created_at":null}",
+  ],
+  "schema": {
+    "invitation": "3 37ee1353616217dc",
+  },
+}
+`;
+
+exports[`R3 API keys that only name their user: old 1`] = `
+{
+  "apikey": [
+    "{"id":"a","key":"k","user_id":"ann","reference_id":"ann","config_id":"default"}",
+  ],
+  "schema": {
+    "apikey": "8 5141e70c7fcb03a9",
+  },
+}
+`;
+
+exports[`R3 API keys that only name their user: half 1`] = `
+{
+  "apikey": [
+    "{"id":"a","key":"k","user_id":"ann","reference_id":"ben","config_id":"mine"}",
+    "{"id":"b","key":"l","user_id":"ann","reference_id":"ann","config_id":"default"}",
+    "{"id":"c","key":"m","user_id":null,"reference_id":null,"config_id":"default"}",
+  ],
+  "schema": {
+    "apikey": "8 321237de97f7d4a1",
+  },
+}
+`;
+
+exports[`R3 API keys that only name their user: new 1`] = `
+{
+  "apikey": [],
+  "schema": {
+    "apikey": "7 7f359b31a5f4400f",
+  },
+}
+`;
+
+exports[`R4 notification preferences that were made halfway: none 1`] = `
+{
+  "schema": {
+    "organization": "3 c5dff4cf3e8e07c5",
+    "user": "3 ece043038457b4e0",
+    "user_notification_organization_board": "12 ca96e929d76cca70",
+    "user_notification_organization_rule": "19 ebb53281f90ee967",
+    "user_notification_preference": "24 1c4ba8883429f2c5",
+  },
+  "user_notification_organization_board": [],
+  "user_notification_organization_rule": [],
+  "user_notification_preference": [],
+}
+`;
+
+exports[`R4 notification preferences that were made halfway: some 1`] = `
+{
+  "schema": {
+    "organization": "3 c5dff4cf3e8e07c5",
+    "user": "3 ece043038457b4e0",
+    "user_notification_organization_board": "12 ca96e929d76cca70",
+    "user_notification_organization_rule": "19 ebb53281f90ee967",
+    "user_notification_preference": "24 1c4ba8883429f2c5",
+  },
+  "user_notification_organization_board": [],
+  "user_notification_organization_rule": [
+    "{"id":"r","user_id":"ann","organization_id":"o","is_active":true,"email_enabled":false,"ntfy_enabled":false,"gotify_enabled":false,"webhook_enabled":false,"board_mode":"all","created_at":"<7h>","updated_at":"<7h>"}",
+  ],
+  "user_notification_preference": [
+    "{"id":"p","user_id":"ann","email_enabled":false,"ntfy_enabled":false,"ntfy_server_url":null,"ntfy_topic":null,"ntfy_token":null,"gotify_enabled":false,"gotify_server_url":null,"gotify_token":null,"webhook_enabled":false,"webhook_url":null,"webhook_secret":null,"task_assignment_enabled":true,"task_comment_enabled":true,"task_status_change_enabled":true,"due_date_reminder_enabled":true,"due_date_reminder_lead_time_minutes":1440,"created_at":"<7h>","updated_at":"<7h>"}",
+  ],
+}
+`;
+
+exports[`R5 boards without columns get them, tasks their column, and integrations their rules 1`] = `
+{
+  "\\"column\\"": [
+    "{"id":"<id>","board_id":"bare","name":"Done","slug":"done","position":3,"icon":null,"color":null,"is_final":true,"created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"bare","name":"In Progress","slug":"in-progress","position":1,"icon":null,"color":null,"is_final":false,"created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"bare","name":"In Review","slug":"in-review","position":2,"icon":null,"color":null,"is_final":false,"created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"bare","name":"To Do","slug":"to-do","position":0,"icon":null,"color":null,"is_final":false,"created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"c-broken-done","board_id":"broken","name":"done","slug":"done","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-broken-in-review","board_id":"broken","name":"in-review","slug":"in-review","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-broken-to-do","board_id":"broken","name":"to-do","slug":"to-do","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-off-done","board_id":"off","name":"done","slug":"done","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-off-in-review","board_id":"off","name":"in-review","slug":"in-review","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-off-to-do","board_id":"off","name":"to-do","slug":"to-do","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-own","board_id":"own","name":"mine","slug":"mine","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-rules-done","board_id":"rules","name":"done","slug":"done","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-rules-in-review","board_id":"rules","name":"in-review","slug":"in-review","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"c-rules-to-do","board_id":"rules","name":"to-do","slug":"to-do","position":0,"icon":null,"color":null,"is_final":false,"created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+  ],
+  "task": [
+    "{"id":"t-bare","board_id":"bare","position":0,"number":1,"title":"t-bare","description":null,"status":"to-do","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":"<id>","start_date":null,"updated_at":"<now>","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+    "{"id":"t-bare-odd","board_id":"bare","position":0,"number":2,"title":"t-bare-odd","description":null,"status":"nowhere","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":null,"start_date":null,"updated_at":"2020-01-02T03:04:05.678","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+    "{"id":"t-own","board_id":"own","position":0,"number":3,"title":"t-own","description":null,"status":"mine","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":"c-own","start_date":null,"updated_at":"<now>","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+    "{"id":"t-own-todo","board_id":"own","position":0,"number":4,"title":"t-own-todo","description":null,"status":"to-do","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":"c-own","start_date":null,"updated_at":"2020-01-02T03:04:05.678","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+    "{"id":"t-rules-right","board_id":"rules","position":0,"number":6,"title":"t-rules-right","description":null,"status":"done","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":"c-rules-done","start_date":null,"updated_at":"2020-01-02T03:04:05.678","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+    "{"id":"t-rules-wrong","board_id":"rules","position":0,"number":5,"title":"t-rules-wrong","description":null,"status":"done","priority":"low","due_date":null,"created_at":"2020-01-02T03:04:05.678","assignee_id":null,"column_id":"c-rules-done","start_date":null,"updated_at":"<now>","description_history":[],"team_assignee_id":null,"deleted_at":null,"deleted_by":null,"milestone_id":null,"archived_at":null,"archived_by":null}",
+  ],
+  "workflow_rule": [
+    "{"id":"<id>","board_id":"rules","integration_type":"gitea","event_type":"issue_closed","column_id":"c-rules-done","created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"rules","integration_type":"gitea","event_type":"issue_opened","column_id":"c-rules-to-do","created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"rules","integration_type":"github","event_type":"branch_push","column_id":"c-rules-in-review","created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"rules","integration_type":"github","event_type":"issue_closed","column_id":"c-rules-done","created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"<id>","board_id":"rules","integration_type":"github","event_type":"pr_merged","column_id":"c-rules-done","created_at":"<7h>","updated_at":"<7h>"}",
+    "{"id":"w","board_id":"rules","integration_type":"github","event_type":"issue_opened","column_id":"c-rules-in-review","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+  ],
+}
+`;
+
+exports[`R6 organizations get the roles they lack, and keep those they changed 1`] = `
+{
+  "organization_role": [
+    "{"id":"<id>","organization_id":"o","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}",
+    "{"id":"<id>","organization_id":"o","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}",
+    "{"id":"<id>","organization_id":"p","role":"admin","permission":"{\\"organization\\":[\\"read\\",\\"update\\",\\"manage_settings\\",\\"manage_connections\\",\\"manage_members\\"],\\"invitation\\":[\\"create\\",\\"cancel\\"],\\"member\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"team\\":[\\"create\\",\\"update\\",\\"delete\\"],\\"ac\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"],\\"board\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"project\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"share\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\",\\"assign\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}",
+    "{"id":"<id>","organization_id":"p","role":"member","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"create\\",\\"read\\"],\\"project\\":[\\"create\\",\\"read\\"],\\"task\\":[\\"create\\",\\"read\\",\\"update\\"],\\"label\\":[\\"create\\",\\"read\\",\\"update\\",\\"delete\\"]}","created_at":"<now>","updated_at":"<now>"}",
+    "{"id":"<id>","organization_id":"p","role":"viewer","permission":"{\\"organization\\":[\\"read\\"],\\"member\\":[],\\"invitation\\":[],\\"team\\":[],\\"ac\\":[\\"read\\"],\\"board\\":[\\"read\\"],\\"project\\":[\\"read\\"],\\"task\\":[\\"read\\"],\\"label\\":[\\"read\\"]}","created_at":"<now>","updated_at":"<now>"}",
+    "{"id":"r","organization_id":"o","role":"member","permission":"{\\"mine\\":[]}","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+    "{"id":"s","organization_id":"o","role":"tester","permission":"{}","created_at":"2020-01-02T03:04:05.678","updated_at":"2020-01-02T03:04:05.678"}",
+  ],
+}
+`;
