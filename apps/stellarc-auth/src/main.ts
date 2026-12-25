@@ -11,13 +11,13 @@ import {
 	type Server,
 } from "./area";
 import { areas } from "./areas";
-import { LIMITS, openDatabase, run, type Sql } from "./db";
+import { LIMITS, openDatabase, run, type Sql, transaction } from "./db";
 import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
 import { places } from "./places";
-import { assertRights } from "./rights";
+import { assertNoStrangers, assertRights } from "./rights";
 import { sessionSeconds } from "./sign-in";
 
 const BODY_LIMIT = 64 * 1024;
@@ -51,7 +51,7 @@ export async function assertAuthRuntimeDatabase(sql: Sql, newer = false) {
 		FROM pg_roles r WHERE r.rolname = current_user`);
 	if (role?.unsafe !== false)
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
-	await run(assertRights(sql, String(role.name), newer));
+	await transaction(sql, assertRights(sql, String(role.name), newer));
 	for (const area of areas) await area.assertReady?.(sql);
 }
 
@@ -225,7 +225,8 @@ export async function stellarcAuthApp(
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	let routes: ReturnType<typeof routesOf>;
 	try {
-		// First, or a missing table would be reported as a missing privilege.
+		await transaction(sql, assertNoStrangers(sql));
+		// Before the rights, or a missing table would be reported as a missing one.
 		const later = await assertMigrated(sql);
 		for (const step of later)
 			console.log(`Database has a later step this build can run with: ${step}`);

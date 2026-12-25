@@ -513,13 +513,20 @@ issuer's own client does not read the `PG*` variables or `sslrootcert`, and with
 
 **The database is Auth's own.** The issuer and its migration refuse one with a table
 or view in `public` that is not theirs (an extension's may be there), and a table of
-theirs with another owner. The Gateway uses a library with the same table names, so it
+theirs with another owner. Before anything else they look, with PostgreSQL's own
+functions alone, for what somebody else left there: a function or operator in `public`,
+a trigger on a table, a foreign key to one. Those outlive the right that made them,
+and PostgreSQL would run them as Auth. The migration runs as the tables' owner, which
+need not be a superuser or own the database; `GRANT ALL ON SCHEMA public` to it is
+enough. Nobody else should be able to create anything there while it runs. The Gateway uses a library with the same table names, so it
 gets a database of its own; one server for both is fine. A login for backups is a
 member of `pg_read_all_data` and holds no right by itself.
 
-What the comparison does not see: superusers, whoever owns the database, members of
-the tables' owner or of roles like `pg_write_all_data`, and views in other schemas.
-None of those is a right on a table, and only whoever runs the server gives them.
+What the comparison does not see: superusers, logins with `REPLICATION`, whoever owns
+the database, members of the tables' owner or of roles like `pg_write_all_data`,
+whoever may add members to the runtime role, and views and functions in other schemas.
+None of those is a right on a table, and only the tables' owner or whoever runs the
+server gives them.
 
 The migration runs the missing steps and sets the rights in **one transaction**: it
 finishes, or nothing has changed. It waits 2 seconds for a lock and then gives
@@ -531,13 +538,16 @@ safe to repeat. It refuses, naming the step or the tables:
 |---|---|
 | `migration_changed` | a step was edited after this database had it |
 | `migration_out_of_order` | the database and this build have different steps in one place |
-| `wrong_schema` | the owner's `search_path` does not start at `public` |
+| `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
+| `bad_record` | the comment of `auth_migration` was changed. Only at a startup of an older build: run the newer build's migration |
+| `wrong_schema` | the login's `search_path` does not start at `public`. At a startup too |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
+| `foreign_objects` | somebody else left a function, operator, trigger or foreign key, or owns the schema `public`. At a startup too. Do not just drop it: find out who made it, and whether it ran |
 | `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
 | `missing_tables` | one of Auth's own is gone. At a startup too |
-| `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does. At a startup too |
-| `wrong_rights` | somebody holds a right that is not listed, or one is missing: it names the table, the column, the right and the role. At a startup, run the migration. When the migration says it, it could not take the right back: run it as the owner of the tables. `... is a member of ...`: revoke that membership by hand |
+| `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does (at a startup too), or the migration runs as another role than that one |
+| `wrong_rights` | somebody holds a right that is not listed, or one is missing: it names the table, the column, the right and the role. At a startup, run the migration. When the migration says it, it could not take the right back: on `public` itself, its owner or an admin must. `... is a member of ...`: revoke that membership by hand |
 
 The issuer compares the same list at every startup. With a step missing it does
 not start: run the owner migration. With later steps it does not know, it starts

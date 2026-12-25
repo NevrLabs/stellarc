@@ -20,7 +20,6 @@ import {
 	mint,
 	origin,
 	owner,
-	ownerDsn,
 	ownerPool,
 	roleName,
 	rows,
@@ -32,10 +31,8 @@ import {
 	why,
 	withGateway,
 } from "./check-harness";
-import { openDatabase } from "./db";
 import { stellarcIssuer } from "./issuer";
 import { assertSigns, PROBE } from "./keys";
-import { migrateAuth } from "./migrate";
 
 type Env = Record<string, string | undefined>;
 /** `bun main.ts` itself, and everything it says. */
@@ -290,26 +287,6 @@ await check(async () => {
 					await migrate();
 					await (await build()).dispose();
 				}
-			// Not the owner itself, who would lose the right to write them.
-			await owner`CREATE ROLE ordinary NOLOGIN`;
-			const ordinary = await openDatabase(ownerDsn, {
-				maxConnections: 1,
-				startupParameters: { role: "ordinary" },
-			});
-			try {
-				await assert.rejects(
-					migrateAuth({
-						origin,
-						secret,
-						database: ownerPool,
-						sql: ordinary.sql,
-						runtimeRole: "ordinary",
-					}),
-					/a privileged role, or the owner/,
-				);
-			} finally {
-				await ordinary.close();
-			}
 			// What the role passed on goes with it.
 			await owner.unsafe(`CREATE ROLE passed_on NOLOGIN;
 				GRANT SELECT ON jwks TO ${role} WITH GRANT OPTION`);

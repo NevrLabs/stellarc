@@ -2,11 +2,11 @@ import { getMigrations } from "better-auth/db/migration";
 import { Effect } from "effect";
 import { Pool } from "pg";
 import { audit, ORG, Refused, roles } from "./area";
-import { openDatabase, run, type Sql, transaction } from "./db";
+import { openDatabase, type Sql, transaction } from "./db";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
-import { assertRights, setRights } from "./rights";
+import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { signInEmail } from "./sign-in";
 
 type Database = { origin: string; secret: string; database: Pool };
@@ -50,7 +50,7 @@ export async function migrateAuth(config: {
 	owner?: { email: string; password: string };
 }) {
 	const { origin, sql } = config;
-	// Every input is checked before anything is written.
+	// Every input is checked before anything is kept.
 	assertNoOverrides();
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
@@ -81,30 +81,39 @@ export async function migrateAuth(config: {
 			throw new Error("The owner password must not contain line breaks");
 		owner = { email, password };
 	}
-	if (role) {
-		const [found] = await run(
-			sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`,
-		);
-		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
-		// Neither the role nor any role it is a member of, however nested (a
-		// superuser is a member of every role), may be privileged, or be the owner
-		// who runs this: an owner needs none of the rights below.
-		const [privileged] = await run(sql`
-			SELECT 1 FROM pg_catalog.pg_roles r
-			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
-				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
-					OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
-					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`);
-		if (privileged)
-			throw new Error(
-				"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
-			);
-	}
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
 		Effect.gen(function* () {
 			const { from, to } = yield* applySteps(sql);
+			if (from && to && !role)
+				throw new Error(
+					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",
+				);
+			if (role) {
+				const [found] = yield* sql<{
+					login: boolean;
+				}>`SELECT rolcanlogin AS login FROM pg_catalog.pg_roles WHERE rolname = ${role}`;
+				if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
+				// Its rights would be those of whoever is a member of it.
+				if (!found.login)
+					throw new Error(
+						"STELLARC_AUTH_RUNTIME_ROLE: a role that cannot log in",
+					);
+				// Neither the role nor any role it is a member of, however nested (a
+				// superuser is a member of every role), may be privileged, or be the owner
+				// who runs this: an owner needs none of the rights below.
+				const [privileged] = yield* sql`
+					SELECT 1 FROM pg_catalog.pg_roles r
+					WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
+						AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+							OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
+							OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`;
+				if (privileged)
+					throw new Error(
+						"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
+					);
+			}
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
 			if (role) yield* setRights(sql, role);
@@ -208,9 +217,10 @@ if (import.meta.main) {
 	};
 	try {
 		if (process.argv.includes("--plan")) {
-			const { sql, problems } = await libraryPlan(database);
-			for (const problem of problems) console.log(`-- ${problem}`);
-			console.log(sql || "-- Better Auth wants nothing more");
+			await transaction(sql, assertNoStrangers(sql, true));
+			const plan = await libraryPlan(database);
+			for (const problem of plan.problems) console.log(`-- ${problem}`);
+			console.log(plan.sql || "-- Better Auth wants nothing more");
 		} else {
 			await migrateAuth({
 				...database,

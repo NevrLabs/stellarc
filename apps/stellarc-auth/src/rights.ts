@@ -43,13 +43,17 @@ const held = (sql: Sql, role: string | null) => sql<Held>`
 			r.privilege_type, ' (' || quote_ident(t."column") || ')', t.kind, t.ref, h.holder) AS take_back
 	FROM thing t
 	LEFT JOIN LATERAL aclexplode(t.acl) r ON r.grantee <> t.owner
-		-- Everybody may look into the schema. What is in it is what counts.
-		AND NOT (t.kind = 'SCHEMA' AND r.grantee = 0 AND r.privilege_type = 'USAGE')
+		-- The schema may be somebody else's: the tables' owner makes tables in it.
+		AND NOT (t.kind = 'SCHEMA' AND r.grantee = (SELECT relowner FROM pg_class WHERE oid = to_regclass('public.auth_migration')))
 	LEFT JOIN LATERAL (
 		SELECT CASE r.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r.grantee)) END AS holder
 	) h ON true
 	WHERE NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = t.class AND d.objid = t.oid AND d.deptype = 'e')
 	ORDER BY t.name, t."column", 5, 6`;
+
+/** Everybody may look into the schema. What is in it is what counts. */
+const isOpen = (one: Held) =>
+	one.kind === "SCHEMA" && one.holder === "PUBLIC" && one.right === "USAGE";
 
 const bare = (name: string) => name.replaceAll('"', "");
 /** What a build says there is: its tables, and the runtime role's rights, one
@@ -83,8 +87,16 @@ const ours = (): Lists => ({
  * `auth_migration`, which only the owner can write. */
 const recorded = Effect.fnUntraced(function* (sql: Sql) {
 	const [row] = yield* sql<{ text: string | null }>`
-		SELECT obj_description('auth_migration'::regclass, 'pg_class') AS text`;
-	return row?.text ? (JSON.parse(row.text) as Lists) : ours();
+		SELECT obj_description('public.auth_migration'::regclass, 'pg_class') AS text`;
+	if (!row?.text) return ours();
+	try {
+		const { tables, rights } = JSON.parse(row.text) as Lists;
+		if (Array.isArray(tables) && Array.isArray(rights))
+			return { tables, rights };
+	} catch {}
+	throw new Error(
+		"bad_record: the comment of auth_migration is not what a migration left there. Run the newer build's",
+	);
 });
 const isListed = (one: Held, rights: Set<string>) =>
 	one.runtime === true && !one.passes_on && rights.has(line(one));
@@ -96,20 +108,90 @@ function refuse(reason: string, lines: readonly string[]) {
 		throw new Error(`${reason}: ${all.slice(0, 12).join("; ")}${more}`);
 }
 
+/** Before anything else is asked of the database, by whoever is connected.
+ * PostgreSQL prefers a function or operator in `public` that fits exactly to its
+ * own, and would run it as us. So this looks in `pg_catalog` alone, and refuses
+ * what somebody other than the tables' owner left: functions and operators in
+ * `public`, triggers on the tables and foreign keys to them, which stay when the
+ * right that made them is gone, and the schema itself. A superuser's functions
+ * are fine: an extension's are.
+ *
+ * Leaves the transaction with `public` alone to look in. `migrating`: the
+ * connection must be the tables' owner's.
+ *
+ * ponytail: who can still create things while this runs may be a moment late to
+ * be seen. Only taking CREATE away before the migration helps against that. */
+export const assertNoStrangers = Effect.fnUntraced(function* (
+	sql: Sql,
+	migrating = false,
+) {
+	// What names no schema, the steps and Better Auth included, means `public`.
+	const [at] = yield* sql<{
+		name: string | null;
+	}>`SELECT current_schema() AS name`;
+	if (at?.name !== "public")
+		throw new Error(`wrong_schema: ${at?.name}, not public`);
+	yield* sql`SET LOCAL search_path = pg_catalog`;
+	const [who] = yield* sql<{ me: string; owner: string | null }>`
+		SELECT current_user::text AS me, (
+			SELECT pg_get_userbyid(relowner)::text FROM pg_class WHERE oid = to_regclass('public.auth_migration')
+		) AS owner`;
+	if (migrating && who.owner && who.owner !== who.me)
+		throw new Error(
+			`wrong_owner: the tables belong to ${who.owner}. Run the migration as that role, not as ${who.me}`,
+		);
+	const owner = who.owner ?? (migrating ? who.me : null);
+	// Without tables there is nothing to start on: the ledger's check says so.
+	if (owner) {
+		const left = yield* sql<{ what: string }>`
+			WITH ours AS (SELECT oid FROM pg_roles WHERE rolname = ${owner}),
+			trusted AS (SELECT oid FROM pg_roles WHERE rolsuper UNION SELECT oid FROM ours)
+			SELECT format('function %s of %s', oid::regprocedure, pg_get_userbyid(proowner)) AS what
+			FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proowner NOT IN (SELECT oid FROM trusted)
+			UNION ALL
+			SELECT format('operator %s of %s', oid::regoperator, pg_get_userbyid(oprowner))
+			FROM pg_operator WHERE oprnamespace = 'public'::regnamespace AND oprowner NOT IN (SELECT oid FROM trusted)
+			UNION ALL
+			SELECT format('trigger %I on %s, which calls %s of %s', t.tgname, t.tgrelid::regclass, p.oid::regprocedure, pg_get_userbyid(p.proowner))
+			FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
+			WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal AND p.proowner NOT IN (SELECT oid FROM ours)
+			UNION ALL
+			-- One from a table in public is that table's owner's, which is compared.
+			SELECT format('foreign key %I from %s of %s to %s', k.conname, k.conrelid::regclass, pg_get_userbyid(f.relowner), k.confrelid::regclass)
+			FROM pg_constraint k JOIN pg_class c ON c.oid = k.confrelid JOIN pg_class f ON f.oid = k.conrelid
+			WHERE k.contype = 'f' AND c.relnamespace = 'public'::regnamespace AND f.relnamespace <> 'public'::regnamespace
+				AND f.relowner NOT IN (SELECT oid FROM ours)
+			UNION ALL
+			SELECT format('schema public of %s', pg_get_userbyid(nspowner))
+			FROM pg_namespace WHERE nspname = 'public' AND nspowner NOT IN (SELECT oid FROM trusted)
+				AND nspowner <> 'pg_database_owner'::regrole
+				AND nspowner <> (SELECT datdba FROM pg_database WHERE datname = current_database())
+			ORDER BY 1`;
+		refuse(
+			"foreign_objects",
+			left.map((one) => one.what),
+		);
+	}
+	yield* sql`SET LOCAL search_path = public`;
+});
+
 /** Refuses a database with more tables than the areas name, or fewer, or with
  * one that is somebody else's, for an owner needs no right. With a role, refuses
  * unless it has exactly the rights that the areas list and nobody else has any.
- * Runs in a migration and at every startup. `newer`: the database has steps of
+ * Runs in a migration and at every startup, after `assertNoStrangers` and in a
+ * transaction like it. `newer`: the database has steps of
  * a later build, so that build's lists count; this one's are still needed.
  *
- * Not seen here: superusers, whoever owns the database or is a member of the
- * tables' owner or of `pg_read_all_data` and its like, and what a view in
- * another schema or a function there gives away. */
+ * Not seen here: superusers, logins with REPLICATION, whoever owns the database,
+ * is a member of the tables' owner or of `pg_read_all_data` and its like, or may
+ * add members to the runtime role, and what a view in another schema or a
+ * function there gives away. */
 export const assertRights = Effect.fnUntraced(function* (
 	sql: Sql,
 	role?: string,
 	newer = false,
 ) {
+	yield* sql`SET LOCAL search_path = pg_catalog`;
 	const all = yield* held(sql, role ?? null);
 	const { tables, rights } = newer ? yield* recorded(sql) : ours();
 	const found = all.filter((one) => one.kind === "TABLE");
@@ -128,29 +210,34 @@ export const assertRights = Effect.fnUntraced(function* (
 			.filter((one) => one.kind !== "SCHEMA" && one.owner !== owner)
 			.map((one) => `${one.name} belongs to ${one.owner}, not ${owner}`),
 	);
-	if (!role) return;
+	if (!role) return yield* sql`SET LOCAL search_path = public`;
 
 	const allowed = new Set(rights);
 	const missing = new Set([...rights, ...ours().rights]);
 	const wrong: string[] = [];
 	for (const one of all)
-		if (isListed(one, allowed)) missing.delete(line(one));
-		else if (one.right)
+		if (isListed(one, allowed) || isOpen(one)) {
+			missing.delete(line(one));
+			// A later build may give the whole table where this one names columns.
+			if (!one.column)
+				for (const right of missing)
+					if (right.replace(/\(.*\)/, "") === line(one)) missing.delete(right);
+		} else if (one.right)
 			wrong.push(
 				`${line(one)}${one.passes_on ? " WITH GRANT OPTION" : ""} is held by ${one.holder}`,
 			);
 	for (const right of missing) wrong.push(`${right} is missing for ${role}`);
 	// A member of the role has all of its rights. Since PostgreSQL 16 whoever
-	// creates a role is one that has none, until it gives them to itself. A role
-	// that cannot log in is there for its members.
+	// creates a role is one that has none, until it gives them to itself.
 	const members = yield* sql<{ name: string }>`
 		SELECT u.rolname::text AS name FROM pg_auth_members m
 		JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member
-		WHERE r.rolname = ${role} AND r.rolcanlogin AND NOT u.rolsuper
+		WHERE r.rolname = ${role} AND NOT u.rolsuper
 			AND (coalesce((to_jsonb(m)->>'inherit_option')::boolean, true) OR coalesce((to_jsonb(m)->>'set_option')::boolean, true))
 		ORDER BY 1`;
 	for (const { name } of members) wrong.push(`${name} is a member of ${role}`);
 	refuse("wrong_rights", wrong);
+	yield* sql`SET LOCAL search_path = public`;
 });
 
 /** The owner's half, in the migration's transaction: takes back every right
@@ -161,8 +248,11 @@ export const setRights = Effect.fnUntraced(function* (sql: Sql, role: string) {
 	const rights = new Set(lists.rights);
 	// None of these statements takes a bound value. The names in them are quoted
 	// by PostgreSQL or this code's own, and `migrateAuth` has checked the role's.
+	yield* sql`SET LOCAL search_path = pg_catalog`;
 	for (const one of yield* held(sql, role))
-		if (one.right && !isListed(one, rights)) yield* sql.unsafe(one.take_back);
+		if (one.right && !isListed(one, rights) && !isOpen(one))
+			yield* sql.unsafe(one.take_back);
+	yield* sql`SET LOCAL search_path = public`;
 	yield* sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
 	for (const area of areas)
 		for (const [table, privileges] of Object.entries(area.grants ?? {}))

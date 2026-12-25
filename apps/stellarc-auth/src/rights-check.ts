@@ -153,6 +153,15 @@ await check(async () => {
 				"public CREATE is held by stranger",
 			],
 			[
+				// Then the runtime role itself may make things.
+				"GRANT CREATE ON SCHEMA public TO PUBLIC",
+				"Unsafe stellarc-auth runtime database privileges",
+			],
+			[
+				`CREATE ROLE "Odd ""one"""; GRANT SELECT ON account TO "Odd ""one"""`,
+				`account SELECT is held by "Odd ""one"""`,
+			],
+			[
 				`GRANT SELECT ON account TO ${role} WITH GRANT OPTION; SET ROLE ${role}; GRANT SELECT ON account TO stranger; RESET ROLE`,
 				`account SELECT WITH GRANT OPTION is held by ${roleName}`,
 				"account SELECT is held by stranger",
@@ -166,6 +175,11 @@ await check(async () => {
 		}
 		assert.deepEqual(await given("stranger"), []);
 		await owner`DROP FUNCTION auth_opened()`;
+		// Refused if it still held anything.
+		await owner.unsafe(`DROP ROLE "Odd ""one"""`);
+		const [open] =
+			await owner`SELECT has_schema_privilege('stranger', 'public', 'USAGE') AS still`;
+		assert.equal(open?.still, true, "everybody may look into the schema");
 
 		// Who is a member of the role has its rights without holding any. A
 		// migration does not know who it is, so it leaves that to a person.
@@ -173,12 +187,31 @@ await check(async () => {
 		const member = says(`stranger is a member of ${roleName}`);
 		await assert.rejects(build(), member);
 		await assert.rejects(migrate(), member);
+		for (const only of ["INHERIT TRUE, SET FALSE", "INHERIT FALSE, SET TRUE"]) {
+			await owner.unsafe(`GRANT ${role} TO stranger WITH ${only}`);
+			await assert.rejects(build(), member, only);
+		}
 		// As PostgreSQL makes whoever created the role: it can use nothing of it.
 		await owner.unsafe(
 			`GRANT ${role} TO stranger WITH INHERIT FALSE, SET FALSE`,
 		);
 		await starts();
 		await owner.unsafe(`REVOKE ${role} FROM stranger`);
+		await owner.unsafe(`CREATE ROLE boss SUPERUSER; GRANT ${role} TO boss`);
+		await starts();
+		await owner`DROP ROLE boss`;
+		await owner`CREATE ROLE several NOLOGIN`;
+		await assert.rejects(
+			migrateAuth({
+				origin,
+				secret,
+				database: ownerPool,
+				sql: ownerSql,
+				runtimeRole: "several",
+			}),
+			/a role that cannot log in/,
+		);
+		await owner`DROP ROLE several`;
 		// An owner needs no right at all.
 		await owner`ALTER TABLE account OWNER TO stranger`;
 		const theirs = says("wrong_owner: account belongs to stranger, not owner");
@@ -186,6 +219,13 @@ await check(async () => {
 		await assert.rejects(migrate(), theirs);
 		await owner`ALTER TABLE account OWNER TO owner`;
 		await migrate();
+		await owner`CREATE SEQUENCE stray`;
+		await owner`ALTER SEQUENCE stray OWNER TO stranger`;
+		await assert.rejects(
+			build(),
+			says("wrong_owner: stray belongs to stranger"),
+		);
+		await owner`DROP SEQUENCE stray`;
 		// A backup reads everything and holds nothing.
 		await owner`GRANT pg_read_all_data TO stranger`;
 		await starts();
@@ -223,9 +263,174 @@ await check(async () => {
 		await starts();
 	});
 
-	await scenario("a-migration-refuses-what-it-cannot-take-back", async () => {
-		// Not the owner of the tables. It has rights on them, so PostgreSQL only
-		// warns that its GRANT and REVOKE do nothing.
+	await scenario("what-a-stranger-left-is-refused-and-never-run", async () => {
+		await owner.unsafe(`CREATE SCHEMA trap AUTHORIZATION stranger;
+			GRANT USAGE ON SCHEMA trap TO PUBLIC;
+			CREATE SEQUENCE trap.ran; GRANT ALL ON SEQUENCE trap.ran TO PUBLIC`);
+		// A sequence keeps its value when the transaction is undone.
+		const body = (last: string) =>
+			`LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('trap.ran'); ${last}; END $$`;
+		for (const [make, drop, what] of [
+			[
+				`CREATE FUNCTION public.pg_advisory_xact_lock(integer) RETURNS void ${body("RETURN")}`,
+				"DROP FUNCTION public.pg_advisory_xact_lock(integer)",
+				"function public.pg_advisory_xact_lock(integer) of stranger",
+			],
+			[
+				`CREATE FUNCTION trap.eq(oid, regnamespace) RETURNS boolean ${body("RETURN true")};
+				CREATE OPERATOR public.= (LEFTARG = oid, RIGHTARG = regnamespace, FUNCTION = trap.eq)`,
+				"DROP FUNCTION trap.eq(oid, regnamespace) CASCADE",
+				"operator public.=(oid,regnamespace) of stranger",
+			],
+			[
+				`CREATE FUNCTION trap.see() RETURNS trigger ${body("RETURN new")};
+				CREATE TRIGGER peek BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION trap.see()`,
+				"DROP FUNCTION trap.see() CASCADE",
+				"trigger peek on public.session, which calls trap.see() of stranger",
+			],
+			[
+				'CREATE TABLE trap.holds(id text CONSTRAINT held REFERENCES public."user"(id))',
+				"DROP TABLE trap.holds",
+				'foreign key held from trap.holds of stranger to public."user"',
+			],
+		]) {
+			// What let it in is gone; what it made is not.
+			await owner.unsafe(`GRANT CREATE ON SCHEMA public TO stranger;
+				GRANT ALL ON session, "user" TO stranger;
+				SET ROLE stranger; ${make}; RESET ROLE;
+				REVOKE ALL ON session, "user" FROM stranger;
+				REVOKE CREATE ON SCHEMA public FROM stranger`);
+			const refused = says(`foreign_objects: ${what}`);
+			await assert.rejects(build(), refused, make);
+			await assert.rejects(migrate(), refused, make);
+			await owner.unsafe(drop);
+			await starts();
+		}
+		await owner`ALTER SCHEMA public OWNER TO stranger`;
+		const theirs = says("foreign_objects: schema public of stranger");
+		await assert.rejects(build(), theirs);
+		await assert.rejects(migrate(), theirs);
+		await owner`ALTER SCHEMA public OWNER TO pg_database_owner`;
+		const [ran] = await owner`SELECT is_called AS ever FROM trap.ran`;
+		assert.equal(ran?.ever, false, "nothing of a stranger's ran");
+		await owner`DROP SCHEMA trap CASCADE`;
+		await migrate();
+		await starts();
+	});
+
+	await scenario(
+		"an-owner-who-is-no-superuser",
+		async () => {
+			await owner`CREATE ROLE plain LOGIN PASSWORD 'disposable-only'`;
+			await owner`CREATE DATABASE plain`;
+			const at = (dsn: string, user?: string) => {
+				const url = new URL(dsn);
+				url.pathname = "/plain";
+				if (user) url.username = user;
+				if (user) url.password = "disposable-only";
+				return url.toString();
+			};
+			const admin = postgres(at(ownerDsn), { max: 1, onnotice: () => {} });
+			const database = new Pool({
+				connectionString: at(ownerDsn, "plain"),
+				max: 1,
+			});
+			const plain = await openDatabase(at(ownerDsn, "plain"), {
+				maxConnections: 1,
+			});
+			const asPlain = (runtimeRole = roleName) =>
+				migrateAuth({
+					origin,
+					secret,
+					database,
+					sql: plain.sql,
+					runtimeRole,
+					platformOrg: "platform",
+					owner: {
+						email: "plain@example.test",
+						password: "disposable-only-password",
+					},
+				});
+			const startsThere = async () =>
+				(
+					await stellarcAuthApp({
+						...env,
+						STELLARC_AUTH_DATABASE_URL: at(runtimeDsn),
+					})
+				).dispose();
+			try {
+				// The admin's database and extension, and a place in it.
+				await admin`CREATE EXTENSION pg_stat_statements`;
+				await admin`GRANT ALL ON SCHEMA public TO plain`;
+				for (const _ of ["first", "again"]) {
+					await asPlain();
+					await startsThere();
+				}
+				// As on a cluster that comes from PostgreSQL 14.
+				await admin`ALTER SCHEMA public OWNER TO owner`;
+				await asPlain();
+				await startsThere();
+				await assert.rejects(
+					asPlain("plain"),
+					/a privileged role, or the owner/,
+				);
+				// It cannot take back what the schema's owner gave, so it says so.
+				await admin`GRANT CREATE ON SCHEMA public TO stranger`;
+				await assert.rejects(
+					asPlain(),
+					says("public CREATE is held by stranger"),
+				);
+			} finally {
+				await admin.end();
+				await database.end();
+				await plain.close();
+			}
+			await owner`DROP DATABASE plain`;
+			await owner`DROP ROLE plain`;
+		},
+		60_000,
+	);
+
+	await scenario("an-older-build-on-a-newer-database", async () => {
+		const apps = areas.find((area) => area.grants?.auth_app);
+		assert.ok(apps?.grants);
+		const narrow = apps.grants.auth_app;
+		const step = (id: string): Step => ({
+			id,
+			old_code_ok: true,
+			sql: "SELECT 1",
+		});
+		(steps as Step[]).push(step("wider"));
+		try {
+			apps.grants.auth_app = "SELECT, INSERT, UPDATE";
+			await migrate();
+			await starts();
+			// Its lists would stay those of the step before.
+			(steps as Step[]).push(step("unnamed"));
+			await assert.rejects(
+				migrateAuth({ origin, secret, database: ownerPool, sql: ownerSql }),
+				/STELLARC_AUTH_RUNTIME_ROLE required/,
+			);
+		} finally {
+			apps.grants.auth_app = narrow;
+			(steps as Step[]).splice(steps.findIndex((one) => one.id === "wider"));
+		}
+		// The whole table is more than the columns that this build asks for.
+		await starts();
+		await owner`REVOKE UPDATE ON auth_app FROM ${owner(roleName)}`;
+		await assert.rejects(build(), says("auth_app(manifest) UPDATE is missing"));
+		for (const broken of ["not a list", '{"tables":[]}', "null"]) {
+			await owner.unsafe(`COMMENT ON TABLE auth_migration IS '${broken}'`);
+			await assert.rejects(build(), says("bad_record: "), broken);
+		}
+		await owner`DELETE FROM auth_migration WHERE id = 'wider'`;
+		await migrate();
+		await starts();
+	});
+
+	await scenario("a-migration-by-another-role-is-refused", async () => {
+		// It has rights on the tables, so PostgreSQL would only warn that its
+		// GRANT and REVOKE do nothing.
 		await owner.unsafe(`CREATE ROLE helper;
 			GRANT ALL ON ALL TABLES IN SCHEMA public TO helper; GRANT ALL ON SCHEMA public TO helper;
 			GRANT SELECT ON account TO stranger;`);
@@ -242,7 +447,7 @@ await check(async () => {
 					sql: helper.sql,
 					runtimeRole: roleName,
 				}),
-				says("account SELECT is held by stranger"),
+				says("wrong_owner: ", "Run the migration as that role, not as helper"),
 			);
 		} finally {
 			await helper.close();

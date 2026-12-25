@@ -182,6 +182,10 @@ await check(async () => {
 			`ALTER ROLE ${role} SET search_path TO pg_catalog, public`,
 			`ALTER ROLE ${role} RESET search_path`,
 		],
+		[
+			`CREATE SCHEMA beside; GRANT USAGE ON SCHEMA beside TO ${role}; ALTER ROLE ${role} SET search_path TO public, beside`,
+			`DROP SCHEMA beside; ALTER ROLE ${role} RESET search_path`,
+		],
 		[`GRANT pg_monitor TO ${role}`, `REVOKE pg_monitor FROM ${role}`],
 		[
 			`GRANT CREATE ON SCHEMA public TO ${role}`,
@@ -208,7 +212,7 @@ await check(async () => {
 		try {
 			await assert.rejects(
 				build(),
-				/runtime database privileges|^Error: wrong_rights: auth_(audit|migration)/,
+				/runtime database privileges|^Error: (wrong_schema: pg_catalog|wrong_rights: auth_(audit|migration))/,
 				weaken,
 			);
 		} finally {
