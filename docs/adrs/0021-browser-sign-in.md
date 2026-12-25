@@ -342,8 +342,9 @@ flowchart LR
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
 - **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
-  deleted; the runtime role may change every column of `auth_app`, not only
-  the ones it needs. **Blocks deployment.**
+  deleted. **Blocks deployment.** Its runtime role has exactly the rights it needs
+  since the migration and every startup compare them, column by column
+  ([README](../../apps/stellarc-auth/README.md), *Rights*).
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a
   record of who read what, and a narrower database role. **Block real data.**
 

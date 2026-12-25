@@ -2,12 +2,11 @@ import { getMigrations } from "better-auth/db/migration";
 import { Effect } from "effect";
 import { Pool } from "pg";
 import { audit, ORG, Refused, roles } from "./area";
-import { areas } from "./areas";
 import { openDatabase, run, type Sql, transaction } from "./db";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
-import { READ_ONLY } from "./keys";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
+import { assertRights, setRights } from "./rights";
 import { signInEmail } from "./sign-in";
 
 type Database = { origin: string; secret: string; database: Pool };
@@ -36,10 +35,10 @@ export async function libraryPlan(config: Database) {
 	};
 }
 
-/** Owner-only. In one transaction: runs the missing steps, grants the runtime
- * role what the areas name, and records it. Then provisions the first signing
- * key (the runtime role cannot), bootstraps the first platform owner and pins
- * the platform org. Safe to re-run. */
+/** Owner-only. In one transaction: runs the missing steps, leaves the runtime
+ * role the rights that the areas list and nobody else any, and records it. Then
+ * provisions the first signing key (the runtime role cannot), bootstraps the
+ * first platform owner and pins the platform org. Safe to re-run. */
 export async function migrateAuth(config: {
 	origin: string;
 	secret: string;
@@ -89,7 +88,7 @@ export async function migrateAuth(config: {
 		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
 		// Neither the role nor any role it is a member of, however nested (a
 		// superuser is a member of every role), may be privileged, or be the owner
-		// who runs this: the revoke below would take the owner's own rights.
+		// who runs this: an owner needs none of the rights below.
 		const [privileged] = await run(sql`
 			SELECT 1 FROM pg_catalog.pg_roles r
 			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
@@ -106,19 +105,9 @@ export async function migrateAuth(config: {
 		sql,
 		Effect.gen(function* () {
 			const { from, to } = yield* applySteps(sql);
-			if (role) {
-				// The tables and rights are this code's own, and the role's name was
-				// checked above. GRANT takes no bound values.
-				yield* sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-				// Takes back what is wider than the grants below, by column too, and
-				// what the role passed on.
-				yield* sql.unsafe(
-					`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
-				);
-				for (const area of areas)
-					for (const [table, privileges] of Object.entries(area.grants ?? {}))
-						yield* sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
-			}
+			// The tables alone. Not before the steps: one may drop a table.
+			yield* assertRights(sql);
+			if (role) yield* setRights(sql, role);
 			if (to)
 				yield* audit(sql, "owner-migration", "platform.migrate", "platform", {
 					from,

@@ -239,8 +239,7 @@ await check(async () => {
 			} finally {
 				await restoreKey();
 			}
-			await owner`CREATE TABLE kept AS SELECT * FROM jwks`;
-			await owner`DELETE FROM jwks`;
+			const kept = await owner`DELETE FROM jwks RETURNING *`;
 			try {
 				await refused(/No signing key: run the owner migration/);
 				assert.equal(
@@ -249,8 +248,7 @@ await check(async () => {
 					"the service makes no key",
 				);
 			} finally {
-				await owner`INSERT INTO jwks SELECT * FROM kept`;
-				await owner`DROP TABLE kept`;
+				await owner`INSERT INTO jwks ${owner(kept)}`;
 			}
 			await (await build()).dispose();
 		},
@@ -286,7 +284,7 @@ await check(async () => {
 					await owner.unsafe(grant);
 					await assert.rejects(
 						build(),
-						new RegExp(`stellarc-auth ${table} privileges`),
+						new RegExp(`wrong_rights: ${table}\\b`),
 						grant,
 					);
 					await migrate();

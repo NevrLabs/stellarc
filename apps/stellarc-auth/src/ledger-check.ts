@@ -54,15 +54,18 @@ const planted = (id: string, sql: string, old_code_ok = true): Step => ({
 	old_code_ok,
 	sql,
 });
-/** Runs with another list of steps, as another build has. */
+/** Runs with another list of steps, as another build has, and an area for the
+ * table they make. */
 async function having(list: readonly Step[], run: () => Promise<void>) {
 	const real = [...steps];
 	const set = (to: readonly Step[]) =>
 		(steps as Step[]).splice(0, steps.length, ...to);
 	set(list);
+	(areas as Area[]).push({ restore: { planted: "clear" } });
 	try {
 		await run();
 	} finally {
+		(areas as Area[]).pop();
 		set(real);
 	}
 }
@@ -365,6 +368,63 @@ await check(async () => {
 			await assert.rejects(starts(), /migration_out_of_order/);
 		});
 		await undo();
+	});
+
+	// Its rights are compared too, with the lists of the build that migrated.
+	await scenario("an-older-build-knows-the-later-rights", async () => {
+		const add = planted("add", "ALTER TABLE auth_app ADD extra integer");
+		const area: Area = {
+			restore: {},
+			grants: { planted: "SELECT, INSERT", auth_app: "UPDATE (extra)" },
+		};
+		await having([...real, a, add], async () => {
+			(areas as Area[]).push(area);
+			try {
+				await migrate();
+			} finally {
+				(areas as Area[]).pop();
+			}
+		});
+		await starts();
+		const role = `"${roleName}"`;
+		for (const [change, back, reason] of [
+			[
+				`GRANT DELETE ON planted TO ${role}`,
+				`REVOKE DELETE ON planted FROM ${role}`,
+				/wrong_rights: planted DELETE is held/,
+			],
+			[
+				`GRANT DELETE ON auth_audit TO ${role}`,
+				`REVOKE DELETE ON auth_audit FROM ${role}`,
+				/wrong_rights: auth_audit DELETE is held/,
+			],
+			[
+				`REVOKE INSERT ON planted FROM ${role}`,
+				`GRANT INSERT ON planted TO ${role}`,
+				/wrong_rights: planted INSERT is missing/,
+			],
+			[
+				"GRANT SELECT ON planted TO PUBLIC",
+				"REVOKE SELECT ON planted FROM PUBLIC",
+				/wrong_rights: planted SELECT is held by PUBLIC/,
+			],
+			["CREATE TABLE more()", "DROP TABLE more", /foreign_tables: more$/],
+		] as const) {
+			await owner.unsafe(change);
+			await assert.rejects(starts(), reason, change);
+			await owner.unsafe(back);
+		}
+		// What this build itself needs may not be gone from them.
+		const [{ text }] =
+			await owner`SELECT obj_description('auth_migration'::regclass) AS text`;
+		await owner.unsafe(`REVOKE SELECT ON member FROM ${role}`);
+		const less = String(text).replace('"member SELECT",', "");
+		await owner.unsafe(`COMMENT ON TABLE auth_migration IS '${less}'`);
+		await assert.rejects(starts(), /wrong_rights: member SELECT is missing/);
+		await owner`ALTER TABLE auth_app DROP COLUMN extra`;
+		await undo();
+		await migrate();
+		await starts();
 	});
 
 	await scenario("rows-can-go-in-before-a-step", async () => {

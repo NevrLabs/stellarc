@@ -57,25 +57,15 @@ export const area: Area = {
 	restore: { auth_settings: "keep" },
 	grants: {
 		auth_settings: "SELECT, UPDATE",
+		// All that the runtime may change about an audience.
 		'"oauthResource"': 'UPDATE ("accessTokenTtl", "updatedAt")',
 	},
 	async assertReady(sql) {
 		const [settings] = await run(sql`
-			SELECT CASE WHEN to_regclass('auth_settings') IS NULL THEN false ELSE
-				has_table_privilege('auth_settings', 'SELECT')
-				AND has_table_privilege('auth_settings', 'UPDATE')
-				AND NOT has_table_privilege('auth_settings', 'INSERT,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-				-- An audience's token lifetime: always set, in range, and all the
-				-- runtime may change about an audience.
-				AND (SELECT a.attnotnull FROM pg_attribute a WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attname = 'accessTokenTtl')
+			-- An audience's token lifetime: always set, and in range.
+			SELECT (SELECT a.attnotnull FROM pg_attribute a WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attname = 'accessTokenTtl')
 				AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('"oauthResource"') AND c.conname = 'auth_token_lifetime' AND c.convalidated)
-				AND NOT has_table_privilege('"oauthResource"', 'DELETE,TRUNCATE,TRIGGER')
-				AND NOT EXISTS (
-					SELECT 1 FROM pg_attribute a
-					WHERE a.attrelid = to_regclass('"oauthResource"') AND a.attnum > 0 AND NOT a.attisdropped
-						AND a.attname NOT IN ('accessTokenTtl', 'updatedAt') AND has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
-				)
-			END AS ready`);
+			AS ready`);
 		if (!settings?.ready) throw unready("session");
 	},
 	routes: ({ apps }) => [

@@ -18,11 +18,12 @@ export type Area = {
 	 * the rows of each after a backup is restored. A check refuses a table
 	 * that no area names here. */
 	restore: Record<string, Restore>;
-	/** What the runtime role gets, by table: the least the issuer needs. It
-	 * cannot read a table that no area names here. */
+	/** All that the runtime role may do, by table: the least the issuer needs,
+	 * as GRANT takes it. A migration takes back every other right, and one more
+	 * or one less refuses the start (`rights.ts`). */
 	grants?: Record<string, string>;
-	/** Throws unless the runtime role holds what this area needs and nothing
-	 * that breaks its rules. Runs at every startup. */
+	/** Throws unless the triggers and constraints that hold this area's rules
+	 * are there. Not for `grants`. Runs at every startup. */
 	assertReady?: (sql: Sql) => Promise<void>;
 	routes?: (server: Server) => readonly Route[];
 };

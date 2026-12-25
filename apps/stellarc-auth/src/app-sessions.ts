@@ -16,30 +16,19 @@ export const area: Area = {
 	grants: {
 		// Opened and ended, never changed.
 		auth_app_session: "SELECT, INSERT, DELETE",
+		// A used one is never forgotten.
 		auth_app_session_token: "SELECT, INSERT",
 	},
-	// Never rewritten, a used token never forgotten, and both gone with their
-	// browser session.
+	// Both gone with their browser session.
 	async assertReady(sql) {
 		const [sessions] = await run(sql`
-			SELECT CASE WHEN to_regclass('auth_app_session') IS NULL OR to_regclass('auth_app_session_token') IS NULL THEN false ELSE
-				has_table_privilege('auth_app_session', 'SELECT')
-				AND has_table_privilege('auth_app_session', 'INSERT')
-				AND has_table_privilege('auth_app_session', 'DELETE')
-				AND NOT has_any_column_privilege('auth_app_session', 'UPDATE,REFERENCES')
-				AND NOT has_table_privilege('auth_app_session', 'TRUNCATE,TRIGGER')
-				AND has_table_privilege('auth_app_session_token', 'SELECT')
-				AND has_table_privilege('auth_app_session_token', 'INSERT')
-				AND NOT has_any_column_privilege('auth_app_session_token', 'UPDATE,REFERENCES')
-				AND NOT has_table_privilege('auth_app_session_token', 'DELETE,TRUNCATE,TRIGGER')
-				AND NOT EXISTS (
-					SELECT 1 FROM unnest(ARRAY[to_regclass('auth_app_session'), to_regclass('auth_app_session_token')]) t(of)
-					WHERE NOT EXISTS (
-						SELECT 1 FROM pg_constraint c
-						WHERE c.conrelid = t.of AND pg_get_constraintdef(c.oid) = 'FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE'
-					)
+			SELECT NOT EXISTS (
+				SELECT 1 FROM unnest(ARRAY[to_regclass('auth_app_session'), to_regclass('auth_app_session_token')]) t(of)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM pg_constraint c
+					WHERE c.conrelid = t.of AND pg_get_constraintdef(c.oid) = 'FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE'
 				)
-			END AS ready`);
+			) AS ready`);
 		if (!sessions?.ready) throw unready("session");
 	},
 	routes({ sql, userToken }) {

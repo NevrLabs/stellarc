@@ -17,6 +17,7 @@ import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
 import { places } from "./places";
+import { assertRights } from "./rights";
 import { sessionSeconds } from "./sign-in";
 
 const BODY_LIMIT = 64 * 1024;
@@ -35,24 +36,22 @@ const PUBLISHED = [
 ];
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
- * membership that reaches the owner, no DDL, and no way to rewrite the audit
- * trail or the record of migrations. Then each area's own rules. */
-export async function assertAuthRuntimeDatabase(sql: Sql) {
+ * membership that reaches the owner, no DDL. It holds the rights that the areas
+ * list and nobody else holds any. Then each area's own rules. `newer`: the
+ * database has steps of a later build. */
+export async function assertAuthRuntimeDatabase(sql: Sql, newer = false) {
 	const [role] = await run(sql`
-		SELECT r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
+		SELECT r.rolname::text AS name, r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
 			OR EXISTS (SELECT 1 FROM pg_roles parent WHERE parent.oid <> r.oid AND pg_has_role(r.oid, parent.oid, 'MEMBER'))
 			OR has_database_privilege(current_database(), 'CREATE')
 			OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'CREATE'))
 			OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
-			OR has_table_privilege('auth_audit', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
-			OR has_any_column_privilege('auth_audit', 'UPDATE')
-			OR has_table_privilege('auth_migration', 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
-			OR has_any_column_privilege('auth_migration', 'INSERT,UPDATE')
 			OR current_schemas(false) <> ARRAY['public']::name[]
 		AS unsafe
 		FROM pg_roles r WHERE r.rolname = current_user`);
 	if (role?.unsafe !== false)
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
+	await run(assertRights(sql, String(role.name), newer));
 	for (const area of areas) await area.assertReady?.(sql);
 }
 
@@ -227,9 +226,10 @@ export async function stellarcAuthApp(
 	let routes: ReturnType<typeof routesOf>;
 	try {
 		// First, or a missing table would be reported as a missing privilege.
-		for (const step of await assertMigrated(sql))
+		const later = await assertMigrated(sql);
+		for (const step of later)
 			console.log(`Database has a later step this build can run with: ${step}`);
-		await assertAuthRuntimeDatabase(sql);
+		await assertAuthRuntimeDatabase(sql, later.length > 0);
 		const [pin] = await run(sql`
 			SELECT p.org_id FROM auth_platform p JOIN organization o ON o.id = p.org_id`);
 		if (!pin)
