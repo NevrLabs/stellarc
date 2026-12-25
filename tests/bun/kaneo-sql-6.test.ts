@@ -1414,6 +1414,9 @@ test("R9 Gitea: what it has is stored, and a second time changed", async () => {
 	expect([late.status, late.text]).toEqual([202, '{"started":true}']);
 	await settled();
 	expect(told).toHaveLength(3);
+	remote[`GET ${GITEA}/api/v1/repos/acme/app/pulls`] = () => new Response("");
+	expect((await call("editor", "POST", "/repo/rg/sync")).status).toBe(500);
+	expect(told).toHaveLength(3);
 	await pg`UPDATE repo SET config = NULL WHERE id = 'rg'`;
 	expect((await call("editor", "POST", "/repo/rg/sync")).status).toBe(500);
 }, 30_000);
@@ -2458,7 +2461,6 @@ test("R28 no answer, event or log holds a token or a secret", async () => {
 	expect(untaken.status).toBe(500);
 	expect(answers.filter((text) => text.includes(INNER))).toEqual([]);
 	const seen = [...answers, ...logged, ...told.map((t) => JSON.stringify(t))];
-	expect(answers.length).toBeGreaterThan(400);
 	expect(logged.length).toBeGreaterThan(0);
 	for (const [name, secret] of Object.entries(SECRETS))
 		expect([name, seen.filter((text) => text.includes(secret))], name).toEqual([

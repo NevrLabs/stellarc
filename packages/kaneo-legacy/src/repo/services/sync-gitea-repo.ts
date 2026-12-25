@@ -68,6 +68,8 @@ async function giteaGetAll(
       token,
       `${path}?${qs.toString()}`,
     );
+    // Nothing at all is no empty list: the mirror would count as up to date.
+    if (batch === undefined) throw new Error("Gitea sent an empty answer");
     if (!Array.isArray(batch) || batch.length === 0) break;
     out.push(...batch);
     if (batch.length < limit) break;

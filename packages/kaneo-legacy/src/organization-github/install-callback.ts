@@ -97,6 +97,7 @@ export async function saveOrganizationInstallation(
           ${account.avatar_url ?? null}, ${installation.repository_selection},
           ${PgTypes.jsonb(installation.permissions)})
         ON CONFLICT (organization_id, installation_id) DO UPDATE SET
+          account_id = excluded.account_id,
           account_login = excluded.account_login,
           account_type = excluded.account_type,
           account_avatar_url = excluded.account_avatar_url,
