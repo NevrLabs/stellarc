@@ -1,6 +1,7 @@
-import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
-import db from "../../database";
-import { boardTable, taskTable } from "../../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { deleteS3Keys, getTaskAssetKeys } from "../../storage/cleanup-assets";
 
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
@@ -26,52 +27,46 @@ function cutoffFor(now: Date, retentionDays: number) {
 export async function purgeTrashedTasks(options: PurgeOptions = {}) {
   const now = options.now ?? new Date();
 
-  const orgRetentionRows = (await db.execute(
-    sql`SELECT id, COALESCE(trash_retention_days, ${DEFAULT_TRASH_RETENTION_DAYS}) AS retention_days FROM organization${
-      options.organizationId
-        ? sql` WHERE id = ${options.organizationId}`
-        : sql``
-    }`,
-  )) as unknown as Array<{ id: string; retention_days: number }>;
-
-  const orgRows = Array.isArray(orgRetentionRows)
-    ? orgRetentionRows
-    : ((
-        orgRetentionRows as {
-          rows?: Array<{ id: string; retention_days: number }>;
-        }
-      ).rows ?? []);
+  const orgRows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; retentionDays: number }>`
+        SELECT id, COALESCE(trash_retention_days,
+            ${DEFAULT_TRASH_RETENTION_DAYS}) AS "retentionDays"
+        FROM organization
+        ${options.organizationId ? sql`WHERE id = ${options.organizationId}` : sql``}`,
+    ),
+  );
 
   let purgedCount = 0;
   const purgedTaskIds: string[] = [];
 
   for (const org of orgRows) {
     const retentionDays =
-      Number(org.retention_days) > 0
-        ? Number(org.retention_days)
-        : DEFAULT_TRASH_RETENTION_DAYS;
+      org.retentionDays > 0 ? org.retentionDays : DEFAULT_TRASH_RETENTION_DAYS;
     const cutoff = cutoffFor(now, retentionDays);
 
-    const expired = await db
-      .select({ id: taskTable.id })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(
-        and(
-          eq(boardTable.organizationId, org.id),
-          isNotNull(taskTable.deletedAt),
-          lt(taskTable.deletedAt, cutoff),
-        ),
-      );
+    const expired = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string }>`SELECT task.id FROM task
+          JOIN board ON task.board_id = board.id
+          WHERE board.organization_id = ${org.id}
+            AND task.deleted_at IS NOT NULL
+            AND task.deleted_at < ${PgTypes.timestamp(cutoff)}`,
+      ),
+    );
 
     for (const task of expired) {
       const assetKeys = await getTaskAssetKeys(task.id);
 
-      const [deleted] = await db
-        .delete(taskTable)
-        .where(and(eq(taskTable.id, task.id), isNotNull(taskTable.deletedAt)))
-        .returning()
-        .execute();
+      const [deleted] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`DELETE FROM task
+            WHERE id = ${task.id} AND deleted_at IS NOT NULL RETURNING id`,
+        ),
+      );
 
       if (deleted) {
         purgedCount += 1;

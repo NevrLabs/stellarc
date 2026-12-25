@@ -1,16 +1,16 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  taskTable,
-  teamTable,
-  userTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import type { TaskRow } from "../rows";
 
-// The archiver is a second join against user, separate from the assignee join.
-const archivedByUser = alias(userTable, "archived_by_user");
+type TaskDetail = Omit<TaskRow, "columnId"> & {
+  archivedByName: string | null;
+  assigneeName: string | null;
+  assigneeId: string | null;
+  teamAssigneeName: string | null;
+  boardArchivedAt: Date | null;
+};
 
 type GetTaskOptions = {
   /** Include soft-deleted (trashed) tasks. Only recycle-bin paths set this. */
@@ -18,58 +18,43 @@ type GetTaskOptions = {
 };
 
 async function getTask(taskId: string, options: GetTaskOptions = {}) {
-  const task = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      number: taskTable.number,
-      description: taskTable.description,
-      descriptionHistory: taskTable.descriptionHistory,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      startDate: taskTable.startDate,
-      dueDate: taskTable.dueDate,
-      position: taskTable.position,
-      createdAt: taskTable.createdAt,
-      updatedAt: taskTable.updatedAt,
-      // #226: callers need this to render Archive/Unarchive without inventing a
-      // fake `status="archived"`. Archival is orthogonal to status.
-      archivedAt: taskTable.archivedAt,
-      archivedBy: taskTable.archivedBy,
-      archivedByName: archivedByUser.name,
-      userId: taskTable.userId,
-      teamId: taskTable.teamId,
-      milestoneId: taskTable.milestoneId,
-      assigneeName: userTable.name,
-      assigneeId: userTable.id,
-      teamAssigneeName: teamTable.name,
-      boardId: taskTable.boardId,
-      // KFL-190: the detail view shows an "Archived" indicator when the
-      // ticket's board itself is archived, which is distinct from the task's
-      // own `archivedAt`.
-      boardArchivedAt: boardTable.archivedAt,
-      deletedAt: taskTable.deletedAt,
-      deletedBy: taskTable.deletedBy,
-    })
-    .from(taskTable)
-    .leftJoin(userTable, eq(taskTable.userId, userTable.id))
-    .leftJoin(teamTable, eq(taskTable.teamId, teamTable.id))
-    .leftJoin(archivedByUser, eq(taskTable.archivedBy, archivedByUser.id))
-    .leftJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      options.includeDeleted
-        ? eq(taskTable.id, taskId)
-        : and(eq(taskTable.id, taskId), isNull(taskTable.deletedAt)),
-    )
-    .limit(1);
+  // `archivedAt`: callers need this to render Archive/Unarchive without
+  // inventing a fake `status="archived"` (#226); archival is orthogonal to
+  // status. `boardArchivedAt` is the board's own archival (KFL-190).
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskDetail>`SELECT task.id, task.title, task.number,
+          task.description, task.description_history AS "descriptionHistory",
+          task.status, task.priority, task.start_date AS "startDate",
+          task.due_date AS "dueDate", task.position,
+          task.created_at AS "createdAt", task.updated_at AS "updatedAt",
+          task.archived_at AS "archivedAt", task.archived_by AS "archivedBy",
+          archived_by_user.name AS "archivedByName",
+          task.assignee_id AS "userId", task.team_assignee_id AS "teamId",
+          task.milestone_id AS "milestoneId", "user".name AS "assigneeName",
+          "user".id AS "assigneeId", team.name AS "teamAssigneeName",
+          task.board_id AS "boardId", board.archived_at AS "boardArchivedAt",
+          task.deleted_at AS "deletedAt", task.deleted_by AS "deletedBy"
+        FROM task
+        LEFT JOIN "user" ON task.assignee_id = "user".id
+        LEFT JOIN team ON task.team_assignee_id = team.id
+        LEFT JOIN "user" archived_by_user
+          ON task.archived_by = archived_by_user.id
+        LEFT JOIN board ON task.board_id = board.id
+        WHERE task.id = ${taskId}
+          ${options.includeDeleted ? sql`` : sql`AND task.deleted_at IS NULL`}
+        LIMIT 1`,
+    ),
+  );
 
-  if (!task.length || !task[0]) {
+  if (!task) {
     throw new HTTPException(404, {
       message: "Task not found",
     });
   }
 
-  return task[0];
+  return task;
 }
 
 export default getTask;

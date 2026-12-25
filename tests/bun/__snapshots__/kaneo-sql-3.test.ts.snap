@@ -1,0 +1,604 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`S1 one board: every column of every task, and each filter, order and page: board 1`] = `"200 {"data":{"id":"b1","name":"Main","slug":"one","icon":"Layout","description":"about","isPublic":false,"organizationId":"o1","defaultAssigneeId":null,"defaultAssigneeTeamId":null,"orgPrivilege":null,"taskStatusOrder":["to-do","in-progress","in-review","done","canceled","duplicate"],"backlogStatusOrder":["triage","planned"],"subtaskDepthLimit":4,"columns":[{"id":"to-do","slug":"to-do","name":"To Do","icon":null,"isFinal":false,"tasks":[{"id":"t1","title":"alpha","number":1,"status":"to-do","priority":"urgent","startDate":"2021-02-01T00:00:00.123Z","dueDate":"2021-02-03T04:05:06.000Z","position":1,"createdAt":"2021-03-01T00:00:00.000Z","detailVersion":"2021-04-09T00:00:00.000Z","archivedAt":null,"userId":"u-mem","teamId":null,"milestoneId":"ms1","milestoneName":"M1","assigneeName":"Ben","assigneeId":"u-mem","assigneeImage":"ben.png","teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[{"id":"l-t1","name":"bug","color":"#111","source":"kaneo"}],"externalLinks":[{"id":"x1","taskId":"t1","integrationId":null,"resourceType":"link","externalId":"https://x.test","url":"https://x.test","title":"X","metadata":{"b":1,"a":[2]}},{"id":"x2","taskId":"t1","integrationId":null,"resourceType":"link","externalId":"https://y.test","url":"https://y.test","title":null,"metadata":null}],"repoLinks":[{"id":"rl1","itemType":"issues","number":7,"title":"Issue","url":"https://g.test/7","syncEnabled":true},{"id":"rl2","itemType":"pull-requests","number":8,"title":"Pull","url":"https://g.test/8","syncEnabled":false}],"flags":[{"id":"fl2","taskId":"t1","flagTypeId":"ft2","flagTypeName":"Help","flagTypeColor":null,"flagTypeIcon":null,"flaggedBy":"u-own","flaggedByName":"Ann","targetUserId":null,"targetUserName":null,"targetTeamId":null,"targetTeamName":null,"note":null,"resolvedAt":null,"resolvedBy":null,"resolvedByName":null,"createdAt":"2021-01-02T00:00:00.000Z","updatedAt":"2021-01-02T00:00:00.000Z"},{"id":"fl1","taskId":"t1","flagTypeId":"ft1","flagTypeName":"Blocked","flagTypeColor":"red","flagTypeIcon":null,"flaggedBy":"u-own","flaggedByName":"Ann","targetUserId":"u-mem","targetUserName":"Ben","targetTeamId":null,"targetTeamName":null,"note":null,"resolvedAt":null,"resolvedBy":null,"resolvedByName":null,"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"}],"parentTask":null},{"id":"t2","title":"charlie","number":2,"status":"to-do","priority":"low","startDate":null,"dueDate":null,"position":2,"createdAt":"2021-03-02T00:00:00.000Z","detailVersion":"2021-04-08T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":"tm1","milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":"Core","boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":{"id":"t1","number":1,"title":"alpha","status":"to-do"}},{"id":"t9","title":"india","number":null,"status":"to-do","priority":null,"startDate":null,"dueDate":null,"position":null,"createdAt":"2021-03-09T00:00:00.000Z","detailVersion":"2021-04-01T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}]},{"id":"in-progress","slug":"in-progress","name":"In Progress","icon":"Zap","isFinal":false,"tasks":[{"id":"t3","title":"bravo","number":3,"status":"in-progress","priority":"high","startDate":null,"dueDate":"2021-01-01T00:00:00.000Z","position":3,"createdAt":"2021-03-03T00:00:00.000Z","detailVersion":"2021-04-07T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":{"id":"t-b2","number":1,"title":"on two","status":"to-do"}}]},{"id":"done","slug":"done","name":"Done","icon":null,"isFinal":true,"tasks":[{"id":"t6","title":"foxtrot","number":6,"status":"done","priority":null,"startDate":null,"dueDate":null,"position":6,"createdAt":"2021-03-06T00:00:00.000Z","detailVersion":"2021-04-04T00:00:00.000Z","archivedAt":null,"userId":"u-mem","teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":"Ben","assigneeId":"u-mem","assigneeImage":"ben.png","teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}]}],"archivedTasks":[{"id":"t7","title":"golf","number":7,"status":"in-progress","priority":"low","startDate":null,"dueDate":null,"position":7,"createdAt":"2021-03-07T00:00:00.000Z","detailVersion":"2021-04-03T00:00:00.000Z","archivedAt":"2021-05-05T05:05:05.000Z","userId":"u-own","teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":"Ann","assigneeId":"u-own","assigneeImage":null,"teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}],"plannedTasks":[{"id":"t4","title":"delta","number":4,"status":"planned","priority":"medium","startDate":null,"dueDate":null,"position":4,"createdAt":"2021-03-04T00:00:00.000Z","detailVersion":"2021-04-06T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}],"triageTasks":[{"id":"t5","title":"echo","number":5,"status":"triage","priority":"no-priority","startDate":null,"dueDate":"2091-01-01T00:00:00.000Z","position":5,"createdAt":"2021-03-05T00:00:00.000Z","detailVersion":"2021-04-05T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}]},"pagination":{"total":8,"page":1,"pageSize":8,"totalPages":1}}"`;
+
+exports[`S1 one board: every column of every task, and each filter, order and page: lists 1`] = `
+"status=to-do: t1 t2 t9 |  |  |  |  |  {"total":3,"page":1,"pageSize":3,"totalPages":1}
+priority=low: t2 |  |  |  |  | t7 {"total":2,"page":1,"pageSize":2,"totalPages":1}
+assigneeId=u-mem: t1 |  | t6 |  |  |  {"total":2,"page":1,"pageSize":2,"totalPages":1}
+status=to-do&priority=low: t2 |  |  |  |  |  {"total":1,"page":1,"pageSize":1,"totalPages":1}
+dueBefore=2021-02-03T04:05:06Z: t1 | t3 |  |  |  |  {"total":2,"page":1,"pageSize":2,"totalPages":1}
+dueBefore=2021-02-03T06:05:05%2B02:00:  | t3 |  |  |  |  {"total":1,"page":1,"pageSize":1,"totalPages":1}
+dueAfter=2021-02-03T04:05:06Z: t1 |  |  | t5 |  |  {"total":2,"page":1,"pageSize":2,"totalPages":1}
+dueAfter=2021-01-02&dueBefore=2022-01-01: t1 |  |  |  |  |  {"total":1,"page":1,"pageSize":1,"totalPages":1}
+dueBefore=garbage: 500
+dueBefore=%2B012026-01-01T00:00:00Z: 500
+limit=3: t1 t2 | t3 |  |  |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&page=2:  |  | t6 | t5 | t4 |  {"total":8,"page":2,"pageSize":3,"totalPages":3}
+limit=1000: t1 t2 t9 | t3 | t6 | t5 | t4 | t7 {"total":8,"page":1,"pageSize":100,"totalPages":1}
+limit=abc: t1 t2 t9 | t3 | t6 | t5 | t4 | t7 {"total":8,"page":1,"pageSize":50,"totalPages":1}
+limit=0.5: 500
+page=abc: t1 t2 t9 | t3 | t6 | t5 | t4 | t7 {"total":8,"page":1,"pageSize":50,"totalPages":1}
+page=1.01: 500
+page=0: t1 t2 t9 | t3 | t6 | t5 | t4 | t7 {"total":8,"page":1,"pageSize":50,"totalPages":1}
+page=Infinity: 500
+limit=3&sortBy=createdAt&sortOrder=asc: t1 t2 | t3 |  |  |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=createdAt&sortOrder=desc: t9 |  | t6 |  |  | t7 {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=priority&sortOrder=asc: t9 |  | t6 | t5 |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=priority&sortOrder=desc: t1 | t3 |  |  | t4 |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=dueDate&sortOrder=asc: t1 | t3 |  | t5 |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=dueDate&sortOrder=desc: t2 |  | t6 |  | t4 |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=position&sortOrder=asc: t1 t2 | t3 |  |  |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=position&sortOrder=desc: t9 |  | t6 |  |  | t7 {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=title&sortOrder=asc: t1 t2 | t3 |  |  |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=title&sortOrder=desc: t9 |  | t6 |  |  | t7 {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=number&sortOrder=asc: t1 t2 | t3 |  |  |  |  {"total":8,"page":1,"pageSize":3,"totalPages":3}
+limit=3&sortBy=number&sortOrder=desc: t9 |  | t6 |  |  | t7 {"total":8,"page":1,"pageSize":3,"totalPages":3}"
+`;
+
+exports[`S1 one board: every column of every task, and each filter, order and page: public 1`] = `"200 {"id":"b-pub","name":"Public","slug":"pub","icon":"Layout","description":null,"isPublic":true,"organizationId":"o1","defaultAssigneeId":null,"defaultAssigneeTeamId":null,"orgPrivilege":null,"taskStatusOrder":["to-do","in-progress","in-review","done","canceled","duplicate"],"backlogStatusOrder":["triage","planned"],"subtaskDepthLimit":4,"columns":[{"id":"to-do","slug":"to-do","name":"To Do","icon":null,"isFinal":false,"tasks":[{"id":"t-pub","title":"public","number":1,"status":"to-do","priority":"low","startDate":null,"dueDate":null,"position":1,"createdAt":"2021-03-11T00:00:00.000Z","detailVersion":"2021-03-30T00:00:00.000Z","archivedAt":null,"userId":null,"teamId":null,"milestoneId":null,"milestoneName":null,"assigneeName":null,"assigneeId":null,"assigneeImage":null,"teamAssigneeName":null,"boardId":"b-pub","boardArchivedAt":null,"labels":[],"externalLinks":[],"repoLinks":[],"flags":[],"parentTask":null}]},{"id":"in-progress","slug":"in-progress","name":"In Progress","icon":"Zap","isFinal":false,"tasks":[]},{"id":"done","slug":"done","name":"Done","icon":null,"isFinal":true,"tasks":[]}],"archivedTasks":[],"plannedTasks":[],"triageTasks":[]}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/t1 1`] = `"200 {"id":"t1","title":"alpha","number":1,"description":"first","descriptionHistory":[],"status":"to-do","priority":"urgent","startDate":"2021-02-01T00:00:00.123Z","dueDate":"2021-02-03T04:05:06.000Z","position":1,"createdAt":"2021-03-01T00:00:00.000Z","updatedAt":"2021-04-09T00:00:00.000Z","archivedAt":null,"archivedBy":null,"archivedByName":null,"userId":"u-mem","teamId":null,"milestoneId":"ms1","assigneeName":"Ben","assigneeId":"u-mem","teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"deletedAt":null,"deletedBy":null}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/t2 1`] = `"200 {"id":"t2","title":"charlie","number":2,"description":null,"descriptionHistory":[],"status":"to-do","priority":"low","startDate":null,"dueDate":null,"position":2,"createdAt":"2021-03-02T00:00:00.000Z","updatedAt":"2021-04-08T00:00:00.000Z","archivedAt":null,"archivedBy":null,"archivedByName":null,"userId":null,"teamId":"tm1","milestoneId":null,"assigneeName":null,"assigneeId":null,"teamAssigneeName":"Core","boardId":"b1","boardArchivedAt":null,"deletedAt":null,"deletedBy":null}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/t7 1`] = `"200 {"id":"t7","title":"golf","number":7,"description":null,"descriptionHistory":[],"status":"in-progress","priority":"low","startDate":null,"dueDate":null,"position":7,"createdAt":"2021-03-07T00:00:00.000Z","updatedAt":"2021-04-03T00:00:00.000Z","archivedAt":"2021-05-05T05:05:05.000Z","archivedBy":"u-two","archivedByName":"Eve","userId":"u-own","teamId":null,"milestoneId":null,"assigneeName":"Ann","assigneeId":"u-own","teamAssigneeName":null,"boardId":"b1","boardArchivedAt":null,"deletedAt":null,"deletedBy":null}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/t8 1`] = `"404 Task not found"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/nope 1`] = `"400 Organization ID could not be determined"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/t1/repo-links 1`] = `"200 [{"id":"rl1","createdAt":"2021-01-01T00:00:00.000Z","syncEnabled":true,"itemType":"issues","repoId":"r1","number":7,"title":"Issue","state":"open","url":"https://g.test/7"},{"id":"rl2","createdAt":"2021-01-02T00:00:00.000Z","syncEnabled":false,"itemType":"pull-requests","repoId":"r1","number":8,"title":"Pull","state":"open","url":"https://g.test/8"}]"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/trash/board/b1 1`] = `"200 [{"id":"t8","title":"hotel","number":8,"description":"gone","status":"to-do","priority":"low","position":8,"createdAt":"2021-03-08T00:00:00.000Z","boardId":"b1","userId":"u-mem","deletedAt":"2021-06-06T00:00:00.000Z","deletedBy":"u-mem","deletedByName":"Ben","boardName":"Main"}]"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/following/t5 1`] = `"200 {"following":true}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: /task/following/t1 1`] = `"200 {"following":false}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: export 1`] = `"200 {"board":{"name":"Main","slug":"one","description":"about","exportedAt":"<now>"},"tasks":[{"title":"alpha","description":"first","status":"to-do","priority":"urgent","dueDate":"2021-02-03T04:05:06.000Z","startDate":"2021-02-01T00:00:00.123Z","userId":"u-mem"},{"title":"charlie","description":"","status":"to-do","priority":"low","dueDate":null,"startDate":null,"userId":null},{"title":"bravo","description":"","status":"in-progress","priority":"high","dueDate":"2021-01-01T00:00:00.000Z","startDate":null,"userId":null},{"title":"delta","description":"","status":"planned","priority":"medium","dueDate":null,"startDate":null,"userId":null},{"title":"echo","description":"","status":"triage","priority":"no-priority","dueDate":"2091-01-01T00:00:00.000Z","startDate":null,"userId":null},{"title":"foxtrot","description":"","status":"done","priority":"low","dueDate":null,"startDate":null,"userId":"u-mem"},{"title":"golf","description":"","status":"in-progress","priority":"low","dueDate":null,"startDate":null,"userId":"u-own"},{"title":"india","description":"","status":"to-do","priority":"low","dueDate":null,"startDate":null,"userId":null}]}"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: parent candidates 1`] = `"200 [{"id":"k1","title":"bulk 1","number":1,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k2","title":"bulk 2","number":2,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k3","title":"bulk 3","number":3,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k4","title":"bulk 4","number":4,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k5","title":"bulk 5","number":5,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k6","title":"bulk 6","number":6,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k7","title":"bulk 7","number":7,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k8","title":"bulk 8","number":8,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"k9","title":"bulk 9","number":9,"boardId":"bk","boardName":"Bulk","boardSlug":"blk"},{"id":"t-hid","title":"hidden","number":1,"boardId":"b-hid","boardName":"Hidden","boardSlug":"hid"},{"id":"t1","title":"alpha","number":1,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t2","title":"charlie","number":2,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t3","title":"bravo","number":3,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t4","title":"delta","number":4,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t5","title":"echo","number":5,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t6","title":"foxtrot","number":6,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t7","title":"golf","number":7,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t9","title":"india","number":null,"boardId":"b1","boardName":"Main","boardSlug":"one"},{"id":"t-pub","title":"public","number":1,"boardId":"b-pub","boardName":"Public","boardSlug":"pub"},{"id":"t-b2","title":"on two","number":1,"boardId":"b2","boardName":"Second","boardSlug":"two"},{"id":"t-vis","title":"visible","number":1,"boardId":"b-vis","boardName":"Visible","boardSlug":"vis"},{"id":"w1","title":"write 1","number":1,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w2","title":"write 2","number":2,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w3","title":"write 3","number":3,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w4","title":"write 4","number":4,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w5","title":"write 5","number":5,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w6","title":"write 6","number":6,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w7","title":"write 7","number":7,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w8","title":"write 8","number":8,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w9","title":"write 9","number":9,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w10","title":"write 10","number":10,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w11","title":"write 11","number":11,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w12","title":"write 12","number":12,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w13","title":"write 13","number":13,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w14","title":"write 14","number":14,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w15","title":"write 15","number":15,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w16","title":"write 16","number":16,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w17","title":"write 17","number":17,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w18","title":"write 18","number":18,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w19","title":"write 19","number":19,"boardId":"bw","boardName":"Writes","boardSlug":"wri"},{"id":"w20","title":"write 20","number":20,"boardId":"bw","boardName":"Writes","boardSlug":"wri"}]"`;
+
+exports[`S2 single tasks, export, trash, followers and the public embed: trash of the organization 1`] = `"200 [{"id":"t8","title":"hotel","number":8,"description":"gone","status":"to-do","priority":"low","position":8,"createdAt":"2021-03-08T00:00:00.000Z","boardId":"b1","userId":"u-mem","deletedAt":"2021-06-06T00:00:00.000Z","deletedBy":"u-mem","deletedByName":"Ben","boardName":"Main"},{"id":"t-pub-gone","title":"was public","number":2,"description":null,"status":"to-do","priority":"low","position":2,"createdAt":"2021-03-12T00:00:00.000Z","boardId":"b-pub","userId":null,"deletedAt":"2021-06-05T00:00:00.000Z","deletedBy":"u-own","deletedByName":"Ann","boardName":"Public"},{"id":"t-hid-gone","title":"hidden and gone","number":2,"description":null,"status":"to-do","priority":"low","position":2,"createdAt":"2021-03-14T00:00:00.000Z","boardId":"b-hid","userId":null,"deletedAt":"2021-06-04T00:00:00.000Z","deletedBy":null,"deletedByName":null,"boardName":"Hidden"}]"`;
+
+exports[`S3 my tasks: each relation, page and organization: all 1`] = `"200 [{"id":"t1","title":"alpha","number":1,"status":"to-do","priority":"urgent","dueDate":"2021-02-03T04:05:06.000Z","createdAt":"2021-03-01T00:00:00.000Z","updatedAt":"2021-04-09T00:00:00.000Z","boardId":"b1","boardName":"Main","boardSlug":"one","boardArchivedAt":null,"organizationId":"o1","columnId":"b1-to-do","columnName":"To Do","columnIcon":null,"isFinal":false,"assigneeId":"u-mem","assigneeName":"Ben","teamId":null,"milestoneId":"ms1","milestoneName":"M1","flagged":true,"flagName":"Help","flagColor":null,"labels":[{"id":"l-t1","name":"bug","color":"#111"},{"id":"l-repo","name":"from repo","color":"#222"}]},{"id":"t2","title":"charlie","number":2,"status":"to-do","priority":"low","dueDate":null,"createdAt":"2021-03-02T00:00:00.000Z","updatedAt":"2021-04-08T00:00:00.000Z","boardId":"b1","boardName":"Main","boardSlug":"one","boardArchivedAt":null,"organizationId":"o1","columnId":"b1-to-do","columnName":"To Do","columnIcon":null,"isFinal":false,"assigneeId":null,"assigneeName":null,"teamId":"tm1","milestoneId":null,"milestoneName":null,"flagged":false,"flagName":null,"flagColor":null,"labels":[]},{"id":"t3","title":"bravo","number":3,"status":"in-progress","priority":"high","dueDate":"2021-01-01T00:00:00.000Z","createdAt":"2021-03-03T00:00:00.000Z","updatedAt":"2021-04-07T00:00:00.000Z","boardId":"b1","boardName":"Main","boardSlug":"one","boardArchivedAt":null,"organizationId":"o1","columnId":"b1-in-progress","columnName":"In Progress","columnIcon":"Zap","isFinal":false,"assigneeId":null,"assigneeName":null,"teamId":null,"milestoneId":null,"milestoneName":null,"flagged":false,"flagName":null,"flagColor":null,"labels":[]},{"id":"t4","title":"delta","number":4,"status":"planned","priority":"medium","dueDate":null,"createdAt":"2021-03-04T00:00:00.000Z","updatedAt":"2021-04-06T00:00:00.000Z","boardId":"b1","boardName":"Main","boardSlug":"one","boardArchivedAt":null,"organizationId":"o1","columnId":null,"columnName":null,"columnIcon":null,"isFinal":null,"assigneeId":null,"assigneeName":null,"teamId":null,"milestoneId":null,"milestoneName":null,"flagged":false,"flagName":null,"flagColor":null,"labels":[]}]"`;
+
+exports[`S3 my tasks: each relation, page and organization: lists 1`] = `
+"mem relation=assigned: t1
+mem relation=created: t3
+mem relation=team: t2
+mem relation=followed: t5
+mem includeCompleted=true: t1 t2 t3 t4 t6
+mem organizationId=o1: t1 t2 t3 t4
+mem organizationId=o2: 
+mem limit=2: t1 t2
+mem limit=2&offset=1: t2 t3
+mem limit=0: t1
+mem limit=abc: t1 t2 t3 t4
+mem limit=1.5: 500
+mem offset=abc: t1 t2 t3 t4
+mem offset=-3: t1 t2 t3 t4
+mem offset=0.5: 500
+own relation=all: t2 t7
+own relation=team: 
+view relation=all: 
+view relation=team: 
+out relation=all: 
+out relation=team: "
+`;
+
+exports[`S4 creating a task 1`] = `
+"200 {"id":"<id 1>","boardId":"bw","position":1,"number":31,"userId":null,"teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ task.created {"id":"<id 1>","boardId":"bw","position":1,"number":31,"userId":"","teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 1>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 2`] = `
+"200 {"id":"<id 2>","boardId":"bw","position":2,"number":32,"userId":"u-mem","teamId":null,"title":"new","description":"hello <kaneo-mention id=\\"u-view\\"></kaneo-mention>","descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":"2021-03-01T08:00:00.123Z","dueDate":"2021-03-02T00:00:00.000Z","createdAt":"<now+7h>","updatedAt":"<now+7h>","assigneeName":"Ben"}
+~ task.created {"id":"<id 2>","boardId":"bw","position":2,"number":32,"userId":"u-mem","teamId":null,"title":"new","description":"hello <kaneo-mention id=\\"u-view\\"></kaneo-mention>","descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":"2021-03-01T08:00:00.123Z","dueDate":"2021-03-02T00:00:00.000Z","createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 2>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 3`] = `
+"200 {"id":"<id 3>","boardId":"bw","position":1,"number":33,"userId":null,"teamId":"tm1","title":"new","description":"","descriptionHistory":[],"status":"planned","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ task.created {"id":"<id 3>","boardId":"bw","position":1,"number":33,"userId":"","teamId":"tm1","title":"new","description":"","descriptionHistory":[],"status":"planned","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 3>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 4`] = `
+"200 {"id":"<id 4>","boardId":"bw","position":21,"number":34,"userId":null,"teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ task.created {"id":"<id 4>","boardId":"bw","position":21,"number":34,"userId":"","teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 4>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 5`] = `
+"200 {"id":"<id 5>","boardId":"b-def","position":1,"number":1,"userId":"u-mem","teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"b-def-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","assigneeName":"Ben"}
+~ task.created {"id":"<id 5>","boardId":"b-def","position":1,"number":1,"userId":"u-mem","teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"b-def-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 5>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 6`] = `
+"200 {"id":"<id 6>","boardId":"b-def","position":2,"number":2,"userId":null,"teamId":"tm1","title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"b-def-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ task.created {"id":"<id 6>","boardId":"b-def","position":2,"number":2,"userId":"","teamId":"tm1","title":"new","description":"","descriptionHistory":[],"status":"in-progress","columnId":"b-def-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 6>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 7`] = `
+"200 {"id":"<id 7>","boardId":"b-nocol","position":1,"number":1,"userId":null,"teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"triage","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}
+~ task.created {"id":"<id 7>","boardId":"b-nocol","position":1,"number":1,"userId":"","teamId":null,"title":"new","description":"","descriptionHistory":[],"status":"triage","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 7>","currentUserId":"u-mem","type":"created","content":null,"initiatorId":"u-mem"}"
+`;
+
+exports[`S4 creating a task 8`] = `"400 Invalid status "nope". Valid statuses for this board: to-do, in-progress, done, triage, planned, canceled, duplicate"`;
+
+exports[`S4 creating a task 9`] = `"500 "`;
+
+exports[`S4 creating a task 10`] = `"500 "`;
+
+exports[`S4 creating a task: tasks 1`] = `
+"{"id": "<id 1>", "title": "new", "number": 31, "status": "in-progress", "board_id": "bw", "due_date": null, "position": 1, "priority": "high", "column_id": "bw-in-progress", "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 2>", "title": "new", "number": 32, "status": "in-progress", "board_id": "bw", "due_date": "2021-03-02T00:00:00", "position": 2, "priority": "high", "column_id": "bw-in-progress", "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": "2021-03-01T08:00:00.123", "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": "u-mem", "description": "hello <kaneo-mention id=\\"u-view\\"></kaneo-mention>", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 3>", "title": "new", "number": 33, "status": "planned", "board_id": "bw", "due_date": null, "position": 1, "priority": "high", "column_id": null, "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": "tm1", "description_history": []}
+{"id": "<id 4>", "title": "new", "number": 34, "status": "to-do", "board_id": "bw", "due_date": null, "position": 21, "priority": "high", "column_id": "bw-to-do", "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 5>", "title": "new", "number": 1, "status": "in-progress", "board_id": "b-def", "due_date": null, "position": 1, "priority": "high", "column_id": "b-def-in-progress", "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": "u-mem", "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 6>", "title": "new", "number": 2, "status": "in-progress", "board_id": "b-def", "due_date": null, "position": 2, "priority": "high", "column_id": "b-def-in-progress", "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": "tm1", "description_history": []}
+{"id": "<id 7>", "title": "new", "number": 1, "status": "triage", "board_id": "b-nocol", "due_date": null, "position": 1, "priority": "high", "column_id": null, "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}"
+`;
+
+exports[`S4 creating a task: followers 1`] = `
+"{"id": "<id 8>", "task_id": "<id 1>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 9>", "task_id": "<id 2>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 10>", "task_id": "<id 2>", "user_id": "u-view", "created_at": "<now+7h>"}
+{"id": "<id 11>", "task_id": "<id 3>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 12>", "task_id": "<id 4>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 13>", "task_id": "<id 5>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 14>", "task_id": "<id 6>", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 15>", "task_id": "<id 7>", "user_id": "u-mem", "created_at": "<now+7h>"}"
+`;
+
+exports[`S6 changing one task: /task/w1 {"title":"all of it","description":"text","startDate":"2021-03-01T10:00:00+02:00","dueDate":"2021-03-02","priority":"high","status":"in-progress","boardId":"bw","position":4,"userId":"u-mem"} 1`] = `
+"200 {"id":"w1","boardId":"bw","position":4,"number":1,"userId":"u-mem","teamId":null,"title":"all of it","description":"text","descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":"2021-03-01T08:00:00.000Z","dueDate":"2021-03-02T00:00:00.000Z","createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.status_changed {"taskId":"w1","boardId":"bw","userId":"u-own","oldStatus":"to-do","newStatus":"in-progress","title":"all of it","assigneeId":"u-mem","type":"status_changed","initiatorId":"u-own"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}
+~ task.updated {"taskId":"w1","boardId":"bw","title":"all of it","status":"in-progress","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/w1 {"title":"less","description":"text","priority":"low","status":"planned","boardId":"bw","position":5} 1`] = `
+"200 {"id":"w1","boardId":"bw","position":5,"number":1,"userId":null,"teamId":null,"title":"less","description":"text","descriptionHistory":[],"status":"planned","columnId":null,"priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.status_changed {"taskId":"w1","boardId":"bw","userId":"u-own","oldStatus":"in-progress","newStatus":"planned","title":"less","assigneeId":null,"type":"status_changed","initiatorId":"u-own"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}
+~ task.updated {"taskId":"w1","boardId":"bw","title":"less","status":"planned","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/w1 {"title":"elsewhere","description":"","priority":"low","status":"to-do","boardId":"b1","position":5} 1`] = `"400 Use the task move endpoint to move tasks between boards"`;
+
+exports[`S6 changing one task: /task/w1 {"title":"between","description":"","priority":"low","status":"to-do","boardId":"bw","position":1.5} 1`] = `"500 "`;
+
+exports[`S6 changing one task: /task/w1 {"title":"bad date","description":"","priority":"low","status":"to-do","boardId":"bw","position":1,"dueDate":"+012026-01-01T00:00:00Z"} 1`] = `"500 "`;
+
+exports[`S6 changing one task: /task/status/w2 {"status":"in-progress"} 1`] = `
+"200 {"id":"w2","boardId":"bw","position":2,"number":2,"userId":null,"teamId":null,"title":"write 2","description":null,"descriptionHistory":[],"status":"in-progress","columnId":"bw-in-progress","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.status_changed {"taskId":"w2","boardId":"bw","userId":"u-own","oldStatus":"to-do","newStatus":"in-progress","title":"write 2","assigneeId":null,"type":"status_changed","initiatorId":"u-own"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/status/w2 {"status":"duplicate"} 1`] = `
+"200 {"id":"w2","boardId":"bw","position":2,"number":2,"userId":null,"teamId":null,"title":"write 2","description":null,"descriptionHistory":[],"status":"duplicate","columnId":null,"priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.status_changed {"taskId":"w2","boardId":"bw","userId":"u-own","oldStatus":"in-progress","newStatus":"duplicate","title":"write 2","assigneeId":null,"type":"status_changed","initiatorId":"u-own"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/status/w2 {"status":"archived"} 1`] = `"400 Invalid status "archived". Valid statuses for this board: to-do, in-progress, done, triage, planned, canceled, duplicate"`;
+
+exports[`S6 changing one task: /task/priority/w3 {"priority":"urgent"} 1`] = `
+"200 {"id":"w3","boardId":"bw","position":3,"number":3,"userId":null,"teamId":null,"title":"write 3","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"urgent","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.priority_changed {"taskId":"w3","boardId":"bw","userId":"u-own","oldPriority":"low","newPriority":"urgent","title":"write 3","type":"priority_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/priority/w3 {"priority":"nope"} 1`] = `"400 {"data":{"priority":"nope"},"error":[{"kind":"schema","type":"picklist","input":"nope","expected":"(\\"no-priority\\" | \\"low\\" | \\"medium\\" | \\"high\\" | \\"urgent\\")","received":"\\"nope\\"","message":"Invalid type: Expected (\\"no-priority\\" | \\"low\\" | \\"medium\\" | \\"high\\" | \\"urgent\\") but received \\"nope\\"","path":[{"type":"object","origin":"value","input":{"priority":"nope"},"key":"priority","value":"nope"}]}],"success":false}"`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"userId":"u-mem"} 1`] = `
+"200 {"id":"w4","boardId":"bw","position":4,"number":4,"userId":"u-mem","teamId":null,"title":"write 4","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.assignee_changed {"taskId":"w4","boardId":"bw","userId":"u-own","oldAssignee":null,"newAssignee":"Ben","newAssigneeId":"u-mem","title":"write 4","type":"assignee_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"userId":"u-mem"} 2`] = `"200 {"id":"w4","boardId":"bw","position":4,"number":4,"userId":"u-mem","teamId":null,"title":"write 4","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"teamId":"tm1"} 1`] = `
+"200 {"id":"w4","boardId":"bw","position":4,"number":4,"userId":null,"teamId":"tm1","title":"write 4","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.assignee_changed {"taskId":"w4","boardId":"bw","userId":"u-own","oldAssignee":"u-mem","newAssignee":"Core","newAssigneeId":"tm1","title":"write 4","type":"assignee_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"userId":"u-mem","teamId":"tm1"} 1`] = `"400 A task can only be assigned to one user or team"`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"userId":"u-out"} 1`] = `"400 User does not belong to the organization"`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"teamId":"tm2"} 1`] = `"400 Team does not belong to the organization"`;
+
+exports[`S6 changing one task: /task/assignee/w4 {"userId":""} 1`] = `
+"200 {"id":"w4","boardId":"bw","position":4,"number":4,"userId":null,"teamId":null,"title":"write 4","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.unassigned {"taskId":"w4","boardId":"bw","userId":"u-own","title":"write 4","type":"unassigned","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/due-date/w5 {"dueDate":"2021-09-09T09:09:09.999Z"} 1`] = `
+"200 {"id":"w5","boardId":"bw","position":5,"number":5,"userId":null,"teamId":null,"title":"write 5","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":"2021-09-09T09:09:09.999Z","createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.due_date_changed {"taskId":"w5","boardId":"bw","userId":"u-own","oldDueDate":null,"newDueDate":"2021-09-09T09:09:09.999Z","title":"write 5","type":"due_date_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/due-date/w5 {} 1`] = `
+"200 {"id":"w5","boardId":"bw","position":5,"number":5,"userId":null,"teamId":null,"title":"write 5","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.due_date_changed {"taskId":"w5","boardId":"bw","userId":"u-own","oldDueDate":"2021-09-09T09:09:09.999Z","newDueDate":null,"title":"write 5","type":"due_date_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/due-date/w6 {"dueDate":"garbage"} 1`] = `"500 "`;
+
+exports[`S6 changing one task: /task/archived/w7 {"archived":true} 1`] = `
+"200 {"id":"w7","boardId":"bw","position":7,"number":7,"userId":null,"teamId":null,"title":"write 7","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":"<now>","archivedBy":"u-own","deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/archived/w7 {"archived":true} 2`] = `"200 {"id":"w7","boardId":"bw","position":7,"number":7,"userId":null,"teamId":null,"title":"write 7","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":"<now>","archivedBy":"u-own","deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}"`;
+
+exports[`S6 changing one task: /task/archived/w8 {"archived":true} 1`] = `
+"200 {"id":"w8","boardId":"bw","position":8,"number":8,"userId":null,"teamId":null,"title":"write 8","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":"<now>","archivedBy":"u-own","deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/archived/w8 {"archived":false} 1`] = `
+"200 {"id":"w8","boardId":"bw","position":8,"number":8,"userId":null,"teamId":null,"title":"write 8","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task-relation.refresh {"boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S6 changing one task: /task/following/w9 {"following":true} 1`] = `"200 {"taskId":"w9","following":true}"`;
+
+exports[`S6 changing one task: /task/following/w9 {"following":true} 2`] = `"200 {"taskId":"w9","following":true}"`;
+
+exports[`S6 changing one task: tasks 1`] = `
+"{"id": "w1", "title": "less", "number": 1, "status": "planned", "board_id": "bw", "due_date": null, "position": 5, "priority": "low", "column_id": null, "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "text", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w2", "title": "write 2", "number": 2, "status": "duplicate", "board_id": "bw", "due_date": null, "position": 2, "priority": "low", "column_id": null, "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w3", "title": "write 3", "number": 3, "status": "to-do", "board_id": "bw", "due_date": null, "position": 3, "priority": "urgent", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w4", "title": "write 4", "number": 4, "status": "to-do", "board_id": "bw", "due_date": null, "position": 4, "priority": "low", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w5", "title": "write 5", "number": 5, "status": "to-do", "board_id": "bw", "due_date": null, "position": 5, "priority": "low", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w6", "title": "write 6", "number": 6, "status": "to-do", "board_id": "bw", "due_date": null, "position": 6, "priority": "low", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "2021-08-02T00:00:00", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w7", "title": "write 7", "number": 7, "status": "to-do", "board_id": "bw", "due_date": null, "position": 7, "priority": "low", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": "<now>", "archived_by": "u-own", "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "w8", "title": "write 8", "number": 8, "status": "to-do", "board_id": "bw", "due_date": null, "position": 8, "priority": "low", "column_id": "bw-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}"
+`;
+
+exports[`S6 changing one task: followers 1`] = `
+"{"id": "<id 1>", "task_id": "w4", "user_id": "u-mem", "created_at": "<now+7h>"}
+{"id": "<id 2>", "task_id": "w9", "user_id": "u-own", "created_at": "<now+7h>"}"
+`;
+
+exports[`S6 changing one task: reminders 1`] = `""`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: first 1`] = `
+"200 {"id":"w12","boardId":"bw","position":12,"number":12,"userId":null,"teamId":null,"title":"write 12","description":"one","descriptionHistory":[{"userId":"u-mem","content":null,"editedAt":"<now>"}],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.description_changed {"taskId":"w12","boardId":"bw","userId":"u-mem","oldDescription":null,"newDescription":"one","type":"description_changed","initiatorId":"u-mem"}"
+`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: other author, with a mention 1`] = `
+"200 {"id":"w12","boardId":"bw","position":12,"number":12,"userId":null,"teamId":null,"title":"write 12","description":"three \\"\\\\ <kaneo-mention id=\\"u-view\\"></kaneo-mention>","descriptionHistory":[{"userId":"u-mem","content":null,"editedAt":"<now>"},{"userId":"u-own","content":"two","editedAt":"<now>"}],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.description_changed {"taskId":"w12","boardId":"bw","userId":"u-own","oldDescription":"two","newDescription":"three \\"\\\\ <kaneo-mention id=\\"u-view\\"></kaneo-mention>","type":"description_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: sealed 1`] = `"{"id": "w12", "title": "write 12", "number": 12, "status": "done", "board_id": "bw", "due_date": null, "position": 12, "priority": "low", "column_id": "bw-done", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "three \\"\\\\ <kaneo-mention id=\\"u-view\\"></kaneo-mention>", "milestone_id": null, "team_assignee_id": null, "description_history": [{"userId": "u-mem", "content": null, "editedAt": "<now>"}, {"sealed": true, "userId": "u-own", "content": "two", "editedAt": "<now>"}]}"`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: follower 1`] = `"{"id": "<id 1>", "task_id": "w12", "user_id": "u-view", "created_at": "<now+7h>"}"`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: title 1`] = `
+"200 {"id":"w13","boardId":"bw","position":13,"number":13,"userId":null,"teamId":null,"title":"a","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.title_changed {"taskId":"w13","boardId":"bw","userId":"u-mem","oldTitle":"write 13","newTitle":"a","type":"title_changed","initiatorId":"u-mem"}"
+`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: renamed once 1`] = `"{"id": "<id 2>", "type": "title_changed", "content": null, "task_id": "w13", "user_id": "u-mem", "created_at": "<now+7h>", "event_data": {"newTitle": "a", "oldTitle": "write 13"}, "updated_at": "<now+7h>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"`;
+
+exports[`S7 a description keeps its history, a title its activity, in one transaction: renamed again within the minute 1`] = `"{"id": "<id 2>", "type": "title_changed", "content": null, "task_id": "w13", "user_id": "u-mem", "created_at": "<now>", "event_data": {"newTitle": "b", "oldTitle": "write 13"}, "updated_at": "<now>", "edit_history": [], "external_url": null, "external_source": null, "external_user_name": null, "external_user_avatar": null}"`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 {"destinationBoardId":"bw"} 1`] = `"400 Task is already in that project"`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 {"destinationBoardId":"nope"} 1`] = `"404 Board not found"`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 {"destinationBoardId":"b-nocol"} 1`] = `"400 Destination project does not have a workflow"`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 {"destinationBoardId":"b2","destinationStatus":"done"} 1`] = `"400 Selected status is not valid for the destination project"`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 {"destinationBoardId":"b2"} 1`] = `
+"200 {"task":{"id":"w10","boardId":"b2","position":2,"number":14,"userId":null,"teamId":null,"title":"write 10","description":null,"descriptionHistory":[],"status":"to-do","columnId":"b2-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"},"sourceProjectId":"bw","destinationBoardId":"b2"}
+~ task.moved {"taskId":"w10","type":"moved","userId":"u-mem","fromProjectId":"bw","fromProjectName":"Writes","toProjectId":"b2","toProjectName":"Second","oldStatus":"to-do","newStatus":"to-do","initiatorId":"u-mem"}
+~ project.updated {"organizationId":"o1","projectId":"p1","initiatorId":"u-mem"}"
+`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w11 {"destinationBoardId":"c1","destinationStatus":"done"} 1`] = `
+"200 {"task":{"id":"w11","boardId":"c1","position":1,"number":2,"userId":null,"teamId":null,"title":"write 11","description":null,"descriptionHistory":[],"status":"done","columnId":"c1-done","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"},"sourceProjectId":"bw","destinationBoardId":"c1"}
+~ task.moved {"taskId":"w11","type":"moved","userId":"u-two","fromProjectId":"bw","fromProjectName":"Writes","toProjectId":"c1","toProjectName":"Theirs","oldStatus":"to-do","newStatus":"done","initiatorId":"u-two"}
+~ project.updated {"organizationId":"o1","projectId":"p1","initiatorId":"u-two"}"
+`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w10 1`] = `
+"{"id": "w10", "title": "write 10", "number": 14, "status": "to-do", "board_id": "b2", "due_date": null, "position": 2, "priority": "low", "column_id": "b2-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "as1", "kind": "image", "size": 1, "repo_id": null, "surface": "description", "task_id": "w10", "board_id": "b2", "filename": "a.png", "mime_type": "image/png", "created_at": "<now>", "created_by": null, "object_key": "k/1", "activity_id": null, "organization_id": "o1"}
+{"id": "pt1", "rank": 0, "task_id": "w10", "added_at": "<now>", "added_by": "u-own", "project_id": "p1", "project_milestone_id": null}"
+`;
+
+exports[`S8 moving a task: number, place, assets and projects go along or nothing does: w11 left its project 1`] = `
+"{"id": "w11", "title": "write 11", "number": 2, "status": "done", "board_id": "c1", "due_date": null, "position": 1, "priority": "low", "column_id": "c1-done", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "as2", "kind": "image", "size": 1, "repo_id": null, "surface": "description", "task_id": "w11", "board_id": "c1", "filename": "b.png", "mime_type": "image/png", "created_at": "<now>", "created_by": null, "object_key": "k/2", "activity_id": null, "organization_id": "o2"}
+"
+`;
+
+exports[`S9 bulk changes: updateStatus k1,k2,t-b2 to-do 1`] = `
+"200 {"success":true,"updatedCount":3}
+~ task-relation.refresh {"boardId":"b2","userId":"u-own","initiatorId":"u-own"}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"k1","boardId":"bk","userId":"u-own","newStatus":"to-do","type":"status_changed","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"k2","boardId":"bk","userId":"u-own","newStatus":"to-do","type":"status_changed","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"t-b2","boardId":"b2","userId":"u-own","newStatus":"to-do","type":"status_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateStatus k1,k2 in-progress 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"k1","boardId":"bk","userId":"u-own","newStatus":"in-progress","type":"status_changed","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"k2","boardId":"bk","userId":"u-own","newStatus":"in-progress","type":"status_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateStatus k1 triage 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}
+~ task.status_changed {"taskId":"k1","boardId":"bk","userId":"u-own","newStatus":"triage","type":"status_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateStatus k1 nope 1`] = `"400 Invalid status "nope". Valid statuses for this board: to-do, in-progress, done, triage, planned, canceled, duplicate"`;
+
+exports[`S9 bulk changes: updateStatus k1  1`] = `"400 Status value is required"`;
+
+exports[`S9 bulk changes: updatePriority k1,k2,gone urgent 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task.priority_changed {"taskId":"k1","boardId":"bk","userId":"u-own","newPriority":"urgent","type":"priority_changed","initiatorId":"u-own"}
+~ task.priority_changed {"taskId":"k2","boardId":"bk","userId":"u-own","newPriority":"urgent","type":"priority_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updatePriority k1 nope 1`] = `"400 Invalid priority "nope". Valid values: no-priority, low, medium, high, urgent"`;
+
+exports[`S9 bulk changes: updateAssignee k1,k2 u-mem 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task.assignee_changed {"taskId":"k1","boardId":"bk","userId":"u-own","oldAssignee":null,"newAssignee":"Ben","newAssigneeId":"u-mem","title":"bulk 1","type":"assignee_changed","initiatorId":"u-own"}
+~ task.assignee_changed {"taskId":"k2","boardId":"bk","userId":"u-own","oldAssignee":null,"newAssignee":"Ben","newAssigneeId":"u-mem","title":"bulk 2","type":"assignee_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateAssignee k2  1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task.unassigned {"taskId":"k2","boardId":"bk","userId":"u-own","oldAssignee":"u-mem","newAssigneeId":null,"title":"bulk 2","type":"unassigned","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateTeam k2 tm1 1`] = `"200 {"success":true,"updatedCount":1}"`;
+
+exports[`S9 bulk changes: updateTeam k2 null 1`] = `"200 {"success":true,"updatedCount":1}"`;
+
+exports[`S9 bulk changes: addLabel k1,k2 l-bug 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task.label_assigned {"boardId":"bk","taskId":"k1","userId":"u-own","type":"label_assigned","initiatorId":"u-own"}
+~ task.label_assigned {"boardId":"bk","taskId":"k2","userId":"u-own","type":"label_assigned","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: addLabel k2,k3 l-bug 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task.label_assigned {"boardId":"bk","taskId":"k3","userId":"u-own","type":"label_assigned","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: addLabel k3 nope 1`] = `"404 Label not found"`;
+
+exports[`S9 bulk changes: removeLabel k8 l-k9 1`] = `"200 {"success":true,"updatedCount":0}"`;
+
+exports[`S9 bulk changes: removeLabel k9 l-k9 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task.label_unassigned {"boardId":"bk","taskId":"k9","userId":"u-own","type":"label_unassigned","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateDueDate k3,k4 2021-10-10T10:10:10+10:00 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task.due_date_changed {"taskId":"k3","boardId":"bk","userId":"u-own","oldDueDate":"2021-08-08T00:00:00.000Z","newDueDate":"2021-10-10T00:10:10.000Z","title":"bulk 3","type":"due_date_changed","initiatorId":"u-own"}
+~ task.due_date_changed {"taskId":"k4","boardId":"bk","userId":"u-own","oldDueDate":"2021-08-08T00:00:00.000Z","newDueDate":"2021-10-10T00:10:10.000Z","title":"bulk 4","type":"due_date_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateDueDate k3 null 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task.due_date_changed {"taskId":"k3","boardId":"bk","userId":"u-own","oldDueDate":"2021-10-10T00:10:10.000Z","newDueDate":null,"title":"bulk 3","type":"due_date_changed","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: updateDueDate k3 garbage 1`] = `"400 Invalid date value "garbage""`;
+
+exports[`S9 bulk changes: updateDueDate k4 +012026-01-01T00:00:00Z 1`] = `"500 "`;
+
+exports[`S9 bulk changes: archive k5,k6 undefined 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: archive k5,k7 undefined 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: unarchive k6,k8 undefined 1`] = `
+"200 {"success":true,"updatedCount":1}
+~ task-relation.refresh {"boardId":"bk","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: delete k7,k8 undefined 1`] = `
+"200 {"success":true,"updatedCount":2}
+~ task.deleted {"taskId":"k7","boardId":"bk","userId":"u-own","title":"bulk 7","initiatorId":"u-own"}
+~ task.deleted {"taskId":"k8","boardId":"bk","userId":"u-own","title":"bulk 8","initiatorId":"u-own"}"
+`;
+
+exports[`S9 bulk changes: delete k7 undefined 1`] = `"404 No tasks found"`;
+
+exports[`S9 bulk changes: updatePriority k1 undefined 1`] = `"400 Value is required for this operation"`;
+
+exports[`S9 bulk changes: updatePriority k1,t-c low 1`] = `"400 All tasks must belong to the same organization"`;
+
+exports[`S9 bulk changes: tasks 1`] = `
+"{"id": "k1", "title": "bulk 1", "number": 1, "status": "triage", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 1, "priority": "urgent", "column_id": null, "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": "u-mem", "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k2", "title": "bulk 2", "number": 2, "status": "in-progress", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 2, "priority": "urgent", "column_id": "bk-in-progress", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k3", "title": "bulk 3", "number": 3, "status": "to-do", "board_id": "bk", "due_date": null, "position": 3, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k4", "title": "bulk 4", "number": 4, "status": "to-do", "board_id": "bk", "due_date": "2021-10-10T00:10:10", "position": 4, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k5", "title": "bulk 5", "number": 5, "status": "to-do", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 5, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": "<now>", "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k6", "title": "bulk 6", "number": 6, "status": "to-do", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 6, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k9", "title": "bulk 9", "number": 9, "status": "to-do", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 9, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "2021-08-02T00:00:00", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}"
+`;
+
+exports[`S9 bulk changes: labels 1`] = `
+"{"id": "<id 1>", "name": "bug", "color": "#111", "source": "kaneo", "task_id": "k1", "created_at": "<now+7h>", "updated_at": "<now+7h>", "organization_id": "o1"}
+{"id": "<id 2>", "name": "bug", "color": "#111", "source": "kaneo", "task_id": "k2", "created_at": "<now+7h>", "updated_at": "<now+7h>", "organization_id": "o1"}
+{"id": "<id 3>", "name": "bug", "color": "#111", "source": "kaneo", "task_id": "k3", "created_at": "<now+7h>", "updated_at": "<now+7h>", "organization_id": "o1"}
+{"id": "l-bug", "name": "bug", "color": "#111", "source": "kaneo", "task_id": null, "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "organization_id": "o1"}
+{"id": "l-k9", "name": "on nine", "color": "#444", "source": "kaneo", "task_id": null, "created_at": "2021-01-01T00:00:00", "updated_at": "<now>", "organization_id": "o1"}"
+`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: [{"id":"k1","position":7,"status":"done"},{"id":"k2","position":0,"status":"planned"},{"id":"k3","position":3,"status":"bk-to-do"}] 1`] = `
+"200 {"success":true,"updatedCount":3}
+~ task-relation.refresh {"boardId":"bk","userId":"u-mem","initiatorId":"u-mem"}"
+`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: [{"id":"k1","position":1,"status":"done"},{"id":"k1","position":2,"status":"done"}] 1`] = `"400 Duplicate task IDs"`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: [{"id":"k1","position":1,"status":"done"},{"id":"t1","position":2,"status":"done"}] 1`] = `"400 Every task must belong to the target board"`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: [{"id":"k1","position":1,"status":"nope"}] 1`] = `"400 Invalid task status"`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: [{"id":"k1","position":3000000000,"status":"done"}] 1`] = `"500 "`;
+
+exports[`S10 order of a board: only its own tasks, each once, in a status it has: tasks 1`] = `
+"{"id": "k1", "title": "bulk 1", "number": 1, "status": "done", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 7, "priority": "urgent", "column_id": "bk-done", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": "u-mem", "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k2", "title": "bulk 2", "number": 2, "status": "planned", "board_id": "bk", "due_date": "2021-08-08T00:00:00", "position": 0, "priority": "urgent", "column_id": null, "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "k3", "title": "bulk 3", "number": 3, "status": "bk-to-do", "board_id": "bk", "due_date": null, "position": 3, "priority": "low", "column_id": "bk-to-do", "created_at": "2021-08-01T00:00:00", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": null, "milestone_id": null, "team_assignee_id": null, "description_history": []}"
+`;
+
+exports[`S11 import: bad fields are mapped, a bad row does not stop the others: answer 1`] = `
+"{"importedAt":"<now>","project":{"id":"b-nocol","name":"No columns","slug":"noc"},"results":{"total":5,"successful":3,"failed":2,"tasks":[{"success":true,"task":{"id":"<id 1>","boardId":"b-nocol","position":0,"number":2,"userId":"u-mem","teamId":null,"title":"i1","description":"","descriptionHistory":[],"status":"planned","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}},{"success":true,"task":{"id":"<id 2>","boardId":"b-nocol","position":0,"number":3,"userId":null,"teamId":null,"title":"i2","description":"d","descriptionHistory":[],"status":"planned","columnId":null,"priority":"no-priority","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"},"warnings":["Unknown status \\"odd\\" mapped to \\"planned\\"","Unknown priority \\"odd\\" mapped to \\"no-priority\\""]},{"success":false,"error":"Invalid Date","task":{"title":"i3","status":"triage","dueDate":"garbage"}},{"success":false,"error":"<database error>","task":{"title":"i4","status":"triage","dueDate":"+012026-01-01T00:00:00Z"}},{"success":true,"task":{"id":"<id 3>","boardId":"b-nocol","position":0,"number":6,"userId":null,"teamId":null,"title":"i5","description":"","descriptionHistory":[],"status":"triage","columnId":null,"priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":"2020-12-31T17:00:00.000Z","dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>"}}]}}
+~ task.created {"id":"<id 1>","boardId":"b-nocol","position":0,"number":2,"userId":"u-mem","teamId":null,"title":"i1","description":"","descriptionHistory":[],"status":"planned","columnId":null,"priority":"high","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 1>","currentUserId":"u-mem","type":"create","content":"imported the task","initiatorId":"u-mem"}
+~ task.created {"id":"<id 2>","boardId":"b-nocol","position":0,"number":3,"userId":"","teamId":null,"title":"i2","description":"d","descriptionHistory":[],"status":"planned","columnId":null,"priority":"no-priority","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 2>","currentUserId":"u-mem","type":"create","content":"imported the task","initiatorId":"u-mem"}
+~ task.created {"id":"<id 3>","boardId":"b-nocol","position":0,"number":6,"userId":"","teamId":null,"title":"i5","description":"","descriptionHistory":[],"status":"triage","columnId":null,"priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":"2020-12-31T17:00:00.000Z","dueDate":null,"createdAt":"<now+7h>","updatedAt":"<now+7h>","taskId":"<id 3>","currentUserId":"u-mem","type":"create","content":"imported the task","initiatorId":"u-mem"}"
+`;
+
+exports[`S11 import: bad fields are mapped, a bad row does not stop the others: tasks 1`] = `
+"{"id": "<id 1>", "title": "i1", "number": 2, "status": "planned", "board_id": "b-nocol", "due_date": null, "position": 0, "priority": "high", "column_id": null, "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": "u-mem", "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 2>", "title": "i2", "number": 3, "status": "planned", "board_id": "b-nocol", "due_date": null, "position": 0, "priority": "no-priority", "column_id": null, "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": null, "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "d", "milestone_id": null, "team_assignee_id": null, "description_history": []}
+{"id": "<id 3>", "title": "i5", "number": 6, "status": "triage", "board_id": "b-nocol", "due_date": null, "position": 0, "priority": "low", "column_id": null, "created_at": "<now+7h>", "deleted_at": null, "deleted_by": null, "start_date": "2020-12-31T17:00:00", "updated_at": "<now+7h>", "archived_at": null, "archived_by": null, "assignee_id": null, "description": "", "milestone_id": null, "team_assignee_id": null, "description_history": []}"
+`;
+
+exports[`S11 import: bad fields are mapped, a bad row does not stop the others: nothing 1`] = `"200 {"importedAt":"<now>","project":{"id":"b-nocol","name":"No columns","slug":"noc"},"results":{"total":0,"successful":0,"failed":0,"tasks":[]}}"`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/w20 1`] = `
+"200 {"id":"w20","title":"write 20","number":20,"description":null,"descriptionHistory":[],"status":"to-do","priority":"low","startDate":null,"dueDate":null,"position":20,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"2021-08-02T00:00:00.000Z","archivedAt":null,"archivedBy":null,"archivedByName":null,"userId":null,"teamId":null,"milestoneId":null,"assigneeName":null,"assigneeId":null,"teamAssigneeName":null,"boardId":"bw","boardArchivedAt":null,"deletedAt":null,"deletedBy":null}
+~ task.deleted {"taskId":"w20","boardId":"bw","userId":"u-own","title":"write 20","initiatorId":"u-own"}
+~ task-relation.deleted {"boardId":"bw","userId":"u-own","taskId":"w20","sourceTaskId":"w20","targetTaskId":"w19","initiatorId":"u-own"}"
+`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/w20 2`] = `"404 Task not found"`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: GET /task/w20 1`] = `"404 Task not found"`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: POST /task/trash/w20/restore 1`] = `
+"200 {"id":"w20","boardId":"bw","position":20,"number":20,"userId":null,"teamId":null,"title":"write 20","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":null,"deletedBy":null,"startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.restored {"taskId":"w20","boardId":"bw","userId":"u-own","title":"write 20","initiatorId":"u-own"}"
+`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: POST /task/trash/w20/restore 2`] = `"404 Trashed task not found"`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/trash/w20 1`] = `"404 Trashed task not found"`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/w20 3`] = `
+"200 {"id":"w20","title":"write 20","number":20,"description":null,"descriptionHistory":[],"status":"to-do","priority":"low","startDate":null,"dueDate":null,"position":20,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>","archivedAt":null,"archivedBy":null,"archivedByName":null,"userId":null,"teamId":null,"milestoneId":null,"assigneeName":null,"assigneeId":null,"teamAssigneeName":null,"boardId":"bw","boardArchivedAt":null,"deletedAt":null,"deletedBy":null}
+~ task.deleted {"taskId":"w20","boardId":"bw","userId":"u-own","title":"write 20","initiatorId":"u-own"}
+~ task-relation.deleted {"boardId":"bw","userId":"u-own","taskId":"w20","sourceTaskId":"w20","targetTaskId":"w19","initiatorId":"u-own"}"
+`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/trash/w20 2`] = `
+"200 {"id":"w20","boardId":"bw","position":20,"number":20,"userId":null,"teamId":null,"title":"write 20","description":null,"descriptionHistory":[],"status":"to-do","columnId":"bw-to-do","priority":"low","milestoneId":null,"archivedAt":null,"archivedBy":null,"deletedAt":"<now>","deletedBy":"u-own","startDate":null,"dueDate":null,"createdAt":"2021-08-01T00:00:00.000Z","updatedAt":"<now>"}
+~ task.permanently_deleted {"taskId":"w20","boardId":"bw","userId":"u-own","title":"write 20","initiatorId":"u-own"}"
+`;
+
+exports[`S12 trash: deleted, restored, gone, and purged by age: DELETE /task/trash/w20 3`] = `"400 Organization ID could not be determined"`;
+
+exports[`S13 images of a task: finalized 1`] = `"200 {"id":"<id 2>","url":"http://localhost/api/asset/<id 2>"}"`;
+
+exports[`S13 images of a task: image 1`] = `"{"id": "<id 2>", "kind": "image", "size": 12, "repo_id": null, "surface": "description", "task_id": "w14", "board_id": "bw", "filename": "Shot 1.PNG", "mime_type": "image/png", "created_at": "<now+7h>", "created_by": "u-mem", "object_key": "organization/o1/board/bw/task/w14/descriptions/shot-1-<ms>-<id 1>.png", "activity_id": null, "organization_id": "o1"}"`;
+
+exports[`S13 images of a task: again: the same asset 1`] = `"200 {"id":"<id 2>","url":"http://localhost/api/asset/<id 2>"}"`;
+
+exports[`S13 images of a task: attachment 1`] = `"{"id": "<id 2>", "kind": "attachment", "size": 13, "repo_id": null, "surface": "description", "task_id": "w14", "board_id": "bw", "filename": "Shot 1.PNG", "mime_type": "text/plain", "created_at": "<now+7h>", "created_by": "u-own", "object_key": "organization/o1/board/bw/task/w14/descriptions/shot-1-<ms>-<id 1>.png", "activity_id": null, "organization_id": "o1"}"`;
+
+exports[`S13 images of a task: a key of another task 1`] = `"400 Image upload key does not match the task context."`;
+
+exports[`S13 images of a task: half a byte 1`] = `"500 "`;
+
+exports[`S13 images of a task: nothing 1`] = `"400 Upload size must be greater than zero."`;
+
+exports[`S14 relations between tasks: board, for who sees every board 1`] = `"200 {"relations":[{"id":"r-sub","sourceTaskId":"t1","targetTaskId":"t2","relationType":"subtask"},{"id":"r-out","sourceTaskId":"t3","targetTaskId":"t-b2","relationType":"blocks"},{"id":"r-hid","sourceTaskId":"t-hid","targetTaskId":"t3","relationType":"subtask"}],"foreignTasks":[{"id":"t-hid","title":"hidden","number":1,"status":"to-do","priority":"low","startDate":null,"dueDate":null,"boardId":"b-hid","boardName":"Hidden","boardSlug":"hid"},{"id":"t-b2","title":"on two","number":1,"status":"to-do","priority":"low","startDate":null,"dueDate":"2021-07-07T00:00:00.000Z","boardId":"b2","boardName":"Second","boardSlug":"two"}]}"`;
+
+exports[`S14 relations between tasks: board, without the hidden parent 1`] = `"200 {"relations":[{"id":"r-sub","sourceTaskId":"t1","targetTaskId":"t2","relationType":"subtask"},{"id":"r-out","sourceTaskId":"t3","targetTaskId":"t-b2","relationType":"blocks"}],"foreignTasks":[{"id":"t-b2","title":"on two","number":1,"status":"to-do","priority":"low","startDate":null,"dueDate":"2021-07-07T00:00:00.000Z","boardId":"b2","boardName":"Second","boardSlug":"two"}]}"`;
+
+exports[`S14 relations between tasks: t1 1`] = `"200 [{"id":"r-sub","sourceTaskId":"t1","targetTaskId":"t2","relationType":"subtask","createdAt":"2021-01-01T00:00:00.000Z","sourceTask":{"id":"t1","title":"alpha","status":"to-do","priority":"urgent","number":1,"boardId":"b1","userId":"u-mem","assigneeName":"Ben"},"targetTask":{"id":"t2","title":"charlie","status":"to-do","priority":"low","number":2,"boardId":"b1","userId":null,"assigneeName":null}}]"`;
+
+exports[`S14 relations between tasks: w3 blocks w3 1`] = `"400 Cannot create a relation between a task and itself"`;
+
+exports[`S14 relations between tasks: w3 blocks nope 1`] = `"404 Target task not found"`;
+
+exports[`S14 relations between tasks: nope blocks w3 1`] = `"404 Source task not found"`;
+
+exports[`S14 relations between tasks: w3 blocks t-c 1`] = `"404 Target task not found"`;
+
+exports[`S14 relations between tasks: w3 blocks w4 1`] = `
+"200 {"id":"<id 1>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"blocks","createdAt":"<now+7h>"}
+~ task-relation.created {"id":"<id 1>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"blocks","createdAt":"<now+7h>","taskId":"w3","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: w3 blocks w4 2`] = `"409 This relation already exists"`;
+
+exports[`S14 relations between tasks: w4 blocks w3 1`] = `"409 This relation already exists"`;
+
+exports[`S14 relations between tasks: w3 related w4 1`] = `
+"200 {"id":"<id 2>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"related","createdAt":"<now+7h>"}
+~ task-relation.created {"id":"<id 2>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"related","createdAt":"<now+7h>","taskId":"w3","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: w3 subtask w4 1`] = `
+"200 {"id":"<id 3>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"subtask","createdAt":"<now+7h>"}
+~ task-relation.created {"id":"<id 3>","sourceTaskId":"w3","targetTaskId":"w4","relationType":"subtask","createdAt":"<now+7h>","taskId":"w3","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: w4 subtask w5 1`] = `
+"200 {"id":"<id 4>","sourceTaskId":"w4","targetTaskId":"w5","relationType":"subtask","createdAt":"<now+7h>"}
+~ task-relation.created {"id":"<id 4>","sourceTaskId":"w4","targetTaskId":"w5","relationType":"subtask","createdAt":"<now+7h>","taskId":"w4","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: w5 subtask w6 1`] = `
+"200 {"id":"<id 5>","sourceTaskId":"w5","targetTaskId":"w6","relationType":"subtask","createdAt":"<now+7h>"}
+~ task-relation.created {"id":"<id 5>","sourceTaskId":"w5","targetTaskId":"w6","relationType":"subtask","createdAt":"<now+7h>","taskId":"w5","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: w6 subtask w7 1`] = `"400 Subtask nesting limit reached: this board allows at most 4 levels of nested subtasks."`;
+
+exports[`S14 relations between tasks: no nesting on this board 1`] = `"400 Subtask nesting limit reached: this board allows at most 1 level of nested subtasks."`;
+
+exports[`S14 relations between tasks: deleted 1`] = `
+"200 {"id":"r-w","sourceTaskId":"w1","targetTaskId":"w2","relationType":"related","createdAt":"2021-01-05T00:00:00.000Z"}
+~ task-relation.deleted {"id":"r-w","sourceTaskId":"w1","targetTaskId":"w2","relationType":"related","createdAt":"2021-01-05T00:00:00.000Z","taskId":"w1","boardId":"bw","userId":"u-own","initiatorId":"u-own"}"
+`;
+
+exports[`S14 relations between tasks: deleted twice 1`] = `"404 Task relation not found"`;
+
+exports[`S14 relations between tasks: rows 1`] = `
+"{"id": "<id 1>", "created_at": "<now+7h>", "relation_type": "blocks", "source_task_id": "w3", "target_task_id": "w4"}
+{"id": "<id 2>", "created_at": "<now+7h>", "relation_type": "related", "source_task_id": "w3", "target_task_id": "w4"}
+{"id": "<id 3>", "created_at": "<now+7h>", "relation_type": "subtask", "source_task_id": "w3", "target_task_id": "w4"}
+{"id": "<id 4>", "created_at": "<now+7h>", "relation_type": "subtask", "source_task_id": "w4", "target_task_id": "w5"}
+{"id": "<id 5>", "created_at": "<now+7h>", "relation_type": "subtask", "source_task_id": "w5", "target_task_id": "w6"}"
+`;
+
+exports[`S15 templates of an organization, and of no other: list 1`] = `"200 [{"id":"tt1","organizationId":"o1","name":"A","data":{"title":"a","labels":["x"]},"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"},{"id":"tt2","organizationId":"o1","name":"B","data":{"title":"b"},"createdAt":"2021-01-01T00:00:00.000Z","updatedAt":"2021-01-01T00:00:00.000Z"}]"`;
+
+exports[`S15 templates of an organization, and of no other: made 1`] = `"{"id":"<id 1>","organizationId":"o1","name":"N","data":{"title":"t","labels":["b","a"],"dueDate":null,"priority":null,"startDate":null,"description":null,"dueDateOffset":"+2d"},"createdAt":"<now+7h>","updatedAt":"<now+7h>"}"`;
+
+exports[`S15 templates of an organization, and of no other: changed 1`] = `"200 {"id":"<id 1>","organizationId":"o1","name":"M","data":{"title":"t","labels":[],"dueDate":null,"priority":null,"startDate":null,"description":null,"dueDateOffset":"+2d"},"createdAt":"<now+7h>","updatedAt":"<now>"}"`;
+
+exports[`S15 templates of an organization, and of no other: row 1`] = `"{"id": "<id 1>", "data": {"title": "t", "labels": [], "dueDate": null, "priority": null, "startDate": null, "description": null, "dueDateOffset": "+2d"}, "name": "M", "created_at": "<now+7h>", "updated_at": "<now>", "organization_id": "o1"}"`;
+
+exports[`S15 templates of an organization, and of no other: theirs 1`] = `"{"id": "tt3", "data": {"title": "c"}, "name": "C", "created_at": "2021-01-01T00:00:00", "updated_at": "2021-01-01T00:00:00", "organization_id": "o2"}"`;
+
+exports[`S15 templates of an organization, and of no other: deleted 1`] = `"200 {"id":"<id 1>","organizationId":"o1","name":"M","data":{"title":"t","labels":[],"dueDate":null,"priority":null,"startDate":null,"description":null,"dueDateOffset":"+2d"},"createdAt":"<now+7h>","updatedAt":"<now>"}"`;

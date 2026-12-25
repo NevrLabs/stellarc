@@ -1,11 +1,15 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { columnTable, taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { publishProjectTicketUpdates } from "../../project/publish-project-ticket-updates";
 import { deleteOrphanedAssets } from "../../storage/cleanup-assets";
+import { TASK, type TaskRow } from "../rows";
 import { assertValidTaskStatus } from "../validate-task-fields";
+import { findAssigneeName } from "./find-assignee-name";
+import { findColumnId, findTask } from "./find-task";
 
 async function updateTask(
   id: string,
@@ -17,19 +21,11 @@ async function updateTask(
   description: string,
   priority: string,
   position: number,
-  userId?: string,
-  currentUserId?: string,
+  userId: string | undefined,
+  currentUserId: string,
+  organizationId: string,
 ) {
-  const [existingTask] = await db
-    .select({
-      id: taskTable.id,
-      description: taskTable.description,
-      status: taskTable.status,
-      boardId: taskTable.boardId,
-    })
-    .from(taskTable)
-    .where(eq(taskTable.id, id))
-    .limit(1);
+  const existingTask = await findTask(id);
 
   if (!existingTask) {
     throw new HTTPException(404, {
@@ -45,26 +41,32 @@ async function updateTask(
 
   await assertValidTaskStatus(status, boardId);
 
-  const column = await db.query.columnTable.findFirst({
-    where: and(eq(columnTable.boardId, boardId), eq(columnTable.slug, status)),
-  });
+  // Who has the task already keeps it, also after leaving the organization.
+  if (userId && userId !== existingTask.userId) {
+    await findAssigneeName({ userId, organizationId });
+  }
 
-  const [updatedTask] = await db
-    .update(taskTable)
-    .set({
-      title,
-      status,
-      columnId: column?.id ?? null,
-      startDate: startDate || null,
-      dueDate: dueDate || null,
-      boardId,
-      description,
-      priority,
-      position,
-      userId: userId || null,
-    })
-    .where(eq(taskTable.id, id))
-    .returning();
+  const columnId = await findColumnId(boardId, status);
+
+  const [updatedTask] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`UPDATE task SET ${sql.update({
+        title,
+        status,
+        column_id: columnId,
+        start_date: startDate?.toISOString() ?? null,
+        due_date: dueDate?.toISOString() ?? null,
+        board_id: boardId,
+        description,
+        priority,
+        // Refuses a fraction, which a bare number would round.
+        position: PgTypes.int4(position),
+        assignee_id: userId || null,
+        updated_at: PgTypes.timestamp(new Date()),
+      })} WHERE id = ${id} RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
 
   if (!updatedTask) {
     throw new HTTPException(500, {

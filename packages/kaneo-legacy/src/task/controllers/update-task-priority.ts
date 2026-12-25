@@ -1,8 +1,11 @@
-import { eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { TASK, type TaskRow } from "../rows";
+import { findTask } from "./find-task";
 
 async function updateTaskPriority({
   id,
@@ -13,9 +16,7 @@ async function updateTaskPriority({
   priority: string;
   currentUserId: string;
 }) {
-  const existingTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, id),
-  });
+  const existingTask = await findTask(id);
 
   if (!existingTask) {
     throw new HTTPException(404, {
@@ -23,11 +24,15 @@ async function updateTaskPriority({
     });
   }
 
-  const [updatedTask] = await db
-    .update(taskTable)
-    .set({ priority })
-    .where(eq(taskTable.id, id))
-    .returning();
+  const [updatedTask] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`UPDATE task SET ${sql.update({
+        priority,
+        updated_at: PgTypes.timestamp(new Date()),
+      })} WHERE id = ${id} RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
 
   if (!updatedTask) {
     throw new HTTPException(500, {
