@@ -1,7 +1,10 @@
+import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq, inArray } from "drizzle-orm";
-import db, { schema } from "../database";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import getSettings from "../utils/get-settings";
+import { CONFIG, type ConfigRow } from "./rows";
 
 export function getClaimAtPath(claims: unknown, path: string): unknown {
   if (!claims || typeof claims !== "object") return undefined;
@@ -59,76 +62,75 @@ export async function syncOidcTeams(userId: string, claims: unknown) {
   // a claim has no unambiguous target, so the feature is off rather than
   // guessing which organization an IdP claim was meant for.
   if (!getSettings().singleOrgMode) return;
-  const memberships = await db
-    .select({ organizationId: schema.organizationMemberTable.organizationId })
-    .from(schema.organizationMemberTable)
-    .where(eq(schema.organizationMemberTable.userId, userId));
+  const memberships = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ organizationId: string }>`
+        SELECT organization_id AS "organizationId" FROM organization_member
+        WHERE user_id = ${userId}`,
+    ),
+  );
   if (!memberships.length) return;
-  const configs = await db
-    .select()
-    .from(schema.oidcTeamSyncConfigTable)
-    .where(
-      inArray(
-        schema.oidcTeamSyncConfigTable.organizationId,
-        memberships.map((item) => item.organizationId),
+  const organizationIds = memberships.map((item) => item.organizationId);
+  const configs = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ConfigRow>`SELECT ${sql.literal(CONFIG)}
+        FROM oidc_team_sync_config
+        WHERE organization_id IN ${sql.in(organizationIds)}`,
+    ),
+  );
+  await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          for (const config of configs)
+            yield* applyMapping(sql, userId, claims, config);
+        }),
       ),
-    );
-  await db.transaction(async (tx) => {
-    for (const config of configs) {
-      const roles = normalizeRoles(getClaimAtPath(claims, config.claimPath));
-      const requested = Array.from(
-        new Set(config.roleMappings.map((item) => item.teamId)),
-      );
-      if (!requested.length) continue;
-      const eligible = await tx
-        .select({ id: schema.teamTable.id })
-        .from(schema.teamTable)
-        .where(
-          and(
-            eq(schema.teamTable.organizationId, config.organizationId),
-            eq(schema.teamTable.source, "oidc"),
-            inArray(schema.teamTable.id, requested),
-          ),
-        );
-      const authoritative = eligible.map((team) => team.id);
-      if (!authoritative.length) continue;
-      const current = await tx
-        .select({ teamId: schema.teamMemberTable.teamId })
-        .from(schema.teamMemberTable)
-        .where(
-          and(
-            eq(schema.teamMemberTable.userId, userId),
-            inArray(schema.teamMemberTable.teamId, authoritative),
-          ),
-        );
-      const desired = config.roleMappings
-        .filter(
-          (item) => roles.has(item.role) && authoritative.includes(item.teamId),
-        )
-        .map((item) => item.teamId);
-      const changes = reconcileMappedTeamIds(
-        current.map((item) => item.teamId),
-        authoritative,
-        desired,
-      );
-      if (changes.remove.length)
-        await tx
-          .delete(schema.teamMemberTable)
-          .where(
-            and(
-              eq(schema.teamMemberTable.userId, userId),
-              inArray(schema.teamMemberTable.teamId, changes.remove),
-            ),
-          );
-      if (changes.add.length)
-        await tx.insert(schema.teamMemberTable).values(
-          changes.add.map((teamId) => ({
-            id: createId(),
-            teamId,
-            userId,
-            createdAt: new Date(),
-          })),
-        );
-    }
-  });
+    ),
+  );
 }
+
+/** Runs in the caller's transaction: every query goes through its `sql`. */
+const applyMapping = Effect.fn("applyOidcTeamMapping")(function* (
+  sql: SqlClient,
+  userId: string,
+  claims: unknown,
+  config: ConfigRow,
+) {
+  const roles = normalizeRoles(getClaimAtPath(claims, config.claimPath));
+  const requested = Array.from(
+    new Set(config.roleMappings.map((item) => item.teamId)),
+  );
+  if (!requested.length) return;
+  const eligible = yield* sql<{ id: string }>`SELECT id FROM team
+    WHERE organization_id = ${config.organizationId} AND source = 'oidc'
+      AND id IN ${sql.in(requested)}`;
+  const authoritative = eligible.map((team) => team.id);
+  if (!authoritative.length) return;
+  const current = yield* sql<{ teamId: string }>`
+    SELECT team_id AS "teamId" FROM team_member
+    WHERE user_id = ${userId} AND team_id IN ${sql.in(authoritative)}`;
+  const desired = config.roleMappings
+    .filter(
+      (item) => roles.has(item.role) && authoritative.includes(item.teamId),
+    )
+    .map((item) => item.teamId);
+  const changes = reconcileMappedTeamIds(
+    current.map((item) => item.teamId),
+    authoritative,
+    desired,
+  );
+  if (changes.remove.length)
+    yield* sql`DELETE FROM team_member
+      WHERE user_id = ${userId} AND team_id IN ${sql.in(changes.remove)}`;
+  const [first, ...rest] = changes.add.map((teamId) => ({
+    id: createId(),
+    team_id: teamId,
+    user_id: userId,
+    created_at: PgTypes.timestamp(new Date()),
+  }));
+  if (first)
+    yield* sql`INSERT INTO team_member ${sql.insert([first, ...rest])}`;
+});

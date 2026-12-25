@@ -68,8 +68,6 @@ packages/kaneo-legacy/src/notification/controllers/mark-all-notifications-as-rea
 packages/kaneo-legacy/src/notification/controllers/mark-notification-as-read.ts
 packages/kaneo-legacy/src/notification/index.ts
 packages/kaneo-legacy/src/notification/task-notification-recipients.ts
-packages/kaneo-legacy/src/oidc-team-sync/index.ts
-packages/kaneo-legacy/src/oidc-team-sync/service.ts
 packages/kaneo-legacy/src/plugins/discord/events.ts
 packages/kaneo-legacy/src/plugins/generic-webhook/events.ts
 packages/kaneo-legacy/src/plugins/gitea/utils/sync-label-to-gitea.ts
