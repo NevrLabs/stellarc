@@ -380,10 +380,6 @@ export function assertRepoMediaKeyMatchesContext(
   return key.startsWith(fullPrefix);
 }
 
-export function assertStorageConfigured() {
-  return getStorageConfig();
-}
-
 export function assertTaskImageKeyMatchesContext(
   key: string,
   context: Omit<TaskImageUploadContext, "filename" | "contentType">,

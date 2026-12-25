@@ -15,6 +15,7 @@ let legacyBase = "";
 let org = "";
 let adminCookie = "";
 let memberCookie = "";
+let sql: Awaited<ReturnType<typeof disposablePostgres>>["sql"];
 
 const ORIGIN = "http://localhost:5273";
 const json = { "content-type": "application/json", origin: ORIGIN };
@@ -24,8 +25,23 @@ const cookieOf = (res: Response) =>
 		.map((c) => c.split(";")[0])
 		.join("; ");
 
+const signUp = async (email: string) => {
+	const res = await fetch(`${legacyBase}/api/auth/sign-up/email`, {
+		method: "POST",
+		headers: json,
+		body: JSON.stringify({
+			email,
+			password: "ParityPass-12345!",
+			name: email.split("@")[0],
+		}),
+	});
+	expect(res.status).toBe(200);
+	return cookieOf(res);
+};
+
 beforeAll(async () => {
 	const db = await disposablePostgres();
+	sql = db.sql;
 	resources.push(db.close);
 	const opts = db.sql.options as unknown as {
 		host: string[];
@@ -85,19 +101,6 @@ beforeAll(async () => {
 	legacyBase = legacySrv.url.origin;
 	nativeBase = nativeSrv.url.origin;
 
-	const signUp = async (email: string) => {
-		const res = await fetch(`${legacyBase}/api/auth/sign-up/email`, {
-			method: "POST",
-			headers: json,
-			body: JSON.stringify({
-				email,
-				password: "ParityPass-12345!",
-				name: email.split("@")[0],
-			}),
-		});
-		expect(res.status).toBe(200);
-		return cookieOf(res);
-	};
 	await signUp("admin@parity.test");
 	await db.sql`UPDATE "user" SET role='admin' WHERE email='admin@parity.test'`;
 	// Session cookies cache the role: sign in again after promotion.
@@ -203,4 +206,20 @@ test("K3 native label writes still reach board WebSocket subscribers via the sha
 	} finally {
 		removeConnection(boardId, conn);
 	}
+}, 30_000);
+
+test("K4 an account cannot delete itself: the route answers 404 and the user stays", async () => {
+	// Deleting takes a check that nobody else depends on the account (last owner
+	// of an organization). There is none, so the route has to stay off.
+	const count = async () =>
+		(await sql`SELECT id FROM "user" WHERE email='leaver@parity.test'`).length;
+	const cookie = await signUp("leaver@parity.test");
+	expect(await count()).toBe(1);
+	const res = await fetch(`${nativeBase}/api/auth/delete-user`, {
+		method: "POST",
+		headers: { ...json, cookie },
+		body: "{}",
+	});
+	expect(res.status).toBe(404);
+	expect(await count()).toBe(1);
 }, 30_000);

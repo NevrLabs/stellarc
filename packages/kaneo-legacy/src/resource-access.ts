@@ -59,8 +59,6 @@ async function getResourceOrgPrivilege(
   return row?.orgPrivilege ?? null;
 }
 
-export { hasOrganizationWideResourceAccess };
-
 const rank = new Map(RESOURCE_PRIVILEGES.map((value, index) => [value, index]));
 
 export function highestPrivilege(
@@ -284,5 +282,3 @@ export async function listAccessibleResourceIds(input: {
     resourceIds: userAccessible,
   });
 }
-
-export const _resourceAccessTest = { rank };

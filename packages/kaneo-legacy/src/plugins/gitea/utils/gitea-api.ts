@@ -485,19 +485,3 @@ export function createGiteaClient(
     },
   };
 }
-
-export async function verifyGiteaToken(baseUrl: string, token: string) {
-  const user = await giteaFetch<{ id: number; login: string }>(
-    normalizeGiteaBaseUrl(baseUrl),
-    token,
-    "/user",
-  );
-  if (!user) {
-    throw new GiteaApiError(
-      "Gitea user response was empty",
-      500,
-      "EMPTY_RESPONSE",
-    );
-  }
-  return user;
-}

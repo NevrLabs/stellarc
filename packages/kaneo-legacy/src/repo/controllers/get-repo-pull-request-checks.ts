@@ -152,5 +152,3 @@ export async function getRepoPullRequestChecks({
     unavailable,
   };
 }
-
-export default getRepoPullRequestChecks;
