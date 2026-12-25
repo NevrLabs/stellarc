@@ -8,6 +8,7 @@ import { publishProjectTicketUpdates } from "../../project/publish-project-ticke
 import { deleteOrphanedAssets } from "../../storage/cleanup-assets";
 import { TASK, type TaskRow } from "../rows";
 import { assertValidTaskStatus } from "../validate-task-fields";
+import { findAssigneeName } from "./find-assignee-name";
 import { findColumnId, findTask } from "./find-task";
 
 async function updateTask(
@@ -20,8 +21,9 @@ async function updateTask(
   description: string,
   priority: string,
   position: number,
-  userId?: string,
-  currentUserId?: string,
+  userId: string | undefined,
+  currentUserId: string,
+  organizationId: string,
 ) {
   const existingTask = await findTask(id);
 
@@ -38,6 +40,11 @@ async function updateTask(
   }
 
   await assertValidTaskStatus(status, boardId);
+
+  // Who has the task already keeps it, also after leaving the organization.
+  if (userId && userId !== existingTask.userId) {
+    await findAssigneeName({ userId, organizationId });
+  }
 
   const columnId = await findColumnId(boardId, status);
 

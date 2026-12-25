@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
 import { getEffectiveTeamIdsForUser } from "../../team/effective-membership";
+import { onVisibleBoards } from "../board-access";
 
 export type MyTasksRelation =
   | "assigned"
@@ -61,7 +62,8 @@ type GetMyTasksOptions = {
  *
  * Scoped through `organization_member`, so a user can only ever see tasks in
  * organizations they still belong to — removing a member removes their access
- * with no separate cleanup.
+ * with no separate cleanup — and through the board: what is hidden from the
+ * user there is hidden here.
  *
  * Soft-deleted tasks (`deleted_at`) are excluded: trashed work is not "my
  * work", and the recycle bin has its own endpoint.
@@ -81,72 +83,102 @@ async function getMyTasks({
   const pageSize = Math.min(Math.max(limit, 1), 100);
   const firstRow = Math.max(offset, 0);
 
+  const matching = Effect.map(SqlClient, (sql) => {
+    const assignedToUser = sql`task.assignee_id = ${userId}`;
+    const assignedToUserTeam = sql`task.team_assignee_id IN ${sql.in(userTeamIds)}`;
+
+    // The task table has no author column; creation is recorded in the
+    // activity feed as a `created` row, so authorship is derived from there
+    // rather than guessed.
+    const createdByUser = sql`EXISTS (
+      SELECT 1 FROM activity WHERE activity.task_id = task.id
+        AND activity.type = 'created' AND activity.user_id = ${userId})`;
+
+    // "Related" is meaningful user data here: a user who commented on or
+    // changed a ticket participated in it. Task-to-task relations have no
+    // user identity, so treating them as a user relation would be fiction.
+    const participatedByUser = sql`EXISTS (
+      SELECT 1 FROM activity WHERE activity.task_id = task.id
+        AND activity.user_id = ${userId} AND activity.type <> 'created')`;
+
+    const followedByUser = sql`EXISTS (
+      SELECT 1 FROM task_follower WHERE task_follower.task_id = task.id
+        AND task_follower.user_id = ${userId})`;
+
+    const relationFilter =
+      relation === "assigned"
+        ? assignedToUser
+        : relation === "team"
+          ? assignedToUserTeam
+          : relation === "created"
+            ? createdByUser
+            : relation === "followed"
+              ? followedByUser
+              : sql.or([
+                  assignedToUser,
+                  assignedToUserTeam,
+                  createdByUser,
+                  participatedByUser,
+                ]);
+
+    const conditions = [
+      // Membership gate: never leak tasks from an organization the user left.
+      sql`EXISTS (
+        SELECT 1 FROM organization_member
+        WHERE organization_member.organization_id = board.organization_id
+          AND organization_member.user_id = ${userId})`,
+      sql`task.deleted_at IS NULL`,
+      relationFilter,
+    ];
+
+    if (organizationId) {
+      conditions.push(sql`board.organization_id = ${organizationId}`);
+    }
+
+    if (!includeCompleted) {
+      conditions.push(
+        sql`("column".is_final IS NULL OR "column".is_final = false)`,
+      );
+    }
+
+    return sql.and(conditions);
+  });
+
+  // The boards these tasks are on, without those hidden from the user: a task
+  // stays theirs when the board is closed to them, but they may not read it.
+  const boards = await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql<{ boardId: string; organizationId: string }>`
+        SELECT DISTINCT board.id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task
+        JOIN board ON task.board_id = board.id
+        LEFT JOIN "column" ON task.column_id = "column".id
+        WHERE ${yield* matching}`;
+    }),
+  );
+  const visible = await Promise.all(
+    [...new Set(boards.map((board) => board.organizationId))].map((id) =>
+      onVisibleBoards(
+        userId,
+        id,
+        boards.filter((board) => board.organizationId === id),
+      ),
+    ),
+  );
+  const boardIds = visible.flat().map((board) => board.boardId);
+
   const tasks = await runSql(
-    Effect.flatMap(SqlClient, (sql) => {
-      const assignedToUser = sql`task.assignee_id = ${userId}`;
-      const assignedToUserTeam = sql`task.team_assignee_id IN ${sql.in(userTeamIds)}`;
-
-      // The task table has no author column; creation is recorded in the
-      // activity feed as a `created` row, so authorship is derived from there
-      // rather than guessed.
-      const createdByUser = sql`EXISTS (
-        SELECT 1 FROM activity WHERE activity.task_id = task.id
-          AND activity.type = 'created' AND activity.user_id = ${userId})`;
-
-      // "Related" is meaningful user data here: a user who commented on or
-      // changed a ticket participated in it. Task-to-task relations have no
-      // user identity, so treating them as a user relation would be fiction.
-      const participatedByUser = sql`EXISTS (
-        SELECT 1 FROM activity WHERE activity.task_id = task.id
-          AND activity.user_id = ${userId} AND activity.type <> 'created')`;
-
-      const followedByUser = sql`EXISTS (
-        SELECT 1 FROM task_follower WHERE task_follower.task_id = task.id
-          AND task_follower.user_id = ${userId})`;
-
-      const relationFilter =
-        relation === "assigned"
-          ? assignedToUser
-          : relation === "team"
-            ? assignedToUserTeam
-            : relation === "created"
-              ? createdByUser
-              : relation === "followed"
-                ? followedByUser
-                : sql.or([
-                    assignedToUser,
-                    assignedToUserTeam,
-                    createdByUser,
-                    participatedByUser,
-                  ]);
-
-      const conditions = [
-        // Membership gate: never leak tasks from an organization the user left.
-        sql`EXISTS (
-          SELECT 1 FROM organization_member
-          WHERE organization_member.organization_id = board.organization_id
-            AND organization_member.user_id = ${userId})`,
-        sql`task.deleted_at IS NULL`,
-        relationFilter,
-      ];
-
-      if (organizationId) {
-        conditions.push(sql`board.organization_id = ${organizationId}`);
-      }
-
-      if (!includeCompleted) {
-        conditions.push(
-          sql`("column".is_final IS NULL OR "column".is_final = false)`,
-        );
-      }
-
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
       // `boardArchivedAt` (KFL-190) marks tickets that live on an archived
       // board; `columnIcon` (#120) is a column's custom status icon.
       // A ticket is flagged when it has at least one unresolved flag, and shows
       // the newest one's name and colour. EXISTS and the scalar subqueries keep
       // one row per task, where a join would repeat it per active flag.
-      return sql<MyTask>`SELECT task.id, task.title, task.number, task.status,
-          task.priority, task.due_date AS "dueDate",
+      return yield* sql<MyTask>`SELECT task.id, task.title, task.number,
+          task.status, task.priority, task.due_date AS "dueDate",
           task.created_at AS "createdAt", task.updated_at AS "updatedAt",
           task.board_id AS "boardId", board.name AS "boardName",
           board.slug AS "boardSlug", board.archived_at AS "boardArchivedAt",
@@ -178,7 +210,7 @@ async function getMyTasks({
         LEFT JOIN "column" ON task.column_id = "column".id
         LEFT JOIN "user" ON task.assignee_id = "user".id
         LEFT JOIN milestone ON task.milestone_id = milestone.id
-        WHERE ${sql.and(conditions)}
+        WHERE ${yield* matching} AND task.board_id IN ${sql.in(boardIds)}
         ORDER BY task.updated_at DESC
         ${
           // As text: PostgreSQL refuses a fraction that way. A limit or offset

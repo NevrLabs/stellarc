@@ -17,7 +17,10 @@ import {
 import { normalizeApiServerUrl } from "../utils/openapi-spec";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
-import bulkUpdateTasks from "./controllers/bulk-update-tasks";
+import { onVisibleBoards, requireBoardsEdit } from "./board-access";
+import bulkUpdateTasks, {
+  type BulkOperation,
+} from "./controllers/bulk-update-tasks";
 import createTask from "./controllers/create-task";
 import deleteTask from "./controllers/delete-task";
 import exportTasks from "./controllers/export-tasks";
@@ -42,6 +45,20 @@ import updateTaskPriority from "./controllers/update-task-priority";
 import updateTaskStatus from "./controllers/update-task-status";
 import updateTaskTitle from "./controllers/update-task-title";
 import { VALID_PRIORITIES } from "./validate-task-fields";
+
+/** What the route for one task, or one label, asks for the same change. */
+const BULK_PERMISSIONS: Record<BulkOperation, Record<string, string[]>> = {
+  updateStatus: { task: ["update"] },
+  updatePriority: { task: ["update"] },
+  updateDueDate: { task: ["update"] },
+  archive: { task: ["update"] },
+  unarchive: { task: ["update"] },
+  updateAssignee: { task: ["assign"] },
+  updateTeam: { task: ["assign"] },
+  delete: { task: ["delete"] },
+  addLabel: { label: ["update"] },
+  removeLabel: { label: ["update"] },
+};
 
 /** Where the images of a task belong. */
 const findUploadContext = (taskId: string) =>
@@ -71,19 +88,27 @@ const task = new Hono<{
     organizationAccess.fromParam("organizationId"),
     async (c) => {
       const { organizationId } = c.req.valid("param");
-      return c.json(
-        await runSql(
-          Effect.flatMap(
-            SqlClient,
-            (sql) => sql`SELECT task.id, task.title, task.number,
-                board.id AS "boardId", board.name AS "boardName",
-                board.slug AS "boardSlug"
-              FROM task JOIN board ON task.board_id = board.id
-              WHERE board.organization_id = ${organizationId}
-                AND task.deleted_at IS NULL
-              ORDER BY board.name, task.number`,
-          ),
+      const tasks = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{
+            id: string;
+            title: string;
+            number: number | null;
+            boardId: string;
+            boardName: string;
+            boardSlug: string;
+          }>`SELECT task.id, task.title, task.number,
+              board.id AS "boardId", board.name AS "boardName",
+              board.slug AS "boardSlug"
+            FROM task JOIN board ON task.board_id = board.id
+            WHERE board.organization_id = ${organizationId}
+              AND task.deleted_at IS NULL
+            ORDER BY board.name, task.number`,
         ),
+      );
+      return c.json(
+        await onVisibleBoards(c.get("userId"), organizationId, tasks),
       );
     },
   )
@@ -296,6 +321,13 @@ const task = new Hono<{
         operation,
         value,
         userId,
+        authorize: (organizationId, boardIds) =>
+          requireBoardsEdit(
+            c,
+            organizationId,
+            boardIds,
+            BULK_PERMISSIONS[operation],
+          ),
       });
 
       return c.json(result);
@@ -469,6 +501,11 @@ const task = new Hono<{
         destinationBoardId,
         destinationStatus,
         currentUserId,
+        // On a board of another organization this is a new task.
+        authorize: ({ boardId, organizationId, sameOrganization }) =>
+          requireBoardsEdit(c, organizationId, [boardId], {
+            task: [sameOrganization ? "update" : "create"],
+          }),
       });
 
       return c.json(result);
@@ -534,6 +571,7 @@ const task = new Hono<{
         position,
         userId,
         currentUserId,
+        c.get("organizationId"),
       );
 
       return c.json(task);
@@ -655,7 +693,9 @@ const task = new Hono<{
 
       const tasks = await getTrashedTasks({ organizationId });
 
-      return c.json(tasks);
+      return c.json(
+        await onVisibleBoards(c.get("userId"), organizationId, tasks),
+      );
     },
   )
   .post(

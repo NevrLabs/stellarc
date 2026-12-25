@@ -308,6 +308,7 @@ test("S1 one board: every column of every task, and each filter, order and page"
 		"page=0",
 		"page=Infinity",
 	];
+	// One page of three, so that the order decides what is in it.
 	for (const by of [
 		"createdAt",
 		"priority",
@@ -316,7 +317,6 @@ test("S1 one board: every column of every task, and each filter, order and page"
 		"title",
 		"number",
 	])
-		// One page of three, so that the order decides what is in it.
 		for (const order of ["asc", "desc"])
 			queries.push(`limit=3&sortBy=${by}&sortOrder=${order}`);
 	const lines: string[] = [];
@@ -366,6 +366,7 @@ test("S2 single tasks, export, trash, followers and the public embed", async () 
 		'200 {"ticketKey":"PUB-1","title":"public","organizationName":"Org One"}',
 	);
 	expect(await embed("t1")).toBe("404 Ticket not found");
+	expect(await embed("t-pub-gone")).toBe("404 Ticket not found");
 	expect(await embed("nope")).toBe("404 Ticket not found");
 });
 
@@ -586,8 +587,17 @@ test("S6 changing one task", async () => {
 	expect(await stored("task_reminder_sent", "true")).toMatchSnapshot(
 		"reminders",
 	);
+	// Following is one's own: another's stays, and does not count as mine.
+	await call("mem", "PUT", "/task/following/w9", { following: true });
 	await call("own", "PUT", "/task/following/w9", { following: false });
-	expect(await stored("task_follower", "task_id = 'w9'")).toBe("");
+	expect(
+		(await pg`SELECT user_id FROM task_follower WHERE task_id = 'w9'`).map(
+			(f) => f.user_id,
+		),
+	).toEqual(["u-mem"]);
+	expect((await call("own", "GET", "/task/following/w9")).body).toEqual({
+		following: false,
+	});
 });
 
 test("S7 a description keeps its history, a title its activity, in one transaction", async () => {
@@ -1003,11 +1013,6 @@ test("S16 who is refused, on every route", async () => {
 					{ operation, taskIds: [t], value: "done" },
 				],
 		),
-		(t) => [
-			"POST",
-			"/task-relation",
-			{ sourceTaskId: t, targetTaskId: "w15", relationType: "related" },
-		],
 	];
 	// A member may not assign or delete, so an admin's own refusals are asked too.
 	const more: Array<(task: string, board: string) => Route> = [
@@ -1073,3 +1078,298 @@ test("S16 who is refused, on every route", async () => {
 	expect(await stored("task_relation", "id = 'r-sub'")).not.toBe("");
 	expect(await stored("task_template", "id = 'tt1'")).toContain('"A"');
 }, 60_000);
+
+test("S17 what is on a hidden board shows nowhere else either", async () => {
+	const ids = async (who: Who, path: string) =>
+		(await call(who, "GET", path)).body.map((t: { id: string }) => t.id);
+	const candidates = "/task/parent-candidates/o1";
+	expect(await ids("own", candidates)).toContain("t-hid");
+	expect(await ids("mem", candidates)).not.toContain("t-hid");
+	expect(await ids("mem", candidates)).toContain("t-vis");
+	const trash = "/task/trash/organization/o1";
+	expect(await ids("own", trash)).toContain("t-hid-gone");
+	expect(await ids("mem", trash)).not.toContain("t-hid-gone");
+	expect(await ids("mem", trash)).toContain("t8");
+	// A page is as long as asked, also when a hidden task would come first.
+	await pg`UPDATE task SET assignee_id = 'u-mem', updated_at = '2031-01-01' WHERE id = 't-hid'`;
+	expect(await ids("mem", "/task/my-tasks?limit=1")).toHaveLength(1);
+	expect(await ids("mem", "/task/my-tasks")).not.toContain("t-hid");
+	await pg`UPDATE board SET org_privilege = 'view' WHERE id = 'b-hid'`;
+	expect(await ids("mem", "/task/my-tasks?limit=1")).toEqual(["t-hid"]);
+	await pg`UPDATE board SET org_privilege = 'none' WHERE id = 'b-hid'`;
+	const relations = "/task-relation/t3";
+	expect((await ids("own", relations)).sort()).toEqual([
+		"r-hid",
+		"r-out",
+		"r-two",
+	]);
+	expect((await ids("mem", relations)).sort()).toEqual(["r-out", "r-two"]);
+	// A task that moved to another organization, relations and all.
+	await pg`INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type)
+		VALUES ('r-far', 't4', 't-c', 'blocks')`;
+	expect(await ids("own", "/task-relation/t4")).toEqual([]);
+	const board = await call("own", "GET", "/task-relation/board/b1");
+	expect(board.text).toContain("r-hid");
+	expect(board.text).not.toContain("r-far");
+	expect(board.text).not.toContain("theirs");
+});
+
+test("S18 a move needs the destination too", async () => {
+	const before = await stored("task", "id = 'w16'");
+	const last = () =>
+		pg`SELECT id, last_task_number FROM board ORDER BY id`.then((rows) =>
+			JSON.stringify(rows),
+		);
+	const numbers = await last();
+	const move = async (who: Who, destinationBoardId: string, query = "") =>
+		(await call(who, "PUT", `/task/move/w16${query}`, { destinationBoardId }))
+			.status;
+	expect(await move("mem", "c1")).toBe(403);
+	expect(await move("mem", "c1", "?destinationBoardId=b2")).toBe(403);
+	expect(await move("mem", "b-hid")).toBe(404);
+	expect(await move("mem", "b-vis")).toBe(404);
+	// In both organizations, but there only to look.
+	await pg`UPDATE organization_member SET role = 'viewer' WHERE id = 'om6'`;
+	expect(await move("two", "c1")).toBe(403);
+	// One who may change tasks there, but not add any.
+	await pg`INSERT INTO organization_role (id, organization_id, role, permission)
+		VALUES ('or-fix', 'o2', 'fixer', '{"task":["read","update"]}')`;
+	await pg`UPDATE organization_member SET role = 'fixer' WHERE id = 'om6'`;
+	expect(await move("two", "c1")).toBe(403);
+	await pg`UPDATE organization_member SET role = 'member' WHERE id = 'om6'`;
+	expect(await stored("task", "id = 'w16'")).toBe(before);
+	expect(await last()).toBe(numbers);
+	expect(await move("two", "c1")).toBe(200);
+});
+
+test("S19 a relation needs both tasks seen and one of them editable", async () => {
+	await pg`INSERT INTO task (id, board_id, number, title) VALUES
+		('t-vis2', 'b-vis', 3, 'also visible'), ('t-hid2', 'b-hid', 3, 'also hidden')`;
+	const relate = async (who: Who, from: string, to: string) =>
+		(
+			await call(who, "POST", "/task-relation", {
+				sourceTaskId: from,
+				targetTaskId: to,
+				relationType: "blocks",
+			})
+		).status;
+	expect(await relate("none", "w15", "w14")).toBe(401);
+	expect(await relate("out", "w15", "w14")).toBe(403);
+	expect(await relate("view", "w15", "w14")).toBe(403);
+	expect(await relate("key", "w15", "w14")).toBe(403);
+	expect(await relate("mem", "t-hid", "w15")).toBe(404);
+	expect(await relate("mem", "w15", "t-hid")).toBe(404);
+	expect(await relate("mem", "t-vis", "t-vis2")).toBe(404);
+	expect(
+		await stored(
+			"task_relation",
+			"source_task_id IN ('w15', 't-vis', 't-hid')",
+		),
+	).toContain('"r-hid"');
+	expect(await relate("mem", "t-vis", "w15")).toBe(200);
+	// An agent's key is for its own organization.
+	const key = "kaneo-sql-3-agent-key";
+	await pg`INSERT INTO apikey (id, name, key, enabled, reference_id, metadata, created_at, updated_at)
+		VALUES ('k-agent', 'agent', ${createHash("sha256").update(key).digest("base64url")}, true, 'u-own',
+			'{"type":"agent","organizationId":"o2"}', now(), now())`;
+	const byAgent = await fetch(`${base}/api/task-relation`, {
+		method: "POST",
+		headers: { "content-type": "application/json", "x-api-key": key },
+		body: JSON.stringify({
+			sourceTaskId: "w15",
+			targetTaskId: "w14",
+			relationType: "blocks",
+		}),
+	});
+	expect(byAgent.status).toBe(403);
+
+	await pg`INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type)
+		VALUES ('r-vis', 't-vis', 't-vis2', 'related'), ('r-hid2', 't-hid', 't-hid2', 'related'), ('r-half', 't-hid', 'w15', 'related')`;
+	const drop = async (id: string) =>
+		(await call("mem", "DELETE", `/task-relation/${id}`)).status;
+	expect(await drop("r-vis")).toBe(404);
+	expect(await drop("r-hid2")).toBe(404);
+	expect(await drop("r-half")).toBe(200);
+	expect(await stored("task_relation", "id IN ('r-vis', 'r-hid2')")).toContain(
+		'"r-vis"',
+	);
+});
+
+test("S20 a bulk change is all or nothing, and stays within the organization", async () => {
+	const bulk = async (
+		who: Who,
+		operation: string,
+		taskIds: string[],
+		value?: string,
+	) => {
+		const res = await call(who, "PATCH", "/task/bulk", {
+			operation,
+			taskIds,
+			value,
+		});
+		return `${res.status} ${res.status === 200 ? res.body.updatedCount : res.text}`;
+	};
+	const before = await stored("task", "id IN ('k3', 't-hid', 't-vis')");
+	for (const hidden of ["t-hid", "t-vis"])
+		expect(await bulk("mem", "updatePriority", ["k3", hidden], "urgent")).toBe(
+			"404 Board not found",
+		);
+	const stranger = "400 User does not belong to the organization";
+	expect(await bulk("own", "updateAssignee", ["k3"], "u-out")).toBe(stranger);
+	expect(await bulk("own", "updateTeam", ["k3"], "tm2")).toBe(
+		"400 Team does not belong to the organization",
+	);
+	expect(await stored("task", "id IN ('k3', 't-hid', 't-vis')")).toBe(before);
+	// A label is copied to the task, so another organization's would be read.
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id)
+		VALUES ('l-ours', 'ours', '#2', 'k4', 'o1')`;
+	expect(await bulk("mem", "addLabel", ["k3"], "l-theirs")).toBe(
+		"404 Label not found",
+	);
+	expect(await bulk("mem", "addLabel", ["k3"], "l-ours")).toBe("200 1");
+	expect(await bulk("view", "addLabel", ["k3"], "l-bug")).toBe(
+		"403 Insufficient permissions",
+	);
+	expect(await bulk("view", "removeLabel", ["k4"], "l-ours")).toBe(
+		"403 Insufficient permissions",
+	);
+	// A member may change tasks, but not assign or delete them.
+	for (const operation of ["updateAssignee", "updateTeam", "delete"])
+		expect(await bulk("mem", operation, ["k3"], "")).toBe(
+			"403 Insufficient permissions",
+		);
+	expect(await bulk("mem", "updatePriority", ["k3"], "urgent")).toBe("200 1");
+	// As before, being an instance admin is not enough here.
+	await pg`UPDATE "user" SET role = 'admin' WHERE id = 'u-out'`;
+	expect(await bulk("out", "updatePriority", ["k3"], "low")).toStartWith(
+		"403 ",
+	);
+	await pg`UPDATE "user" SET role = NULL WHERE id = 'u-out'`;
+});
+
+test("S21 a task is given to nobody outside its organization", async () => {
+	const task = {
+		title: "given",
+		description: "",
+		priority: "low",
+		status: "to-do",
+	};
+	const numbers = async () =>
+		(await pg`SELECT last_task_number AS n FROM board WHERE id = 'bw'`)[0].n;
+	const before = await numbers();
+	const user = "400 User does not belong to the organization";
+	const team = "400 Team does not belong to the organization";
+	expect(
+		await said("mem", "POST", "/task/bw", { ...task, userId: "u-out" }),
+	).toBe(user);
+	expect(
+		await said("mem", "POST", "/task/bw", { ...task, teamId: "tm2" }),
+	).toBe(team);
+	expect(await numbers()).toBe(before);
+	const put = (userId: string) =>
+		said("mem", "PUT", "/task/w15", {
+			...task,
+			boardId: "bw",
+			position: 1,
+			userId,
+		});
+	expect(await put("u-out")).toBe(user);
+	expect(await stored("task", "title = 'given'")).toBe("");
+	// Who left keeps the task when somebody else edits it.
+	await pg`UPDATE task SET assignee_id = 'u-out' WHERE id = 'w15'`;
+	expect(await put("u-out")).toStartWith("200 ");
+	const imported = await call("mem", "POST", "/task/import/b2", {
+		tasks: [
+			{ title: "imported 1", status: "to-do", userId: "u-out" },
+			{ title: "imported 2", status: "to-do", userId: "u-mem" },
+		],
+	});
+	expect(
+		imported.body.results.tasks.map(
+			(r: { success: boolean; error?: string }) => r.error ?? r.success,
+		),
+	).toEqual(["User does not belong to the organization", true]);
+	expect(await pg`SELECT 1 FROM task WHERE title = 'imported 1'`).toHaveLength(
+		0,
+	);
+});
+
+/** Answers `ask`, whose `waiting` statements meet a change that is not
+ * committed yet and wait for it. */
+const meanwhile = async <T>(
+	change: (tx: typeof pg) => Promise<unknown>,
+	ask: () => Promise<T>,
+	waiting = 1,
+): Promise<T> => {
+	let answer: Promise<T> | undefined;
+	await pg.begin(async (tx) => {
+		await change(tx as unknown as typeof pg);
+		answer = ask();
+		const blocked = async () =>
+			(await pg`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`)
+				.length;
+		for (let i = 0; i < 100 && (await blocked()) < waiting; i++)
+			await Bun.sleep(20);
+		expect(await blocked()).toBe(waiting);
+	});
+	return answer as Promise<T>;
+};
+
+test("S22 what somebody else changed in the meantime counts", async () => {
+	await pg`INSERT INTO task (id, board_id, number, title, status, deleted_at) VALUES
+		('m1', 'bw', 901, 'm1', 'to-do', NULL), ('m2', 'bw', 902, 'm2', 'to-do', '2021-01-01'),
+		('m3', 'bw', 903, 'm3', 'to-do', NULL), ('m4', 'bw', 904, 'm4', 'to-do', NULL)`;
+	// Deleted twice at once: once.
+	const twice = await meanwhile(
+		(tx) => tx`SELECT 1 FROM task WHERE id = 'm1' FOR UPDATE`,
+		() =>
+			Promise.all([
+				call("own", "DELETE", "/task/m1"),
+				call("own", "DELETE", "/task/m1"),
+			]),
+		2,
+	);
+	expect(twice.map((r) => r.status).sort()).toEqual([200, 404]);
+
+	// Restored while the purge was under way: kept.
+	const { purgeTrashedTasks } = await load(
+		"task/controllers/purge-trashed-tasks.ts",
+	);
+	const purged = await meanwhile(
+		(tx) => tx`UPDATE task SET deleted_at = NULL WHERE id = 'm2'`,
+		() =>
+			purgeTrashedTasks({
+				now: new Date("2021-03-01T00:00:00Z"),
+				organizationId: "o1",
+			}),
+	);
+	expect(purged).toEqual({ purgedCount: 0, purgedTaskIds: [] });
+	expect(await stored("task", "id = 'm2'")).not.toBe("");
+
+	// Moved away while its old board was put in order: left alone.
+	const reordered = await meanwhile(
+		(tx) => tx`UPDATE task SET board_id = 'b2' WHERE id = 'm3'`,
+		() =>
+			call("mem", "PATCH", "/task/reorder/bw", {
+				tasks: [{ id: "m3", position: 77, status: "done" }],
+			}),
+	);
+	expect(reordered.status).toBe(200);
+	const [m3] =
+		await pg`SELECT board_id, position, status FROM task WHERE id = 'm3'`;
+	expect({ ...m3 }).toEqual({ board_id: "b2", position: 0, status: "to-do" });
+
+	// The same label twice at once: one label, and no error.
+	const labelled = await meanwhile(
+		(tx) => tx`INSERT INTO label (id, name, color, task_id, organization_id)
+			VALUES ('l-m4', 'bug', '#111', 'm4', 'o1')`,
+		() =>
+			call("mem", "PATCH", "/task/bulk", {
+				operation: "addLabel",
+				taskIds: ["m4"],
+				value: "l-bug",
+			}),
+	);
+	expect(labelled.status).toBe(200);
+	expect(await pg`SELECT 1 FROM label WHERE task_id = 'm4'`).toHaveLength(1);
+});

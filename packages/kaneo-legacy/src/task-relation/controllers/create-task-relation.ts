@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 import { TASK_RELATION, type TaskRelationRow } from "../rows";
 import {
   clampSubtaskDepthLimit,
@@ -56,6 +57,27 @@ async function createTaskRelation({
 
   if (!targetTask) {
     throw new HTTPException(404, { message: "Target task not found" });
+  }
+
+  // Both tasks must be ones the user can see, and one of them on a board that
+  // they may change: a parent on a board one only reads is fine.
+  const privilegeOn = (boardId: string) =>
+    getResourcePrivilege({
+      organizationId,
+      resourceType: "board",
+      resourceId: boardId,
+      userId,
+    });
+  const onSource = await privilegeOn(sourceTask.boardId);
+  const onTarget = await privilegeOn(targetTask.boardId);
+  if (!privilegeAllows(onSource, "view")) {
+    throw new HTTPException(404, { message: "Source task not found" });
+  }
+  if (!privilegeAllows(onTarget, "view")) {
+    throw new HTTPException(404, { message: "Target task not found" });
+  }
+  if (!privilegeAllows(onSource, "edit") && !privilegeAllows(onTarget, "edit")) {
+    throw new HTTPException(404, { message: "Board not found" });
   }
 
   const existing = await runSql(

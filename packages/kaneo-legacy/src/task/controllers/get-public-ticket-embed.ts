@@ -19,12 +19,12 @@ export default async function getPublicTicketEmbed(taskId: string) {
         FROM task
         JOIN board ON board.id = task.board_id
         JOIN organization ON organization.id = board.organization_id
-        WHERE task.id = ${taskId} LIMIT 1`,
+        WHERE task.id = ${taskId} AND task.deleted_at IS NULL LIMIT 1`,
     ),
   );
 
   // This endpoint is deliberately unauthenticated. Treat a private-board ticket
-  // exactly like a missing ticket so its existence is not disclosed.
+  // and one in the trash exactly like a missing ticket so its existence is not disclosed.
   if (!task || task.isPublic !== true) {
     throw new HTTPException(404, { message: "Ticket not found" });
   }

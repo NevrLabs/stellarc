@@ -37,6 +37,7 @@ const taskRelation = new Hono<{
   Variables: {
     userId: string;
     organizationId: string;
+    apiKey?: { id: string };
   };
 }>()
   .get(
@@ -100,7 +101,11 @@ const taskRelation = new Hono<{
     organizationAccess.fromTaskId("taskId"),
     async (c) => {
       const { taskId } = c.req.valid("param");
-      const relations = await getTaskRelations(taskId, c.get("organizationId"));
+      const relations = await getTaskRelations(
+        taskId,
+        c.get("organizationId"),
+        c.get("userId"),
+      );
       return c.json(relations);
     },
   )
@@ -137,7 +142,11 @@ const taskRelation = new Hono<{
       if (!task) {
         throw new HTTPException(404, { message: "Source task not found" });
       }
-      await validateOrganizationAccess(userId, task.organizationId);
+      await validateOrganizationAccess(
+        userId,
+        task.organizationId,
+        c.get("apiKey")?.id,
+      );
       c.set("organizationId", task.organizationId);
       return next();
     },
@@ -192,7 +201,11 @@ const taskRelation = new Hono<{
       if (!task) {
         throw new HTTPException(404, { message: "Task not found" });
       }
-      await validateOrganizationAccess(userId, task.organizationId);
+      await validateOrganizationAccess(
+        userId,
+        task.organizationId,
+        c.get("apiKey")?.id,
+      );
       c.set("organizationId", task.organizationId);
       return next();
     },

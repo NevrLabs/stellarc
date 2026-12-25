@@ -11,6 +11,7 @@ import {
   getValidTaskStatuses,
 } from "../validate-task-fields";
 import claimTaskNumbers from "./claim-task-numbers";
+import { findAssigneeName } from "./find-assignee-name";
 import { findColumnId } from "./find-task";
 
 export type ImportTask = {
@@ -31,8 +32,13 @@ async function importTasks(
   const [project] = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql<{ id: string; name: string; slug: string }>`
-        SELECT id, name, slug FROM board WHERE id = ${boardId} LIMIT 1`,
+      (sql) => sql<{
+        id: string;
+        name: string;
+        slug: string;
+        organizationId: string;
+      }>`SELECT id, name, slug, organization_id AS "organizationId"
+        FROM board WHERE id = ${boardId} LIMIT 1`,
     ),
   );
 
@@ -65,6 +71,16 @@ async function importTasks(
 
       // The number is used up also by a row that fails.
       const number = ++taskNumber;
+      const { userId } = taskData;
+      // Fails this row only, like an assignee who does not exist.
+      const refusal = await findAssigneeName({
+        userId,
+        organizationId: project.organizationId,
+      }).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+      if (refusal) throw new Error(refusal);
       const isoDate = (date?: string | null) =>
         date ? new Date(date).toISOString() : null;
       const [createdTask] = await runSql(
@@ -73,7 +89,7 @@ async function importTasks(
           (sql) => sql<TaskRow>`INSERT INTO task ${sql.insert({
             id: createId(),
             board_id: boardId,
-            assignee_id: taskData.userId || null,
+            assignee_id: userId || null,
             title: taskData.title,
             status,
             column_id: columnId,

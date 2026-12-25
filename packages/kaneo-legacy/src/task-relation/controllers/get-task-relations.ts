@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
+import { onVisibleBoards } from "../../task/board-access";
 import { TASK_RELATION, type TaskRelationRow } from "../rows";
 
 type RelatedTask = {
@@ -14,7 +15,11 @@ type RelatedTask = {
   assigneeName: string | null;
 };
 
-async function getTaskRelations(taskId: string, organizationId: string) {
+async function getTaskRelations(
+  taskId: string,
+  organizationId: string,
+  userId: string,
+) {
   const relations = await runSql(
     Effect.flatMap(
       SqlClient,
@@ -47,7 +52,9 @@ async function getTaskRelations(taskId: string, organizationId: string) {
       ),
     );
 
-    for (const task of taskRows) {
+    // A relation must never leak a task from a board the viewer cannot see.
+    const visible = await onVisibleBoards(userId, organizationId, taskRows);
+    for (const task of visible) {
       tasks.set(task.id, task);
     }
   }

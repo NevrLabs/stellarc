@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { getResourcePrivilege, privilegeAllows } from "../../resource-access";
 import { TASK_RELATION, type TaskRelationRow } from "../rows";
 
 async function deleteTaskRelation(id: string, userId: string) {
@@ -22,13 +23,33 @@ async function deleteTaskRelation(id: string, userId: string) {
     });
   }
 
-  const [task] = await runSql(
+  const tasks = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql<{ boardId: string }>`SELECT board_id AS "boardId" FROM task
-        WHERE id = ${rel.sourceTaskId} LIMIT 1`,
+      (sql) => sql<{ id: string; boardId: string; organizationId: string }>`
+        SELECT task.id, task.board_id AS "boardId",
+          board.organization_id AS "organizationId"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id IN ${sql.in([rel.sourceTaskId, rel.targetTaskId])}`,
     ),
   );
+  const task = tasks.find(({ id }) => id === rel.sourceTaskId);
+
+  const privileges = await Promise.all(
+    tasks.map(({ boardId, organizationId }) =>
+      getResourcePrivilege({
+        organizationId,
+        resourceType: "board",
+        resourceId: boardId,
+        userId,
+      }),
+    ),
+  );
+  if (!privileges.some((privilege) => privilegeAllows(privilege, "edit"))) {
+    throw new HTTPException(404, {
+      message: "Task relation not found",
+    });
+  }
 
   const [relation] = await runSql(
     Effect.flatMap(

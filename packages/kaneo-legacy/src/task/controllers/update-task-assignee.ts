@@ -6,6 +6,7 @@ import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { TASK, type TaskRow } from "../rows";
 import ensureTaskFollowers from "./ensure-task-followers";
+import { findAssigneeName } from "./find-assignee-name";
 import { findTask } from "./find-task";
 
 async function updateTaskAssignee({
@@ -31,42 +32,11 @@ async function updateTaskAssignee({
   if (!existingTask)
     throw new HTTPException(404, { message: "Task not found" });
 
-  let newAssigneeName: string | undefined;
-  if (userId) {
-    const [member] = await runSql(
-      Effect.flatMap(
-        SqlClient,
-        (sql) => sql<{ name: string }>`SELECT "user".name
-          FROM organization_member
-          JOIN "user" ON organization_member.user_id = "user".id
-          WHERE organization_member.organization_id = ${organizationId}
-            AND organization_member.user_id = ${userId}
-          LIMIT 1`,
-      ),
-    );
-    if (!member) {
-      throw new HTTPException(400, {
-        message: "User does not belong to the organization",
-      });
-    }
-    newAssigneeName = member.name;
-  }
-  if (teamId) {
-    const [team] = await runSql(
-      Effect.flatMap(
-        SqlClient,
-        (sql) => sql<{ name: string }>`SELECT name FROM team
-          WHERE organization_id = ${organizationId} AND id = ${teamId}
-          LIMIT 1`,
-      ),
-    );
-    if (!team) {
-      throw new HTTPException(400, {
-        message: "Team does not belong to the organization",
-      });
-    }
-    newAssigneeName = team.name;
-  }
+  const newAssigneeName = await findAssigneeName({
+    userId,
+    teamId,
+    organizationId,
+  });
 
   if (existingTask.userId === userId && existingTask.teamId === teamId) {
     return existingTask;

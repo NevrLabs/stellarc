@@ -9,6 +9,7 @@ import { TASK, type TaskRow } from "../rows";
 import { assertValidTaskStatus } from "../validate-task-fields";
 import { claimNumbers } from "./claim-task-numbers";
 import ensureTaskFollowers from "./ensure-task-followers";
+import { findAssigneeName } from "./find-assignee-name";
 import { findColumnId } from "./find-task";
 import { notifyDescriptionMentions } from "./notify-description-mentions";
 
@@ -40,24 +41,36 @@ async function createTask({
 
   await assertValidTaskStatus(resolvedStatus, boardId);
 
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        organizationId: string;
+        defaultAssigneeId: string | null;
+        defaultAssigneeTeamId: string | null;
+      }>`SELECT organization_id AS "organizationId",
+          default_assignee_id AS "defaultAssigneeId",
+          default_assignee_team_id AS "defaultAssigneeTeamId"
+        FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
+  if (!board) {
+    throw new HTTPException(404, { message: "Board not found" });
+  }
+
+  await findAssigneeName({
+    userId,
+    teamId,
+    organizationId: board.organizationId,
+  });
+
   // Resolve the board's default assignee when the caller didn't pass one.
   // An explicit userId or teamId always wins; only absent values inherit.
   let effectiveUserId = userId;
   let effectiveTeamId = teamId;
   if (!effectiveUserId && !effectiveTeamId) {
-    const [board] = await runSql(
-      Effect.flatMap(
-        SqlClient,
-        (sql) => sql<{
-          defaultAssigneeId: string | null;
-          defaultAssigneeTeamId: string | null;
-        }>`SELECT default_assignee_id AS "defaultAssigneeId",
-            default_assignee_team_id AS "defaultAssigneeTeamId"
-          FROM board WHERE id = ${boardId} LIMIT 1`,
-      ),
-    );
-    effectiveUserId = board?.defaultAssigneeId ?? undefined;
-    effectiveTeamId = board?.defaultAssigneeTeamId ?? undefined;
+    effectiveUserId = board.defaultAssigneeId ?? undefined;
+    effectiveTeamId = board.defaultAssigneeTeamId ?? undefined;
   }
 
   const [assignee] = await runSql(
@@ -135,15 +148,6 @@ async function createTask({
           WHERE id = ${currentUserId} LIMIT 1`,
       ),
     );
-    const [taskBoard] = await runSql(
-      Effect.flatMap(
-        SqlClient,
-        (sql) => sql<{ organizationId: string }>`
-          SELECT organization_id AS "organizationId" FROM board
-          WHERE id = ${createdTask.boardId} LIMIT 1`,
-      ),
-    );
-
     await notifyDescriptionMentions({
       description: createdTask.description,
       actorId: currentUserId,
@@ -151,7 +155,7 @@ async function createTask({
       taskTitle: createdTask.title,
       actorName: creator?.name ?? null,
       boardId: createdTask.boardId,
-      organizationId: taskBoard?.organizationId ?? null,
+      organizationId: board.organizationId,
     });
   }
 

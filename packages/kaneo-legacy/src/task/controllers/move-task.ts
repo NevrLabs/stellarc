@@ -69,11 +69,18 @@ async function moveTask({
   destinationBoardId,
   destinationStatus,
   currentUserId,
+  authorize,
 }: {
   taskId: string;
   destinationBoardId: string;
   destinationStatus?: string;
   currentUserId: string;
+  /** Refuses who may not put this task on the destination board. */
+  authorize: (destination: {
+    boardId: string;
+    organizationId: string;
+    sameOrganization: boolean;
+  }) => Promise<void>;
 }) {
   const existingTask = await findTask(taskId);
 
@@ -99,6 +106,13 @@ async function moveTask({
       message: "Board not found",
     });
   }
+
+  await authorize({
+    boardId: destinationProject.id,
+    organizationId: destinationProject.organizationId,
+    sameOrganization:
+      sourceProject.organizationId === destinationProject.organizationId,
+  });
 
   // Capture memberships before the move. Cross-organization moves remove the
   // membership atomically instead of leaving an invalid cross-org relation;

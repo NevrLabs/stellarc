@@ -9,9 +9,10 @@ import {
   assertValidPriority,
   assertValidTaskStatus,
 } from "../validate-task-fields";
+import { findAssigneeName } from "./find-assignee-name";
 import { findColumnId } from "./find-task";
 
-type BulkOperation =
+export type BulkOperation =
   | "updateStatus"
   | "updatePriority"
   | "updateAssignee"
@@ -47,11 +48,14 @@ async function bulkUpdateTasks({
   operation,
   value,
   userId,
+  authorize,
 }: {
   taskIds: string[];
   operation: BulkOperation;
   value?: string | null;
   userId: string;
+  /** Refuses who may not change tasks on these boards. */
+  authorize: (organizationId: string, boardIds: Set<string>) => Promise<void>;
 }) {
   const tasks = await runSql(
     Effect.flatMap(
@@ -107,6 +111,8 @@ async function bulkUpdateTasks({
       message: "You don't have access to this organization",
     });
   }
+
+  await authorize(organizationId, new Set(tasks.map((t) => t.boardId)));
 
   const foundIds = tasks.map((t) => t.id);
   let updatedCount = 0;
@@ -173,17 +179,10 @@ async function bulkUpdateTasks({
     }
 
     case "updateAssignee": {
-      const newAssigneeName = value
-        ? (
-            await runSql(
-              Effect.flatMap(
-                SqlClient,
-                (sql) => sql<{ name: string }>`SELECT name FROM "user"
-                  WHERE id = ${value} LIMIT 1`,
-              ),
-            )
-          )[0]?.name
-        : undefined;
+      const newAssigneeName = await findAssigneeName({
+        userId: value,
+        organizationId,
+      });
 
       updatedCount = await changeTasks(foundIds, {
         assignee_id: value || null,
@@ -206,6 +205,8 @@ async function bulkUpdateTasks({
     }
 
     case "updateTeam": {
+      await findAssigneeName({ teamId: value, organizationId });
+
       updatedCount = await changeTasks(foundIds, {
         team_assignee_id: value || null,
       });
@@ -243,7 +244,9 @@ async function bulkUpdateTasks({
         Effect.flatMap(
           SqlClient,
           (sql) => sql<{ name: string; color: string }>`
-            SELECT name, color FROM label WHERE id = ${value} LIMIT 1`,
+            SELECT name, color FROM label
+            WHERE id = ${value} AND organization_id = ${organizationId}
+            LIMIT 1`,
         ),
       );
 
