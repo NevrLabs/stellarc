@@ -18,6 +18,14 @@ const jwk = {
 	alg: "RS256",
 	use: "sig",
 };
+// stellarc-auth signs its ID tokens with this algorithm.
+const ed = generateKeyPairSync("ed25519");
+const edJwk = {
+	...ed.publicKey.export({ format: "jwk" }),
+	kid: "fixture-ed",
+	alg: "EdDSA",
+	use: "sig",
+};
 const now = new Date();
 const db = {
 	user: [
@@ -52,7 +60,7 @@ let acceptanceAuditFails = false;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
 	const url = String(input);
-	if (url === `${issuer}/keys`) return Response.json({ keys: [jwk] });
+	if (url === `${issuer}/keys`) return Response.json({ keys: [jwk, edJwk] });
 	assert.equal(url, `${issuer}/token`);
 	exchanges++;
 	const optionsBody = (options as { body?: unknown } | undefined)?.body;
@@ -80,10 +88,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
 	};
 	const encode = (v: unknown) =>
 		Buffer.from(JSON.stringify(v)).toString("base64url");
-	const unsigned = `${encode({ alg: variant === "alg" ? "HS256" : "RS256", kid: "fixture" })}.${encode(claims)}`;
-	const sig = sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString(
-		"base64url",
-	);
+	const eddsa = variant === "eddsa";
+	const header = eddsa
+		? { alg: "EdDSA", kid: "fixture-ed" }
+		: { alg: variant === "alg" ? "HS256" : "RS256", kid: "fixture" };
+	const unsigned = `${encode(header)}.${encode(claims)}`;
+	const sig = sign(
+		eddsa ? null : "RSA-SHA256",
+		Buffer.from(unsigned),
+		eddsa ? ed.privateKey : privateKey,
+	).toString("base64url");
 	return Response.json({
 		access_token: "PRIVATE_UPSTREAM_TOKEN",
 		id_token: `${unsigned}.${variant === "signature" ? "a".repeat(sig.length) : sig}`,
@@ -196,6 +210,16 @@ try {
 		!replay.headers.getSetCookie().some((c) => c.includes("session_token=")),
 	);
 	console.log("PASS library-code-pkce-nonce-session-and-replay");
+	variant = "eddsa";
+	const edLogin = await begin();
+	const edResponse = await auth.handler(
+		new Request(edLogin.url, { headers: { cookie: edLogin.cookie } }),
+	);
+	assert.ok(
+		edResponse.headers.getSetCookie().some((c) => c.includes("session_token=")),
+	);
+	variant = "ok";
+	console.log("PASS eddsa-signed-identity");
 	const wrong = await begin();
 	const before = exchanges;
 	await auth.handler(new Request(wrong.url));
