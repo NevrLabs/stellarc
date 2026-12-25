@@ -2093,6 +2093,14 @@ test("P16 the AI settings", async () => {
 		providerApiKeySet: true,
 	});
 	expect(await key()).toBe(kept);
+	// The key was given for this address: another one is not sent it.
+	const at = async (providerBaseUrl: string) => {
+		await set("owner", { providerBaseUrl });
+		return key();
+	};
+	expect(await at("https://ai.test/")).toBe(kept);
+	expect(await at("https://elsewhere.test/")).toBeNull();
+	await set("owner", own);
 	expect(
 		(
 			await set("owner", {

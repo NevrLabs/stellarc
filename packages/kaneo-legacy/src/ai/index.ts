@@ -354,13 +354,24 @@ const ai = new Hono<{ Variables: Variables }>()
           ai_provider_api_key: trimmedKey ? encryptAiSecret(trimmedKey) : null,
         }),
       };
+      // The stored key was given for the old address, and nobody may read it:
+      // another address would be sent it.
+      const forgetKey =
+        input.providerBaseUrl !== undefined &&
+        input.providerApiKey === undefined;
       // The route answers 500 to an empty change.
       if (Object.keys(changes).length === 0)
         throw new Error("No values to set");
       await runSql(
         Effect.flatMap(
           SqlClient,
-          (sql) => sql`UPDATE organization SET ${sql.update(changes)}
+          (sql) => sql`UPDATE organization SET ${sql.update(changes)}${
+            forgetKey
+              ? sql`, ai_provider_api_key = CASE WHEN ai_provider_base_url
+                  IS NOT DISTINCT FROM ${changes.ai_provider_base_url}::text
+                  THEN ai_provider_api_key END`
+              : sql``
+          }
             WHERE id = ${c.req.valid("param").organizationId}`,
         ),
       );
