@@ -34,12 +34,6 @@ packages/kaneo-legacy/src/github-integration/index.ts
 packages/kaneo-legacy/src/index.ts
 packages/kaneo-legacy/src/instance/controllers/get-instance-status.ts
 packages/kaneo-legacy/src/migrations/column-migration.ts
-packages/kaneo-legacy/src/milestone/controllers/assign-milestone-to-task.ts
-packages/kaneo-legacy/src/milestone/controllers/create-milestone.ts
-packages/kaneo-legacy/src/milestone/controllers/delete-milestone.ts
-packages/kaneo-legacy/src/milestone/controllers/get-milestone.ts
-packages/kaneo-legacy/src/milestone/controllers/get-milestones-by-board-id.ts
-packages/kaneo-legacy/src/milestone/controllers/update-milestone.ts
 packages/kaneo-legacy/src/notification-preferences/delivery.ts
 packages/kaneo-legacy/src/notification-preferences/service.ts
 packages/kaneo-legacy/src/notification/controllers/clear-notifications.ts

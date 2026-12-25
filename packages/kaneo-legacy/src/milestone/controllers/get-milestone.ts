@@ -1,14 +1,17 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { milestoneTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { MILESTONE, type MilestoneRow } from "../rows";
 
 async function getMilestone(boardId: string, id: string) {
-  const [milestone] = await db
-    .select()
-    .from(milestoneTable)
-    .where(and(eq(milestoneTable.id, id), eq(milestoneTable.boardId, boardId)))
-    .limit(1);
+  const [milestone] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<MilestoneRow>`SELECT ${sql.literal(MILESTONE)}
+        FROM milestone WHERE id = ${id} AND board_id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!milestone) {
     throw new HTTPException(404, { message: "Milestone not found" });
