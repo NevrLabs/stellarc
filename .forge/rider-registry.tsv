@@ -19,8 +19,9 @@
 #   rider's own rows plus the transitives its refresh carries); every other
 #   lock row stays red.
 #
-# Vehicle: PR #528 (NEVR-1177 effect/v4 security fold; the #391 one-vehicle
-# ruling). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
+# Vehicle: PR #587 (NEVR-1296 the 12-24 fold set; the #391 one-vehicle
+# ruling; every fold vehicle targets main since #528 closed the
+# dev-targeting chain). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
 # NEVR-1218 (better-auth 1.7.31 family + the @aws-sdk pair),
 # NEVR-1239 (knip 6.57.0 KNIP_VERSION lockstep + nodemailer 10.6.8),
 # NEVR-1252 (@tanstack/react-hotkeys 1.1.0 + hono-openapi 1.6.1),
@@ -29,7 +30,18 @@
 # 1.99.0 + oxc-parser 0.164.0 + the @aws-sdk pair 3.1195.0),
 # NEVR-1282 (the 12-23 set: hono 4.13.28 SECURITY + nodemailer 10.6.11
 # SECURITY + @agentclientprotocol/sdk 2.16.0 + the @aws-sdk pair 3.1196.0 +
-# @biomejs/biome 2.6.12 + lucide-react 1.95.0 + @vitejs/plugin-react 6.4.0).
+# @biomejs/biome 2.6.12 + lucide-react 1.95.0 + @vitejs/plugin-react 6.4.0),
+# NEVR-1296 (the 12-24 set: effect 4.2.2 x2 manifests + the
+# @effect/{platform-bun,sql-pg,opentelemetry} suite + the better-auth 1.7.32
+# family x3 manifests + 2 overrides + the TanStack tsdown pair + the
+# @aws-sdk pair 3.1197.0 + knip 6.58.0 KNIP_VERSION lockstep + lucide-react
+# 1.96.0),
+# NEVR-1311 (the 12-25 set: @agentclientprotocol/sdk 2.16.1 (v2-line
+# request-ID hardening; inert at our stable-surface seam) +
+# @hono/node-server 2.2.0 (the Node >=22.12.0 engines floor; no API
+# change) + croner 11.2.1 (patch; the scheduler's unnamed-job surface
+# untouched) + apps/web vite 8.4.6 (the 8.4 bugfix line; 8.5.0-beta.0
+# stays un-ridden)).
 #
 # Re-derived at the NEVR-1282 landing: the superseded triples (NEVR-1269's
 # nodemailer 10.6.7→10.6.10 and @aws-sdk pair 3.1193.0→3.1195.0) are
@@ -39,6 +51,12 @@
 # count check once a later rider moves the same name on the unmerged
 # vehicle; each name is now admitted by this rider's base-diff triple —
 # the rider SET as of this landing, re-derived at every landing.
+# Re-derived at the NEVR-1296 landing: NEVR-1282's superseded triples
+# (lucide-react 1.94.0→1.95.0 and the @aws-sdk pair 3.1193.0→3.1196.0,
+# landed to main via #528) are removed — the base now carries their to
+# sides, so those rows go quiet; the moved names are re-admitted by
+# NEVR-1296's own base-diff triples, exactly the re-derivation NEVR-1282
+# performed on NEVR-1269's rows at its landing.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -88,10 +106,7 @@ manifest	NEVR-1282	package.json	hono	4.13.27	4.13.28
 manifest	NEVR-1282	packages/contracts/package.json	hono	4.13.27	4.13.28
 manifest	NEVR-1282	package.json	nodemailer	10.6.7	10.6.11
 manifest	NEVR-1282	package.json	@agentclientprotocol/sdk	2.15.0	2.16.0
-manifest	NEVR-1282	package.json	@aws-sdk/client-s3	3.1193.0	3.1196.0
-manifest	NEVR-1282	package.json	@aws-sdk/s3-request-presigner	3.1193.0	3.1196.0
 manifest	NEVR-1282	package.json	@biomejs/biome	2.6.11	2.6.12
-manifest	NEVR-1282	apps/web/package.json	lucide-react	1.94.0	1.95.0
 manifest	NEVR-1282	apps/web/package.json	@vitejs/plugin-react	6.3.1	6.4.0
 lock	NEVR-1282	"hono":
 lock	NEVR-1282	"nodemailer
@@ -103,3 +118,47 @@ lock	NEVR-1282	"lucide-react"
 lock	NEVR-1282	"@stellarc/web/lucide-react"
 lock	NEVR-1282	"@vitejs/plugin-react"
 lock	NEVR-1282	"@rolldown/
+manifest	NEVR-1296	package.json	effect	4.2.1	4.2.2
+manifest	NEVR-1296	apps/stellarc-gateway/package.json	effect	4.2.1	4.2.2
+manifest	NEVR-1296	package.json	@effect/platform-bun	4.2.1	4.2.2
+manifest	NEVR-1296	package.json	@effect/opentelemetry	4.2.1	4.2.2
+manifest	NEVR-1296	package.json	@effect/sql-pg	4.2.1	4.2.2
+manifest	NEVR-1296	package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	apps/stellarc-gateway/package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	packages/contracts/package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/api-key	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/drizzle-adapter	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/oauth-provider	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/core	1.7.31	1.7.32
+manifest	NEVR-1296	apps/web/package.json	@tanstack/react-router	1.171.0	1.172.1
+manifest	NEVR-1296	apps/web/package.json	@tanstack/react-start	1.170.1	1.170.3
+manifest	NEVR-1296	package.json	@aws-sdk/client-s3	3.1196.0	3.1197.0
+manifest	NEVR-1296	package.json	@aws-sdk/s3-request-presigner	3.1196.0	3.1197.0
+manifest	NEVR-1296	package.json	knip	6.57.0	6.58.0
+manifest	NEVR-1296	apps/web/package.json	lucide-react	1.95.0	1.96.0
+lock	NEVR-1296	"effect
+lock	NEVR-1296	"@effect/
+lock	NEVR-1296	"better-auth
+lock	NEVR-1296	"@better-auth/
+lock	NEVR-1296	"@tanstack/
+lock	NEVR-1296	"@aws-sdk/client-s3"
+lock	NEVR-1296	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1296	"@aws-sdk/middleware-sdk-s3"
+lock	NEVR-1296	"knip
+lock	NEVR-1296	"formatly
+lock	NEVR-1296	"get-tsconfig
+lock	NEVR-1296	"lucide-react"
+lock	NEVR-1296	"@stellarc/web/lucide-react"
+lock	NEVR-1296	"parse-standard-args
+lock	NEVR-1296	"@stellarc/web/@tanstack/react-router/@tanstack/router-core/seroval
+manifest	NEVR-1311	package.json	@agentclientprotocol/sdk	2.16.0	2.16.1
+manifest	NEVR-1311	package.json	@hono/node-server	2.1.13	2.2.0
+manifest	NEVR-1311	package.json	croner	11.2.0	11.2.1
+manifest	NEVR-1311	apps/web/package.json	vite	8.4.5	8.4.6
+lock	NEVR-1311	"@agentclientprotocol
+lock	NEVR-1311	"@hono/node-server
+lock	NEVR-1311	"croner
+lock	NEVR-1311	"vite
+lock	NEVR-1311	"rolldown
+lock	NEVR-1311	"@rolldown/
+lock	NEVR-1311	"@oxc-project/types
