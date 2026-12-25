@@ -34,7 +34,6 @@ packages/kaneo-legacy/src/flag/controllers/raise-task-flag.ts
 packages/kaneo-legacy/src/flag/controllers/resolve-task-flag.ts
 packages/kaneo-legacy/src/flag/controllers/update-flag-type.ts
 packages/kaneo-legacy/src/generic-webhook-integration/index.ts
-packages/kaneo-legacy/src/github-delegation/index.ts
 packages/kaneo-legacy/src/github-integration/controllers/create-github-integration.ts
 packages/kaneo-legacy/src/github-integration/controllers/delete-github-integration.ts
 packages/kaneo-legacy/src/github-integration/controllers/get-github-integration.ts
@@ -71,8 +70,6 @@ packages/kaneo-legacy/src/notification/index.ts
 packages/kaneo-legacy/src/notification/task-notification-recipients.ts
 packages/kaneo-legacy/src/oidc-team-sync/index.ts
 packages/kaneo-legacy/src/oidc-team-sync/service.ts
-packages/kaneo-legacy/src/organization-github/index.ts
-packages/kaneo-legacy/src/organization-github/install-callback.ts
 packages/kaneo-legacy/src/plugins/discord/events.ts
 packages/kaneo-legacy/src/plugins/generic-webhook/events.ts
 packages/kaneo-legacy/src/plugins/gitea/utils/sync-label-to-gitea.ts
