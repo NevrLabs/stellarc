@@ -38,13 +38,13 @@ type BulkTask = {
   organizationId: string;
 };
 
-const idsOf = (tasks: BulkTask[]) => tasks.map((task) => task.id);
-const boardsOf = (tasks: BulkTask[]) => [
+const idsOf = (tasks: readonly BulkTask[]) => tasks.map((task) => task.id);
+const boardsOf = (tasks: readonly BulkTask[]) => [
   ...new Set(tasks.map((task) => task.boardId)),
 ];
 
 /** The tasks that a write answered: only of those is anything told. */
-const among = (tasks: BulkTask[], rows: ReadonlyArray<{ id: string }>) => {
+const among = (tasks: readonly BulkTask[], rows: readonly { id: string }[]) => {
   const ids = new Set(rows.map((row) => row.id));
   return tasks.filter((task) => ids.has(task.id));
 };
@@ -52,7 +52,7 @@ const among = (tasks: BulkTask[], rows: ReadonlyArray<{ id: string }>) => {
 /** Changes these columns of the tasks; answers which it changed. One that went
  * to another board since the caller was checked is left alone. */
 async function changeTasks(
-  tasks: BulkTask[],
+  tasks: readonly BulkTask[],
   columns: Record<string, unknown>,
 ) {
   const changed = await runSql(
