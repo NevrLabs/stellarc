@@ -2,12 +2,11 @@ import { getMigrations } from "better-auth/db/migration";
 import { Effect } from "effect";
 import { Pool } from "pg";
 import { audit, ORG, Refused, roles } from "./area";
-import { areas } from "./areas";
-import { openDatabase, run, type Sql, transaction } from "./db";
+import { openDatabase, type Sql, transaction } from "./db";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
-import { READ_ONLY } from "./keys";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
+import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { signInEmail } from "./sign-in";
 
 type Database = { origin: string; secret: string; database: Pool };
@@ -36,10 +35,10 @@ export async function libraryPlan(config: Database) {
 	};
 }
 
-/** Owner-only. In one transaction: runs the missing steps, grants the runtime
- * role what the areas name, and records it. Then provisions the first signing
- * key (the runtime role cannot), bootstraps the first platform owner and pins
- * the platform org. Safe to re-run. */
+/** Owner-only. In one transaction: runs the missing steps, leaves the runtime
+ * role the rights that the areas list and nobody else any, and records it. Then
+ * provisions the first signing key (the runtime role cannot), bootstraps the
+ * first platform owner and pins the platform org. Safe to re-run. */
 export async function migrateAuth(config: {
 	origin: string;
 	secret: string;
@@ -51,7 +50,7 @@ export async function migrateAuth(config: {
 	owner?: { email: string; password: string };
 }) {
 	const { origin, sql } = config;
-	// Every input is checked before anything is written.
+	// Every input is checked before anything is kept.
 	assertNoOverrides();
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
@@ -82,43 +81,44 @@ export async function migrateAuth(config: {
 			throw new Error("The owner password must not contain line breaks");
 		owner = { email, password };
 	}
-	if (role) {
-		const [found] = await run(
-			sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ${role}`,
-		);
-		if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
-		// Neither the role nor any role it is a member of, however nested (a
-		// superuser is a member of every role), may be privileged, or be the owner
-		// who runs this: the revoke below would take the owner's own rights.
-		const [privileged] = await run(sql`
-			SELECT 1 FROM pg_catalog.pg_roles r
-			WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
-				AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
-					OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
-					OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`);
-		if (privileged)
-			throw new Error(
-				"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
-			);
-	}
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
 		Effect.gen(function* () {
 			const { from, to } = yield* applySteps(sql);
-			if (role) {
-				// The tables and rights are this code's own, and the role's name was
-				// checked above. GRANT takes no bound values.
-				yield* sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-				// Takes back what is wider than the grants below, by column too, and
-				// what the role passed on.
-				yield* sql.unsafe(
-					`REVOKE ALL ON ${READ_ONLY.join(", ")} FROM PUBLIC, "${role}" CASCADE`,
+			// Again, for what the steps made: no start would accept it later.
+			yield* assertNoStrangers(sql, true);
+			if (from && to && !role)
+				throw new Error(
+					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",
 				);
-				for (const area of areas)
-					for (const [table, privileges] of Object.entries(area.grants ?? {}))
-						yield* sql.unsafe(`GRANT ${privileges} ON ${table} TO "${role}"`);
+			if (role) {
+				const [found] = yield* sql<{
+					login: boolean;
+				}>`SELECT rolcanlogin AS login FROM pg_catalog.pg_roles WHERE rolname = ${role}`;
+				if (!found) throw new Error("STELLARC_AUTH_RUNTIME_ROLE: no such role");
+				// Its rights would be those of whoever is a member of it.
+				if (!found.login)
+					throw new Error(
+						"STELLARC_AUTH_RUNTIME_ROLE: a role that cannot log in",
+					);
+				// Neither the role nor any role it is a member of, however nested (a
+				// superuser is a member of every role), may be privileged, or be the owner
+				// who runs this: an owner needs none of the rights below.
+				const [privileged] = yield* sql`
+					SELECT 1 FROM pg_catalog.pg_roles r
+					WHERE pg_catalog.pg_has_role(${role}, r.oid, 'MEMBER')
+						AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole
+							OR r.rolcreatedb OR r.rolreplication OR r.rolname = current_user
+							OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))`;
+				if (privileged)
+					throw new Error(
+						"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
+					);
 			}
+			// The tables alone. Not before the steps: one may drop a table.
+			yield* assertRights(sql);
+			if (role) yield* setRights(sql, role);
 			if (to)
 				yield* audit(sql, "owner-migration", "platform.migrate", "platform", {
 					from,
@@ -219,9 +219,10 @@ if (import.meta.main) {
 	};
 	try {
 		if (process.argv.includes("--plan")) {
-			const { sql, problems } = await libraryPlan(database);
-			for (const problem of problems) console.log(`-- ${problem}`);
-			console.log(sql || "-- Better Auth wants nothing more");
+			await transaction(sql, assertNoStrangers(sql, true));
+			const plan = await libraryPlan(database);
+			for (const problem of plan.problems) console.log(`-- ${problem}`);
+			console.log(plan.sql || "-- Better Auth wants nothing more");
 		} else {
 			await migrateAuth({
 				...database,

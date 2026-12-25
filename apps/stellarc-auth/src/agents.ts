@@ -44,32 +44,12 @@ export const area: Area = {
 		// Replaced whole, never rewritten in place.
 		auth_agent_role: "SELECT, INSERT, DELETE",
 	},
-	// Disable is final and its metadata paired at the database, and the
-	// runtime role holds exactly the agent privileges the issuer uses.
-	// Nor is a database ready whose agent tables are gone.
+	// Disable is final and its metadata paired at the database.
 	// pg_trigger.tgtype 19 = row (1) + before (2) + update (16), no WHEN or column filter.
 	async assertReady(sql) {
 		const [agents] = await run(sql`
-			SELECT CASE WHEN to_regclass('auth_agent') IS NULL OR to_regclass('auth_agent_role') IS NULL THEN false ELSE
-				has_table_privilege('auth_agent', 'SELECT')
-				AND has_table_privilege('auth_agent', 'INSERT')
-				AND has_column_privilege('auth_agent', 'status', 'UPDATE')
-				AND has_column_privilege('auth_agent', 'disabled_by', 'UPDATE')
-				AND has_column_privilege('auth_agent', 'disabled_at', 'UPDATE')
-				AND NOT has_table_privilege('auth_agent', 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
-				AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('auth_agent') AND a.attnum > 0 AND NOT a.attisdropped AND a.attname NOT IN ('status', 'disabled_by', 'disabled_at') AND has_column_privilege('auth_agent', a.attnum, 'UPDATE'))
-				AND has_table_privilege('auth_agent_role', 'SELECT')
-				AND has_table_privilege('auth_agent_role', 'INSERT')
-				AND has_table_privilege('auth_agent_role', 'DELETE')
-				AND NOT has_table_privilege('auth_agent_role', 'TRUNCATE,REFERENCES,TRIGGER')
-				AND NOT has_any_column_privilege('auth_agent_role', 'UPDATE')
-				AND current_setting('session_replication_role') = 'origin'
+			SELECT current_setting('session_replication_role') = 'origin'
 				AND NOT has_parameter_privilege('session_replication_role', 'SET')
-				AND NOT EXISTS (
-					SELECT 1 FROM pg_class c WHERE c.oid IN (to_regclass('auth_agent'), to_regclass('auth_agent_role'))
-					AND (has_any_column_privilege(c.oid, 'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
-						OR has_table_privilege(c.oid, 'DELETE WITH GRANT OPTION'))
-				)
 				AND EXISTS (
 					SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 					WHERE t.tgrelid = to_regclass('auth_agent') AND t.tgname = 'auth_agent_final'
@@ -82,7 +62,7 @@ export const area: Area = {
 						AND c.conname = 'auth_agent_disabled_paired' AND c.convalidated AND c.contype = 'c'
 						AND pg_get_expr(c.conbin, c.conrelid) = $expr$(((status = 'disabled'::text) = (disabled_by IS NOT NULL)) AND ((status = 'disabled'::text) = (disabled_at IS NOT NULL)))$expr$
 				)
-			END AS ready`);
+			AS ready`);
 		if (!agents?.ready) throw unready("agent");
 	},
 	routes: ({ apps }) => [

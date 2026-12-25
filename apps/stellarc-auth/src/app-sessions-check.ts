@@ -565,7 +565,13 @@ await check(async () => {
 			] as const) {
 				await owner.unsafe(weaken);
 				try {
-					await assert.rejects(build(), /session privileges/, weaken);
+					await assert.rejects(
+						build(),
+						weaken.startsWith("ALTER")
+							? /session privileges/
+							: /wrong_rights: (auth_(app_session|settings)|oauthResource)/,
+						weaken,
+					);
 				} finally {
 					await owner.unsafe(restore);
 				}

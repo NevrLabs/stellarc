@@ -4,6 +4,7 @@ import baseline from "../migrations/baseline.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
 import { run, type Sql } from "./db";
+import { assertNoStrangers } from "./rights";
 
 /** One change to the tables, in `migrations/<id>.sql`. It runs once per
  * database, in a transaction with every other step that is missing. */
@@ -66,16 +67,11 @@ export const applySteps = Effect.fnUntraced(function* (
 		? steps.findIndex((step) => step.id === last) + 1
 		: Number.POSITIVE_INFINITY;
 	if (!end) throw new Error(`No such step: ${last}`);
+	yield* assertNoStrangers(sql, true);
 	// Neither a table nor another migration is waited for longer than this:
 	// requests queue behind a waiting migration.
 	yield* sql`SET LOCAL lock_timeout = '2s'`;
 	yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
-	// The steps name no schema; the ledger is looked for in `public`.
-	const [at] = yield* sql<{
-		name: string | null;
-	}>`SELECT current_schema() AS name`;
-	if (at?.name !== "public")
-		throw new Error(`wrong_schema: ${at?.name}, not public`);
 	const rows = yield* applied(sql);
 	compare(rows);
 	const newer = rows[steps.length];

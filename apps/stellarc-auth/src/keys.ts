@@ -1,38 +1,12 @@
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from "jose";
-import { type Area, unready } from "./area";
-import { run } from "./db";
+import type { Area } from "./area";
 import type { stellarcIssuer } from "./issuer";
-
-/** What the issuer believes without asking anyone else: which keys are its own
- * and which org runs it. The runtime role reads these tables and no more.
- * ponytail: its direct rights; a view or function that the owner makes to write
- * them is the owner's doing and not looked for. */
-export const READ_ONLY = ["auth_platform", "jwks"] as const;
 
 /** The signing keys. Only the owner migration makes one. */
 export const area: Area = {
 	// A key replaced after a leak stays dead: the restore makes a new one.
 	restore: { jwks: "clear" },
 	grants: { jwks: "SELECT" },
-	// Any right but SELECT, on a table or on one column of it, the role's own or
-	// everyone's. Read from the lists of rights, so one that a later PostgreSQL
-	// adds counts too. `main.ts` has made sure that the role owns nothing and is
-	// a member of nothing: these are all the rights it has.
-	async assertReady(sql) {
-		for (const table of READ_ONLY) {
-			const [rights] = await run(sql`
-				SELECT has_table_privilege(c.oid, 'SELECT') AND NOT EXISTS (
-					SELECT 1 FROM (
-						SELECT c.relacl AS acl
-						UNION ALL SELECT a.attacl FROM pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped
-					) held, aclexplode(held.acl) r
-					WHERE r.grantee IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user))
-						AND (r.privilege_type <> 'SELECT' OR r.is_grantable)
-				) AS ready
-				FROM pg_class c WHERE c.oid = to_regclass(${table})`);
-			if (!rights?.ready) throw unready(table);
-		}
-	},
 };
 
 /** What the startup proof signs. It ran out in 1970 and names no client, no

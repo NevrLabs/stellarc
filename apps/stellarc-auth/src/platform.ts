@@ -8,9 +8,7 @@ import {
 } from "./area";
 import { run, type Sql, transaction } from "./db";
 
-/** The record of migrations, the platform org pin and the audit trail. What the
- * runtime role must never do is asserted in `keys.ts` for the pin, and with the
- * role's own attributes in `main.ts` for the others. */
+/** The record of migrations, the platform org pin and the audit trail. */
 export const area: Area = {
 	restore: {
 		auth_migration: "keep",

@@ -16,11 +16,12 @@ and issuing a token never activates an app in the kernel registry
 | `src/issuer.ts` | Better Auth with email and password (sign-in only), `jwt`, `organization`, `oauthProvider` (and `admin` for the user ban model; its routes stay 404); JWKS; the route allowlist; token verification |
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
-| `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's privileges on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
-| `src/keys.ts` | An area without routes: nothing but reading for the runtime role on the signing keys and the platform pin, and the proof at startup that the service can sign |
+| `src/keys.ts` | An area without routes: the signing keys, and the proof at startup that the service can sign |
+| `src/rights.ts` | Who may do what in the database: a migration sets it and compares, every startup compares again (*Rights*) |
 | `migrations/*.sql`, `src/migrations.ts` | The numbered steps that make the tables, Better Auth's included; their order; running and comparing them |
-| `src/migrate.ts` | Owner-only migrate: the missing steps and every area's runtime grants in one transaction, then first signing key, first platform owner, platform pin |
+| `src/migrate.ts` | Owner-only migrate: the missing steps and the rights in one transaction, then first signing key, first platform owner, platform pin |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
 | `src/mail-templates.ts` | What mails say, and their one layout |
 | `src/places.ts` | How many requests are answered at once, by who asks |
@@ -36,10 +37,12 @@ Add two files (three with a table), and edit the list and this README:
    - `restore`: each of its tables, and what happens to the rows after a backup is
      restored: `clear`, `keep`, or `{ sql }` that ends what must stay ended
      (*Changing a table*). `{}` for an area without tables.
-   - `grants`: what the runtime role gets, by table. It cannot read a table that
-     no area names, a new Better Auth plugin's included.
-   - `assertReady`: throws `unready("<what>")` when the runtime role holds too
-     little or too much, or a rule the database must enforce is gone.
+   - `grants`: all that the runtime role may do, by table, as `GRANT` takes it
+     (*Rights*). It cannot read a table that no area names, a new Better Auth
+     plugin's included.
+   - `assertReady`: throws `unready("<what>")` when a trigger or constraint that
+     holds one of the area's rules is gone. Never for `grants`: those are compared
+     without a line of yours.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
      A path is literal segments (letters, digits, `-`, `.`) and named values:
      `:app`, `:domain`, `:hash` (SHA-256 in hex), `:file` (one of the route's
@@ -130,10 +133,13 @@ that both add a step conflict on that line, which is wanted: the second goes las
 4. A step that meets bad rows refuses and names them, or repairs them with an
    audit row. It never guesses.
 5. Every foreign key to `session`, `"user"`, `organization` or `member` gets an
-   index. A `SECURITY DEFINER` function sets its `search_path`.
+   index. A `SECURITY DEFINER` function sets its `search_path`. A trigger has the name
+   of its function, which begins with the table's (`auth_agent_final` on `auth_agent`),
+   and no `WHEN`: any other is refused as a stranger's.
 6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
    and the whole upgrade is undone.
-7. Name the table in its area's `restore` and `grants`.
+7. Name the table in its area's `restore` and `grants`. A table that no area names
+   is refused as a stranger's.
 
 `restore` says what a restored backup must not bring back. `clear` what a person
 or program gets back by itself or with one click: sessions, tokens, consents, open
@@ -152,6 +158,21 @@ database by itself. `bun src/migrate.ts --plan`, with the owner's settings below
 prints the SQL it wants on a migrated database; that goes into a new step. The
 plan misses an index or link that is new on a column that is there. The check does
 not: it lets Better Auth make its tables in an empty database and compares.
+
+**Rights.** The runtime role has the rights that `grants` lists, column by column,
+and nobody else but the owner has any. A migration that is told the role takes every
+other right back, whoever has it, so a line that gets narrower or goes away counts from
+the next migration on. Then it compares what PostgreSQL says with the lists, and so does every
+startup: on tables, columns, sequences, functions and the schema `public`, for every
+role and for `PUBLIC`. A change needs a step only if a table changes.
+
+- Name columns after `UPDATE` when not all of them change:
+  `SELECT, INSERT, UPDATE (status, "updatedAt")`. `FOR UPDATE` needs one of them.
+- No function may be called by anyone but the owner; a trigger's needs no such right.
+  The first `SECURITY DEFINER` function that the issuer calls needs a list of its own.
+- The migration leaves its lists as the comment of `auth_migration`. An older build
+  that starts on a newer database compares with those. `old_code_ok: true` therefore
+  also promises that no build since the last `false` lost a right it uses.
 
 **A case for a step with rows:** `migrateTo("<the step before>")` from the harness,
 put the rows in, `migrate()`, look at them.
@@ -437,10 +458,7 @@ decisions endpoint never see them, and no agent is ever the platform owner.
 Nothing here issues a token or delegates: an agent still holds no credential.
 
 The runtime role gets `SELECT, INSERT, DELETE` on `auth_agent_role` (no
-`UPDATE`). The issuer refuses to start unless the runtime role holds exactly
-the agent privileges above (no `DELETE`, `TRUNCATE`, `TRIGGER` or other
-column `UPDATE` on `auth_agent`; no `UPDATE` or `TRUNCATE` on
-`auth_agent_role`), with no column references or grant options. Startup checks
+`UPDATE`). Startup checks
 that the trigger fires ALWAYS on every update, its function body matches,
 and the paired constraint has the expected validated expression. The runtime
 must use origin mode and cannot have SET on `session_replication_role`.
@@ -495,7 +513,24 @@ Both database URLs must say everything: host, user, password and database. The
 issuer's own client does not read the `PG*` variables or `sslrootcert`, and with
 `sslmode=require` it checks the server's certificate.
 
-The migration runs the missing steps and the grants in **one transaction**: it
+**The database is Auth's own.** The issuer and its migration refuse one with a table
+or view in `public` that is not theirs (an extension's may be there), and a table of
+theirs with another owner. Before anything else they look, with PostgreSQL's own
+functions alone, for what somebody else left there: a function or operator in `public`,
+a trigger on a table, a foreign key to one. Those outlive the right that made them,
+and PostgreSQL would run them as Auth. The migration runs as the tables' owner, which
+need not be a superuser or own the database; `GRANT ALL ON SCHEMA public` to it is
+enough. Nobody else should be able to create anything there while it runs. The Gateway uses a library with the same table names, so it
+gets a database of its own; one server for both is fine. A login for backups is a
+member of `pg_read_all_data` and holds no right by itself.
+
+What the comparison does not see: superusers, logins with `REPLICATION`, whoever owns
+the database, members of the tables' owner or of roles like `pg_write_all_data`,
+whoever may add members to the runtime role, views and functions in other schemas, and
+what a former owner of a table left on it. None of those is a right on a table, and
+only the tables' owner or whoever runs the server gives them.
+
+The migration runs the missing steps and sets the rights in **one transaction**: it
 finishes, or nothing has changed. It waits 2 seconds for a lock and then gives
 up; run it again. What it added is recorded as `platform.migrate { from, to }`; a
 second run adds nothing. The signing key and the first owner come after it, each
@@ -505,9 +540,16 @@ safe to repeat. It refuses, naming the step or the tables:
 |---|---|
 | `migration_changed` | a step was edited after this database had it |
 | `migration_out_of_order` | the database and this build have different steps in one place |
-| `wrong_schema` | the owner's `search_path` does not start at `public` |
+| `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
+| `bad_record` | the comment of `auth_migration` was changed. Only at a startup of an older build: run the newer build's migration |
+| `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
+| `foreign_objects` | somebody else left a function, operator, trigger or foreign key, or owns the schema `public`. At a startup too. Do not just drop it: find out who made it, and whether it ran |
+| `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
+| `missing_tables` | one of Auth's own is gone. At a startup too |
+| `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does (at a startup too), or the migration runs as another role than that one. Before you give a table back, look for what its owner left on it, which nothing here sees: defaults, checks, rules, policies, indexes on expressions |
+| `wrong_rights` | somebody holds a right that is not listed, or one is missing: it names the table, the column, the right and the role. At a startup, run the migration. When the migration says it, it could not take the right back: on `public` itself, its owner or an admin must. `... is a member of ...`: revoke that membership by hand |
 
 The issuer compares the same list at every startup. With a step missing it does
 not start: run the owner migration. With later steps it does not know, it starts
@@ -515,15 +557,17 @@ if all of them say `old_code_ok`, and logs their ids.
 
 **Going back.** A failed upgrade undoes itself. After a bad release, run the build
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
-before the upgrade. There are no steps back.
+before the upgrade. There are no steps back. When there was no new step but the
+rights changed, the build before it says `wrong_rights`: run its own migration first.
 
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
 origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
 pinned platform org, with half or bad mail settings (*Mail*), or on a database
-role that can create objects, reach the owner role, rewrite the audit trail or the
-record of migrations, or do anything but read the platform pin (`auth_platform`)
-and the signing keys (`jwks`), by column and through `PUBLIC` too.
+role that can create objects, reach the owner role, or do one thing more or less than
+the areas list; nor when anybody else may do anything (*Rights*). So it can never
+rewrite the audit trail or the record of migrations, and only reads the platform pin
+(`auth_platform`) and the signing keys (`jwks`).
 
 It also refuses to start when it cannot sign. It signs a probe and verifies it
 against the keys exactly as `GET /api/auth/jwks` answers them, so another
@@ -540,17 +584,17 @@ during the proof ends it within about 15 seconds.
 | `Cannot sign: ...` | Start it with the secret of the migration that made the key. If it is that one, try again, in case the database was slow; else the key is damaged or past its end: restore `jwks` as below |
 | `BETTER_AUTH_... must not be set` | Take it out of the environment: the library would use it instead of the issuer's own secret or origin |
 | `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | Restore `jwks` from a backup, with the secret of that time |
-| `Unsafe or incomplete stellarc-auth jwks privileges` (or `auth_platform`) | Run the owner migration again: it takes back every other right that the owner gave on these two tables, `PUBLIC`'s included, and grants reading. One that another role gave, that role must revoke |
+| `wrong_rights: ...`, `foreign_tables: ...` and the like | As the table above says |
 | `No signing key` | Run the owner migration: only it makes one |
 
 **After every deployment**, make one Gateway call with a real user's token and
 see it succeed. The service proves its own half; only that call proves that the
 Gateway reaches these keys and accepts the signature.
 
-Every input is checked before any table is created: the org id, the owner
+Every input is checked, and a bad one leaves nothing behind: the org id, the owner
 email and password (no line breaks; a browser password field strips them),
-and the runtime role, which must be an existing role (NOLOGIN group roles
-included), not `public` or a `pg_` role, and neither itself nor through any
+and the runtime role, which must be an existing role that can log in (a group's
+rights are its members'), not `public` or a `pg_` role, and neither itself nor through any
 (nested) membership a superuser or holder of BYPASSRLS, CREATEROLE, CREATEDB
 or REPLICATION. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
 sign-in accepts (same rule, stored lowercased), the migrate bootstraps the

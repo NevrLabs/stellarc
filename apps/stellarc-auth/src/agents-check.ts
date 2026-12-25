@@ -1327,7 +1327,7 @@ await check(async () => {
 				[
 					"SELECT (id) WITH GRANT OPTION on auth_agent",
 					`GRANT SELECT (id) ON auth_agent TO ${r} WITH GRANT OPTION`,
-					`REVOKE GRANT OPTION FOR SELECT (id) ON auth_agent FROM ${r}`,
+					`REVOKE SELECT (id) ON auth_agent FROM ${r}`,
 				],
 				[
 					"INSERT WITH GRANT OPTION on auth_agent",
@@ -1342,7 +1342,7 @@ await check(async () => {
 				[
 					"SELECT (role) WITH GRANT OPTION on auth_agent_role",
 					`GRANT SELECT (role) ON auth_agent_role TO ${r} WITH GRANT OPTION`,
-					`REVOKE GRANT OPTION FOR SELECT (role) ON auth_agent_role FROM ${r}`,
+					`REVOKE SELECT (role) ON auth_agent_role FROM ${r}`,
 				],
 				[
 					"INSERT WITH GRANT OPTION on auth_agent_role",
@@ -1364,7 +1364,9 @@ await check(async () => {
 				try {
 					assert.match(
 						await readiness(runtimeSql),
-						/agent privileges/,
+						/ (GRANT|REVOKE) /.test(` ${change}`)
+							? /^wrong_rights: auth_agent/
+							: /agent privileges/,
 						`readiness refuses ${label}`,
 					);
 				} finally {

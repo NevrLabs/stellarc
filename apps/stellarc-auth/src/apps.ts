@@ -32,7 +32,9 @@ export const area: Area = {
 		'"oauthClientResource"': "keep",
 	},
 	grants: {
-		auth_app: "SELECT, INSERT, UPDATE",
+		// Whose it is, its audience and its client are never changed.
+		auth_app:
+			"SELECT, INSERT, UPDATE (manifest, version, app_sessions, sign_out)",
 		auth_permission: "SELECT, INSERT, UPDATE, DELETE",
 		'"oauthClient"': "SELECT, INSERT",
 		'"oauthResource"': "SELECT, INSERT",

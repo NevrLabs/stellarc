@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { connect, createServer, type Socket } from "node:net";
 import { Effect } from "effect";
+import type { Area } from "./area";
+import { areas } from "./areas";
 import {
 	check,
 	env,
@@ -103,6 +105,11 @@ await check(async () => {
 	await owner.unsafe(
 		`GRANT SELECT, INSERT, UPDATE (n) ON db_check TO "${roleName}"`,
 	);
+	// The issuers that this check starts know it.
+	(areas as Area[]).push({
+		restore: { db_check: "clear" },
+		grants: { db_check: "SELECT, INSERT, UPDATE (n)" },
+	});
 
 	await scenario("a-statement-and-a-wait-for-a-lock-end-in-time", async () => {
 		const { sql, close } = await open();
