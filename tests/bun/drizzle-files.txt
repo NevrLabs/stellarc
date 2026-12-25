@@ -1,4 +1,3 @@
-packages/kaneo-legacy/src/account-authentication/index.ts
 packages/kaneo-legacy/src/activity/controllers/create-activity.ts
 packages/kaneo-legacy/src/activity/controllers/create-comment.ts
 packages/kaneo-legacy/src/activity/controllers/delete-comment.ts
@@ -70,7 +69,6 @@ packages/kaneo-legacy/src/notification/controllers/mark-all-notifications-as-rea
 packages/kaneo-legacy/src/notification/controllers/mark-notification-as-read.ts
 packages/kaneo-legacy/src/notification/index.ts
 packages/kaneo-legacy/src/notification/task-notification-recipients.ts
-packages/kaneo-legacy/src/oauth/controllers/get-id-token.ts
 packages/kaneo-legacy/src/oidc-team-sync/index.ts
 packages/kaneo-legacy/src/oidc-team-sync/service.ts
 packages/kaneo-legacy/src/organization-github/index.ts
@@ -154,7 +152,6 @@ packages/kaneo-legacy/src/scheduler/due-date-reminders.ts
 packages/kaneo-legacy/src/scheduler/sync-stale-repos.ts
 packages/kaneo-legacy/src/search/controllers/global-search.ts
 packages/kaneo-legacy/src/slack-integration/index.ts
-packages/kaneo-legacy/src/storage/cleanup-assets.ts
 packages/kaneo-legacy/src/task-relation/controllers/create-task-relation.ts
 packages/kaneo-legacy/src/task-relation/controllers/delete-task-relation.ts
 packages/kaneo-legacy/src/task-relation/controllers/get-board-task-relations.ts
@@ -191,9 +188,6 @@ packages/kaneo-legacy/src/task/index.ts
 packages/kaneo-legacy/src/task/validate-task-fields.ts
 packages/kaneo-legacy/src/telegram-integration/controllers/telegram-controller.ts
 packages/kaneo-legacy/src/telegram-integration/index.ts
-packages/kaneo-legacy/src/user/controllers/delete-avatar.ts
-packages/kaneo-legacy/src/user/controllers/get-avatar.ts
-packages/kaneo-legacy/src/user/controllers/save-avatar.ts
 packages/kaneo-legacy/src/utils/migrate-apikey-reference-id.ts
 packages/kaneo-legacy/src/utils/migrate-notification-preferences-schema.ts
 packages/kaneo-legacy/src/utils/migrate-organization-user-email.ts
