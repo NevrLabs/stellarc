@@ -52,7 +52,16 @@ export function runSql<A, E>(
     void closeSql();
     current = { url, runtime: connect(url) };
   }
-  return current.runtime.runPromise(effect);
+  return current.runtime.runPromise(effect).catch((error) => {
+    // Beside its message, PostgreSQL quotes the row or the JSON it refused: a
+    // token of somebody's, once the error is logged.
+    const cause = error?.reason?.cause;
+    if (cause) {
+      delete cause.detail;
+      delete cause.where;
+    }
+    throw error;
+  });
 }
 
 /** Closes the connections; the next `runSql` opens new ones. */

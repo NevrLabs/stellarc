@@ -561,6 +561,13 @@
       "when": 1788403200000,
       "tag": "0078_better_auth_1_7_team_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1788489600000,
+      "tag": "0079_unconfirmed_github_connections",
+      "breakpoints": true
     }
   ]
 }

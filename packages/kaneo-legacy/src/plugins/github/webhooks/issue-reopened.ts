@@ -1,9 +1,9 @@
 import { publishEvent } from "../../../events";
+import { syncFollowerStatusForIssue } from "../../../repo/controllers/sync-follower-status-for-issue";
 import {
   organizationsOfWebhook,
   type WebhookSource,
 } from "../services/connections";
-import { syncFollowersOfWebhook } from "../services/followers";
 import { findExternalLink, updateExternalLink } from "../services/link-manager";
 import {
   findIntegrationsForWebhook,
@@ -95,7 +95,11 @@ export async function handleIssueReopened(payload: IssueReopenedPayload) {
     break;
   }
 
-  await syncFollowersOfWebhook(payload, organizations, issue.number, {
+  await syncFollowerStatusForIssue({
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
+    issueNumber: issue.number,
+    organizationIds: organizations,
     eventType: "issue_reopened",
     fallbackStatus: "to-do",
     alreadyHandledTaskIds: handledTaskIds,

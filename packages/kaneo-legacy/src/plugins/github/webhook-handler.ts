@@ -36,6 +36,9 @@ export async function handleGitHubWebhook(
     return { success: false, error: "GitHub integration not configured" };
   }
 
+  // A new App, after its settings changed, has none yet.
+  setupWebhookHandlers();
+
   try {
     console.log(`[GitHub Webhook] Verifying and processing ${eventName}...`);
     await githubApp.webhooks.verifyAndReceive({

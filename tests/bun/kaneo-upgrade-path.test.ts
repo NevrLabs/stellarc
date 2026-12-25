@@ -48,9 +48,27 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 		);
 		expect(columnsAt0077.rows).toHaveLength(0);
 
+		// 0079: a connection that nobody confirmed goes, a confirmed one stays.
+		await pool.query(
+			"INSERT INTO organization (id, name, slug, created_at) VALUES ('o', 'O', 'o', now())",
+		);
+		await pool.query(`INSERT INTO organization_github_installation
+				(id, organization_id, installation_id, account_id, account_login, account_type)
+			VALUES ('legacy-o-7', 'o', 7, 0, 'Unknown', 'Unknown'),
+				('named', 'o', 8, 0, 'acme', 'Organization'),
+				('confirmed', 'o', 9, 900, 'Unknown', 'Organization')`);
+
 		// The full migrator (journal now carries idx 78 with a strictly
 		// greater `when`) must apply 0078 on top of the 0077 database.
 		await migrate(drz, { migrationsFolder: drizzleDir });
+
+		const connections = await pool.query<{ id: string }>(
+			"SELECT id FROM organization_github_installation ORDER BY id",
+		);
+		expect(connections.rows.map(({ id }) => id)).toEqual([
+			"confirmed",
+			"named",
+		]);
 
 		const team = await pool.query<{
 			column_name: string;

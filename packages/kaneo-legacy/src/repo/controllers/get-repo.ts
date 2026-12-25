@@ -1,16 +1,17 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { repoTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { REPO, type RepoRow } from "../rows";
 
 async function getRepo(id: string, organizationId: string) {
-  const [repo] = await db
-    .select()
-    .from(repoTable)
-    .where(
-      and(eq(repoTable.id, id), eq(repoTable.organizationId, organizationId)),
-    )
-    .limit(1);
+  const [repo] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<RepoRow>`SELECT ${sql.literal(REPO)} FROM repo
+        WHERE id = ${id} AND organization_id = ${organizationId} LIMIT 1`,
+    ),
+  );
 
   if (!repo) {
     throw new HTTPException(404, {

@@ -46,3 +46,11 @@ Local edits (keep minimal):
   connected to the installation it was sent for. Upstream asked neither. The
   handlers are registered once per App, and an event that GitHub delivers twice
   at the same moment counts once.
+- `repo/`: a board or task that a request names needs edit access to that board,
+  and an issue lists only tasks that the caller may see (`board-access.ts`).
+  Upstream checked the organization only. A GitHub repository is reached only if
+  its account is connected to the organization, and its name changes only as it
+  did on GitHub.
+- `plugins/gitea/`: a webhook counts for the repositories whose own secret signed
+  it. Mirroring asks public addresses only (`giteaFetch`), as the board
+  integration does.

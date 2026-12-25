@@ -85,36 +85,33 @@ export async function organizationsOfWebhook({
 }
 
 /** The App on the repository of a board, or `null` when the organization of
- * the board is not connected to its account. */
+ * the board is not connected to its account. GitHub is asked each time: the
+ * repository may have gone to another account, and its old name leads there. */
 export async function installationClient(
   organizationId: string,
   {
     repositoryOwner: owner,
     repositoryName: repo,
-    installationId,
-  }: Pick<
-    GitHubConfig,
-    "repositoryOwner" | "repositoryName" | "installationId"
-  >,
+  }: Pick<GitHubConfig, "repositoryOwner" | "repositoryName">,
 ) {
   const app = getGithubApp();
   if (!app) throw new Error("GitHub App not configured");
-  let id = installationId;
-  let account: number | null = null;
-  if (!id) {
-    const { data } = await app.octokit.rest.apps.getRepoInstallation({
-      owner,
-      repo,
-    });
-    id = data.id;
-    account = data.account?.id ?? null;
-  }
-  let connected = await organizationsConnectedTo(id, account);
-  if (!connected.includes(organizationId) && !account) {
-    connected = await organizationsConnectedTo(id, await accountOf(id));
-  }
+  const installation = await app.octokit.rest.apps
+    .getRepoInstallation({ owner, repo })
+    .then(
+      ({ data }) => data,
+      (error: { status?: number }) => {
+        if (error.status === 404) return null;
+        throw error;
+      },
+    );
+  if (!installation) return null;
+  const connected = await organizationsConnectedTo(
+    installation.id,
+    installation.account?.id ?? null,
+  );
   if (!connected.includes(organizationId)) return null;
-  return app.getInstallationOctokit(id);
+  return app.getInstallationOctokit(installation.id);
 }
 
 /** The App for a change of a task that goes to the issue of an integration:

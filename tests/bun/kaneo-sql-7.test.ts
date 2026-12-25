@@ -306,6 +306,7 @@ const during = async <A>(
 	hold: (tx: Sql) => Promise<unknown>,
 	request: () => Promise<A>,
 	waiters = 1,
+	after: (tx: Sql) => Promise<unknown> = async () => {},
 ): Promise<A> => {
 	let pending: Promise<A> | undefined;
 	await pg.begin(async (tx) => {
@@ -320,6 +321,7 @@ const during = async <A>(
 				).length >= waiters;
 		}
 		expect(waiting).toBe(true);
+		await after(tx as unknown as Sql);
 	});
 	return pending as Promise<A>;
 };
@@ -1648,6 +1650,9 @@ test("G15 a push moves the task that its branch names", async () => {
 	await pg`UPDATE task SET column_id = NULL, status = 'canceled' WHERE id = 't3'`;
 	await push("one-3");
 	expect((await row("task", "t3")).status).toBe("canceled");
+	await pg`UPDATE task SET column_id = 'c4', status = 'to-do' WHERE id = 't3'`;
+	await push("one-3");
+	expect((await row("task", "t3")).status).toBe("to-do");
 	// PostgreSQL has no such number, and says so.
 	expect(await push("one-99999999999")).toBe(400);
 }, 60_000);
@@ -1817,6 +1822,7 @@ test("G18 status, priority and comments of a task go to its issue", async () => 
 	const change = { ...title("x"), oldPriority: "low", newPriority: "high" };
 	await send("onTaskPriorityChanged", change);
 	expect(asks()).toEqual([
+		"GET /repos/acme/app/installation",
 		`DELETE ${ISSUE}/labels/priority%3Alow`,
 		"GET /repos/acme/app/labels/priority%3Ahigh",
 		"POST /repos/acme/app/labels",
@@ -1831,7 +1837,9 @@ test("G18 status, priority and comments of a task go to its issue", async () => 
 	});
 	expect(sent("POST", `${ISSUE}/comments`)).toHaveLength(1);
 	expect(sent("POST", `${ISSUE}/comments`)[0].body).toStartWith("said");
-	expect(new Set(asked.map((a) => a.auth.slice(-2)))).toEqual(new Set(["-7"]));
+	// Whose the repository is, the App asks for itself.
+	const others = asked.filter((a) => !a.url.endsWith("/installation"));
+	expect(new Set(others.map((a) => a.auth.slice(-2)))).toEqual(new Set(["-7"]));
 }, 60_000);
 
 const labels = () =>
@@ -1927,12 +1935,7 @@ test("G21 a task that went to another organization hears of no issue of the old 
 	});
 	const before = await theirs();
 	for (const [event, payload] of everyEvent()) {
-		// The text of followers: `repo/` asks for their organization (#614).
-		if (payload.action === "edited")
-			await pg`UPDATE task_repo_item_link SET sync_enabled = false`;
 		expect(await hook(event, payload)).toBe(200);
-		if (payload.action === "edited")
-			await pg`UPDATE task_repo_item_link SET sync_enabled = true`;
 		expect([payload.action ?? event, await theirs()]).toEqual([
 			payload.action ?? event,
 			before,
@@ -2110,19 +2113,36 @@ test("G23 nothing goes to an installation that the organization is not connected
 	remote["POST /repos/globex/site/issues"] = () => issue(80);
 	const [add, remove] = await labels();
 	const before = await stored(["external_link", "task", "activity", "label"]);
+	const everything = async () => {
+		await everyChange("t1");
+		await send("onTaskCreated", created("t2"));
+		await add("t1", "bug", "red");
+		await remove("t1", "bug");
+		expect(asks().filter((a) => !a.endsWith("/installation"))).toEqual([]);
+	};
 	for (const installationId of [8, null]) {
 		await pg`UPDATE integration SET config = ${JSON.stringify(acme({ ...site, installationId }))} WHERE id = 'n1'`;
-		const each: Array<() => Promise<unknown>> = [
-			() => everyChange("t1"),
-			() => send("onTaskCreated", created("t2")),
-			() => add("t1", "bug", "red"),
-			() => remove("t1", "bug"),
-		];
-		for (const run of each) await run().catch(() => {});
+		await everything();
 	}
-	expect(asks().filter((a) => !a.endsWith("/installation"))).toEqual(
-		asks().filter((a) => a === "GET /app/installations/8"),
-	);
+	// Its own repository went to another account, or out of the App's reach: the
+	// name that the board holds leads there.
+	await pg`UPDATE integration SET config = ${JSON.stringify(acme())} WHERE id = 'n1'`;
+	for (const now of [
+		() => installation(8, 800, "globex"),
+		() => Response.json({ message: "Not Found" }, { status: 404 }),
+	]) {
+		remote["GET /repos/acme/app/installation"] = now;
+		await everything();
+		const got = await call("owner", "POST", "/import-issues", {
+			boardId: "b1",
+		});
+		expect([got.status, got.text]).toEqual([
+			422,
+			REFUSED.replace("globex", "acme"),
+		]);
+	}
+	remote["GET /repos/acme/app/installation"] = () =>
+		installation(7, 700, "acme");
 	asked.length = 0;
 	await pg`UPDATE integration SET config = ${JSON.stringify(acme({ ...site, installationId: 8 }))} WHERE id = 'n1'`;
 	const got = await call("owner", "POST", "/import-issues", { boardId: "b1" });
@@ -2230,15 +2250,15 @@ test("G26 an App that was installed again is known by its account", async () => 
 		installation: { id: 17 },
 	});
 	expect((await row("task", "t1")).status).toBe("done");
-	await pg`UPDATE integration SET config = ${JSON.stringify(acme({ installationId: 17 }))} WHERE id = 'n1'`;
+	// The board still holds 7, which opens nothing any more.
+	remote["GET /repos/acme/app/installation"] = () =>
+		installation(17, 700, "acme");
 	await send("onTaskTitleChanged", title("Sent"));
 	expect(sent("PATCH", ISSUE)).toEqual([{ title: "Sent" }]);
 	remote["GET /app/installations"] = () => [installation(17, 700, "acme")];
 	expect(
 		(await call("owner", "GET", "/repositories")).body.installations,
 	).toHaveLength(1);
-	remote["GET /repos/acme/app/installation"] = () =>
-		installation(17, 700, "acme");
 	expect((await call("owner", "POST", "/verify", APP)).status).toBe(200);
 	expect((await call("owner", "POST", settings("b1"), APP)).body).toMatchObject(
 		{
@@ -2269,7 +2289,7 @@ test("G26 an App that was installed again is known by its account", async () => 
 	expect((await row("task", "t1")).status).toBe("to-do");
 
 	// Connections older than the account's number hold 0: they are not one account.
-	await pg`UPDATE organization_github_installation SET account_id = 0, account_login = 'Unknown'`;
+	await pg`UPDATE organization_github_installation SET account_id = 0`;
 	await hook("issues", {
 		action: "closed",
 		issue: issue(5),
@@ -2424,6 +2444,27 @@ test("G29 an event that comes twice at the same moment counts once", async () =>
 		logged.slice(lines).filter((l) => l.includes("Handling issues.opened")),
 	).toHaveLength(1);
 	expect(await rowsOf("task", "title = 'Issue 61'")).toHaveLength(1);
+
+	// Another secret makes another App: it handles its first webhook too.
+	process.env.GITHUB_WEBHOOK_SECRET = "second";
+	try {
+		const next = { action: "opened", issue: issue(62) };
+		expect(await hook("issues", next, { secret: "second" })).toBe(200);
+		expect(await rowsOf("task", "title = 'Issue 62'")).toHaveLength(1);
+	} finally {
+		process.env.GITHUB_WEBHOOK_SECRET = SECRETS.app;
+	}
+
+	// A board that is deleted while an issue comes in: neither fails.
+	expect(
+		await during(
+			(sql) => sql`SELECT 1 FROM board WHERE id = 'b1' FOR UPDATE`,
+			() => hook("issues", { action: "opened", issue: issue(63) }),
+			1,
+			(sql) => sql`DELETE FROM board WHERE id = 'b1'`,
+		),
+	).toBe(200);
+	expect(await rowsOf("task", "title = 'Issue 63'")).toEqual([]);
 }, 60_000);
 
 test("G30 a task is there with its link or not at all", async () => {

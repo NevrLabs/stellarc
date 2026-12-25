@@ -89,6 +89,10 @@ export const linkOnce = <A, E>(
     const sql = yield* SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
+        // The board first, as when it is deleted, or the two may wait for each
+        // other.
+        yield* sql`SELECT id FROM board WHERE id = (SELECT board_id
+          FROM integration WHERE id = ${params.integrationId}) FOR KEY SHARE`;
         const [integration] = yield* sql`SELECT id FROM integration
           WHERE id = ${params.integrationId} FOR NO KEY UPDATE`;
         if (!integration) return undefined;

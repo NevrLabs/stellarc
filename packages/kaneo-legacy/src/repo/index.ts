@@ -1,8 +1,11 @@
-import { Hono } from "hono";
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { type Context, Hono } from "hono";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { assetTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { listAccessibleResourceIds } from "../resource-access";
 import {
   assertRepoMediaKeyMatchesContext,
@@ -12,6 +15,7 @@ import {
 } from "../storage/s3";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
+import type { Viewer } from "./board-access";
 import {
   addSyncedTask,
   unsyncTaskFromIssue,
@@ -310,12 +314,15 @@ const pullRequestParamSchema = v.object({
   number: v.pipe(v.string(), v.transform(Number), v.integer(), v.minValue(1)),
 });
 
-const repo = new Hono<{
-  Variables: {
-    userId: string;
-    organizationId: string;
-  };
-}>()
+type Variables = { userId: string; organizationId: string };
+
+/** The caller, in the organization of the repository that the guard checked. */
+const viewer = (c: Context<{ Variables: Variables }>): Viewer => ({
+  userId: c.get("userId"),
+  organizationId: c.get("organizationId"),
+});
+
+const repo = new Hono<{ Variables: Variables }>()
   .get(
     "/",
     describeRoute({
@@ -609,7 +616,7 @@ const repo = new Hono<{
     repoOrganizationAccess(),
     async (c) => {
       const { id, number } = c.req.valid("param");
-      return c.json(await getRepoIssue(id, number, c.get("organizationId")));
+      return c.json(await getRepoIssue(id, number, viewer(c)));
     },
   )
   .get(
@@ -624,9 +631,7 @@ const repo = new Hono<{
     repoOrganizationAccess(),
     async (c) => {
       const { id, number } = c.req.valid("param");
-      return c.json(
-        await getRepoPullRequest(id, number, c.get("organizationId")),
-      );
+      return c.json(await getRepoPullRequest(id, number, viewer(c)));
     },
   )
   .get(
@@ -905,7 +910,7 @@ const repo = new Hono<{
         number,
         taskId: c.req.valid("json").taskId,
         itemType: itemType === "issues" ? "issue" : "pullRequest",
-        organizationId: c.get("organizationId"),
+        viewer: viewer(c),
       });
       return c.json(link);
     },
@@ -936,7 +941,7 @@ const repo = new Hono<{
           number,
           taskId,
           itemType: itemType === "issues" ? "issue" : "pullRequest",
-          organizationId: c.get("organizationId"),
+          viewer: viewer(c),
         }),
       );
     },
@@ -1007,21 +1012,20 @@ const repo = new Hono<{
           400,
         );
       }
-      const [asset] = await db
-        .insert(assetTable)
-        .values({
-          organizationId: c.get("organizationId"),
-          repoId: id,
-          boardId: null,
-          objectKey: input.key.trim(),
-          filename: input.filename,
-          mimeType: input.contentType,
-          size: input.size,
-          kind: isImageContentType(input.contentType) ? "image" : "attachment",
-          surface: input.surface,
-          createdBy: c.get("userId"),
-        })
-        .returning({ id: assetTable.id });
+      const [asset] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string }>`INSERT INTO asset (id, organization_id,
+              repo_id, object_key, filename, mime_type, size, kind, surface,
+              created_by)
+            VALUES (${createId()}, ${c.get("organizationId")}, ${id},
+              ${input.key.trim()}, ${input.filename}, ${input.contentType},
+              ${PgTypes.int4(input.size)},
+              ${isImageContentType(input.contentType) ? "image" : "attachment"},
+              ${input.surface}, ${c.get("userId")})
+            RETURNING id`,
+        ),
+      );
       if (!asset) {
         return c.json({ message: "Failed to create asset record" }, 500);
       }
@@ -1054,8 +1058,7 @@ const repo = new Hono<{
         await createSyncedIssueForTask({
           repoId: id,
           taskId,
-          organizationId: c.get("organizationId"),
-          userId: c.get("userId"),
+          viewer: viewer(c),
         }),
       );
     },
@@ -1087,7 +1090,7 @@ const repo = new Hono<{
           repoId: id,
           number,
           ...c.req.valid("json"),
-          organizationId: c.get("organizationId"),
+          viewer: viewer(c),
         }),
       );
     },
@@ -1116,7 +1119,7 @@ const repo = new Hono<{
           repoId: id,
           number,
           taskId,
-          organizationId: c.get("organizationId"),
+          viewer: viewer(c),
         }),
       );
     },
@@ -1145,7 +1148,7 @@ const repo = new Hono<{
           repoId: id,
           number,
           taskId,
-          organizationId: c.get("organizationId"),
+          viewer: viewer(c),
         }),
       );
     },
