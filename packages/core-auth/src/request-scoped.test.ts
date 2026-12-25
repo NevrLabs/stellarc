@@ -14,6 +14,8 @@ test("one shared client until requests are scoped, then one per request", async 
 	});
 	expect([client(1), client(2), client.connect()]).toEqual([101, 102, 1]);
 	expect("connect" in client).toBe(true);
+	expect(typeof client).toBe("function");
+	expect(typeof requestScoped(() => ({ connect() {} }))).toBe("object");
 
 	const request = () =>
 		inRequest(async () => {

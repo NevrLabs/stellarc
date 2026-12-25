@@ -31,7 +31,9 @@ export function requestScoped<T extends object>(make: () => T): T {
 		clients?.set(make, client);
 		return client;
 	};
-	return new Proxy((() => {}) as unknown as T, {
+	// Callable only if the client is: Kysely calls a pool that is a function.
+	const target = typeof current() === "function" ? () => {} : {};
+	return new Proxy(target as T, {
 		apply: (_, self, args) =>
 			Reflect.apply(current() as unknown as () => unknown, self, args),
 		get: (_, key) => {
