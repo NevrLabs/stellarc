@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
+import { HTTPException } from "hono/http-exception";
 import { runSql } from "../database/effect-sql";
 
 export type RepoRow = {
@@ -140,4 +141,13 @@ export async function findRepo(id: string): Promise<RepoRow | undefined> {
     ),
   );
   return repo;
+}
+
+/** A name can go to another repository. Its content is not stored over that of
+ * the one that was connected: it may be private, and nothing removes it. */
+export function requireSameRepo(repo: RepoRow, found: number | undefined) {
+  if (String(found) === repo.externalId) return;
+  throw new HTTPException(409, {
+    message: `${repo.owner}/${repo.name} is another repository now. Connect it again, or change its name to the new one.`,
+  });
 }

@@ -1,6 +1,6 @@
 import { publishEvent } from "../../events";
 import { giteaFetch } from "../../plugins/gitea/utils/gitea-api";
-import { findRepo, type RepoRow } from "../rows";
+import { findRepo, type RepoRow, requireSameRepo } from "../rows";
 import { markSynced, mirrorIssue, mirrorPullRequest } from "./mirror";
 
 /**
@@ -93,6 +93,11 @@ export async function syncGiteaRepo(repoId: string): Promise<{
 
   const { baseUrl, token } = readConfig(repo);
   const slug = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+
+  if (repo.externalId) {
+    const found = await giteaFetch<{ id?: number }>(baseUrl, token, slug);
+    requireSameRepo(repo, found?.id);
+  }
 
   // Gitea's /issues endpoint also returns PRs; filter them out via `pull_request`.
   const rawIssues = await giteaGetAll(baseUrl, token, `${slug}/issues`, {

@@ -5,7 +5,7 @@ import { checkDueDateReminders } from "./due-date-reminders";
 import { purgeExpiredTrashedTasks } from "./purge-trashed-tasks";
 import { syncStaleRepos } from "./sync-stale-repos";
 
-const jobs: Cron[] = [];
+export const jobs: Cron[] = [];
 
 export function initializeScheduler(): void {
   jobs.push(new Cron("*/5 * * * *", checkDueDateReminders));
