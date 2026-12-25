@@ -15,7 +15,7 @@
 	// Production: created with
 	//   wrangler hyperdrive create stellarc-auth-pg --connection-string "$AUTH_PG_URL"
 	"hyperdrive": [
-		{ "binding": "HYPERDRIVE", "id": "5f20160d8cb9471b80340fefe14d60ea" }
+		{ "binding": "HYPERDRIVE", "id": "77c7d6522bc14ac48b48101471dd90c3" }
 	],
 	"vars": {
 		"STELLARC_AUTH_ORIGIN": "https://auth.stellarc.app"
@@ -32,7 +32,7 @@
 			// auth-staging config: origin DSN is the auth runtime role — the
 			// gateway-staging config's role fails assertAuthRuntimeDatabase.
 			"hyperdrive": [
-				{ "binding": "HYPERDRIVE", "id": "a0e4ab94fcac47e18f492373079ea8be" }
+				{ "binding": "HYPERDRIVE", "id": "119cf85db2774cfd94a4fb628881205d" }
 			],
 			"routes": [
 				{ "pattern": "stellarc-auth.nevr.cloud/*", "zone_name": "nevr.cloud" }
