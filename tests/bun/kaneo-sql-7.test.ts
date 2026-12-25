@@ -961,12 +961,12 @@ test("G6 issues are imported: new ones, known ones, labels, comments, pull reque
 		404,
 		"GitHub integration not found",
 	]);
-	expect(
-		await refused(
-			() =>
-				pg`UPDATE integration SET config = ${JSON.stringify(acme({ installationId: null }))} WHERE id = 'n1'`,
-		),
-	).toEqual([400, "GitHub installation ID not configured"]);
+	// Connected before the App reached it: GitHub says by now that it does.
+	await pg`UPDATE integration SET config = ${JSON.stringify(acme({ installationId: null }))} WHERE id = 'n1'`;
+	const later = await call("owner", "POST", "/import-issues", {
+		boardId: "b1",
+	});
+	expect(later.body).toMatchObject({ imported: 0, updated: 2 });
 	expect(
 		await refused(
 			() => pg`UPDATE integration SET is_active = false WHERE id = 'n1'`,
@@ -1863,10 +1863,13 @@ test("G19 a label of a task goes to its issue", async () => {
 		{ labels: ["odd"] },
 	]);
 	expect(asks().at(-1)).toBe(`DELETE ${ISSUE}/labels/bug`);
+	await pg`UPDATE integration SET config = ${JSON.stringify(acme({ installationId: null }))} WHERE id = 'n1'`;
+	await add("t1", "later", "red");
+	expect(sent("POST", `${ISSUE}/labels`).at(-1)).toEqual({
+		labels: ["later"],
+	});
 	const count = asked.length;
 	await add("t2", "bug", "red");
-	await pg`UPDATE integration SET config = ${JSON.stringify(acme({ installationId: null }))} WHERE id = 'n1'`;
-	await add("t1", "bug", "red");
 	await pg`UPDATE integration SET config = 'no json' WHERE id = 'n1'`;
 	await add("t1", "bug", "red");
 	expect(asked).toHaveLength(count);

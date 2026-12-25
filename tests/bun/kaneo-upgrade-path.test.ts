@@ -37,6 +37,11 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 		await cp(drizzleDir, folder, { recursive: true });
 		const journalPath = join(folder, "meta/_journal.json");
 		const journal = JSON.parse(await readFile(journalPath, "utf8"));
+		// One that is not later than the one before it is skipped (see above).
+		const times = journal.entries.map((e: { when: number }) => e.when);
+		expect(times).toEqual(
+			[...new Set<number>(times)].sort((a, b) => a - b),
+		);
 		journal.entries = journal.entries.filter(
 			(e: { idx: number }) => e.idx <= 77,
 		);
@@ -65,10 +70,7 @@ test("0078 applies on a database already migrated to 0077 (upgrade path)", async
 		const connections = await pool.query<{ id: string }>(
 			"SELECT id FROM organization_github_installation ORDER BY id",
 		);
-		expect(connections.rows.map(({ id }) => id)).toEqual([
-			"confirmed",
-			"named",
-		]);
+		expect(connections.rows.map(({ id }) => id)).toEqual(["confirmed"]);
 
 		const team = await pool.query<{
 			column_name: string;

@@ -81,10 +81,6 @@ async function getGitHubContext(taskId: string) {
     return null;
   }
 
-  if (!config.installationId) {
-    return null;
-  }
-
   const octokit = await installationClient(externalLink.organizationId, config);
   if (!octokit) {
     return null;

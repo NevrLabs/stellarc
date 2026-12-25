@@ -94,12 +94,6 @@ export async function importIssues(boardId: string): Promise<ImportResult> {
 
   const config = JSON.parse(integration.config) as GitHubConfig;
 
-  if (!config.installationId) {
-    throw new HTTPException(400, {
-      message: "GitHub installation ID not configured",
-    });
-  }
-
   const octokit = await installationClient(project.organizationId, config);
   if (!octokit) {
     throw notConnected(config.repositoryOwner);
