@@ -221,7 +221,7 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
 | `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to |
 | `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the route (`/v1/orgs/:org/ceiling`) |
 | `org_id` | The organization it belongs to: `org` in the details, or nothing |
-| `detail` | The rest, with `previous` when something was replaced |
+| `detail` | The rest, with `previous` when something was replaced (not yet for a ceiling or a role's grants) |
 
 - **Numbers have no gaps and follow the commits.** Whoever has read up to number *n*
   never finds a new row below it, and a change that is undone leaves no hole. (Rows from
@@ -230,9 +230,9 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
   one change at a time in the whole installation. So the audit row comes **last**:
   who takes another lock after it can deadlock with a change that does the reverse,
   and one of the two gets 503. An issuer that goes silent in between holds up everyone
-  for 3 seconds, then PostgreSQL ends its transaction. A repeatable-read transaction that writes one fails
-  with 40001 whenever another audit row was committed since it began: take a lock
-  and stay in the usual isolation, or begin again.
+  for 3 seconds, then PostgreSQL ends its transaction. A repeatable-read transaction
+  that writes one fails with 40001 whenever another audit row was committed since it
+  began: take a lock and stay in the usual isolation, or begin again.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. A failed sign-in names
   the account. When the address has none, or the password was too long to be tried, it is
@@ -259,9 +259,11 @@ asked for `asked_org`, and a path with a name in it only its beginning (`/v1/org
 numbers and times are as they were, and counting goes on from the newest in the
 backup. So numbers that were given after it are given again, to other events: whoever
 keeps a copy elsewhere must start again from there. **Do not restore the rows alone**
-into tables that a migration made: the trigger counts them as new, so every row gets
-another number and the time of the restore. With `--disable-triggers` they keep both,
-but the head is not theirs and PostgreSQL leaves the trigger switched on in the usual
+(`--data-only`). In tables that a migration made, the trigger counts them as new, so
+every row gets another number and the time of the restore. In empty tables from a dump
+of the schema there is no head yet, so the first row fails and the table stays empty,
+which `psql` only reports as a failure with `ON_ERROR_STOP`. With `--disable-triggers`
+the rows keep both, but PostgreSQL leaves the trigger switched on in the usual
 way instead of always, so the issuer refuses to start.
 
 ## Tokens
@@ -488,7 +490,7 @@ or an unknown id is 404 `unknown_agent`, a disabled one 403 `agent_disabled`.
 Disabling is final (a second disable is 409 `agent_disabled`; there is no
 enable route), and the runtime role can change only `status`, `disabled_by` and
 `disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
-is recorded as `manage.deny` with the org.
+is recorded as `manage.deny` with the org, as `asked_org` when the caller is not of it.
 
 The database enforces the same, for the runtime role too: a trigger refuses
 any change to a disabled agent (`restrict_violation`, so no reactivation and

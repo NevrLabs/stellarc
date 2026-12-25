@@ -23,7 +23,8 @@ export type Step = {
  * a bundle carries them. */
 export const steps: readonly Step[] = [
 	{ id: "baseline", old_code_ok: false, sql: baseline },
-	// An older build writes actors that the new CHECK refuses.
+	// An older build writes actors that the new CHECK refuses, and does not know
+	// the new table and rights.
 	{ id: "audit-rows", old_code_ok: false, sql: auditRows },
 ];
 
