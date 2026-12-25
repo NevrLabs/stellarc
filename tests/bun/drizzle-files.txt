@@ -8,11 +8,6 @@ packages/kaneo-legacy/src/admin/index.ts
 packages/kaneo-legacy/src/agent/index.ts
 packages/kaneo-legacy/src/ai/index.ts
 packages/kaneo-legacy/src/auth.ts
-packages/kaneo-legacy/src/column/controllers/create-column.ts
-packages/kaneo-legacy/src/column/controllers/delete-column.ts
-packages/kaneo-legacy/src/column/controllers/get-columns.ts
-packages/kaneo-legacy/src/column/controllers/reorder-columns.ts
-packages/kaneo-legacy/src/column/controllers/update-column.ts
 packages/kaneo-legacy/src/comment/controllers/get-comments.ts
 packages/kaneo-legacy/src/data-table/controllers.ts
 packages/kaneo-legacy/src/data-table/require-tables-enabled.ts
