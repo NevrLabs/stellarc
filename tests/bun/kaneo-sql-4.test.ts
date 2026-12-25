@@ -695,6 +695,11 @@ test("P3 a project's name leads to it in its own organization only", async () =>
 	expect((await resolve("owner", "secret")).body.id).toBe("p-hidden");
 	expect((await resolve("outsider", "venus", "o2")).body.id).toBe("p2");
 	expect((await resolve("outsider", "theirs", "o2")).body.id).toBe("p2");
+	// Both organizations have this old name.
+	await pg`INSERT INTO project_slug_alias (id, organization_id, project_id, slug)
+		VALUES ('a4', 'o2', 'p2', 'moon')`;
+	expect((await resolve("outsider", "moon", "o2")).body.id).toBe("p2");
+	expect((await resolve("member", "moon")).body.id).toBe("p1");
 }, 30_000);
 
 test("P4 creating a project", async () => {
@@ -868,18 +873,19 @@ test("P5 changing, archiving and renaming a project", async () => {
 	const before = await stored();
 	const C = "project/controllers";
 	for (const run of [
-		(await use(`${C}/archive-project`))("p1", "o2", "owner"),
-		(await use(`${C}/unarchive-project`))("p-old", "o2", "owner"),
-		(await use(`${C}/get-project`))("o2", "p1", "owner"),
-		(await use(`${C}/update-project`))("p1", {
-			...settings,
-			leadUserId: "owner",
-			leadTeamId: null,
-			organizationId: "o2",
-			updatedBy: "owner",
-		}),
+		async () => (await use(`${C}/archive-project`))("p1", "o2", "owner"),
+		async () => (await use(`${C}/unarchive-project`))("p-old", "o2", "owner"),
+		async () => (await use(`${C}/get-project`))("o2", "p1", "owner"),
+		async () =>
+			(await use(`${C}/update-project`))("p1", {
+				...settings,
+				leadUserId: "owner",
+				leadTeamId: null,
+				organizationId: "o2",
+				updatedBy: "owner",
+			}),
 	])
-		expect(await status(run)).toBe(404);
+		expect(await status(run())).toBe(404);
 	expect(await stored()).toEqual(before);
 }, 30_000);
 
@@ -1274,6 +1280,7 @@ test("P9 a project's milestones", async () => {
 
 test("P10 deleting a milestone keeps its tickets, or does nothing at all", async () => {
 	const at = "/project/p1/milestones/pm2";
+	await pg`UPDATE project_ticket SET project_milestone_id = 'pm0' WHERE id = 'k2'`;
 	const before = await stored();
 	await pg`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
 		AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$`;
@@ -1295,7 +1302,7 @@ test("P10 deleting a milestone keeps its tickets, or does nothing at all", async
 	});
 	expect(await placed()).toEqual([
 		"p1 t1  1 owner",
-		"p1 t2  1 member",
+		"p1 t2 pm0 1 member",
 		"p1 t3  0 owner",
 		"p1 t4  2 owner",
 		"p1 t5  2 owner",
@@ -2023,6 +2030,16 @@ test("P16 the AI settings", async () => {
 		status: 404,
 		text: "Organization not found",
 	});
+	// `owner` is a member of both, with the settings of each.
+	await pg`UPDATE organization SET ai_default_token_limit = 77 WHERE id = 'o2'`;
+	for (const [id, limit] of [
+		["o1", 1024],
+		["o2", 77],
+	])
+		expect(
+			(await call("owner", "GET", `/ai/organization/${id}/settings`)).body
+				.defaultTokenLimit,
+		).toBe(limit);
 	const others = await stored(TABLES, ["o1", "m2"]);
 	const set = (who: Caller, body: object) =>
 		call(who, "PATCH", `${ai}/settings`, body);
@@ -2518,6 +2535,8 @@ test("P19 searching: tasks, boards and organizations", async () => {
 			.map((r) => r.id)
 			.sort();
 	expect(await ids({ userId: "outsider" })).toEqual(["b2"]);
+	// The newest is another organization's: it takes nobody's place.
+	expect(await ids({ userId: "pm", limit: 1 })).toEqual(["look"]);
 	expect(await ids({ userEmail: "owner@projects.test" })).toEqual([
 		"b1",
 		"b2",
@@ -2718,6 +2737,38 @@ test("P20 searching: comments, activities, repositories, issues and pull request
 	expect(await ids("pullRequests")).toEqual(["P4"]);
 	expect(await ids("comments")).toEqual(["x5"]);
 }, 60_000);
+
+test("P25 a search keeps the best hits, not the newest, when it cuts them off", async () => {
+	await pg`UPDATE task SET title = 'comet' WHERE id = 't1'`;
+	await pg`UPDATE task SET description = 'comet' WHERE id = 't2'`;
+	await pg`UPDATE board SET name = 'Comet' WHERE id = 'b1'`;
+	await pg`UPDATE board SET description = 'comet' WHERE id = 'look'`;
+	await pg`UPDATE organization SET name = 'Comet' WHERE id = 'o1'`;
+	await pg`UPDATE organization SET description = 'comet' WHERE id = 'o2'`;
+	await pg`INSERT INTO activity (id, task_id, type, content, created_at)
+		VALUES ('x1', 't1', 'comment', 'comet', '2026-01-01'), ('x2', 't1', 'comment', 'else', '2026-01-02')`;
+	await pg`INSERT INTO repo (id, organization_id, provider, owner, name, url, created_at)
+		VALUES ('r2', 'o1', 'github', 'else', 'comet', 'u', '2026-01-01'), ('r3', 'o1', 'github', 'comet', 'else', 'u', '2026-01-02')`;
+	for (const [table, id] of [
+		["repo_issue", "i"],
+		["repo_pull_request", "p"],
+	])
+		await pg`INSERT INTO ${pg(table)} (id, repo_id, number, title, body, state, url, created_at)
+			VALUES (${`${id}1`}, 'r1', 1, 'comet', NULL, 'open', 'u', '2026-01-01'),
+				(${`${id}2`}, 'r1', 2, 'else', 'comet', 'open', 'u', '2026-01-02')`;
+	for (const [type, best] of [
+		["tasks", "t1 3"],
+		["boards", "b1 3"],
+		["organizations", "o1 3"],
+		["comments", "x1 2"],
+		["repositories", "r2 3"],
+		["issues", "i1 3"],
+		["pullRequests", "p1 3"],
+	]) {
+		const found = await find("owner", "comet", `&type=${type}`, 1);
+		expect([type, hits(found), found.totalCount]).toEqual([type, [best], 1]);
+	}
+}, 30_000);
 
 /** What the old code let through (P1 has what it refused already). */
 test("P21 an agent's key stays in its organization", async () => {
