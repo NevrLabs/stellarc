@@ -22,7 +22,8 @@ import {
 
 type TaskChangeNotification = {
   taskId: string;
-  userId: string;
+  /** Null when GitHub or Gitea changed the task. */
+  userId: string | null;
   type: string;
   [key: string]: unknown;
 };

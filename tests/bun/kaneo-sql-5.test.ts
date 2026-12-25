@@ -828,6 +828,31 @@ test("N4 who is told what about a task", async () => {
 
 const PREFERENCES = "/notification-preferences";
 
+test("N5 a change that nobody here made is news for the assignee and the followers", async () => {
+	// Ann and Ben took part in this task. An issue that is closed has no actor.
+	await pg`INSERT INTO task_follower (id, task_id, user_id) VALUES ('f-n5', 't2', 'u-view')`;
+	const told = async (userId: string | null) => {
+		await publish("task.status_changed", {
+			taskId: "t2",
+			userId,
+			oldStatus: "planned",
+			newStatus: "done",
+			title: "bravo",
+			assigneeId: "u-fol",
+			type: "status_changed",
+		});
+		await settled();
+		const rows =
+			await pg`SELECT user_id FROM notification WHERE id NOT LIKE 'n-%' ORDER BY 1`;
+		await forget();
+		return rows.map((n) => n.user_id);
+	};
+	expect(await told(null)).toEqual(["u-fol", "u-view"]);
+	expect(await told("u-own")).toEqual(["u-fol", "u-mem", "u-view"]);
+	await pg`DELETE FROM task_follower WHERE id = 'f-n5'`;
+	await pg`DELETE FROM activity WHERE task_id = 't2' AND type = 'status_changed' AND id <> 'a7'`;
+});
+
 test("P1 preferences: defaults, each channel, secrets and what they switch", async () => {
 	expect(await said("mem", "GET", PREFERENCES)).toMatchSnapshot("defaults");
 	const rules = `

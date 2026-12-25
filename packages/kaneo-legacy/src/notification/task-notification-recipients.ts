@@ -16,7 +16,7 @@ export async function getTaskNotificationRecipientIds({
   directUserIds = [],
 }: {
   taskId: string;
-  actorId: string;
+  actorId: string | null;
   directUserIds?: Array<string | null | undefined>;
 }) {
   type UserRow = { userId: string | null };
@@ -25,8 +25,10 @@ export async function getTaskNotificationRecipientIds({
       Effect.all([
         sql<UserRow>`
           SELECT assignee_id AS "userId" FROM task WHERE id = ${taskId}`,
+        // GitHub and Gitea change a task without an actor: NULL here, so that
+        // only its assignee and its followers hear of it.
         sql<UserRow>`SELECT DISTINCT user_id AS "userId"
-          FROM activity WHERE task_id = ${taskId}`,
+          FROM activity WHERE task_id = ${taskId} AND user_id <> ${actorId}`,
         // KFL-339: explicit followers.
         sql<UserRow>`
           SELECT user_id AS "userId" FROM task_follower WHERE task_id = ${taskId}`,
@@ -61,7 +63,7 @@ export function mergeTaskNotificationRecipientIds({
   directUserIds,
   followerIds = [],
 }: {
-  actorId: string;
+  actorId: string | null;
   assigneeId?: string | null;
   participantIds: Array<string | null | undefined>;
   directUserIds: Array<string | null | undefined>;
@@ -77,7 +79,7 @@ export function mergeTaskNotificationRecipientIds({
       (id): id is string => Boolean(id),
     ),
   );
-  recipients.delete(actorId);
+  if (actorId) recipients.delete(actorId);
   return Array.from(recipients);
 }
 
