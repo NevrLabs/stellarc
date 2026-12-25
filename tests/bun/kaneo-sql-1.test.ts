@@ -154,7 +154,7 @@ beforeAll(async () => {
 	resources.push(
 		env({
 			DATABASE_URL: `postgresql://${user}@localhost/postgres?host=${encodeURIComponent(host[0])}`,
-			AUTH_SECRET: process.env.AUTH_SECRET || "kaneo-sql-1-0123456789abcdef0123",
+			AUTH_SECRET: "kaneo-sql-1-0123456789abcdef0123",
 			KANEO_CLIENT_URL: ORIGIN,
 			KANEO_API_URL: "http://localhost",
 			DISABLE_REGISTRATION: "false",
@@ -297,12 +297,7 @@ test("A1 every lookup finds the org of its own resource, and refuses by privileg
 	expect(await comment("?organizationId=org-a")).toBe("404 Resource not found");
 	// A label has an org and no board to ask.
 	const label = (who: string, board: string) =>
-		guarded(
-			who,
-			"GET",
-			`/label-${board}`,
-			organizationAccess.fromLabel("id"),
-		);
+		guarded(who, "GET", `/label-${board}`, organizationAccess.fromLabel("id"));
 	expect(await label("member", "hidden")).toBe("200 org org-a");
 	expect(await label("member", "beta")).toBe(
 		"403 You don't have access to this organization",
@@ -318,9 +313,9 @@ test("A1 every lookup finds the org of its own resource, and refuses by privileg
 		}),
 	).toBe("404 Board not found");
 	// No user, no answer.
-	expect(await guarded("", "GET", "/open", organizationAccess.fromBoard())).toBe(
-		"401 Unauthorized",
-	);
+	expect(
+		await guarded("", "GET", "/open", organizationAccess.fromBoard()),
+	).toBe("401 Unauthorized");
 });
 
 test("A2 a project is looked up in the org that was checked", async () => {
@@ -344,7 +339,47 @@ test("A2 a project is looked up in the org that was checked", async () => {
 	expect(await go("project-beta")).toBe("404 Project not found");
 });
 
-test("A3 access to an org: the membership, the key and what the key is for", async () => {
+test("A7 fixed: the resource that was checked is the one that is changed", async () => {
+	const start = "2026-05-01T00:00:00.000Z";
+	const calls: Array<[string, string, string, (id: string) => object]> = [
+		[
+			"POST",
+			"/time-entry",
+			"taskId",
+			(taskId) => ({ taskId, startTime: start }),
+		],
+		[
+			"POST",
+			"/activity/comment",
+			"taskId",
+			(taskId) => ({ taskId, comment: "x" }),
+		],
+		["POST", "/flag/type", "boardId", (boardId) => ({ boardId, name: "x" })],
+	];
+	const written = async () =>
+		(
+			await pg`SELECT (SELECT count(*) FROM time_entry)::int AS times,
+				(SELECT count(*) FROM activity)::int AS comments, (SELECT count(*) FROM flag_type)::int AS flags`
+		)[0];
+	const before = await written();
+	for (const [method, path, key, body] of calls) {
+		const [mine, theirs] =
+			key === "boardId" ? ["open", "beta"] : ["task-open", "task-beta"];
+		const go = async (query: string, id: string) =>
+			(await ask("member", method, `${path}${query}`, body(id))).status;
+		// The id in the query is mine, the one in the body another org's.
+		expect(await go(`?${key}=${mine}`, theirs), path).toBe(400);
+		expect(await go(`?${key}=${theirs}`, mine), path).toBe(400);
+		expect(await go("", theirs), path).toBe(403);
+		expect(await written()).toEqual(before);
+		expect(await go(`?${key}=${mine}`, mine), path).toBe(200);
+		await pg`DELETE FROM time_entry WHERE start_time = ${start.replace("Z", "")}`;
+		await pg`DELETE FROM activity WHERE content = 'x'`;
+		await pg`DELETE FROM flag_type WHERE name = 'x'`;
+	}
+});
+
+test("A8 access to an org: the membership, the key and what the key is for", async () => {
 	const { validateOrganizationAccess } = await load(
 		"utils/validate-organization-access.ts",
 	);
@@ -536,8 +571,11 @@ test("A5 an API key: only while it is on and has not run out, with every field",
 	expect(await as({})).toBeNull();
 	expect((await ask(null, "GET", "/organization")).status).toBe(401);
 	expect(
-		(await ask(null, "GET", "/organization", undefined, { "x-api-key": "v-old" }))
-			.status,
+		(
+			await ask(null, "GET", "/organization", undefined, {
+				"x-api-key": "v-old",
+			})
+		).status,
 	).toBe(401);
 });
 
@@ -668,7 +706,15 @@ test("A6 the privilege on a board, repo, table and project: grants, teams, basel
 			await has("other", "manage"),
 			await has("other", "b", "org-b"),
 			await has("gone", "manage"),
-		]).toEqual(["manage", "manage", "manage", "none", "none", "manage", "none"]);
+		]).toEqual([
+			"manage",
+			"manage",
+			"manage",
+			"none",
+			"none",
+			"manage",
+			"none",
+		]);
 		// Another org's resource is not asked: this org's own rule applies.
 		expect(await has("member", "b")).toBe("edit");
 	}
@@ -729,15 +775,23 @@ test("B1 teams: the parents, the members with where they come from, and no cycle
 	expect((await get("other", `/team/hierarchy?${query}`)).status).toBe(403);
 	expect((await get("nobody", `/team/hierarchy?${query}`)).status).toBe(403);
 
-	const members = await get("viewer", `/team/parent/effective-members?${query}`);
+	const members = await get(
+		"viewer",
+		`/team/parent/effective-members?${query}`,
+	);
 	expect(members.text).toBe(
 		JSON.stringify([
 			{ userId: "member", viaTeamId: "child", viaTeamName: "Team child" },
 			{ userId: "viewer", viaTeamId: null, viaTeamName: null },
 		]),
 	);
-	expect((await get("other", `/team/parent/effective-members?${query}`)).status).toBe(403);
-	const theirs = await get("member", `/team/beta-team/effective-members?${query}`);
+	expect(
+		(await get("other", `/team/parent/effective-members?${query}`)).status,
+	).toBe(403);
+	const theirs = await get(
+		"member",
+		`/team/beta-team/effective-members?${query}`,
+	);
 	expect([theirs.status, theirs.text]).toEqual([404, "Team not found"]);
 	// Twelve teams down, not thirteen; and a cycle ends.
 	expect((await getEffectiveTeamMembers("up-12")).length).toBe(1);
@@ -906,7 +960,10 @@ test("C1 grants on a resource: read, give, change and take, in the org that was 
 			principalId: "beta-team",
 			privilege: "view",
 		}),
-		await give({ ...user, privilege: "view" }, "/resource-grant/org-a/board/beta"),
+		await give(
+			{ ...user, privilege: "view" },
+			"/resource-grant/org-a/board/beta",
+		),
 		await give(
 			{ ...user, privilege: "view" },
 			"/resource-grant/org-a/table/open",
@@ -1141,9 +1198,7 @@ test("D1 agents: made whole or not at all, listed and removed by the org's admin
 			500,
 		);
 	});
-	expect(
-		await pg`SELECT 1 FROM apikey WHERE id = ${agent.id}`,
-	).toHaveLength(1);
+	expect(await pg`SELECT 1 FROM apikey WHERE id = ${agent.id}`).toHaveLength(1);
 	expect((await ask("admin", "DELETE", `/agent/${agent.id}`)).text).toBe(
 		'{"success":true}',
 	);
@@ -1152,9 +1207,9 @@ test("D1 agents: made whole or not at all, listed and removed by the org's admin
 	expect((await ask("admin", "DELETE", "/agent/old-agent")).status).toBe(200);
 	expect(await people()).toBe(before - 1);
 	expect(
-		(await pg`SELECT id FROM apikey WHERE id IN (${agent.id}, 'old-agent', 'beta-agent', 'no-agent') ORDER BY id`).map(
-			(k) => k.id,
-		),
+		(
+			await pg`SELECT id FROM apikey WHERE id IN (${agent.id}, 'old-agent', 'beta-agent', 'no-agent') ORDER BY id`
+		).map((k) => k.id),
 	).toEqual(["beta-agent", "no-agent"]);
 });
 
@@ -1193,7 +1248,9 @@ test("E1 organizations: whose they are, who is in them, and the default privileg
 	);
 	await pg`UPDATE "user" SET role = 'agent' WHERE id = 'viewer'`;
 	expect(
-		JSON.parse((await get("member", "/organization/org-a/principals")).text).sort(
+		JSON.parse(
+			(await get("member", "/organization/org-a/principals")).text,
+		).sort(
 			(a: { id: string }, b: { id: string }) =>
 				people.indexOf(a.id) - people.indexOf(b.id),
 		),
@@ -1345,8 +1402,11 @@ test("F3 fixed: a banned person's API key opens nothing while the ban lasts", as
 	await pg`UPDATE "user" SET banned = true WHERE id = 'member'`;
 	expect(await works()).toBe(false);
 	expect(
-		(await ask(null, "GET", "/organization", undefined, { "x-api-key": "k-ban" }))
-			.status,
+		(
+			await ask(null, "GET", "/organization", undefined, {
+				"x-api-key": "k-ban",
+			})
+		).status,
 	).toBe(401);
 	await pg`UPDATE "user" SET ban_expires = ${inHours(1)} WHERE id = 'member'`;
 	expect(await works()).toBe(false);
@@ -1648,9 +1708,7 @@ test("I1 the claim mapping: the instance admin's, for teams the IdP keeps", asyn
 				organizationName: "Beta",
 			}),
 		);
-		expect(all.teams).toHaveLength(
-			(await pg`SELECT id FROM team`).length,
-		);
+		expect(all.teams).toHaveLength((await pg`SELECT id FROM team`).length);
 	} finally {
 		restore();
 	}
@@ -1791,7 +1849,10 @@ const github = async (
 ) => {
 	const real = globalThis.fetch;
 	const asked: string[] = [];
-	globalThis.fetch = (async (input: Request | string | URL, init?: RequestInit) => {
+	globalThis.fetch = (async (
+		input: Request | string | URL,
+		init?: RequestInit,
+	) => {
 		const request = new Request(input, init);
 		const url = new URL(request.url);
 		const name = `${request.method} ${url.host}${url.pathname}`;
@@ -1973,7 +2034,10 @@ test("K2 a GitHub user token: renewed in time, kept to its owner, revoked on the
 	});
 	await pg`UPDATE github_user_grant SET refresh_token = 'r-2', scope = 'old', updated_at = ${AT}
 		WHERE user_id = 'member' AND provider_id = 'github-delegation'`;
-	let answer: Record<string, unknown> = { access_token: "t-3", expires_in: 7200 };
+	let answer: Record<string, unknown> = {
+		access_token: "t-3",
+		expires_in: 7200,
+	};
 	const sent: string[] = [];
 	const answers = {
 		[TOKEN]: ({ body }: { body: string }) => {
@@ -2168,7 +2232,11 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 		[`POST api.github.com/app/installations/${id}/access_tokens`]: () => {
 			repos.push(String(id));
 			return Response.json(
-				{ token: `i-${id}`, expires_at: "2099-01-01T00:00:00Z", permissions: {} },
+				{
+					token: `i-${id}`,
+					expires_at: "2099-01-01T00:00:00Z",
+					permissions: {},
+				},
 				{ status: 201 },
 			);
 		},
@@ -2183,7 +2251,8 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 		},
 		async () => {
 			expect(
-				(await get("viewer", `/organization-github/repositories?${query}`)).text,
+				(await get("viewer", `/organization-github/repositories?${query}`))
+					.text,
 			).toBe("[]");
 		},
 	);
@@ -2207,7 +2276,11 @@ test("L1 an org's GitHub installations: seen by its members, linked by who admin
 	] as never);
 });
 
-const installed = async (who: string, installationId: number, state: string) => {
+const installed = async (
+	who: string,
+	installationId: number,
+	state: string,
+) => {
 	const res = await get(
 		who,
 		`/organization-github/install-callback?installation_id=${installationId}&state=${encodeURIComponent(state)}`,
@@ -2232,8 +2305,12 @@ const linkedTo = async (installationId: number) =>
 test("L2 coming back from GitHub links the installation the person administers", async () => {
 	const state = await installState("admin");
 	expect(
-		(await get("viewer", "/organization-github/install-url?organizationId=org-a"))
-			.status,
+		(
+			await get(
+				"viewer",
+				"/organization-github/install-url?organizationId=org-a",
+			)
+		).status,
 	).toBe(403);
 	const answers = {
 		[INSTALLS]: () =>
