@@ -3,7 +3,7 @@ import { App } from "octokit";
 
 config();
 
-let githubAppInstance: App | null = null;
+let current: { app: App; settings: string } | null = null;
 
 // Resolve the GitHub App private key from env in whichever form the host
 // can carry. Orchestrators like Portainer's form-based stack editor strip
@@ -27,29 +27,25 @@ export function resolveGithubPrivateKey(): string {
   return raw;
 }
 
+/** One App for the process. It follows settings that changed: every test file
+ * brings its own. */
 export function getGithubApp(): App | null {
-  if (githubAppInstance) {
-    return githubAppInstance;
-  }
-
+  const appId = process.env.GITHUB_APP_ID;
+  const secret = process.env.GITHUB_WEBHOOK_SECRET;
   const privateKey = resolveGithubPrivateKey();
-  if (
-    !process.env.GITHUB_WEBHOOK_SECRET ||
-    !process.env.GITHUB_APP_ID ||
-    !privateKey
-  ) {
+  if (!secret || !appId || !privateKey) {
     return null;
   }
 
-  githubAppInstance = new App({
-    appId: process.env.GITHUB_APP_ID ?? "",
-    privateKey,
-    webhooks: {
-      secret: process.env.GITHUB_WEBHOOK_SECRET ?? "",
-    },
-  });
+  const settings = JSON.stringify([appId, secret, privateKey]);
+  if (current?.settings !== settings) {
+    current = {
+      app: new App({ appId, privateKey, webhooks: { secret } }),
+      settings,
+    };
+  }
 
-  return githubAppInstance;
+  return current.app;
 }
 
 export async function getInstallationOctokit(installationId: number) {
@@ -58,22 +54,4 @@ export async function getInstallationOctokit(installationId: number) {
     throw new Error("GitHub App not configured");
   }
   return app.getInstallationOctokit(installationId);
-}
-
-export async function getInstallationIdForRepo(
-  owner: string,
-  repo: string,
-): Promise<number> {
-  const app = getGithubApp();
-  if (!app) {
-    throw new Error("GitHub App not configured");
-  }
-
-  const { data: installation } =
-    await app.octokit.rest.apps.getRepoInstallation({
-      owner,
-      repo,
-    });
-
-  return installation.id;
 }

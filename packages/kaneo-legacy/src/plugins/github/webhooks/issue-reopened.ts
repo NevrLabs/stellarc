@@ -1,27 +1,24 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../../database";
-import { externalLinkTable, taskTable } from "../../../database/schema";
 import { publishEvent } from "../../../events";
 import { syncFollowerStatusForIssue } from "../../../repo/controllers/sync-follower-status-for-issue";
-import { updateExternalLink } from "../services/link-manager";
 import {
-  findAllIntegrationsByRepo,
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
+import { findExternalLink, updateExternalLink } from "../services/link-manager";
+import {
+  findIntegrationsForWebhook,
+  findLinkedTask,
   updateTaskStatus,
 } from "../services/task-service";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
-type IssueReopenedPayload = {
+type IssueReopenedPayload = WebhookSource & {
   action: string;
   issue: {
     number: number;
     title: string;
     html_url: string;
     state: string;
-  };
-  repository: {
-    owner: { login: string };
-    name: string;
-    full_name: string;
   };
 };
 
@@ -33,31 +30,28 @@ type IssueReopenedPayload = {
  * then task-level followers (links with no integration) are synced directly.
  */
 export async function handleIssueReopened(payload: IssueReopenedPayload) {
-  const { issue, repository } = payload;
+  const { issue } = payload;
 
   const handledTaskIds: string[] = [];
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   for (const integration of integrations) {
-    const externalLink = await db.query.externalLinkTable.findFirst({
-      where: and(
-        eq(externalLinkTable.integrationId, integration.id),
-        eq(externalLinkTable.resourceType, "issue"),
-        eq(externalLinkTable.externalId, issue.number.toString()),
-      ),
-    });
+    const externalLink = await findExternalLink(
+      integration.id,
+      "issue",
+      issue.number.toString(),
+    );
 
     if (!externalLink) {
       continue;
     }
 
-    const task = await db.query.taskTable.findFirst({
-      where: eq(taskTable.id, externalLink.taskId),
-    });
+    const task = await findLinkedTask(
+      externalLink.taskId,
+      integration.organizationId,
+    );
 
     if (!task) {
       continue;
@@ -73,7 +67,7 @@ export async function handleIssueReopened(payload: IssueReopenedPayload) {
       "to-do",
     );
 
-    const statusResult = await updateTaskStatus(task.id, targetStatus);
+    const statusResult = await updateTaskStatus(task, targetStatus);
     if (
       statusResult.applied &&
       statusResult.before.status !== statusResult.after.status
@@ -102,9 +96,10 @@ export async function handleIssueReopened(payload: IssueReopenedPayload) {
   }
 
   await syncFollowerStatusForIssue({
-    owner: repository.owner.login,
-    repo: repository.name,
+    owner: payload.repository.owner.login,
+    repo: payload.repository.name,
     issueNumber: issue.number,
+    organizationIds: organizations,
     eventType: "issue_reopened",
     fallbackStatus: "to-do",
     alreadyHandledTaskIds: handledTaskIds,

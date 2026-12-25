@@ -1,26 +1,29 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { boardTable, integrationTable } from "../database/schema";
+import { now } from "../../../kaneo/src/rows";
+import { runSql } from "../database/effect-sql";
 import {
   type GitHubConfig,
   validateGitHubConfig,
 } from "../plugins/github/config";
 import { handleGitHubWebhook } from "../plugins/github/webhook-handler";
 import { githubIntegrationSchema } from "../schemas";
+import { requireBoardsEdit } from "../task/board-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
-import { validateOrganizationAccess } from "../utils/validate-organization-access";
 import createGithubIntegration from "./controllers/create-github-integration";
 import deleteGithubIntegration from "./controllers/delete-github-integration";
 import getGithubIntegration from "./controllers/get-github-integration";
 import { importIssues } from "./controllers/import-issues";
 import listUserRepositories from "./controllers/list-user-repositories";
 import verifyGithubInstallation from "./controllers/verify-github-installation";
+import { reachableInstallations } from "./installations";
+import { findGithubIntegration } from "./rows";
 
 const githubAppInfoSchema = v.object({
   appName: v.nullable(v.string()),
@@ -85,7 +88,8 @@ const githubIntegration = new Hono<{
     describeRoute({
       operationId: "listGitHubRepositories",
       tags: ["GitHub"],
-      description: "List all accessible GitHub repositories",
+      description:
+        "List the repositories of the GitHub accounts that your organizations are connected to",
       responses: {
         200: {
           description: "List of repositories",
@@ -98,7 +102,9 @@ const githubIntegration = new Hono<{
       },
     }),
     async (c) => {
-      const repositories = await listUserRepositories();
+      const repositories = await listUserRepositories(
+        await reachableInstallations(c),
+      );
       return c.json(repositories);
     },
   )
@@ -130,6 +136,7 @@ const githubIntegration = new Hono<{
       const verification = await verifyGithubInstallation({
         repositoryOwner,
         repositoryName,
+        reachable: await reachableInstallations(c),
       });
 
       return c.json(verification);
@@ -233,12 +240,7 @@ const githubIntegration = new Hono<{
       const { boardId } = c.req.valid("param");
       const body = c.req.valid("json");
 
-      const row = await db.query.integrationTable.findFirst({
-        where: and(
-          eq(integrationTable.boardId, boardId),
-          eq(integrationTable.type, "github"),
-        ),
-      });
+      const row = await findGithubIntegration(boardId);
 
       if (!row) {
         return c.json({ error: "Integration not found" }, 404);
@@ -265,22 +267,16 @@ const githubIntegration = new Hono<{
         });
       }
 
-      await db
-        .update(integrationTable)
-        .set({
-          config: JSON.stringify(config),
-          isActive:
-            body.isActive !== undefined
-              ? body.isActive
-              : (row.isActive ?? true),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(integrationTable.boardId, boardId),
-            eq(integrationTable.type, "github"),
-          ),
-        );
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql`UPDATE integration
+            SET config = ${JSON.stringify(config)},
+              is_active = ${body.isActive ?? row.isActive ?? true},
+              updated_at = ${now()}
+            WHERE id = ${row.id} AND board_id = ${boardId}`,
+        ),
+      );
 
       const updated = await getGithubIntegration(boardId);
       return c.json(updated, 200);
@@ -332,32 +328,27 @@ const githubIntegration = new Hono<{
       }),
     ),
     async (c, next) => {
-      const userId = c.get("userId");
-      if (!userId) {
-        throw new HTTPException(401, { message: "Unauthorized" });
-      }
-
       const { boardId } = c.req.valid("json");
 
-      const [board] = await db
-        .select({ organizationId: boardTable.organizationId })
-        .from(boardTable)
-        .where(eq(boardTable.id, boardId))
-        .limit(1);
+      const [board] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ organizationId: string }>`
+            SELECT organization_id AS "organizationId" FROM board
+            WHERE id = ${boardId}`,
+        ),
+      );
 
       if (!board) {
         throw new HTTPException(404, { message: "Board not found" });
       }
 
-      const apiKey = c.get("apiKey");
-      const apiKeyId = apiKey?.id;
-
-      await validateOrganizationAccess(userId, board.organizationId, apiKeyId);
-      c.set("organizationId", board.organizationId);
+      await requireBoardsEdit(c, board.organizationId, [boardId], {
+        task: ["create"],
+      });
 
       return next();
     },
-    requireOrganizationPermission({ task: ["create"] }),
     async (c) => {
       const { boardId } = c.req.valid("json");
       const result = await importIssues(boardId);

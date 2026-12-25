@@ -1,9 +1,12 @@
-import { eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { publishProjectTicketUpdates } from "../../project/publish-project-ticket-updates";
+import { TASK, type TaskRow } from "../rows";
+import { findTask } from "./find-task";
 
 /**
  * #226: archive / unarchive a task.
@@ -26,9 +29,7 @@ async function setTaskArchived({
   archived: boolean;
   currentUserId: string;
 }) {
-  const existingTask = await db.query.taskTable.findFirst({
-    where: eq(taskTable.id, id),
-  });
+  const existingTask = await findTask(id);
 
   if (!existingTask) {
     throw new HTTPException(404, { message: "Task not found" });
@@ -42,16 +43,17 @@ async function setTaskArchived({
     return existingTask;
   }
 
-  const now = new Date();
-  const [updatedTask] = await db
-    .update(taskTable)
-    .set(
-      archived
-        ? { archivedAt: now, archivedBy: currentUserId }
-        : { archivedAt: null, archivedBy: null },
-    )
-    .where(eq(taskTable.id, id))
-    .returning();
+  const now = PgTypes.timestamp(new Date());
+  const [updatedTask] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`UPDATE task SET ${sql.update({
+        archived_at: archived ? now : null,
+        archived_by: archived ? currentUserId : null,
+        updated_at: now,
+      })} WHERE id = ${id} RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
 
   if (!updatedTask) {
     throw new HTTPException(500, {

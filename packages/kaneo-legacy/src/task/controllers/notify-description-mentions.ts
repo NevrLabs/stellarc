@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import createNotification from "../../notification/controllers/create-notification";
 import { parseMentionIds } from "../../utils/parse-mentions";
 import ensureTaskFollowers from "./ensure-task-followers";
@@ -9,8 +12,29 @@ type NotifyDescriptionMentionsInput = {
   taskTitle?: string | null;
   actorName?: string | null;
   boardId?: string | null;
-  organizationId?: string | null;
+  organizationId: string;
 };
+
+/** Who is @mentioned, of the members of the organization: a mention follows the
+ * task and is notified of it, which is nothing for somebody outside. */
+export async function findMentionedMembers(
+  content: string | null | undefined,
+  organizationId: string,
+): Promise<string[]> {
+  const mentionedIds = parseMentionIds(content);
+  if (mentionedIds.length === 0) return [];
+  const members = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ userId: string }>`SELECT user_id AS "userId"
+        FROM organization_member
+        WHERE organization_id = ${organizationId}
+          AND user_id IN ${sql.in(mentionedIds)}`,
+    ),
+  );
+  const memberIds = new Set(members.map((member) => member.userId));
+  return mentionedIds.filter((id) => memberIds.has(id));
+}
 
 /**
  * Fire task_mention notifications for everyone @mentioned in a description.
@@ -32,9 +56,9 @@ export async function notifyDescriptionMentions({
   boardId,
   organizationId,
 }: NotifyDescriptionMentionsInput): Promise<string[]> {
-  const mentionedIds = parseMentionIds(description).filter(
-    (id) => id !== actorId,
-  );
+  const mentionedIds = (
+    await findMentionedMembers(description, organizationId)
+  ).filter((id) => id !== actorId);
 
   await ensureTaskFollowers({ taskId, userIds: mentionedIds });
 
@@ -46,7 +70,7 @@ export async function notifyDescriptionMentions({
         taskTitle: taskTitle ?? null,
         mentionerName: actorName ?? null,
         boardId: boardId ?? null,
-        organizationId: organizationId ?? null,
+        organizationId,
       },
       resourceId: taskId,
       resourceType: "task",

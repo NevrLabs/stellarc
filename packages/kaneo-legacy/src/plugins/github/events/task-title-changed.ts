@@ -1,17 +1,17 @@
 import type { PluginContext, TaskTitleChangedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import {
   findExternalLinksByTask,
   updateExternalLink,
 } from "../services/link-manager";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 
 export async function handleTaskTitleChanged(
   event: TaskTitleChangedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -55,15 +55,8 @@ export async function handleTaskTitleChanged(
       }
     }
 
-    let installationId = config.installationId;
-    if (!installationId) {
-      installationId = await getInstallationIdForRepo(
-        repositoryOwner,
-        repositoryName,
-      );
-    }
-
-    const octokit = await githubApp.getInstallationOctokit(installationId);
+    const octokit = await clientForTask(event.taskId, context);
+    if (!octokit) return;
     const issueNumber = Number.parseInt(issueLink.externalId, 10);
 
     await octokit.rest.issues.update({

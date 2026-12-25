@@ -853,6 +853,20 @@ test("N5 a change that nobody here made is news for the assignee and the followe
 	await pg`DELETE FROM activity WHERE task_id = 't2' AND type = 'status_changed' AND id <> 'a7'`;
 });
 
+test("N6 one notification that fails keeps nobody else from hearing", async () => {
+	const { notifyEach } = await load(
+		"notification/controllers/create-notification.ts",
+	);
+	const nobody = ["x1", "x2", "x3", "x4"];
+	const all = notifyEach([...nobody, "u-fol", "u-mem"], { type: "info" });
+	await expect(all).rejects.toThrow();
+	await settled();
+	const rows =
+		await pg`SELECT user_id FROM notification WHERE id NOT LIKE 'n-%' ORDER BY 1`;
+	expect(rows.map((n) => n.user_id)).toEqual(["u-fol", "u-mem"]);
+	await forget();
+});
+
 test("P1 preferences: defaults, each channel, secrets and what they switch", async () => {
 	expect(await said("mem", "GET", PREFERENCES)).toMatchSnapshot("defaults");
 	const rules = `

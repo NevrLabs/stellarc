@@ -1,8 +1,10 @@
 import { type BuiltInRoleName, builtInRoles } from "@kaneo/permissions";
-import { and, eq } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import type { Context, Next } from "hono";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
+import { decided, RoleRow } from "./decided";
 import { isInstanceAdmin } from "./is-instance-admin";
 
 type PermissionMap = Record<string, string[]>;
@@ -65,16 +67,16 @@ async function customRoleStatements(
   organizationId: string,
   role: string,
 ): Promise<Record<string, readonly string[]> | null> {
-  const [row] = await db
-    .select({ permission: schema.organizationRoleTable.permission })
-    .from(schema.organizationRoleTable)
-    .where(
-      and(
-        eq(schema.organizationRoleTable.organizationId, organizationId),
-        eq(schema.organizationRoleTable.role, role),
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ permission: Schema.String }),
+        sql`SELECT permission FROM organization_role
+          WHERE organization_id = ${organizationId} AND role = ${role}
+          LIMIT 1`,
       ),
-    )
-    .limit(1);
+    ),
+  );
 
   if (!row?.permission) return null;
 
@@ -118,16 +120,16 @@ export async function hasOrganizationPermission(
   const userId = c.get("userId");
   if (!userId) return false;
 
-  const [member] = await db
-    .select({ role: schema.organizationMemberTable.role })
-    .from(schema.organizationMemberTable)
-    .where(
-      and(
-        eq(schema.organizationMemberTable.organizationId, organizationId),
-        eq(schema.organizationMemberTable.userId, userId),
+  const [member] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        RoleRow,
+        sql`SELECT role FROM organization_member
+          WHERE organization_id = ${organizationId} AND user_id = ${userId}
+          LIMIT 1`,
       ),
-    )
-    .limit(1);
+    ),
+  );
 
   if (!member?.role) return false;
 

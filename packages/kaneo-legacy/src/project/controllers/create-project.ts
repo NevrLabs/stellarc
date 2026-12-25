@@ -1,7 +1,8 @@
-import { and, eq, sql } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectSlugAliasTable, projectTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { normalizeProjectSlug } from "../../identity/identity";
 import { VALID_PRIORITIES } from "../../task/validate-task-fields";
@@ -80,65 +81,48 @@ async function createProject(input: CreateProjectInput): Promise<string> {
     throw new HTTPException(400, { message: "Invalid project slug" });
   }
 
-  return db.transaction(async (tx) => {
-    const [existingCanonical] = await tx
-      .select({ id: projectTable.id })
-      .from(projectTable)
-      .where(
-        and(
-          eq(projectTable.organizationId, input.organizationId),
-          sql`lower(${projectTable.slug}) = ${requestedSlug}`,
-        ),
-      )
-      .limit(1);
-    if (existingCanonical) {
-      throw new HTTPException(409, {
-        message: "Project slug is already reserved",
-      });
-    }
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [existingCanonical] = yield* sql`SELECT id FROM project
+            WHERE organization_id = ${input.organizationId}
+              AND lower(slug) = ${requestedSlug} LIMIT 1`;
+          const [existingAlias] = yield* sql`SELECT id FROM project_slug_alias
+            WHERE organization_id = ${input.organizationId}
+              AND lower(slug) = ${requestedSlug} LIMIT 1`;
+          if (existingCanonical || existingAlias)
+            return yield* Effect.fail(
+              new HTTPException(409, {
+                message: "Project slug is already reserved",
+              }),
+            );
 
-    const [existingAlias] = await tx
-      .select({ id: projectSlugAliasTable.id })
-      .from(projectSlugAliasTable)
-      .where(
-        and(
-          eq(projectSlugAliasTable.organizationId, input.organizationId),
-          sql`lower(${projectSlugAliasTable.slug}) = ${requestedSlug}`,
-        ),
-      )
-      .limit(1);
-    if (existingAlias) {
-      throw new HTTPException(409, {
-        message: "Project slug is already reserved",
-      });
-    }
-
-    const [created] = await tx
-      .insert(projectTable)
-      .values({
-        organizationId: input.organizationId,
-        name: input.name,
-        summary: input.summary,
-        slug: requestedSlug,
-        status,
-        priority: input.priority ?? null,
-        leadUserId: input.leadUserId,
-        leadTeamId: input.leadTeamId ?? null,
-        icon: input.icon ?? null,
-        color: input.color ?? null,
-        description: input.description ?? null,
-        successCriteria: input.successCriteria ?? null,
-        startDate: input.startDate ?? null,
-        targetDate: input.targetDate ?? null,
-        createdBy: input.createdBy,
-      })
-      .returning({ id: projectTable.id });
-
-    if (!created) {
-      throw new HTTPException(500, { message: "Failed to create project" });
-    }
-    return created.id;
-  });
+          const id = createId();
+          yield* sql`INSERT INTO project ${sql.insert({
+            id,
+            organization_id: input.organizationId,
+            name: input.name,
+            summary: input.summary,
+            slug: requestedSlug,
+            status,
+            priority: input.priority ?? null,
+            lead_user_id: input.leadUserId,
+            lead_team_id: input.leadTeamId ?? null,
+            icon: input.icon ?? null,
+            color: input.color ?? null,
+            description: input.description ?? null,
+            success_criteria: input.successCriteria ?? null,
+            start_date: input.startDate ?? null,
+            target_date: input.targetDate ?? null,
+            created_by: input.createdBy,
+          })}`;
+          return id;
+        }),
+      );
+    }),
+  );
 }
 
 export default async function createProjectController(

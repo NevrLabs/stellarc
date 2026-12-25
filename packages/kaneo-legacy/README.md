@@ -18,6 +18,13 @@ Local edits (keep minimal):
   creates the table, so a fresh database could never boot.
 - `database/effect-sql.ts` runs plain SQL through Effect's client (ADR 0022).
   `time-entry/` uses it; the other directories follow, and Drizzle leaves.
+- `ai/`: the chat is told about, and changes, only boards that the caller may
+  see and edit, and the instance's `AI_API_KEY` goes only to the instance's
+  provider: an organization with a provider address of its own needs its own
+  key. Upstream checked neither.
+- An agent's key stays in its organization on project milestones and in search,
+  and a key with limits needs the scope to write project updates and tables
+  (`utils/require-key-scope.ts`).
 - `mcp/` is removed: upstream's sign-in for tools, where anyone could register
   a program and a code became a session. `/api/mcp` is native
   (`packages/kaneo/src/mcp`) and takes a key or a bearer token in a header. Do not lift
@@ -30,7 +37,27 @@ Local edits (keep minimal):
   Upstream's hook called a function it never imported, so the route could only
   answer 500. Turning it on needs a check that the user is not the last owner
   of an organization.
+- Requests that got more than they may, closed while their queries were
+  converted: a lookup id that differs between query and body is refused; nesting
+  a team takes `team: update`; the instance role is read from the database, not
+  from the session cookie; a banned person's API key does not work; an agent
+  lists its org only while it is a member; and the GitHub install callback links
+  only an installation that the person administers.
 - `flag/`: changing a flag type and resolving a flag ask for edit access to the
   board (`access.ts`), and `GET /flag/mine` leaves out boards that the caller
   may not see. Upstream checked neither. Creating, changing and deleting a flag
   type also take `board: update`, like columns and the other board settings.
+- `plugins/github/` and `github-integration/`: a GitHub installation is used only
+  for an organization that is connected to its account
+  (`services/connections.ts`), and a webhook counts only for organizations
+  connected to the installation it was sent for. Upstream asked neither. The
+  handlers are registered once per App, and an event that GitHub delivers twice
+  at the same moment counts once.
+- `repo/`: a board or task that a request names needs edit access to that board,
+  and an issue lists only tasks that the caller may see (`board-access.ts`).
+  Upstream checked the organization only. A GitHub repository is reached only if
+  its account is connected to the organization, and its name changes only as it
+  did on GitHub.
+- `plugins/gitea/`: a webhook counts for the repositories whose own secret signed
+  it. Mirroring asks public addresses only (`giteaFetch`), as the board
+  integration does.

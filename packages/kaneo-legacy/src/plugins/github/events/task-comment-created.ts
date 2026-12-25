@@ -1,15 +1,15 @@
 import { createGitHubComment } from "../../../repo/controllers/manage-github-repo";
 import type { PluginContext, TaskCommentCreatedEvent } from "../../types";
 import type { GitHubConfig } from "../config";
+import { clientForTask } from "../services/connections";
 import { findExternalLinkByTaskAndType } from "../services/link-manager";
-import { getGithubApp, getInstallationIdForRepo } from "../utils/github-app";
+import { getGithubApp } from "../utils/github-app";
 
 export async function handleTaskCommentCreated(
   event: TaskCommentCreatedEvent,
   context: PluginContext,
 ): Promise<void> {
-  const githubApp = getGithubApp();
-  if (!githubApp) {
+  if (!getGithubApp()) {
     return;
   }
 
@@ -26,11 +26,8 @@ export async function handleTaskCommentCreated(
     return;
   }
 
-  const installationId =
-    config.installationId ??
-    (await getInstallationIdForRepo(repositoryOwner, repositoryName));
-  const installationOctokit =
-    await githubApp.getInstallationOctokit(installationId);
+  const installationOctokit = await clientForTask(event.taskId, context);
+  if (!installationOctokit) return;
 
   await createGitHubComment({
     owner: repositoryOwner,

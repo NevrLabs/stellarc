@@ -1,12 +1,21 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../../database";
-import { repoIssueTable, repoTable, taskTable } from "../../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { now } from "../../../../../kaneo/src/rows";
+import { runSql } from "../../../database/effect-sql";
 import { syncFollowersForIssue } from "../../../repo/controllers/sync-task-from-issue";
+import {
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
+import { findMirroredIssues } from "../services/followers";
 import { findExternalLink, updateExternalLink } from "../services/link-manager";
-import { findAllIntegrationsByRepo } from "../services/task-service";
+import {
+  findIntegrationsForWebhook,
+  findLinkedTask,
+} from "../services/task-service";
 import { formatTaskDescriptionFromIssue } from "../utils/format";
 
-type IssueEditedPayload = {
+type IssueEditedPayload = WebhookSource & {
   action: string;
   issue: {
     number: number;
@@ -22,15 +31,10 @@ type IssueEditedPayload = {
       from: string;
     };
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-    full_name: string;
-  };
 };
 
 export async function handleIssueEdited(payload: IssueEditedPayload) {
-  const { issue, repository, changes } = payload;
+  const { issue, changes } = payload;
 
   if (!changes?.title && !changes?.body) {
     console.log(
@@ -39,19 +43,13 @@ export async function handleIssueEdited(payload: IssueEditedPayload) {
     return;
   }
 
-  const [mirroredIssue] = await db
-    .select({ id: repoIssueTable.id })
-    .from(repoIssueTable)
-    .innerJoin(repoTable, eq(repoIssueTable.repoId, repoTable.id))
-    .where(
-      and(
-        eq(repoTable.owner, repository.owner.login),
-        eq(repoTable.name, repository.name),
-        eq(repoIssueTable.number, issue.number),
-      ),
-    )
-    .limit(1);
-  if (mirroredIssue) {
+  const organizations = await organizationsOfWebhook(payload);
+  const mirroredIssues = await findMirroredIssues(
+    payload,
+    organizations,
+    issue.number,
+  );
+  for (const mirroredIssue of mirroredIssues) {
     await syncFollowersForIssue({
       repoIssueId: mirroredIssue.id,
       title: issue.title,
@@ -59,10 +57,7 @@ export async function handleIssueEdited(payload: IssueEditedPayload) {
     });
   }
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   for (const integration of integrations) {
     const externalLink = await findExternalLink(
@@ -75,9 +70,10 @@ export async function handleIssueEdited(payload: IssueEditedPayload) {
       continue;
     }
 
-    const task = await db.query.taskTable.findFirst({
-      where: eq(taskTable.id, externalLink.taskId),
-    });
+    const task = await findLinkedTask(
+      externalLink.taskId,
+      integration.organizationId,
+    );
 
     if (!task) {
       console.error(`Task ${externalLink.taskId} not found`);
@@ -88,7 +84,7 @@ export async function handleIssueEdited(payload: IssueEditedPayload) {
       ? JSON.parse(externalLink.metadata)
       : {};
 
-    const updateData: Record<string, unknown> = {};
+    const updateData: { title?: string; description?: string } = {};
     const updatedMetadata = { ...metadata };
 
     if (!updatedMetadata.lastSync) {
@@ -171,10 +167,19 @@ export async function handleIssueEdited(payload: IssueEditedPayload) {
     }
 
     if (Object.keys(updateData).length > 0) {
-      await db
-        .update(taskTable)
-        .set(updateData)
-        .where(eq(taskTable.id, task.id));
+      // Only while the task is on the board that it was found on.
+      const [updated] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) =>
+            sql`UPDATE task SET ${sql.update({
+              ...updateData,
+              updated_at: now(),
+            })} WHERE id = ${task.id} AND board_id = ${task.boardId}
+            RETURNING id`,
+        ),
+      );
+      if (!updated) continue;
 
       await updateExternalLink(externalLink.id, {
         title: issue.title,

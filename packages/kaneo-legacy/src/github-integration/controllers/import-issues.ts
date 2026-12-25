@@ -1,16 +1,14 @@
-import { and, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  activityTable,
-  boardTable,
-  integrationTable,
-  labelTable,
-  taskTable,
-} from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import type { GitHubConfig } from "../../plugins/github/config";
+import { installationClient } from "../../plugins/github/services/connections";
+import { createTaskOfIssue } from "../../plugins/github/services/issue-task";
 import {
-  createExternalLink,
+  createExternalLinkOnce,
   findExternalLink,
 } from "../../plugins/github/services/link-manager";
 import { findTaskByNumber } from "../../plugins/github/services/task-service";
@@ -20,8 +18,11 @@ import {
   extractIssueStatus,
 } from "../../plugins/github/utils/extract-priority";
 import { formatTaskDescriptionFromIssue } from "../../plugins/github/utils/format";
-import { getInstallationOctokit } from "../../plugins/github/utils/github-app";
-import { claimTaskNumber } from "../../task/controllers/claim-task-numbers";
+import { decided } from "../../utils/decided";
+import { notConnected } from "../installations";
+import { findGithubIntegration } from "../rows";
+
+type Client = NonNullable<Awaited<ReturnType<typeof installationClient>>>;
 
 type ImportResult = {
   imported: number;
@@ -65,20 +66,21 @@ export async function importIssues(boardId: string): Promise<ImportResult> {
   let updated = 0;
   let skipped = 0;
 
-  const project = await db.query.boardTable.findFirst({
-    where: eq(boardTable.id, boardId),
-  });
+  const [project] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        Schema.Struct({ organizationId: Schema.String, slug: Schema.String }),
+        sql`SELECT organization_id AS "organizationId", slug FROM board
+          WHERE id = ${boardId}`,
+      ),
+    ),
+  );
 
   if (!project) {
     throw new HTTPException(404, { message: "Board not found" });
   }
 
-  const integration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "github"),
-    ),
-  });
+  const integration = await findGithubIntegration(boardId);
 
   if (!integration) {
     throw new HTTPException(404, { message: "GitHub integration not found" });
@@ -92,13 +94,10 @@ export async function importIssues(boardId: string): Promise<ImportResult> {
 
   const config = JSON.parse(integration.config) as GitHubConfig;
 
-  if (!config.installationId) {
-    throw new HTTPException(400, {
-      message: "GitHub installation ID not configured",
-    });
+  const octokit = await installationClient(project.organizationId, config);
+  if (!octokit) {
+    throw notConnected(config.repositoryOwner);
   }
-
-  const octokit = await getInstallationOctokit(config.installationId);
 
   const allIssues: GitHubIssue[] = [];
   let page = 1;
@@ -201,7 +200,7 @@ async function importSingleIssue(
   boardId: string,
   workspaceId: string,
   config: GitHubConfig,
-  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  octokit: Client,
 ): Promise<"imported" | "updated" | "skipped"> {
   const existingLink = await findExternalLink(
     integrationId,
@@ -213,18 +212,24 @@ async function importSingleIssue(
   const status = extractIssueStatus(issue.labels);
 
   if (existingLink) {
-    const updateData: Record<string, unknown> = {
-      title: issue.title,
-      description: formatTaskDescriptionFromIssue(issue.body),
-    };
-
-    if (priority) updateData.priority = priority;
-    if (status) updateData.status = status;
-
-    await db
-      .update(taskTable)
-      .set(updateData)
-      .where(eq(taskTable.id, existingLink.taskId));
+    // Only while the task is in the organization of the board: it keeps its
+    // link when it moves away.
+    const [updated] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) =>
+          sql`UPDATE task SET ${sql.update({
+            title: issue.title,
+            description: formatTaskDescriptionFromIssue(issue.body),
+            ...(priority && { priority }),
+            ...(status && { status }),
+            updated_at: now(),
+          })} WHERE id = ${existingLink.taskId} AND board_id IN (
+              SELECT id FROM board WHERE organization_id = ${workspaceId})
+          RETURNING id`,
+      ),
+    );
+    if (!updated) return "skipped";
 
     await importLabelsForTask(issue.labels, existingLink.taskId, workspaceId);
 
@@ -238,40 +243,29 @@ async function importSingleIssue(
     return "updated";
   }
 
-  const nextTaskNumber = await claimTaskNumber(boardId);
-
-  const taskValues: typeof taskTable.$inferInsert = {
+  const createdTask = await createTaskOfIssue({
     boardId,
-    userId: null,
     title: issue.title,
     description: formatTaskDescriptionFromIssue(issue.body),
     status: status || "to-do",
-    priority: priority || null,
-    number: nextTaskNumber,
-  };
-
-  const [createdTask] = await db
-    .insert(taskTable)
-    .values(taskValues)
-    .returning();
-
-  if (!createdTask) {
-    throw new Error("Failed to create task");
-  }
-
-  await createExternalLink({
-    taskId: createdTask.id,
-    integrationId,
-    resourceType: "issue",
-    externalId: issue.number.toString(),
-    url: issue.html_url,
-    title: issue.title,
-    metadata: {
-      state: issue.state,
-      createdFrom: "github-import",
-      author: issue.user?.login,
+    inColumn: false,
+    priority,
+    link: {
+      integrationId,
+      resourceType: "issue",
+      externalId: issue.number.toString(),
+      url: issue.html_url,
+      title: issue.title,
+      metadata: {
+        state: issue.state,
+        createdFrom: "github-import",
+        author: issue.user?.login,
+      },
     },
   });
+
+  // A webhook, or another import, was faster.
+  if (!createdTask) return "skipped";
 
   await importLabelsForTask(issue.labels, createdTask.id, workspaceId);
 
@@ -303,40 +297,25 @@ async function importLabelsForTask(
     ) as Array<{ name: string; color: string }>;
 
   for (const labelData of nonSystemLabels) {
-    const existingLabelOnTask = await db.query.labelTable.findFirst({
-      where: and(
-        eq(labelTable.taskId, taskId),
-        eq(labelTable.name, labelData.name),
-      ),
-    });
-
-    if (existingLabelOnTask) {
-      continue;
-    }
-
-    const existingWorkspaceLabel = await db.query.labelTable.findFirst({
-      where: and(
-        eq(labelTable.organizationId, workspaceId),
-        eq(labelTable.name, labelData.name),
-      ),
-    });
-
-    const colorToUse = existingWorkspaceLabel?.color || labelData.color;
-
-    await db
-      .insert(labelTable)
-      .values({
-        name: labelData.name,
-        color: colorToUse,
-        taskId,
-        organizationId: workspaceId,
+    await runSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient;
+        const [onTask] = yield* sql`SELECT id FROM label
+          WHERE task_id = ${taskId} AND name = ${labelData.name} LIMIT 1`;
+        if (onTask) return;
+        const [known] = yield* sql<{ color: string }>`SELECT color FROM label
+          WHERE organization_id = ${workspaceId} AND name = ${labelData.name}
+          LIMIT 1`;
         // #147: labels that arrive with an imported issue are repo-owned.
         // Labels created inside Kaneo keep the column default ("kaneo").
-        source: "repo",
-      })
-      .onConflictDoNothing({
-        target: [labelTable.taskId, labelTable.name],
-      });
+        yield* sql`INSERT INTO label
+            (id, name, color, task_id, organization_id, source)
+          VALUES (${createId()}, ${labelData.name},
+            ${known?.color || labelData.color}, ${taskId}, ${workspaceId},
+            'repo')
+          ON CONFLICT (task_id, name) DO NOTHING`;
+      }),
+    );
   }
 }
 
@@ -344,7 +323,7 @@ async function importCommentsForTask(
   issueNumber: number,
   taskId: string,
   config: GitHubConfig,
-  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  octokit: Client,
 ): Promise<void> {
   const allComments: GitHubComment[] = [];
   let page = 1;
@@ -367,15 +346,17 @@ async function importCommentsForTask(
     page++;
   }
 
-  const existingActivities = await db.query.activityTable.findMany({
-    where: and(
-      eq(activityTable.taskId, taskId),
-      eq(activityTable.externalSource, "github"),
+  const existingActivities = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ externalUrl: string | null }>`
+        SELECT external_url AS "externalUrl" FROM activity
+        WHERE task_id = ${taskId} AND external_source = 'github'`,
     ),
-  });
+  );
 
   const existingExternalUrls = new Set(
-    existingActivities.filter((a) => a.externalUrl).map((a) => a.externalUrl),
+    existingActivities.map((a) => a.externalUrl),
   );
 
   for (const comment of allComments) {
@@ -388,24 +369,18 @@ async function importCommentsForTask(
       continue;
     }
 
-    await db
-      .insert(activityTable)
-      .values({
-        taskId,
-        type: "comment",
-        content: comment.body,
-        externalUserName: comment.user?.login ?? "Unknown",
-        externalUserAvatar: comment.user?.avatar_url ?? null,
-        externalSource: "github",
-        externalUrl: comment.html_url,
-      })
-      .onConflictDoNothing({
-        target: [
-          activityTable.taskId,
-          activityTable.externalSource,
-          activityTable.externalUrl,
-        ],
-      });
+    await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`INSERT INTO activity (id, task_id, type, content,
+            external_user_name, external_user_avatar, external_source,
+            external_url)
+          VALUES (${createId()}, ${taskId}, 'comment', ${comment.body},
+            ${comment.user?.login ?? "Unknown"},
+            ${comment.user?.avatar_url ?? null}, 'github', ${comment.html_url})
+          ON CONFLICT (task_id, external_source, external_url) DO NOTHING`,
+      ),
+    );
   }
 }
 
@@ -434,17 +409,7 @@ async function linkPullRequestToTask(
     return;
   }
 
-  const existingLink = await findExternalLink(
-    integrationId,
-    "pull_request",
-    pr.number.toString(),
-  );
-
-  if (existingLink) {
-    return;
-  }
-
-  await createExternalLink({
+  await createExternalLinkOnce({
     taskId: task.id,
     integrationId,
     resourceType: "pull_request",

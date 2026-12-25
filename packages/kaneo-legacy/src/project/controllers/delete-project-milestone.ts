@@ -1,10 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  projectMilestoneTable,
-  projectTicketTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 
 /**
@@ -18,40 +15,27 @@ async function deleteProjectMilestone(
   projectId: string,
   milestoneId: string,
 ) {
-  await db.transaction(async (tx) => {
-    const [milestone] = await tx
-      .select({ id: projectMilestoneTable.id })
-      .from(projectMilestoneTable)
-      .where(
-        and(
-          eq(projectMilestoneTable.projectId, projectId),
-          eq(projectMilestoneTable.id, milestoneId),
-        ),
-      )
-      .limit(1);
-    if (!milestone) {
-      throw new HTTPException(404, { message: "Project not found" });
-    }
+  await runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [milestone] = yield* sql`SELECT id FROM project_milestone
+            WHERE project_id = ${projectId} AND id = ${milestoneId} LIMIT 1`;
+          if (!milestone)
+            return yield* Effect.fail(
+              new HTTPException(404, { message: "Project not found" }),
+            );
 
-    await tx
-      .update(projectTicketTable)
-      .set({ projectMilestoneId: null })
-      .where(
-        and(
-          eq(projectTicketTable.projectId, projectId),
-          eq(projectTicketTable.projectMilestoneId, milestoneId),
-        ),
+          yield* sql`UPDATE project_ticket SET project_milestone_id = NULL
+            WHERE project_id = ${projectId}
+              AND project_milestone_id = ${milestoneId}`;
+          yield* sql`DELETE FROM project_milestone
+            WHERE project_id = ${projectId} AND id = ${milestoneId}`;
+        }),
       );
-
-    await tx
-      .delete(projectMilestoneTable)
-      .where(
-        and(
-          eq(projectMilestoneTable.projectId, projectId),
-          eq(projectMilestoneTable.id, milestoneId),
-        ),
-      );
-  });
+    }),
+  );
 
   await publishEvent("project.updated", { organizationId, projectId });
   return { ok: true };

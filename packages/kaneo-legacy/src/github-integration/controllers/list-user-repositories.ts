@@ -1,7 +1,8 @@
 import { HTTPException } from "hono/http-exception";
 import { getGithubApp } from "../../plugins/github/utils/github-app";
+import type { Reachable } from "../installations";
 
-async function listUserRepositories() {
+async function listUserRepositories(reachable: Reachable) {
   const githubApp = getGithubApp();
 
   if (!githubApp) {
@@ -11,8 +12,10 @@ async function listUserRepositories() {
   }
 
   try {
-    const { data: installations } =
-      await githubApp.octokit.rest.apps.listInstallations();
+    const { data: all } = await githubApp.octokit.rest.apps.listInstallations();
+    const installations = all.filter(({ id, account }) =>
+      reachable(id, account?.id),
+    );
 
     const allRepositories = [];
     const installationsWithRepos = [];

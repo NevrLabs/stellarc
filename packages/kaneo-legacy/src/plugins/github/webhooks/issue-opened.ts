@@ -1,11 +1,12 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../../database";
-import { boardTable, columnTable, taskTable } from "../../../database/schema";
-import { claimTaskNumber } from "../../../task/controllers/claim-task-numbers";
 import { getTaskUrl } from "../../../utils/task-url";
 import type { GitHubConfig } from "../config";
-import { createExternalLink, findExternalLink } from "../services/link-manager";
-import { findAllIntegrationsByRepo } from "../services/task-service";
+import {
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
+import { createTaskOfIssue } from "../services/issue-task";
+import { findExternalLink } from "../services/link-manager";
+import { findIntegrationsForWebhook } from "../services/task-service";
 import {
   extractIssuePriority,
   extractIssueStatus,
@@ -15,7 +16,7 @@ import { getGithubApp } from "../utils/github-app";
 import { addLabelsToIssue } from "../utils/labels";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
-type IssueOpenedPayload = {
+type IssueOpenedPayload = WebhookSource & {
   action: string;
   issue: {
     number: number;
@@ -25,11 +26,6 @@ type IssueOpenedPayload = {
     labels?: Array<string | { name?: string }>;
     user: { login: string } | null;
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-    full_name: string;
-  };
 };
 
 export async function handleIssueOpened(payload: IssueOpenedPayload) {
@@ -38,7 +34,7 @@ export async function handleIssueOpened(payload: IssueOpenedPayload) {
     return;
   }
 
-  const { issue, repository } = payload;
+  const { issue, repository, installation } = payload;
 
   const appName = process.env.GITHUB_APP_NAME;
   if (appName && issue.user?.login === `${appName}[bot]`) {
@@ -48,12 +44,10 @@ export async function handleIssueOpened(payload: IssueOpenedPayload) {
     return;
   }
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
-  if (integrations.length === 0) {
+  if (!installation || integrations.length === 0) {
     return;
   }
 
@@ -77,88 +71,49 @@ export async function handleIssueOpened(payload: IssueOpenedPayload) {
       continue;
     }
 
-    const nextTaskNumber = await claimTaskNumber(boardId);
-
-    const resolvedStatus = await resolveTargetStatus(
+    const targetStatus = await resolveTargetStatus(
       boardId,
       "issue_opened",
       status || "to-do",
     );
 
-    const targetStatus = resolvedStatus;
-    const targetColumn = await db.query.columnTable.findFirst({
-      where: and(
-        eq(columnTable.boardId, boardId),
-        eq(columnTable.slug, targetStatus),
-      ),
-    });
-
-    const taskValues: typeof taskTable.$inferInsert = {
+    const createdTask = await createTaskOfIssue({
       boardId,
-      userId: null,
       title: issue.title,
       description: formatTaskDescriptionFromIssue(issue.body),
       status: targetStatus,
-      columnId: targetColumn?.id ?? null,
-      priority: null,
-      number: nextTaskNumber,
-    };
-
-    if (priority) taskValues.priority = priority;
-
-    const [createdTask] = await db
-      .insert(taskTable)
-      .values(taskValues)
-      .returning();
-
-    if (!createdTask) {
-      console.error("Failed to create task from GitHub issue");
-      continue;
-    }
-
-    await createExternalLink({
-      taskId: createdTask.id,
-      integrationId: integration.id,
-      resourceType: "issue",
-      externalId: issue.number.toString(),
-      url: issue.html_url,
-      title: issue.title,
-      metadata: {
-        state: "open",
-        createdFrom: "github",
-        author: issue.user?.login,
+      inColumn: true,
+      priority,
+      link: {
+        integrationId: integration.id,
+        resourceType: "issue",
+        externalId: issue.number.toString(),
+        url: issue.html_url,
+        title: issue.title,
+        metadata: {
+          state: "open",
+          createdFrom: "github",
+          author: issue.user?.login,
+        },
       },
     });
 
-    const project = await db.query.boardTable.findFirst({
-      where: eq(boardTable.id, boardId),
-    });
-
-    if (!project) {
-      console.error("Project not found for task linking comment");
+    if (!createdTask) {
+      console.log(`Issue #${issue.number} was linked meanwhile, skipping`);
       continue;
     }
 
     const taskUrl = getTaskUrl(
       process.env.KANEO_CLIENT_URL || "http://localhost:5173",
-      project.organizationId,
+      integration.organizationId,
       boardId,
       createdTask.id,
     );
-    const taskIdentifier = `${project.slug.toUpperCase()}-${createdTask.number}`;
+    const taskIdentifier = `${integration.boardSlug.toUpperCase()}-${createdTask.number}`;
 
     try {
-      let installationId = config.installationId;
-      if (!installationId) {
-        const { data: installation } =
-          await githubApp.octokit.rest.apps.getRepoInstallation({
-            owner: repository.owner.login,
-            repo: repository.name,
-          });
-        installationId = installation.id;
-      }
-
-      const octokit = await githubApp.getInstallationOctokit(installationId);
+      // The one that the webhook proves, to which this organization is connected.
+      const octokit = await githubApp.getInstallationOctokit(installation.id);
 
       const existingLabels =
         issue.labels

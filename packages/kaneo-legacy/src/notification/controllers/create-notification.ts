@@ -107,18 +107,25 @@ async function createNotification({
 }
 
 /** Tells several people the same, a few at a time: each is asked for, and all of
- * a busy task's followers at once would use up the connection pool. */
+ * a busy task's followers at once would use up the connection pool. One that
+ * fails keeps nobody else from hearing it, and is thrown when all are told. */
 export async function notifyEach(
   userIds: string[],
   notification: Omit<Parameters<typeof createNotification>[0], "userId">,
 ) {
   const waiting = [...userIds];
+  const failures: unknown[] = [];
   const tellNext = async () => {
     for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
-      await createNotification({ ...notification, userId: id });
+      try {
+        await createNotification({ ...notification, userId: id });
+      } catch (error) {
+        failures.push(error);
+      }
     }
   };
   await Promise.all([tellNext(), tellNext(), tellNext(), tellNext()]);
+  if (failures.length > 0) throw failures[0];
 }
 
 export default createNotification;

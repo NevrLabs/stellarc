@@ -1,20 +1,26 @@
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../../database";
+import { runSql } from "../../../database/effect-sql";
 import { publishEvent } from "../../../events";
 import { requireResourcePrivilege } from "../../../resource-access";
-import {
-  type ProjectResourceRelationship,
-  type ProjectResourceType,
-  safeSummaryFor,
+import type {
+  ProjectResourceRelationship,
+  ProjectResourceType,
 } from "../../project-resource-projection";
 import {
   assertProjectPrivilege,
-  findResourceByType,
+  findResources,
   isUniqueViolation,
-  LINK_TABLE,
+  type LinkRow,
+  linkColumns,
+  linkIdColumn,
+  linkTable,
   normalizeNullable,
-  RESOURCE_ID_COLUMN,
   resourceNotFound,
+  toLink,
 } from "./shared";
 
 export type CreateProjectResourceLinkInput = {
@@ -44,10 +50,10 @@ async function createProjectResourceLink(
     "edit",
   );
 
-  const resource = await findResourceByType(
+  const [resource] = await findResources(
     input.organizationId,
     input.resourceType,
-    input.resourceId,
+    [input.resourceId],
   );
   if (!resource) throw resourceNotFound();
 
@@ -60,25 +66,22 @@ async function createProjectResourceLink(
   });
   if (!canView) throw resourceNotFound();
 
-  const table = LINK_TABLE[input.resourceType];
-  const idColumn = RESOURCE_ID_COLUMN[input.resourceType];
-
-  let link: (typeof table)["$inferSelect"] | undefined;
+  let link: LinkRow | undefined;
   try {
-    const [inserted] = await db
-      .insert(table)
-      .values({
-        organizationId: input.organizationId,
-        projectId: input.projectId,
-        [idColumn]: input.resourceId,
-        relationship: input.relationship,
-        label: normalizeNullable(input.label),
-        note: normalizeNullable(input.note),
-        rank: input.rank ?? 0,
-        createdBy: input.userId,
-      })
-      .returning();
-    link = inserted;
+    [link] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<LinkRow>`INSERT INTO ${sql(linkTable(input.resourceType))}
+          (id, organization_id, project_id,
+            ${sql(linkIdColumn(input.resourceType))}, relationship, label, note,
+            rank, created_by)
+          VALUES (${createId()}, ${input.organizationId}, ${input.projectId},
+            ${input.resourceId}, ${input.relationship},
+            ${normalizeNullable(input.label)}, ${normalizeNullable(input.note)},
+            ${PgTypes.int4(input.rank ?? 0)}, ${input.userId})
+          RETURNING ${sql.literal(linkColumns(input.resourceType))}`,
+      ),
+    );
   } catch (error) {
     if (isUniqueViolation(error)) {
       throw new HTTPException(409, { message: "Resource already linked" });
@@ -93,19 +96,7 @@ async function createProjectResourceLink(
     projectId: input.projectId,
   });
 
-  return {
-    id: link.id,
-    projectId: link.projectId,
-    resourceType: input.resourceType,
-    resourceId: input.resourceId,
-    relationship: link.relationship as ProjectResourceRelationship,
-    label: link.label,
-    note: link.note,
-    rank: link.rank,
-    createdBy: link.createdBy,
-    createdAt: link.createdAt,
-    resource: safeSummaryFor(input.resourceType, resource),
-  };
+  return toLink(input.resourceType, link, resource);
 }
 
 export default createProjectResourceLink;

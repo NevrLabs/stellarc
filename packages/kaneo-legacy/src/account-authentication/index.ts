@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import db from "../database";
-import { accountTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 
 const PROVIDER_LABELS: Record<string, string> = {
   credential: "Email and password",
@@ -40,15 +40,19 @@ const accountAuthentication = new Hono<{
     responses: { 200: { description: "Linked sign-in identities" } },
   }),
   async (c) => {
-    const accounts = await db
-      .select({
-        id: accountTable.id,
-        providerId: accountTable.providerId,
-        accountId: accountTable.accountId,
-        createdAt: accountTable.createdAt,
-      })
-      .from(accountTable)
-      .where(eq(accountTable.userId, c.get("userId")));
+    const accounts = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{
+          id: string;
+          providerId: string;
+          accountId: string;
+          createdAt: Date;
+        }>`SELECT id, provider_id AS "providerId", account_id AS "accountId",
+            created_at AS "createdAt"
+          FROM account WHERE user_id = ${c.get("userId")}`,
+      ),
+    );
 
     return c.json({
       identities: accounts.map((account) => ({

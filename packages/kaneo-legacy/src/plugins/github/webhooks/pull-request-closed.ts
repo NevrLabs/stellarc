@@ -1,17 +1,21 @@
-import { and, eq } from "drizzle-orm";
-import db from "../../../database";
-import { externalLinkTable } from "../../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../../database/effect-sql";
 import { publishEvent } from "../../../events";
 import type { GitHubConfig } from "../config";
-import { updateExternalLink } from "../services/link-manager";
 import {
-  findAllIntegrationsByRepo,
-  findTaskById,
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
+import { findExternalLink, updateExternalLink } from "../services/link-manager";
+import {
+  findIntegrationsForWebhook,
+  findLinkedTask,
   updateTaskStatus,
 } from "../services/task-service";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
-type PRClosedPayload = {
+type PRClosedPayload = WebhookSource & {
   action: string;
   pull_request: {
     number: number;
@@ -24,36 +28,31 @@ type PRClosedPayload = {
       ref: string;
     };
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-  };
 };
 
 export async function handlePullRequestClosed(payload: PRClosedPayload) {
-  const { pull_request, repository } = payload;
+  const { pull_request } = payload;
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   for (const integration of integrations) {
     const config = JSON.parse(integration.config) as GitHubConfig;
 
-    const externalLink = await db.query.externalLinkTable.findFirst({
-      where: and(
-        eq(externalLinkTable.integrationId, integration.id),
-        eq(externalLinkTable.resourceType, "pull_request"),
-        eq(externalLinkTable.externalId, pull_request.number.toString()),
-      ),
-    });
+    const externalLink = await findExternalLink(
+      integration.id,
+      "pull_request",
+      pull_request.number.toString(),
+    );
 
     if (!externalLink) {
       continue;
     }
 
-    const task = await findTaskById(externalLink.taskId);
+    const task = await findLinkedTask(
+      externalLink.taskId,
+      integration.organizationId,
+    );
 
     if (!task) {
       continue;
@@ -73,12 +72,14 @@ export async function handlePullRequestClosed(payload: PRClosedPayload) {
     });
 
     if (pull_request.merged) {
-      const allTaskPRs = await db.query.externalLinkTable.findMany({
-        where: and(
-          eq(externalLinkTable.taskId, task.id),
-          eq(externalLinkTable.resourceType, "pull_request"),
+      const allTaskPRs = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string; metadata: string | null }>`
+            SELECT id, metadata FROM external_link
+            WHERE task_id = ${task.id} AND resource_type = 'pull_request'`,
         ),
-      });
+      );
 
       const hasOpenPRs = allTaskPRs.some((pr) => {
         if (pr.id === externalLink.id) return false;
@@ -92,7 +93,7 @@ export async function handlePullRequestClosed(payload: PRClosedPayload) {
           "pr_merged",
           config.statusTransitions?.onPRMerge || "done",
         );
-        const statusResult = await updateTaskStatus(task.id, targetStatus);
+        const statusResult = await updateTaskStatus(task, targetStatus);
         if (
           statusResult.applied &&
           statusResult.before.status !== statusResult.after.status

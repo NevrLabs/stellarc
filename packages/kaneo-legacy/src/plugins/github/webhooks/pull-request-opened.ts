@@ -1,8 +1,12 @@
 import { publishEvent } from "../../../events";
 import type { GitHubConfig } from "../config";
-import { createExternalLink, findExternalLink } from "../services/link-manager";
 import {
-  findAllIntegrationsByRepo,
+  organizationsOfWebhook,
+  type WebhookSource,
+} from "../services/connections";
+import { createExternalLinkOnce } from "../services/link-manager";
+import {
+  findIntegrationsForWebhook,
   findTaskByNumber,
   isTaskInFinalState,
   updateTaskStatus,
@@ -10,7 +14,7 @@ import {
 import { extractTaskNumber } from "../utils/branch-matcher";
 import { resolveTargetStatus } from "../utils/resolve-column";
 
-type PROpenedPayload = {
+type PROpenedPayload = WebhookSource & {
   action: string;
   pull_request: {
     number: number;
@@ -25,27 +29,17 @@ type PROpenedPayload = {
     };
     user: { login: string } | null;
   };
-  repository: {
-    owner: { login: string };
-    name: string;
-  };
 };
 
 export async function handlePullRequestOpened(payload: PROpenedPayload) {
-  const { pull_request, repository } = payload;
+  const { pull_request } = payload;
 
-  const integrations = await findAllIntegrationsByRepo(
-    repository.owner.login,
-    repository.name,
-  );
+  const organizations = await organizationsOfWebhook(payload);
+  const integrations = await findIntegrationsForWebhook(payload, organizations);
 
   for (const integration of integrations) {
-    if (!integration.board) {
-      continue;
-    }
-
     const config = JSON.parse(integration.config) as GitHubConfig;
-    const boardSlug = integration.board.slug;
+    const boardSlug = integration.boardSlug;
     const branchName = pull_request.head.ref;
 
     const taskNumber = extractTaskNumber(
@@ -66,17 +60,7 @@ export async function handlePullRequestOpened(payload: PROpenedPayload) {
       continue;
     }
 
-    const existingLink = await findExternalLink(
-      integration.id,
-      "pull_request",
-      pull_request.number.toString(),
-    );
-
-    if (existingLink) {
-      continue;
-    }
-
-    await createExternalLink({
+    const linked = await createExternalLinkOnce({
       taskId: task.id,
       integrationId: integration.id,
       resourceType: "pull_request",
@@ -92,6 +76,10 @@ export async function handlePullRequestOpened(payload: PROpenedPayload) {
       },
     });
 
+    if (!linked) {
+      continue;
+    }
+
     const targetStatus = await resolveTargetStatus(
       integration.boardId,
       "pr_opened",
@@ -101,7 +89,7 @@ export async function handlePullRequestOpened(payload: PROpenedPayload) {
     const isTaskFinal = await isTaskInFinalState(task);
 
     if (task.status !== targetStatus && !isTaskFinal) {
-      const statusResult = await updateTaskStatus(task.id, targetStatus);
+      const statusResult = await updateTaskStatus(task, targetStatus);
       if (
         statusResult.applied &&
         statusResult.before.status !== statusResult.after.status

@@ -1,5 +1,13 @@
-import { eq } from "drizzle-orm";
-import db, { schema } from "../../database";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
+
+type OrganizationRow = {
+  id: string;
+  name: string;
+  slug: string;
+  logo: string | null;
+};
 
 /**
  * Organizations the authenticated principal can access.
@@ -10,7 +18,8 @@ import db, { schema } from "../../database";
  * organization id that every other org-scoped tool requires.
  *
  * Scoping rules mirror validateOrganizationAccess:
- * - an agent key carries `metadata.organizationId` and sees ONLY that org
+ * - an agent key carries `metadata.organizationId` and sees ONLY that org,
+ *   while the agent is a member of it
  * - otherwise the key acts as its owning user: membership list
  */
 export default async function listOrganizations(
@@ -19,34 +28,30 @@ export default async function listOrganizations(
 ) {
   const agentOrganizationId = parseAgentOrganizationId(apiKeyMetadata);
   if (agentOrganizationId) {
-    return db
-      .select({
-        id: schema.organizationTable.id,
-        name: schema.organizationTable.name,
-        slug: schema.organizationTable.slug,
-        logo: schema.organizationTable.logo,
-      })
-      .from(schema.organizationTable)
-      .where(eq(schema.organizationTable.id, agentOrganizationId));
+    return runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<OrganizationRow>`SELECT id, name, slug, logo
+          FROM organization
+          WHERE id = ${agentOrganizationId}
+            AND EXISTS (SELECT 1 FROM organization_member
+              WHERE organization_id = organization.id AND user_id = ${userId})`,
+      ),
+    );
   }
 
-  return db
-    .select({
-      id: schema.organizationTable.id,
-      name: schema.organizationTable.name,
-      slug: schema.organizationTable.slug,
-      logo: schema.organizationTable.logo,
-      role: schema.organizationMemberTable.role,
-    })
-    .from(schema.organizationMemberTable)
-    .innerJoin(
-      schema.organizationTable,
-      eq(
-        schema.organizationMemberTable.organizationId,
-        schema.organizationTable.id,
-      ),
-    )
-    .where(eq(schema.organizationMemberTable.userId, userId));
+  return runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<OrganizationRow & { role: string }>`
+        SELECT organization.id, organization.name, organization.slug,
+          organization.logo, organization_member.role
+        FROM organization_member
+          JOIN organization
+            ON organization_member.organization_id = organization.id
+        WHERE organization_member.user_id = ${userId}`,
+    ),
+  );
 }
 
 function parseAgentOrganizationId(metadata?: unknown): string | null {

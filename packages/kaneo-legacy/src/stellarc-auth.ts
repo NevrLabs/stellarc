@@ -1,8 +1,9 @@
 import { APIError } from "better-auth/api";
 import { auth } from "./auth";
-import { userTable } from "./database/schema";
-import db from "./database";
-import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "./database/effect-sql";
+import { decided, RoleRow } from "./utils/decided";
 import { verifyApiKey } from "./utils/verify-api-key";
 
 /**
@@ -31,11 +32,14 @@ async function session(headers: Headers) {
 
 /** From the database: a session cookie caches the role for minutes. */
 async function roleOf(userId: string) {
-  const [row] = await db
-    .select({ role: userTable.role })
-    .from(userTable)
-    .where(eq(userTable.id, userId))
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      decided(
+        RoleRow,
+        sql`SELECT role FROM "user" WHERE id = ${userId} LIMIT 1`,
+      ),
+    ),
+  );
   return row?.role ?? null;
 }
 
@@ -71,6 +75,8 @@ export async function resolvePrincipal(
     if (viaKey) return viaKey;
     const bearerOnly = new Headers(headers);
     bearerOnly.delete("cookie");
+    // Better Auth makes a session of this one, without the key's scope.
+    bearerOnly.delete("x-api-key");
     const s = await session(bearerOnly);
     return s?.user
       ? {

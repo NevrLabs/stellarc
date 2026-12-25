@@ -1,7 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectMilestoneTable } from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getProjectMilestone } from "../project-projection";
 import {
@@ -30,30 +32,26 @@ async function updateProjectMilestone(
 ) {
   const name = parseMilestoneName(input.name);
   const rank = parseMilestoneRank(input.rank);
+  const changes = {
+    name,
+    rank: PgTypes.int4(rank),
+    ...(input.description !== undefined && {
+      description: parseMilestoneDescription(input.description),
+    }),
+    ...(input.targetDate !== undefined && {
+      target_date: parseMilestoneTargetDate(input.targetDate),
+    }),
+    updated_at: now(),
+  };
 
-  const set: {
-    name: string;
-    rank: number;
-    description?: string | null;
-    targetDate?: string | null;
-  } = { name, rank };
-  if (input.description !== undefined) {
-    set.description = parseMilestoneDescription(input.description);
-  }
-  if (input.targetDate !== undefined) {
-    set.targetDate = parseMilestoneTargetDate(input.targetDate);
-  }
-
-  const [updated] = await db
-    .update(projectMilestoneTable)
-    .set(set)
-    .where(
-      and(
-        eq(projectMilestoneTable.projectId, projectId),
-        eq(projectMilestoneTable.id, milestoneId),
-      ),
-    )
-    .returning({ id: projectMilestoneTable.id });
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE project_milestone SET ${sql.update(changes)}
+        WHERE project_id = ${projectId} AND id = ${milestoneId}
+        RETURNING id`,
+    ),
+  );
   if (!updated) {
     throw new HTTPException(404, { message: "Project not found" });
   }

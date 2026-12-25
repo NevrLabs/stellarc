@@ -1,7 +1,8 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectMilestoneTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getProjectMilestone } from "../project-projection";
 
@@ -16,29 +17,26 @@ async function completeProjectMilestone(
   milestoneId: string,
   userId: string,
 ) {
-  const [updated] = await db
-    .update(projectMilestoneTable)
-    .set({ completedAt: new Date(), completedBy: userId })
-    .where(
-      and(
-        eq(projectMilestoneTable.projectId, projectId),
-        eq(projectMilestoneTable.id, milestoneId),
-        isNull(projectMilestoneTable.completedAt),
-      ),
-    )
-    .returning({ id: projectMilestoneTable.id });
+  const at = PgTypes.timestamp(new Date());
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE project_milestone
+        SET completed_at = ${at}, completed_by = ${userId}, updated_at = ${at}
+        WHERE project_id = ${projectId} AND id = ${milestoneId}
+          AND completed_at IS NULL
+        RETURNING id`,
+    ),
+  );
 
   if (!updated) {
-    const [existing] = await db
-      .select({ id: projectMilestoneTable.id })
-      .from(projectMilestoneTable)
-      .where(
-        and(
-          eq(projectMilestoneTable.projectId, projectId),
-          eq(projectMilestoneTable.id, milestoneId),
-        ),
-      )
-      .limit(1);
+    const [existing] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`SELECT id FROM project_milestone
+          WHERE project_id = ${projectId} AND id = ${milestoneId} LIMIT 1`,
+      ),
+    );
     if (!existing) {
       throw new HTTPException(404, { message: "Project not found" });
     }

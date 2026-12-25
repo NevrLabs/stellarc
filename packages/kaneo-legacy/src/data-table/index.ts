@@ -9,6 +9,7 @@ import {
   requireResourcePrivilege,
 } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireKeyScope } from "../utils/require-key-scope";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import {
   addRow,
@@ -29,6 +30,9 @@ const idParams = v.object({ organizationId: v.string(), tableId: v.string() });
 const writePermission = requireOrganizationPermission({
   organization: ["update"],
 });
+/** Tables have no scope of their own: a key with limits that changes one needs
+ * what creating one asks for. */
+const writeScope = requireKeyScope("organization", "update");
 const nonEmptyName = v.pipe(v.string(), v.trim(), v.minLength(1));
 
 /**
@@ -124,6 +128,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
       }),
     ),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("manage"),
     async (c) => {
       const { organizationId, tableId } = c.req.valid("param");
@@ -136,6 +141,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
     "/organization/:organizationId/:tableId",
     validator("param", idParams),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("manage"),
     async (c) => {
       const { organizationId, tableId } = c.req.valid("param");
@@ -150,6 +156,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
       v.object({ name: nonEmptyName, position: v.optional(v.number()) }),
     ),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId } = c.req.valid("param");
@@ -176,6 +183,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
       }),
     ),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId, fieldId } = c.req.valid("param");
@@ -200,6 +208,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
       }),
     ),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId, fieldId } = c.req.valid("param");
@@ -211,6 +220,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
     validator("param", idParams),
     validator("json", v.object({ position: v.optional(v.number()) })),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId } = c.req.valid("param");
@@ -230,6 +240,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
       }),
     ),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId, rowId } = c.req.valid("param");
@@ -249,6 +260,7 @@ const dataTable = new Hono<{ Variables: { userId: string } }>()
     ),
     validator("json", v.object({ value: v.nullable(v.string()) })),
     organizationAccess.fromParam("organizationId"),
+    writeScope,
     tablePrivilege("edit"),
     async (c) => {
       const { organizationId, tableId, rowId, fieldId } = c.req.valid("param");

@@ -1,14 +1,30 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import {
   getEffectiveTeamMembers,
   wouldCreateTeamCycle,
 } from "./effective-membership";
+
+/** Whether the team exists in that organization. */
+async function teamExists(teamId: string, organizationId: string) {
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM team
+        WHERE id = ${teamId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
+  return row !== undefined;
+}
 
 /**
  * Sub-team endpoints. Team CRUD itself lives in Better Auth's organization
@@ -50,13 +66,14 @@ const team = new Hono<{
     organizationAccess.fromQuery(),
     async (c) => {
       const organizationId = c.get("organizationId");
-      const rows = await db
-        .select({
-          id: schema.teamTable.id,
-          parentTeamId: schema.teamTable.parentTeamId,
-        })
-        .from(schema.teamTable)
-        .where(eq(schema.teamTable.organizationId, organizationId));
+      const rows = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string; parentTeamId: string | null }>`
+            SELECT id, parent_team_id AS "parentTeamId" FROM team
+            WHERE organization_id = ${organizationId}`,
+        ),
+      );
       return c.json(rows);
     },
   )
@@ -92,35 +109,18 @@ const team = new Hono<{
       }),
     ),
     organizationAccess.fromBody(),
+    // Nesting a team gives its members what the parent was granted.
+    requireOrganizationPermission({ team: ["update"] }),
     async (c) => {
       const { teamId } = c.req.valid("param");
       const { parentTeamId } = c.req.valid("json");
       const organizationId = c.get("organizationId");
 
-      const [target] = await db
-        .select({ id: schema.teamTable.id })
-        .from(schema.teamTable)
-        .where(
-          and(
-            eq(schema.teamTable.id, teamId),
-            eq(schema.teamTable.organizationId, organizationId),
-          ),
-        )
-        .limit(1);
-      if (!target) throw new HTTPException(404, { message: "Team not found" });
+      if (!(await teamExists(teamId, organizationId)))
+        throw new HTTPException(404, { message: "Team not found" });
 
       if (parentTeamId !== null) {
-        const [parent] = await db
-          .select({ id: schema.teamTable.id })
-          .from(schema.teamTable)
-          .where(
-            and(
-              eq(schema.teamTable.id, parentTeamId),
-              eq(schema.teamTable.organizationId, organizationId),
-            ),
-          )
-          .limit(1);
-        if (!parent) {
+        if (!(await teamExists(parentTeamId, organizationId))) {
           throw new HTTPException(404, { message: "Parent team not found" });
         }
         if (await wouldCreateTeamCycle(teamId, parentTeamId)) {
@@ -131,14 +131,16 @@ const team = new Hono<{
         }
       }
 
-      const [updated] = await db
-        .update(schema.teamTable)
-        .set({ parentTeamId })
-        .where(eq(schema.teamTable.id, teamId))
-        .returning({
-          id: schema.teamTable.id,
-          parentTeamId: schema.teamTable.parentTeamId,
-        });
+      const [updated] = await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<{ id: string; parentTeamId: string | null }>`
+            UPDATE team SET parent_team_id = ${parentTeamId},
+              updated_at = ${PgTypes.timestamp(new Date())}
+            WHERE id = ${teamId}
+            RETURNING id, parent_team_id AS "parentTeamId"`,
+        ),
+      );
       return c.json(updated);
     },
   )
@@ -174,17 +176,8 @@ const team = new Hono<{
     async (c) => {
       const { teamId } = c.req.valid("param");
       const organizationId = c.get("organizationId");
-      const [target] = await db
-        .select({ id: schema.teamTable.id })
-        .from(schema.teamTable)
-        .where(
-          and(
-            eq(schema.teamTable.id, teamId),
-            eq(schema.teamTable.organizationId, organizationId),
-          ),
-        )
-        .limit(1);
-      if (!target) throw new HTTPException(404, { message: "Team not found" });
+      if (!(await teamExists(teamId, organizationId)))
+        throw new HTTPException(404, { message: "Team not found" });
       return c.json(await getEffectiveTeamMembers(teamId));
     },
   );

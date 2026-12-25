@@ -1,10 +1,6 @@
-import { and, asc, eq, inArray, or } from "drizzle-orm";
-import db from "../../database";
-import {
-  boardTable,
-  taskRelationTable,
-  taskTable,
-} from "../../database/schema";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 import { listAccessibleResourceIds } from "../../resource-access";
 
 type Edge = {
@@ -19,7 +15,7 @@ type Edge = {
  * local task at most one foreign parent. Exported for tests — pure, no DB.
  */
 export function selectBoardEdges<T extends Edge>(
-  edges: T[],
+  edges: readonly T[],
   localIds: Set<string>,
 ): T[] {
   const claimedParent = new Set<string>();
@@ -58,10 +54,13 @@ async function getBoardTaskRelations(
   organizationId: string,
   userId: string,
 ) {
-  const localTasks = await db
-    .select({ id: taskTable.id })
-    .from(taskTable)
-    .where(eq(taskTable.boardId, boardId));
+  const localTasks = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string }>`
+        SELECT id FROM task WHERE board_id = ${boardId}`,
+    ),
+  );
 
   if (localTasks.length === 0) {
     return { relations: [], foreignTasks: [] };
@@ -70,21 +69,16 @@ async function getBoardTaskRelations(
   const localIds = new Set(localTasks.map((task) => task.id));
   const isLocal = (id: string) => localIds.has(id);
 
-  const edges = await db
-    .select({
-      id: taskRelationTable.id,
-      sourceTaskId: taskRelationTable.sourceTaskId,
-      targetTaskId: taskRelationTable.targetTaskId,
-      relationType: taskRelationTable.relationType,
-    })
-    .from(taskRelationTable)
-    .where(
-      or(
-        inArray(taskRelationTable.sourceTaskId, [...localIds]),
-        inArray(taskRelationTable.targetTaskId, [...localIds]),
-      ),
-    )
-    .orderBy(asc(taskRelationTable.createdAt));
+  const edges = await runSql(
+    Effect.flatMap(SqlClient, (sql) => {
+      const local = sql.in([...localIds]);
+      return sql<Edge>`SELECT id, source_task_id AS "sourceTaskId",
+          target_task_id AS "targetTaskId", relation_type AS "relationType"
+        FROM task_relation
+        WHERE source_task_id IN ${local} OR target_task_id IN ${local}
+        ORDER BY created_at`;
+    }),
+  );
 
   const kept = selectBoardEdges(edges, localIds);
 
@@ -100,27 +94,29 @@ async function getBoardTaskRelations(
     return { relations: kept, foreignTasks: [] };
   }
 
-  const foreignRows = await db
-    .select({
-      id: taskTable.id,
-      title: taskTable.title,
-      number: taskTable.number,
-      status: taskTable.status,
-      priority: taskTable.priority,
-      startDate: taskTable.startDate,
-      dueDate: taskTable.dueDate,
-      boardId: taskTable.boardId,
-      boardName: boardTable.name,
-      boardSlug: boardTable.slug,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        inArray(taskTable.id, foreignIds),
-        eq(boardTable.organizationId, organizationId),
-      ),
-    );
+  const foreignRows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        title: string;
+        number: number | null;
+        status: string;
+        priority: string | null;
+        startDate: Date | null;
+        dueDate: Date | null;
+        boardId: string;
+        boardName: string;
+        boardSlug: string;
+      }>`SELECT task.id, task.title, task.number, task.status, task.priority,
+          task.start_date AS "startDate", task.due_date AS "dueDate",
+          task.board_id AS "boardId", board.name AS "boardName",
+          board.slug AS "boardSlug"
+        FROM task JOIN board ON task.board_id = board.id
+        WHERE task.id IN ${sql.in(foreignIds)}
+          AND board.organization_id = ${organizationId}`,
+    ),
+  );
 
   // A relation must never leak a task from a board the viewer cannot see.
   const visibleBoardIds = new Set(

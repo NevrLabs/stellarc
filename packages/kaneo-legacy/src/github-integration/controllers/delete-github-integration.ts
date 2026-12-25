@@ -1,28 +1,20 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { integrationTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 
 async function deleteGithubIntegration(boardId: string) {
-  const existingIntegration = await db.query.integrationTable.findFirst({
-    where: and(
-      eq(integrationTable.boardId, boardId),
-      eq(integrationTable.type, "github"),
+  const deleted = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM integration
+        WHERE board_id = ${boardId} AND type = 'github' RETURNING id`,
     ),
-  });
+  );
 
-  if (!existingIntegration) {
+  if (deleted.length === 0) {
     throw new HTTPException(404, { message: "GitHub integration not found" });
   }
-
-  await db
-    .delete(integrationTable)
-    .where(
-      and(
-        eq(integrationTable.boardId, boardId),
-        eq(integrationTable.type, "github"),
-      ),
-    );
 
   return { success: true, message: "GitHub integration deleted" };
 }

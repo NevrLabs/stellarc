@@ -1,17 +1,16 @@
-import { and, eq } from "drizzle-orm";
-import db, { schema } from "../../database";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../../database/effect-sql";
 
 async function getIdToken(userId: string) {
-  const [account] = await db
-    .select({ idToken: schema.accountTable.idToken })
-    .from(schema.accountTable)
-    .where(
-      and(
-        eq(schema.accountTable.userId, userId),
-        eq(schema.accountTable.providerId, "custom"),
-      ),
-    )
-    .limit(1);
+  const [account] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ idToken: string | null }>`SELECT id_token AS "idToken"
+        FROM account WHERE user_id = ${userId} AND provider_id = 'custom'
+        LIMIT 1`,
+    ),
+  );
 
   return { idToken: account?.idToken ?? null };
 }

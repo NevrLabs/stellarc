@@ -1,7 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../../database";
-import { listProjectUpdates } from "../project-update-projection";
+import { runSql } from "../../database/effect-sql";
+import {
+  listProjectUpdates,
+  PROJECT_UPDATE,
+  type ProjectUpdateRow,
+} from "../project-update-projection";
 import { requireAccessibleProject } from "./update-guards";
 
 /**
@@ -30,17 +35,16 @@ export async function requireAuthoredUpdate(options: {
   updateId: string;
   userId: string;
 }) {
-  const [update] = await db
-    .select()
-    .from(schema.projectUpdateTable)
-    .where(
-      and(
-        eq(schema.projectUpdateTable.id, options.updateId),
-        eq(schema.projectUpdateTable.projectId, options.projectId),
-        eq(schema.projectUpdateTable.organizationId, options.organizationId),
-      ),
-    )
-    .limit(1);
+  const [update] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectUpdateRow>`SELECT ${sql.literal(PROJECT_UPDATE)}
+        FROM project_update
+        WHERE id = ${options.updateId} AND project_id = ${options.projectId}
+          AND organization_id = ${options.organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!update || update.authorId !== options.userId) {
     throw new HTTPException(404, {
       message: "Project not found",

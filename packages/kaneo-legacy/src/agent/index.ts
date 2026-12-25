@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
+import { PgTypes } from "@effect/sql-pg";
 import { createId } from "@paralleldrive/cuid2";
-import { and, desc, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import db, { schema } from "../database";
+import { runSql } from "../database/effect-sql";
 
 /*
  * Agents are first-class members: a human user and an agent user are treated
@@ -49,16 +51,14 @@ function metadata(row: { metadata: string | null }): AgentMetadata | null {
 }
 
 async function requireAdmin(userId: string, organizationId: string) {
-  const [member] = await db
-    .select({ role: schema.organizationMemberTable.role })
-    .from(schema.organizationMemberTable)
-    .where(
-      and(
-        eq(schema.organizationMemberTable.userId, userId),
-        eq(schema.organizationMemberTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [member] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ role: string }>`SELECT role FROM organization_member
+        WHERE user_id = ${userId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!member || !["owner", "admin"].includes(member.role)) {
     throw new HTTPException(403, {
       message: "Organization admin access required",
@@ -106,10 +106,23 @@ agent.get("/", async (c) => {
   if (!organizationId)
     throw new HTTPException(400, { message: "organizationId is required" });
   await requireAdmin(c.get("userId"), organizationId);
-  const rows = await db
-    .select()
-    .from(schema.apikeyTable)
-    .orderBy(desc(schema.apikeyTable.createdAt));
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{
+        id: string;
+        name: string | null;
+        start: string | null;
+        enabled: boolean | null;
+        expiresAt: Date | null;
+        createdAt: Date;
+        permissions: string | null;
+        metadata: string | null;
+      }>`SELECT id, name, start, enabled, expires_at AS "expiresAt",
+          created_at AS "createdAt", permissions, metadata
+        FROM apikey ORDER BY created_at DESC`,
+    ),
+  );
   return c.json(
     rows
       .filter((row) => metadata(row)?.organizationId === organizationId)
@@ -149,52 +162,43 @@ agent.post("/", async (c) => {
   await requireAdmin(userId, organizationId);
   const permissions = validatePermissions(body.permissions);
   const secret = `kaneo_agent_${randomBytes(32).toString("base64url")}`;
-  const now = new Date();
+  const now = PgTypes.timestamp(new Date());
   const agentUserId = createId();
-  const created = await db.transaction(async (tx) => {
-    await tx.insert(schema.userTable).values({
-      id: agentUserId,
-      name,
-      email: `agent-${agentUserId}@agents.invalid`,
-      emailVerified: false,
-      role: "agent",
-    });
-    await tx.insert(schema.organizationMemberTable).values({
-      id: createId(),
-      organizationId,
-      userId: agentUserId,
-      role: "member",
-      joinedAt: now,
-    });
-    const [key] = await tx
-      .insert(schema.apikeyTable)
-      .values({
-        id: createId(),
-        name,
-        start: secret.slice(0, 16),
-        referenceId: agentUserId,
-        key: createHash("sha256").update(secret).digest("base64url"),
-        enabled: true,
-        expiresAt,
-        createdAt: now,
-        updatedAt: now,
-        permissions: JSON.stringify(permissions),
-        metadata: JSON.stringify({
-          type: "agent",
-          organizationId,
-          createdBy: userId,
-          agentUserId,
-        } satisfies AgentMetadata),
-      })
-      .returning();
-    return key;
-  });
+  const keyId = createId();
+  const start = secret.slice(0, 16);
+  await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO "user" (id, name, email, email_verified, role)
+            VALUES (${agentUserId}, ${name},
+              ${`agent-${agentUserId}@agents.invalid`}, false, 'agent')`;
+          yield* sql`INSERT INTO organization_member
+              (id, organization_id, user_id, role, joined_at)
+            VALUES (${createId()}, ${organizationId}, ${agentUserId}, 'member',
+              ${now})`;
+          yield* sql`INSERT INTO apikey (id, name, start, reference_id, key,
+              enabled, expires_at, created_at, updated_at, permissions, metadata)
+            VALUES (${keyId}, ${name}, ${start}, ${agentUserId},
+              ${createHash("sha256").update(secret).digest("base64url")},
+              true, ${expiresAt.toISOString()}, ${now}, ${now},
+              ${JSON.stringify(permissions)},
+              ${JSON.stringify({
+                type: "agent",
+                organizationId,
+                createdBy: userId,
+                agentUserId,
+              } satisfies AgentMetadata)})`;
+        }),
+      ),
+    ),
+  );
   return c.json(
     {
-      id: created.id,
+      id: keyId,
       name,
       key: secret,
-      start: created.start,
+      start,
       expiresAt,
       permissions,
       type: "agent",
@@ -204,25 +208,30 @@ agent.post("/", async (c) => {
 });
 
 agent.delete("/:id", async (c) => {
-  const [row] = await db
-    .select()
-    .from(schema.apikeyTable)
-    .where(eq(schema.apikeyTable.id, c.req.param("id")))
-    .limit(1);
+  const [row] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; metadata: string | null }>`
+        SELECT id, metadata FROM apikey WHERE id = ${c.req.param("id")} LIMIT 1`,
+    ),
+  );
   const agentMetadata = row && metadata(row);
   if (!row || !agentMetadata)
     throw new HTTPException(404, { message: "Agent not found" });
   await requireAdmin(c.get("userId"), agentMetadata.organizationId);
-  await db.transaction(async (tx) => {
-    await tx
-      .delete(schema.apikeyTable)
-      .where(eq(schema.apikeyTable.id, row.id));
-    if (agentMetadata.agentUserId) {
-      await tx
-        .delete(schema.userTable)
-        .where(eq(schema.userTable.id, agentMetadata.agentUserId));
-    }
-  });
+  await runSql(
+    Effect.flatMap(SqlClient, (sql) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`DELETE FROM apikey WHERE id = ${row.id}`;
+          if (agentMetadata.agentUserId) {
+            yield* sql`DELETE FROM "user"
+              WHERE id = ${agentMetadata.agentUserId}`;
+          }
+        }),
+      ),
+    ),
+  );
   return c.json({ success: true });
 });
 
