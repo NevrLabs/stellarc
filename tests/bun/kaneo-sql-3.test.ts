@@ -115,6 +115,14 @@ const stored = async (table: string, where: string, order = "id") =>
 		.map((r) => plain(r.row))
 		.join("\n");
 const load = (path: string) => import(`${L}/${path}`);
+/** The headers of an agent that is this user, for this organization only. */
+const agentOf = async (user: string, organizationId: string) => {
+	const key = `kaneo-sql-3-agent-${user}`;
+	await pg`INSERT INTO apikey (id, name, key, enabled, reference_id, metadata, created_at, updated_at)
+		VALUES (${`k-${user}`}, 'agent', ${createHash("sha256").update(key).digest("base64url")}, true, ${user},
+			${JSON.stringify({ type: "agent", organizationId })}, now(), now())`;
+	return { "content-type": "application/json", "x-api-key": key };
+};
 
 beforeAll(async () => {
 	const db = await disposablePostgres();
@@ -1135,6 +1143,35 @@ test("S17 what is on a hidden board shows nowhere else either", async () => {
 	expect(board.text).toContain("r-hid");
 	expect(board.text).not.toContain("r-far");
 	expect(board.text).not.toContain("theirs");
+
+	// The badge of a parent, on a board that shows its child.
+	const parents = async (who: Who, path: string) => {
+		const { body } = await call(who, "GET", path);
+		return (body.data ?? body).columns
+			.flatMap((column: { tasks: unknown[] }) => column.tasks)
+			.map((t: { parentTask: { id: string } | null }) => t.parentTask?.id);
+	};
+	const parent = (id: string) =>
+		pg`UPDATE task_relation SET source_task_id = ${id} WHERE id IN ('r-p1', 'r-p2')`;
+	await pg`INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type)
+		VALUES ('r-p1', 't-hid', 't-pub', 'subtask'), ('r-p2', 't-hid', 't-vis', 'subtask')`;
+	expect(await parents("own", "/task/tasks/b-vis")).toEqual(["t-hid"]);
+	expect(await parents("view", "/task/tasks/b-vis")).toEqual([undefined]);
+	expect(await parents("none", "/public-board/b-pub")).toEqual([undefined]);
+	for (const [id, inside, outside] of [
+		["t-b2", "t-b2", undefined],
+		["t-pub-gone", undefined, undefined],
+		["t-c", undefined, undefined],
+	] as const) {
+		await parent(id);
+		expect(await parents("own", "/task/tasks/b-vis"), id).toEqual([inside]);
+		expect(await parents("none", "/public-board/b-pub"), id).toEqual([outside]);
+	}
+	await pg`UPDATE board SET is_public = true WHERE id = 'b2'`;
+	await parent("t-b2");
+	expect(await parents("none", "/public-board/b-pub")).toEqual(["t-b2"]);
+	await pg`UPDATE board SET is_public = false WHERE id = 'b2'`;
+	await pg`DELETE FROM task_relation WHERE id IN ('r-p1', 'r-p2')`;
 });
 
 test("S18 a move needs the destination too", async () => {
@@ -1162,7 +1199,29 @@ test("S18 a move needs the destination too", async () => {
 	await pg`UPDATE organization_member SET role = 'member' WHERE id = 'om6'`;
 	expect(await stored("task", "id = 'w16'")).toBe(before);
 	expect(await last()).toBe(numbers);
+	// What it had of the old organization stays there; who is in both stays on it.
+	await pg`UPDATE task SET assignee_id = 'u-mem', team_assignee_id = 'tm1', milestone_id = 'ms1' WHERE id = 'w16'`;
+	await pg`UPDATE task SET assignee_id = 'u-two' WHERE id = 'w17'`;
+	await pg`INSERT INTO label (id, name, color, task_id, organization_id) VALUES ('l-w16', 'goes', '#1', 'w16', 'o1')`;
+	const byAgent = await fetch(`${base}/api/task/move/w16`, {
+		method: "PUT",
+		headers: await agentOf("u-two", "o1"),
+		body: JSON.stringify({ destinationBoardId: "c1" }),
+	});
+	expect(byAgent.status).toBe(403);
 	expect(await move("two", "c1")).toBe(200);
+	const [left] =
+		await pg`SELECT assignee_id, team_assignee_id, milestone_id FROM task WHERE id = 'w16'`;
+	expect({ ...left }).toEqual({
+		assignee_id: null,
+		team_assignee_id: null,
+		milestone_id: null,
+	});
+	expect(await stored("label", "id = 'l-w16'")).toContain('"o2"');
+	const both = await call("two", "PUT", "/task/move/w17", {
+		destinationBoardId: "c1",
+	});
+	expect(both.body.task.userId).toBe("u-two");
 });
 
 test("S19 a relation needs both tasks seen and one of them editable", async () => {
@@ -1191,20 +1250,27 @@ test("S19 a relation needs both tasks seen and one of them editable", async () =
 	).toContain('"r-hid"');
 	expect(await relate("mem", "t-vis", "w15")).toBe(200);
 	// An agent's key is for its own organization.
-	const key = "kaneo-sql-3-agent-key";
-	await pg`INSERT INTO apikey (id, name, key, enabled, reference_id, metadata, created_at, updated_at)
-		VALUES ('k-agent', 'agent', ${createHash("sha256").update(key).digest("base64url")}, true, 'u-own',
-			'{"type":"agent","organizationId":"o2"}', now(), now())`;
-	const byAgent = await fetch(`${base}/api/task-relation`, {
-		method: "POST",
-		headers: { "content-type": "application/json", "x-api-key": key },
-		body: JSON.stringify({
-			sourceTaskId: "w15",
-			targetTaskId: "w14",
-			relationType: "blocks",
-		}),
-	});
-	expect(byAgent.status).toBe(403);
+	const agent = await agentOf("u-own", "o2");
+	for (const [method, path, body] of [
+		[
+			"POST",
+			"/task-relation",
+			{ sourceTaskId: "w15", targetTaskId: "w14", relationType: "blocks" },
+		],
+		["DELETE", "/task-relation/r-two", undefined],
+		[
+			"PATCH",
+			"/task/bulk",
+			{ operation: "updatePriority", taskIds: ["w15"], value: "high" },
+		],
+	] as const) {
+		const byAgent = await fetch(`${base}/api${path}`, {
+			method,
+			headers: agent,
+			body: body && JSON.stringify(body),
+		});
+		expect(byAgent.status, path).toBe(403);
+	}
 
 	await pg`INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type)
 		VALUES ('r-vis', 't-vis', 't-vis2', 'related'), ('r-hid2', 't-hid', 't-hid2', 'related'), ('r-half', 't-hid', 'w15', 'related')`;
@@ -1402,6 +1468,25 @@ test("S22 what somebody else changed in the meantime counts", async () => {
 	const [m3] =
 		await pg`SELECT board_id, position, status FROM task WHERE id = 'm3'`;
 	expect({ ...m3 }).toEqual({ board_id: "b2", position: 0, status: "to-do" });
+
+	// Moved to a hidden board after the check: not changed, not deleted.
+	for (const [who, operation] of [
+		["mem", "updatePriority"],
+		["mem", "archive"],
+		["own", "delete"],
+	] as const) {
+		const bulk = await meanwhile(
+			(tx) => tx`UPDATE task SET board_id = 'b-hid' WHERE id = 'm3'`,
+			() =>
+				call(who, "PATCH", "/task/bulk", {
+					operation,
+					taskIds: ["m3"],
+					value: "urgent",
+				}),
+		);
+		expect([bulk.status, bulk.body.updatedCount], operation).toEqual([200, 0]);
+		await pg`UPDATE task SET board_id = 'b2' WHERE id = 'm3'`;
+	}
 
 	// The same label twice at once: one label, and no error.
 	const labelled = await meanwhile(

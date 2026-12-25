@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
 import { runSql } from "../../database/effect-sql";
 import getTaskFlags from "../../flag/controllers/get-task-flags";
+import { onVisibleBoards } from "../board-access";
 
 type GetTasksOptions = {
   assigneeId?: string;
@@ -70,7 +71,12 @@ type BoardTask = {
   boardArchivedAt: Date | null;
 };
 
-async function getTasks(boardId: string, options: GetTasksOptions = {}) {
+/** Without a `viewerId` for anybody, as on a public board. */
+async function getTasks(
+  boardId: string,
+  options: GetTasksOptions = {},
+  viewerId?: string,
+) {
   const [board] = await runSql(
     Effect.flatMap(
       SqlClient,
@@ -365,19 +371,30 @@ async function getTasks(boardId: string, options: GetTasksOptions = {}) {
               parentNumber: number | null;
               parentTitle: string;
               parentStatus: string;
+              boardId: string;
+              isPublic: boolean | null;
             }>`SELECT relation.target_task_id AS "childId",
                 parent.id AS "parentId", parent.number AS "parentNumber",
-                parent.title AS "parentTitle", parent.status AS "parentStatus"
+                parent.title AS "parentTitle", parent.status AS "parentStatus",
+                board.id AS "boardId", board.is_public AS "isPublic"
               FROM task_relation relation
               JOIN task parent ON relation.source_task_id = parent.id
+              JOIN board ON parent.board_id = board.id
               WHERE relation.relation_type = 'subtask'
+                AND parent.deleted_at IS NULL
+                AND board.organization_id = ${board.organizationId}
                 AND relation.target_task_id IN ${sql.in(taskIds)}`,
           ),
         )
       : [];
 
+  // The parent may be on another board, which the viewer need not see.
+  const visibleParents = viewerId
+    ? await onVisibleBoards(viewerId, board.organizationId, parentRelations)
+    : parentRelations.filter((relation) => relation.isPublic);
+
   const parentByChildId = new Map(
-    parentRelations.map((relation) => [
+    visibleParents.map((relation) => [
       relation.childId,
       {
         id: relation.parentId,

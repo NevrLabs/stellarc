@@ -204,7 +204,7 @@ const task = new Hono<{
       const { boardId } = c.req.valid("param");
       const filters = c.req.valid("query") || {};
 
-      const tasks = await getTasks(boardId, filters);
+      const tasks = await getTasks(boardId, filters, c.get("userId"));
 
       return c.json(tasks);
     },

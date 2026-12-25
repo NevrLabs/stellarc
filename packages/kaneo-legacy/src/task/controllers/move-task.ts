@@ -143,6 +143,24 @@ async function moveTask({
               AND status = ${resolvedColumn.slug}
               AND column_id = ${resolvedColumn.id}`;
 
+          // Nobody of the old organization stays on a task of the new one: an
+          // assignee is notified of everything that happens to it.
+          if (
+            sourceProject.organizationId !== destinationProject.organizationId
+          ) {
+            yield* sql`UPDATE task SET team_assignee_id = NULL,
+                milestone_id = NULL,
+                assignee_id = (SELECT member.user_id
+                  FROM organization_member member
+                  WHERE member.user_id = task.assignee_id
+                    AND member.organization_id = ${destinationProject.organizationId}
+                  LIMIT 1)
+              WHERE id = ${taskId}`;
+            yield* sql`UPDATE label
+              SET organization_id = ${destinationProject.organizationId}
+              WHERE task_id = ${taskId}`;
+          }
+
           const [updatedTask] = yield* sql<TaskRow>`UPDATE task
             SET ${sql.update({
               board_id: destinationBoardId,

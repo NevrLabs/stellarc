@@ -29,15 +29,21 @@ export type BulkOperation =
   | "archive"
   | "unarchive";
 
-/** Changes these columns of the tasks; answers how many there were. */
-async function changeTasks(ids: string[], columns: Record<string, unknown>) {
+/** Changes these columns of the tasks; answers how many there were. One that
+ * went to another board since the caller was checked is left alone. */
+async function changeTasks(
+  ids: string[],
+  boardIds: string[],
+  columns: Record<string, unknown>,
+) {
   const changed = await runSql(
     Effect.flatMap(
       SqlClient,
       (sql) => sql`UPDATE task SET ${sql.update({
         ...columns,
         updated_at: PgTypes.timestamp(new Date()),
-      })} WHERE id IN ${sql.in(ids)} RETURNING id`,
+      })} WHERE id IN ${sql.in(ids)} AND board_id IN ${sql.in(boardIds)}
+        RETURNING id`,
     ),
   );
   return changed.length;
@@ -112,7 +118,8 @@ async function bulkUpdateTasks({
     });
   }
 
-  await authorize(organizationId, new Set(tasks.map((t) => t.boardId)));
+  const boardIds = [...new Set(tasks.map((t) => t.boardId))];
+  await authorize(organizationId, new Set(boardIds));
 
   const foundIds = tasks.map((t) => t.id);
   let updatedCount = 0;
@@ -122,8 +129,6 @@ async function bulkUpdateTasks({
       if (!value) {
         throw new HTTPException(400, { message: "Status value is required" });
       }
-      const boardIds = [...new Set(tasks.map((t) => t.boardId))];
-
       for (const boardId of boardIds) {
         await assertValidTaskStatus(value, boardId);
 
@@ -133,7 +138,7 @@ async function bulkUpdateTasks({
           .filter((t) => t.boardId === boardId)
           .map((t) => t.id);
 
-        updatedCount += await changeTasks(boardTaskIds, {
+        updatedCount += await changeTasks(boardTaskIds, [boardId], {
           status: value,
           column_id: columnId,
         });
@@ -162,7 +167,7 @@ async function bulkUpdateTasks({
       }
       assertValidPriority(value);
 
-      updatedCount = await changeTasks(foundIds, {
+      updatedCount = await changeTasks(foundIds, boardIds, {
         priority: value,
       });
 
@@ -184,7 +189,7 @@ async function bulkUpdateTasks({
         organizationId,
       });
 
-      updatedCount = await changeTasks(foundIds, {
+      updatedCount = await changeTasks(foundIds, boardIds, {
         assignee_id: value || null,
       });
 
@@ -207,7 +212,7 @@ async function bulkUpdateTasks({
     case "updateTeam": {
       await findAssigneeName({ teamId: value, organizationId });
 
-      updatedCount = await changeTasks(foundIds, {
+      updatedCount = await changeTasks(foundIds, boardIds, {
         team_assignee_id: value || null,
       });
       break;
@@ -218,7 +223,7 @@ async function bulkUpdateTasks({
         Effect.flatMap(
           SqlClient,
           (sql) => sql`DELETE FROM task WHERE id IN ${sql.in(foundIds)}
-            RETURNING id`,
+            AND board_id IN ${sql.in(boardIds)} RETURNING id`,
         ),
       );
 
@@ -328,7 +333,7 @@ async function bulkUpdateTasks({
         }
       }
 
-      updatedCount = await changeTasks(foundIds, {
+      updatedCount = await changeTasks(foundIds, boardIds, {
         due_date: parsedDate?.toISOString() ?? null,
       });
 
@@ -366,6 +371,7 @@ async function bulkUpdateTasks({
             archived_at: archived ? now : null,
             updated_at: now,
           })} WHERE id IN ${sql.in(foundIds)}
+            AND board_id IN ${sql.in(boardIds)}
             AND ${archived ? sql`archived_at IS NULL` : sql`archived_at IS NOT NULL`}
             RETURNING id`,
         ),
