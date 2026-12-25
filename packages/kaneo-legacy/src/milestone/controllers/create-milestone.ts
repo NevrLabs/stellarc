@@ -1,7 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, milestoneTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
+import { MILESTONE, type MilestoneRow } from "../rows";
 
 async function createMilestone({
   boardId,
@@ -16,23 +18,24 @@ async function createMilestone({
   dueDate?: string | null;
   status?: string;
 }) {
-  const [board] = await db
-    .select({ id: boardTable.id })
-    .from(boardTable)
-    .where(eq(boardTable.id, boardId))
-    .limit(1);
+  const [board] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM board WHERE id = ${boardId} LIMIT 1`,
+    ),
+  );
 
   if (!board) {
     throw new HTTPException(404, { message: "Board not found" });
   }
 
-  const existing = await db
-    .select({ id: milestoneTable.id })
-    .from(milestoneTable)
-    .where(
-      and(eq(milestoneTable.boardId, boardId), eq(milestoneTable.name, name)),
-    )
-    .limit(1);
+  const existing = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM milestone
+        WHERE board_id = ${boardId} AND name = ${name} LIMIT 1`,
+    ),
+  );
 
   if (existing.length > 0) {
     throw new HTTPException(409, {
@@ -40,16 +43,17 @@ async function createMilestone({
     });
   }
 
-  const [milestone] = await db
-    .insert(milestoneTable)
-    .values({
-      boardId,
-      name,
-      description: description ?? null,
-      dueDate: dueDate ? new Date(dueDate) : null,
-      status: status ?? "planned",
-    })
-    .returning();
+  const [milestone] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<MilestoneRow>`INSERT INTO milestone
+        (id, board_id, name, description, due_date, status)
+        VALUES (${createId()}, ${boardId}, ${name}, ${description ?? null},
+          ${dueDate ? new Date(dueDate).toISOString() : null},
+          ${status ?? "planned"})
+        RETURNING ${sql.literal(MILESTONE)}`,
+    ),
+  );
 
   if (!milestone) {
     throw new HTTPException(500, { message: "Failed to create milestone" });

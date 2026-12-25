@@ -1,7 +1,5 @@
-import { eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, labelTable, taskTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import {
   removeLabelFromGitea,
@@ -11,11 +9,10 @@ import {
   removeLabelFromGitHub,
   syncLabelToGitHub,
 } from "../../plugins/github/utils/sync-label-to-github";
+import { findLabel, findTask, setLabelTask } from "../queries";
 
 async function assignLabelToTask(id: string, taskId: string, userId: string) {
-  const label = await db.query.labelTable.findFirst({
-    where: (label, { eq }) => eq(label.id, id),
-  });
+  const [label] = await runSql(findLabel(id));
 
   if (!label) {
     throw new HTTPException(404, {
@@ -23,16 +20,7 @@ async function assignLabelToTask(id: string, taskId: string, userId: string) {
     });
   }
 
-  const [task] = await db
-    .select({
-      id: taskTable.id,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const [task] = await runSql(findTask(taskId));
 
   if (!task) {
     throw new HTTPException(404, {
@@ -46,11 +34,7 @@ async function assignLabelToTask(id: string, taskId: string, userId: string) {
     });
   }
 
-  const [updatedLabel] = await db
-    .update(labelTable)
-    .set({ taskId })
-    .where(eq(labelTable.id, id))
-    .returning();
+  const [updatedLabel] = await runSql(setLabelTask(id, taskId));
 
   if (!updatedLabel) {
     throw new HTTPException(500, {

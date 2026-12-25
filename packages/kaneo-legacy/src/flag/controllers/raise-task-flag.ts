@@ -1,13 +1,10 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  boardTable,
-  flagTypeTable,
-  taskFlagTable,
-  taskTable,
-} from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import { TASK_FLAG, type TaskFlagRow } from "../rows";
 
 /**
  * Raise a flag on a task. Flags are entirely separate from task.status — this
@@ -35,36 +32,27 @@ async function raiseTaskFlag({
     });
   }
 
-  const [task] = await db
-    .select({
-      id: taskTable.id,
-      boardId: taskTable.boardId,
-      organizationId: boardTable.organizationId,
-    })
-    .from(taskTable)
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ id: string; boardId: string }>`
+        SELECT id, board_id AS "boardId" FROM task
+        WHERE id = ${taskId} LIMIT 1`,
+    ),
+  );
 
   if (!task) {
     throw new HTTPException(404, { message: "Task not found" });
   }
 
-  const [flagType] = await db
-    .select({
-      id: flagTypeTable.id,
-      name: flagTypeTable.name,
-      color: flagTypeTable.color,
-      icon: flagTypeTable.icon,
-    })
-    .from(flagTypeTable)
-    .where(
-      and(
-        eq(flagTypeTable.id, flagTypeId),
-        eq(flagTypeTable.boardId, task.boardId),
-      ),
-    )
-    .limit(1);
+  const [flagType] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ name: string; color: string | null; icon: string | null }>`
+        SELECT name, color, icon FROM flag_type
+        WHERE id = ${flagTypeId} AND board_id = ${task.boardId} LIMIT 1`,
+    ),
+  );
 
   if (!flagType) {
     throw new HTTPException(404, {
@@ -73,20 +61,20 @@ async function raiseTaskFlag({
   }
 
   // Don't stack duplicate active flags of the same type at the same target.
-  const [existing] = await db
-    .select({ id: taskFlagTable.id })
-    .from(taskFlagTable)
-    .where(
-      and(
-        eq(taskFlagTable.taskId, taskId),
-        eq(taskFlagTable.flagTypeId, flagTypeId),
-        isNull(taskFlagTable.resolvedAt),
-        targetUserId
-          ? eq(taskFlagTable.targetUserId, targetUserId)
-          : eq(taskFlagTable.targetTeamId, targetTeamId as string),
-      ),
-    )
-    .limit(1);
+  const [existing] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM task_flag
+        WHERE task_id = ${taskId} AND flag_type_id = ${flagTypeId}
+          AND resolved_at IS NULL
+          AND ${
+            targetUserId
+              ? sql`target_user_id = ${targetUserId}`
+              : sql`target_team_id = ${targetTeamId}`
+          }
+        LIMIT 1`,
+    ),
+  );
 
   if (existing) {
     throw new HTTPException(409, {
@@ -94,17 +82,17 @@ async function raiseTaskFlag({
     });
   }
 
-  const [flag] = await db
-    .insert(taskFlagTable)
-    .values({
-      taskId,
-      flagTypeId,
-      flaggedBy,
-      targetUserId: targetUserId ?? null,
-      targetTeamId: targetTeamId ?? null,
-      note: note ?? null,
-    })
-    .returning();
+  const [flag] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskFlagRow>`INSERT INTO task_flag
+        (id, task_id, flag_type_id, flagged_by, target_user_id, target_team_id,
+          note)
+        VALUES (${createId()}, ${taskId}, ${flagTypeId}, ${flaggedBy},
+          ${targetUserId ?? null}, ${targetTeamId ?? null}, ${note ?? null})
+        RETURNING ${sql.literal(TASK_FLAG)}`,
+    ),
+  );
 
   if (!flag) {
     throw new HTTPException(500, { message: "Failed to raise flag" });

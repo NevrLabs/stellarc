@@ -1,15 +1,15 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, labelTable, taskTable } from "../../database/schema";
+import { LABEL, type LabelRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { removeLabelFromGitea } from "../../plugins/gitea/utils/sync-label-to-gitea";
 import { removeLabelFromGitHub } from "../../plugins/github/utils/sync-label-to-github";
+import { findLabel, findTask, removeLabel } from "../queries";
 
 async function deleteLabel(id: string, userId: string) {
-  const label = await db.query.labelTable.findFirst({
-    where: (label, { eq }) => eq(label.id, id),
-  });
+  const [label] = await runSql(findLabel(id));
 
   if (!label) {
     throw new HTTPException(404, {
@@ -19,16 +19,7 @@ async function deleteLabel(id: string, userId: string) {
 
   if (label.taskId) {
     // Task-level label: fetch task, delete with event + GitHub sync
-    const [task] = await db
-      .select({
-        id: taskTable.id,
-        boardId: taskTable.boardId,
-        organizationId: boardTable.organizationId,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(eq(taskTable.id, label.taskId))
-      .limit(1);
+    const [task] = await runSql(findTask(label.taskId));
 
     if (!task) {
       throw new HTTPException(404, {
@@ -36,10 +27,7 @@ async function deleteLabel(id: string, userId: string) {
       });
     }
 
-    const [deletedLabel] = await db
-      .delete(labelTable)
-      .where(eq(labelTable.id, id))
-      .returning();
+    const [deletedLabel] = await runSql(removeLabel(id));
 
     if (!deletedLabel) {
       throw new HTTPException(404, {
@@ -68,10 +56,7 @@ async function deleteLabel(id: string, userId: string) {
   }
 
   // Organization-level label: delete the label and cascade to all task-level copies
-  const [deletedLabel] = await db
-    .delete(labelTable)
-    .where(eq(labelTable.id, id))
-    .returning();
+  const [deletedLabel] = await runSql(removeLabel(id));
 
   if (!deletedLabel) {
     throw new HTTPException(404, {
@@ -81,45 +66,36 @@ async function deleteLabel(id: string, userId: string) {
 
   // Capture affected task-level labels before cascading so we have data
   // for events and provider sync
-  const affectedLabels = await db
-    .select({
-      label: labelTable,
-      taskId: taskTable.id,
-      boardId: boardTable.id,
-      organizationId: boardTable.organizationId,
-    })
-    .from(labelTable)
-    .innerJoin(taskTable, eq(labelTable.taskId, taskTable.id))
-    .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-    .where(
-      and(
-        eq(labelTable.organizationId, label.organizationId),
-        eq(labelTable.name, label.name),
-        isNotNull(labelTable.taskId),
-      ),
-    );
+  const affectedLabels = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<LabelRow & { taskId: string; boardId: string }>`
+        SELECT ${sql.literal(LABEL)}, task.board_id AS "boardId"
+        FROM label JOIN task ON label.task_id = task.id
+        WHERE label.organization_id = ${label.organizationId}
+          AND label.name = ${label.name}`,
+    ),
+  );
 
   // Cascade: delete all task-level copies of this label so existing tasks lose it
-  await db
-    .delete(labelTable)
-    .where(
-      and(
-        eq(labelTable.organizationId, label.organizationId),
-        eq(labelTable.name, label.name),
-        isNotNull(labelTable.taskId),
-      ),
-    );
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`DELETE FROM label
+        WHERE organization_id = ${label.organizationId}
+          AND name = ${label.name} AND task_id IS NOT NULL`,
+    ),
+  );
 
   // Emit events and sync providers for each affected task
-  for (const { label: l, taskId, boardId } of affectedLabels) {
-    if (l.taskId) {
-      removeLabelFromGitHub(l.taskId, l.name).catch((error) => {
-        console.error("Failed to remove label from GitHub:", error);
-      });
-      removeLabelFromGitea(l.taskId, l.name).catch((error) => {
-        console.error("Failed to remove label from Gitea:", error);
-      });
-    }
+  for (const { boardId, ...l } of affectedLabels) {
+    const { taskId } = l;
+    removeLabelFromGitHub(taskId, l.name).catch((error) => {
+      console.error("Failed to remove label from GitHub:", error);
+    });
+    removeLabelFromGitea(taskId, l.name).catch((error) => {
+      console.error("Failed to remove label from Gitea:", error);
+    });
 
     await publishEvent("task.label_deleted", {
       label: l,

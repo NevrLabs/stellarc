@@ -1,5 +1,8 @@
-import db from "../../database";
-import { boardTable, columnTable } from "../../database/schema";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 
 export const DEFAULT_PROJECT_COLUMNS = [
   { name: "To Do", slug: "to-do", position: 0, isFinal: false },
@@ -14,43 +17,40 @@ async function createBoard(
   icon: string,
   slug: string,
 ) {
-  return db.transaction(async (tx) => {
-    /*
-      No `position` here on purpose. Upstream's reordering commit (207504dc)
-      added `position: maxPosition === null ? 0 : maxPosition + 1` plus a `max`
-      import, but never the query defining `maxPosition` — so every board
-      insert threw "maxPosition is not defined".
+  /*
+    No `position` here on purpose. Upstream's reordering commit (207504dc)
+    added `position: maxPosition === null ? 0 : maxPosition + 1` plus a `max`
+    import, but never the query defining `maxPosition` — so every board
+    insert threw "maxPosition is not defined".
 
-      The rest of that feature never landed in this fork: boardTable has no
-      `position` field, no migration adds the column, and there is no board
-      reorder endpoint. Sidebar order is reconciled client-side in
-      reconcileSidebarOrder instead. Writing a column that does not exist would
-      just move the 500 from JS to SQL.
-    */
-    const [createdBoard] = await tx
-      .insert(boardTable)
-      .values({
-        organizationId,
-        name,
-        icon,
-        slug,
-      })
-      .returning();
+    The rest of that feature never landed in this fork: the board table has no
+    `position` column, no migration adds one, and there is no board
+    reorder endpoint. Sidebar order is reconciled client-side in
+    reconcileSidebarOrder instead. Writing a column that does not exist would
+    just move the 500 from JS to SQL.
+  */
+  return runSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [createdBoard] = yield* sql<BoardRow>`INSERT INTO board
+            (id, organization_id, name, icon, slug)
+            VALUES (${createId()}, ${organizationId}, ${name}, ${icon}, ${slug})
+            RETURNING ${sql.literal(BOARD)}`;
 
-    if (createdBoard) {
-      for (const col of DEFAULT_PROJECT_COLUMNS) {
-        await tx.insert(columnTable).values({
-          boardId: createdBoard.id,
-          name: col.name,
-          slug: col.slug,
-          position: col.position,
-          isFinal: col.isFinal,
-        });
-      }
-    }
+          for (const col of DEFAULT_PROJECT_COLUMNS) {
+            yield* sql`INSERT INTO "column"
+              (id, board_id, name, slug, position, is_final)
+              VALUES (${createId()}, ${createdBoard.id}, ${col.name},
+                ${col.slug}, ${col.position}, ${col.isFinal})`;
+          }
 
-    return createdBoard;
-  });
+          return createdBoard;
+        }),
+      );
+    }),
+  );
 }
 
 export default createBoard;
