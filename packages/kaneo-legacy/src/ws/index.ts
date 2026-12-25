@@ -165,9 +165,13 @@ export async function initializeWebSocketAdapter() {
   accessCheck = setInterval(async () => {
     if (checking) return;
     checking = true;
-    await closeEndedConnections().finally(() => {
+    try {
+      await closeEndedConnections();
+    } catch (error) {
+      console.error("Failed to check the open sockets:", error);
+    } finally {
       checking = false;
-    });
+    }
   }, ACCESS_CHECK_INTERVAL_MS);
   accessCheck.unref?.();
   console.log(`📡 WebSockets Initialized using: "${adapter.constructor.name}"`);

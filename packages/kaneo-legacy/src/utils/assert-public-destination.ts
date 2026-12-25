@@ -30,11 +30,14 @@ function isDisallowedIpv4(ip: string): boolean {
 
 // ::ffff:127.0.0.1 is an IPv4 destination wearing an IPv6 shape, and the URL
 // parser rewrites it to the hex form ::ffff:7f00:1, so both must be unwrapped.
+// 64:ff9b:: is what an IPv6-only network makes of an IPv4 address.
 function mappedIpv4(ip: string): string | null {
-  const dotted = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  const dotted = ip.match(/^(?:::ffff:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/);
   if (dotted?.[1]) return dotted[1];
 
-  const hex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  const hex = ip.match(
+    /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/,
+  );
   if (!hex?.[1] || !hex[2]) return null;
 
   const high = Number.parseInt(hex[1], 16);
@@ -50,16 +53,8 @@ function isDisallowedIpv6(ip: string): boolean {
     return isDisallowedIpv4(mapped);
   }
 
-  return (
-    normalized === "::" ||
-    normalized === "::1" ||
-    normalized.startsWith("fe8") ||
-    normalized.startsWith("fe9") ||
-    normalized.startsWith("fea") ||
-    normalized.startsWith("feb") ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd")
-  );
+  // Public addresses are all in 2000::/3; 2002::/16 there wraps IPv4 again.
+  return !/^[23][0-9a-f]{3}:/.test(normalized) || normalized.startsWith("2002:");
 }
 
 export function isDisallowedAddress(address: string): boolean {

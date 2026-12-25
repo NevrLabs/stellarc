@@ -1982,7 +1982,25 @@ test("P5 what is sent to an address that somebody entered goes nowhere else", as
 	const { assertPublicWebhookDestination } = await load(
 		"plugins/generic-webhook/config.ts",
 	);
-	const { fetchPublic } = await load("utils/assert-public-destination.ts");
+	const { fetchPublic, isDisallowedAddress } = await load(
+		"utils/assert-public-destination.ts",
+	);
+	for (const [address, refused] of [
+		["::", true],
+		["::1", true],
+		["::ffff:0:7f00:1", true],
+		["fe80::1", true],
+		["fec0::1", true],
+		["fd00::1", true],
+		["ff02::1", true],
+		["2002:7f00:1::", true],
+		["64:ff9b::7f00:1", true],
+		["64:ff9b::10.0.0.1", true],
+		["64:ff9b::808:808", false],
+		["2606:4700::1111", false],
+		["3fff::1", false],
+	])
+		expect(isDisallowedAddress(address), String(address)).toBe(refused);
 	delete process.env[allow];
 	try {
 		for (const url of [
