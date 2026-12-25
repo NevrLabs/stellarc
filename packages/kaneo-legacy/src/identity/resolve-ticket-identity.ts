@@ -1,12 +1,7 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
-import db from "../database";
-import {
-  boardKeyAliasTable,
-  boardTable,
-  organizationSlugAliasTable,
-  organizationTable,
-  taskTable,
-} from "../database/schema";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { runSql } from "../database/effect-sql";
 import {
   normalizeBoardKey,
   normalizeOrganizationSlug,
@@ -103,92 +98,82 @@ export async function resolveTicketIdentity(
   };
 }
 
+type Slugged = { id: string; slug: string };
+
 export const databaseTicketIdentityRepository: TicketIdentityRepository = {
   async findOrganization(identifier) {
     const normalized = normalizeOrganizationSlug(identifier);
-    const [current] = await db
-      .select({ id: organizationTable.id, slug: organizationTable.slug })
-      .from(organizationTable)
-      .where(
-        sql`lower(${organizationTable.slug}) = ${normalized} OR ${organizationTable.id} = ${identifier}`,
-      )
-      .limit(1);
+    const [current] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<Slugged>`SELECT id, slug FROM organization
+          WHERE lower(slug) = ${normalized} OR id = ${identifier} LIMIT 1`,
+      ),
+    );
     if (current) return { ...current, alias: false };
-    const [alias] = await db
-      .select({ id: organizationTable.id, slug: organizationTable.slug })
-      .from(organizationSlugAliasTable)
-      .innerJoin(
-        organizationTable,
-        eq(organizationSlugAliasTable.organizationId, organizationTable.id),
-      )
-      .where(sql`lower(${organizationSlugAliasTable.slug}) = ${normalized}`)
-      .limit(1);
+    const [alias] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<Slugged>`SELECT organization.id, organization.slug
+          FROM organization_slug_alias alias
+            JOIN organization ON alias.organization_id = organization.id
+          WHERE lower(alias.slug) = ${normalized} LIMIT 1`,
+      ),
+    );
     return alias ? { ...alias, alias: true } : null;
   },
   async findBoard(organizationId, key) {
     const normalized = key.toLowerCase();
-    const [current] = await db
-      .select({ id: boardTable.id, slug: boardTable.slug })
-      .from(boardTable)
-      .where(
-        and(
-          eq(boardTable.organizationId, organizationId),
-          sql`lower(${boardTable.slug}) = ${normalized}`,
-        ),
-      )
-      .limit(1);
+    const [current] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<Slugged>`SELECT id, slug FROM board
+          WHERE organization_id = ${organizationId}
+            AND lower(slug) = ${normalized} LIMIT 1`,
+      ),
+    );
     if (current) return { ...current, alias: false };
-    const [alias] = await db
-      .select({ id: boardTable.id, slug: boardTable.slug })
-      .from(boardKeyAliasTable)
-      .innerJoin(boardTable, eq(boardKeyAliasTable.boardId, boardTable.id))
-      .where(
-        and(
-          eq(boardKeyAliasTable.organizationId, organizationId),
-          sql`lower(${boardKeyAliasTable.key}) = ${normalized}`,
-        ),
-      )
-      .limit(1);
+    const [alias] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<Slugged>`SELECT board.id, board.slug
+          FROM board_key_alias alias JOIN board ON alias.board_id = board.id
+          WHERE alias.organization_id = ${organizationId}
+            AND lower(alias.key) = ${normalized} LIMIT 1`,
+      ),
+    );
     return alias ? { ...alias, alias: true } : null;
   },
   async findTicketByNumber(boardId, number) {
-    const [ticket] = await db
-      .select({
-        id: taskTable.id,
-        title: taskTable.title,
-        number: taskTable.number,
-        boardId: taskTable.boardId,
-      })
-      .from(taskTable)
-      .where(
-        and(
-          eq(taskTable.boardId, boardId),
-          eq(taskTable.number, number),
-          isNull(taskTable.deletedAt),
-        ),
-      )
-      .limit(1);
-    return ticket?.number == null ? null : (ticket as TicketIdentity);
+    // `int4`: a number past the column's range is still an error, not a miss.
+    const [ticket] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<TicketIdentity>`
+          SELECT id, title, number, board_id AS "boardId" FROM task
+          WHERE board_id = ${boardId} AND number = ${PgTypes.int4(number)}
+            AND deleted_at IS NULL LIMIT 1`,
+      ),
+    );
+    return ticket ?? null;
   },
   async findTicketById(organizationId, ticketId) {
-    const [ticket] = await db
-      .select({
-        id: taskTable.id,
-        title: taskTable.title,
-        number: taskTable.number,
-        boardId: taskTable.boardId,
-        boardSlug: boardTable.slug,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(
-        and(
-          eq(taskTable.id, ticketId),
-          eq(boardTable.organizationId, organizationId),
-          isNull(taskTable.deletedAt),
-        ),
-      )
-      .limit(1);
+    const [ticket] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<
+          Omit<TicketIdentity, "number"> & {
+            number: number | null;
+            boardSlug: string;
+          }
+        >`SELECT task.id, task.title, task.number, task.board_id AS "boardId",
+            board.slug AS "boardSlug"
+          FROM task JOIN board ON task.board_id = board.id
+          WHERE task.id = ${ticketId}
+            AND board.organization_id = ${organizationId}
+            AND task.deleted_at IS NULL LIMIT 1`,
+      ),
+    );
     return ticket?.number == null
       ? null
       : (ticket as TicketIdentity & { boardSlug: string });

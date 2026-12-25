@@ -1,15 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable } from "../../database/schema";
+import { BOARD, type BoardRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
+import { findBoard } from "../queries";
 
 async function archiveBoard(id: string, organizationId: string) {
-  const [existingBoard] = await db
-    .select()
-    .from(boardTable)
-    .where(
-      and(eq(boardTable.id, id), eq(boardTable.organizationId, organizationId)),
-    );
+  const [existingBoard] = await runSql(findBoard(id, organizationId));
 
   if (!existingBoard) {
     throw new HTTPException(404, {
@@ -18,11 +16,14 @@ async function archiveBoard(id: string, organizationId: string) {
     });
   }
 
-  const [archivedBoard] = await db
-    .update(boardTable)
-    .set({ archivedAt: new Date() })
-    .where(eq(boardTable.id, id))
-    .returning();
+  const [archivedBoard] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<BoardRow>`UPDATE board
+        SET archived_at = ${PgTypes.timestamp(new Date())}
+        WHERE id = ${id} RETURNING ${sql.literal(BOARD)}`,
+    ),
+  );
 
   if (!archivedBoard) {
     throw new HTTPException(500, {

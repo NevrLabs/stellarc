@@ -1,11 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import {
-  milestoneTable,
-  taskRelationTable,
-  taskTable,
-} from "../../database/schema";
+import { now, TASK, type TaskRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import type { SubtaskEdge } from "../../task-relation/controllers/subtask-depth";
 
 /**
@@ -83,22 +80,26 @@ async function assignMilestoneToTask(
   taskId: string,
   milestoneId: string | null,
 ) {
-  const [task] = await db
-    .select({ id: taskTable.id, boardId: taskTable.boardId })
-    .from(taskTable)
-    .where(eq(taskTable.id, taskId))
-    .limit(1);
+  const [task] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ boardId: string }>`SELECT board_id AS "boardId" FROM task
+        WHERE id = ${taskId} LIMIT 1`,
+    ),
+  );
 
   if (!task || task.boardId !== boardId) {
     throw new HTTPException(404, { message: "Task not found on this board" });
   }
 
   if (milestoneId) {
-    const [milestone] = await db
-      .select({ id: milestoneTable.id, boardId: milestoneTable.boardId })
-      .from(milestoneTable)
-      .where(eq(milestoneTable.id, milestoneId))
-      .limit(1);
+    const [milestone] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ boardId: string }>`SELECT board_id AS "boardId"
+          FROM milestone WHERE id = ${milestoneId} LIMIT 1`,
+      ),
+    );
 
     if (!milestone) {
       throw new HTTPException(404, { message: "Milestone not found" });
@@ -116,35 +117,33 @@ async function assignMilestoneToTask(
    * row in the database would grow with the whole instance, and cross-board
    * descendants are discarded below anyway.
    */
-  const boardTaskIds = await db
-    .select({ id: taskTable.id })
-    .from(taskTable)
-    .where(eq(taskTable.boardId, task.boardId));
-  const boardTaskIdList = boardTaskIds.map((row) => row.id);
-
-  const edges = boardTaskIdList.length
-    ? await db
-        .select({
-          sourceTaskId: taskRelationTable.sourceTaskId,
-          targetTaskId: taskRelationTable.targetTaskId,
-        })
-        .from(taskRelationTable)
-        .where(
-          and(
-            eq(taskRelationTable.relationType, "subtask"),
-            inArray(taskRelationTable.sourceTaskId, boardTaskIdList),
-          ),
-        )
-    : [];
+  const edges = [
+    ...(await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<SubtaskEdge>`
+          SELECT relation.source_task_id AS "sourceTaskId",
+            relation.target_task_id AS "targetTaskId"
+          FROM task_relation relation
+            JOIN task ON relation.source_task_id = task.id
+          WHERE relation.relation_type = 'subtask'
+            AND task.board_id = ${task.boardId}`,
+      ),
+    )),
+  ];
 
   const descendants = collectSubtaskDescendants(edges, taskId);
 
   const boardIdOf = new Map<string, string>();
   if (descendants.length > 0) {
-    const rows = await db
-      .select({ id: taskTable.id, boardId: taskTable.boardId })
-      .from(taskTable)
-      .where(inArray(taskTable.id, descendants));
+    const rows = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<{ id: string; boardId: string }>`
+          SELECT id, board_id AS "boardId" FROM task
+          WHERE id = ANY(${descendants})`,
+      ),
+    );
 
     for (const row of rows) {
       boardIdOf.set(row.id, row.boardId);
@@ -158,15 +157,15 @@ async function assignMilestoneToTask(
     boardIdOf,
   });
 
-  const updated = await db.transaction(async (tx) => {
-    const rows = await tx
-      .update(taskTable)
-      .set({ milestoneId })
-      .where(inArray(taskTable.id, targetIds))
-      .returning();
-
-    return rows.find((row) => row.id === taskId);
-  });
+  const rows = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<TaskRow>`UPDATE task
+        SET milestone_id = ${milestoneId}, updated_at = ${now()}
+        WHERE id = ANY(${targetIds}) RETURNING ${sql.literal(TASK)}`,
+    ),
+  );
+  const updated = rows.find((row) => row.id === taskId);
 
   if (!updated) {
     throw new HTTPException(404, { message: "Task not found" });

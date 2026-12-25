@@ -1,7 +1,9 @@
-import { eq, sql } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { columnTable } from "../../database/schema";
+import { COLUMN, type ColumnRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { VIRTUAL_STATUSES } from "../../task/validate-task-fields";
 
 export function toSlug(name: string): string {
@@ -42,12 +44,13 @@ async function createColumn({
     });
   }
 
-  const existing = await db
-    .select({ id: columnTable.id })
-    .from(columnTable)
-    .where(
-      sql`${columnTable.boardId} = ${boardId} AND ${columnTable.slug} = ${slug}`,
-    );
+  const existing = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM "column"
+        WHERE board_id = ${boardId} AND slug = ${slug}`,
+    ),
+  );
 
   if (existing.length > 0) {
     throw new HTTPException(409, {
@@ -55,27 +58,26 @@ async function createColumn({
     });
   }
 
-  const [maxPos] = await db
-    .select({
-      maxPosition: sql<number>`COALESCE(MAX(${columnTable.position}), -1)`,
-    })
-    .from(columnTable)
-    .where(eq(columnTable.boardId, boardId));
+  const [{ maxPosition }] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<{ maxPosition: number }>`
+        SELECT COALESCE(MAX(position), -1) AS "maxPosition" FROM "column"
+        WHERE board_id = ${boardId}`,
+    ),
+  );
 
-  const position = (maxPos?.maxPosition ?? -1) + 1;
-
-  const [created] = await db
-    .insert(columnTable)
-    .values({
-      boardId,
-      name,
-      slug,
-      position,
-      icon: icon || null,
-      color: color || null,
-      isFinal: isFinal ?? false,
-    })
-    .returning();
+  const [created] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ColumnRow>`INSERT INTO "column"
+        (id, board_id, name, slug, position, icon, color, is_final)
+        VALUES (${createId()}, ${boardId}, ${name}, ${slug},
+          ${maxPosition + 1}, ${icon || null}, ${color || null},
+          ${isFinal ?? false})
+        RETURNING ${sql.literal(COLUMN)}`,
+    ),
+  );
 
   if (!created) {
     throw new HTTPException(500, { message: "Failed to create column" });
