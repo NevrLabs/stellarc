@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../database";
-import { organizationMemberTable, teamTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 
 /**
  * Ordinary FKs cannot enforce "the lead is an active member of THIS
@@ -14,16 +14,15 @@ export async function validateProjectLeads(input: {
   leadUserId: string;
   leadTeamId?: string | null;
 }) {
-  const [membership] = await db
-    .select({ id: organizationMemberTable.id })
-    .from(organizationMemberTable)
-    .where(
-      and(
-        eq(organizationMemberTable.organizationId, input.organizationId),
-        eq(organizationMemberTable.userId, input.leadUserId),
-      ),
-    )
-    .limit(1);
+  const [membership] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM organization_member
+        WHERE organization_id = ${input.organizationId}
+          AND user_id = ${input.leadUserId}
+        LIMIT 1`,
+    ),
+  );
   if (!membership) {
     throw new HTTPException(400, {
       message: "Project lead must be an active member of the organization",
@@ -31,16 +30,15 @@ export async function validateProjectLeads(input: {
   }
 
   if (input.leadTeamId) {
-    const [team] = await db
-      .select({ id: teamTable.id })
-      .from(teamTable)
-      .where(
-        and(
-          eq(teamTable.id, input.leadTeamId),
-          eq(teamTable.organizationId, input.organizationId),
-        ),
-      )
-      .limit(1);
+    const [team] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql`SELECT id FROM team
+          WHERE id = ${input.leadTeamId}
+            AND organization_id = ${input.organizationId}
+          LIMIT 1`,
+      ),
+    );
     if (!team) {
       throw new HTTPException(400, {
         message: "Project lead team must belong to the organization",

@@ -1,5 +1,4 @@
 import * as v from "valibot";
-import type { boardTable, dataTableTable, repoTable } from "../database/schema";
 
 export const PROJECT_RESOURCE_RELATIONSHIPS = [
   "context",
@@ -26,48 +25,24 @@ export const projectResourceTypeSchema = v.picklist(PROJECT_RESOURCE_TYPES);
  * installation credentials, or provider tokens; table summaries never include
  * fields, rows, or cells.
  */
-export const boardSafeSummary = (board: typeof boardTable.$inferSelect) => ({
-  id: board.id,
-  slug: board.slug,
-  name: board.name,
-  icon: board.icon,
-  archivedAt: board.archivedAt,
-});
-
-export const repoSafeSummary = (repo: typeof repoTable.$inferSelect) => ({
-  id: repo.id,
-  owner: repo.owner,
-  name: repo.name,
-  provider: repo.provider,
-  url: repo.url,
-  description: repo.description,
-  isActive: repo.isActive,
-});
-
-export const tableSafeSummary = (
-  table: typeof dataTableTable.$inferSelect,
-) => ({
-  id: table.id,
-  name: table.name,
-  icon: table.icon,
-});
-
-export function safeSummaryFor(
-  resourceType: ProjectResourceType,
-  resource:
-    | typeof boardTable.$inferSelect
-    | typeof repoTable.$inferSelect
-    | typeof dataTableTable.$inferSelect,
-) {
-  switch (resourceType) {
-    case "board":
-      return boardSafeSummary(resource as typeof boardTable.$inferSelect);
-    case "repo":
-      return repoSafeSummary(resource as typeof repoTable.$inferSelect);
-    case "table":
-      return tableSafeSummary(resource as typeof dataTableTable.$inferSelect);
-  }
-}
+export type ProjectResourceSummary =
+  | {
+      id: string;
+      slug: string;
+      name: string;
+      icon: string | null;
+      archivedAt: Date | null;
+    }
+  | {
+      id: string;
+      owner: string;
+      name: string;
+      provider: string;
+      url: string;
+      description: string | null;
+      isActive: boolean;
+    }
+  | { id: string; name: string; icon: string | null };
 
 export type ProjectResourceLink = {
   id: string;
@@ -80,10 +55,7 @@ export type ProjectResourceLink = {
   rank: number;
   createdBy: string;
   createdAt: Date;
-  resource:
-    | ReturnType<typeof boardSafeSummary>
-    | ReturnType<typeof repoSafeSummary>
-    | ReturnType<typeof tableSafeSummary>;
+  resource: ProjectResourceSummary;
 };
 
 export const projectResourceLinkSchema = v.object({

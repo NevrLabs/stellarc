@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectTable } from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { findProjectById } from "../project-projection";
 
@@ -14,24 +15,27 @@ async function archiveProject(
   organizationId: string,
   userId: string,
 ) {
-  const [existing] = await db
-    .select({ id: projectTable.id })
-    .from(projectTable)
-    .where(
-      and(
-        eq(projectTable.id, projectId),
-        eq(projectTable.organizationId, organizationId),
-      ),
-    )
-    .limit(1);
+  const [existing] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM project
+        WHERE id = ${projectId} AND organization_id = ${organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!existing) {
     throw new HTTPException(404, { message: "Project not found" });
   }
 
-  await db
-    .update(projectTable)
-    .set({ archivedAt: new Date(), archivedBy: userId })
-    .where(eq(projectTable.id, projectId));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`UPDATE project
+        SET archived_at = ${now()}, archived_by = ${userId},
+          updated_at = ${now()}
+        WHERE id = ${projectId}`,
+    ),
+  );
 
   const project = await findProjectById(organizationId, projectId, userId);
   if (!project) {

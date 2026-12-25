@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectTable } from "../../database/schema";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { findProjectById } from "../project-projection";
 import { validateProjectLeads } from "../validate-project-leads";
@@ -38,38 +39,40 @@ async function updateProject(projectId: string, input: UpdateProjectInput) {
     leadTeamId: input.leadTeamId,
   });
 
-  const [existing] = await db
-    .select({ id: projectTable.id })
-    .from(projectTable)
-    .where(
-      and(
-        eq(projectTable.id, projectId),
-        eq(projectTable.organizationId, input.organizationId),
-      ),
-    )
-    .limit(1);
+  const [existing] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`SELECT id FROM project
+        WHERE id = ${projectId} AND organization_id = ${input.organizationId}
+        LIMIT 1`,
+    ),
+  );
   if (!existing) {
     throw new HTTPException(404, { message: "Project not found" });
   }
 
-  await db
-    .update(projectTable)
-    .set({
-      name: input.name,
-      summary: input.summary,
-      status: input.status,
-      priority: input.priority,
-      icon: input.icon,
-      color: input.color,
-      description: input.description,
-      successCriteria: input.successCriteria,
-      leadUserId: input.leadUserId,
-      leadTeamId: input.leadTeamId,
-      startDate: input.startDate,
-      targetDate: input.targetDate,
-      orgPrivilege: input.orgPrivilege,
-    })
-    .where(eq(projectTable.id, projectId));
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) =>
+        sql`UPDATE project SET ${sql.update({
+          name: input.name,
+          summary: input.summary,
+          status: input.status,
+          priority: input.priority,
+          icon: input.icon,
+          color: input.color,
+          description: input.description,
+          success_criteria: input.successCriteria,
+          lead_user_id: input.leadUserId,
+          lead_team_id: input.leadTeamId,
+          start_date: input.startDate,
+          target_date: input.targetDate,
+          org_privilege: input.orgPrivilege,
+          updated_at: now(),
+        })} WHERE id = ${projectId}`,
+    ),
+  );
 
   const project = await findProjectById(
     input.organizationId,

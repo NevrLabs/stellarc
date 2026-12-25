@@ -1,6 +1,13 @@
-import { eq } from "drizzle-orm";
-import db, { schema } from "../../database";
+import { PgTypes } from "@effect/sql-pg";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { now } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
+import {
+  PROJECT_UPDATE,
+  type ProjectUpdateRow,
+} from "../project-update-projection";
 import { appendUpdateEdit } from "../utils/append-update-edit";
 import { requireAuthoredUpdate } from "./list-project-updates";
 import {
@@ -39,23 +46,26 @@ export default async function updateProjectUpdateController(options: {
 
   const existing = await requireAuthoredUpdate(options);
 
-  const [updated] = await db
-    .update(schema.projectUpdateTable)
-    .set({
-      content: options.body.content,
-      health: options.body.health,
-      ...(existing.content === options.body.content
-        ? {}
-        : {
-            editHistory: appendUpdateEdit(
-              existing.editHistory ?? [],
+  const [updated] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<ProjectUpdateRow>`UPDATE project_update SET ${sql.update({
+        content: options.body.content,
+        health: options.body.health,
+        ...(existing.content !== options.body.content && {
+          edit_history: PgTypes.jsonb(
+            appendUpdateEdit(
+              existing.editHistory,
               existing.content,
               options.userId,
             ),
-          }),
-    })
-    .where(eq(schema.projectUpdateTable.id, existing.id))
-    .returning();
+          ),
+        }),
+        updated_at: now(),
+      })} WHERE id = ${existing.id}
+        RETURNING ${sql.literal(PROJECT_UPDATE)}`,
+    ),
+  );
 
   if (!updated) {
     throw new Error("Failed to update update");

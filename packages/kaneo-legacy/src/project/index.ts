@@ -1,14 +1,16 @@
-import { and, eq } from "drizzle-orm";
-import { Hono } from "hono";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
+import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
-import db from "../database";
-import { organizationMemberTable, projectTable } from "../database/schema";
+import { runSql } from "../database/effect-sql";
 import { requireResourcePrivilege } from "../resource-access";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireKeyScope } from "../utils/require-key-scope";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
+import { validateOrganizationAccess } from "../utils/validate-organization-access";
 import addProjectTicketCtrl from "./controllers/add-project-ticket";
 import archiveProjectCtrl from "./controllers/archive-project";
 import assignProjectTicketMilestoneCtrl from "./controllers/assign-project-ticket-milestone";
@@ -37,6 +39,7 @@ import unarchiveProjectCtrl from "./controllers/unarchive-project";
 import updateProjectCtrl from "./controllers/update-project";
 import updateProjectMilestoneCtrl from "./controllers/update-project-milestone";
 import updateProjectUpdateCtrl from "./controllers/update-project-update";
+import { decided } from "./decided";
 import {
   projectResourceLinkSchema,
   projectResourceRelationshipSchema,
@@ -129,39 +132,48 @@ const projectSchema = v.object({
   // the web surface can gate mutation controls the same way the API does.
   viewerPrivilege: v.optional(v.picklist(["none", "view", "edit", "manage"])),
 });
+/** Membership, and for an agent's key the organization it was made for. */
+async function mayEnter(c: Context, organizationId: string) {
+  try {
+    await validateOrganizationAccess(
+      c.get("userId"),
+      organizationId,
+      c.get("apiKey")?.id,
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof HTTPException) return false;
+    throw error;
+  }
+}
+
 function projectPrivilege(required: "view" | "edit" | "manage") {
   return createMiddleware<{
     Variables: { userId: string; organizationId: string };
   }>(async (c, next) => {
     const projectId = c.req.param("id") ?? "";
-    const [project] = await db
-      .select({ organizationId: projectTable.organizationId })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectId))
-      .limit(1);
-    const [membership] = project
-      ? await db
-          .select({ id: organizationMemberTable.id })
-          .from(organizationMemberTable)
-          .where(
-            and(
-              eq(
-                organizationMemberTable.organizationId,
-                project.organizationId,
-              ),
-              eq(organizationMemberTable.userId, c.get("userId")),
-            ),
-          )
-          .limit(1)
-      : [];
+    const userId = c.get("userId");
+    // An instance admin who is no member is refused here, unlike elsewhere.
+    const [project] = await runSql(
+      Effect.flatMap(SqlClient, (sql) =>
+        decided(
+          Schema.Struct({ organizationId: Schema.String }),
+          sql`SELECT project.organization_id AS "organizationId"
+            FROM project JOIN organization_member member
+              ON member.organization_id = project.organization_id
+            WHERE project.id = ${projectId} AND member.user_id = ${userId}
+            LIMIT 1`,
+        ),
+      ),
+    );
     const allowed =
-      membership &&
       project &&
+      (await mayEnter(c, project.organizationId)) &&
       (await requireResourcePrivilege({
         organizationId: project.organizationId,
         resourceType: "project",
         resourceId: projectId,
-        userId: c.get("userId"),
+        userId,
         required,
       }));
     if (!allowed)
@@ -1025,6 +1037,7 @@ const project = new Hono<{
       }),
     ),
     organizationAccess.fromProject(),
+    requireKeyScope("project", "update"),
     async (c) => {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -1068,6 +1081,7 @@ const project = new Hono<{
       }),
     ),
     organizationAccess.fromProject(),
+    requireKeyScope("project", "update"),
     async (c) => {
       const { id, updateId } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -1102,6 +1116,7 @@ const project = new Hono<{
     }),
     validator("param", v.object({ id: v.string(), updateId: v.string() })),
     organizationAccess.fromProject(),
+    requireKeyScope("project", "update"),
     async (c) => {
       const { id, updateId } = c.req.valid("param");
       const organizationId = c.get("organizationId");

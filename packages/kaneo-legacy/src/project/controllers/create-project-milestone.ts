@@ -1,6 +1,9 @@
+import { PgTypes } from "@effect/sql-pg";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { projectMilestoneTable } from "../../database/schema";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { getProjectMilestone } from "../project-projection";
 import {
@@ -30,13 +33,16 @@ async function createProjectMilestone(
   const targetDate = parseMilestoneTargetDate(input.targetDate);
   const rank = parseMilestoneRank(input.rank);
 
-  const [row] = await db
-    .insert(projectMilestoneTable)
-    .values({ projectId, name, description, targetDate, rank })
-    .returning();
-  if (!row) {
-    throw new HTTPException(500, { message: "Failed to create milestone" });
-  }
+  const id = createId();
+  await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql`INSERT INTO project_milestone
+        (id, project_id, name, description, target_date, rank)
+        VALUES (${id}, ${projectId}, ${name}, ${description}, ${targetDate},
+          ${PgTypes.int4(rank)})`,
+    ),
+  );
 
   // Post-commit: refresh Project and Milestone consumers in this organization.
   await publishEvent("project.updated", { organizationId, projectId });
@@ -44,7 +50,7 @@ async function createProjectMilestone(
   const milestone = await getProjectMilestone(
     organizationId,
     projectId,
-    row.id,
+    id,
     userId,
   );
   if (!milestone) {
