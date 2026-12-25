@@ -47,9 +47,11 @@ export const area: Area = {
  * Ids only, never an address, a name, a secret or typed text. `actor` and
  * `subject` are `user:<id>`, `client:<id>`, `org:<id>` and the like; the
  * organization goes in `detail.org`. In a refusal (`.deny`) that is what the
- * caller asked for, whoever it is. So it stays there only if the actor or the
- * subject is a member or an agent of it, and else becomes `asked_org`: nobody
- * writes in the log of an organization that is not theirs. */
+ * caller asked for, whoever it is. So it stays there only if the actor is a
+ * member or an agent of it, or the subject is and an app asked: a person or a
+ * stranger chooses the subject by the path. Else it becomes `asked_org`, or
+ * nothing when there is no such organization: nobody writes in the log of one
+ * that is not theirs, or their own words in any. */
 export function audit(
 	sql: Sql,
 	actor: string,
@@ -59,18 +61,22 @@ export function audit(
 ) {
 	const { org, ...rest } = detail;
 	const refused = kind.endsWith(".deny") && org !== undefined;
+	const theirs = actor.startsWith("client:") ? [actor, subject] : [actor];
 	const ids = (type: string) =>
-		[actor, subject].flatMap((who) =>
+		theirs.flatMap((who) =>
 			who.startsWith(type) ? [who.slice(type.length)] : [],
 		);
 	return sql`
 		INSERT INTO auth_audit(actor, kind, subject, detail)
 		SELECT ${actor}, ${kind}, ${subject}, ${
 			refused
-				? sql`${sql.json(rest)}::jsonb || jsonb_build_object(CASE
+				? sql`${sql.json(rest)}::jsonb || CASE
 					WHEN EXISTS (SELECT 1 FROM member WHERE "organizationId" = ${org} AND "userId" = ANY(${ids("user:")}::text[]))
 						OR EXISTS (SELECT 1 FROM auth_agent WHERE org_id = ${org} AND id = ANY(${ids("agent:")}::text[]))
-					THEN 'org' ELSE 'asked_org' END, ${org}::text)`
+					THEN jsonb_build_object('org', ${org}::text)
+					WHEN EXISTS (SELECT 1 FROM organization WHERE id = ${org})
+					THEN jsonb_build_object('asked_org', ${org}::text)
+					ELSE '{}' END`
 				: sql`${sql.json(detail)}::jsonb`
 		}`;
 }

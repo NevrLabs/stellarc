@@ -10,11 +10,16 @@ import { SqlClient, SqlError } from "effect/sql";
  * reaches the database. */
 export type Sql = PgClient.PgClient;
 
-/** What the issuer holds its connections to. The first two are PostgreSQL's to
- * keep. So a statement that is under way when the network goes has no limit but
+/** What the issuer holds its connections to. The first three are PostgreSQL's to
+ * keep; the third ends a transaction whose issuer went silent, with the locks
+ * that others wait for. So a statement that is under way when the network goes has no limit but
  * TCP's own; `Effect.timeout` would not end a BEGIN or a COMMIT either. */
 export const LIMITS = {
-	startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+	startupParameters: {
+		statement_timeout: "3000",
+		lock_timeout: "2000",
+		idle_in_transaction_session_timeout: "3000",
+	},
 	maxConnections: 4,
 	connectTimeout: "3 seconds",
 	idleTimeout: "10 seconds",

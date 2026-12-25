@@ -8,6 +8,8 @@ import { SESSION_COOKIE } from "./issuer";
 
 /** Sign-ins hashing a password at once: scrypt must not starve the rest. */
 const MAX_SIGNIN_ACTIVE = 4;
+/** Better Auth's own limit. */
+const MAX_PASSWORD = 128;
 
 /** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
  * form itself accepts. */
@@ -128,10 +130,12 @@ export const area: Area = {
 	routes({ apps, issuer, secret, sql }) {
 		/** Who a refused sign-in is about, never by address. It works out and asks
 		 * as much whether there is an account or not: Better Auth has looked for the
-		 * password of a user it found, so this looks when there is none. */
-		async function attempted(email: string | null) {
+		 * password of a user it found, so this looks when there is none. After a
+		 * password that Better Auth never saw, nobody looks for the account. */
+		async function attempted(email: string | null, password: string) {
 			if (!email) return "email:invalid";
 			const tag = emailTag(secret, email);
+			if (password.length > MAX_PASSWORD) return `email:${tag}`;
 			const [user] = await run(
 				sql<{ id: string }>`SELECT id FROM "user" WHERE email = ${email}`,
 			);
@@ -156,7 +160,7 @@ export const area: Area = {
 		async function signIn(form: URLSearchParams, query: string) {
 			const email = signInEmail(form.get("email") ?? "");
 			const password = form.get("password") ?? "";
-			if (!email || password.length > 128)
+			if (!email || password.length > MAX_PASSWORD)
 				throw new Refused(401, "invalid_credentials");
 			if (signingIn >= MAX_SIGNIN_ACTIVE)
 				throw new Refused(429, "sign_in_busy", { retry_after: 1 });
@@ -245,6 +249,7 @@ export const area: Area = {
 						if (error instanceof Refused && error.status !== 429)
 							context.subject = await attempted(
 								signInEmail(fields.get("email") ?? ""),
+								fields.get("password") ?? "",
 							);
 						throw error;
 					});

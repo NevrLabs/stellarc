@@ -139,6 +139,37 @@ await check(async () => {
 		await close();
 	});
 
+	await scenario("a-stalled-transaction-lets-go-of-its-locks", async () => {
+		const { sql, close } = await open();
+		const change = sql`UPDATE db_check SET n = n + 1 WHERE id = 2`;
+		let locked = () => {};
+		const holds = new Promise<void>((ok) => {
+			locked = ok;
+		});
+		// Its issuer says nothing more: no COMMIT, and no end of the connection.
+		const stalled = sqlState(() =>
+			transaction(
+				sql,
+				Effect.gen(function* () {
+					yield* change;
+					locked();
+					yield* Effect.promise(() => Bun.sleep(6_000));
+					yield* change;
+				}),
+			),
+		);
+		await holds;
+		const since = Date.now();
+		await Bun.sleep(1_500);
+		await run(change);
+		between(Date.now() - since, 2_500, 4_500);
+		assert.notEqual(await stalled, undefined, "what stalled is undone");
+		const [{ n }] = await owner`SELECT n FROM db_check WHERE id = 2`;
+		assert.equal(n, 1);
+		await owner`UPDATE db_check SET n = 0`;
+		await close();
+	});
+
 	await scenario("no-statement-stays-prepared", async () => {
 		const { sql, close } = await open({ maxConnections: 1 });
 		const count = (id: number) =>

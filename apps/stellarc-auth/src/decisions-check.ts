@@ -182,6 +182,10 @@ await check(async () => {
 	const machineAsUser = await decision(gatewayToken, gatewayToken, "acme");
 	await expect(machineAsUser, 403);
 	assert.equal((await json(machineAsUser)).error, "user_token_required");
+	const [own] = await owner`
+		SELECT actor, subject FROM auth_audit WHERE kind='decision.deny' ORDER BY id DESC LIMIT 1`;
+	assert.match(own.subject, /^client:./, "an app's own token is about the app");
+	assert.equal(own.subject, own.actor);
 	assert.equal((await decision(gatewayToken, bobToken, "acme")).status, 403);
 	// A deleted session or a banned user ends live authority immediately.
 	await (await live().auth.$context).adapter.delete({

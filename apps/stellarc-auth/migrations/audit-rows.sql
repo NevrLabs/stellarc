@@ -16,14 +16,20 @@ UPDATE auth_audit SET
 		WHEN kind IN ('platform.pin', 'org.ceiling') THEN 'org:' || subject
 		WHEN kind = 'org.role_grants' THEN 'role:' || subject
 		WHEN kind = 'mail.test' THEN 'platform'
+		-- A refused request's path, and what somebody may have typed in it.
+		WHEN kind LIKE '%.deny' AND (subject ~ '^/v1/(orgs|apps)/' OR subject LIKE 'agent:%' AND subject !~ '^agent:agent_[0-9a-f]{32}$')
+			THEN '/v1/' || coalesce(nullif(split_part(subject, '/', 3), ''), 'orgs')
 		ELSE subject
 	END,
 	detail = CASE
 		WHEN kind IN ('platform.pin', 'org.ceiling', 'org.role_grants')
 			THEN detail || jsonb_build_object('org', split_part(subject, '/', 1))
-		-- What a refused caller asked for. Nobody looked whether it was theirs.
+		WHEN kind = 'agent.create' THEN detail - 'name'
+		-- What a refused caller asked for. Nobody looked whether it was theirs, or
+		-- there at all.
 		WHEN kind LIKE '%.deny' AND detail->'org' IS NOT NULL
-			THEN detail - 'org' || jsonb_build_object('asked_org', detail->'org')
+			THEN detail - 'org' || CASE WHEN detail->>'org' IN (SELECT id FROM organization)
+				THEN jsonb_build_object('asked_org', detail->'org') ELSE '{}' END
 		ELSE detail
 	END;
 

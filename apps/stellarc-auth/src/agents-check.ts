@@ -1077,7 +1077,7 @@ await check(async () => {
 				rows(owner`
 					SELECT count(*)::int AS n FROM auth_audit
 					WHERE kind='manage.deny' AND actor='user:owner-user' AND subject=${`agent:${runnerId}`}
-						AND detail->>'reason'='agent_disabled' AND detail->>'org'='acme'`);
+						AND detail->>'reason'='agent_disabled' AND detail->>'asked_org'='acme'`);
 			const before = await denied();
 			const after = await perms("acme", runnerId, agentOwner);
 			await expect(after, 403);

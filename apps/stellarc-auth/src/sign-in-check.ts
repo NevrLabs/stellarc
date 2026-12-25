@@ -213,12 +213,8 @@ await check(async () => {
 	await scenario(
 		"a-wrong-password-says-nothing-about-the-account",
 		async () => {
-			const attempt = (email: string) =>
-				signIn({
-					email,
-					password: "wrong-password-0123",
-					oauth_query: oauthQuery,
-				});
+			const attempt = (email: string, password = "wrong-password-0123") =>
+				signIn({ email, password, oauth_query: oauthQuery });
 			const answer = async (r: Response) => [
 				r.status,
 				[...r.headers],
@@ -253,6 +249,14 @@ await check(async () => {
 					!Buffer.from(other, "base64url").toString("hex").includes(tags[0]),
 				);
 			assert.notEqual(emailTag(`${secret}.`, address), tags[0]);
+			// Nor does one too long to be tried, which no limit holds back.
+			const long = "x".repeat(129);
+			const asked = tables(await sent(() => attempt(rootEmail, long)));
+			assert.deepEqual(
+				asked,
+				tables(await sent(() => attempt("stranger@identity.invalid", long))),
+			);
+			assert.ok(asked.includes("auth_audit") && !asked.includes("user"));
 		},
 	);
 

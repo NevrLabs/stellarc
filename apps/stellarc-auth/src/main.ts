@@ -475,7 +475,6 @@ export async function stellarcAuthApp(
 	 * transaction. */
 	async function v1(
 		request: Request,
-		path: string,
 		{ route, params }: Found,
 		token: MachineToken,
 	): Promise<Response> {
@@ -483,7 +482,8 @@ export async function stellarcAuthApp(
 		const about = route.about?.(params);
 		const context: Context = {
 			actor: "anonymous",
-			subject: about?.subject ?? path,
+			// Not the path itself: anyone can write anything in one.
+			subject: about?.subject ?? route.path,
 			org: about?.org ?? "",
 		};
 		const limits: Limits = route;
@@ -607,7 +607,7 @@ export async function stellarcAuthApp(
 					? noMachine()
 					: new Refused(429, "capacity", { retry_after: 1 });
 			try {
-				if (isV1) return await v1(request, url.pathname, found, token);
+				if (isV1) return await v1(request, found, token);
 				const headers = new Headers(request.headers);
 				headers.delete("content-length");
 				headers.delete("transfer-encoding");

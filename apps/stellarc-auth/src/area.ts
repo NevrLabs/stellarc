@@ -106,7 +106,9 @@ export type Route = {
 	/** The audit kind of a refusal here, one of an area's `events`. */
 	deny: string;
 	/** What the path alone says a refusal is about, before the caller is known.
-	 * Never who the caller is: `main.ts` takes nothing else from it. */
+	 * Never who the caller is: `main.ts` takes nothing else from it. Nor what
+	 * somebody typed: a subject has the form of an id. Without one it is `path`,
+	 * as it stands here. */
 	about?: (
 		params: Record<string, string>,
 	) => Partial<Pick<Context, "subject" | "org">>;

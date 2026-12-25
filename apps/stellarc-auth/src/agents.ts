@@ -29,10 +29,10 @@ BEGIN
 	RETURN NEW;
 END `;
 
-/** A refusal about an agent names it and its org. */
+/** A refusal about an agent names it and its org; not what is no agent's id. */
 const about = ({ org, agent }: Record<string, string>) => ({
 	org,
-	...(agent ? { subject: `agent:${agent}` } : {}),
+	...(/^agent_[0-9a-f]{32}$/.test(agent) ? { subject: `agent:${agent}` } : {}),
 });
 
 /** Agent identities and the role names they hold in their org. */
@@ -204,10 +204,7 @@ export const agentStore = (
 						`user:${owner}`,
 						"agent.create",
 						`agent:${row.id}`,
-						{
-							org: orgId,
-							name,
-						},
+						{ org: orgId },
 					);
 					return agentOut(row);
 				}),

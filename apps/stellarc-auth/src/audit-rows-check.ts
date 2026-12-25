@@ -63,6 +63,7 @@ await check(async () => {
 
 	await scenario("rows-from-before-keep-their-number-and-order", async () => {
 		await migrateTo(steps[0].id);
+		const agent = `agent_${"0a".repeat(16)}`;
 		const old = [
 			["owner-migration", "platform.pin", "platform-org", {}],
 			["owner-migration", "owner.bootstrap", "8a1", { org: "platform-org" }],
@@ -81,7 +82,16 @@ await check(async () => {
 				{ reason: "x", org: "made-up" },
 			],
 			["8a1", "manage.deny", "/v1/apps", { reason: "x" }],
+			["8a1", "manage.deny", "/v1/orgs/Mary-Smith/ceiling", { reason: "x" }],
+			[
+				"anonymous",
+				"manage.deny",
+				"agent:Mary-Smith",
+				{ reason: "x", org: "before" },
+			],
+			["8a1", "manage.deny", `agent:${agent}`, { reason: "x", org: "before" }],
 		] as const;
+		await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('before', 'before', 'before', now())`;
 		for (const [actor, kind, subject, detail] of old)
 			await owner`
 				INSERT INTO auth_audit(actor, kind, subject, detail, at)
@@ -127,20 +137,29 @@ await check(async () => {
 					"acme",
 					{ permissions: [], org: "acme" },
 				],
-				[7, "user:8a1", "agent:agent_1", "acme", old[6][3]],
+				[7, "user:8a1", "agent:agent_1", "acme", { org: "acme" }],
 				[8, "user:8a1", "platform", null, { sent: true }],
 				[9, "anonymous", "email:erased", null, { reason: "x" }],
 				[10, "anonymous", "email:invalid", null, { reason: "x" }],
-				[
-					11,
-					"client:c1",
-					"user:8a1",
-					null,
-					{ reason: "x", asked_org: "made-up" },
-				],
+				[11, "client:c1", "user:8a1", null, { reason: "x" }],
 				[12, "user:8a1", "/v1/apps", null, { reason: "x" }],
+				[13, "user:8a1", "/v1/orgs", null, { reason: "x" }],
 				[
-					13,
+					14,
+					"anonymous",
+					"/v1/orgs",
+					null,
+					{ reason: "x", asked_org: "before" },
+				],
+				[
+					15,
+					"user:8a1",
+					`agent:${agent}`,
+					null,
+					{ reason: "x", asked_org: "before" },
+				],
+				[
+					16,
 					"system:owner-command",
 					"platform",
 					null,
@@ -376,7 +395,7 @@ await check(async () => {
 		await owner`UPDATE "user" SET banned = true WHERE id = 'alice'`;
 		await refused("acme"); // Hers.
 		await owner`UPDATE "user" SET banned = false WHERE id = 'alice'`;
-		// By what the path names: an agent, and no agent of that one.
+		// Not by what the path names, whoever asks: an agent of that one, or not.
 		const { id } = await apps.createAgent("owner-user", "acme", "helper");
 		for (const org of ["acme", "beta"])
 			await expect(
@@ -385,6 +404,7 @@ await check(async () => {
 				}),
 				403,
 			);
+		await expect(await call("GET", `/v1/orgs/acme/agents/${id}`), 401);
 		await expect(
 			await call("PUT", "/v1/orgs/acme/ceiling", {
 				headers: as({ cookie: browser }),
@@ -400,15 +420,36 @@ await check(async () => {
 				detail.asked_org,
 			]),
 			[
-				["decision.deny", null, undefined, "harbor"],
+				["decision.deny", null, undefined, undefined],
 				["decision.deny", null, undefined, "platform-org"],
 				["decision.deny", "acme", "acme", undefined],
 				["agent.create", "acme", "acme", undefined],
-				["manage.deny", "acme", "acme", undefined],
+				["manage.deny", null, undefined, "acme"],
 				["manage.deny", null, undefined, "beta"],
+				["manage.deny", null, undefined, "acme"],
 				["manage.deny", "acme", "acme", undefined],
 			],
 		);
+	});
+
+	await scenario("what-a-stranger-types-in-a-path-is-not-kept", async () => {
+		const from = await newest();
+		for (const [method, path] of [
+			["PUT", "/v1/orgs/Mary-Smith/ceiling"],
+			["GET", "/v1/orgs/Mary-Smith/agents/Mary-Smith"],
+			["PATCH", "/v1/apps/mary-smith/settings"],
+		])
+			await expect(await call(method, path), method === "GET" ? 401 : 403);
+		const kept = await after(from);
+		assert.deepEqual(
+			kept.map((row) => row.subject),
+			[
+				"/v1/orgs/:org/ceiling",
+				"/v1/orgs/:org/agents/:agent",
+				"/v1/apps/:app/settings",
+			],
+		);
+		assert.doesNotMatch(JSON.stringify(kept), /mary/i);
 	});
 
 	await scenario("a-membership-is-read-when-the-row-is-written", async () => {

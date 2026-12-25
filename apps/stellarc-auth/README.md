@@ -194,7 +194,7 @@ put the rows in, `migrate()`, look at them.
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role_grant` | What a role name grants in an org; members hold role names in `member.role` |
 | `auth_platform` | The platform org pin, written once |
-| `auth_audit` | One row for every change and every refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
+| `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
@@ -210,35 +210,41 @@ membership and those permissions in one snapshot too.
 
 ## Audit trail
 
-A change and its audit row are one transaction. A refusal (401 or 403) gets one of
-its own, before it is answered. `audit()` in `src/audit.ts` writes all of them.
+A change and its audit row are one transaction. A 401 or 403 of a route under `/v1/`
+gets one of its own, before it is answered; not one for want of a place (*Limits*), nor
+what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes all of them.
 
 | Column | Holds |
 |---|---|
 | `id`, `at` | The number and the time. The database chooses both: a trigger takes them from `auth_audit_head`, and the runtime role can name neither |
 | `actor` | Who did it: `user:<id>`, `client:<id>`, `agent:<id>`, `service:<id>`, `directory:<id>`, `system:<what>` or `anonymous`. Anything else is refused. The owner's commands are `system:owner-command` |
 | `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to |
-| `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the path |
+| `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the route (`/v1/orgs/:org/ceiling`) |
 | `org_id` | The organization it belongs to: `org` in the details, or nothing |
 | `detail` | The rest, with `previous` when something was replaced |
 
 - **Numbers have no gaps and follow the commits.** Whoever has read up to number *n*
-  never finds a new row below it, and a change that is undone leaves no hole. For that,
+  never finds a new row below it, and a change that is undone leaves no hole. (Rows from
+  before the step `audit-rows` may have some between them.) For that,
   the row in `auth_audit_head` is locked from the audit row until the commit, by
   one change at a time in the whole installation. So the audit row comes **last**:
   who takes another lock after it can deadlock with a change that does the reverse,
-  and one of the two gets 503. A repeatable-read transaction that writes one fails
+  and one of the two gets 503. An issuer that goes silent in between holds up everyone
+  for 3 seconds, then PostgreSQL ends its transaction. A repeatable-read transaction that writes one fails
   with 40001 whenever another audit row was committed since it began: take a lock
   and stay in the usual isolation, or begin again.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. A failed sign-in names
-  the account. When the address has none it is `email:<tag>`, a keyed hash: the same
-  address gets the same tag, and only who has `STELLARC_AUTH_SECRET` can try out a
-  guess. Another secret means other tags. What is no address is `email:invalid`.
+  the account. When the address has none, or the password was too long to be tried, it is
+  `email:<tag>`, a keyed hash: the same address gets the same tag, and it takes
+  `STELLARC_AUTH_SECRET` to work one out. Who can read the trail can still sign in with a
+  guess and see whether the tag is the same. Another secret means other tags. What is no
+  address is `email:invalid`. Nothing that somebody typed in a path is kept: not the path,
+  not an organization that does not exist, not what is no agent's id.
 - **Nobody writes in the log of an organization that is not theirs.** A refused caller
-  can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor or the subject
-  is a member or an agent of it at that moment. Otherwise it is `asked_org`, which
-  `org_id` does not follow.
+  can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
+  an agent of it at that moment, or when an app asked and the subject is. Otherwise it is
+  `asked_org`, which `org_id` does not follow, or nothing if there is no such organization.
 
 Every check ends with a look at all its audit rows. It fails on a kind that no area
 names, a malformed subject, a row that something was written after, and any address, name
@@ -246,8 +252,8 @@ or credential that the check handed out. A kind that only a check writes goes in
 `fixtureKinds`.
 
 Rows from before the step `audit-rows` keep their number and time and were brought to
-these shapes. Addresses in them became `email:erased`, and what a refused caller had
-asked for `asked_org`.
+these shapes. Addresses in them became `email:erased`, what a refused caller had
+asked for `asked_org`, and a path with a name in it only its beginning (`/v1/orgs`).
 
 **After a restore** of tables and rows together (`pg_restore` of a whole dump),
 numbers and times are as they were, and counting goes on from the newest in the
@@ -341,8 +347,8 @@ and Better Auth's own check; padding is refused, case is not), or a password ove
 signature does not verify is 400; a banned user is 403 `sign_in_refused`,
 also when the ban has expired (lifting it is a write to `user`, which the
 runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
-against the account, or a tag when the address has none (*Audit trail*). The answer
-and the number of queries are the same either way. Before the password hash, at most 4 sign-ins
+against the account, or a tag (*Audit trail*). Whether there is an account or not, the answer
+and the number of queries are the same. Before the password hash, at most 4 sign-ins
 run at once and each email gets 10 attempts per sliding 15 minutes (at most
 10,000 emails remembered, per process); beyond either the answer is 429 with
 `Retry-After`. Password hashing (scrypt) runs in the request, outside any
