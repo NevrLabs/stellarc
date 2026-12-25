@@ -5,6 +5,7 @@ import { now } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { resolveTargetStatus } from "../../plugins/github/utils/resolve-column";
+import { CONNECTED } from "../rows";
 
 /**
  * #2: sync an issue's OPEN/CLOSED state onto every task that follows it.
@@ -24,8 +25,9 @@ import { resolveTargetStatus } from "../../plugins/github/utils/resolve-column";
  * on an unsynced board silently received nothing.
  *
  * This resolves followers by GitHub repo + issue number, independent of any
- * integration and only on boards of the repo's own organization, and is safe to call alongside the external_link path: tasks
- * already updated there are skipped by `alreadyHandledTaskIds`.
+ * integration, only on boards of the repo's own organization and only if that
+ * is connected to the account. It is safe to call alongside the external_link
+ * path: tasks already updated there are skipped by `alreadyHandledTaskIds`.
  */
 export async function syncFollowerStatusForIssue({
   owner,
@@ -60,7 +62,7 @@ export async function syncFollowerStatusForIssue({
             AND board.organization_id = repo.organization_id
         WHERE repo.owner = ${owner} AND repo.name = ${repo}
           AND repo_issue.number = ${PgTypes.int4(issueNumber)}
-          AND link.sync_enabled`,
+          AND link.sync_enabled AND ${sql.literal(CONNECTED)}`,
     ),
   );
 

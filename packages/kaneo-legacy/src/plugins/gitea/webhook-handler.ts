@@ -58,6 +58,16 @@ export async function handleGiteaWebhookRequest(
     return { success: false, error: "Invalid webhook signature" };
   }
 
-  for (const { id } of signed) await syncRepo(id);
+  // One that cannot be refreshed keeps no other organization from its news.
+  const failures: unknown[] = [];
+  for (const { id } of signed) {
+    try {
+      await syncRepo(id);
+    } catch (error) {
+      failures.push(error);
+      console.error(`[Gitea Webhook] Repo ${id} was not refreshed:`, error);
+    }
+  }
+  if (failures.length === signed.length) throw failures[0];
   return { success: true };
 }

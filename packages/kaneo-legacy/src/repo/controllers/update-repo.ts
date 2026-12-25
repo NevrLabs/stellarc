@@ -18,24 +18,28 @@ type UpdateRepoOptions = {
 /**
  * The name is what GitHub is asked for, so another one would show another
  * repository, also one that is hidden here. It may change only as it did on
- * GitHub, where the repository keeps its id.
+ * GitHub, where the repository keeps its id. Returns the name as GitHub has it:
+ * an old name and another spelling lead to the same repository there.
  */
-async function requireSameGitHubRepo(repo: RepoRow, name: string) {
+async function nameOnGitHub(repo: RepoRow, name: string): Promise<string> {
   const { octokit } = await getGitHubRepoClient(repo.id);
-  const id = await octokit.rest.repos
-    .get({ owner: repo.owner, repo: name })
-    .then(
-      ({ data }) => String(data.id),
+  const ask = (repoName: string) =>
+    octokit.rest.repos.get({ owner: repo.owner, repo: repoName }).then(
+      ({ data }) => ({ id: String(data.id), name: data.name }),
       (error: { status?: number }) => {
         if (error.status === 404) return null;
         throw error;
       },
     );
-  if (id === null || id !== repo.externalId) {
+  const found = await ask(name);
+  // Connected before ids were stored: its old name still leads to it.
+  const id = repo.externalId ?? (await ask(repo.name))?.id;
+  if (!found || found.id !== id) {
     throw new HTTPException(409, {
       message: `${repo.owner}/${name} is another repository on GitHub`,
     });
   }
+  return found.name;
 }
 
 async function updateRepo(
@@ -45,7 +49,8 @@ async function updateRepo(
 ) {
   // Throws 404 when the repo is missing or belongs to another organization.
   const existingRepo = await getRepo(id, organizationId);
-  const { name, description, isActive, config } = updates;
+  const { description, isActive, config } = updates;
+  let { name } = updates;
 
   if ([name, description, isActive, config].every((v) => v === undefined)) {
     return existingRepo;
@@ -55,7 +60,7 @@ async function updateRepo(
     name !== undefined &&
     name !== existingRepo.name
   ) {
-    await requireSameGitHubRepo(existingRepo, name);
+    name = await nameOnGitHub(existingRepo, name);
   }
 
   // PATCH-style merge: only fields present in the payload are written, and

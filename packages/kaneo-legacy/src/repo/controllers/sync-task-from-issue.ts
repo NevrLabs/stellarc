@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { now, TASK, type TaskRow } from "../../../../kaneo/src/rows";
 import { runSql } from "../../database/effect-sql";
 import type { Viewer } from "../board-access";
+import { CONNECTED } from "../rows";
 import { getGitHubRepoClient } from "./manage-github-repo";
 import { findSyncedLink } from "./synced-link";
 
@@ -22,7 +23,7 @@ async function markSyncBroken(linkId: string, reason: string) {
 }
 
 /** For GitHub's webhook: the tasks that follow the issue, on boards of the
- * organization of its repository. */
+ * organization of its repository, if that is connected to the account. */
 export async function syncFollowersForIssue({
   repoIssueId,
   title,
@@ -37,6 +38,12 @@ export async function syncFollowersForIssue({
       const sql = yield* SqlClient;
       return yield* sql.withTransaction(
         Effect.gen(function* () {
+          // Held first, and asked about after: a task that is on its way to
+          // another organization is there by then.
+          yield* sql`SELECT id FROM task WHERE id IN (
+              SELECT task_id FROM task_repo_item_link
+              WHERE repo_issue_id = ${repoIssueId} AND sync_enabled)
+            ORDER BY id FOR UPDATE`;
           const followers = yield* sql<{ taskId: string }>`
             SELECT link.task_id AS "taskId"
             FROM task_repo_item_link link
@@ -46,7 +53,8 @@ export async function syncFollowersForIssue({
               JOIN task ON link.task_id = task.id
               JOIN board ON task.board_id = board.id
                 AND board.organization_id = repo.organization_id
-            WHERE link.repo_issue_id = ${repoIssueId} AND link.sync_enabled`;
+            WHERE link.repo_issue_id = ${repoIssueId} AND link.sync_enabled
+              AND ${sql.literal(CONNECTED)}`;
           const taskIds = followers.map(({ taskId }) => taskId);
           if (taskIds.length === 0) return [];
           yield* sql`UPDATE task SET title = ${title},

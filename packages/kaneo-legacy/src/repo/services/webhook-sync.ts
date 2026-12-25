@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
 import { runSql } from "../../database/effect-sql";
+import { CONNECTED } from "../rows";
 import { syncRepo } from "./sync-gitea-repo";
 
 /**
@@ -17,14 +18,14 @@ async function syncRepoFromWebhook({
   const [repo] = await runSql(
     Effect.flatMap(
       SqlClient,
-      (sql) => sql<{ id: string; isActive: boolean }>`
-        SELECT id, is_active AS "isActive" FROM repo
+      (sql) => sql<{ id: string }>`SELECT id FROM repo
         WHERE provider = 'github' AND owner = ${owner} AND name = ${name}
+          AND is_active AND ${sql.literal(CONNECTED)}
         LIMIT 1`,
     ),
   );
 
-  if (!repo?.isActive) return false;
+  if (!repo) return false;
   await syncRepo(repo.id);
   return true;
 }

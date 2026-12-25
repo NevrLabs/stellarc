@@ -1644,6 +1644,18 @@ test("R13 a GitHub repository is connected through the organization's own accoun
 			})
 		).status,
 	).toBe(409);
+	// Renamed on GitHub since: the hidden one that is here, not a new one.
+	remote["GET /repos/acme/vault2"] = () => found("acme", 12, "vault2");
+	const renamed = await call("member", "POST", "/repo", {
+		...input,
+		owner: "acme",
+		name: "vault2",
+		installationId: 7,
+	});
+	expect([renamed.status, renamed.text]).toEqual([
+		409,
+		"acme/vault2 is already connected to this organization",
+	]);
 	const other = await call("member", "POST", "/repo", {
 		...input,
 		owner: "globex",
@@ -2051,9 +2063,7 @@ test("R20 the links of a task show nothing of another organization, or of a hidd
 	await link("lh", "t1", { issue: "ih" });
 	await link("lx", "t1", { issue: "ix" });
 	const ids = async (who: Caller) =>
-		(
-			(await call(who, "GET", "/task/t1/repo-links")).body as unknown as Json[]
-		)
+		((await call(who, "GET", "/task/t1/repo-links")).body as unknown as Json[])
 			.map((l) => l.id)
 			.sort();
 	expect(await ids("owner")).toEqual(["l1", "lh"]);
@@ -2121,6 +2131,19 @@ test("R22 a GitHub repository keeps its place under a new name", async () => {
 	const same = { name: "moved", description: "d" };
 	expect((await call("editor", "PATCH", "/repo/r1", same)).status).toBe(200);
 	expect(asked).toEqual([]);
+	// GitHub leads an old name to the same repository: its real name is kept.
+	remote["GET /repos/acme/APP"] = () => found("acme", 11, "moved");
+	expect(
+		(await call("editor", "PATCH", "/repo/r1", { name: "APP" })).body.name,
+	).toBe("moved");
+	// Connected before ids were stored.
+	await pg`UPDATE repo SET external_id = NULL, name = 'APP' WHERE id = 'r1'`;
+	expect(
+		(await call("editor", "PATCH", "/repo/r1", { name: "VAULT" })).status,
+	).toBe(409);
+	expect(
+		(await call("editor", "PATCH", "/repo/r1", { name: "moved" })).body.name,
+	).toBe("moved");
 }, 30_000);
 
 test("R23 Gitea is asked only at a public address, and its error stays inside", async () => {
@@ -2161,10 +2184,21 @@ test("R24 a Gitea webhook counts for the organization of its secret only", async
 	expect(synced()).toEqual(["rg"]);
 	expect(await hook(payload, SECRETS.hook2)).toEqual(OK);
 	expect(synced()).toEqual(["rg", "rg2"]);
+	// Both have one secret, and the first cannot be refreshed.
+	await pg`UPDATE repo SET config = ${config({ baseUrl: GITEA, webhookSecret: SECRETS.hook1 })} WHERE id = 'rg2'`;
+	told.length = 0;
+	expect(await hook(payload, SECRETS.hook1)).toEqual(OK);
+	expect(synced()).toEqual(["rg"]);
+	await pg`UPDATE repo SET is_active = false WHERE id = 'rg'`;
+	expect((await hook(payload, SECRETS.hook1))[0]).toBe(500);
+	await pg`UPDATE repo SET is_active = true WHERE id = 'rg'`;
+	await pg`UPDATE repo SET config = config || ${config({ webhookSecret: SECRETS.hook2 })} WHERE id = 'rg2'`;
+	told.length = 0;
+
 	await pg`UPDATE repo SET is_active = false WHERE id = 'rg2'`;
 	expect(await hook(payload, SECRETS.hook2)).toEqual(BAD);
 	expect(await hook(payload, SECRETS.hook1)).toEqual(OK);
-	expect(synced()).toEqual(["rg", "rg2", "rg"]);
+	expect(synced()).toEqual(["rg"]);
 	expect(await hook(payload, "wrong")).toEqual(BAD);
 }, 30_000);
 
@@ -2211,10 +2245,30 @@ test("R25 a GitHub webhook changes no task of a Gitea repository or of another o
 		"repo/services/webhook-sync",
 		"syncGitHubWebhookPayload",
 	);
-	await pg`DELETE FROM repo WHERE id = 'r1'`;
+	const news = { repository: { name: "app", owner: { login: "acme" } } };
+	// `o2` has them too, but is not connected to that account.
+	await pg`UPDATE repo SET owner = 'acme', name = 'app' WHERE id = 'r2'`;
+	await pg`DELETE FROM task_repo_item_link WHERE id = 'lx'`;
+	await link("ls", "tx", { issue: "ix" }, true);
+	const theirs = await row("task", "tx");
 	expect(
-		await mirror({ repository: { name: "app", owner: { login: "acme" } } }),
-	).toBe(false);
+		await followers({ repoIssueId: "ix", title: "Private", body: "text" }),
+	).toEqual([]);
+	expect(
+		await follow({
+			owner: "acme",
+			repo: "app",
+			issueNumber: 1,
+			eventType: "issue_closed",
+			fallbackStatus: "done",
+		}),
+	).toEqual([]);
+	expect(await row("task", "tx")).toEqual(theirs);
+	told.length = 0;
+	expect(await mirror(news)).toBe(true);
+	expect(told.map((t) => t.data.repoId)).toEqual(["r1"]);
+	await pg`DELETE FROM repo WHERE id = 'r1'`;
+	expect(await mirror(news)).toBe(false);
 }, 30_000);
 
 test("R26 labels go to an issue of the task's own organization only", async () => {
@@ -2317,6 +2371,19 @@ test("R27 what changed after it was checked is left alone", async () => {
 		});
 	expect(await during(move("look"), async () => {}, closed)).toEqual([]);
 	await move("b1")(pg);
+	const edited = await use(
+		"repo/controllers/sync-task-from-issue",
+		"syncFollowersForIssue",
+	);
+	expect(
+		await during(
+			move("b2"),
+			async () => {},
+			() => edited({ repoIssueId: "i1", title: "New", body: "n" }),
+		),
+	).toEqual([]);
+	expect((await row("task", "t1")).title).toBe("first");
+	await move("b1")(pg);
 	// The same webhook twice at once: the second one has nothing to tell.
 	const first = (sql: Sql) =>
 		sql`UPDATE task SET status = 'done' WHERE id = 't1'`;
@@ -2357,6 +2424,16 @@ test("R28 no answer, event or log holds a token or a secret", async () => {
 		}),
 	);
 	expect(refused.status).toBe(500);
+	// PostgreSQL quotes the JSON that it cannot read.
+	const unread = await call("owner", "POST", "/repo", {
+		organizationId: "o1",
+		provider: "gitea",
+		owner: "acme",
+		name: "unread",
+		url: "u",
+		config: { accessToken: SECRETS.gitea, note: "a\u0000b" },
+	});
+	expect(unread.status).toBe(500);
 	expect(answers.filter((text) => text.includes(INNER))).toEqual([]);
 	const seen = [...answers, ...logged, ...told.map((t) => JSON.stringify(t))];
 	expect(answers.length).toBeGreaterThan(400);

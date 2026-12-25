@@ -44,6 +44,22 @@ export async function createGithubRepo({
     // An installation's token reads every public repository. Only those of the
     // connected account are this organization's to connect.
     if (data.owner.id !== connection.accountId) throw unavailable();
+    // Renamed on GitHub, it is still the one that is here, and maybe hidden.
+    const [known] = await runSql(
+      Effect.flatMap(SqlClient, (sql) =>
+        decided(
+          Schema.Struct({ id: Schema.String }),
+          sql`SELECT id FROM repo WHERE organization_id = ${organizationId}
+            AND provider = 'github' AND external_id = ${String(data.id)}
+            LIMIT 1`,
+        ),
+      ),
+    );
+    if (known) {
+      throw new HTTPException(409, {
+        message: `${data.owner.login}/${data.name} is already connected to this organization`,
+      });
+    }
     return await createRepo({
       organizationId,
       provider: "github",
