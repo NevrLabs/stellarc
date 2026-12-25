@@ -46,6 +46,16 @@ const alive = (pids: number[]) =>
 	rows(
 		owner`SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = ANY(${pids})`,
 	);
+/** The same once they had 2 s to end: a backend outlives its connection for a
+ * moment. */
+const left = async (pids: number[]) => {
+	let n = await alive(pids);
+	for (let i = 0; i < 40 && n > 0; i++) {
+		await Bun.sleep(50);
+		n = await alive(pids);
+	}
+	return n;
+};
 /** In front of PostgreSQL: once `silent`, nothing passes and nothing closes. */
 async function proxied() {
 	const { port, hostname } = new URL(runtimeDsn);
@@ -144,7 +154,7 @@ await check(async () => {
 		const pids = [...new Set(seen.map(([row]) => row.pid))];
 		assert.equal(pids.length, 4);
 		await close();
-		assert.equal(await alive(pids), 0, "gone when it is closed");
+		assert.equal(await left(pids), 0, "gone when it is closed");
 	});
 
 	await scenario("the-issuer-itself-is-held-to-them", async () => {
