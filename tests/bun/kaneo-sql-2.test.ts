@@ -336,7 +336,7 @@ test("B1 who may not is refused on every route, and nothing is stored", async ()
 		["PUT", "/milestone/board/b1/task/t1", { milestoneId: "ms1" }, true],
 		["DELETE", "/milestone/board/b1/ms1", undefined, true],
 		["GET", "/flag/type/board/b1", undefined, false],
-		["POST", "/flag/type", { boardId: "b1", name: "n" }, false],
+		["POST", "/flag/type", { boardId: "b1", name: "n" }, true],
 		["GET", "/flag/task/t1", undefined, false],
 		[
 			"POST",
@@ -1082,7 +1082,7 @@ test("B8 flag types", async () => {
 	expect(Object.keys(list.body[0])).toEqual(TYPE_KEYS);
 
 	const create = (body: object) =>
-		call("member", "POST", "/flag/type", { boardId: "b1", ...body });
+		call("owner", "POST", "/flag/type", { boardId: "b1", ...body });
 	const made = await create({ name: "New" });
 	expect(Object.keys(made.body)).toEqual(TYPE_KEYS);
 	expect(made.body).toMatchObject({ color: null, icon: null, position: 0 });
@@ -1103,7 +1103,7 @@ test("B8 flag types", async () => {
 	).toBe(404);
 
 	const change = (id: string, body: object) =>
-		call("member", "PUT", `/flag/type/${id}`, body);
+		call("owner", "PUT", `/flag/type/${id}`, body);
 	const changed = await change("ft1", { name: "Stuck", icon: null });
 	expect(Object.keys(changed.body)).toEqual(TYPE_KEYS);
 	expect(changed.body).toMatchObject({
@@ -1121,9 +1121,9 @@ test("B8 flag types", async () => {
 		status: 404,
 		text: "Flag type not found",
 	});
-	const gone = await call("member", "DELETE", "/flag/type/ft1");
+	const gone = await call("owner", "DELETE", "/flag/type/ft1");
 	expect(Object.keys(gone.body)).toEqual(TYPE_KEYS);
-	expect(await call("member", "DELETE", "/flag/type/ft1")).toMatchObject({
+	expect(await call("owner", "DELETE", "/flag/type/ft1")).toMatchObject({
 		status: 404,
 		text: "Flag type not found",
 	});
@@ -1871,10 +1871,21 @@ test("B16 nobody changes a flag type or resolves a flag of a board they may not 
 	await refused("agent-key", "ft1", "f-1", 404);
 	await refused("member", "fth", "f-hidden", 404);
 	await refused("member", "ftl", "f-look", 404);
+	// A flag type is a setting of the board, and goes with everybody's flags.
+	for (const [who, text] of [
+		["viewer", "Insufficient permissions"],
+		["member", "Insufficient permissions"],
+		["narrow-key", "Insufficient API key scope"],
+	] as const)
+		for (const run of [
+			() => call(who, "PUT", "/flag/type/ft1", { name: "n" }),
+			() => call(who, "DELETE", "/flag/type/ft1"),
+		])
+			expect(await run(), who).toMatchObject({ status: 403, text });
 	// The guard looked at one board and the handler wrote to the other.
 	expect(
 		(
-			await call("member", "POST", "/flag/type?boardId=b1", {
+			await call("owner", "POST", "/flag/type?boardId=b1", {
 				boardId: "b2",
 				name: "n",
 			})
@@ -1890,7 +1901,7 @@ test("B16 nobody changes a flag type or resolves a flag of a board they may not 
 	).toBe(200);
 	expect(
 		(
-			await call("member", "POST", "/flag/type?boardId=b1", {
+			await call("owner", "POST", "/flag/type?boardId=b1", {
 				boardId: "b1",
 				name: "n",
 			})

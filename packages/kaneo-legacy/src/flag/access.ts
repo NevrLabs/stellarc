@@ -68,5 +68,7 @@ export const requireBoardEdit =
     });
     if (!privilegeAllows(privilege, "edit")) throw refusal;
 
+    c.set("organizationId", board.organizationId);
+
     return next();
   };

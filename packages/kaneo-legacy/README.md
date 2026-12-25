@@ -30,6 +30,7 @@ Local edits (keep minimal):
   Upstream's hook called a function it never imported, so the route could only
   answer 500. Turning it on needs a check that the user is not the last owner
   of an organization.
-- `flag/`: changing a flag type and resolving a flag ask for the same access to
-  the board as creating one (`access.ts`), and `GET /flag/mine`
-  leaves out boards that the caller may not see. Upstream checked neither.
+- `flag/`: changing a flag type and resolving a flag ask for edit access to the
+  board (`access.ts`), and `GET /flag/mine` leaves out boards that the caller
+  may not see. Upstream checked neither. Creating, changing and deleting a flag
+  type also take `board: update`, like columns and the other board settings.

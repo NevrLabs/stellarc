@@ -3,6 +3,7 @@ import { describeRoute, resolver, validator } from "hono-openapi";
 import { HTTPException } from "hono/http-exception";
 import * as v from "valibot";
 import { organizationAccess } from "../utils/organization-access-middleware";
+import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import { requireBoardEdit } from "./access";
 import createFlagType from "./controllers/create-flag-type";
 import deleteFlagType from "./controllers/delete-flag-type";
@@ -108,6 +109,7 @@ const flag = new Hono<{
       }),
     ),
     organizationAccess.fromBoard("boardId"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const body = c.req.valid("json");
       // The guard reads the query before the body: it must have checked the
@@ -147,6 +149,7 @@ const flag = new Hono<{
       }),
     ),
     requireBoardEdit("type"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
@@ -171,6 +174,7 @@ const flag = new Hono<{
     }),
     validator("param", v.object({ id: v.string() })),
     requireBoardEdit("type"),
+    requireOrganizationPermission({ board: ["update"] }),
     async (c) => {
       const { id } = c.req.valid("param");
       const flagType = await deleteFlagType(id);
