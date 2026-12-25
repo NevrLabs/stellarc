@@ -33,14 +33,6 @@ packages/kaneo-legacy/src/github-integration/controllers/import-issues.ts
 packages/kaneo-legacy/src/github-integration/index.ts
 packages/kaneo-legacy/src/index.ts
 packages/kaneo-legacy/src/instance/controllers/get-instance-status.ts
-packages/kaneo-legacy/src/label/controllers/assign-label-to-task.ts
-packages/kaneo-legacy/src/label/controllers/create-label.ts
-packages/kaneo-legacy/src/label/controllers/delete-label.ts
-packages/kaneo-legacy/src/label/controllers/get-label.ts
-packages/kaneo-legacy/src/label/controllers/get-labels-by-organization-id.ts
-packages/kaneo-legacy/src/label/controllers/get-labels-by-task-id.ts
-packages/kaneo-legacy/src/label/controllers/unassign-label-from-task.ts
-packages/kaneo-legacy/src/label/controllers/update-label.ts
 packages/kaneo-legacy/src/migrations/column-migration.ts
 packages/kaneo-legacy/src/milestone/controllers/assign-milestone-to-task.ts
 packages/kaneo-legacy/src/milestone/controllers/create-milestone.ts

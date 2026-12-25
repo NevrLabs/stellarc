@@ -1,10 +1,13 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { createId } from "@paralleldrive/cuid2";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { HTTPException } from "hono/http-exception";
-import db from "../../database";
-import { boardTable, labelTable, taskTable } from "../../database/schema";
+import { LABEL, type LabelRow } from "../../../../kaneo/src/rows";
+import { runSql } from "../../database/effect-sql";
 import { publishEvent } from "../../events";
 import { syncLabelToGitea } from "../../plugins/gitea/utils/sync-label-to-gitea";
 import { syncLabelToGitHub } from "../../plugins/github/utils/sync-label-to-github";
+import { findTask } from "../queries";
 
 async function createLabel(
   name: string,
@@ -14,16 +17,7 @@ async function createLabel(
   userId: string,
 ) {
   if (taskId) {
-    const [task] = await db
-      .select({
-        id: taskTable.id,
-        boardId: taskTable.boardId,
-        organizationId: boardTable.organizationId,
-      })
-      .from(taskTable)
-      .innerJoin(boardTable, eq(taskTable.boardId, boardTable.id))
-      .where(eq(taskTable.id, taskId))
-      .limit(1);
+    const [task] = await runSql(findTask(taskId));
 
     if (!task) {
       throw new HTTPException(404, {
@@ -37,19 +31,29 @@ async function createLabel(
       });
     }
 
-    const [inserted] = await db
-      .insert(labelTable)
-      .values({ name, color, taskId, organizationId: task.organizationId })
-      .onConflictDoNothing({
-        target: [labelTable.taskId, labelTable.name],
-      })
-      .returning();
+    const [inserted] = await runSql(
+      Effect.flatMap(
+        SqlClient,
+        (sql) => sql<LabelRow>`INSERT INTO label
+          (id, name, color, task_id, organization_id)
+          VALUES (${createId()}, ${name}, ${color}, ${taskId},
+            ${task.organizationId})
+          ON CONFLICT (task_id, name) DO NOTHING
+          RETURNING ${sql.literal(LABEL)}`,
+      ),
+    );
 
     const label =
       inserted ??
-      (await db.query.labelTable.findFirst({
-        where: and(eq(labelTable.taskId, taskId), eq(labelTable.name, name)),
-      }));
+      (
+        await runSql(
+          Effect.flatMap(
+            SqlClient,
+            (sql) => sql<LabelRow>`SELECT ${sql.literal(LABEL)} FROM label
+              WHERE task_id = ${taskId} AND name = ${name} LIMIT 1`,
+          ),
+        )
+      )[0];
 
     if (!label) {
       throw new Error("Failed to create or resolve label");
@@ -73,24 +77,29 @@ async function createLabel(
     return label;
   }
 
-  const [inserted] = await db
-    .insert(labelTable)
-    .values({ name, color, taskId: null, organizationId })
-    .onConflictDoNothing({
-      target: [labelTable.organizationId, labelTable.name],
-      where: sql`${labelTable.taskId} is null`,
-    })
-    .returning();
+  const [inserted] = await runSql(
+    Effect.flatMap(
+      SqlClient,
+      (sql) => sql<LabelRow>`INSERT INTO label
+        (id, name, color, organization_id)
+        VALUES (${createId()}, ${name}, ${color}, ${organizationId})
+        ON CONFLICT (organization_id, name) WHERE task_id IS NULL DO NOTHING
+        RETURNING ${sql.literal(LABEL)}`,
+    ),
+  );
 
   const label =
     inserted ??
-    (await db.query.labelTable.findFirst({
-      where: and(
-        eq(labelTable.organizationId, organizationId),
-        eq(labelTable.name, name),
-        isNull(labelTable.taskId),
-      ),
-    }));
+    (
+      await runSql(
+        Effect.flatMap(
+          SqlClient,
+          (sql) => sql<LabelRow>`SELECT ${sql.literal(LABEL)} FROM label
+            WHERE organization_id = ${organizationId} AND name = ${name}
+              AND task_id IS NULL LIMIT 1`,
+        ),
+      )
+    )[0];
 
   if (!label) {
     throw new Error("Failed to create or resolve label");
