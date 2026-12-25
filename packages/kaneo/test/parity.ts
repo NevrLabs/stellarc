@@ -48,22 +48,27 @@ export async function runParity(
 		"taskId",
 		"columnId",
 	]);
+	const shape = (x: unknown) =>
+		typeof x === "string" && /^\d{4}-\d\d-\d\dT[\d:]{8}\.\d{3}Z$/.test(x)
+			? "date"
+			: x === null
+				? "null"
+				: typeof x;
 	const normalize = (v: unknown): unknown => {
 		if (Array.isArray(v)) return v.map(normalize);
 		if (v && typeof v === "object")
 			return Object.fromEntries(
-				Object.entries(v as Record<string, unknown>)
-					.sort(([a], [b]) => a.localeCompare(b))
-					.map(([k, x]) => [
-						k,
-						k === "name" && typeof x === "string"
-							? x
-									.replace(/Parity [nl]\d+/, "Parity <tag>")
-									.replace(/^(L2?)-[nl]$/, "$1-<tag>")
-							: VOLATILE.has(k) && k !== "name"
-								? typeof x
-								: normalize(x),
-					]),
+				// Key order is compared too: it is what the client receives.
+				Object.entries(v as Record<string, unknown>).map(([k, x]) => [
+					k,
+					k === "name" && typeof x === "string"
+						? x
+								.replace(/Parity [nl]\d+/, "Parity <tag>")
+								.replace(/^(L2?)-[nl]$/, "$1-<tag>")
+						: VOLATILE.has(k) && k !== "name"
+							? shape(x)
+							: normalize(x),
+				]),
 			);
 		return v;
 	};
@@ -130,6 +135,22 @@ export async function runParity(
 			}),
 		},
 		{
+			name: "update board (orders, assignee)",
+			method: "PUT",
+			path: (c) => `/api/board/${c.board}`,
+			body: () => ({
+				name: `Parity ${tag} v3`,
+				icon: "Box",
+				slug: `parity-${tag}`,
+				description: "",
+				isPublic: true,
+				taskStatusOrder: ["done", "to-do"],
+				backlogStatusOrder: ["planned", "triage"],
+				defaultAssigneeId: null,
+				defaultAssigneeTeamId: null,
+			}),
+		},
+		{
 			name: "update board (depth out of range)",
 			method: "PUT",
 			path: (c) => `/api/board/${c.board}`,
@@ -146,6 +167,11 @@ export async function runParity(
 			name: "list columns",
 			method: "GET",
 			path: (c) => `/api/column/${c.board}`,
+			capture: (j, c) => {
+				const [first, second] = j as Array<{ id: string }>;
+				c.first = first.id;
+				c.second = second.id;
+			},
 		},
 		{
 			name: "create column",
@@ -175,6 +201,53 @@ export async function runParity(
 			body: () => ({ name: "QA", isFinal: true }),
 		},
 		{
+			name: "update column (clear color, nothing else)",
+			method: "PUT",
+			path: (c) => `/api/column/${c.column}`,
+			body: () => ({ color: null }),
+		},
+		{
+			name: "update column (empty body)",
+			method: "PUT",
+			path: (c) => `/api/column/${c.column}`,
+			body: () => ({}),
+		},
+		{
+			name: "update missing column",
+			method: "PUT",
+			path: () => "/api/column/nope",
+			body: () => ({ name: "x" }),
+		},
+		{
+			name: "reorder columns",
+			method: "PUT",
+			path: (c) => `/api/column/reorder/${c.board}`,
+			body: (c) => ({
+				columns: [
+					{ id: c.first, position: 1 },
+					{ id: c.second, position: 0 },
+				],
+			}),
+		},
+		{
+			name: "list columns after the reorder",
+			method: "GET",
+			path: (c) => `/api/column/${c.board}`,
+		},
+		// Last of the reorders: legacy keeps what it changed before it refuses,
+		// native does not (K6), so what follows must not list the positions.
+		{
+			name: "reorder columns (one is not of this board)",
+			method: "PUT",
+			path: (c) => `/api/column/reorder/${c.board}`,
+			body: (c) => ({
+				columns: [
+					{ id: c.first, position: 9 },
+					{ id: "nope", position: 0 },
+				],
+			}),
+		},
+		{
 			name: "delete column",
 			method: "DELETE",
 			path: (c) => `/api/column/${c.column}`,
@@ -194,6 +267,16 @@ export async function runParity(
 			capture: (j, c) => {
 				c.task = (j as { id: string }).id;
 			},
+		},
+		{
+			name: "delete column with a task",
+			method: "DELETE",
+			path: (c) => `/api/column/${c.first}`,
+		},
+		{
+			name: "get board with a task",
+			method: "GET",
+			path: (c) => `/api/board/${c.board}`,
 		},
 		{
 			name: "create org label",
@@ -233,6 +316,17 @@ export async function runParity(
 			},
 		},
 		{
+			name: "create task label (idempotent)",
+			method: "POST",
+			path: () => "/api/label",
+			body: (c) => ({
+				name: "bug",
+				color: "#c01",
+				organizationId: org,
+				taskId: c.task,
+			}),
+		},
+		{
 			name: "create task label (wrong org)",
 			method: "POST",
 			path: () => "/api/label",
@@ -266,10 +360,21 @@ export async function runParity(
 			body: (_c) => ({ name: `L2-${tag.slice(0, 1)}`, color: "#00f" }),
 		},
 		{
+			name: "assign label to missing task",
+			method: "PUT",
+			path: (c) => `/api/label/${c.orgLabel}/task`,
+			body: () => ({ taskId: "nope" }),
+		},
+		{
 			name: "assign label to task",
 			method: "PUT",
 			path: (c) => `/api/label/${c.orgLabel}/task`,
 			body: (c) => ({ taskId: c.task }),
+		},
+		{
+			name: "get assigned label",
+			method: "GET",
+			path: (c) => `/api/label/${c.orgLabel}`,
 		},
 		{
 			name: "unassign label",
@@ -295,6 +400,16 @@ export async function runParity(
 			name: "archive board",
 			method: "PUT",
 			path: (c) => `/api/board/${c.board}/archive`,
+		},
+		{
+			name: "list boards without the archived one",
+			method: "GET",
+			path: () => `/api/board?organizationId=${org}`,
+		},
+		{
+			name: "list boards, archived last",
+			method: "GET",
+			path: () => `/api/board?organizationId=${org}&includeArchived=true`,
 		},
 		{
 			name: "unarchive board",

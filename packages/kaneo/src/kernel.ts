@@ -1,50 +1,30 @@
 /**
  * Effect kernel for the Kaneo-compatible domain.
  *
- * - `Db`: drizzle over @effect/sql-pg (every query is an Effect, traced,
- *   SqlError-typed) using the exact Kaneo schema, so reads/writes are
- *   byte-compatible with the legacy tree during the strangler migration.
+ * - `DbLive`: Effect's SQL client on Kaneo's database. Queries are plain SQL
+ *   over Kaneo's own tables, so reads and writes stay compatible with the
+ *   legacy tree (ADR 0022).
  * - `CurrentUser`: the authenticated principal for one request.
  * - `Access`: organization membership, org permissions and resource
  *   privileges — the same rules as kaneo-legacy's middlewares, as Effects.
  */
 
 import { PgClient } from "@effect/sql-pg";
-import { and, eq, sql } from "drizzle-orm";
-import type { PgRemoteDatabase } from "drizzle-orm/pg-proxy";
-import { Context, Effect, Layer, Redacted } from "effect";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
 import { SqlClient } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { builtInRoles } from "../../contracts/src/legacy/permissions/index";
-import { make as makeDrizzle } from "../../drizzle-effect/src/index";
-import * as relations from "../../kaneo-legacy/src/database/relations";
-import * as tables from "../../kaneo-legacy/src/database/schema";
+import { SqlTracing } from "../../db/src/index";
 
-/** Tables + relations: relational queries (`db.query.x.findMany({ with })`)
- * need both, exactly as Kaneo's drizzle instance is built. */
-export const schema = { ...tables, ...relations };
-export type KaneoSchema = typeof schema;
-export type Database = PgRemoteDatabase<KaneoSchema>;
-
-export class Db extends Context.Service<Db, Database>()("stellarc/kaneo/Db") {}
-
+/** `SqlTracing` keeps SQL text out of the exported spans. */
 export const DbLive = (url: string) =>
-	Layer.effect(Db, makeDrizzle({ schema })).pipe(
-		Layer.provideMerge(
-			PgClient.layer({
-				url: Redacted.make(url),
-				maxConnections: 10,
-				applicationName: "stellarc-kaneo",
-			}),
-		),
-	);
-
-/** Run an Effect in one PG transaction. drizzle's Effect bridge resolves the
- * connection from the fiber context, so every query inside participates. */
-export const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-	Effect.flatMap(SqlClient, (sql) => sql.withTransaction(effect));
+	PgClient.layer({
+		url: Redacted.make(url),
+		maxConnections: 10,
+		applicationName: "stellarc-kaneo",
+	}).pipe(Layer.provideMerge(SqlTracing));
 
 /** Infrastructure faults become defects (500); domain errors stay typed. */
 export const sqlDie = <A, E, R>(
@@ -188,9 +168,39 @@ const parseStatements = (raw: string) => {
 	}
 };
 
+/** Rows that decide access are decoded: a column that is missing or renamed is
+ * a fault (500), never a rule that silently does not apply. */
+const decided = <A, E, R>(
+	row: Schema.Decoder<A>,
+	statement: Effect.Effect<ReadonlyArray<unknown>, E, R>,
+) =>
+	Effect.flatMap(statement, (rows) =>
+		Effect.orDie(Schema.decodeUnknownEffect(Schema.Array(row))(rows)),
+	);
+const MemberRow = Schema.Struct({ role: Schema.String });
+const RoleRow = Schema.Struct({ permission: Schema.String });
+const OrgRow = Schema.Struct({ privilege: Schema.String });
+const BaselineRow = Schema.Struct({
+	orgPrivilege: Schema.NullOr(Schema.String),
+});
+const GrantRow = Schema.Struct({
+	privilege: Schema.String,
+	teamId: Schema.NullOr(Schema.String),
+	userId: Schema.NullOr(Schema.String),
+});
+const IdRow = Schema.Struct({ id: Schema.String });
+
 export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 	make: Effect.gen(function* () {
-		const db = yield* Db;
+		const sql = yield* SqlClient;
+
+		const memberships = (organizationId: string, userId: string) =>
+			decided(
+				MemberRow,
+				sql`SELECT role FROM organization_member
+					WHERE user_id = ${userId} AND organization_id = ${organizationId}
+					LIMIT 1`,
+			);
 
 		/** Org membership gate (validateOrganizationAccess). */
 		const requireMember = Effect.fn("Access.requireMember")(function* (
@@ -198,16 +208,8 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 		) {
 			const me = yield* CurrentUser;
 			if (me.apiKey) {
-				const [key] = yield* db
-					.select({ metadata: schema.apikeyTable.metadata })
-					.from(schema.apikeyTable)
-					.where(
-						and(
-							eq(schema.apikeyTable.id, me.apiKey.id),
-							eq(schema.apikeyTable.enabled, true),
-						),
-					)
-					.limit(1);
+				const [key] = yield* sql`SELECT 1 FROM apikey
+					WHERE id = ${me.apiKey.id} AND enabled = true LIMIT 1`;
 				if (!key)
 					return yield* new Forbidden({
 						message: "Invalid API key for this organization",
@@ -219,16 +221,7 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 					});
 			}
 			if (me.userRole === "admin") return "admin" as string;
-			const [member] = yield* db
-				.select({ role: schema.organizationMemberTable.role })
-				.from(schema.organizationMemberTable)
-				.where(
-					and(
-						eq(schema.organizationMemberTable.userId, me.userId),
-						eq(schema.organizationMemberTable.organizationId, organizationId),
-					),
-				)
-				.limit(1);
+			const [member] = yield* memberships(organizationId, me.userId);
 			if (!member)
 				return yield* new Forbidden({
 					message: "You don't have access to this organization",
@@ -249,28 +242,15 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			)
 				return yield* new Forbidden({ message: "Insufficient API key scope" });
 			if (me.userRole === "admin") return;
-			const [member] = yield* db
-				.select({ role: schema.organizationMemberTable.role })
-				.from(schema.organizationMemberTable)
-				.where(
-					and(
-						eq(schema.organizationMemberTable.organizationId, organizationId),
-						eq(schema.organizationMemberTable.userId, me.userId),
-					),
-				)
-				.limit(1);
+			const [member] = yield* memberships(organizationId, me.userId);
 			if (!member?.role)
 				return yield* new Forbidden({ message: "Insufficient permissions" });
-			const [row] = yield* db
-				.select({ permission: schema.organizationRoleTable.permission })
-				.from(schema.organizationRoleTable)
-				.where(
-					and(
-						eq(schema.organizationRoleTable.organizationId, organizationId),
-						eq(schema.organizationRoleTable.role, member.role),
-					),
-				)
-				.limit(1);
+			const [row] = yield* decided(
+				RoleRow,
+				sql`SELECT permission FROM organization_role
+					WHERE organization_id = ${organizationId} AND role = ${member.role}
+					LIMIT 1`,
+			);
 			const statements =
 				(row?.permission ? parseStatements(row.permission) : null) ??
 				((builtInRoles as Record<string, { statements: unknown }>)[member.role]
@@ -288,58 +268,36 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			const me = yield* CurrentUser;
 			const [[member], [org], [board], grants, teams] = yield* Effect.all(
 				[
-					db
-						.select({ role: schema.organizationMemberTable.role })
-						.from(schema.organizationMemberTable)
-						.where(
-							and(
-								eq(
-									schema.organizationMemberTable.organizationId,
-									organizationId,
-								),
-								eq(schema.organizationMemberTable.userId, me.userId),
-							),
-						)
-						.limit(1),
-					db
-						.select({
-							def: schema.organizationTable.defaultResourcePrivilege,
-						})
-						.from(schema.organizationTable)
-						.where(eq(schema.organizationTable.id, organizationId))
-						.limit(1),
-					db
-						.select({ orgPrivilege: schema.boardTable.orgPrivilege })
-						.from(schema.boardTable)
-						.where(
-							and(
-								eq(schema.boardTable.id, boardId),
-								eq(schema.boardTable.organizationId, organizationId),
-							),
-						)
-						.limit(1),
-					db
-						.select({
-							privilege: schema.resourceGrantTable.privilege,
-							teamId: schema.resourceGrantTable.teamId,
-							userId: schema.resourceGrantTable.userId,
-						})
-						.from(schema.resourceGrantTable)
-						.where(
-							and(
-								eq(schema.resourceGrantTable.organizationId, organizationId),
-								eq(schema.resourceGrantTable.resourceType, "board"),
-								eq(schema.resourceGrantTable.resourceId, boardId),
-							),
-						),
-					db.execute(sql`
+					memberships(organizationId, me.userId),
+					decided(
+						OrgRow,
+						sql`SELECT default_resource_privilege AS privilege
+							FROM organization WHERE id = ${organizationId} LIMIT 1`,
+					),
+					decided(
+						BaselineRow,
+						sql`SELECT org_privilege AS "orgPrivilege" FROM board
+							WHERE id = ${boardId} AND organization_id = ${organizationId}
+							LIMIT 1`,
+					),
+					decided(
+						GrantRow,
+						sql`SELECT privilege, team_id AS "teamId", user_id AS "userId"
+							FROM resource_grant
+							WHERE organization_id = ${organizationId}
+								AND resource_type = 'board' AND resource_id = ${boardId}`,
+					),
+					decided(
+						IdRow,
+						sql`
             WITH RECURSIVE effective_team(id, path, depth) AS (
               SELECT tm.team_id, ARRAY[tm.team_id], 1 FROM team_member tm WHERE tm.user_id = ${me.userId}
               UNION ALL
               SELECT t.parent_team_id, et.path || t.parent_team_id, et.depth + 1
                 FROM team t JOIN effective_team et ON t.id = et.id
-               WHERE t.parent_team_id IS NOT NULL AND NOT t.parent_team_id = ANY(et.path) AND et.depth < 16
-            ) SELECT DISTINCT id FROM effective_team`),
+               WHERE t.parent_team_id IS NOT NULL AND NOT t.parent_team_id = ANY(et.path) AND et.depth < 12
+            ) SELECT DISTINCT id FROM effective_team`,
+					),
 				],
 				{ concurrency: "unbounded" },
 			);
@@ -350,11 +308,7 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			)
 				return "manage" as Privilege;
 			if (!member) return "none" as Privilege;
-			const teamIds = new Set(
-				(teams as unknown as { rows?: Array<{ id: string }> }).rows?.map(
-					(r) => r.id,
-				) ?? (teams as unknown as Array<{ id: string }>).map((r) => r.id),
-			);
+			const teamIds = new Set(teams.map((team) => team.id));
 			const applicable = grants
 				.filter(
 					(g) =>
@@ -364,7 +318,7 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 				.map((g) => g.privilege as Privilege);
 			if (applicable.length)
 				return applicable.reduce((a, b) => (rank(b) > rank(a) ? b : a));
-			const candidate = board?.orgPrivilege ?? org?.def ?? "manage";
+			const candidate = board?.orgPrivilege ?? org?.privilege ?? "manage";
 			return (PRIVILEGES as readonly string[]).includes(candidate)
 				? (candidate as Privilege)
 				: "manage";
@@ -375,11 +329,9 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			boardId: string,
 			required: "view" | "edit",
 		) {
-			const [board] = yield* db
-				.select({ organizationId: schema.boardTable.organizationId })
-				.from(schema.boardTable)
-				.where(eq(schema.boardTable.id, boardId))
-				.limit(1);
+			const [board] = yield* sql<{ organizationId: string }>`
+				SELECT organization_id AS "organizationId" FROM board
+				WHERE id = ${boardId} LIMIT 1`;
 			if (!board)
 				return yield* new BadRequest({
 					message: "Organization ID could not be determined",
@@ -412,18 +364,11 @@ export class Access extends Context.Service<Access>()("stellarc/kaneo/Access", {
 			required: "view" | "edit",
 			fallbackOrganizationId?: string,
 		) {
-			const [row] = yield* db
-				.select({
-					boardId: schema.taskTable.boardId,
-					organizationId: schema.boardTable.organizationId,
-				})
-				.from(schema.taskTable)
-				.innerJoin(
-					schema.boardTable,
-					eq(schema.taskTable.boardId, schema.boardTable.id),
-				)
-				.where(eq(schema.taskTable.id, taskId))
-				.limit(1);
+			const [row] = yield* sql<{ boardId: string; organizationId: string }>`
+				SELECT task.board_id AS "boardId",
+					board.organization_id AS "organizationId"
+				FROM task JOIN board ON task.board_id = board.id
+				WHERE task.id = ${taskId} LIMIT 1`;
 			const organizationId = yield* guardOrg(
 				row?.organizationId,
 				fallbackOrganizationId,

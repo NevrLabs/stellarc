@@ -1,6 +1,8 @@
 # ADR 0016: Drizzle for Stellarc persistence
 
-Status: proposed (2026-11-21). Applies to the `effect/v4` lineage. Extends
+Status: **superseded by [ADR 0022](0022-plain-sql-through-effect.md)**
+(2026-12-25), which says what still holds. Proposed 2026-11-21, for the
+`effect/v4` lineage. Extends
 [ADR 0014 §4](0014-stellarc-app-tanstack-db.md) and
 [ADR 0015](0015-apps-clients-and-arclet.md); does not change their UI or app
 activation contracts.
@@ -77,7 +79,7 @@ This ADR adds no runtime DDL API, role privileges or deployment changes.
 
 ## Executable evidence
 
-[`drizzle-schema.test.ts`](../../tests/bun/drizzle-schema.test.ts) exercises
+[`drizzle-schema.test.ts`](https://github.com/NevrLabs/stellarc/blob/754d8aee/tests/bun/drizzle-schema.test.ts) exercises
 Drizzle 0.45.4 with postgres.js 4.1.1 on an isolated disposable database as its
 bootstrap superuser. It observes schema creation, table alteration and typed
 inserts after commit. The discriminating assertion is that a later `ALTER`
@@ -99,8 +101,8 @@ binding; recheck on upgrades.
 | R1.5 — Migration ledger | Scoped the checksum ledger to foundation and required CI queries against the migrated schema. |
 | R1.6 — Evidence bounds | Narrowed the fixture claim and documented the pin and tracing limits; PR body tracks CI separately. |
 
-[bridge]: ../../packages/drizzle-effect/src/index.ts
-[kaneo-kernel]: ../../packages/kaneo/src/kernel.ts
+[bridge]: https://github.com/NevrLabs/stellarc/blob/754d8aee/packages/drizzle-effect/src/index.ts
+[kaneo-kernel]: https://github.com/NevrLabs/stellarc/blob/754d8aee/packages/kaneo/src/kernel.ts
 [otel]: 0010-opentelemetry-native.md#mandatory-instrumentation-per-module-enforced-by-review
 [ledger]: ../../packages/db/src/migrate.ts
 [apps]: 0015-apps-clients-and-arclet.md#6-what-an-app-is

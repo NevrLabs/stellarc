@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, McpTest, Tool, Toolkit } from "effect/ai";
-import { Access, Db } from "../../packages/kaneo/src/kernel";
+import { Access } from "../../packages/kaneo/src/kernel";
 import { mcpGuardsLive } from "../../packages/kaneo/src/mcp/guards";
 import {
 	__testRegisterTools,
@@ -452,39 +452,18 @@ test("M16 production wiring: kaneoNativeHandler's own MCP assembly proxies with 
 
 	// Seed a task whose board belongs to an org the caller does NOT belong
 	// to: only the instance-admin branch can pass guardTask.
-	const { schema, DbLive } = await import("../../packages/kaneo/src/kernel");
 	const adminId = "prodw-admin";
 	const taskId = "prodw-task";
 	const boardId = "prodw-board";
 	const orgId = "prodw-org";
-	await Effect.runPromise(
-		Effect.gen(function* () {
-			const database = yield* Db;
-			yield* database.insert(schema.userTable).values({
-				id: adminId,
-				name: "ProdAdmin",
-				email: "admin@prodw.test",
-				role: "admin",
-			});
-			yield* database.insert(schema.organizationTable).values({
-				id: orgId,
-				name: "PO",
-				slug: "prodw-org",
-				createdAt: new Date(),
-			});
-			yield* database.insert(schema.boardTable).values({
-				id: boardId,
-				name: "PB",
-				slug: "prodw-board",
-				organizationId: orgId,
-			});
-			yield* database.insert(schema.taskTable).values({
-				id: taskId,
-				title: "PT",
-				boardId,
-			});
-		}).pipe(Effect.provide(DbLive(url))),
-	);
+	await db.sql`INSERT INTO "user" (id, name, email, email_verified, role)
+		VALUES (${adminId}, 'ProdAdmin', 'admin@prodw.test', false, 'admin')`;
+	await db.sql`INSERT INTO organization (id, name, slug, created_at)
+		VALUES (${orgId}, 'PO', 'prodw-org', now())`;
+	await db.sql`INSERT INTO board (id, name, slug, organization_id)
+		VALUES (${boardId}, 'PB', 'prodw-board', ${orgId})`;
+	await db.sql`INSERT INTO task (id, title, board_id)
+		VALUES (${taskId}, 'PT', ${boardId})`;
 
 	// The host production assembly: KANEO_API_URL → the stub upstream; the
 	// adapter maps the resolved principal exactly as kaneo/src/http.ts does.
@@ -567,6 +546,28 @@ test("M16 production wiring: kaneoNativeHandler's own MCP assembly proxies with 
 	const spanNames = telemetry.spans.getFinishedSpans().map((s) => s.name);
 	expect(spanNames).toContain("mcp.tool.list_organizations");
 	expect(spanNames).toContain("mcp.tool.get_task");
+
+	// The guard's queries are traced, and no span holds their text. The same
+	// for the HttpApi half of the handler.
+	const boards = await prod.handler(
+		new Request(`http://localhost/api/board?organizationId=${orgId}`, {
+			headers: { authorization: "Bearer prod-token" },
+		}),
+	);
+	expect(boards.status).toBe(200);
+	const traced = telemetry.spans.getFinishedSpans();
+	const guardTrace = traced
+		.find((s) => s.name === "mcp.tool.get_task")
+		?.spanContext().traceId;
+	const queries = traced.filter((s) => s.name === "db.select");
+	expect(queries.map((s) => s.spanContext().traceId)).toContain(
+		guardTrace as string,
+	);
+	expect(queries.some((s) => s.spanContext().traceId !== guardTrace)).toBe(
+		true,
+	);
+	for (const span of traced)
+		expect(JSON.stringify(span.attributes)).not.toContain("organization_id");
 
 	// Restore env for the other tests sharing this process.
 	// NEVER assign undefined back into process.env: bun (and node) coerce it
@@ -692,32 +693,14 @@ test("M10 instance-admin non-member passes the board guard; plain non-member is 
 	const plebId = "mcp-guard-pleb";
 	const orgId = "mcp-guard-org";
 	const boardId = "mcp-guard-board";
-	const { schema, DbLive } = await import("../../packages/kaneo/src/kernel");
-	const seed = Effect.gen(function* () {
-		const database = yield* Db;
-		yield* database.insert(schema.userTable).values([
-			{
-				id: adminId,
-				name: "Admin",
-				email: "admin@mcp-guard.test",
-				role: "admin",
-			},
-			{ id: plebId, name: "Pleb", email: "pleb@mcp-guard.test", role: "user" },
-		]);
-		yield* database.insert(schema.organizationTable).values({
-			id: orgId,
-			name: "G",
-			slug: "mcp-guard-org",
-			createdAt: new Date(),
-		});
-		yield* database.insert(schema.boardTable).values({
-			id: boardId,
-			name: "B",
-			slug: "mcp-guard-board",
-			organizationId: orgId,
-		});
-	});
-	await Effect.runPromise(seed.pipe(Effect.provide(DbLive(url))));
+	const { DbLive } = await import("../../packages/kaneo/src/kernel");
+	await db.sql`INSERT INTO "user" (id, name, email, email_verified, role)
+		VALUES (${adminId}, 'Admin', 'admin@mcp-guard.test', false, 'admin'),
+			(${plebId}, 'Pleb', 'pleb@mcp-guard.test', false, 'user')`;
+	await db.sql`INSERT INTO organization (id, name, slug, created_at)
+		VALUES (${orgId}, 'G', 'mcp-guard-org', now())`;
+	await db.sql`INSERT INTO board (id, name, slug, organization_id)
+		VALUES (${boardId}, 'B', 'mcp-guard-board', ${orgId})`;
 	// NOTE: no organizationMember rows — both callers are NON-members; the
 	// admin must pass via the instance-admin branch, the pleb must not.
 

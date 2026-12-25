@@ -36,7 +36,7 @@ wedge:
 ## M0 work items (now)
 
 - E4-1: core migration of contracts/domain/sync/db/telemetry/api/worker/agents/node to Effect v4
-- E4-2: kaneo native groups (board, column, label) on v4 HttpApi + drizzle-effect
+- E4-2: kaneo native groups (board, column, label) on v4 HttpApi + plain SQL (ADR 0022)
 - E4-3: OTel via `effect/unstable/observability` Otlp (drop the NodeSdk heavy path)
 - E4-4: tests: adopt `@effect/vitest` 4.x `it.effect` where it helps; keep the parity harness
 

@@ -159,7 +159,7 @@ const withAcao = (response: Response, origin: string): Response => {
 
 // effect 4.1 (#8829): handler services are request-level. addTool's
 // `services` option is the designated channel for construction-time
-// services: it captures the ambient registration context (Db/Access/
+// services: it captures the ambient registration context (SqlClient/Access/
 // telemetry in production wiring) which is merged UNDER the request
 // context at call time, and local MCP middleware is read from it — the
 // same capture McpServer.registerToolkit performs internally.
@@ -199,7 +199,7 @@ export interface McpHttpOptions {
 	/** Loopback Kaneo API root (e.g. http://localhost:1337) the tools proxy
 	 * to. Required and asserted non-empty (REWORK defect 1). */
 	readonly apiBaseUrl: string;
-	/** Services the tool handlers resolve at request time (Db, Access for the
+	/** Services the tool handlers resolve at request time (SqlClient, Access for the
 	 * permission guards). Merged into the MCP runtime context. */
 	// biome-ignore lint/suspicious/noExplicitAny: host service layer, unified below
 	readonly services?: Layer.Layer<any, any, never>;
@@ -232,7 +232,7 @@ export function mcpHttpHandler(options: McpHttpOptions) {
 	// construction-time services in `Layer.unwrap`" applies to registration
 	// layers that READ services at construction (typed tags, closed over);
 	// ours read them lazily per request — the principal from the gate
-	// middleware, Db/Access/telemetry from the request context — so the
+	// middleware, SqlClient/Access/telemetry from the request context — so the
 	// merges below (the same wiring effect's own McpServerLayer harness
 	// uses) are the correct construction, and a context-capturing unwrap
 	// would only poison toWebHandler's requirement inference.
