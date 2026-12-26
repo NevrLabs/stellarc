@@ -90,9 +90,11 @@ export async function migrateAuth(config: {
 		sql,
 		Effect.gen(function* () {
 			const { from, to } = yield* applySteps(sql);
-			const instance = yield* createInstance(sql, origin);
 			// Again, for what the steps made: no start would accept it later.
 			yield* assertNoStrangers(sql, true);
+			// The tables alone. Not before the steps: one may drop a table.
+			yield* assertRights(sql);
+			const instance = yield* createInstance(sql, origin);
 			if (from && to && !role)
 				throw new Error(
 					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",
@@ -121,8 +123,6 @@ export async function migrateAuth(config: {
 						"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
 					);
 			}
-			// The tables alone. Not before the steps: one may drop a table.
-			yield* assertRights(sql);
 			if (role) yield* setRights(sql, role);
 			if (to)
 				yield* audit(

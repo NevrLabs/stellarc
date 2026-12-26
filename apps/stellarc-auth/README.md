@@ -228,6 +228,9 @@ put the rows in, `migrate()`, look at them.
 address. The owner migration makes it once, at random, and records `instance.create`;
 a database from before it had one gets it the same way. It is public and proves
 nothing alone. It stays the same after a restore. The runtime role only reads it.
+Should the row ever be lost, put it back before you run a migration, with the id from
+the backup or from `instance.create`: a migration would make a new id, and so another
+installation.
 It is in every access token and in the answers an app relies on, as `instance`, and in
 both discovery documents, as `stellarc_instance`.
 
@@ -235,12 +238,16 @@ both discovery documents, as `stellarc_instance`.
 With another one neither the issuer nor a migration runs, and nothing is changed:
 `This database belongs to <origin>`. So a copy of production does not start as a
 second Auth somewhere else. There is no command that changes it yet. A wrong address at
-the very first migration: nobody has used that database, so make a new one.
+the very first migration: nobody has used that database, so make a new one. A database
+that is in use gets its address in the update that adds this, so look at
+`STELLARC_AUTH_ORIGIN` before that one: after a wrong one, restore the backup made before.
 
 Tokens and answers say the id that the database has at that moment. Tokens are compared,
 and the documents written, with the id from the start, because anyone can ask for
 that. So when a database is replaced under a running issuer, its answers say so at
-once, and it refuses every new token until it is restarted.
+once, and it refuses every new token until it is restarted. Only userinfo does not look
+at the id: Better Auth checks that token itself. It says who somebody is, never what they
+may do, and only while the token's session is in the database.
 
 A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
 and its prefix must equal the app id. `auth`, `platform` and `system` are
@@ -337,7 +344,7 @@ An access token is a JWT signed with EdDSA and published at
 - `orgs`: `[{ id, permissions }]` for orgs where the user has at least one
   effective permission. A user without membership gets `[]`.
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
-  without it, or with another, is refused as any bad token is. So the tokens from
+  without it, or with another, is refused as any bad token is, but by userinfo (*Registry*). So the tokens from
   before the update that added it are too: an app gets a new one by itself after
   the 401, a person's tool when it renews its own, an hour later at most.
 

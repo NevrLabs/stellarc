@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { Pool } from "pg";
-import { type Area, id, unready } from "./area";
+import { type Area, id } from "./area";
 import { run, type Sql } from "./db";
 
 /** Which installation this is: an id of its own, and the one address its
@@ -24,7 +24,11 @@ export const area: Area = {
 					AND c.conname = 'auth_no_custom_claims' AND c.convalidated AND c.contype = 'c'
 					AND pg_get_expr(c.conbin, c.conrelid) = '("customClaims" IS NULL)'
 			) AS ready`);
-		if (!claims?.ready) throw unready("instance");
+		// No migration puts it back, so not the words that say to run one.
+		if (!claims?.ready)
+			throw new Error(
+				'auth_no_custom_claims is missing on "oauthResource", or is not as migrations/instance.sql made it: put it back by hand',
+			);
 	},
 };
 

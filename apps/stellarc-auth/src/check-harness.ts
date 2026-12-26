@@ -290,7 +290,8 @@ export async function auditFaults(db = owner) {
 	// It comes last in its transaction. PostgreSQL numbers a transaction's
 	// statements, and a row keeps the number of the one that wrote it. A step may
 	// rewrite old audit rows before it is itself written down, and before the
-	// installation gets its id.
+	// installation gets its id. So an id written after that migration's own row is
+	// not seen here; nothing else runs beside it.
 	for (const { name } of await db`
 		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
 			AND relname NOT IN ('auth_audit', 'auth_audit_head', 'auth_migration') ORDER BY 1`)

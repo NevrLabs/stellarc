@@ -641,9 +641,13 @@ await check(async () => {
 		await assert.rejects(build(), says("foreign_tables: gone"));
 		await owner`ALTER TABLE gone RENAME TO invitation`;
 		await owner`CREATE SCHEMA aside`;
-		await owner`ALTER TABLE invitation SET SCHEMA aside`;
-		await assert.rejects(build(), says("missing_tables: invitation"));
-		await owner`ALTER TABLE aside.invitation SET SCHEMA public`;
+		// The second is one that a migration itself writes in.
+		for (const table of ["invitation", "auth_instance"]) {
+			await owner.unsafe(`ALTER TABLE ${table} SET SCHEMA aside`);
+			await assert.rejects(build(), says(`missing_tables: ${table}`));
+			await assert.rejects(migrate(), says(`missing_tables: ${table}`));
+			await owner.unsafe(`ALTER TABLE aside.${table} SET SCHEMA public`);
+		}
 		await owner`DROP SCHEMA aside`;
 		// An extension's views and functions are open to everybody, and its own.
 		await owner`CREATE EXTENSION pg_stat_statements`;

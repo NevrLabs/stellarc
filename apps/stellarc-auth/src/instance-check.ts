@@ -685,7 +685,7 @@ await check(async () => {
 			`${drop}; ${add(`"customClaims" IS NULL OR true`)}`,
 		]) {
 			await owner.unsafe(change);
-			await assert.rejects(build(), /stellarc-auth instance privileges/);
+			await assert.rejects(build(), /^Error: auth_no_custom_claims is missing/);
 			await owner.unsafe(
 				`ALTER TABLE "oauthResource" DROP CONSTRAINT IF EXISTS auth_no_custom_claims; ${right}`,
 			);
