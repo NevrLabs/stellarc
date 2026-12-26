@@ -382,3 +382,28 @@ test("nothing goes out with an own token when another issuer's arrives right beh
 	arrived[2](own(instance));
 	expect(await Promise.all(people)).toEqual([200, 503]);
 });
+
+test("who has to wait in line to be asked about again gets no new four seconds either", async () => {
+	const { read, held } = fixture({
+		limits: { atOnce: 2, queued: 2, perPerson: 1 },
+	});
+	const began = performance.now();
+	const ann = read("ann");
+	const others = [read("bob"), read("cat"), read("dan")];
+	await wait(20);
+	const [first, second] = held.splice(0);
+	second.answer(another());
+	await wait(2500);
+	expect(held).toHaveLength(1);
+	// Dan has the place now, and ann is behind him.
+	first.answer();
+	await wait(20);
+	expect(held).toHaveLength(2);
+	held[1].answer();
+	await wait(20);
+	expect(held).toHaveLength(3);
+	expect(await ann).toBe(503);
+	expect(performance.now() - began).toBeGreaterThan(3800);
+	expect(performance.now() - began).toBeLessThan(4600);
+	expect(await Promise.all(others)).toEqual([503, 503, 200]);
+}, 15000);

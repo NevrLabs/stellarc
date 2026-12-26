@@ -760,6 +760,7 @@ export function issuerTokens(
 		const spent: Spent = { timedOut: false };
 		let asked = !turn;
 		let until = deadline;
+		const left = deadline - Date.now();
 		let asOf = changes;
 		const askNow = () => {
 			asOf = changes;
@@ -775,9 +776,9 @@ export function issuerTokens(
 			// that started it: no request's own end cuts it, its own bounds do.
 			outcome: (turn
 				? turn.then(() => {
-						// The issuer gets its full time, however long the queue.
+						// Waiting in line takes none of the time that the issuer has.
 						asked = true;
-						until = Date.now() + BUDGET_MS;
+						until = Date.now() + left;
 						return askNow();
 					})
 				: askNow()
