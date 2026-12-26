@@ -461,6 +461,9 @@ await check(async () => {
 			await invited("owner-user", address, ["owner"]);
 			await reset();
 		}
+		await owner`UPDATE account SET password=null WHERE "userId"='olga'`;
+		await invited("owner-user", address, ["owner"]);
+		await reset();
 		await owner`UPDATE member SET role='crew, owner ' WHERE "userId"='olga' AND "organizationId"='acme'`;
 		await refuses(
 			() => invite("owner-user", address, ["owner"]),

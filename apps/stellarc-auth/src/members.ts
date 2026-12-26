@@ -206,9 +206,11 @@ export const hasOwner = Effect.fnUntraced(function* (
 	// leaves out who can't be one: an org may have many members, and its lock is held.
 	const owners = yield* sql<{ role: string; banned: boolean | null }>`
 		SELECT DISTINCT m.role, u.banned FROM member m JOIN "user" u ON u.id = m."userId"
-		WHERE m."organizationId" = ${org} AND m."userId" <> ${beside} AND m.role LIKE '%owner%'`;
+		WHERE m."organizationId" = ${org} AND m."userId" <> ${beside} AND m.role LIKE '%owner%'
+			AND EXISTS (SELECT 1 FROM account a WHERE a."userId" = u.id AND a."providerId" = 'credential'
+				AND a."accountId" = u.id AND a.password IS NOT NULL)`;
 	return owners.some(
-		// Nor one whose ban has ended: they can't sign in until it is lifted
+		// Nor one without a password, or whose ban has ended: they can't sign in until it is lifted
 		// (`sign-in.ts`).
 		({ role, banned }) => roles(role).includes("owner") && !banned,
 	);

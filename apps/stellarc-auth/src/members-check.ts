@@ -100,6 +100,10 @@ await check(async () => {
 		await owner`
 			INSERT INTO "user"(id, name, email, "emailVerified", "updatedAt")
 			VALUES (${id}, ${`${id[0].toUpperCase()}${id.slice(1)} Person`}, ${`${id}@identity.invalid`}, true, now())`;
+	// An owner without a password can't sign in. No case uses this one.
+	await owner`
+		INSERT INTO account(id, "accountId", "providerId", "userId", password, "updatedAt")
+		SELECT id, id, 'credential', id, 'unused', now() FROM "user"`;
 	await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('beta', 'Beta', 'beta', now())`;
 	await join("alice", "beta", "engineer");
 	const reset = async (changed: Record<string, string> = {}) => {
@@ -525,6 +529,9 @@ await check(async () => {
 		await reset({ odin: "crew owner" });
 		await alone("beside a name that only holds the word");
 		await reset();
+		await owner`UPDATE account SET password=null WHERE "userId"='odin'`;
+		await alone("beside one who has no password");
+		await owner`UPDATE account SET password='unused' WHERE "userId"='odin'`;
 		await owner`UPDATE "user" SET banned=true WHERE id='odin'`;
 		await alone("beside one who is banned");
 		await owner`UPDATE "user" SET "banExpires"=now() - interval '1 minute' WHERE id='odin'`;

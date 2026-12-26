@@ -574,7 +574,8 @@ await check(async () => {
 				Object.keys(changes).sort(),
 				"say in `changes` how to ask for it",
 			);
-			// So that carol may leave.
+			// So that carol may leave: an owner who can sign in.
+			await owner`INSERT INTO account(id, "accountId", "providerId", "userId", password, "updatedAt") VALUES ('a-bob', 'bob', 'credential', 'bob', 'unused', now())`;
 			await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-second', 'acme', 'bob', 'owner', now())`;
 			const asks = changing.flatMap((route) => {
 				const reason = orgsOwn[nameOf(route)];

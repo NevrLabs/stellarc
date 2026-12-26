@@ -162,7 +162,7 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
-| Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member, and only for an address that has an account. |
+| Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member. It can be made for any address, and accepted only once that address has an account: this link makes none. |
 | Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |

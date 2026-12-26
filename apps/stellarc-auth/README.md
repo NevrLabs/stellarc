@@ -697,7 +697,7 @@ made and when it is accepted. In this order:
 | The caller is an owner or admin of this org. The answer is the same for an org that is not there | 403 `org_admin_required` |
 | Only an owner gives or takes `owner`, `admin` and `auditor`, and changes or removes whoever holds one. Dropping one's own is free | 403 `org_owner_required` |
 | Nobody gives themselves a role, owners included | 403 `own_role` |
-| An org that has an owner who is not banned keeps one who can sign in: one whose ban has ended can't, until it is lifted in the database. For leaving too | 409 `last_owner` |
+| An org that has an owner who is not banned keeps one who can sign in: one without a password can't, nor one whose ban has ended, until it is lifted in the database. For leaving too | 409 `last_owner` |
 | What is given is a role of the org | 409 `unknown_role`, with those that are not |
 | A banned person gets nothing new. Taking from them works, and so does removing them | 409 `user_banned` |
 | No change leaves more than 50 names, unless they are fewer than before | 409 `too_many_roles` |
