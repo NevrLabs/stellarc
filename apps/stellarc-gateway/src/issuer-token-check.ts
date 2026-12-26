@@ -968,10 +968,7 @@ try {
 	const aliceToken = await userToken(gateway, "alice");
 	const payloadOf = (t: string) =>
 		JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString());
-	assert.deepEqual(
-		(payloadOf(aliceToken).orgs as { id: string }[]).map((o) => o.id),
-		["acme"],
-	);
+	assert.deepEqual(payloadOf(aliceToken).orgs, [{ id: "acme" }]);
 
 	type Headers2 = Record<string, string>;
 	const messagesRequest = (
@@ -1508,10 +1505,10 @@ try {
 			});
 			await setRole("beta", "engineer", ["gateway:llm:stream"]);
 			const twoOrgToken = await userToken(gateway, "alice");
-			assert.equal(
-				(payloadOf(twoOrgToken).orgs as { id: string }[]).length,
-				2,
-				"token snapshot carries both orgs",
+			assert.deepEqual(
+				payloadOf(twoOrgToken).orgs,
+				[],
+				"the token chooses neither",
 			);
 			const sentBefore = countSends();
 			const noHeader = await messagesRequest({ bearer: twoOrgToken });

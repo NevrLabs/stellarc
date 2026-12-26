@@ -108,8 +108,8 @@ the Gateway: it is the Gateway's authority store and its login client, not an
 issuer.
 
 **One issuer per installation.** Orgs are rows in the issuer's database (Better
-Auth organizations). A token carries per-org permissions; there is no issuer
-per org.
+Auth organizations). A token may name one of them and carries no permissions
+(*§10*); there is no issuer per org.
 
 **Two kinds of table.** Better Auth owns its tables (`user`, `session`,
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
@@ -210,8 +210,11 @@ every user grant ends with its session.
 
 A user access token carries `aud` (the App's audience; with the `openid` scope,
 the userinfo URL as well), `azp` and `client_id` (the App's client), `sid` (the
-session), `jti`, and `orgs`: one entry per org whose effective permissions are
-not empty. ID token and userinfo carry identity only, never permissions. An ID
+session), `jti`, and `orgs`: `[{ id }]` when exactly one org gives the user an
+effective permission of the App, otherwise `[]`. It carries no permissions, and for
+somebody in several orgs none of them: a list of either grows with what a person
+holds, everybody refuses a token over 4,096 characters, and a part of a list would
+choose an org for them. ID token and userinfo carry identity only, never permissions. An ID
 token is for the App's client, as OIDC defines it; it is not a credential for
 an App's API. A token issued without a resource is opaque, and the Gateway
 refuses it.
@@ -326,7 +329,8 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    That is a refusal criterion, not proof that the token was a machine token.
 2. **Select the org.** `x-stellarc-org` must match the issuer's own rule,
    `^[A-Za-z0-9_-]{1,64}$`, and is checked before any network call. Without
-   the header the `orgs` snapshot must hold exactly one entry. On an org-scoped
+   the header the `orgs` snapshot must hold exactly one entry, as it does for a person
+   with one org. On an org-scoped
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected

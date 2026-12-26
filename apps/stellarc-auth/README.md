@@ -2,8 +2,8 @@
 
 Stellarc's own identity provider: a Better Auth issuer with a data-driven App
 registry. Each app has an audience, a confidential OAuth client and a
-permission catalog; access tokens carry per-org permissions, and a decisions
-endpoint answers authorization live.
+permission catalog; an access token says who somebody is, and a decisions
+endpoint answers what they may do, live.
 
 **Fixture-only.** The sign-in slice adds the sign-in page (email and password) and the
 owner bootstrap; there is still no consent page and nothing is deployed. The
@@ -375,8 +375,12 @@ An access token is a JWT signed with EdDSA and published at
 - `aud`: the app's audience. With the `openid` scope it is an array that also
   contains `<origin>/api/auth/oauth2/userinfo`.
 - `azp` and `client_id`: the app's OAuth client.
-- `orgs`: `[{ id, permissions }]` for orgs where the user has at least one
-  effective permission. A user without membership gets `[]`.
+- `orgs`: `[{ id }]` when there is exactly one org where the user has an effective
+  permission of the app, and `[]` otherwise: for nobody's member, and for somebody in two
+  orgs or a hundred. It is no list of their orgs, only the one to take when a request
+  names none. It has no permissions: ask for a decision. So a token does not grow with
+  what a person holds, and stays under the 4,096 characters that this service, the
+  Gateway and the server accept.
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
   without it, or with another, is refused as any bad token is, except by userinfo
   (*Registry*). So the tokens from before the update that added it are too. An app
@@ -902,8 +906,9 @@ behind a proxy.
 1. Verify the bearer against `GET <origin>/api/auth/jwks`: issuer is the
    auth origin, algorithm EdDSA, `aud` includes the gateway's audience, `azp`
    is the client id returned at provisioning.
-2. Map it to a principal: `sub` is the user, `sid` the session, and `orgs`
-   is a snapshot that may be stale.
+2. Map it to a principal: `sub` is the user, `sid` the session. `orgs` names an org
+   only if there is exactly one, and may be stale. Without a header that names an org, take
+   that one or answer 403 `org_required`.
 3. For each call, `POST /v1/decisions/authorization` with the gateway's own
    client credentials token, the user's token and the org; require the
    action's permission in the returned list.

@@ -203,9 +203,11 @@ export function stellarcIssuer(config: {
 					hash: (clientSecret) =>
 						Promise.resolve(hashClientSecret(config.secret, clientSecret)),
 				},
-				// Which installation signs, in every access token, and permissions
-				// for the token's single app audience. Machine tokens carry no user
-				// and so no permissions. ID token and userinfo stay the provider's
+				// Which installation signs, in every access token, and the user's org
+				// for the token's single app audience, if there is exactly one. Never
+				// a list, which could be longer than a token may be (4,096 characters),
+				// nor a part of one, which would choose an org for them. What they may
+				// do is the live decision's to say. ID token and userinfo stay the provider's
 				// standard identity claims. Only an audience's own claims would go
 				// over these, and the database refuses those (`instance.ts`).
 				customAccessTokenClaims: async ({ user, resources }) => {
@@ -215,8 +217,9 @@ export function stellarcIssuer(config: {
 						(resource) => !resource.startsWith(`${origin}/`),
 					);
 					if (!app || more.length) throw noApp();
+					const held = await config.effectivePermissions(user.id, app);
 					return {
-						orgs: await config.effectivePermissions(user.id, app),
+						orgs: held.length === 1 ? [{ id: held[0].id }] : [],
 						instance: await signedAs(),
 					};
 				},

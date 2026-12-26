@@ -1,24 +1,33 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import {
+	as,
 	authorize,
+	type Client,
 	call,
 	callback,
 	check,
 	claims,
 	code,
 	cookie,
+	decision,
 	exchange,
 	expect,
 	grantAlice,
 	json,
+	machine,
+	manifest,
 	origin,
 	owner,
 	pass,
+	provision,
 	rows,
 	scenario,
+	setCeiling,
+	setRoleGrants,
 	start,
 	token,
+	userToken,
 	withGateway,
 	withKernel,
 } from "./check-harness";
@@ -50,10 +59,8 @@ await check(async () => {
 	assert.equal(typeof access.sid, "string");
 	assert.equal(access.scope, "openid");
 	assert.equal((access.exp as number) - (access.iat as number), 300);
-	assert.deepEqual(access.orgs, [
-		{ id: "acme", permissions: ["gateway:llm:stream"] },
-	]);
-	assert.ok(!JSON.stringify(access).includes("mcp:status"));
+	assert.deepEqual(access.orgs, [{ id: "acme" }]);
+	assert.ok(!JSON.stringify(access).includes("gateway:"), "no permission");
 	const id = await claims(tokens.id_token as string, gateway.client_id);
 	assert.equal(id.nonce, firstCode.nonce);
 	assert.equal(id.iss, origin);
@@ -145,7 +152,83 @@ await check(async () => {
 	assert.equal(wrongRedirect.target.searchParams.get("code"), null);
 	pass("refuse-replay-mismatched-pkce-and-unauthenticated-authorize");
 
-	const { kernel } = await withKernel(bootstrap);
+	const { kernel, appSettings } = await withKernel(bootstrap);
+	await scenario(
+		"a-token-is-short-whatever-its-person-holds",
+		async () => {
+			// As long as they can be: ids, the address of the app, its permissions.
+			const app = "a".repeat(63);
+			const audience = `https://long.test/${"p".repeat(494)}`;
+			assert.equal(audience.length, 512);
+			const made = await provision(
+				{ app, audience, redirects: [callback] },
+				as({ cookie: await cookie("owner-user") }),
+			);
+			const client = (await (await expect(made, 201)).json()) as Client;
+			const all = Array.from({ length: 256 }, (_, i) =>
+				[app, "r".repeat(63), `a${String(i).padStart(62, "0")}`].join(":"),
+			);
+			const caller = await machine(client);
+			await expect(
+				await manifest(caller, app, { permissions: all }, '"0"'),
+				200,
+			);
+			await appSettings(app);
+			const orgs = Array.from({ length: 100 }, (_, i) =>
+				String(i).padStart(64, "o"),
+			);
+			const [large, small] = orgs;
+			await owner`INSERT INTO organization(id, name, slug, "createdAt") SELECT id, id, id, now() FROM unnest(${orgs}::text[]) AS id`;
+			const grants = (org: string) => (org === large ? all : all.slice(0, 1));
+			for (const org of orgs) {
+				await setCeiling("owner-user", org, { permissions: grants(org) });
+				await setRoleGrants("owner-user", org, "crew", grants(org));
+			}
+			for (const [who, held] of [
+				["one-large-org", [large]],
+				// Of a list with permissions only the small one would fit. Nobody
+				// chooses it for them.
+				["two-orgs", [large, small]],
+				["a-hundred-orgs", orgs],
+			] as const) {
+				await owner`
+					INSERT INTO "user"(id, name, email, "emailVerified", "updatedAt")
+					VALUES (${who}, 'Someone', ${`${who}@identity.invalid`}, true, now())`;
+				await owner`
+					INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+					SELECT ${who} || org, org, ${who}, 'crew', now() FROM unnest(${[...held]}::text[]) AS org`;
+				const bearer = await userToken(client, await cookie(who));
+				console.log(`  ${who}: ${bearer.length} characters`);
+				assert.ok(bearer.length <= 4096, `${who}: ${bearer.length}`);
+				assert.deepEqual(
+					(await claims(bearer)).orgs,
+					held.length === 1 ? [{ id: large }] : [],
+				);
+				for (const org of held) {
+					const decided = await expect(
+						await decision(caller, bearer, org),
+						200,
+					);
+					assert.deepEqual((await json(decided)).permissions, grants(org));
+				}
+				const ask = (path: string, body: unknown) =>
+					call("POST", path, {
+						headers: { authorization: `Bearer ${caller}` },
+						body,
+					});
+				const opened = await ask("/v1/sessions", { token: bearer });
+				const { session } = await json(await expect(opened, 201));
+				const listed = await ask("/v1/decisions/orgs", { session });
+				assert.deepEqual(
+					((await json(await expect(listed, 200))).orgs as { id: string }[])
+						.map(({ id }) => id)
+						.sort(),
+					[...held].sort(),
+				);
+			}
+		},
+		30_000,
+	);
 	await scenario("every-access-token-is-for-exactly-one-app", async () => {
 		const browser = await cookie("sam");
 		const userinfo = `${origin}/api/auth/oauth2/userinfo`;
