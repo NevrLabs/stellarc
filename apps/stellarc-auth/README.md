@@ -506,8 +506,8 @@ need:
   place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
   was changed or recorded, and nothing of it runs later. The turn is around the
   transaction alone, not around reading a body or sending a mail. Decisions, tokens,
-  sign-in, everything else an app asks and the record of a refusal need none. A request
-  whose client has gone meanwhile still gets its turn and may change what it asked for.
+  sign-in, everything else an app asks, the record of a refusal and that of a test mail
+  need none. A request whose client has gone meanwhile still gets its turn and may change what it asked for.
 - Turns go in the order they were asked for, for all orgs together. Somebody who keeps
   asking for lists of a very large org can make others, a platform owner too, get a 429
   again and again. And a turn lasts as long as its transaction: when the database takes
