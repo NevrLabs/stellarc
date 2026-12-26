@@ -587,6 +587,9 @@ await check(async () => {
 				),
 			);
 		await set([]);
+		// What another org grants, and may grant, is not counted here.
+		await setRoleGrants("owner-user", "beta", "sailor", [stream, status]);
+		await setCeiling("owner-user", "beta", { permissions: [status] });
 		await setRoleGrants("owner-user", "acme", "crew", [stream, status]);
 		await grantUnregistered("acme", "crew", "gateway:old:use");
 		assert.deepEqual((await one("crew"))?.outside_ceiling, [
@@ -626,6 +629,8 @@ await check(async () => {
 			"nothing by lowering",
 		);
 		await setRoleGrants("owner-user", "acme", "crew", [stream]);
+		await setCeiling("owner-user", "beta", { permissions: [] });
+		await owner`DELETE FROM auth_role WHERE org_id='beta'`;
 	});
 
 	await scenario("a-role-says-who-holds-it", async () => {
@@ -643,6 +648,19 @@ await check(async () => {
 		await apps.setAgentRoles("owner-user", "acme", id, { roles: ["crew"] });
 		assert.deepEqual(await held(), [2, 1]);
 		assert.equal((await list("", "beta")).roles.length, 4);
+		// An agent of another org with a role of the same key, and two people whose
+		// roles are written the same.
+		await setRoleGrants("owner-user", "beta", "crew", []);
+		const theirs = await apps.createAgent("owner-user", "beta", {
+			name: "hand",
+		});
+		await apps.setAgentRoles("owner-user", "beta", theirs.id, {
+			roles: ["crew"],
+		});
+		await owner`UPDATE member SET role='crew' WHERE "organizationId"='acme' AND "userId" IN ('alice', 'bob')`;
+		assert.deepEqual(await held(), [2, 1]);
+		await apps.setAgentRoles("owner-user", "beta", theirs.id, { roles: [] });
+		await owner`DELETE FROM auth_role WHERE org_id='beta'`;
 		assert.deepEqual(
 			await json(await expect(await remove(path("crew"), any), 409)),
 			{ error: "role_in_use", people: 2, agents: 1 },
@@ -801,6 +819,33 @@ await check(async () => {
 				await manifest(gatewayToken, "gateway", { permissions: all }, "*"),
 				200,
 			);
+		},
+	);
+
+	await scenario(
+		"a-grant-does-not-count-an-app-it-has-not-locked",
+		async () => {
+			const early = "late:shape:read";
+			// Added, with a permission, while the grant waits for another app.
+			const answer = await during(
+				(tx) => tx`SELECT 1 FROM auth_app WHERE app='gateway' FOR UPDATE`,
+				() => put(path("both"), any, { permissions: [stream, early] }),
+				async (tx) => {
+					await tx`
+					INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", disabled) VALUES ('late', 'https://late.test', 'late', 300, false)`;
+					await tx`
+					INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, "redirectUris") VALUES ('late', 'late-client', 'x', 'late', '[]')`;
+					await tx`INSERT INTO auth_app(app, audience, client_id) VALUES ('late', 'https://late.test', 'late-client')`;
+					await tx`INSERT INTO auth_permission VALUES ('late', ${early})`;
+				},
+			);
+			assert.deepEqual(await json(await expect(answer, 409)), {
+				error: "unknown_permission",
+				permissions: [early],
+			});
+			const again = await put(path("both"), any, { permissions: [early] });
+			assert.deepEqual((await answered(again)).permissions, [early]);
+			await setRoleGrants("owner-user", "acme", "both", []);
 		},
 	);
 

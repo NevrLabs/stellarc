@@ -449,6 +449,7 @@ await check(async () => {
 			["PUT", "/v1/orgs/Mary-Smith/ceiling"],
 			["GET", "/v1/orgs/Mary-Smith/agents/Mary-Smith"],
 			["PATCH", "/v1/apps/mary-smith/settings"],
+			["PUT", "/v1/orgs/acme/roles/mary-smith"],
 			["DELETE", "/v1/orgs/acme/roles/mary-smith"],
 		])
 			await expect(await call(method, path), method === "GET" ? 401 : 403);
@@ -459,6 +460,7 @@ await check(async () => {
 				"/v1/orgs/:org/ceiling",
 				"/v1/orgs/:org/agents/:agent",
 				"/v1/apps/:app/settings",
+				"/v1/orgs/:org/roles/:role",
 				"/v1/orgs/:org/roles/:role",
 			],
 		);

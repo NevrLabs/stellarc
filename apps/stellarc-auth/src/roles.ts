@@ -184,15 +184,20 @@ export const undefinedRoles = Effect.fnUntraced(function* (
  * would be granted it without anyone deciding that. The apps are locked first,
  * in one order, and what they have is read in the next statement: an app that
  * takes one away meanwhile either came first and is seen, or waits for this
- * commit and then sees the grant. */
+ * commit and then sees the grant. An app that was added since is not locked, so
+ * it has nothing yet. */
 const requireRegistered = Effect.fnUntraced(function* (
 	sql: Sql,
 	list: readonly string[],
 ) {
 	const apps = [...new Set(list.map((permission) => permission.split(":")[0]))];
-	yield* sql`SELECT 1 FROM auth_app WHERE app = ANY(${apps}::text[]) ORDER BY app FOR SHARE`;
+	const locked = (yield* sql<{ app: string }>`
+		SELECT app FROM auth_app WHERE app = ANY(${apps}::text[]) ORDER BY app FOR SHARE`).map(
+		({ app }) => app,
+	);
 	const registered = (yield* sql<{ permission: string }>`
-		SELECT permission FROM auth_permission WHERE permission = ANY(${list}::text[])`).map(
+		SELECT permission FROM auth_permission
+		WHERE app = ANY(${locked}::text[]) AND permission = ANY(${list}::text[])`).map(
 		({ permission }) => permission,
 	);
 	const unknown = list.filter((permission) => !registered.includes(permission));

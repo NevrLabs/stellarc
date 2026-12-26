@@ -196,6 +196,11 @@ await check(async () => {
 			"/v1/settings",
 			"UPDATE auth_settings SET session_seconds = 999",
 		],
+		[
+			"auth_org_ceiling",
+			"/v1/orgs/acme/ceiling",
+			"INSERT INTO auth_org_ceiling VALUES ('acme', 'gateway:newer:use')",
+		],
 	] as const)
 		await scenario(
 			`a-demoted-owner-sees-nothing-newer-in-${table}`,
