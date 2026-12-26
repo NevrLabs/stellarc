@@ -66,13 +66,26 @@ export const granted = Effect.fnUntraced(function* (
 	);
 });
 
-/** One change to an org at a time, until the transaction ends. Take it first:
- * what is read before the wait is old, the caller's authority included. An
+/** One change to an org at a time, until the transaction ends. Read again after
+ * it: what is read before the wait is old, the caller's authority included. An
  * advisory lock, because the runtime role may only read `organization`. What
  * is not an org id is left for the caller's own checks to refuse. */
 export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
 	if (typeof org === "string" && ORG.test(org))
 		yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
+});
+
+/** The platform owner who changes an org, holding its lock. Asked before the
+ * wait, so that a stranger never waits: that would tell them that the org is
+ * there, and hold a connection. And again after it, for what changed meanwhile. */
+const ownerWithOrgLock = Effect.fnUntraced(function* (
+	sql: Sql,
+	actor: unknown,
+	org: unknown,
+) {
+	yield* requirePlatformOwner(sql, actor);
+	yield* lockOrg(sql, org);
+	return yield* requirePlatformOwner(sql, actor);
 });
 
 export const orgStore = (
@@ -103,8 +116,7 @@ export const orgStore = (
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					yield* lockOrg(sql, org);
-					const owner = yield* requirePlatformOwner(sql, actor);
+					const owner = yield* ownerWithOrgLock(sql, actor, org);
 					const ceiling = permissions(known(body, ["permissions"]).permissions);
 					const orgId = yield* existingOrg(sql, org);
 					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
@@ -129,8 +141,7 @@ export const orgStore = (
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					yield* lockOrg(sql, org);
-					const owner = yield* requirePlatformOwner(sql, actor);
+					const owner = yield* ownerWithOrgLock(sql, actor, org);
 					if (typeof role !== "string" || !ROLE.test(role))
 						throw new Refused(400, "invalid_role");
 					const grants = permissions(list);

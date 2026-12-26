@@ -92,7 +92,7 @@ await check(async () => {
 		body: unknown = {},
 	) => call(method, path, { headers, ...(method === "GET" ? {} : { body }) });
 	/** Refused with this and nothing else, and one row of the route's own kind
-	 * says so: nothing was changed either, for that would be another row. */
+	 * says so. Nothing else was recorded, and so no change that is. */
 	async function refused(
 		route: Route,
 		answer: () => Promise<Response>,
@@ -244,6 +244,19 @@ await check(async () => {
 		},
 		60_000,
 	);
+
+	await scenario("an-app-gets-one-answer-on-another-apps-path", async () => {
+		const others = machines.filter(({ path }) => namesIn(path).includes("app"));
+		assert.ok(others.length, "there is one");
+		for (const route of others)
+			await refused(
+				route,
+				() => send(route, fill(route, "app"), bearer, { no_such: 1 }),
+				403,
+				"app_client_mismatch",
+				"another app's path",
+			);
+	});
 
 	// Also of what is not there: the input comes before that.
 	await scenario("every-route-refuses-a-name-it-does-not-know", async () => {

@@ -57,7 +57,7 @@ Add two files (three with a table), and edit the list and this README:
      is never told who is signed in: its request has no cookie.
      `caller: "person"` means signed in, **not** allowed: the store call of every
      management route calls `requirePlatformOwner` itself, first in the transaction
-     of its read or change (after the lock, if there is one). It gets the whole
+     of its read or change (and again after a lock, if there is one). It gets the whole
      `body` or `query` and checks it after that (*Conventions*). `about` names the
      subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
@@ -73,17 +73,18 @@ Add two files (three with a table), and edit the list and this README:
 | Topic | Rule |
 |---|---|
 | Path and fields | `/v1/<plural>`, `/v1/orgs/:org/<plural>[/:id]`; an action is `POST .../:id/<verb>`. `snake_case`; times in ISO 8601 |
-| Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only JSON that is broken, too large or no object is refused before that |
+| Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only a body that is not JSON, broken, too large, too slow or no object is refused before that |
 | List | `page(query)`: `limit`, 1 to 100 and 50 without one (400 `invalid_limit`), and `after`, the `next` of the page before (400 `invalid_cursor`). The answer is `{ "<plural>": [...], "next": "..." }`, `null` at the end. Sorted by a unique key, compared under the collation it is sorted under. No offset and no totals |
-| Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one |
+| Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one, but for the mail test, which refuses one that names anything. So **update this service before a caller that sends a new field, and roll it back after that caller**: an older one answers 400, which an app takes for a failing issuer, for everyone |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
-| An app's route | The app and its scope come before the body |
+| An app's route | The app, that the path is its own, and its scope come before the body |
 
 `src/routes-check.ts` walks over every route in `areas`, so a new one is in it
 without a line: `Origin`, `Sec-Fetch-Site`, no credential, someone who owns nothing,
-unknown names, and other spellings of its path. A route that is rightly different is
+an app on another app's path, unknown names, and other spellings of its path. A route that is rightly different is
 named there with the reason. Add what is new about yours: a kind of id that is
-really there (`there`), and a field with a wrong type (`wrongFields`).
+really there (`there`), and a field or parameter with a wrong value (`wrongFields`,
+`wrongQueries`).
 
 A store function asks the database through `src/db.ts`. A statement is an Effect:
 nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
@@ -122,7 +123,8 @@ one that came too early also waits: if the loser gets one, assert its `error` as
 well. `during(lock, call, change)` is for a right that
 is taken away while the call waits for `lock`. Take the lock first and read in
 the next statement: what was read before the wait is old. A change to an org
-takes `lockOrg` (`src/orgs.ts`). A case that hangs ends the file, after printing
+asks for authority, takes `lockOrg` and asks again (`ownerWithOrgLock` in
+`src/orgs.ts`), so that a stranger never waits for it. A case that hangs ends the file, after printing
 which statement waits and who holds the lock.
 
 Three things are not an area's to add. A Better Auth plugin, or one of its own
