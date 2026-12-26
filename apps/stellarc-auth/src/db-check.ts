@@ -7,6 +7,7 @@ import {
 	check,
 	env,
 	fixture,
+	grantUnregistered,
 	live,
 	lockWaiters,
 	origin,
@@ -15,6 +16,8 @@ import {
 	rows,
 	runtimeDsn,
 	scenario,
+	setCeiling,
+	setRoleGrants,
 	sqlState,
 	start,
 } from "./check-harness";
@@ -429,10 +432,10 @@ await check(async () => {
 			app: "first",
 			audience: "https://first.test",
 		});
-		await apps.setCeiling("owner-user", "acme", {
+		await setCeiling("owner-user", "acme", {
 			permissions: ["first:a:read"],
 		});
-		await apps.setRoleGrants("owner-user", "acme", "crew", ["first:a:read"]);
+		await grantUnregistered("acme", "crew", "first:a:read");
 		await owner`DELETE FROM auth_platform`;
 		await owner.unsafe(`
 			CREATE FUNCTION db_check_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit row'; END $$;
@@ -448,6 +451,7 @@ await check(async () => {
 					owner`SELECT * FROM "oauthResource" ORDER BY id`,
 					owner`SELECT * FROM "oauthClientResource" ORDER BY id`,
 					owner`SELECT * FROM auth_org_ceiling ORDER BY 1, 2`,
+					owner`SELECT * FROM auth_role ORDER BY 1, 2`,
 					owner`SELECT * FROM auth_role_grant ORDER BY 1, 2, 3`,
 					owner`SELECT * FROM auth_settings`,
 				]),
@@ -464,9 +468,13 @@ await check(async () => {
 				apps.provisionApp("owner-user", { app: "second", ...target }),
 			);
 			await refused(() =>
-				apps.setCeiling("owner-user", "acme", { permissions: [] }),
+				setCeiling("owner-user", "acme", { permissions: [] }),
 			);
-			await refused(() => apps.setRoleGrants("owner-user", "acme", "crew", []));
+			await refused(() => setRoleGrants("owner-user", "acme", "crew", []));
+			await refused(() => setRoleGrants("owner-user", "acme", "new", []));
+			await refused(() =>
+				apps.deleteRole("owner-user", "acme", "crew", { match: "*" }),
+			);
 			await refused(() =>
 				apps.setSettings("owner-user", { session_seconds: 999 }),
 			);

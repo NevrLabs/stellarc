@@ -202,10 +202,10 @@ async function halfSent(port: number, n: number, path: string, more: Named) {
 }
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway, gatewayToken, ownerCookie } = await withGateway();
-	await grantAlice(apps);
-	const { kernel } = await withKernel(bootstrap, apps);
+	await grantAlice();
+	const { kernel } = await withKernel(bootstrap);
 	const alice = await cookie("alice");
 	const aliceToken = await userToken(gateway, alice);
 	const asGateway = { authorization: basic(gateway) };

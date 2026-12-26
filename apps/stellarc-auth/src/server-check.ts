@@ -66,9 +66,9 @@ const at = (
 });
 
 await check(async () => {
-	const { apps } = await start();
+	await start();
 	const { gateway, gatewayToken, ownerCookie } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 	const aliceCookie = await cookie("alice");
 	const aliceToken = await userToken(gateway, aliceCookie);
 	const sid = String((await claims(aliceToken)).sid);

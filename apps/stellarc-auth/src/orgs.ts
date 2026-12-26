@@ -5,35 +5,54 @@ import {
 	json,
 	ORG,
 	permissions,
-	Refused,
-	ROLE,
 	requirePlatformOwner,
 	roles,
 } from "./area";
 import { audit } from "./audit";
-import { known } from "./conventions";
+import {
+	etag,
+	known,
+	type Preconditions,
+	parameters,
+	precondition,
+	preconditions,
+} from "./conventions";
 import { SNAPSHOT, type Sql, transaction } from "./db";
 
-/** What an org may be granted, and what its role names grant. */
+/** What an org may be granted. What its roles grant is in `roles.ts`. */
 export const area: Area = {
-	restore: { auth_org_ceiling: "keep", auth_role_grant: "keep" },
+	restore: { auth_org_ceiling: "keep" },
 	grants: {
 		auth_org_ceiling: "SELECT, INSERT, UPDATE, DELETE",
-		auth_role_grant: "SELECT, INSERT, UPDATE, DELETE",
 	},
 	events: {
 		"org.ceiling": { says: "What an organization may be granted was changed" },
-		"org.role_grants": { says: "What a role may do was changed" },
 	},
 	routes: ({ apps }) => [
+		{
+			method: "GET",
+			path: "/v1/orgs/:org/ceiling",
+			deny: "manage.deny",
+			about: ({ org }) => ({ org }),
+			caller: "person",
+			answer: async ({ userId, params, query }) =>
+				json(await apps.getCeiling(userId, params.org, query)),
+		},
 		{
 			method: "PUT",
 			path: "/v1/orgs/:org/ceiling",
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			answer: async ({ userId, params, body }) =>
-				json(await apps.setCeiling(userId, params.org, await body())),
+			answer: async ({ userId, params, body, request }) =>
+				json(
+					await apps.setCeiling(
+						userId,
+						params.org,
+						await body(),
+						preconditions(request.headers),
+					),
+				),
 		},
 	],
 };
@@ -78,7 +97,7 @@ export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
 /** The platform owner who changes an org, holding its lock. Asked before the
  * wait, so that a stranger never waits: that would tell them that the org is
  * there, and hold a connection. And again after it, for what changed meanwhile. */
-const ownerWithOrgLock = Effect.fnUntraced(function* (
+export const ownerWithOrgLock = Effect.fnUntraced(function* (
 	sql: Sql,
 	actor: unknown,
 	org: unknown,
@@ -86,6 +105,15 @@ const ownerWithOrgLock = Effect.fnUntraced(function* (
 	yield* requirePlatformOwner(sql, actor);
 	yield* lockOrg(sql, org);
 	return yield* requirePlatformOwner(sql, actor);
+});
+
+/** An org's ceiling, as it is answered. */
+const ceilingOf = Effect.fnUntraced(function* (sql: Sql, org: string) {
+	const list = (yield* sql<{ permission: string }>`
+		SELECT permission FROM auth_org_ceiling WHERE org_id = ${org}`)
+		.map(({ permission }) => permission)
+		.sort();
+	return { org, permissions: list, etag: etag(list) };
 });
 
 export const orgStore = (
@@ -110,56 +138,59 @@ export const orgStore = (
 		return yield* granted(sql, held, target);
 	});
 	return {
-		/** Platform owner only. Replaces the org's ceiling: what the org may
-		 * ever be granted. An org with no rows is granted nothing. */
-		setCeiling: (actor: unknown, org: unknown, body: Record<string, unknown>) =>
+		/** Platform owner only. What the org may be granted. */
+		getCeiling: (actor: unknown, org: unknown, query: URLSearchParams) =>
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					const owner = yield* ownerWithOrgLock(sql, actor, org);
-					const ceiling = permissions(known(body, ["permissions"]).permissions);
-					const orgId = yield* existingOrg(sql, org);
-					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
-					for (const permission of ceiling)
-						yield* sql`INSERT INTO auth_org_ceiling(org_id, permission) VALUES (${orgId}, ${permission})`;
-					yield* audit(sql, `user:${owner}`, "org.ceiling", `org:${orgId}`, {
-						org: orgId,
-						permissions: ceiling,
-					});
-					return { org: orgId, permissions: ceiling };
+					yield* requirePlatformOwner(sql, actor);
+					parameters(query, []);
+					return yield* ceilingOf(sql, yield* existingOrg(sql, org));
 				}),
+				SNAPSHOT,
 			),
 
-		/** Platform owner only. Replaces what one role name grants in an org.
-		 * Members hold role names in Better Auth's `member.role`. */
-		setRoleGrants: (
+		/** Platform owner only. Replaces the org's ceiling: what the org may
+		 * ever be granted. An org with no rows is granted nothing. A name that no
+		 * app has is taken, because alone it grants nothing. */
+		setCeiling: (
 			actor: unknown,
 			org: unknown,
-			role: unknown,
-			list: unknown,
+			body: Record<string, unknown>,
+			sent: Preconditions,
 		) =>
 			transaction(
 				sql,
 				Effect.gen(function* () {
 					const owner = yield* ownerWithOrgLock(sql, actor, org);
-					if (typeof role !== "string" || !ROLE.test(role))
-						throw new Refused(400, "invalid_role");
-					const grants = permissions(list);
+					const next = permissions(known(body, ["permissions"]).permissions);
+					const { compare } = precondition(sent);
 					const orgId = yield* existingOrg(sql, org);
-					yield* sql`DELETE FROM auth_role_grant WHERE org_id = ${orgId} AND role = ${role}`;
-					for (const permission of grants)
-						yield* sql`INSERT INTO auth_role_grant(org_id, role, permission) VALUES (${orgId}, ${role}, ${permission})`;
-					yield* audit(
-						sql,
-						`user:${owner}`,
-						"org.role_grants",
-						`role:${orgId}/${role}`,
-						{
-							org: orgId,
-							permissions: grants,
-						},
-					);
-					return { org: orgId, role, permissions: grants };
+					const before = yield* ceilingOf(sql, orgId);
+					compare(before.etag);
+					if (before.etag === etag(next))
+						return { ...before, takes_effect: [] };
+					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
+					yield* sql`
+						INSERT INTO auth_org_ceiling(org_id, permission)
+						SELECT ${orgId}, unnest(${next}::text[])`;
+					const added = next.filter((p) => !before.permissions.includes(p));
+					const takesEffect = yield* sql<{ role: string; permission: string }>`
+						SELECT g.role, g.permission FROM auth_role_grant g JOIN auth_permission p ON p.permission = g.permission
+						WHERE g.org_id = ${orgId} AND g.permission = ANY(${added}::text[])
+						ORDER BY g.role COLLATE "C", g.permission COLLATE "C"`;
+					yield* audit(sql, `user:${owner}`, "org.ceiling", `org:${orgId}`, {
+						org: orgId,
+						permissions: next,
+						previous: before.permissions,
+					});
+					return {
+						org: orgId,
+						permissions: next,
+						etag: etag(next),
+						/** What a role granted already and only now does something. */
+						takes_effect: takesEffect,
+					};
 				}),
 			),
 

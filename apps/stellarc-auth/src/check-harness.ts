@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { z } from "zod";
 import { authApps } from "./apps";
+import { Refused } from "./area";
 import { areas } from "./areas";
 import { openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
@@ -258,6 +259,8 @@ export async function auditFaults(db = owner) {
 	// Not a name that is also somebody's id, which may be there.
 	for (const row of await db`
 		SELECT name FROM auth_agent WHERE name NOT IN (SELECT id FROM "user")`)
+		handOut("name", row.name);
+	for (const row of await db`SELECT name FROM auth_role WHERE name <> role`)
 		handOut("name", row.name);
 	for (const row of await db`SELECT password AS hash FROM account`)
 		handOut("password", row.hash);
@@ -805,24 +808,58 @@ export async function withGateway() {
 	return { ownerCookie, gateway, gatewayToken, consoleApp };
 }
 
+/** What an org may be granted from now on, whatever it was before. */
+export const setCeiling = (
+	actor: string,
+	org: string,
+	body: Record<string, unknown>,
+) => live().apps.setCeiling(actor, org, body, { match: "*" });
+
+/** What a role grants from now on, whether the org had it or not. */
+export async function setRoleGrants(
+	actor: string,
+	org: string,
+	role: string,
+	permissions: unknown,
+) {
+	const set = (sent: { match: string } | { noneMatch: string }) =>
+		live().apps.setRole(actor, org, role, { permissions }, sent);
+	try {
+		return await set({ match: "*" });
+	} catch (error) {
+		if (error instanceof Refused && error.reason === "unknown_role")
+			return set({ noneMatch: "*" });
+		throw error;
+	}
+}
+
+/** A grant that no app has registered, as one whose permission was removed. The
+ * store refuses it, so the tables' owner writes it. */
+export async function grantUnregistered(
+	org: string,
+	role: string,
+	permission: string,
+) {
+	await owner`INSERT INTO auth_role(org_id, role, name) VALUES (${org}, ${role}, ${role}) ON CONFLICT DO NOTHING`;
+	await owner`INSERT INTO auth_role_grant VALUES (${org}, ${role}, ${permission})`;
+}
+
 /** `alice` may do one thing through `gateway`: her role grants more than the
  * ceiling and the catalog let through. */
-export async function grantAlice(apps: App["apps"]) {
-	await apps.setRoleGrants("owner-user", "acme", "engineer", [
+export async function grantAlice() {
+	await setRoleGrants("owner-user", "acme", "engineer", [
 		"gateway:llm:stream",
 		"gateway:mcp:status",
-		"gateway:unregistered:thing",
 	]);
-	await apps.setRoleGrants("owner-user", "acme", "viewer", [
-		"gateway:llm:stream",
-	]);
-	await apps.setCeiling("owner-user", "acme", {
+	await grantUnregistered("acme", "engineer", "gateway:unregistered:thing");
+	await setRoleGrants("owner-user", "acme", "viewer", ["gateway:llm:stream"]);
+	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream"],
 	});
 }
 
 /** A second org for `alice`, with a role grant and no ceiling. */
-export async function joinBeta(bootstrap: Issuer, apps: App["apps"]) {
+export async function joinBeta(bootstrap: Issuer) {
 	await create(bootstrap, "organization", {
 		id: "beta",
 		name: "Beta",
@@ -835,14 +872,12 @@ export async function joinBeta(bootstrap: Issuer, apps: App["apps"]) {
 		role: "engineer",
 		createdAt: new Date(),
 	});
-	await apps.setRoleGrants("owner-user", "beta", "engineer", [
-		"gateway:llm:stream",
-	]);
+	await setRoleGrants("owner-user", "beta", "engineer", ["gateway:llm:stream"]);
 }
 
 /** `kernel`, an app with app sessions off, and its settings; `sam`, who may
  * read through it in `harbor`; `kim`, who has a password. */
-export async function withKernel(bootstrap: Issuer, apps: App["apps"]) {
+export async function withKernel(bootstrap: Issuer) {
 	const owner1 = await cookie("owner-user");
 	for (const id of ["sam", "kim"])
 		await create(bootstrap, "user", {
@@ -890,8 +925,8 @@ export async function withKernel(bootstrap: Issuer, apps: App["apps"]) {
 		),
 		200,
 	);
-	await apps.setCeiling("owner-user", "harbor", { permissions: [read] });
-	await apps.setRoleGrants("owner-user", "harbor", "crew", [read]);
+	await setCeiling("owner-user", "harbor", { permissions: [read] });
+	await setRoleGrants("owner-user", "harbor", "crew", [read]);
 	const patch = (
 		path: string,
 		body: unknown,

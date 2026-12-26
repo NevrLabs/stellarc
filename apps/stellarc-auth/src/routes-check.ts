@@ -11,6 +11,7 @@ import {
 	owner,
 	rows,
 	scenario,
+	setRoleGrants,
 	start,
 	withGateway,
 } from "./check-harness";
@@ -32,7 +33,10 @@ const different: Record<string, string> = {
 };
 /** Routes that change something and read no body, so that there is no field to
  * refuse. */
-const withoutBody = ["POST /v1/orgs/:org/agents/:agent/disable"];
+const withoutBody = [
+	"POST /v1/orgs/:org/agents/:agent/disable",
+	"DELETE /v1/orgs/:org/roles/:role",
+];
 /** The fields that bodies have. A route's own has the wrong type here. */
 const wrongFields = [
 	"app",
@@ -53,6 +57,7 @@ const madeUp: Record<string, string> = {
 	app: "no-such-app",
 	org: "no-such-org",
 	agent: `agent_${"0".repeat(32)}`,
+	role: "no-such-role",
 	domain: "no-such.example",
 	hash: "0".repeat(64),
 };
@@ -78,6 +83,8 @@ await check(async () => {
 		name: "helper",
 	});
 	there.agent = agent.id;
+	await setRoleGrants("owner-user", "acme", "engineer", []);
+	there.role = "engineer";
 	const bobCookie = await cookie("bob");
 	const bearer = { authorization: `Bearer ${gatewayToken}` };
 
@@ -353,5 +360,10 @@ await check(async () => {
 		),
 		0,
 		"the walk disabled nobody",
+	);
+	assert.equal(
+		await rows(owner`SELECT count(*)::int AS n FROM auth_role`),
+		1,
+		"and neither made nor deleted a role",
 	);
 });

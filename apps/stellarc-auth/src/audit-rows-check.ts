@@ -180,7 +180,6 @@ await check(async () => {
 	});
 
 	const { apps, bootstrap } = await seed();
-	await joinBeta(bootstrap, apps);
 
 	await scenario("the-runtime-role-chooses-no-number-and-no-time", async () => {
 		const values = "'anonymous', 'audit.fixture', 'platform'";
@@ -346,10 +345,12 @@ await check(async () => {
 				startupParameters: { lock_timeout: "2000", statement_timeout: "3000" },
 			});
 			try {
-				for (const [what, store] of [
-					["4 connections", live().apps],
+				// Another list each time: setting the same one again is no change.
+				for (const [what, permission, store] of [
+					["4 connections", "gateway:llm:stream", live().apps],
 					[
 						"50 connections",
+						"gateway:mcp:status",
 						authApps(wide.sql, {
 							issuerOrigin: "https://auth.invalid",
 							hashSecret: async (value) => value,
@@ -360,9 +361,12 @@ await check(async () => {
 					const began = performance.now();
 					await Promise.all(
 						orgs.map((org) =>
-							store.setCeiling("owner-user", org, {
-								permissions: ["gateway:llm:stream"],
-							}),
+							store.setCeiling(
+								"owner-user",
+								org,
+								{ permissions: [permission] },
+								{ match: "*" },
+							),
 						),
 					);
 					console.log(
@@ -386,7 +390,8 @@ await check(async () => {
 	);
 
 	const { ownerCookie, gateway, gatewayToken } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
+	await joinBeta(bootstrap);
 
 	await scenario("only-its-own-people-write-in-an-orgs-log", async () => {
 		const browser = await cookie("alice");
@@ -444,6 +449,7 @@ await check(async () => {
 			["PUT", "/v1/orgs/Mary-Smith/ceiling"],
 			["GET", "/v1/orgs/Mary-Smith/agents/Mary-Smith"],
 			["PATCH", "/v1/apps/mary-smith/settings"],
+			["DELETE", "/v1/orgs/acme/roles/mary-smith"],
 		])
 			await expect(await call(method, path), method === "GET" ? 401 : 403);
 		const kept = await after(from);
@@ -453,6 +459,7 @@ await check(async () => {
 				"/v1/orgs/:org/ceiling",
 				"/v1/orgs/:org/agents/:agent",
 				"/v1/apps/:app/settings",
+				"/v1/orgs/:org/roles/:role",
 			],
 		);
 		assert.doesNotMatch(JSON.stringify(kept), /mary/i);

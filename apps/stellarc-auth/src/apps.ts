@@ -12,11 +12,12 @@ import {
 	requirePlatformOwner,
 } from "./area";
 import { audit } from "./audit";
-import { known, page } from "./conventions";
+import { known, page, precondition } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
 import { orgStore } from "./orgs";
 import { platformStore } from "./platform";
+import { roleStore } from "./roles";
 import { DEFAULTS, settingsStore } from "./settings";
 
 /** App ids the issuer keeps for itself. They can never be provisioned. */
@@ -317,10 +318,7 @@ const appStore = (
 						current.some((p) => typeof p !== "string")
 					)
 						throw new Error("Stored manifest is not a permission list");
-					if (ifMatch === undefined)
-						throw new Refused(428, "precondition_required");
-					if (ifMatch !== "*" && ifMatch !== `"${version}"`)
-						throw new Refused(412, "precondition_failed");
+					precondition({ match: ifMatch }).compare(`"${version}"`);
 					const removed = (current as string[]).filter(
 						(p) => !next.includes(p),
 					);
@@ -385,5 +383,6 @@ export const authApps = (
 	...settingsStore(sql),
 	...appStore(sql, deps),
 	...orgStore(sql, deps),
+	...roleStore(sql),
 	...agentStore(sql, deps),
 });

@@ -64,10 +64,7 @@ const SHORTCUTS = {
 		4,
 		"people are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
 	],
-	role: [
-		5,
-		"what a role grants is set with the owner's database login, and who has it with SQL",
-	],
+	role: [5, "who has a role is set with SQL"],
 	"web-app": [
 		6,
 		"the page reads the server directly: the web app can't sign in yet",
@@ -452,25 +449,34 @@ async function journey() {
 	};
 	const owner = await person("owner");
 	/** What the owner's own page at Stellarc Auth would send, if it had one. */
-	const manage = async (method: string, path: string, body: unknown) => {
+	const manage = async (
+		method: string,
+		path: string,
+		body: unknown,
+		condition: Record<string, string> = {},
+	) => {
 		shortcut("owner-pages");
 		await owner.page.goto(`${AUTH}/health`);
 		const answer = await owner.page.evaluate(
-			async ([method, path, body]) => {
+			async ([method, path, body, headers]) => {
 				const r = await fetch(path, {
 					method,
-					headers: { "content-type": "application/json" },
+					headers: JSON.parse(headers),
 					body,
 				});
 				return { ok: r.ok, status: r.status, text: await r.text() };
 			},
-			[method, path, JSON.stringify(body)],
+			[
+				method,
+				path,
+				JSON.stringify(body),
+				JSON.stringify({ "content-type": "application/json", ...condition }),
+			],
 		);
 		assert(answer.ok, `${method} ${path}: ${answer.status} ${answer.text}`);
 		return JSON.parse(answer.text);
 	};
 	let auth!: postgres.Sql;
-	let store!: ReturnType<typeof authApps>;
 	let ownerId = "";
 	let gatewayApp!: App;
 
@@ -554,7 +560,7 @@ async function journey() {
 			applicationName: "journey",
 			maxConnections: 2,
 		});
-		store = authApps(sql, {
+		const store = authApps(sql, {
 			issuerOrigin: AUTH,
 			hashSecret: async (value) => hashClientSecret(authSecret, value),
 		});
@@ -628,9 +634,12 @@ async function journey() {
 		await auth`
 			INSERT INTO organization(id, name, slug, "createdAt")
 			VALUES (${ORG}, 'Lantern Works', ${ORG}, now())`;
-		await manage("PUT", `/v1/orgs/${ORG}/ceiling`, {
-			permissions: ["gateway:llm:stream", "kernel:shape:read"],
-		});
+		await manage(
+			"PUT",
+			`/v1/orgs/${ORG}/ceiling`,
+			{ permissions: ["gateway:llm:stream", "kernel:shape:read"] },
+			{ "if-match": "*" },
+		);
 	});
 
 	// One loses the role, one the membership, one the account, one signs out;
@@ -653,10 +662,15 @@ async function journey() {
 
 	await step(5, async () => {
 		shortcut("role");
-		await store.setRoleGrants(ownerId, ORG, "crew", [
-			"gateway:llm:stream",
-			"kernel:shape:read",
-		]);
+		await manage(
+			"PUT",
+			`/v1/orgs/${ORG}/roles/crew`,
+			{
+				name: "Crew",
+				permissions: ["gateway:llm:stream", "kernel:shape:read"],
+			},
+			{ "if-none-match": "*" },
+		);
 		for (const { id } of people)
 			await auth`
 				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")

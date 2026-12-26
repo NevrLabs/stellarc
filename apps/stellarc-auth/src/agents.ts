@@ -14,7 +14,8 @@ import {
 import { audit } from "./audit";
 import { known, parameters } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
-import { granted } from "./orgs";
+import { granted, ownerWithOrgLock } from "./orgs";
+import { undefinedRoles } from "./roles";
 
 /** An agent's name within its org. Never email-shaped, so it can never be a
  * sign-in; never the agent's id, which is `agent_<32 hex>`. */
@@ -263,10 +264,11 @@ export const agentStore = (
 		);
 	},
 
-	/** Platform owner only. Replaces the agent's role names in its org;
-	 * the agent row is locked first, so a change and a disable serialize
-	 * and a disabled agent's roles stay as they were. `owner` is a human
-	 * role and never an agent's. */
+	/** Platform owner only. Replaces the agent's role names in its org, all of
+	 * them roles that the org has. The org is locked first, so none of them is
+	 * deleted meanwhile, then the agent's row, so a change and a disable
+	 * serialize and a disabled agent's roles stay as they were. `owner` is a
+	 * human role and never an agent's. */
 	setAgentRoles(
 		actor: unknown,
 		org: string,
@@ -276,7 +278,7 @@ export const agentStore = (
 		return transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* requirePlatformOwner(sql, actor);
+				const owner = yield* ownerWithOrgLock(sql, actor, org);
 				const { roles } = known(body, ["roles"]);
 				if (
 					!Array.isArray(roles) ||
@@ -291,6 +293,9 @@ export const agentStore = (
 					SELECT status FROM auth_agent WHERE id = ${agentId} AND org_id = ${org} FOR UPDATE`;
 				if (!agent) throw new Refused(404, "unknown_agent");
 				if (agent.status !== "active") throw new Refused(409, "agent_disabled");
+				const unknown = yield* undefinedRoles(sql, org, next);
+				if (unknown.length)
+					throw new Refused(409, "unknown_role", { roles: unknown });
 				const previous =
 					(yield* sql`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`)
 						.map((r) => String(r.role))

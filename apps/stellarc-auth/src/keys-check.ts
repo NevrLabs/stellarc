@@ -78,9 +78,9 @@ function run(change: Env = {}) {
 }
 
 await check(async () => {
-	const { apps } = await start();
+	await start();
 	const { gateway, gatewayToken } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 	const alice = await cookie("alice");
 	const [key] =
 		await owner`SELECT id, "publicKey", "privateKey", alg, crv FROM jwks`;

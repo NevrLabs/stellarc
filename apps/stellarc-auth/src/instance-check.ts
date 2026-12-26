@@ -232,7 +232,10 @@ await check(async () => {
 					);
 				else if (table !== "auth_audit_head") assert.deepEqual(now, was, table);
 			}
-			assert.equal(after.size, rows.size + 1);
+			assert.deepEqual(
+				[...after.keys()].filter((table) => !rows.has(table)).sort(),
+				["auth_instance", "auth_role"],
+			);
 			assert.deepEqual(await created(), [
 				{
 					actor: "system:owner-command",
@@ -249,9 +252,9 @@ await check(async () => {
 		20_000,
 	);
 
-	const { apps } = await seed();
+	await seed();
 	const { ownerCookie, gateway, gatewayToken } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 	const { id } = await instanceOf();
 	const other = `inst_${"0a".repeat(16)}`;
 	const starts = async () => (await build()).dispose();

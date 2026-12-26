@@ -23,6 +23,7 @@ import {
 	rows,
 	runtimeSql,
 	secret,
+	setCeiling,
 	start,
 	token,
 } from "./check-harness";
@@ -288,14 +289,14 @@ await check(async () => {
 	);
 	pass("manifest-precondition-prefix-and-client-binding");
 
-	await grantAlice(apps);
-	await joinBeta(bootstrap, apps);
-	await apps.setCeiling("owner-user", "beta", {
+	await grantAlice();
+	await joinBeta(bootstrap);
+	await setCeiling("owner-user", "beta", {
 		permissions: ["gateway:llm:stream"],
 	});
 
 	// Removing a permission that is still granted needs confirmation.
-	await apps.setCeiling("owner-user", "acme", {
+	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 	});
 	const unconfirmed = await manifest(
@@ -336,7 +337,7 @@ await check(async () => {
 	);
 	const ceiling = (who: string, permissions: string[]) =>
 		call("PUT", "/v1/orgs/acme/ceiling", {
-			headers: { cookie: who, origin },
+			headers: { cookie: who, origin, "if-match": "*" },
 			body: { permissions },
 		});
 	assert.equal(
