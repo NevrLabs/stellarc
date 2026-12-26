@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -12,9 +12,9 @@ import { type HarnessSpec, runTask } from "./runner";
 import {
 	checkMachine,
 	ensureWorkspace,
-	type StellarosConfig,
 	sweep,
-} from "./stellaros";
+	type WorkspacesConfig,
+} from "./workspaces";
 
 /** stellarc-node: the bring-your-own-agent runtime. Runs on the agent owner's
  * machine, holds harness binaries + credentials, pulls tasks routed to agents
@@ -26,7 +26,7 @@ export interface NodeConfig {
 	readonly workRoot: string;
 	readonly concurrency: number;
 	readonly harnesses: Readonly<Record<string, HarnessSpec>>;
-	readonly stellaros?: StellarosConfig;
+	readonly workspaces?: WorkspacesConfig;
 }
 
 /** Well-known ACP launchers, used when the node config names a harness without
@@ -55,7 +55,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 		workRoot?: string;
 		concurrency?: number;
 		harnesses: Record<string, Partial<HarnessSpec> | null>;
-		stellaros?: StellarosConfig;
+		workspaces?: WorkspacesConfig;
 	};
 	const token =
 		raw.token ??
@@ -65,6 +65,9 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 		throw new Error(
 			"node token missing (token, tokenEnv or STELLARC_NODE_TOKEN)",
 		);
+	// With workspaces, several agents work here as this user's neighbours.
+	if (raw.workspaces && raw.token && (await stat(file)).mode & 0o077)
+		throw new Error(`other users can read the token: chmod 600 ${file}`);
 	const harnesses: Record<string, HarnessSpec> = {};
 	for (const [name, spec] of Object.entries(raw.harnesses)) {
 		const base = KNOWN_HARNESSES[name];
@@ -84,7 +87,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 			join(homedir(), ".local", "share", "stellarc-node", "work"),
 		concurrency: raw.concurrency ?? 2,
 		harnesses,
-		stellaros: raw.stellaros,
+		workspaces: raw.workspaces,
 	};
 }
 
@@ -152,11 +155,11 @@ export async function executeClaimed(
 		return state ?? { cancelled: false };
 	};
 	// Only what is really listed: an agent may be called "constructor".
-	const projects = config.stellaros?.projects ?? {};
+	const projects = config.workspaces?.projects ?? {};
 	const project = Object.hasOwn(projects, task.agent.name)
 		? projects[task.agent.name]
 		: undefined;
-	if (harness && config.stellaros && project) {
+	if (harness && config.workspaces && project) {
 		// It can take longer than a lease: a database may have to recover first.
 		const gone = new AbortController();
 		let beating: Promise<unknown> | undefined;
@@ -171,7 +174,7 @@ export async function executeClaimed(
 		}, heartbeatMs);
 		try {
 			const ws = await ensureWorkspace(
-				config.stellaros,
+				config.workspaces,
 				project,
 				`${task.org}/${task.agent.name}/${task.id}`,
 				task.attempt,
@@ -263,8 +266,8 @@ export async function runNode(
 ) {
 	const log = options.log ?? (() => {});
 	const plane = new PlaneClient(config.server, config.token);
-	const { stellaros } = config;
-	if (stellaros) await checkMachine(stellaros);
+	const { workspaces } = config;
+	if (workspaces) await checkMachine(workspaces);
 	await plane.call("hello", {
 		version: options.version ?? "0.1.0",
 		harnesses: Object.keys(config.harnesses),
@@ -274,8 +277,8 @@ export async function runNode(
 	);
 	let sweeping: Promise<unknown> | undefined;
 	const clean = () => {
-		if (!stellaros || sweeping) return;
-		sweeping = sweep(stellaros, options.signal)
+		if (!workspaces || sweeping) return;
+		sweeping = sweep(workspaces, options.signal)
 			.catch((e) => log(`clean-up failed: ${e}`))
 			.finally(() => {
 				sweeping = undefined;
