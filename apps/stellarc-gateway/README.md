@@ -74,7 +74,7 @@ write no audit row; the 503 is recorded as a denied call, like any other. The nu
 ## Stellarc-auth issuer tokens
 
 The gateway can accept user access tokens issued by `stellarc-auth` alongside
-its existing static credentials. Four variables switch it on, all-or-nothing:
+its existing static credentials. Five variables switch it on, all-or-nothing:
 
 - `GATEWAY_STELLARC_AUTH_ORIGIN` — the issuer origin. HTTPS only, unless
   `GATEWAY_STELLARC_AUTH_LOOPBACK_DEV` allows loopback (below).
@@ -83,15 +83,62 @@ its existing static credentials. Four variables switch it on, all-or-nothing:
 - `GATEWAY_STELLARC_AUTH_CLIENT_ID` and `GATEWAY_STELLARC_AUTH_CLIENT_SECRET` —
   the confidential client returned at provisioning. The secret must not contain
   CR or LF.
+- `GATEWAY_STELLARC_AUTH_INSTANCE` — which Stellarc Auth: its id,
+  `inst_<32 hex>`, the `instance` returned at provisioning.
 
-One optional variable sits beside them and is not one of the four:
+One optional variable sits beside them and is not one of the five:
 `GATEWAY_STELLARC_AUTH_LOOPBACK_DEV=1` lets the origin be `http:` on
 `127.0.0.1`, `localhost` or `[::1]`, for local development only. It is off
 unless set, switches nothing on by itself, and must not be set in a deployment.
 
-With none of the four set, behaviour is unchanged: a JWT-shaped bearer
+With none of the five set, behaviour is unchanged: a JWT-shaped bearer
 is only an invalid credential. With some but not all set, startup is refused.
 The existing 43-character static credentials keep working in either mode.
+
+**One Stellarc Auth only.** Another one at the same address has other people
+under the same ids, or the same people with other rights. So the owner migration
+binds this database to the origin, audience and instance it is given with the five
+(`gw_issuer_binding`; the runtime role only reads it), and the Gateway does not start
+with others, nor with the five on a database that is not bound. It says which of the
+three differ. It asks nobody for that, so stellarc-auth may be down at the start.
+The client is not bound: a client or secret that leaked is replaced without the owner.
+
+While it runs, the id has to be in every person's token (else 401
+`issuer_token_invalid`), in the Gateway's own token before a person's is sent with it,
+and in every decision. Another id in one of the last two, or none, is 503
+`issuer_unavailable` and a failure for the breaker, and all saved answers and the
+Gateway's own token are dropped at once. `issuer instance changed` is logged once for
+each id until the next start (of the last 1,024), with both; `issuer instance missing` is an answer without
+one, which can also be the page of a proxy. A replacement that does not know the
+Gateway's client never says an id: it is as when stellarc-auth is down, and saved
+answers end within 60 seconds. There is no lasting state: once the bound one answers
+again, calls work again without a restart, after the breaker's pause and the one between
+two fetches of the keys (30 seconds at most).
+
+*What another one is sent until then:* the client's secret, each time the Gateway asks for
+its own token; and persons' tokens, with the questions asked before it is noticed. The
+server also sends session keys, and a sign-in's code and verifier. So if somebody else
+held the address, replace the secret of every client once the right one is back.
+
+*Updating to the version with this:* update stellarc-auth first, so that it has an
+id. Then add `GATEWAY_STELLARC_AUTH_INSTANCE` where the other four are set, run the
+owner migration with all five, and only then start the Gateway. Without stellarc-auth
+too the migration comes first: the Gateway does not start without the table.
+
+*Going back to a version from before this:* it starts on the updated database and compares
+nothing, so it trusts whoever answers at the address. The binding stays, and holds again
+with the next start of this version.
+
+*Changing it on purpose:* stop every Gateway on this database, also those of an earlier
+version: a running one does not look again, and nothing stops it for you. Then run the
+owner migration with the new values and `GATEWAY_STELLARC_AUTH_REBIND=<instance>:<number>`,
+the row bound now, as the refusal without it says. It is good for that one change; any other
+value is refused before anything is written, and so is a second migration while one runs. Binding
+is the migration's last step, so one that failed has not changed it. The owner's `search_path`
+has to be `public` alone, as the runtime role's. The old row stays, and `issuer.rebind` is audited with both. A
+backup from before the change brings the old binding back. **For now this is refused once someone from stellarc-auth has used
+this Gateway** (a `gw_principal` with `origin='stellarc-auth'`): their ids do not say which
+one they are from, so the same `sub` at another one would get their row (ADR 0018, *Open*).
 
 When configured, a bearer of the base64url shape `xxx.yyy.zzz` is treated as an
 issuer token on every credentialed route. `/v1/messages` and
@@ -99,7 +146,8 @@ issuer token on every credentialed route. `/v1/messages` and
 `x-api-key` are both present they must still match. The gateway verifies the
 token against `<origin>/api/auth/jwks` with EdDSA, exact issuer, zero clock
 tolerance, an audience containing the gateway audience, `azp` and `client_id`
-equal to the configured client, and string `sub`, `sid` and `jti` claims. A
+equal to the configured client, `instance` equal to the configured one, and string
+`sub`, `sid` and `jti` claims. A
 token without `sid` (including a machine token), an opaque/resource-less token,
 or a token for another audience or client is refused as `issuer_token_invalid`.
 
@@ -145,6 +193,7 @@ needs the keys as well.
 The breaker counts one verdict per issuer wait, never per leg. A failure is
 a wait that ended without a decision for an issuer-side reason: a timeout, a
 transport error, a 408, 429 or 5xx reply, an unreadable or incoherent reply,
+a reply or own token of another installation,
 a token endpoint error, or a machine token the decision endpoint keeps
 refusing. A decision, grant or the user's own refusal, starts the count
 again; a JWKS reply alone does not, and a request whose caller left counts
@@ -417,7 +466,8 @@ From this package, `bun ../../packages/core-auth/src/migrate.ts` is the
 owner-only CLI; runtime never migrates or bootstraps. It requires
 `GATEWAY_OWNER_DATABASE_URL`, `GATEWAY_BOOTSTRAP_SUBJECT`, exact
 `GATEWAY_RUNTIME_ROLE=stellarc_gateway_runtime`, and the configured origin/OIDC/auth
-variables read by the CLI. Do not rerun it against an existing deployment merely
+variables read by the CLI. With the five `GATEWAY_STELLARC_AUTH_*` variables it also
+binds the database to that stellarc-auth (above). Do not rerun it against an existing deployment merely
 because its source path moved. Prepare a separate candidate database and roles,
 loopback listener, environment file and
 service unit. Verify runtime cannot access the frozen application database,

@@ -1,8 +1,10 @@
+import { Effect } from "effect";
 import {
 	createRemoteJWKSet,
 	customFetch,
 	decodeJwt,
 	decodeProtectedHeader,
+	type JWTPayload,
 	jwtVerify,
 } from "jose";
 import { Denied, type VerifiedIdentity } from "./store";
@@ -18,14 +20,20 @@ export type IssuerTokenConfig = {
 	audience: string;
 	clientId: string;
 	clientSecret: string;
+	/** Which Stellarc Auth: the only one that is believed at that address. */
+	instance: string;
 };
 type IssuerTokenOptions = {
 	/** How many questions may be with the issuer at once, how many more may
 	 * wait their turn, and how many of both one person may have. Unset: four,
 	 * none, and no limit per person. */
 	limits?: { atOnce: number; queued: number; perPerson: number };
+	/** How long a decision is reused, and so how long one that was replaced
+	 * meanwhile still counts: a minute at most, and unset. */
 	decisionTtlMs?: number;
 	verifyDate?: () => Date | undefined;
+	/** Gets the line that another installation answers. Unset: the log. */
+	warn?: (line: string) => void;
 };
 
 type Decision = {
@@ -48,6 +56,13 @@ class IssuerFetchError extends Error {
 	}
 }
 
+/** Another Stellarc Auth answered at this address. Already counted. */
+class OtherInstance extends Denied {
+	constructor() {
+		super(503, "issuer_unavailable");
+	}
+}
+
 const invalid = () => new Denied(401, "issuer_token_invalid");
 const decisionDenied = () => new Denied(403, "issuer_decision_denied");
 const unavailable = () => new Denied(503, "issuer_unavailable");
@@ -62,6 +77,9 @@ const MAX_OPENING = 4;
 const TOKEN_LIMIT = 4096;
 /** A larger reply is the issuer failing, not an answer to parse. */
 const BODY_LIMIT = 64 * 1024;
+const MAX_DECISION_TTL_MS = 60_000;
+/** An installation's id, as Stellarc Auth makes it. */
+const INSTANCE = /^inst_[0-9a-f]{32}$/;
 /** The issuer's own org rule: a header outside it never reaches the network. */
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 /** The issuer's reasons that are about the user's token. Any other refusal is
@@ -83,20 +101,24 @@ const SESSION_REASONS = new Set([
 	"token_already_used",
 ]);
 
-/** Who a token says it is for. Nobody has checked it: never authority. */
-export const claimedSubject = (token: string): string | undefined => {
+/** What a token says. Nobody has checked it: never authority. */
+const unverified = (token: string): JWTPayload => {
 	try {
-		const { sub } = decodeJwt(token);
-		return typeof sub === "string" ? sub : undefined;
+		return decodeJwt(token);
 	} catch {
-		return undefined;
+		return {};
 	}
+};
+/** Who a token says it is for, as unchecked. */
+export const claimedSubject = (token: string): string | undefined => {
+	const { sub } = unverified(token);
+	return typeof sub === "string" ? sub : undefined;
 };
 
 const isStrings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((item) => typeof item === "string");
 
-/** The four `<prefix>_*` variables, all or none. None set is `undefined`: the
+/** The five `<prefix>_*` variables, all or none. None set is `undefined`: the
  * App takes no issuer token. A partial or malformed set refuses startup. */
 export function issuerConfig(
 	env: Record<string, string | undefined>,
@@ -108,12 +130,14 @@ export function issuerConfig(
 		env[`${prefix}_AUDIENCE`],
 		env[`${prefix}_CLIENT_ID`],
 		env[`${prefix}_CLIENT_SECRET`],
+		env[`${prefix}_INSTANCE`],
 	];
 	if (set.every((value) => value === undefined)) return undefined;
-	const [origin, audience, clientId, clientSecret] = set;
+	const [origin, audience, clientId, clientSecret, instance] = set;
 	const malformed = () =>
 		new Error("Invalid stellarc-auth issuer configuration");
-	if (!origin || !audience || !clientId || !clientSecret) throw malformed();
+	if (!origin || !audience || !clientId || !clientSecret || !instance)
+		throw malformed();
 	if (!URL.canParse(origin)) throw malformed();
 	const url = new URL(origin);
 	const loopback =
@@ -125,10 +149,11 @@ export function issuerConfig(
 		url.origin !== origin ||
 		url.username ||
 		url.password ||
-		/[\r\n]/.test(clientSecret)
+		/[\r\n]/.test(clientSecret) ||
+		!INSTANCE.test(instance)
 	)
 		throw malformed();
-	return { app, origin, audience, clientId, clientSecret };
+	return { app, origin, audience, clientId, clientSecret, instance };
 }
 
 /** Verify an issuer bearer and take its live authorization decision before
@@ -141,6 +166,11 @@ export function issuerTokens(
 	fetchImpl: Fetch = fetch,
 	options: IssuerTokenOptions = {},
 ) {
+	const decisionTtlMs = options.decisionTtlMs ?? MAX_DECISION_TTL_MS;
+	if (!(decisionTtlMs <= MAX_DECISION_TTL_MS))
+		throw new Error(`decisionTtlMs must be at most ${MAX_DECISION_TTL_MS}`);
+	const warn =
+		options.warn ?? ((line) => void Effect.runFork(Effect.logWarning(line)));
 	const origin = new URL(config.origin).origin;
 	const basic = Buffer.from(
 		`${config.clientId}:${config.clientSecret}`,
@@ -342,6 +372,36 @@ export function issuerTokens(
 		}
 		cache.set(key, value);
 	};
+	const forgetAll = () => {
+		machineCache = undefined;
+		decisions.clear();
+		refusals.clear();
+	};
+	/** How often another installation answered. What was asked before the last
+	 * time is not used after it. */
+	let changes = 0;
+	const seen = new Map<string, true>();
+	/** For every id that comes straight from the issuer's address. Another one,
+	 * or none, means that another Stellarc Auth answers there: what the pinned
+	 * one said no longer counts for anybody. Nothing of this lasts: once the
+	 * pinned one answers again, so does this. */
+	const fromPinned = (instance: unknown) => {
+		if (instance === config.instance) return;
+		changes++;
+		forgetAll();
+		settled(false);
+		// Only what looks like an id: anything can come from there.
+		const id =
+			typeof instance === "string" && INSTANCE.test(instance) ? instance : "";
+		if (!seen.has(id))
+			warn(
+				id
+					? `issuer instance changed: pinned ${config.instance}, answering ${id}`
+					: `issuer instance missing: pinned ${config.instance}, answered without an id`,
+			);
+		remember(seen, id, true);
+		throw new OtherInstance();
+	};
 	const refusedNow = (key: string) => (refusals.get(key) ?? 0) > Date.now();
 	/** Session keys signed out here, until no earlier answer can be on its way:
 	 * after that the issuer itself refuses them. */
@@ -369,6 +429,7 @@ export function issuerTokens(
 	) {
 		if (machineCache && machineCache.expiresAt > Date.now())
 			return machineCache.token;
+		const asOf = changes;
 		let response: Response;
 		try {
 			response = await timedFetch(
@@ -400,9 +461,12 @@ export function issuerTokens(
 			: undefined;
 		if (typeof body?.access_token !== "string") throw unavailable();
 		const token = body.access_token;
-		const exp = decodeJwt(token).exp;
+		const { exp, instance } = unverified(token);
+		// Before anything of a person's is sent with it. Its signature proves
+		// nothing more: the keys would come from the same address.
+		fromPinned(instance);
 		withinBudget(deadline, signal);
-		if (typeof exp === "number") {
+		if (typeof exp === "number" && asOf === changes) {
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
 		}
@@ -423,7 +487,15 @@ export function issuerTokens(
 				? SESSION_REASONS
 				: USER_REASONS;
 		for (let attempt = 0; ; attempt++) {
-			const machine = await machineToken(signal, deadline, spent);
+			let machine: string;
+			let asOf: number;
+			// One from before another installation answered is not used. Asked here,
+			// right before it goes out: that answer can come while this one is
+			// handed over.
+			do {
+				asOf = changes;
+				machine = await machineToken(signal, deadline, spent);
+			} while (asOf !== changes);
 			let response: Response;
 			try {
 				response = await timedFetch(
@@ -447,7 +519,11 @@ export function issuerTokens(
 				| Record<string, unknown>
 				| null
 				| undefined;
-			if (response.ok) return { body: body ?? {} };
+			if (response.ok) {
+				// Signing out has to work whoever answers, and lets nobody in.
+				if (path !== "/v1/sessions/end") fromPinned(body?.instance);
+				return { body: body ?? {} };
+			}
 			// The reason says whose refusal it is. Only the user's own
 			// reasons are the user's denial, and only those are remembered.
 			if (
@@ -636,7 +712,8 @@ export function issuerTokens(
 	type Refused = Refusal & { remember?: "org" | "token" };
 	type Outcome = { decision: Decision } | Refused;
 	type Flight<T> = {
-		outcome: Promise<T | Refused | { askAgain: true }>;
+		/** `askAgain` is until when: all of it together is one budget. */
+		outcome: Promise<T | Refused | { askAgain: number }>;
 		join: () => () => void;
 		subject: string;
 		outdated?: true;
@@ -683,7 +760,11 @@ export function issuerTokens(
 		const spent: Spent = { timedOut: false };
 		let asked = !turn;
 		let until = deadline;
-		const askNow = () => question(controller.signal, until, spent);
+		let asOf = changes;
+		const askNow = () => {
+			asOf = changes;
+			return question(controller.signal, until, spent);
+		};
 		let waiters = 0;
 		const forget = () => {
 			if (flights.get(key) === flight) flights.delete(key);
@@ -703,18 +784,25 @@ export function issuerTokens(
 			)
 				.then((answer) => {
 					withinBudget(until, controller.signal);
+					// From before another installation answered: not kept, and no
+					// sign that the pinned one is back.
+					if (asOf !== changes) return { askAgain: until } as const;
 					settled(true);
 					// Signed out while this answer was on its way.
 					if (session !== undefined && ended.has(session))
 						return { refused: true } as const;
-					if (flight.outdated) return { askAgain: true } as const;
+					if (flight.outdated) return { askAgain: until } as const;
 					keep?.(answer);
 					return answer;
 				})
 				.catch((error: unknown) => {
 					// Never asked, or ended by its last waiter leaving: not the
 					// issuer failing.
-					if (asked && (spent.timedOut || !controller.signal.aborted))
+					if (
+						asked &&
+						(spent.timedOut || !controller.signal.aborted) &&
+						!(error instanceof OtherInstance)
+					)
 						settled(false);
 					throw error;
 				})
@@ -756,10 +844,9 @@ export function issuerTokens(
 				liveDecision(credential, org, subject, signal, until, spent),
 			(outcome) => {
 				if ("decision" in outcome) {
-					const ttl = options.decisionTtlMs ?? 60_000;
 					const cacheUntil = Math.min(
 						outcome.decision.expiresAtMs,
-						Date.now() + ttl,
+						Date.now() + decisionTtlMs,
 					);
 					if (cacheUntil > Date.now())
 						remember(decisions, key, { ...outcome.decision, cacheUntil });
@@ -842,7 +929,7 @@ export function issuerTokens(
 				org,
 				subject,
 				sid,
-				Date.now() + BUDGET_MS,
+				outcome.askAgain,
 				signal,
 			);
 		if ("refused" in outcome)
@@ -956,6 +1043,7 @@ export function issuerTokens(
 				) ||
 				payload.azp !== config.clientId ||
 				payload.client_id !== config.clientId ||
+				payload.instance !== config.instance ||
 				typeof payload.sub !== "string" ||
 				typeof payload.sid !== "string" ||
 				typeof payload.jti !== "string" ||
@@ -1050,6 +1138,7 @@ export function issuerTokens(
 			session: BrowserSession,
 			signal?: AbortSignal,
 		): Promise<Person> {
+			let deadline = Date.now() + BUDGET_MS;
 			for (;;) {
 				if (ended.has(session.key)) throw invalid();
 				if (signal?.aborted) throw unavailable();
@@ -1060,7 +1149,7 @@ export function issuerTokens(
 						JSON.stringify([session.key, session.subject]),
 						session.subject,
 						session.key,
-						Date.now() + BUDGET_MS,
+						deadline,
 						(...call) => livePerson(session, ...call),
 					),
 					signal,
@@ -1069,11 +1158,13 @@ export function issuerTokens(
 				});
 				if ("refused" in outcome) throw invalid();
 				if ("person" in outcome) return outcome.person;
+				deadline = outcome.askAgain;
 			}
 		},
 		/** A sign-in's code, traded for a session key. The access token in
 		 * between goes no further than this. Outside the cap and the breaker:
-		 * a stranger's code must not shut out people already signed in. */
+		 * a stranger's code must not shut out people already signed in. Only
+		 * another installation's answer counts, which no code brings about. */
 		async openSession(code: string, verifier: string, redirectUri: string) {
 			if (opening >= MAX_OPENING) throw unavailable();
 			opening++;
@@ -1179,11 +1270,7 @@ export function issuerTokens(
 			lastEnding.set(subject, ending);
 			return ending;
 		},
-		resetCaches() {
-			machineCache = undefined;
-			decisions.clear();
-			refusals.clear();
-		},
+		resetCaches: forgetAll,
 		/** Diagnostic accessor (the fixture reads the bound): entries held. */
 		cacheSize: () => decisions.size + refusals.size,
 	};

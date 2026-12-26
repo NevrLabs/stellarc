@@ -203,7 +203,13 @@ async function ok(response: Response) {
 	return JSON.parse(text);
 }
 
-type App = { client_id: string; client_secret: string; audience: string };
+type App = {
+	client_id: string;
+	client_secret: string;
+	audience: string;
+	/** Which Stellarc Auth made it: the services take no other. */
+	instance: string;
+};
 const token = async (app: App, form: Record<string, string>) => {
 	const { access_token } = await ok(
 		await call(`${AUTH}/api/auth/oauth2/token`, {
@@ -520,6 +526,22 @@ async function journey() {
 			GATEWAY_OIDC_TOKEN: "https://zitadel.invalid/token",
 			GATEWAY_OIDC_JWKS: "https://zitadel.invalid/keys",
 		};
+		const migrateGateway = (stellarcAuth: Record<string, string>) =>
+			finished(
+				"the Gateway's migration",
+				run(
+					"gateway-migrate",
+					"apps/stellarc-gateway",
+					["../../packages/core-auth/src/migrate.ts"],
+					{
+						...gatewayEnv,
+						...stellarcAuth,
+						GATEWAY_OWNER_DATABASE_URL: dsn("owner", "gateway"),
+						GATEWAY_BOOTSTRAP_SUBJECT: "journey-operator",
+						GATEWAY_RUNTIME_ROLE: "stellarc_gateway_runtime",
+					},
+				),
+			);
 		await Promise.all([
 			finished(
 				"Stellarc Auth's migration",
@@ -537,20 +559,8 @@ async function journey() {
 					owner.password,
 				),
 			),
-			finished(
-				"the Gateway's migration",
-				run(
-					"gateway-migrate",
-					"apps/stellarc-gateway",
-					["../../packages/core-auth/src/migrate.ts"],
-					{
-						...gatewayEnv,
-						GATEWAY_OWNER_DATABASE_URL: dsn("owner", "gateway"),
-						GATEWAY_BOOTSTRAP_SUBJECT: "journey-operator",
-						GATEWAY_RUNTIME_ROLE: "stellarc_gateway_runtime",
-					},
-				),
-			),
+			// The first time without Stellarc Auth: the Gateway is no app there yet.
+			migrateGateway({}),
 		]);
 
 		auth = asOwner("auth");
@@ -598,6 +608,7 @@ async function journey() {
 				KERNEL_STELLARC_AUTH_AUDIENCE: kernel.audience,
 				KERNEL_STELLARC_AUTH_CLIENT_ID: kernel.client_id,
 				KERNEL_STELLARC_AUTH_CLIENT_SECRET: kernel.client_secret,
+				KERNEL_STELLARC_AUTH_INSTANCE: kernel.instance,
 				STELLARC_KANEO: "off",
 				OTEL_EXPORTER_OTLP_ENDPOINT,
 			}),
@@ -620,15 +631,20 @@ async function journey() {
 		secrets.add(gatewayApp.client_secret);
 		await registerCatalog("kernel", kernel, "kernel:shape:read");
 		await registerCatalog("gateway", gatewayApp, "gateway:llm:stream");
+		const gatewayAuth = {
+			GATEWAY_STELLARC_AUTH_ORIGIN: AUTH,
+			GATEWAY_STELLARC_AUTH_AUDIENCE: gatewayApp.audience,
+			GATEWAY_STELLARC_AUTH_CLIENT_ID: gatewayApp.client_id,
+			GATEWAY_STELLARC_AUTH_CLIENT_SECRET: gatewayApp.client_secret,
+			GATEWAY_STELLARC_AUTH_INSTANCE: gatewayApp.instance,
+		};
+		await migrateGateway(gatewayAuth);
 		await up(
 			"the Gateway",
 			run("gateway", "apps/stellarc-gateway", ["run", "start"], {
 				...gatewayEnv,
 				GATEWAY_DATABASE_URL: dsn("stellarc_gateway_runtime", "gateway"),
-				GATEWAY_STELLARC_AUTH_ORIGIN: AUTH,
-				GATEWAY_STELLARC_AUTH_AUDIENCE: gatewayApp.audience,
-				GATEWAY_STELLARC_AUTH_CLIENT_ID: gatewayApp.client_id,
-				GATEWAY_STELLARC_AUTH_CLIENT_SECRET: gatewayApp.client_secret,
+				...gatewayAuth,
 				OTEL_EXPORTER_OTLP_ENDPOINT,
 			}),
 			GATEWAY,

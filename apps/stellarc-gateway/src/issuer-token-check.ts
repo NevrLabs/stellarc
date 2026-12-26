@@ -10,6 +10,7 @@ import postgres from "postgres";
 import { z } from "zod";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
 import { bindIdentity } from "../../../packages/core-auth/src/database";
+import { bindGatewayIssuer } from "../../../packages/core-auth/src/issuer-binding";
 import {
 	issuerConfig,
 	issuerTokens,
@@ -316,6 +317,7 @@ type Client = {
 	audience: string;
 	client_id: string;
 	client_secret: string;
+	instance: string;
 };
 const basic = (client: Client) =>
 	`Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`;
@@ -529,6 +531,11 @@ try {
 }
 await legacyTable();
 await bindIdentity(owner, oidcIssuer, "fixture", true);
+await bindGatewayIssuer(
+	gatewayStore(owner),
+	{ origin: authOrigin, audience, instance: gateway.instance },
+	undefined,
+);
 const authConfig = {
 	origin: gatewayOrigin,
 	issuer: oidcIssuer,
@@ -552,7 +559,7 @@ await owner.unsafe(
 	`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO "${roleName}"`,
 );
 await owner.unsafe(
-	`GRANT SELECT ON gw_installation,gw_identity_binding TO "${roleName}"`,
+	`GRANT SELECT ON gw_installation,gw_identity_binding,gw_issuer_binding TO "${roleName}"`,
 );
 await owner.unsafe(`GRANT SELECT,INSERT ON gw_audit TO "${roleName}"`);
 await owner.unsafe(
@@ -863,6 +870,7 @@ const gatewayEnv = {
 	GATEWAY_STELLARC_AUTH_AUDIENCE: audience,
 	GATEWAY_STELLARC_AUTH_CLIENT_ID: gateway.client_id,
 	GATEWAY_STELLARC_AUTH_CLIENT_SECRET: gateway.client_secret,
+	GATEWAY_STELLARC_AUTH_INSTANCE: gateway.instance,
 };
 
 let app: Awaited<ReturnType<typeof gatewayApp>> | undefined;
@@ -873,6 +881,7 @@ try {
 		"GATEWAY_STELLARC_AUTH_AUDIENCE",
 		"GATEWAY_STELLARC_AUTH_CLIENT_ID",
 		"GATEWAY_STELLARC_AUTH_CLIENT_SECRET",
+		"GATEWAY_STELLARC_AUTH_INSTANCE",
 	] as const) {
 		const partial = { ...gatewayEnv } as Record<string, string | undefined>;
 		delete partial[missing];
@@ -894,6 +903,11 @@ try {
 		}),
 		{ message: "Invalid stellarc-auth issuer configuration" },
 	);
+	for (const bad of ["", "inst_", `${gateway.instance}0`, "INST_1", "*"])
+		await assert.rejects(
+			gatewayApp({ ...gatewayEnv, GATEWAY_STELLARC_AUTH_INSTANCE: bad }),
+			{ message: "Invalid stellarc-auth issuer configuration" },
+		);
 	console.log("PASS issuer-config-partial-http-and-crlf-refused-at-startup");
 
 	const gw = await gatewayApp(gatewayEnv, {
@@ -1642,6 +1656,7 @@ try {
 				"GATEWAY_STELLARC_AUTH_AUDIENCE",
 				"GATEWAY_STELLARC_AUTH_CLIENT_ID",
 				"GATEWAY_STELLARC_AUTH_CLIENT_SECRET",
+				"GATEWAY_STELLARC_AUTH_INSTANCE",
 			])
 				delete plainEnv[key];
 			const plain = await gatewayApp(plainEnv);
@@ -2087,9 +2102,8 @@ try {
 				await messagesRequest({ bearer }, acmeOrg),
 				"healthy after the refused machine tokens",
 			);
-			// A machine token from before the issuer had an id, still held when the
-			// issuer was updated: the issuer itself refuses it, and the next one is
-			// asked for without anybody's help.
+			// A machine token that does not say which installation made it: nothing
+			// of a person's is sent with it, and it is not kept.
 			gw.stellarcAuth?.resetCaches();
 			[token, decision] = counts();
 			rewriteToken = async (body) => {
@@ -2103,17 +2117,19 @@ try {
 				});
 				return { ...body, access_token };
 			};
+			await refusal(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				503,
+				"issuer_unavailable",
+				"a machine token without an id",
+			);
+			assert.equal(rewriteToken, undefined, "it was the one that was sent");
+			spent("no question with it", 1, 0);
 			await admitted(
 				await messagesRequest({ bearer: await mint() }, acmeOrg),
-				"a machine token from before the update",
+				"the next one has it",
 			);
-			assert.equal(rewriteToken, undefined, "it was the one that was held");
-			spent("renewed after its 401, once", 2, 2);
-			await admitted(
-				await messagesRequest({ bearer: await mint() }, acmeOrg),
-				"after the update",
-			);
-			spent("and kept", 0, 1);
+			spent("a new one was asked for", 1, 1);
 		},
 	);
 
@@ -5588,6 +5604,7 @@ try {
 				KERNEL_STELLARC_AUTH_AUDIENCE: kernel.audience,
 				KERNEL_STELLARC_AUTH_CLIENT_ID: kernel.client_id,
 				KERNEL_STELLARC_AUTH_CLIENT_SECRET: kernel.client_secret,
+				KERNEL_STELLARC_AUTH_INSTANCE: kernel.instance,
 			};
 			const configured = issuerConfig(env, "KERNEL_STELLARC_AUTH", KERNEL_APP);
 			assert.ok(configured);
@@ -5798,6 +5815,7 @@ try {
 				audience: kernel.audience,
 				clientId: kernel.client_id,
 				clientSecret: kernel.client_secret,
+				instance: kernel.instance,
 			};
 			const tokens = kernelIssuer(configured, issuerFetch);
 			const browserSide = browserSignIn(kernelOrigin, configured, tokens);

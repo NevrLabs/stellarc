@@ -30,7 +30,7 @@ export async function assertRuntimeDatabase(sql: Sql) {
    OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_has_role(r.oid,c.relowner,'MEMBER'))
    OR has_table_privilege(current_user,'public.gw_audit','UPDATE,DELETE,TRUNCATE,TRIGGER')
    OR has_any_column_privilege(current_user,'public.gw_audit','UPDATE')
-   OR EXISTS (SELECT 1 FROM (VALUES ('public.gw_identity_binding'),('public.gw_installation')) immutable(name)
+   OR EXISTS (SELECT 1 FROM (VALUES ('public.gw_identity_binding'),('public.gw_issuer_binding'),('public.gw_installation')) immutable(name)
     WHERE has_table_privilege(current_user,immutable.name,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
      OR has_any_column_privilege(current_user,immutable.name,'INSERT,UPDATE'))
    OR current_schemas(false) <> ARRAY['public']::name[]
