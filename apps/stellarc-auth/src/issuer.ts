@@ -101,6 +101,10 @@ export function stellarcIssuer(config: {
 	) => Promise<OrgPermissions[]>;
 	/** How long the session being created lasts. Using it never extends it. */
 	sessionSeconds?: () => Promise<number>;
+	/** Which installation this is: `id` as it was at the start, `current` as the
+	 * database has it now. Without it no access token is made or accepted: the
+	 * owner's commands need none. */
+	instance?: { id: string; current: () => Promise<string> };
 	plugins?: BetterAuthPlugin[];
 }) {
 	const origin = config.origin;
@@ -110,6 +114,12 @@ export function stellarcIssuer(config: {
 			error: "invalid_target",
 			error_description: "name one app's audience as the resource",
 		});
+	/** Asked for every token: a database that was replaced since the start has
+	 * another key and other people, and must not sign as the one before. */
+	const signedAs = () => {
+		if (!config.instance) throw new Error("No instance to sign for");
+		return config.instance.current();
+	};
 	const privileged = async ({ user }: { user?: { id: string } | null }) =>
 		!!user && (await config.isPlatformOwner(user.id));
 	const auth = betterAuth({
@@ -193,17 +203,22 @@ export function stellarcIssuer(config: {
 					hash: (clientSecret) =>
 						Promise.resolve(hashClientSecret(config.secret, clientSecret)),
 				},
-				// Permissions only, for the token's single app audience. Machine
-				// tokens carry no user and so no permissions. ID token and
-				// userinfo stay the provider's standard identity claims.
+				// Which installation signs, in every access token, and permissions
+				// for the token's single app audience. Machine tokens carry no user
+				// and so no permissions. ID token and userinfo stay the provider's
+				// standard identity claims. Only an audience's own claims would go
+				// over these, and the database refuses those (`instance.ts`).
 				customAccessTokenClaims: async ({ user, resources }) => {
-					if (!user) return {};
+					if (!user) return { instance: await signedAs() };
 					// Userinfo is the issuer's own, not an app.
 					const [app, ...more] = (resources ?? []).filter(
 						(resource) => !resource.startsWith(`${origin}/`),
 					);
 					if (!app || more.length) throw noApp();
-					return { orgs: await config.effectivePermissions(user.id, app) };
+					return {
+						orgs: await config.effectivePermissions(user.id, app),
+						instance: await signedAs(),
+					};
 				},
 				// The provider makes an opaque token when no app is named. One
 				// for a user would outlive signing out.
@@ -247,7 +262,19 @@ export function stellarcIssuer(config: {
 				{ status: 403, headers: { ...SECURITY, ...UNFRAMED } },
 			);
 		const response = await auth.handler(request);
-		const secured = new Response(response.body, response);
+		// Both documents say which installation answers. Not for HEAD, which has no
+		// body. The provider sends neither a length nor a tag of the shorter one.
+		const document =
+			url.pathname.startsWith("/.well-known/") && response.ok && response.body;
+		const secured = new Response(
+			document
+				? JSON.stringify({
+						...((await response.json()) as object),
+						stellarc_instance: config.instance?.id,
+					})
+				: response.body,
+			response,
+		);
 		for (const [key, value] of Object.entries({
 			...SECURITY,
 			...(authorizing ? UNFRAMED : {}),
@@ -261,8 +288,10 @@ export function stellarcIssuer(config: {
 	const keys = createRemoteJWKSet(new URL(`${BASE}/jwks`, origin), {
 		[customFetch]: (input, init) => handler(new Request(input, init)),
 	});
-	/** Signature, issuer, expiry and algorithm only. `azp`, audience, session
-	 * and user state are the caller's to check. */
+	/** Signature, issuer, installation, expiry and algorithm only. `azp`,
+	 * audience, session and user state are the caller's to check. The
+	 * installation is the one from the start: anyone can make this run, so it
+	 * asks the database nothing but the keys. */
 	async function verifyAccessToken(token: string) {
 		const { payload } = await jwtVerify(token, keys, {
 			issuer: origin,
@@ -277,8 +306,11 @@ export function stellarcIssuer(config: {
 				"jti",
 				"azp",
 				"client_id",
+				"instance",
 			],
 		});
+		if (payload.instance !== config.instance?.id)
+			throw new Error("A token of another installation");
 		return payload;
 	}
 

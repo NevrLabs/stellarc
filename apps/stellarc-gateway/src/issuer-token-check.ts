@@ -668,6 +668,12 @@ let bodyBytes: number | undefined;
 let rewriteDecision:
 	| ((body: Record<string, unknown>) => Record<string, unknown>)
 	| undefined;
+/** The next token reply only. */
+let rewriteToken:
+	| ((body: Record<string, unknown>) => Promise<Record<string, unknown>>)
+	| undefined;
+/** Replies of the issuer that named the installation, by path. */
+const named = new Map<string, Set<unknown>>();
 let refusedMachine: string | undefined;
 const issuerCalls = { jwks: 0, token: 0, decision: 0, unredirected: 0 };
 // The issuer's own reason for a refused bearer: the token endpoint blames
@@ -782,6 +788,17 @@ const issuerFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 		}
 	}
 	let response = await live().handler(new Request(input, init));
+	if (path.startsWith("/v1/") && response.ok) {
+		const { instance } = (await response.clone().json()) as {
+			instance?: unknown;
+		};
+		named.set(path, (named.get(path) ?? new Set()).add(instance));
+	}
+	if (path === "/api/auth/oauth2/token" && rewriteToken && response.ok) {
+		const rewrite = rewriteToken;
+		rewriteToken = undefined;
+		response = Response.json(await rewrite(await response.json()));
+	}
 	if (decision && answerGate) {
 		const gate = answerGate;
 		answerGate = undefined;
@@ -2062,6 +2079,33 @@ try {
 				await messagesRequest({ bearer }, acmeOrg),
 				"healthy after the refused machine tokens",
 			);
+			// A machine token from before the issuer had an id, still held when the
+			// issuer was updated: the issuer itself refuses it, and the next one is
+			// asked for without anybody's help.
+			gw.stellarcAuth?.resetCaches();
+			[token, decision] = counts();
+			rewriteToken = async (body) => {
+				const { instance, ...before } = payloadOf(
+					String(body.access_token),
+				) as Record<string, unknown>;
+				assert.match(String(instance), /^inst_/);
+				const access_token = await mint((claims) => {
+					for (const name of Object.keys(claims)) delete claims[name];
+					Object.assign(claims, before);
+				});
+				return { ...body, access_token };
+			};
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				"a machine token from before the update",
+			);
+			assert.equal(rewriteToken, undefined, "it was the one that was held");
+			spent("renewed after its 401, once", 2, 2);
+			await admitted(
+				await messagesRequest({ bearer: await mint() }, acmeOrg),
+				"after the update",
+			);
+			spent("and kept", 0, 1);
 		},
 	);
 
@@ -6319,6 +6363,22 @@ try {
 		},
 		60000,
 	);
+
+	// All that passed above was read from replies that name the installation.
+	const [{ id: instance }] = await ownerAuth`SELECT id FROM auth_instance`;
+	assert.deepEqual([...named.keys()].sort(), [
+		"/v1/decisions/authorization",
+		"/v1/decisions/orgs",
+		"/v1/sessions",
+		"/v1/sessions/end",
+	]);
+	for (const [path, told] of named)
+		assert.deepEqual(
+			[...told],
+			[path === "/v1/sessions/end" ? undefined : instance],
+			path,
+		);
+	console.log("PASS issuer-replies-name-the-installation");
 
 	const failed = [...early, ...r2];
 	assert.equal(failed.length, 0, failed.join("\n"));

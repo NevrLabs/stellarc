@@ -523,11 +523,15 @@ Each item ends with what it blocks or gates.
   environment variables; an issuer principal's id derives from org and `sub`
   without the issuer; the marker separates code paths, not identity namespaces.
   A check at startup alone cannot tell a replaced issuer database from a
-  continuing one while the Gateway runs. Proposed:
-  - The issuer has a stable instance id, created with its identity data,
-    published in its metadata and signed into every access token. A restore
-    from the issuer's own backup keeps the id; a replacement of the identity
-    data gets a new one.
+  continuing one while the Gateway runs.
+
+  Built: the issuer has a stable instance id, created with its identity data,
+  published in its metadata, signed into every access token and named in the
+  replies an App relies on. A restore from the issuer's own backup keeps the id; a
+  replacement of the identity data gets a new one. Its database belongs to one
+  origin and is refused at any other ([README][auth-readme], *Registry*).
+
+  No App reads the id yet. Proposed:
   - The Gateway pins issuer origin, audience, client and instance id in an
     owner-initialized, runtime-read-only row and refuses startup on a
     mismatch.

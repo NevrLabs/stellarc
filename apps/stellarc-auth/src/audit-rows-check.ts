@@ -104,6 +104,7 @@ await check(async () => {
 			);
 		const before = await times();
 		await migrate();
+		const [{ id: instance }] = await owner`SELECT id FROM auth_instance`;
 		assert.equal(await times(), before);
 		assert.deepEqual(
 			(await after(0)).map(({ id, actor, subject, org_id, detail }) => [
@@ -165,6 +166,7 @@ await check(async () => {
 					null,
 					{ from: steps[0].id, to: steps.at(-1)?.id },
 				],
+				[17, "system:owner-command", "platform", null, { instance }],
 			],
 		);
 		const all = async () =>

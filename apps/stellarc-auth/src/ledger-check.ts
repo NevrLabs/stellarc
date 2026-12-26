@@ -45,6 +45,7 @@ const state = async () =>
 			owner`SELECT nspacl::text FROM pg_namespace WHERE nspname = 'public'`,
 			owner`SELECT * FROM auth_migration ORDER BY position`,
 			owner`SELECT * FROM auth_settings`,
+			owner`SELECT * FROM auth_instance`,
 			owner`SELECT * FROM auth_audit ORDER BY id`,
 			owner`SELECT id FROM jwks ORDER BY id`,
 		]),

@@ -73,12 +73,14 @@ await check(async () => {
 	// A decision reads session, ban, membership and permissions in one
 	// snapshot: a ban and a widened ceiling committed after the eligibility
 	// reads give the pre-change answer, never "not banned" with the new grant.
+	const [{ id: instance }] = await owner`SELECT id FROM auth_instance`;
 	let raced = false;
 	const racing = await stellarcAuthApp(env, {
 		plugins: [fixture],
 		afterEligibilityRead: async () => {
 			raced = true;
 			await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
+			await owner`UPDATE auth_instance SET id=${`inst_${"0".repeat(32)}`}`;
 			await apps.setCeiling("owner-user", "acme", {
 				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 			});
@@ -97,9 +99,10 @@ await check(async () => {
 		);
 		await expect(snapshot, 200);
 		assert.ok(raced, "the change landed after the eligibility reads");
+		const { permissions, instance: told } = await json(snapshot);
 		assert.deepEqual(
-			(await json(snapshot)).permissions,
-			["gateway:llm:stream"],
+			{ permissions, told },
+			{ permissions: ["gateway:llm:stream"], told: instance },
 			"one snapshot for the whole decision",
 		);
 		const after = await decision(gatewayToken, aliceToken, "acme");
@@ -107,6 +110,7 @@ await check(async () => {
 		assert.equal((await json(after)).error, "user_banned", "and committed");
 	} finally {
 		await racing.dispose();
+		await owner`UPDATE auth_instance SET id=${instance}`;
 		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
 		await apps.setCeiling("owner-user", "acme", {
 			permissions: ["gateway:llm:stream"],
