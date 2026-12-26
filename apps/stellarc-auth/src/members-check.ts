@@ -982,7 +982,7 @@ await check(async () => {
 		const [{ made }] = await owner`
 			SELECT pg_get_indexdef('member_organization_user'::regclass) AS made`;
 		const stops = () =>
-			assert.rejects(build(), /Unsafe or incomplete stellarc-auth member/);
+			assert.rejects(build(), /^Error: member_organization_user is missing/);
 		await owner`UPDATE pg_index SET indisvalid=false WHERE indexrelid='member_organization_user'::regclass`;
 		await stops();
 		await owner`DROP INDEX member_organization_user`;

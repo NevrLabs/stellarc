@@ -10,7 +10,6 @@ import {
 	requireOrgReader,
 	roles,
 	rolesIn,
-	unready,
 	type Who,
 } from "./area";
 import { audit } from "./audit";
@@ -43,7 +42,11 @@ export const area: Area = {
 				SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('member_organization_user') AND i.indisvalid
 					AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX member_organization_user ON public.member USING btree ("organizationId", "userId")'
 			) AS ready`);
-		if (!members?.ready) throw unready("member");
+		// No migration makes it again, so not the words that say to run one.
+		if (!members?.ready)
+			throw new Error(
+				'member_organization_user is missing on "member", or is not as migrations/members.sql made it: make it again by hand',
+			);
 	},
 	// No route says in `about` which person: a path holds what somebody typed, and
 	// whoever is refused must not write it into the trail. A row about a person who
@@ -215,11 +218,12 @@ const memberOf = Effect.fnUntraced(function* (
 		WHERE m."organizationId" = ${org} AND m."userId" = ${user}`;
 	if (!row) return undefined;
 	const held = names(row.role);
-	// Split here, as everywhere: SQL would read " owner" another way.
+	// Split here, as everywhere: SQL would read " owner" another way. LIKE only
+	// leaves out who can't be one: an org may have many members, and its lock is held.
 	const others = held.includes("owner")
 		? yield* sql<Row>`
 			SELECT DISTINCT m.role, u.banned, u."banExpires" FROM member m JOIN "user" u ON u.id = m."userId"
-			WHERE m."organizationId" = ${org} AND m."userId" <> ${user}`
+			WHERE m."organizationId" = ${org} AND m."userId" <> ${user} AND m.role LIKE '%owner%'`
 		: [];
 	const member: Member = {
 		held,

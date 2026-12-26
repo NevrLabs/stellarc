@@ -136,7 +136,8 @@ asks for their session, ban and role, in one statement; takes the locks; and ask
 Asked first, so that a stranger never waits. `actingMember` (`src/members.ts`) does the
 same for whoever runs an org, with that org's lock alone. `src/routes-check.ts` takes their
 right away while each changing route waits: demoted, removed, banned, signed out. Add yours
-to its `changes`.
+to its `changes`. Whoever signs out, is banned or runs out of time in the moment between
+the second question and the commit still gets that one change: it counts as made before.
 
 **Locks are taken in one order**, or two changes can wait for each other:
 
@@ -860,8 +861,8 @@ Stop the issuer for every owner migration: it locks tables that requests read, a
 in another order than some of them do, so either could be aborted.
 
 Changes to one org run one at a time. Whoever waits holds one of the issuer's four
-connections, for 2 seconds at most, so four of them hold up live decisions for as long as
-they wait. Usually that is milliseconds.
+connections, for 2 seconds at most for each lock, so four of them hold up live decisions
+for as long as they wait. Usually that is milliseconds.
 
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.

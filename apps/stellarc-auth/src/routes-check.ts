@@ -458,6 +458,13 @@ await check(async () => {
 				body,
 			});
 	};
+	await scenario("a-session-is-one-persons", async () => {
+		const { sid } = await who("bob");
+		await assert.rejects(
+			apps.listApps({ sub: "owner-user", sid }, new URLSearchParams()),
+			/sign_in_required/,
+		);
+	});
 	await scenario(
 		"who-may-no-more-while-they-wait-changes-nothing",
 		async () => {
@@ -485,16 +492,22 @@ await check(async () => {
 					...(reason === "not_a_member" ? {} : { demoted: removed }),
 				};
 				const before = await everything();
-				await losing(person, org, reasons, async (how, error, lose) => {
-					const mine = await cookie(person);
-					await refused(
-						route,
-						() => during(orgLock(org), () => ask(mine), lose),
-						error === "sign_in_required" ? 401 : 403,
-						error,
-						`${how} while waiting`,
-					);
-				});
+				// Whoever changes an org waits for its own lock too.
+				const locks = new Set([
+					org,
+					...(route.path.includes("/:org") ? ["acme"] : []),
+				]);
+				for (const held of locks)
+					await losing(person, org, reasons, async (how, error, lose) => {
+						const mine = await cookie(person);
+						await refused(
+							route,
+							() => during(orgLock(held), () => ask(mine), lose),
+							error === "sign_in_required" ? 401 : 403,
+							error,
+							`${how} while waiting for ${held}`,
+						);
+					});
 				assert.deepEqual(await everything(), before, nameOf(route));
 				// The control: asked by someone who still may, it does change things.
 				const answer = await ask(await cookie(person));
