@@ -136,8 +136,12 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
             dir.display()
         ));
     }
-    if sock.as_os_str().len() > 90 {
-        return err(format!("{} is too long for a socket", sock.display()));
+    // The kernel takes 107 bytes, and Postgres adds "/.s.PGSQL.5432".
+    if sock.as_os_str().len() > 93 {
+        return err(format!(
+            "{} is too long for a socket. Choose a shorter --root",
+            sock.display()
+        ));
     }
     // Nobody works in there, so what a hard stop left behind is out of date.
     if sock.try_exists()? {

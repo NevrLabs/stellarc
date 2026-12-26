@@ -23,6 +23,9 @@ stellarc-workspaces check --volume /srv/agents  # says what is missing, and reme
 Its own files are in `~/.local/share/stellarc-node/workspaces`. If that is on XFS, database copies stay there, which is
 faster. Else they go into the btrfs folder.
 
+The btrfs folder gets a small marker file, `.stellarc-workspaces.json`. Without it, for example when the disk is not
+mounted, everything stops and nothing is written. If the folder moves, name it again with `check --volume`.
+
 ### Network
 
 A copied database runs without network. Ubuntu lets only chosen programs do that:

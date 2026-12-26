@@ -7,10 +7,16 @@ from common import BIN, CONF, LIVE, ROOT, SECRET, SHOP, check, live_project, rec
 live = live_project()
 
 # ---------------------------------------------------------------- where the copies go
-p = st("check", "--volume", "/", ok=False); check("a second volume is refused", p.returncode and "already in another folder" in p.stdout, p.stdout)
-new = f"{LIVE}/new"; p = sh(["stellarc-workspaces", "--root", new, "check", "--volume", "/proc"], ok=False); check("a volume that is not btrfs is refused", p.returncode and "not on btrfs" in p.stdout and not os.path.lexists(new + "/trees"), p.stdout)
-p = sh(["stellarc-workspaces", "--root", new, "list"], ok=False); check("no volume yet: says what to do", p.returncode and "--volume DIR" in p.stderr, p.stderr)
-os.rename(f"{ROOT}/trees", f"{ROOT}/t"); os.symlink("/proc", f"{ROOT}/trees"); p = st("list", ok=False); os.remove(f"{ROOT}/trees"); os.rename(f"{ROOT}/t", f"{ROOT}/trees"); check("a volume that is not mounted stops everything", p.returncode and "not on btrfs" in p.stderr, p.stderr)
+VOL = os.path.realpath(f"{ROOT}/trees"); other = lambda *a: sh(["stellarc-workspaces", "--root", f"{LIVE}/new", *a], ok=False); shutil.rmtree(f"{VOL}/x", ignore_errors=True); shutil.rmtree(f"{VOL}/y", ignore_errors=True); os.makedirs(f"{VOL}/x/a"); os.makedirs(f"{VOL}/y")
+p = st("check", "--volume", f"{VOL}/y", ok=False); check("a second folder is refused", p.returncode and "already in another folder" in p.stdout, p.stdout)
+p = other("check", "--volume", "/proc"); check("a folder that is not on btrfs is refused", p.returncode and "not on btrfs" in p.stdout, p.stdout)
+p = other("list"); check("no folder yet: says what to do", p.returncode and "--volume DIR" in p.stderr, p.stderr)
+other("check", "--volume", f"{VOL}/x/a"); check("the first one is remembered", other("list").returncode == 0)
+os.rename(f"{VOL}/x/a", f"{VOL}/x/b"); os.mkdir(f"{VOL}/x/a"); p = other("list")
+check("not mounted, with an empty folder on btrfs in its place: stops, and writes nothing there", p.returncode and "Is it mounted?" in p.stderr and not os.listdir(f"{VOL}/x/a"), p.stderr)
+p = other("check", "--volume", f"{VOL}/x/a"); check("nor can that empty folder be named", p.returncode and "already in another folder" in p.stdout and not os.listdir(f"{VOL}/x/a"), p.stdout)
+other("check", "--volume", f"{VOL}/x/b"); check("the folder moved: naming the new place is enough", other("list").returncode == 0 and os.path.isdir(f"{LIVE}/new/db/run"))
+shutil.rmtree(f"{VOL}/x"); shutil.rmtree(f"{VOL}/y")
 
 # ---------------------------------------------------------------- the ordinary path
 p = st("ensure", "shop", "r0", ok=False); check("not prepared: says what to do", p.returncode and "stellarc-workspaces refresh shop" in p.stderr, p.stderr)

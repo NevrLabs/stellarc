@@ -51,11 +51,12 @@ jobs:
           sudo cp apparmor /etc/apparmor.d/stellarc-workspaces
           sudo apparmor_parser -r /etc/apparmor.d/stellarc-workspaces
           stellarc-workspaces check --volume /srv/agents
+          test ! -L "$home/db" && test "$(stat -f -c %T "$home/db")" = xfs
       - run: python3 tests/e2e.py 5
       - name: Again, with the databases on btrfs too
         run: |
           mkdir "$RUNNER_TEMP/two" && mkdir /srv/agents/two
           export STELLARC_WORKSPACES_ROOT="$RUNNER_TEMP/two"
           stellarc-workspaces check --volume /srv/agents/two
-          test "$(readlink "$RUNNER_TEMP/two/db")" = /srv/agents/two/db
+          test "$(readlink "$RUNNER_TEMP/two/db")" = trees/db
           python3 tests/e2e.py 1

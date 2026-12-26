@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Says which folder this is, see [`Workspaces::open`].
+const MARKER: &str = ".stellarc-workspaces.json";
 const HOUR: u64 = 3600;
 const IDLE_LIMIT: u64 = 24 * HOUR;
 const TRASH_LIMIT: u64 = 14 * 24 * HOUR;
@@ -219,27 +221,52 @@ impl Workspaces {
         s.root = s.root.canonicalize()?;
         let _lock = s.lock("open")?;
         let link = s.root.join("trees");
+        // The folder and we carry the same ID. A path alone proves nothing: when the volume is not mounted, there is
+        // still an empty folder, perhaps on btrfs too.
+        let ours = s.root.join("volume.json");
+        let mut known: Option<String> = read_or_default(&ours)?;
         if let Some(v) = volume {
             let v = v
                 .canonicalize()
                 .map_err(|e| Error(format!("{}: {e}", v.display())))?;
-            if link.symlink_metadata().is_err() {
-                on_btrfs(&v)?;
-                std::os::unix::fs::symlink(&v, &link)?;
-            } else if link.canonicalize().ok().as_ref() != Some(&v) {
+            on_btrfs(&v)?;
+            let theirs: Option<String> = read_or_default(&v.join(MARKER))?;
+            if known.is_none() {
+                let id = theirs.clone().map_or_else(new_id, Ok)?;
+                if theirs.is_none() {
+                    write(&v.join(MARKER), &id)?;
+                }
+                known = Some(id);
+                write(&ours, &known)?;
+            } else if known != theirs {
                 return err(format!(
-                    "the workspaces are already in another folder, see {}",
-                    link.display()
+                    "the copies are already in another folder, last seen at {}. {} is not that one",
+                    fs::read_link(&link).unwrap_or_default().display(),
+                    v.display()
                 ));
             }
+            // It may have moved.
+            if fs::read_link(&link).ok().as_ref() != Some(&v) {
+                let new = s.root.join("trees.new");
+                let _ = fs::remove_file(&new);
+                std::os::unix::fs::symlink(&v, &new)?;
+                fs::rename(new, &link)?;
+            }
         }
-        s.trees = link.canonicalize().map_err(|_| {
-            Error(format!(
-                "no folder for the copies at {}. It must be on btrfs and yours. Say which once: stellarc-workspaces check --volume DIR",
-                link.display()
-            ))
-        })?;
-        // Every time: when the volume is not mounted, its folder is still there, and empty.
+        if known.is_none() {
+            return err(
+                "no folder for the copies yet. It must be on btrfs and yours. Say which once: stellarc-workspaces check --volume DIR",
+            );
+        }
+        let at = fs::read_link(&link).unwrap_or_default();
+        let there: Option<String> = read_or_default(&at.join(MARKER))?;
+        if there != known {
+            return err(format!(
+                "the folder with the copies is not at {}. Is it mounted? If it moved: stellarc-workspaces check --volume DIR",
+                at.display()
+            ));
+        }
+        s.trees = at.canonicalize()?;
         on_btrfs(&s.trees)?;
         let db = s.root.join("db");
         if db.symlink_metadata().is_err() {
@@ -248,7 +275,7 @@ impl Workspaces {
             } else {
                 // Slower for databases than XFS, but the copies are instant there too.
                 private(&s.trees.join("db"))?;
-                std::os::unix::fs::symlink(s.trees.join("db"), &db)?;
+                std::os::unix::fs::symlink("trees/db", &db)?;
             }
         }
         for d in [
