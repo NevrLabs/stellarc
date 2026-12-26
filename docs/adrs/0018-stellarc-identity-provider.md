@@ -541,8 +541,9 @@ Each item ends with what it blocks or gates.
   - A person's token with another id is refused. A decision, a reply about a person or
     a new session, or the App's own token with another id is a failure of the issuer
     and drops every cached answer and that token at once.
-  - Binding to another issuer is deliberate and names the one given up. The table is
-    append-only: what was trusted, and since when, stays.
+  - Binding to another issuer is deliberate and names the row given up, so one
+    permission is good for one change. The table is append-only: what was trusted, and
+    since when, stays.
 
   Three things differ from what was proposed here:
   - **The client is not pinned.** An audience has one client, so it names nothing
@@ -561,8 +562,12 @@ Each item ends with what it blocks or gates.
   subject have to include the instance. Existing `sa_` rows are then quarantined: they
   keep their history and authorize nothing until an audited, positively verified
   rebind, which says what moves with it: runs, delegations and the unique `subject`.
-  A rollback never revives an old binding. A running Gateway compares the binding at
-  its start only, so it has to be stopped for a rebind; nothing enforces that.
+
+  **Open: fencing.** At a rebind all readers and writers from before it have to be
+  stopped, and a rollback must never revive an old binding. Neither is enforced: a running
+  Gateway or server compares the binding at its start only, a build from before the pin
+  starts on the same database and compares nothing, and a restored backup of the App's
+  database brings its old binding back. Until it is, the operator stops them all.
 
   **Gate: before any persistent or shared Gateway store accepts an issuer
   token. Step 4 runs on a disposable store.**

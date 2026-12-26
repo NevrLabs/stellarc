@@ -245,6 +245,17 @@ await check(async () => {
 			await store`SELECT origin,audience,instance FROM gw_issuer_binding ORDER BY seq`
 		).map((row) => ({ ...row }));
 	const pin = { origin, audience: gateway.audience, instance: PINNED };
+	/** What REBIND has to be now. */
+	const bound = async () => {
+		const [row] =
+			await store`SELECT instance,seq FROM gw_issuer_binding ORDER BY seq DESC LIMIT 1`;
+		return `${row.instance}:${row.seq}`;
+	};
+	/** The migration makes this one anew, so it says whether one wrote. */
+	const written = async () =>
+		(
+			await store`SELECT oid FROM pg_constraint WHERE conname='gw_principal_issuer_human'`
+		)[0].oid;
 	const rebinds = () =>
 		store`SELECT org,actor,subject,payload FROM gw_audit WHERE kind='issuer.rebind' ORDER BY seq`;
 
@@ -372,6 +383,9 @@ await check(async () => {
 					"up",
 				);
 				const names = ["ORIGIN", "AUDIENCE", "INSTANCE"];
+				const [now, before] = [await bound(), await written()];
+				// Of another one, of another row of this one, and of none.
+				const wrong = [now.replace(PINNED, OTHER), `${PINNED}:99`, PINNED];
 				for (const [name, value] of [
 					["ORIGIN", "https://moved.invalid"],
 					["AUDIENCE", "https://other-gateway.test"],
@@ -381,7 +395,7 @@ await check(async () => {
 						const why = await how({
 							...five,
 							[`GATEWAY_STELLARC_AUTH_${name}`]: value,
-							[REBIND]: how === migration ? OTHER : PINNED,
+							[REBIND]: how === migration ? (wrong.pop() ?? "") : now,
 						});
 						assert.match(why, /bound to another Stellarc Auth/, name);
 						assert.deepEqual(
@@ -390,9 +404,10 @@ await check(async () => {
 							),
 							[name],
 						);
-						assert.ok(why.includes(`owner migration with ${REBIND}=${PINNED}`));
+						assert.ok(why.includes(`owner migration with ${REBIND}=${now}`));
 						assert.ok(!why.includes(value), "not what the settings hold");
 					}
+				assert.equal(await written(), before, "refused before it wrote");
 				assert.deepEqual(await pins(), [pin]);
 				assert.equal((await rebinds()).length, 0);
 			},
@@ -404,9 +419,23 @@ await check(async () => {
 			async () => {
 				const next = { ...five, GATEWAY_STELLARC_AUTH_INSTANCE: OTHER };
 				const both = [pin, { ...pin, instance: OTHER }];
+				const first = await bound();
+				// One that fails on its way has bound nothing.
+				const began = await written();
+				assert.match(
+					await migration({
+						...next,
+						[REBIND]: first,
+						GATEWAY_OIDC_JWKS: "",
+					}),
+					/GATEWAY_OIDC_JWKS required/,
+				);
+				assert.notEqual(await written(), began, "it had begun");
+				assert.deepEqual(await pins(), [pin]);
+				assert.equal((await rebinds()).length, 0);
 				// Left set, it does nothing more.
 				for (let i = 0; i < 2; i++) {
-					assert.equal(await migration({ ...next, [REBIND]: PINNED }), "done");
+					assert.equal(await migration({ ...next, [REBIND]: first }), "done");
 					assert.deepEqual(await pins(), both);
 				}
 				assert.deepEqual(
@@ -430,6 +459,19 @@ await check(async () => {
 				assert.equal(await starts(next), "up");
 				assert.match(await starts(five), /bound to another/);
 
+				// Nor when the instance stays and only the audience changes.
+				const second = await bound();
+				const moved = (audience: string) =>
+					migration({
+						...next,
+						GATEWAY_STELLARC_AUTH_AUDIENCE: audience,
+						[REBIND]: second,
+					});
+				assert.equal(await moved("https://moved.test"), "done");
+				assert.match(await moved("https://again.test"), /bound to another/);
+				assert.equal((await pins()).length, 3);
+				assert.equal((await rebinds()).length, 2);
+
 				// The Gateway's database from before that.
 				await store`DELETE FROM gw_issuer_binding WHERE instance = ${OTHER}`;
 				assert.match(await starts(next), /bound to another/);
@@ -439,16 +481,18 @@ await check(async () => {
 				await store`
 					INSERT INTO gw_principal(id,kind,org,subject,permissions,origin)
 					VALUES ('sa_x','human','acme','stellarc-auth:acme:x','[]','stellarc-auth')`;
+				const before = await written();
 				for (const setting of [
 					{ GATEWAY_STELLARC_AUTH_INSTANCE: OTHER },
 					{ GATEWAY_STELLARC_AUTH_ORIGIN: "https://moved.invalid" },
 				] as Record<string, string>[])
 					assert.match(
-						await migration({ ...five, ...setting, [REBIND]: PINNED }),
+						await migration({ ...five, ...setting, [REBIND]: first }),
 						/REBIND is not possible in this database yet: it has people/,
 					);
+				assert.equal(await written(), before, "refused before it wrote");
 				assert.deepEqual(await pins(), [pin]);
-				assert.equal((await rebinds()).length, 1);
+				assert.equal((await rebinds()).length, 2);
 				// The first one may be bound with them.
 				await store`DELETE FROM gw_issuer_binding`;
 				assert.equal(await migration(five), "done");

@@ -275,8 +275,12 @@ address, its audience, its client id and secret, and `instance`. The Gateway tak
 to the address, audience and id, and believes no other Stellarc Auth from then on
 ([Gateway README](../stellarc-gateway/README.md), *One Stellarc Auth only*). The server does
 so when it first starts with them, before it serves anything; its login owns that table, so
-there it holds against a mistake and not against the server itself. It is bound to another one by one
-start with `KERNEL_STELLARC_AUTH_REBIND=<the instance bound now>`; take that away afterwards.
+there it holds against a mistake and not against the server itself. To bind it to another one,
+stop every server on this database and start one with the new values and
+`KERNEL_STELLARC_AUTH_REBIND=<instance>:<number>`, as the refusal without it says. It is good for
+that one change. **Only with data that may be lost:** what the server keeps for an organization
+goes by the organization's id, so whoever has that id at the other Auth gets it
+([ADR 0018](../../docs/adrs/0018-stellarc-identity-provider.md), *Open*).
 
 *Updating to the version with this:* first Stellarc Auth, so that it has an id. For an app that
 is there already, `SELECT id FROM auth_instance` says it. Then the Gateway: the fifth variable,

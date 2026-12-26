@@ -1177,13 +1177,15 @@ test("T18 production API lets no other origin read an answer to the browser sess
 	}
 }, 90000);
 
-const { KERNEL_STELLARC_AUTH_INSTANCE: _, ...partial } = kernelIssuer;
 test.each([
-	[
-		"an issuer without its instance",
-		partial,
-		"Invalid stellarc-auth issuer configuration",
-	],
+	...Object.keys(kernelIssuer).map(
+		(name) =>
+			[
+				`an issuer without ${name}`,
+				{ ...kernelIssuer, [name]: "" },
+				"Invalid stellarc-auth issuer configuration",
+			] as const,
+	),
 	[
 		"a browser origin and no issuer",
 		{ KERNEL_ORIGIN: "https://kernel.invalid" },
@@ -1266,6 +1268,12 @@ test("T18 production API is bound to the first Stellarc Auth it starts with", as
 	};
 	const other = `inst_${"0b".repeat(16)}`;
 	const rebind = "KERNEL_STELLARC_AUTH_REBIND";
+	/** What it has to be now. */
+	const bound = async () => {
+		const [row] =
+			await db.sql`SELECT instance,seq FROM stellarc.issuer_binding ORDER BY seq DESC LIMIT 1`;
+		return `${row.instance}:${row.seq}`;
+	};
 
 	expect(await start({})).toBe("up");
 	expect(await rows()).toEqual([]);
@@ -1279,23 +1287,27 @@ test("T18 production API is bound to the first Stellarc Auth it starts with", as
 		}),
 	).toBe("up");
 	const names = ["ORIGIN", "AUDIENCE", "INSTANCE"] as const;
+	const one = await bound();
 	for (const [name, value] of [
 		["ORIGIN", "https://auth2.invalid"],
 		["AUDIENCE", "https://kernel2.invalid"],
 		["INSTANCE", other],
 	] as const)
-		for (const told of [{}, { [rebind]: other }] as Record<string, string>[]) {
+		for (const told of [{}, { [rebind]: first.instance }] as Record<
+			string,
+			string
+		>[]) {
 			const why = await start({
 				...kernelIssuer,
 				...told,
 				[`KERNEL_STELLARC_AUTH_${name}`]: value,
 			});
 			expect(why).toContain("bound to another Stellarc Auth");
-			for (const one of names)
-				expect(why.includes(`KERNEL_STELLARC_AUTH_${one} (bound:`)).toBe(
-					one === name,
+			for (const each of names)
+				expect(why.includes(`KERNEL_STELLARC_AUTH_${each} (bound:`)).toBe(
+					each === name,
 				);
-			expect(why).toContain(`${rebind}=${first.instance}`);
+			expect(why).toContain(`${rebind}=${one}`);
 			expect(why).not.toContain(value);
 		}
 	expect(await rows()).toEqual([first]);
@@ -1306,13 +1318,26 @@ test("T18 production API is bound to the first Stellarc Auth it starts with", as
 	const both = [first, { ...first, instance: other }];
 	// Left set, it does nothing the second time, and never leads back.
 	for (let i = 0; i < 2; i++) {
-		expect(await start({ ...replaced, [rebind]: first.instance })).toBe("up");
+		expect(await start({ ...replaced, [rebind]: one })).toBe("up");
 		expect(await rows()).toEqual(both);
 	}
-	expect(await start({ ...kernelIssuer, [rebind]: first.instance })).toContain(
+	expect(await start({ ...kernelIssuer, [rebind]: one })).toContain(
 		"bound to another Stellarc Auth",
 	);
 	expect(await rows()).toEqual(both);
+	// Nor when the instance stays and only the audience changes.
+	const two = await bound();
+	const moved = (audience: string) =>
+		start({
+			...replaced,
+			KERNEL_STELLARC_AUTH_AUDIENCE: audience,
+			[rebind]: two,
+		});
+	expect(await moved("https://moved.invalid")).toBe("up");
+	expect(await moved("https://again.invalid")).toContain(
+		"bound to another Stellarc Auth",
+	);
+	expect(await rows()).toHaveLength(3);
 
 	// Two that start at once with different settings.
 	await db.sql`DELETE FROM stellarc.issuer_binding`;

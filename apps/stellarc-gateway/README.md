@@ -109,9 +109,11 @@ and in every decision. Another id in one of the last two, or none, is 503
 `issuer_unavailable` and a failure for the breaker, and all saved answers and the
 Gateway's own token are dropped at once. `issuer instance changed` is logged once for
 each id until the next start, with both; `issuer instance missing` is an answer without
-one, which can also be the page of a proxy. A replacement that does not know the Gateway's client never says an
-id: it is as when stellarc-auth is down, and saved answers end within 60 seconds.
-There is no lasting state: once the bound one answers again, calls work again.
+one, which can also be the page of a proxy. A replacement that does not know the
+Gateway's client never says an id: it is as when stellarc-auth is down, and saved
+answers end within 60 seconds. There is no lasting state: once the bound one answers
+again, calls work again without a restart, after the breaker's pause and the one between
+two fetches of the keys (30 seconds at most).
 
 *What another one is sent until then:* the client's secret, each time the Gateway asks for
 its own token; and persons' tokens, with the questions asked before it is noticed. The
@@ -123,10 +125,17 @@ id. Then add `GATEWAY_STELLARC_AUTH_INSTANCE` where the other four are set, run 
 owner migration with all five, and only then start the Gateway. Without stellarc-auth
 too the migration comes first: the Gateway does not start without the table.
 
-*Changing it on purpose:* stop the Gateway, then run the owner migration with the new
-values and `GATEWAY_STELLARC_AUTH_REBIND=<the instance bound now>`. Any other value
-changes nothing. The old row stays, and `issuer.rebind` is audited with both. Take the
-variable away afterwards. **For now this is refused once someone from stellarc-auth has used
+*Going back to a version from before this:* it starts on the updated database and compares
+nothing, so it trusts whoever answers at the address. The binding stays, and holds again
+with the next start of this version.
+
+*Changing it on purpose:* stop every Gateway on this database, also those of an earlier
+version: a running one does not look again, and nothing stops it for you. Then run the
+owner migration with the new values and `GATEWAY_STELLARC_AUTH_REBIND=<instance>:<number>`,
+the row bound now, as the refusal without it says. It is good for that one change; any other
+value is refused before anything is written. Binding is the migration's last step, so one that
+failed has not changed it. The old row stays, and `issuer.rebind` is audited with both. A
+backup from before the change brings the old binding back. **For now this is refused once someone from stellarc-auth has used
 this Gateway** (a `gw_principal` with `origin='stellarc-auth'`): their ids do not say which
 one they are from, so the same `sub` at another one would get their row (ADR 0018, *Open*).
 

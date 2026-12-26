@@ -5,7 +5,9 @@ import type { gatewayStore } from "./store";
 /** Which Stellarc Auth a database is bound to: its address, the audience it
  * knows this App by, and its own id. Another one at the same address has other
  * people under the same ids, or the same people with other rights, so changing
- * it takes an operator who names the one that is given up.
+ * it takes an operator who names the row that is given up. The instance alone would
+ * not do: it stays the same when only the address or audience changes, and a
+ * setting that was left there would allow the next change too.
  *
  * The client is not here. An audience has one client, so it says nothing more,
  * and a client or secret that leaked must be replaceable without this.
@@ -13,6 +15,7 @@ import type { gatewayStore } from "./store";
  * The newest row is the pin, and no row is ever changed. */
 const PINNED = ["origin", "audience", "instance"] as const;
 type Pin = Pick<IssuerTokenConfig, (typeof PINNED)[number]>;
+type Row = Pin & { seq: string };
 
 export const GATEWAY_PREFIX = "GATEWAY_STELLARC_AUTH";
 export const SERVER_PREFIX = "KERNEL_STELLARC_AUTH";
@@ -31,18 +34,20 @@ type Service = typeof GATEWAY;
 const pinned = async (
 	sql: Sql | TransactionSql,
 	{ table }: Service,
-): Promise<Pin | undefined> => {
-	const [pin] = await sql<Pin[]>`
-		SELECT origin,audience,instance FROM ${sql(table)} ORDER BY seq DESC LIMIT 1`;
+): Promise<Row | undefined> => {
+	const [pin] = await sql<Row[]>`
+		SELECT seq::text,origin,audience,instance FROM ${sql(table)} ORDER BY seq DESC LIMIT 1`;
 	return pin;
 };
 
 const different = (pin: Pin, config: Pin) =>
 	PINNED.filter((name) => pin[name] !== config[name]);
+/** What REBIND has to be to give this row up. */
+const named = (pin: Row) => `${pin.instance}:${pin.seq}`;
 
 /** Says which settings name another one and what is bound, never what they hold:
  * a secret may be in the wrong one. */
-const mismatch = ({ prefix, rebind }: Service, pin: Pin, config: Pin) =>
+const mismatch = ({ prefix, rebind }: Service, pin: Row, config: Pin) =>
 	new Error(
 		`This database is bound to another Stellarc Auth than the settings name. Different: ${different(
 			pin,
@@ -51,11 +56,11 @@ const mismatch = ({ prefix, rebind }: Service, pin: Pin, config: Pin) =>
 			.map((name) => `${prefix}_${name.toUpperCase()} (bound: ${pin[name]})`)
 			.join(
 				", ",
-			)}. Correct the settings. Only if it was replaced on purpose, ${rebind} with ${prefix}_REBIND=${pin.instance}`,
+			)}. Correct the settings. Only if it was replaced on purpose, ${rebind} with ${prefix}_REBIND=${named(pin)}`,
 	);
 
 /** Binds a database that is not bound yet, or another one if `rebind` names the
- * instance that is given up. Returns what was given up. */
+ * row that is given up. Returns what was given up. */
 async function bind(
 	tx: TransactionSql,
 	service: Service,
@@ -66,14 +71,39 @@ async function bind(
 	await tx`LOCK TABLE ${tx(service.table)} IN SHARE ROW EXCLUSIVE MODE`;
 	const pin = await pinned(tx, service);
 	if (pin && !different(pin, config).length) return undefined;
-	if (pin && rebind !== pin.instance) throw mismatch(service, pin, config);
+	if (pin && rebind !== named(pin)) throw mismatch(service, pin, config);
 	await tx`
 		INSERT INTO ${tx(service.table)}(origin,audience,instance)
 		VALUES (${config.origin},${config.audience},${config.instance})`;
 	return pin;
 }
 
-/** The Gateway's owner migration. */
+/** Someone of the one that is given up would be someone else at another one. */
+const withoutPeople = async (sql: Sql | TransactionSql) => {
+	const [person] =
+		await sql`SELECT 1 FROM gw_principal WHERE origin='stellarc-auth' LIMIT 1`;
+	if (person)
+		throw new Error(
+			`${GATEWAY_PREFIX}_REBIND is not possible in this database yet: it has people of the Stellarc Auth it is bound to (gw_principal), and their ids do not say which one they are from. Someone with the same id at another one would get what is theirs. The binding was not changed`,
+		);
+};
+
+/** Refuses what `bindGatewayIssuer` would, before the owner migration writes. */
+export async function checkGatewayIssuer(
+	sql: Sql,
+	config: Pin,
+	rebind: string | undefined,
+) {
+	const [table] =
+		await sql`SELECT to_regclass(${GATEWAY.table}) IS NOT NULL AS there`;
+	const pin = table.there ? await pinned(sql, GATEWAY) : undefined;
+	if (!pin || !different(pin, config).length) return;
+	if (rebind !== named(pin)) throw mismatch(GATEWAY, pin, config);
+	await withoutPeople(sql);
+}
+
+/** The Gateway's owner migration, as its last step: one that failed has bound
+ * nothing. */
 export const bindGatewayIssuer = (
 	store: Pick<ReturnType<typeof gatewayStore>, "transaction" | "audit">,
 	config: Pin,
@@ -83,12 +113,7 @@ export const bindGatewayIssuer = (
 	store.transaction(async (tx) => {
 		const before = await bind(tx, GATEWAY, config, rebind);
 		if (!before) return;
-		const [person] =
-			await tx`SELECT 1 FROM gw_principal WHERE origin='stellarc-auth' LIMIT 1`;
-		if (person)
-			throw new Error(
-				`${GATEWAY_PREFIX}_REBIND is not possible in this database yet: it has people of the Stellarc Auth it is bound to (gw_principal), and their ids do not say which one they are from. Someone with the same id at another one would get what is theirs. Nothing was changed`,
-			);
+		await withoutPeople(tx);
 		await store.audit(
 			tx,
 			"system",

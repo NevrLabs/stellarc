@@ -3,7 +3,11 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { gatewayAuth } from "./auth";
 import { bindIdentity } from "./database";
-import { bindGatewayIssuer, GATEWAY_PREFIX } from "./issuer-binding";
+import {
+	bindGatewayIssuer,
+	checkGatewayIssuer,
+	GATEWAY_PREFIX,
+} from "./issuer-binding";
 import { issuerConfig } from "./issuer-tokens";
 import { gatewaySchema, gatewayStore } from "./store";
 import { toolApprovalSchema } from "./tool-approval-schema";
@@ -22,9 +26,14 @@ const env = (name: string): string => {
 if (!ownerUrl || !process.env.GATEWAY_BOOTSTRAP_SUBJECT)
 	throw new Error("Owner DSN and explicit bootstrap subject required");
 const stellarcAuth = issuerConfig(process.env, GATEWAY_PREFIX, "gateway");
+const rebind = process.env[`${GATEWAY_PREFIX}_REBIND`];
+const role = process.env.GATEWAY_RUNTIME_ROLE;
+if (!role || !/^stellarc_gateway_runtime$/.test(role))
+	throw new Error("Exact candidate runtime role required");
 const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerUrl, max: 2 });
 try {
+	if (stellarcAuth) await checkGatewayIssuer(sql, stellarcAuth, rebind);
 	// One transaction, and no queueing behind a long-held lock: the origin
 	// ALTER re-locks gw_principal, which every admission reads. On a lock it
 	// cannot take in 2 s the whole schema rolls back and this exits nonzero;
@@ -50,12 +59,6 @@ try {
 		env("GATEWAY_OIDC_CLIENT"),
 		true,
 	);
-	if (stellarcAuth)
-		await bindGatewayIssuer(
-			gatewayStore(sql),
-			stellarcAuth,
-			process.env[`${GATEWAY_PREFIX}_REBIND`],
-		);
 	const auth = gatewayAuth({
 		origin: env("GATEWAY_ORIGIN"),
 		issuer: env("GATEWAY_OIDC_ISSUER"),
@@ -79,9 +82,6 @@ try {
 	// Prelink by verified issuer/sub; no registration or email account linking.
 	await sql`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('human-operator','Stellarc operator','human-operator@identity.invalid',true,now(),now()) ON CONFLICT(id) DO NOTHING`;
 	await sql`INSERT INTO account(id,"userId","accountId","providerId","createdAt","updatedAt") VALUES ('zitadel-operator','human-operator',${process.env.GATEWAY_BOOTSTRAP_SUBJECT},'zitadel',now(),now()) ON CONFLICT(id) DO NOTHING`;
-	const role = process.env.GATEWAY_RUNTIME_ROLE;
-	if (!role || !/^stellarc_gateway_runtime$/.test(role))
-		throw new Error("Exact candidate runtime role required");
 	await sql.unsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
 	await sql.unsafe(
 		`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO "${role}"`,
@@ -120,6 +120,9 @@ try {
 		await tx.unsafe(upstreamConnectionSchema);
 		await tx.unsafe(upstreamConnectionGrants(role));
 	});
+	// Last, so that a migration that failed has changed nobody's Stellarc Auth.
+	if (stellarcAuth)
+		await bindGatewayIssuer(gatewayStore(sql), stellarcAuth, rebind);
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 } finally {
 	await sql.end();
