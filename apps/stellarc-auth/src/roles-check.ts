@@ -334,6 +334,9 @@ await check(async () => {
 			"a\nb",
 			"a\0b",
 			"a\u0085b",
+			"a\u2028b",
+			"crew\u200b",
+			"\u202ewerc",
 			"\ud83d",
 			"n".repeat(65),
 			null,
@@ -347,7 +350,12 @@ await check(async () => {
 			);
 		assert.deepEqual(await newest(), before);
 		// 64 characters, each of them two halves.
-		for (const name of ["🦉".repeat(64), "n", "Grüße, Team 7 (night)"])
+		for (const name of [
+			"🦉".repeat(64),
+			"n",
+			"Grüße, Team 7 (night)",
+			"می\u200cخواهم 👩\u200d🚀",
+		])
 			assert.equal(
 				(
 					await answered(

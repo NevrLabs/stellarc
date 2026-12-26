@@ -26,9 +26,11 @@ import { ownerWithOrgLock } from "./orgs";
 const BUILTIN: readonly string[] = ["admin", "auditor", "member", "owner"];
 /** The most roles of its own that an organization may have. */
 const MAX_ROLES = 128;
-/** What people read: no control characters, no half of a character, and no space
- * at either end. */
-const NAME = /^(?!\s)[^\p{Cc}\p{Cs}]{1,64}(?<!\s)$/u;
+/** What people read: no control characters or line breaks, nothing that is not
+ * seen or turns the text around, no half of a character, and no space at either
+ * end. The two joiners stay: some scripts and emoji are not written without. */
+const NAME =
+	/^(?!\s)(?:[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|[\u200C\u200D]){1,64}(?<!\s)$/u;
 
 /** Which roles an organization has, and what each one grants there. */
 export const area: Area = {
@@ -143,7 +145,7 @@ const described = Effect.fnUntraced(function* (
 			name,
 			builtin: BUILTIN.includes(role),
 			permissions: list,
-			/** What it would grant too if the ceiling had it. */
+			/** What the ceiling lacks, whether an app still has it or not. */
 			outside_ceiling: own
 				.filter(({ outside }) => outside)
 				.map(({ permission }) => permission)

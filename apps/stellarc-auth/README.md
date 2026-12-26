@@ -561,21 +561,22 @@ holds keys. Only a platform owner reads or changes roles and ceilings.
 - **`admin`, `auditor`, `member` and `owner` are built in.** Every org has them. They
   grant nothing until a platform owner says so, can't be deleted, and `name` for one is
   400 `builtin_role`.
-- **`name`** has 1 to 64 characters, no control characters and no space at either end,
-  else 400 `invalid_name`. Without one a new role is called as its key, and another one
+- **`name`** has 1 to 64 characters, no control characters or line breaks, none that are
+  invisible or turn the text around, and no space at either end, else 400 `invalid_name`. Without one a new role is called as its key, and another one
   keeps its name. The audit row says `renamed`, never the name.
 - **A grant names a permission that an app has**, else 409 `unknown_permission` with
   the list: once an app registered it, somebody would have it without anyone deciding
   that. The apps are locked, so the grant and an unconfirmed removal can't both
   succeed. A *confirmed* removal still leaves the grant behind, and whoever changes that role
   next has to leave it out.
-- **`outside_ceiling`** lists what the role would grant too if the org's ceiling had it.
-  That is no refusal. `takes_effect` in the answer to a new ceiling says which roles'
+- **`outside_ceiling`** lists what the role grants and the org's ceiling lacks, also what
+  no app has any more. That is no refusal. `takes_effect` in the answer to a new ceiling says which roles'
   permissions it switched on just now.
 - **`people` and `agents`** count who holds the role. A role that anybody holds can't
   be deleted (409 `role_in_use`, with both). A disabled agent doesn't count: it is
-  disabled for good and keeps its roles only as history.
-- An org has at most 128 roles beside the built-in ones (409 `role_limit`).
+  disabled for good and keeps its roles only as history. A banned person does.
+- An org can't make more than 128 roles beside the built-in ones (409 `role_limit`). The
+  step `roles` kept every name in use, even above that.
 
 Decisions don't read `auth_role`. The step `roles` filled it with every name that a
 grant, an agent or a member had. A name in `member.role` that can't be a key, because
