@@ -1,9 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
-import { executeClaimed, type NodeConfig, PlaneClient, runNode } from "./main";
+import {
+	executeClaimed,
+	loadConfig,
+	type NodeConfig,
+	PlaneClient,
+	runNode,
+} from "./main";
 import { runTask, TranscriptFolder } from "./runner";
 
 /**
@@ -146,12 +153,30 @@ describe("runTask (fake ACP agent)", () => {
 	});
 });
 
+test("a run cancelled before its prompt never gets it", async () => {
+	const items: Array<{ body: unknown }> = [];
+	const out = await runTask(TASK, FAKE, {
+		workdir: await workRoot(),
+		heartbeatMs: 50,
+		onStart: () => Bun.sleep(400),
+		onItems: async (batch) => {
+			items.push(...batch);
+		},
+		heartbeat: async () => ({ cancelled: true }),
+		onPermissionRequest: async () => {},
+	});
+	expect(out.outcome as string).toBe("cancelled");
+	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
+});
+
 describe("node ↔ plane protocol (fake plane)", () => {
 	// biome-ignore lint/suspicious/noExplicitAny: wire bodies in test doubles
 	const calls: Array<{ path: string; body: any }> = [];
 	const claimQueue: (typeof TASK)[] = [];
 	let heartbeatCancelled = false;
 	let revoked = false;
+	let lost = false;
+	let slow = 0;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -178,6 +203,9 @@ describe("node ↔ plane protocol (fake plane)", () => {
 					case "tasks/t1/finish":
 						return Response.json({ ok: true });
 					case "tasks/t1/heartbeat":
+						await Bun.sleep(slow);
+						calls.push({ path: "answered", body });
+						if (lost) return new Response("not yours", { status: 409 });
 						return Response.json({ cancelled: heartbeatCancelled });
 					default:
 						return new Response("nope", { status: 404 });
@@ -271,6 +299,238 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		const outcome = finish.outcome as string;
 		expect(outcome).toBe("failed");
 		expect(failureCode).toBe("platform.harness_unavailable");
+	});
+
+	/** A stand-in for the stellarc-workspaces program; the real one has its own tests. */
+	const program = async (script: string) => {
+		const dir = await workRoot();
+		await mkdir(join(dir, "ws"));
+		const command = join(dir, "stellarc-workspaces");
+		await writeFile(
+			command,
+			`#!/bin/sh\ncd ${dir}; echo "$@" >> calls\n${script}`,
+		);
+		await chmod(command, 0o755);
+		return { dir, command, projects: { byo: "shop" } };
+	};
+
+	test("a listed agent works in its workspace, with its database", async () => {
+		const s = await program(
+			`echo '{"path":"'$PWD'/ws","env":{"DATABASE_URL":"postgresql://copy"}}'`,
+		);
+		const seen = {
+			command: "sh",
+			args: [
+				"-c",
+				`echo "$PWD $DATABASE_URL" > ${s.dir}/seen; exec "$0" "$@"`,
+				FAKE.command,
+				...FAKE.args,
+			],
+		};
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: seen })), workspaces: s },
+			TASK,
+		);
+		expect(finish.outcome as string).toBe("completed");
+		expect(await Bun.file(join(s.dir, "seen")).text()).toBe(
+			`${s.dir}/ws postgresql://copy\n`,
+		);
+		expect(await Bun.file(join(s.dir, "calls")).text()).toBe(
+			"ensure --attempt 1 -- shop acme/byo/t1\n",
+		);
+	});
+
+	test("the workspace program never gets the daemon's token", async () => {
+		const s = await program(`env > env; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		process.env.STELLARC_NODE_TOKEN = "leak";
+		try {
+			await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), workspaces: s },
+				TASK,
+			);
+		} finally {
+			delete process.env.STELLARC_NODE_TOKEN;
+		}
+		const env = await Bun.file(join(s.dir, "env")).text();
+		expect(env).toContain("PATH=");
+		expect(env).not.toContain("leak");
+	});
+
+	test("the lease is kept while the workspace is prepared", async () => {
+		calls.length = 0;
+		const s = await program(`sleep 2.5; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), workspaces: s },
+			{ ...TASK, leaseMs: 1500 },
+		);
+		const paths = calls.map((c) => c.path);
+		expect(finish.outcome as string).toBe("completed");
+		expect(
+			paths
+				.slice(0, paths.indexOf("tasks/t1/start"))
+				.filter((p) => p === "tasks/t1/heartbeat").length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	test("no heartbeat from the preparation is left when the run starts", async () => {
+		calls.length = 0;
+		slow = 800;
+		const s = await program(`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		try {
+			await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), workspaces: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+		} finally {
+			slow = 0;
+		}
+		const paths = calls.map((c) => c.path);
+		expect(paths.slice(0, paths.indexOf("tasks/t1/start"))).toEqual([
+			"tasks/t1/heartbeat",
+			"answered",
+		]);
+	});
+
+	test("a task lost while the workspace is prepared stops that too", async () => {
+		calls.length = 0;
+		lost = true;
+		const s = await program("exec sleep 20");
+		const began = Date.now();
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), workspaces: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+			expect(finish.failureCode as string).toBe("platform.node_error");
+			expect(Date.now() - began).toBeLessThan(5000);
+			expect(calls.some((c) => c.path === "tasks/t1/start")).toBe(false);
+		} finally {
+			lost = false;
+		}
+	});
+
+	test("a task lost just as its workspace is ready never starts the agent", async () => {
+		lost = true;
+		slow = 800;
+		const s = await program(`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		const seen = { command: "sh", args: ["-c", `touch ${s.dir}/started`] };
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: seen })), workspaces: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+			expect(finish.failureCode as string).toBe("platform.node_error");
+			expect(existsSync(join(s.dir, "started"))).toBe(false);
+		} finally {
+			lost = false;
+			slow = 0;
+		}
+	});
+
+	test("an unlisted agent with an unlucky name keeps its plain folder", async () => {
+		const s = await program("exit 1");
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), workspaces: s },
+			{ ...TASK, agent: { ...TASK.agent, name: "constructor" } },
+		);
+		expect(finish.outcome as string).toBe("completed");
+		expect(existsSync(join(s.dir, "calls"))).toBe(false);
+	});
+
+	test("shutting down does not wait for a clean-up", async () => {
+		const s = await program(
+			`[ "$1" = sweep ] && exec sleep 30; echo '{"ok":true,"checks":[]}'`,
+		);
+		const ctl = new AbortController();
+		const node = runNode(
+			{ ...(await config({ fake: FAKE })), workspaces: s },
+			{ signal: ctl.signal },
+		);
+		while (
+			!(
+				await Bun.file(join(s.dir, "calls"))
+					.text()
+					.catch(() => "")
+			).includes("sweep")
+		)
+			await Bun.sleep(50);
+		const began = Date.now();
+		ctl.abort();
+		await node;
+		expect(Date.now() - began).toBeLessThan(5000);
+	});
+
+	test("a workspace that is gone is not replaced by an empty folder", async () => {
+		const s = await program(`echo '{"path":"'$PWD'/gone","env":{}}'`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), workspaces: s },
+			TASK,
+		);
+		expect(finish.failureCode as string).toBe("platform.node_error");
+		expect(existsSync(join(s.dir, "gone"))).toBe(false);
+	});
+
+	test("an attempt that lost its task stops", async () => {
+		lost = true;
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				await config({ fake: FAKE }),
+				{ ...TASK, prompt: "hang", leaseMs: 1500 },
+			);
+			expect(finish.outcome as string).toBe("cancelled");
+		} finally {
+			lost = false;
+		}
+	});
+
+	test("no workspace: the task fails and the agent never starts", async () => {
+		calls.length = 0;
+		const s = await program(`echo "only 5% free" >&2; exit 1`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), workspaces: s },
+			TASK,
+		);
+		expect(finish.failureCode as string).toBe("platform.node_error");
+		expect(finish.failureMessage).toContain("only 5% free");
+		expect(calls.map((c) => c.path)).toEqual(["tasks/t1/finish"]);
+	});
+
+	test("a token that others can read is refused", async () => {
+		const file = join(await workRoot(), "node.json");
+		await writeFile(
+			file,
+			JSON.stringify({
+				server: url,
+				token: "t",
+				harnesses: {},
+				workspaces: { projects: {} },
+			}),
+		);
+		await chmod(file, 0o644);
+		await expect(loadConfig(file)).rejects.toThrow("chmod 600");
+		await chmod(file, 0o600);
+		expect((await loadConfig(file)).token).toBe("t");
+	});
+
+	test("a machine that is not ready takes no work", async () => {
+		calls.length = 0;
+		const s = await program(
+			`echo '{"ok":false,"checks":[{"name":"storage","level":"fail","found":"not on btrfs","advice":"do this"}]}'; exit 1`,
+		);
+		await expect(
+			runNode({ ...(await config({ fake: FAKE })), workspaces: s }),
+		).rejects.toThrow("storage: not on btrfs -> do this");
+		expect(calls).toEqual([]);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

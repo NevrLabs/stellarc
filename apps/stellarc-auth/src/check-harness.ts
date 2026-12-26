@@ -271,6 +271,9 @@ export async function auditFaults(db = owner) {
 		handOut("name", row.name);
 	for (const row of await db`SELECT name FROM auth_role WHERE name <> role`)
 		handOut("name", row.name);
+	for (const row of await db`
+		SELECT name FROM organization WHERE name NOT IN (SELECT id FROM organization)`)
+		handOut("name", row.name);
 	for (const row of await db`SELECT password AS hash FROM account`)
 		handOut("password", row.hash);
 	for (const row of await db`SELECT token FROM session`)
@@ -515,6 +518,31 @@ export const exchange = (
 export const as = (headers: Record<string, string>) => ({ origin, ...headers });
 export const provision = (body: unknown, headers: Record<string, string>) =>
 	call("POST", "/v1/apps", { headers, body });
+/** Names that nobody can read, or that show as something else. */
+export const badNames: readonly unknown[] = [
+	"",
+	" ",
+	" x",
+	"x ",
+	"x\u00a0",
+	"a\nb",
+	"a\0b",
+	"a\u0085b",
+	"a\u2028b",
+	"crew\u200b",
+	"\u202ewerc",
+	"a\u2066b",
+	"a\u061cb",
+	"\u3164",
+	"crew\u034f",
+	"\u200d",
+	"\ufe0f \u200c",
+	"\ud83d",
+	"n".repeat(65),
+	null,
+	7,
+	["x"],
+];
 export const rows = async (
 	query: PromiseLike<readonly Record<string, unknown>[]>,
 ) => Number((await query)[0]?.n);

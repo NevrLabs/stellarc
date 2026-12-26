@@ -196,6 +196,20 @@ export const roles = (value: unknown) =>
 		.split(",")
 		.map((role) => role.trim());
 
+/** What people read: something to see, no control characters or line breaks,
+ * nothing that Unicode says is not shown (DI; what turns the text around is in
+ * it), no half of a character, and no space at either end. Two joiners and the mark that
+ * makes an emoji one stay: some scripts and emoji are not written without. */
+const NAME =
+	/^(?=.*[\p{L}\p{N}\p{P}\p{S}])(?!\s)(?:[^\p{Cc}\p{Cs}\p{DI}\p{Zl}\p{Zp}]|\u200C|\u200D|\uFE0F){1,64}(?<!\s)$/u;
+/** The name of an org or a role, or a refusal. It is for people: names need not
+ * differ, and nothing is decided by one. */
+export function displayName(value: unknown): string {
+	if (typeof value !== "string" || !NAME.test(value))
+		throw new Refused(400, "invalid_name");
+	return value;
+}
+
 export function permissions(value: unknown): string[] {
 	if (!Array.isArray(value) || value.length > MAX_LIST)
 		throw new Refused(400, "invalid_permissions");
@@ -266,7 +280,7 @@ export const rolesIn = Effect.fnUntraced(function* (
 	return row.role === null ? undefined : roles(row.role);
 });
 
-const ownsPlatform = Effect.fnUntraced(function* (sql: Sql, who: Who) {
+export const ownsPlatform = Effect.fnUntraced(function* (sql: Sql, who: Who) {
 	const held = yield* rolesIn(
 		sql,
 		who,
@@ -293,7 +307,8 @@ export const requireOrgAdmin = (held?: readonly string[]) => {
 	return held;
 };
 /** Who may look at how an org is run: its owners and admins, and platform
- * owners. For a read, in its `SNAPSHOT`. */
+ * owners. For a read, in its `SNAPSHOT`: these are two questions. A change may ask
+ * it only while it holds the locks of both, as `ownerOrAdmin` (`orgs.ts`) does. */
 export const requireOrgReader = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,

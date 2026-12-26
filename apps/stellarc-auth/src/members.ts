@@ -9,13 +9,12 @@ import {
 	requireOrgAdmin,
 	requireOrgReader,
 	roles,
-	rolesIn,
 	type Who,
 } from "./area";
 import { audit } from "./audit";
 import { known, page } from "./conventions";
 import { managed, run, SNAPSHOT, type Sql } from "./db";
-import { lockOrg } from "./orgs";
+import { actingMember } from "./orgs";
 import { undefinedRoles } from "./roles";
 
 /** Only an owner gives or takes these, or changes whoever holds one: each lets
@@ -185,20 +184,6 @@ function deltas(body: Record<string, unknown>) {
 	return { add: given, remove: taken };
 }
 
-/** Whoever changes the members of an org, holding its lock. `needs` refuses them
- * by what they hold there: before the wait, so that a stranger never waits, and
- * after it, for what changed meanwhile. The platform org's lock is not theirs to
- * take: what they may do here does not come from there. */
-const actingMember = Effect.fnUntraced(function* (
-	sql: Sql,
-	who: Who,
-	org: string,
-	needs: (held?: readonly string[]) => readonly string[],
-) {
-	needs(yield* rolesIn(sql, who, org));
-	yield* lockOrg(sql, org);
-	return needs(yield* rolesIn(sql, who, org));
-});
 /** What leaving needs. */
 const requireMember = (held?: readonly string[]) => {
 	if (!held) throw new Refused(403, "not_a_member");

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import {
 	type Area,
+	displayName,
 	existingOrg,
 	json,
 	permissions,
@@ -27,12 +28,6 @@ import { ownerWithLocks } from "./orgs";
 const BUILTIN: readonly string[] = ["admin", "auditor", "member", "owner"];
 /** The most roles of its own that an organization may have. */
 const MAX_ROLES = 128;
-/** What people read: something to see, no control characters or line breaks,
- * nothing that Unicode says is not shown (DI; what turns the text around is in
- * it), no half of a character, and no space at either end. Two joiners and the mark that
- * makes an emoji one stay: some scripts and emoji are not written without. */
-const NAME =
-	/^(?=.*[\p{L}\p{N}\p{P}\p{S}])(?!\s)(?:[^\p{Cc}\p{Cs}\p{DI}\p{Zl}\p{Zp}]|\u200C|\u200D|\uFE0F){1,64}(?<!\s)$/u;
 
 /** Which roles an organization has, and what each one grants there. */
 export const area: Area = {
@@ -247,10 +242,10 @@ export const roleStore = (sql: Sql) => ({
 				const owner = yield* ownerWithLocks(sql, who, org);
 				const roleKey = key(role);
 				const input = known(body, ["name", "permissions"]);
+				let named: string | undefined;
 				if (input.name !== undefined) {
 					if (BUILTIN.includes(roleKey)) throw new Refused(400, "builtin_role");
-					if (typeof input.name !== "string" || !NAME.test(input.name))
-						throw new Refused(400, "invalid_name");
+					named = displayName(input.name);
 				}
 				const next = permissions(input.permissions);
 				const { creates, compare } = precondition(sent);
@@ -258,7 +253,7 @@ export const roleStore = (sql: Sql) => ({
 				const { found: before, stored } = yield* find(sql, orgId, roleKey);
 				if (before) compare(before.etag);
 				else if (!creates) throw new Refused(404, "unknown_role");
-				const name = input.name ?? before?.name ?? roleKey;
+				const name = named ?? before?.name ?? roleKey;
 				if (before?.etag === etag([name, next]))
 					return { created: false, role: before };
 

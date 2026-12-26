@@ -36,6 +36,26 @@ The built-in harness names are `hermes`, `goose`, `claude-code`, `codex`,
 `gemini` and `opencode`. Any other ACP-over-stdio agent works through
 `command` + `args`. See `docs/adrs/0011-byo-agent-runtime.md`.
 
+## A copy of the repo and its database for every task
+
+Optional. By default an agent starts in an empty folder. With
+[stellarc-workspaces](workspaces/README.md) it starts in its own copy of a repo,
+dependencies installed, with its own copy of the database in `DATABASE_URL`. A
+copy shares unchanged data with the original; making one took well under a second
+in our tests. It needs a btrfs folder. [Set it up](workspaces/README.md#set-it-up),
+prepare a project, then say in `node.json` which agent works on which project:
+
+```json
+"workspaces": { "projects": { "builder": "shop" } }
+```
+
+- A retry of a task continues in the same copy, after ending whatever the earlier attempt left running there. An
+  agent that is not listed keeps its empty folder.
+- The daemon does not start if `stellarc-workspaces check` finds something that would break
+  this, or if other users can read the token in `node.json`, and says what.
+- Once an hour it cleans up: a copy unused for a day goes to the trash, and is deleted 14 days later.
+- This is no wall: an agent still runs as your user and can reach whatever you can.
+
 ## Stop a machine for good
 
 For a machine that is lost, stolen or retired:

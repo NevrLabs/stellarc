@@ -1,0 +1,19 @@
+[package]
+name = "stellarc-workspaces"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/NevrLabs/stellarc"
+description = "Gives every agent its own copy of a repo and its database"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

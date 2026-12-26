@@ -1,0 +1,6 @@
+# Lets stellarc-workspaces start database copies without network, which Ubuntu reserves for chosen programs.
+abi <abi/4.0>,
+include <tunables/global>
+profile stellarc-workspaces /usr/local/bin/stellarc-workspaces flags=(unconfined) {
+  userns,
+}

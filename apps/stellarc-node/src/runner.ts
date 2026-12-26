@@ -43,6 +43,8 @@ export interface RunHooks {
 	}>;
 	readonly heartbeatMs: number;
 	readonly workdir: string;
+	/** Somebody else made `workdir`. If it is gone, fail: never start in an empty one. */
+	readonly workdirExists?: boolean;
 	readonly log?: (msg: string) => void;
 	/** The node parked on a permission request: report it to the plane so a
 	 * human can decide (called with the approval transcript item flushed). */
@@ -416,7 +418,7 @@ export async function runTask(
 	harness: HarnessSpec,
 	hooks: RunHooks,
 ): Promise<RunOutcome> {
-	await mkdir(hooks.workdir, { recursive: true });
+	if (!hooks.workdirExists) await mkdir(hooks.workdir, { recursive: true });
 	const folder = new TranscriptFolder();
 	let child: ReturnType<typeof spawn>;
 	try {
@@ -678,10 +680,8 @@ export async function runTask(
 			recorded.push(task.prompt);
 			folder.userPrompt(recorded.join("\n\n---\n\n"));
 			const text = seed.join("\n\n---\n\n");
-			if (cancelled)
-				await agent.notify(acp.AGENT_METHODS.session_cancel, {
-					sessionId: session.sessionId,
-				});
+			// Before the prompt there is nothing to cancel, so just do not send it.
+			if (cancelled) return { outcome: "cancelled", stopReason: "cancelled" };
 			const res = await agent.request(acp.AGENT_METHODS.session_prompt, {
 				sessionId: session.sessionId,
 				prompt: [{ type: "text", text }],
