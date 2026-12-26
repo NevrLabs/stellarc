@@ -5,9 +5,13 @@ name: Workspaces
 on:
   push:
     branches: [dev, main]
-    paths: ["apps/stellarc-node/workspaces/**", ".github/workflows/workspaces.yml"]
+    paths:
+      - "apps/stellarc-node/workspaces/**"
+      - ".github/workflows/workspaces.yml"
   pull_request:
-    paths: ["apps/stellarc-node/workspaces/**", ".github/workflows/workspaces.yml"]
+    paths:
+      - "apps/stellarc-node/workspaces/**"
+      - ".github/workflows/workspaces.yml"
 
 permissions:
   contents: read
