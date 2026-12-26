@@ -133,12 +133,12 @@ export async function executeClaimed(
 	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let workspaceError: unknown;
 	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
-	const heartbeat = async () => {
+	const heartbeat = async (signal?: AbortSignal) => {
 		const state = await plane
 			.call<{
 				cancelled: boolean;
 				permission?: "granted" | "denied";
-			}>(`tasks/${task.id}/heartbeat`, base, AbortSignal.timeout(task.leaseMs))
+			}>(`tasks/${task.id}/heartbeat`, base, signal)
 			.catch((error) => {
 				// 401: this machine was revoked. 409: the task is no longer ours,
 				// perhaps another attempt has it. Nothing we do counts any more.
@@ -157,7 +157,7 @@ export async function executeClaimed(
 		const gone = new AbortController();
 		let beating: Promise<unknown> | undefined;
 		const beat = setInterval(() => {
-			beating ??= heartbeat()
+			beating ??= heartbeat(AbortSignal.timeout(task.leaseMs))
 				// Another attempt has the task: stop preparing for this one.
 				.then((s) => s.cancelled && gone.abort())
 				.catch((e) => log(`heartbeat failed: ${e}`))
@@ -219,7 +219,8 @@ export async function executeClaimed(
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
 			},
-			heartbeat,
+			// No time limit: the plane tells a permission only once.
+			heartbeat: () => heartbeat(),
 			onPermissionRequest: async (request) => {
 				await plane.call(`tasks/${task.id}/permission`, {
 					...base,
