@@ -22,6 +22,10 @@ import {
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
 import {
+	assertGatewayIssuer,
+	GATEWAY_PREFIX,
+} from "../../../packages/core-auth/src/issuer-binding";
+import {
 	claimedSubject,
 	issuerConfig,
 	issuerTokens,
@@ -186,17 +190,14 @@ export async function gatewayApp(
 	};
 	const origin = required("GATEWAY_ORIGIN");
 	const issuer = required("GATEWAY_OIDC_ISSUER");
-	const stellarcAuthConfig = issuerConfig(
-		env,
-		"GATEWAY_STELLARC_AUTH",
-		"gateway",
-	);
+	const stellarcAuthConfig = issuerConfig(env, GATEWAY_PREFIX, "gateway");
 	const stellarcAuth =
 		stellarcAuthConfig &&
 		issuerTokens(stellarcAuthConfig, issuerFetch, {
 			limits: { atOnce: 4, queued: 0, perPerson: 2 },
 			decisionTtlMs: issuerDecisionTtlMs,
 			verifyDate: issuerVerifyDate,
+			warn: (line) => void runtime.runFork(Effect.logWarning(line)),
 		});
 	const shareOrg = env.GATEWAY_MODEL_SHARE_ORG;
 	const shareProject = env.GATEWAY_MODEL_SHARE_CONNECTION;
@@ -377,6 +378,7 @@ export async function gatewayApp(
 	try {
 		await assertRuntimeDatabase(sql);
 		await bindIdentity(sql, issuer, required("GATEWAY_OIDC_CLIENT"));
+		if (stellarcAuthConfig) await assertGatewayIssuer(sql, stellarcAuthConfig);
 	} catch (error) {
 		await sql.end();
 		await pool.end();

@@ -268,6 +268,20 @@ installation.
 It is in every access token and in the answers an app relies on, as `instance`, and in
 both discovery documents, as `stellarc_instance`.
 
+**An app is given five things**, all in the answer of `POST /v1/apps` but the address: this
+address, its audience, its client id and secret, and `instance`. The Gateway takes them as
+`GATEWAY_STELLARC_AUTH_ORIGIN`, `_AUDIENCE`, `_CLIENT_ID`, `_CLIENT_SECRET` and
+`_INSTANCE`, the server as `KERNEL_STELLARC_AUTH_*`: all five or none. Each binds its database
+to the address, audience and id, and believes no other Stellarc Auth from then on
+([Gateway README](../stellarc-gateway/README.md), *One Stellarc Auth only*). The server does
+so when it first starts with them, before it serves anything; its login owns that table, so
+there it holds against a mistake and not against the server itself. It is bound to another one by one
+start with `KERNEL_STELLARC_AUTH_REBIND=<the instance bound now>`; take that away afterwards.
+
+*Updating to the version with this:* first Stellarc Auth, so that it has an id. For an app that
+is there already, `SELECT id FROM auth_instance` says it. Then the Gateway: the fifth variable,
+its owner migration with all five, its start. Then the server: the fifth variable, its start.
+
 **The database belongs to one address**, the `STELLARC_AUTH_ORIGIN` of that migration.
 With another one neither the issuer nor a migration runs, and nothing is changed:
 `This database belongs to <origin>`. So a copy of production does not start as a
@@ -390,9 +404,9 @@ An access token is a JWT signed with EdDSA and published at
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
   without it, or with another, is refused as any bad token is, except by userinfo
   (*Registry*). So the tokens from before the update that added it are too. An app
-  gets a new one by itself after the 401. A person's tool gets 403
-  `issuer_decision_denied` from the Gateway until the person signs in again, or until
-  its token expires, an hour later at most.
+  gets a new one by itself after the 401. The Gateway and the server compare it too, so a
+  person's tool gets 401 `issuer_token_invalid` from the Gateway until the person signs in
+  again.
 
 An audience cannot have claims of its own (`auth_no_custom_claims`): the provider would
 put them over these.

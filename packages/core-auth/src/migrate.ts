@@ -3,6 +3,8 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { gatewayAuth } from "./auth";
 import { bindIdentity } from "./database";
+import { bindGatewayIssuer, GATEWAY_PREFIX } from "./issuer-binding";
+import { issuerConfig } from "./issuer-tokens";
 import { gatewaySchema, gatewayStore } from "./store";
 import { toolApprovalSchema } from "./tool-approval-schema";
 import {
@@ -19,6 +21,7 @@ const env = (name: string): string => {
 };
 if (!ownerUrl || !process.env.GATEWAY_BOOTSTRAP_SUBJECT)
 	throw new Error("Owner DSN and explicit bootstrap subject required");
+const stellarcAuth = issuerConfig(process.env, GATEWAY_PREFIX, "gateway");
 const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerUrl, max: 2 });
 try {
@@ -47,6 +50,12 @@ try {
 		env("GATEWAY_OIDC_CLIENT"),
 		true,
 	);
+	if (stellarcAuth)
+		await bindGatewayIssuer(
+			gatewayStore(sql),
+			stellarcAuth,
+			process.env[`${GATEWAY_PREFIX}_REBIND`],
+		);
 	const auth = gatewayAuth({
 		origin: env("GATEWAY_ORIGIN"),
 		issuer: env("GATEWAY_OIDC_ISSUER"),
@@ -78,7 +87,7 @@ try {
 		`GRANT SELECT,INSERT,UPDATE ON gw_principal,gw_credential,gw_delegation,gw_run,gw_audit_state TO "${role}"`,
 	);
 	await sql.unsafe(
-		`GRANT SELECT ON gw_installation,gw_identity_binding TO "${role}"`,
+		`GRANT SELECT ON gw_installation,gw_identity_binding,gw_issuer_binding TO "${role}"`,
 	);
 	await sql.unsafe(`GRANT SELECT,INSERT ON gw_audit TO "${role}"`);
 	await sql.unsafe(

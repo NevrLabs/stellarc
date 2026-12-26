@@ -309,8 +309,8 @@ cross-process limits stay open (*Open*: abuse controls).
 
 ### 11. The Gateway as the first relying party
 
-Opt-in: four variables (`GATEWAY_STELLARC_AUTH_ORIGIN`, `..._AUDIENCE`,
-`..._CLIENT_ID`, `..._CLIENT_SECRET`), all or none. A partial set refuses
+Opt-in: five variables (`GATEWAY_STELLARC_AUTH_ORIGIN`, `..._AUDIENCE`,
+`..._CLIENT_ID`, `..._CLIENT_SECRET`, `..._INSTANCE`), all or none. A partial set refuses
 startup ([main.ts][gateway-main]). With none set, nothing changes. The legacy
 OIDC configuration and its binding stay required in both modes.
 
@@ -324,8 +324,9 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
 1. **Verify.** `jose`: EdDSA, the configured issuer exactly, zero clock
    tolerance, `exp` in the future, an audience containing the Gateway's, `azp`
    and `client_id` both equal to its client (the issuer requires `client_id`
-   to be present but compares only `azp` and the audience), and string `sub`,
-   `sid` and `jti`. A token without `sid` is refused as `issuer_token_invalid`.
+   to be present but compares only `azp` and the audience), `instance` equal to
+   the one it is bound to (*Open*), and string `sub`, `sid` and `jti`. A token
+   without `sid` is refused as `issuer_token_invalid`.
    That is a refusal criterion, not proof that the token was a machine token.
 2. **Select the org.** `x-stellarc-org` must match the issuer's own rule,
    `^[A-Za-z0-9_-]{1,64}$`, and is checked before any network call. Without
@@ -525,47 +526,43 @@ Each item ends with what it blocks or gates.
   RFC 8693 token exchange, and whether to adopt the Agent Auth Protocol, is
   decided by a reviewed spike. Subdelegation is not a prerequisite.
   **Blocks step 5.**
-- **The issuer is not pinned, and its identity is not proven.** The Zitadel
-  login persists its issuer and client and refuses startup on a mismatch
-  ([database.ts][core-auth-database]). The issuer is trusted from four
-  environment variables; an issuer principal's id derives from org and `sub`
-  without the issuer; the marker separates code paths, not identity namespaces.
-  A check at startup alone cannot tell a replaced issuer database from a
-  continuing one while the Gateway runs.
+- **The issuer is pinned; the ids of its people are not.** A check at startup alone
+  cannot tell a replaced issuer database from a continuing one while the Gateway
+  runs, so both are built, for the Gateway and the server alike:
+  - The issuer has a stable instance id, created with its identity data,
+    published in its metadata, signed into every access token and named in the
+    replies an App relies on. A restore from the issuer's own backup keeps the id; a
+    replacement of the identity data gets a new one. Its database belongs to one
+    origin and is refused at any other ([README][auth-readme], *Registry*).
+  - Each App's database is bound to one issuer origin, audience and instance id
+    ([issuer-binding.ts][issuer-binding]), and a start with others is refused. The
+    Gateway's is made by its owner and read-only for its runtime role. The server's
+    login still owns its tables, so there it holds against a mistake only.
+  - A person's token with another id is refused. A decision, a reply about a person or
+    a new session, or the App's own token with another id is a failure of the issuer
+    and drops every cached answer and that token at once.
+  - Binding to another issuer is deliberate and names the one given up. The table is
+    append-only: what was trusted, and since when, stays.
 
-  Built: the issuer has a stable instance id, created with its identity data,
-  published in its metadata, signed into every access token and named in the
-  replies an App relies on. A restore from the issuer's own backup keeps the id; a
-  replacement of the identity data gets a new one. Its database belongs to one
-  origin and is refused at any other ([README][auth-readme], *Registry*).
+  Three things differ from what was proposed here:
+  - **The client is not pinned.** An audience has one client, so it names nothing
+    new, and a leaked client must be replaceable without the owner of the App's
+    database.
+  - **N is 60 seconds, and nothing re-reads the id.** Every cached answer arrived
+    with its own proof and is used for at most 60 seconds, so a timer could only
+    prove again what the next question proves anyway. A longer reuse is refused in
+    code. After a same-origin replacement a cached grant ends within 60 seconds of its
+    own answer; an outage ends it the same way.
+  - A refusal carries no id. One from another issuer can only refuse.
 
-  No App reads the id yet. Proposed:
-  - The Gateway pins issuer origin, audience, client and instance id in an
-    owner-initialized, runtime-read-only row and refuses startup on a
-    mismatch.
-  - A token or decision whose instance id is not the pinned one is refused at
-    once. A cached answer proves nothing about the issuer serving now, so
-    cached authority is capped at the earlier of its own deadline and the
-    last successful authenticated instance proof plus N seconds. The Gateway
-    renews that proof by re-reading the issuer's instance id at least every N
-    seconds while it serves cached answers. A failed read renews nothing. A
-    changed id drops every cached answer at once. So after a same-origin
-    replacement an old token with a still-usable cached grant is served for
-    at most N seconds past the last proof, and is refused once the proof
-    cannot be renewed; an outage ends cached reuse the same way. N is set
-    when the pin is built.
-  - Principal ids and their stored subject include the binding. Existing `sa_`
-    rows are quarantined: they keep their history and authorize nothing until
-    an audited, positively verified rebind. A rebind is blocked until it says
-    what moves with it: runs, delegations and the unique `subject`.
-  - At a cutover cached authority is dropped and old readers and writers are
-    fenced. A rollback never revives an old binding.
-
-  The gate's tests: a running Gateway with warm caches, holding an otherwise
-  reusable cached grant, refuses an otherwise valid old-instance token after a
-  same-origin replacement, and again once the proof cannot be renewed past
-  its deadline; it accepts a restore that keeps the id, and never revives an
-  old binding on rollback.
+  **Open: the principals.** An issuer principal's id derives from org and `sub` without
+  the instance; the marker separates code paths, not identity namespaces. So the
+  Gateway's rebind is refused while it has such rows. Principal ids and their stored
+  subject have to include the instance. Existing `sa_` rows are then quarantined: they
+  keep their history and authorize nothing until an audited, positively verified
+  rebind, which says what moves with it: runs, delegations and the unique `subject`.
+  A rollback never revives an old binding. A running Gateway compares the binding at
+  its start only, so it has to be stopped for a rebind; nothing enforces that.
 
   **Gate: before any persistent or shared Gateway store accepts an issuer
   token. Step 4 runs on a disposable store.**
@@ -733,10 +730,10 @@ Each item ends with what it blocks or gates.
    **Built, off by default, for disposable data only:** the foundation read
    (`/orgs/:org/v1/shape`). The kernel is the App `kernel` and needs
    `kernel:shape:read`. It shares the Gateway's verifier
-   ([issuer-tokens.ts][issuer-tokens]) and takes the org from the path. Four
+   ([issuer-tokens.ts][issuer-tokens]) and takes the org from the path. Five
    variables switch it on, all or none: `KERNEL_STELLARC_AUTH_ORIGIN`,
-   `..._AUDIENCE`, `..._CLIENT_ID` and `..._CLIENT_SECRET`. With none, every
-   domain request is refused as before. With a fifth, `KERNEL_ORIGIN` (the exact
+   `..._AUDIENCE`, `..._CLIENT_ID`, `..._CLIENT_SECRET` and `..._INSTANCE`. With none,
+   every domain request is refused as before. With a sixth, `KERNEL_ORIGIN` (the exact
    https address browsers use), people can also sign in from a browser at that
    address, and this read accepts their cookie ([ADR 0021](0021-browser-sign-in.md)).
    The App `kernel` then needs app sessions on, and `<KERNEL_ORIGIN>/auth/callback`
@@ -902,6 +899,7 @@ claim; whether it is closed is the reviewer's to judge.
 [auth-main]: ../../apps/stellarc-auth/src/main.ts
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
+[issuer-binding]: ../../packages/core-auth/src/issuer-binding.ts
 [issuer-tokens]: ../../packages/core-auth/src/issuer-tokens.ts
 [gateway-main]: ../../apps/stellarc-gateway/src/main.ts
 [gateway-readme]: ../../apps/stellarc-gateway/README.md

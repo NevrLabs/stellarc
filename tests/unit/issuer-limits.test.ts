@@ -4,7 +4,8 @@ import { kernelIssuer } from "../../packages/domain/src/authz";
 const ORIGIN = "https://auth.test";
 const part = (value: object) =>
 	Buffer.from(JSON.stringify(value)).toString("base64url");
-const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600 })}.x`;
+const instance = `inst_${"0a".repeat(16)}`;
+const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** An issuer that answers each question when told to. A key names its person:
@@ -20,6 +21,7 @@ function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 			audience: "https://kernel.test",
 			clientId: "client",
 			clientSecret: "secret",
+			instance,
 		},
 		async (input, init) => {
 			const path = new URL(String(input)).pathname;
@@ -43,6 +45,7 @@ function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 								org,
 								permissions: ["kernel:shape:read"],
 								expires_at: Math.floor(Date.now() / 1000) + 600,
+								instance,
 							});
 			if (!hold) return usual();
 			const { promise, resolve, reject } = Promise.withResolvers<Response>();
