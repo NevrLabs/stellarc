@@ -323,3 +323,35 @@ test("who waited in line while another issuer answered is asked about once", asy
 	expect(await Promise.all(people)).toEqual([503, 200]);
 	expect(counts[DECISION]).toBe(2);
 });
+
+test("who is asked about again gets what is left of the four seconds, not four more", async () => {
+	const { read, issuer, held } = fixture();
+	const began = performance.now();
+	const took = async (answer: Promise<number>) => {
+		expect(await answer).toBe(503);
+		return performance.now() - began;
+	};
+	const waits = [
+		took(read("ann")),
+		took(
+			issuer.person({ key: "bob", subject: "bob" }).then(
+				() => 200,
+				(error) => error.status,
+			),
+		),
+	];
+	const other = read("cat");
+	await wait(20);
+	const [ann, bob, cat] = held.splice(0);
+	cat.answer(another());
+	expect(await other).toBe(503);
+	await wait(2500);
+	ann.answer();
+	bob.answer();
+	await wait(20);
+	expect(held).toHaveLength(2);
+	for (const ms of await Promise.all(waits)) {
+		expect(ms).toBeGreaterThan(3800);
+		expect(ms).toBeLessThan(4600);
+	}
+}, 15000);

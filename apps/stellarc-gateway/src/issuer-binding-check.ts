@@ -167,9 +167,7 @@ await check(async () => {
 	await setCeiling("owner-user", "acme", { permissions: rights });
 
 	await owner.unsafe("CREATE DATABASE gateway");
-	await owner.unsafe(
-		`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${new URL(runtimeDsn).password}'`,
-	);
+	await createRuntimeRole(RUNTIME);
 	const store = postgres(at(ownerDsn, "gateway"), {
 		max: 2,
 		onnotice: () => {},

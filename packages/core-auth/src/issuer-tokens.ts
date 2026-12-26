@@ -706,7 +706,8 @@ export function issuerTokens(
 	type Refused = Refusal & { remember?: "org" | "token" };
 	type Outcome = { decision: Decision } | Refused;
 	type Flight<T> = {
-		outcome: Promise<T | Refused | { askAgain: true }>;
+		/** `askAgain` is until when: all of it together is one budget. */
+		outcome: Promise<T | Refused | { askAgain: number }>;
 		join: () => () => void;
 		subject: string;
 		outdated?: true;
@@ -779,12 +780,12 @@ export function issuerTokens(
 					withinBudget(until, controller.signal);
 					// From before another installation answered: not kept, and no
 					// sign that the pinned one is back.
-					if (asOf !== changes) return { askAgain: true } as const;
+					if (asOf !== changes) return { askAgain: until } as const;
 					settled(true);
 					// Signed out while this answer was on its way.
 					if (session !== undefined && ended.has(session))
 						return { refused: true } as const;
-					if (flight.outdated) return { askAgain: true } as const;
+					if (flight.outdated) return { askAgain: until } as const;
 					keep?.(answer);
 					return answer;
 				})
@@ -922,7 +923,7 @@ export function issuerTokens(
 				org,
 				subject,
 				sid,
-				Date.now() + BUDGET_MS,
+				outcome.askAgain,
 				signal,
 			);
 		if ("refused" in outcome)
@@ -1131,6 +1132,7 @@ export function issuerTokens(
 			session: BrowserSession,
 			signal?: AbortSignal,
 		): Promise<Person> {
+			let deadline = Date.now() + BUDGET_MS;
 			for (;;) {
 				if (ended.has(session.key)) throw invalid();
 				if (signal?.aborted) throw unavailable();
@@ -1141,7 +1143,7 @@ export function issuerTokens(
 						JSON.stringify([session.key, session.subject]),
 						session.subject,
 						session.key,
-						Date.now() + BUDGET_MS,
+						deadline,
 						(...call) => livePerson(session, ...call),
 					),
 					signal,
@@ -1150,6 +1152,7 @@ export function issuerTokens(
 				});
 				if ("refused" in outcome) throw invalid();
 				if ("person" in outcome) return outcome.person;
+				deadline = outcome.askAgain;
 			}
 		},
 		/** A sign-in's code, traded for a session key. The access token in
