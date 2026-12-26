@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { harnessEnv } from "./runner";
 
 /** Optional: gives each task its own copy of a repo and its database, through
  * the `stelos` program (https://github.com/NevrLabs/stellaros). Agents that are
@@ -17,10 +18,18 @@ async function stelos(
 	config: StelosConfig,
 	args: ReadonlyArray<string>,
 	timeout = 0,
+	signal?: AbortSignal,
 ) {
 	try {
 		const { stdout } = await exec(config.command ?? "stelos", [...args], {
 			timeout,
+			signal,
+			// Never our own token: what stelos starts, an agent can look into.
+			env: harnessEnv({
+				env: process.env.STELOS_ROOT
+					? { STELOS_ROOT: process.env.STELOS_ROOT }
+					: {},
+			}),
 			maxBuffer: 16 * 1024 * 1024,
 		});
 		return stdout;
@@ -33,24 +42,39 @@ async function stelos(
 }
 
 /** The task's workspace. The same task gets the same one again, so a retry
- * continues in it. Being stopped half-way is safe: the next call finishes it. */
+ * continues in it. Whatever an earlier attempt left running there is ended
+ * first: the plane gave the task to this attempt, so the old one has lost it.
+ * Being stopped half-way is safe: the next call finishes it. */
 export async function ensureWorkspace(
 	config: StelosConfig,
 	project: string,
 	run: string,
-	timeout: number,
+	signal: AbortSignal,
 ) {
-	const out = await stelos(config, ["ensure", "--", project, run], timeout);
-	return JSON.parse(out) as { path: string; env: Record<string, string> };
+	const out = await stelos(
+		config,
+		["ensure", "--take-over", "--", project, run],
+		300_000,
+		signal,
+	);
+	const ws = JSON.parse(out) as { path: string; env: Record<string, string> };
+	if (typeof ws.path !== "string") throw new Error("stelos named no folder");
+	return ws;
 }
 
 /** Refuses to start on a machine that is not fit for it. */
 export async function checkMachine(config: StelosConfig) {
-	const out = await stelos(config, ["doctor", "--json"]).catch((error) => {
-		// It exits with 1 when something is wrong, and still says what.
-		if (error.stdout) return error.stdout as string;
-		throw new Error(`stelos is configured but does not run: ${error.message}`);
-	});
+	const projects = Object.values(config.projects);
+	const args = projects.flatMap((p) => ["--project", p]);
+	const out = await stelos(config, ["doctor", "--json", ...args]).catch(
+		(error) => {
+			// It exits with 1 when something is wrong, and still says what.
+			if (error.stdout) return error.stdout as string;
+			throw new Error(
+				`stelos is configured but does not run: ${error.message}`,
+			);
+		},
+	);
 	const report = JSON.parse(out) as {
 		ok: boolean;
 		checks: Array<{
@@ -67,4 +91,5 @@ export async function checkMachine(config: StelosConfig) {
 	);
 }
 
-export const sweep = (config: StelosConfig) => stelos(config, ["sweep"]);
+export const sweep = (config: StelosConfig) =>
+	stelos(config, ["sweep"], 600_000);

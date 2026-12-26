@@ -132,20 +132,50 @@ export async function executeClaimed(
 	let harness = config.harnesses[task.agent.harness];
 	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let workspaceError: unknown;
+	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
+	const heartbeat = async () => {
+		const state = await plane
+			.call<{
+				cancelled: boolean;
+				permission?: "granted" | "denied";
+			}>(`tasks/${task.id}/heartbeat`, base)
+			.catch((error) => {
+				// 401: this machine was revoked. 409: the task is no longer ours,
+				// perhaps another attempt has it. Nothing we do counts any more.
+				if (
+					error instanceof PlaneError &&
+					(error.status === 401 || error.status === 409)
+				)
+					return { cancelled: true };
+				throw error;
+			});
+		return state ?? { cancelled: false };
+	};
 	const project = config.stelos?.projects[task.agent.name];
 	if (harness && config.stelos && project) {
+		// It can take longer than a lease: a database may have to recover first.
+		const gone = new AbortController();
+		const beat = setInterval(
+			() =>
+				void heartbeat()
+					// Another attempt may have the task by now: do not end that one.
+					.then((s) => s.cancelled && gone.abort())
+					.catch((e) => log(`heartbeat failed: ${e}`)),
+			heartbeatMs,
+		);
 		try {
 			const ws = await ensureWorkspace(
 				config.stelos,
 				project,
 				`${task.org}/${task.agent.name}/${task.id}`,
-				// No heartbeat runs yet, so be done well before the lease ends.
-				Math.floor(task.leaseMs / 2),
+				gone.signal,
 			);
 			workdir = ws.path;
 			harness = { ...harness, env: { ...harness.env, ...ws.env } };
 		} catch (error) {
 			workspaceError = error;
+		} finally {
+			clearInterval(beat);
 		}
 	}
 	let finish: Finish;
@@ -171,7 +201,8 @@ export async function executeClaimed(
 		const baseline = await snapshotPushState(workdir);
 		const result = await runTask(task, harness, {
 			workdir,
-			heartbeatMs: Math.max(1000, Math.floor(task.leaseMs / 3)),
+			workdirExists: Boolean(project),
+			heartbeatMs,
 			log,
 			onStart: async (nativeSessionId, contextReceipt) => {
 				await plane.call(`tasks/${task.id}/start`, {
@@ -183,20 +214,7 @@ export async function executeClaimed(
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
 			},
-			heartbeat: async () => {
-				const state = await plane
-					.call<{
-						cancelled: boolean;
-						permission?: "granted" | "denied";
-					}>(`tasks/${task.id}/heartbeat`, base)
-					.catch((error) => {
-						// This machine was revoked: nothing it does counts any more.
-						if (error instanceof PlaneError && error.status === 401)
-							return { cancelled: true };
-						throw error;
-					});
-				return state ?? { cancelled: false };
-			},
+			heartbeat,
 			onPermissionRequest: async (request) => {
 				await plane.call(`tasks/${task.id}/permission`, {
 					...base,
@@ -242,9 +260,16 @@ export async function runNode(
 	log(
 		`connected to ${config.server}; harnesses: ${Object.keys(config.harnesses).join(", ")}`,
 	);
-	const clean = () =>
-		stelos && sweep(stelos).catch((e) => log(`clean-up failed: ${e}`));
-	void clean();
+	let sweeping: Promise<unknown> | undefined;
+	const clean = () => {
+		if (!stelos || sweeping) return;
+		sweeping = sweep(stelos)
+			.catch((e) => log(`clean-up failed: ${e}`))
+			.finally(() => {
+				sweeping = undefined;
+			});
+	};
+	clean();
 	const cleaning = setInterval(clean, 3_600_000);
 	const running = new Set<Promise<unknown>>();
 	let backoff = 1000;
@@ -285,6 +310,7 @@ export async function runNode(
 	}
 	clearInterval(cleaning);
 	await Promise.allSettled(running);
+	await sweeping;
 }
 
 if (import.meta.main) {

@@ -41,7 +41,7 @@ The built-in harness names are `hermes`, `goose`, `claude-code`, `codex`,
 Optional. By default an agent starts in an empty folder. With
 [stelos](https://github.com/NevrLabs/stellaros) on the machine it starts in its
 own copy of a repo, dependencies installed, with its own copy of the database
-in `DATABASE_URL`. A copy takes well under a second and no extra space until it changes.
+in `DATABASE_URL`. A copy shares unchanged data with the original; making one took well under a second in our tests.
 
 ```bash
 sudo stelos doctor --fix --size 50   # check the machine and set it up
@@ -54,7 +54,8 @@ Then say in `node.json` which agent works on which project:
 "stelos": { "projects": { "builder": "shop" } }
 ```
 
-- A retry of a task continues in the same copy. An agent that is not listed keeps its empty folder.
+- A retry of a task continues in the same copy, after ending whatever the earlier attempt left running there. An
+  agent that is not listed keeps its empty folder.
 - The daemon does not start if `stelos doctor` finds something that would break this, and says what.
 - Once an hour it cleans up: a copy unused for a day goes to the trash, and is deleted 14 days later.
 - This is no wall: an agent still runs as your user and can reach whatever you can.

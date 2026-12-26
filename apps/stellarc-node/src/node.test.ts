@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,6 +153,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	const claimQueue: (typeof TASK)[] = [];
 	let heartbeatCancelled = false;
 	let revoked = false;
+	let lost = false;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -178,6 +180,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 					case "tasks/t1/finish":
 						return Response.json({ ok: true });
 					case "tasks/t1/heartbeat":
+						if (lost) return new Response("not yours", { status: 409 });
 						return Response.json({ cancelled: heartbeatCancelled });
 					default:
 						return new Response("nope", { status: 404 });
@@ -309,8 +312,86 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			`${s.dir}/ws postgresql://copy\n`,
 		);
 		expect(await Bun.file(join(s.dir, "calls")).text()).toBe(
-			"ensure -- shop acme/byo/t1\n",
+			"ensure --take-over -- shop acme/byo/t1\n",
 		);
+	});
+
+	test("stelos never gets the daemon's token", async () => {
+		const s = await stelos(`env > env; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		process.env.STELLARC_NODE_TOKEN = "leak";
+		try {
+			await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), stelos: s },
+				TASK,
+			);
+		} finally {
+			delete process.env.STELLARC_NODE_TOKEN;
+		}
+		const env = await Bun.file(join(s.dir, "env")).text();
+		expect(env).toContain("PATH=");
+		expect(env).not.toContain("leak");
+	});
+
+	test("the lease is kept while the workspace is prepared", async () => {
+		calls.length = 0;
+		const s = await stelos(`sleep 2.5; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), stelos: s },
+			{ ...TASK, leaseMs: 1500 },
+		);
+		const paths = calls.map((c) => c.path);
+		expect(finish.outcome as string).toBe("completed");
+		expect(
+			paths
+				.slice(0, paths.indexOf("tasks/t1/start"))
+				.filter((p) => p === "tasks/t1/heartbeat").length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	test("a task lost while the workspace is prepared stops that too", async () => {
+		calls.length = 0;
+		lost = true;
+		const s = await stelos("exec sleep 20");
+		const began = Date.now();
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), stelos: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+			expect(finish.failureCode as string).toBe("platform.node_error");
+			expect(Date.now() - began).toBeLessThan(5000);
+			expect(calls.some((c) => c.path === "tasks/t1/start")).toBe(false);
+		} finally {
+			lost = false;
+		}
+	});
+
+	test("a workspace that is gone is not replaced by an empty folder", async () => {
+		const s = await stelos(`echo '{"path":"'$PWD'/gone","env":{}}'`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), stelos: s },
+			TASK,
+		);
+		expect(finish.outcome as string).toBe("failed");
+		expect(existsSync(join(s.dir, "gone"))).toBe(false);
+	});
+
+	test("an attempt that lost its task stops", async () => {
+		lost = true;
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				await config({ fake: FAKE }),
+				{ ...TASK, prompt: "hang", leaseMs: 1500 },
+			);
+			expect(finish.outcome as string).toBe("cancelled");
+		} finally {
+			lost = false;
+		}
 	});
 
 	test("no workspace: the task fails and the agent never starts", async () => {
