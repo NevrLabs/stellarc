@@ -9,6 +9,12 @@ import type {
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
 import { type HarnessSpec, runTask } from "./runner";
+import {
+	checkMachine,
+	ensureWorkspace,
+	type StelosConfig,
+	sweep,
+} from "./stelos";
 
 /** stellarc-node: the bring-your-own-agent runtime. Runs on the agent owner's
  * machine, holds harness binaries + credentials, pulls tasks routed to agents
@@ -20,6 +26,7 @@ export interface NodeConfig {
 	readonly workRoot: string;
 	readonly concurrency: number;
 	readonly harnesses: Readonly<Record<string, HarnessSpec>>;
+	readonly stelos?: StelosConfig;
 }
 
 /** Well-known ACP launchers, used when the node config names a harness without
@@ -48,6 +55,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 		workRoot?: string;
 		concurrency?: number;
 		harnesses: Record<string, Partial<HarnessSpec> | null>;
+		stelos?: StelosConfig;
 	};
 	const token =
 		raw.token ??
@@ -76,6 +84,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 			join(homedir(), ".local", "share", "stellarc-node", "work"),
 		concurrency: raw.concurrency ?? 2,
 		harnesses,
+		stelos: raw.stelos,
 	};
 }
 
@@ -120,8 +129,25 @@ export async function executeClaimed(
 	log: (m: string) => void = () => {},
 ): Promise<Finish> {
 	const base = { attempt: task.attempt };
-	const harness = config.harnesses[task.agent.harness];
-	const workdir = join(config.workRoot, task.org, task.agent.name, task.id);
+	let harness = config.harnesses[task.agent.harness];
+	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
+	let workspaceError: unknown;
+	const project = config.stelos?.projects[task.agent.name];
+	if (harness && config.stelos && project) {
+		try {
+			const ws = await ensureWorkspace(
+				config.stelos,
+				project,
+				`${task.org}/${task.agent.name}/${task.id}`,
+				// No heartbeat runs yet, so be done well before the lease ends.
+				Math.floor(task.leaseMs / 2),
+			);
+			workdir = ws.path;
+			harness = { ...harness, env: { ...harness.env, ...ws.env } };
+		} catch (error) {
+			workspaceError = error;
+		}
+	}
 	let finish: Finish;
 	if (!harness) {
 		finish = {
@@ -129,6 +155,14 @@ export async function executeClaimed(
 			outcome: "failed",
 			failureCode: "platform.harness_unavailable",
 			failureMessage: `harness "${task.agent.harness}" not configured on this node`,
+		};
+	} else if (workspaceError) {
+		// Never fall back to an empty folder: the agent would work on nothing.
+		finish = {
+			...base,
+			outcome: "failed",
+			failureCode: "platform.node_error",
+			failureMessage: `no workspace: ${workspaceError}`.slice(0, 4000),
 		};
 	} else {
 		// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
@@ -199,6 +233,8 @@ export async function runNode(
 ) {
 	const log = options.log ?? (() => {});
 	const plane = new PlaneClient(config.server, config.token);
+	const { stelos } = config;
+	if (stelos) await checkMachine(stelos);
 	await plane.call("hello", {
 		version: options.version ?? "0.1.0",
 		harnesses: Object.keys(config.harnesses),
@@ -206,6 +242,10 @@ export async function runNode(
 	log(
 		`connected to ${config.server}; harnesses: ${Object.keys(config.harnesses).join(", ")}`,
 	);
+	const clean = () =>
+		stelos && sweep(stelos).catch((e) => log(`clean-up failed: ${e}`));
+	void clean();
+	const cleaning = setInterval(clean, 3_600_000);
 	const running = new Set<Promise<unknown>>();
 	let backoff = 1000;
 	while (!options.signal?.aborted) {
@@ -243,6 +283,7 @@ export async function runNode(
 			.finally(() => running.delete(p));
 		running.add(p);
 	}
+	clearInterval(cleaning);
 	await Promise.allSettled(running);
 }
 

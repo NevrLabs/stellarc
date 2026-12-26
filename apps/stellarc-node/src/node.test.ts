@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -271,6 +271,70 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		const outcome = finish.outcome as string;
 		expect(outcome).toBe("failed");
 		expect(failureCode).toBe("platform.harness_unavailable");
+	});
+
+	/** A stand-in for the stelos program; the real one has its own tests. */
+	const stelos = async (script: string) => {
+		const dir = await workRoot();
+		await mkdir(join(dir, "ws"));
+		const command = join(dir, "stelos");
+		await writeFile(
+			command,
+			`#!/bin/sh\ncd ${dir}; echo "$@" >> calls\n${script}`,
+		);
+		await chmod(command, 0o755);
+		return { dir, command, projects: { byo: "shop" } };
+	};
+
+	test("a listed agent works in its stelos workspace, with its database", async () => {
+		const s = await stelos(
+			`echo '{"path":"'$PWD'/ws","env":{"DATABASE_URL":"postgresql://copy"}}'`,
+		);
+		const seen = {
+			command: "sh",
+			args: [
+				"-c",
+				`echo "$PWD $DATABASE_URL" > ${s.dir}/seen; exec "$0" "$@"`,
+				FAKE.command,
+				...FAKE.args,
+			],
+		};
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: seen })), stelos: s },
+			TASK,
+		);
+		expect(finish.outcome as string).toBe("completed");
+		expect(await Bun.file(join(s.dir, "seen")).text()).toBe(
+			`${s.dir}/ws postgresql://copy\n`,
+		);
+		expect(await Bun.file(join(s.dir, "calls")).text()).toBe(
+			"ensure -- shop acme/byo/t1\n",
+		);
+	});
+
+	test("no workspace: the task fails and the agent never starts", async () => {
+		calls.length = 0;
+		const s = await stelos(`echo "only 5% free" >&2; exit 1`);
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), stelos: s },
+			TASK,
+		);
+		expect(finish.failureCode as string).toBe("platform.node_error");
+		expect(finish.failureMessage).toContain("only 5% free");
+		expect(calls.map((c) => c.path)).toEqual(["tasks/t1/finish"]);
+	});
+
+	test("a machine that is not ready takes no work", async () => {
+		calls.length = 0;
+		const s = await stelos(
+			`echo '{"ok":false,"checks":[{"name":"storage","level":"fail","found":"not on btrfs","advice":"do this"}]}'; exit 1`,
+		);
+		await expect(
+			runNode({ ...(await config({ fake: FAKE })), stelos: s }),
+		).rejects.toThrow("storage: not on btrfs -> do this");
+		expect(calls).toEqual([]);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {
