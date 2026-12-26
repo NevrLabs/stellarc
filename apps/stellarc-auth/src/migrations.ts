@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
+import instance from "../migrations/instance.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
 import { run, type Sql } from "./db";
@@ -26,6 +27,8 @@ export const steps: readonly Step[] = [
 	// An older build writes actors that the new CHECK refuses, and does not know
 	// the new table and rights.
 	{ id: "audit-rows", old_code_ok: false, sql: auditRows },
+	// An older build signs tokens without the id, and starts at any address.
+	{ id: "instance", old_code_ok: false, sql: instance },
 ];
 
 const checksum = (step: Step) =>

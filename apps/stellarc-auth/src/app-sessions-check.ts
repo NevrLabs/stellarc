@@ -48,6 +48,7 @@ await check(async () => {
 		subject: string;
 		expires_at: number;
 		sign_out: string;
+		instance: string;
 	};
 	const open = async (client: Client, bearer: string) =>
 		(await (
@@ -154,7 +155,7 @@ await check(async () => {
 			const real = await userToken(kernel, browser);
 			const exp = Math.floor(Date.now() / 1000) + 4;
 			const bearer = await mint(real, { exp, jti: "short-lived" });
-			const { session, expires_at } = await open(kernel, bearer);
+			const { session, expires_at, instance } = await open(kernel, bearer);
 			await Bun.sleep(exp * 1000 - Date.now() + 50);
 			const caller = await machine(kernel);
 			await expect(await decision(caller, bearer, "harbor"), 401);
@@ -164,6 +165,7 @@ await check(async () => {
 				org: "harbor",
 				permissions: [read],
 				expires_at,
+				instance,
 			});
 			// Every refusal the token path has, and the key's own.
 			assert.equal(
@@ -241,7 +243,7 @@ await check(async () => {
 	await scenario(
 		"a-session-lists-only-orgs-with-a-permission-here",
 		async () => {
-			const { session, expires_at } = await open(
+			const { session, expires_at, instance } = await open(
 				kernel,
 				await userToken(kernel, await cookie("sam")),
 			);
@@ -255,6 +257,7 @@ await check(async () => {
 				email: "sam@identity.invalid",
 				orgs: [{ id: "harbor", name: "Harbor" }],
 				expires_at,
+				instance,
 			});
 			const kim = await open(
 				kernel,
@@ -273,21 +276,33 @@ await check(async () => {
 			await userToken(kernel, await cookie("sam")),
 		);
 		const caller = await machine(kernel);
-		const names = async (answer: Response) =>
-			(await json(await expect(answer, 200))).orgs;
+		const [{ id: instance }] = await owner`SELECT id FROM auth_instance`;
+		const other = `inst_${"0".repeat(32)}`;
+		const told = async (answer: Response) => {
+			const { orgs, instance } = await json(await expect(answer, 200));
+			return { orgs, instance };
+		};
 		const ask = () => post(caller, "/v1/decisions/orgs", { session });
 		try {
 			// The last table it reads.
 			const asked = await during(
 				(tx) => tx`LOCK TABLE organization IN ACCESS EXCLUSIVE MODE`,
 				ask,
-				(tx) => tx`UPDATE organization SET name='Port' WHERE id='harbor'`,
+				async (tx) => {
+					await tx`UPDATE organization SET name='Port' WHERE id='harbor'`;
+					await tx`UPDATE auth_instance SET id=${other}`;
+				},
 			);
-			assert.deepEqual(await names(asked), [{ id: "harbor", name: "Harbor" }]);
-			assert.deepEqual(await names(await ask()), [
-				{ id: "harbor", name: "Port" },
-			]);
+			assert.deepEqual(await told(asked), {
+				orgs: [{ id: "harbor", name: "Harbor" }],
+				instance,
+			});
+			assert.deepEqual(await told(await ask()), {
+				orgs: [{ id: "harbor", name: "Port" }],
+				instance: other,
+			});
 		} finally {
+			await owner`UPDATE auth_instance SET id=${instance}`;
 			await owner`UPDATE organization SET name='Harbor' WHERE id='harbor'`;
 		}
 	});

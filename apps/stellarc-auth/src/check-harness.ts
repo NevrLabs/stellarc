@@ -8,7 +8,8 @@ import postgres from "postgres";
 import { z } from "zod";
 import { authApps } from "./apps";
 import { areas } from "./areas";
-import { openDatabase, transaction } from "./db";
+import { openDatabase, run, transaction } from "./db";
+import { assertInstance, signingInstance } from "./instance";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
@@ -288,13 +289,16 @@ export async function auditFaults(db = owner) {
 	}
 	// It comes last in its transaction. PostgreSQL numbers a transaction's
 	// statements, and a row keeps the number of the one that wrote it. A step may
-	// rewrite old audit rows before it is itself written down.
+	// rewrite old audit rows before it is itself written down, and before the
+	// installation gets its id. So an id written after that migration's own row is
+	// not seen here; nothing else runs beside it.
 	for (const { name } of await db`
 		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
 			AND relname NOT IN ('auth_audit', 'auth_audit_head', 'auth_migration') ORDER BY 1`)
 		for (const { kind } of await db`
 			SELECT DISTINCT a.kind FROM auth_audit a JOIN ${db.unsafe(name)} t ON t.xmin = a.xmin
-			WHERE t.cmin::text::bigint > a.cmin::text::bigint`)
+			WHERE t.cmin::text::bigint > a.cmin::text::bigint
+				AND (${name} <> 'auth_instance' OR a.kind LIKE 'instance.%')`)
 			faults.push(`${kind}: ${name} is written after it`);
 	return faults;
 }
@@ -691,6 +695,10 @@ export async function seed() {
 		resources: [],
 		isPlatformOwner: async () => false,
 		effectivePermissions: async () => [],
+		instance: {
+			id: await run(assertInstance(ownerSql, origin)),
+			current: () => signingInstance(ownerPool),
+		},
 		plugins: [fixture],
 	});
 	const now = new Date();

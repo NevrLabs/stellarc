@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { ORG, Refused, roles } from "./area";
 import { audit } from "./audit";
 import { openDatabase, type Sql, transaction } from "./db";
+import { checkOrigin, createInstance } from "./instance";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
@@ -36,7 +37,8 @@ export async function libraryPlan(config: Database) {
 	};
 }
 
-/** Owner-only. In one transaction: runs the missing steps, leaves the runtime
+/** Owner-only. In one transaction: runs the missing steps, gives the database
+ * its id and address or refuses another address than it has, leaves the runtime
  * role the rights that the areas list and nobody else any, and records it. Then
  * provisions the first signing key (the runtime role cannot), bootstraps the
  * first platform owner and pins the platform org. Safe to re-run. */
@@ -53,6 +55,7 @@ export async function migrateAuth(config: {
 	const { origin, sql } = config;
 	// Every input is checked before anything is kept.
 	assertNoOverrides();
+	checkOrigin(origin);
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
@@ -89,6 +92,9 @@ export async function migrateAuth(config: {
 			const { from, to } = yield* applySteps(sql);
 			// Again, for what the steps made: no start would accept it later.
 			yield* assertNoStrangers(sql, true);
+			// The tables alone. Not before the steps: one may drop a table.
+			yield* assertRights(sql);
+			const instance = yield* createInstance(sql, origin);
 			if (from && to && !role)
 				throw new Error(
 					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",
@@ -117,8 +123,6 @@ export async function migrateAuth(config: {
 						"STELLARC_AUTH_RUNTIME_ROLE: a privileged role, or the owner",
 					);
 			}
-			// The tables alone. Not before the steps: one may drop a table.
-			yield* assertRights(sql);
 			if (role) yield* setRights(sql, role);
 			if (to)
 				yield* audit(
@@ -130,6 +134,14 @@ export async function migrateAuth(config: {
 						from,
 						to,
 					},
+				);
+			if (instance)
+				yield* audit(
+					sql,
+					"system:owner-command",
+					"instance.create",
+					"platform",
+					{ instance },
 				);
 		}),
 	);

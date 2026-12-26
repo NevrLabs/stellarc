@@ -11,6 +11,7 @@ import {
 } from "./area";
 import { known } from "./conventions";
 import { SNAPSHOT, transaction } from "./db";
+import { instanceId } from "./instance";
 
 /** What a person may do now, asked by the app that holds their user token or
  * session key. */
@@ -77,6 +78,7 @@ async function decide(
 				permissions:
 					granted.find((entry) => entry.id === org)?.permissions ?? [],
 				expires_at: token ? Math.min(token.exp, ends) : ends,
+				instance: yield* instanceId(sql),
 			};
 		}),
 		SNAPSHOT,
@@ -110,6 +112,7 @@ async function orgs(
 				orgs: yield* sql`
 					SELECT id, name FROM organization WHERE id = ANY(${held}::text[]) ORDER BY name, id`,
 				expires_at: ends,
+				instance: yield* instanceId(sql),
 			};
 		}),
 		SNAPSHOT,

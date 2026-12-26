@@ -4,6 +4,7 @@ import { type Area, json, Refused, unready } from "./area";
 import { audit } from "./audit";
 import { known } from "./conventions";
 import { run, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 
 /** App sessions one App may hold on one browser session. */
 const MAX_PER_SESSION = 10;
@@ -150,6 +151,7 @@ function appSessions(sql: Sql) {
 					const [app] = yield* sql<{ sign_out: string }>`
 						SELECT sign_out FROM auth_app WHERE client_id = ${clientId} AND app_sessions`;
 					if (!app) throw new Refused(403, "app_sessions_off");
+					const instance = yield* instanceId(sql);
 					const [first] = yield* sql`
 						INSERT INTO auth_app_session_token(jti, session_id) VALUES (${token.jti}, ${token.sid})
 						ON CONFLICT (jti) DO NOTHING RETURNING jti`;
@@ -190,6 +192,7 @@ function appSessions(sql: Sql) {
 						subject: token.sub,
 						expires_at: expires,
 						sign_out: String(app.sign_out),
+						instance,
 					};
 				}),
 			);

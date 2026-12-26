@@ -12,6 +12,7 @@ import {
 } from "./area";
 import { areas } from "./areas";
 import { LIMITS, openDatabase, run, type Sql, transaction } from "./db";
+import { assertInstance, checkOrigin, signingInstance } from "./instance";
 import { assertNoOverrides, hashClientSecret, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
@@ -182,17 +183,10 @@ export async function stellarcAuthApp(
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
 	const secret = required(env, "STELLARC_AUTH_SECRET");
 	const databaseUrl = required(env, "STELLARC_AUTH_DATABASE_URL");
-	const url = new URL(origin);
-	const loopback =
-		url.protocol === "http:" &&
-		env.STELLARC_AUTH_LOOPBACK_DEV === "1" &&
-		["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-	if (url.protocol !== "https:" && !loopback)
+	if (checkOrigin(origin).loopback && env.STELLARC_AUTH_LOOPBACK_DEV !== "1")
 		throw new Error(
 			"An HTTPS origin is required; loopback development needs STELLARC_AUTH_LOOPBACK_DEV=1",
 		);
-	if (url.origin !== origin || url.username || url.password)
-		throw new Error("STELLARC_AUTH_ORIGIN must be an exact origin");
 	if (secret.length < 32)
 		throw new Error("STELLARC_AUTH_SECRET must be at least 32 characters");
 	const send = smtp(env, origin);
@@ -230,6 +224,7 @@ export async function stellarcAuthApp(
 		for (const step of later)
 			console.log(`Database has a later step this build can run with: ${step}`);
 		await assertAuthRuntimeDatabase(sql, later.length > 0);
+		const instance = await run(assertInstance(sql, origin));
 		const [pin] = await run(sql`
 			SELECT p.org_id FROM auth_platform p JOIN organization o ON o.id = p.org_id`);
 		if (!pin)
@@ -252,6 +247,7 @@ export async function stellarcAuthApp(
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
 			sessionSeconds: () => sessionSeconds(apps),
+			instance: { id: instance, current: () => signingInstance(pool) },
 			plugins,
 		});
 		await assertSigns(issuer, origin);

@@ -20,10 +20,11 @@ and issuing a token never activates an app in the kernel registry
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
+| `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
 | `src/keys.ts` | An area without routes: the signing keys, and the proof at startup that the service can sign |
 | `src/rights.ts` | Who may do what in the database: a migration sets it and compares, every startup compares again (*Rights*) |
 | `migrations/*.sql`, `src/migrations.ts` | The numbered steps that make the tables, Better Auth's included; their order; running and comparing them |
-| `src/migrate.ts` | Owner-only migrate: the missing steps and the rights in one transaction, then first signing key, first platform owner, platform pin |
+| `src/migrate.ts` | Owner-only migrate: the missing steps and the rights in one transaction, with the installation's id, then first signing key, first platform owner, platform pin |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
 | `src/mail-templates.ts` | What mails say, and their one layout |
 | `src/places.ts` | How many requests are answered at once, by who asks |
@@ -209,6 +210,7 @@ put the rows in, `migrate()`, look at them.
 | Table | Holds |
 |---|---|
 | `auth_migration` | One row per step this database has: its place, id, checksum, whether older builds still work with it |
+| `auth_instance` | One row: the installation's id, `inst_<32 hex>`, and the origin that this database belongs to |
 | `auth_app` | One row per app: id, audience, OAuth client id, manifest, version, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
@@ -221,6 +223,34 @@ put the rows in, `migrate()`, look at them.
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
+
+**The installation's id** tells an app this Stellarc Auth from another one, made by
+another migration, at the same address. The owner migration makes it once, at random, and records `instance.create`;
+a database from before it had one gets it the same way. It is public and proves
+nothing alone. It stays the same after a restore. The runtime role only reads it.
+A copy has the same id, keys and secrets: at the same address, apps cannot tell it from
+the original.
+Should the row ever be lost, put it back before you run a migration, with the id from
+the backup or from `instance.create`: a migration would make a new id, and so another
+installation.
+It is in every access token and in the answers an app relies on, as `instance`, and in
+both discovery documents, as `stellarc_instance`.
+
+**The database belongs to one address**, the `STELLARC_AUTH_ORIGIN` of that migration.
+With another one neither the issuer nor a migration runs, and nothing is changed:
+`This database belongs to <origin>`. So a copy of production does not start as a
+second Auth somewhere else. A database that is in use gets its address in the update
+that adds this, so look at `STELLARC_AUTH_ORIGIN` before that one. No command changes
+it yet. If it was mistyped, correct it as the tables' owner, and run the migration again:
+`UPDATE auth_instance SET origin = '<the right address>'`. No audit row says so. That is
+for a typing mistake only, not for moving an installation or starting a copy.
+
+Tokens and answers say the id that the database has at that moment. Tokens are compared,
+and the documents written, with the id from the start, because anyone can ask for
+that. So when a database is replaced under a running issuer, its answers say so at
+once, and it refuses every new token until it is restarted. Only userinfo does not look
+at the id: Better Auth checks that token itself. It says who somebody is, never what they
+may do, and only while the token's session is in the database.
 
 A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
 and its prefix must equal the app id. `auth`, `platform` and `system` are
@@ -316,8 +346,17 @@ An access token is a JWT signed with EdDSA and published at
 - `azp` and `client_id`: the app's OAuth client.
 - `orgs`: `[{ id, permissions }]` for orgs where the user has at least one
   effective permission. A user without membership gets `[]`.
+- `instance`: the installation's id (*Registry*), in an app's own token too. A token
+  without it, or with another, is refused as any bad token is, except by userinfo
+  (*Registry*). So the tokens from before the update that added it are too. An app
+  gets a new one by itself after the 401. A person's tool gets 403
+  `issuer_decision_denied` from the Gateway until the person signs in again, or until
+  its token expires, an hour later at most.
 
-ID token and userinfo carry identity only, never permissions. Client secrets
+An audience cannot have claims of its own (`auth_no_custom_claims`): the provider would
+put them over these.
+
+ID token and userinfo carry identity only, never permissions or `instance`. Client secrets
 are shown once, at provisioning, and stored HMAC-keyed.
 
 ## Routes
@@ -329,7 +368,7 @@ admin routes.
 
 | Route | Caller |
 |---|---|
-| `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public |
+| `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | public; with `stellarc_instance` |
 | `GET /api/auth/jwks` | public |
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame, a script's request or a page loaded ahead, by `Sec-Fetch-Dest`, `Sec-Fetch-Mode` and `Sec-Purpose` when the browser sends them |
@@ -337,16 +376,16 @@ admin routes.
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
 | `GET /api/auth/oauth2/userinfo` | user access token |
-| `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret }` once |
+| `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret, instance }` once |
 | `GET /v1/apps?limit=&after=` | platform owner → `{ apps, next }`, by app id: 50, or `limit` up to 100. `after` is the `next` of the page before; `null` at the end |
 | `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
 | `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
 | `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }` |
-| `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at }` |
-| `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at }` |
-| `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out }` |
+| `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at, instance }` |
+| `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at, instance }` |
+| `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out, instance }` |
 | `POST /v1/sessions/end` | an app's client credentials token; body `{ session }` → `{ ended: "all" \| "app" \| "already" }` |
 | `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
 | `GET /v1/orgs/:org/agents/:id` | platform owner: the agent if it is active in that org |
@@ -625,11 +664,13 @@ only the tables' owner or whoever runs the server gives them.
 The migration runs the missing steps and sets the rights in **one transaction**: it
 finishes, or nothing has changed. It waits 2 seconds for a lock and then gives
 up; run it again. What it added is recorded as `platform.migrate { from, to }`; a
-second run adds nothing. The signing key and the first owner come after it, each
+second run adds nothing. The installation's id and address are written in the same
+transaction (*Registry*). The signing key and the first owner come after it, each
 safe to repeat. It refuses, naming the step or the tables:
 
 | Refusal | Means |
 |---|---|
+| `This database belongs to ...` | `STELLARC_AUTH_ORIGIN` is not the address this database was made for. At a startup too |
 | `migration_changed` | a step was edited after this database had it |
 | `migration_out_of_order` | the database and this build have different steps in one place |
 | `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
@@ -637,6 +678,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
+| `auth_no_custom_claims ... is violated` | an audience has claims of its own, which this version forbids. See what they are for, then set `"customClaims"` in `"oauthResource"` to `NULL` as the tables' owner |
 | `foreign_objects` | somebody else left a function, operator, trigger or foreign key, or owns the schema `public`. At a startup too. Do not just drop it: find out who made it, and whether it ran |
 | `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
 | `missing_tables` | one of Auth's own is gone. At a startup too |
@@ -654,7 +696,8 @@ rights changed, the build before it says `wrong_rights`: run its own migration f
 
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
-origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), without a
+origin (except loopback with `STELLARC_AUTH_LOOPBACK_DEV=1`), with another origin
+than the database's or on one without an id (*Registry*), without a
 pinned platform org, with half or bad mail settings (*Mail*), or on a database
 role that can create objects, reach the owner role, or do one thing more or less than
 the areas list; nor when anybody else may do anything (*Rights*). So it can never
@@ -683,7 +726,9 @@ during the proof ends it within about 15 seconds.
 see it succeed. The service proves its own half; only that call proves that the
 Gateway reaches these keys and accepts the signature.
 
-Every input is checked, and a bad one leaves nothing behind: the org id, the owner
+Every input is checked, and a bad one leaves nothing behind: the origin, which must
+be exact (`https://auth.example`, no path and no closing slash; `http://` only on
+`localhost`, `127.0.0.1` or `[::1]`), the org id, the owner
 email and password (no line breaks; a browser password field strips them),
 and the runtime role, which must be an existing role that can log in (a group's
 rights are its members'), not `public` or a `pg_` role, and neither itself nor through any

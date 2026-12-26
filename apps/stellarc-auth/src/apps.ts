@@ -14,6 +14,7 @@ import {
 import { audit } from "./audit";
 import { known, page } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 import { orgStore } from "./orgs";
 import { platformStore } from "./platform";
 import { DEFAULTS, settingsStore } from "./settings";
@@ -246,6 +247,7 @@ const appStore = (
 							VALUES (${id()}, ${clientId}, ${target}, now())`;
 						yield* sql`
 							INSERT INTO auth_app(app, audience, client_id) VALUES (${app}, ${target}, ${clientId})`;
+						const instance = yield* instanceId(sql);
 						yield* audit(sql, `user:${owner}`, "app.provision", `app:${app}`, {
 							audience: target,
 							client_id: clientId,
@@ -257,6 +259,7 @@ const appStore = (
 							audience: target,
 							client_id: clientId,
 							client_secret: clientSecret,
+							instance,
 						};
 					}),
 				);

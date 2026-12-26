@@ -9,7 +9,8 @@ import { readActiveAgent } from "./agents";
 import { authApps } from "./apps";
 import { Refused, roles } from "./area";
 import { audit } from "./audit";
-import { openDatabase, type Sql, transaction } from "./db";
+import { openDatabase, run, type Sql, transaction } from "./db";
+import { assertInstance, signingInstance } from "./instance";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 
 const jwt = z.string().min(1).max(4096);
@@ -347,6 +348,10 @@ if (import.meta.main) {
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
+			instance: {
+				id: await run(assertInstance(sql, origin)),
+				current: () => signingInstance(pool),
+			},
 		});
 		const execute = fixtureRunGrants(sql, apps, issuer.verifyAccessToken, {
 			fixture: true,
