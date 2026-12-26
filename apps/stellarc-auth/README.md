@@ -59,8 +59,8 @@ Add two files (three with a table), and edit the list and this README:
      `caller: "person"` means signed in, **not** allowed: the route hands `who`, the
      person and their browser session, to its store call, which asks what they may do,
      first in the transaction of its read or change: a read `requirePlatformOwner` or
-     `requireOrgReader`, a platform owner's change `ownerWithLocks`, a change to who is in
-     an org `actingMember`. It gets the whole
+     `requireOrgReader`, a platform owner's change `ownerWithLocks`, a member's change in
+     their org `actingMember`. It gets the whole
      `body` or `query` and checks it after that (*Conventions*). `about` names the
      subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
@@ -134,10 +134,12 @@ is taken away while the call waits for `lock`. Take the lock first and read in
 the next statement: what was read before the wait is old. So a change stays in the
 usual isolation: under repeatable read the lock's own statement fixes what is seen.
 
-**Every change by a platform owner goes through `ownerWithLocks`** (`src/orgs.ts`). It
+**Every change that only a platform owner may make goes through `ownerWithLocks`** (`src/orgs.ts`). It
 asks for their session, ban and role, in one statement; takes the locks; and asks again.
-Asked first, so that a stranger never waits. `actingMember` (`src/members.ts`) does the
-same for whoever runs an org, with that org's lock alone. `src/routes-check.ts` takes their
+Asked first, so that a stranger never waits. `actingMember` does the
+same for whoever runs an org, with that org's lock alone. A change that both may make, as a
+new name for an org, goes through `ownerOrAdmin`, also there: somebody can be both, and what
+they still are after the wait is enough, if the lock for that is held. `src/routes-check.ts` takes their
 right away while each changing route waits: demoted, removed, banned, signed out. Add yours
 to its `changes`. Whoever signs out, is banned or runs out of time in the moment between
 the second question and the commit still gets that one change: it counts as made before.
@@ -249,6 +251,7 @@ put the rows in, `migrate()`, look at them.
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role` | The roles of each org: key, the name that people read, who made it. `admin`, `auditor`, `member` and `owner` are in every org, also without a row (*Roles*) |
 | `auth_role_grant` | What a role grants in an org, gone with the role |
+| `organization` | Better Auth's: the orgs. Id, name and when it was made; `slug` is the id again, because Better Auth wants one. The runtime role adds rows and changes `name`, nothing else (*Organizations*) |
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
@@ -423,6 +426,10 @@ admin routes.
 | `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
 | `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
+| `POST /v1/orgs` | platform owner: `{ name }` → 201 `{ id, name, created_at, etag }` (*Organizations*) |
+| `GET /v1/orgs?limit=&after=` | platform owner → `{ orgs: [{ id, name, created_at, etag }], next }`, by id, in pages as `GET /v1/apps` |
+| `GET /v1/orgs/:org` | owner or admin of the org, or platform owner → the org |
+| `PATCH /v1/orgs/:org` | owner or admin of the org, or platform owner: `{ name }`, `If-Match` → the org |
 | `GET /v1/orgs/:org/ceiling` | platform owner → `{ org, permissions, etag }` |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }`, `If-Match` → the same, and `takes_effect: [{ role, permission }]` (*Roles*) |
 | `GET /v1/orgs/:org/roles?limit=&after=` | owner or admin of the org, or platform owner → `{ roles: [{ role, name, builtin, permissions, outside_ceiling, people, agents, etag }], next }`, by role key, in pages as `GET /v1/apps` |
@@ -604,6 +611,28 @@ between, the answer is 503 and the mail is sent but not recorded.
 Mail has no images, links or tracking of its own. Turn click and open tracking off
 at the mail provider too: it rewrites links.
 
+## Organizations
+
+A platform owner makes an org, and only its name is asked for. Its id is 32 lowercase hex
+digits, chosen here. It never changes, and every other store accepts it as an org's id.
+
+- **Nobody is in a new org**, whoever made it neither, and nothing says who should be: a body
+  with an `owner` is 400 `unknown_field`. Its built-in roles are there (*Roles*), it has no
+  ceiling, so nobody may do anything in it. A ceiling and roles that a platform owner sets
+  there work at once.
+- **`name`** follows the rule for a role's name (*Roles*), else 400 `invalid_name`. Two orgs may
+  have the same one. It is for people: nothing is decided by it. `/v1/decisions/orgs`
+  says the new one with the next answer.
+- **Renaming** is for its owners and admins and for platform owners, the platform's own org
+  included. It changes the name and nothing else. The audit rows, `org.create` and
+  `org.rename`, hold neither name.
+- Who may not see an org gets 403 `org_admin_required`, the same for one that is not there. Only a
+  platform owner is told 404 `unknown_org`.
+
+The platform's own org comes from the owner migration, under the id it is given. A new one is
+of `a-z`, `0-9` and `-`, not `-` first, at most 64 characters, so that every store accepts
+it. A database whose platform org was pinned with another id keeps it.
+
 ## Roles
 
 A role belongs to one org: a key (`[a-z][a-z0-9_-]{0,63}`), which never changes, a
@@ -643,7 +672,17 @@ is, grants nothing, as before, and is not in the list.
 An org runs itself: its owners and admins say who holds which role there, and who has to
 go. A platform owner sees the list of every org and changes it only where they are owner
 or admin. In the platform org the same rules hold: its owners are the platform's, so only
-they make another one, and its `admin` is no platform owner. Nothing adds anybody yet.
+they make another one, and its `admin` is no platform owner.
+
+Nothing adds anybody yet. So a new org has no members, and until there are invitations its
+first owner takes the database, as the tables' owner:
+
+```sql
+INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+VALUES (gen_random_uuid(), '<org id>', '<user id>', 'owner', now());
+```
+
+No audit row says so.
 
 One function, `mayChangeRoles` in `src/members.ts`, says who may change what of whom.
 Whatever will write `member.role` calls it, under the org's lock. In this order:
@@ -884,10 +923,11 @@ first platform owner, and only the first: in one transaction under a bootstrap
 lock, the platform pin, the platform org if missing, a new user, a password
 credential hashed by Better Auth (read from stdin, 12 to 128 characters,
 never from the environment) and an `owner` membership recorded as
-`owner.bootstrap`. It is refused with nothing written when another org is
-pinned (`platform_org_pinned`), when the org already has an owner with
-another email (`platform_owner_exists`) or when the email is an existing
-user (`user_exists`); the owner's own email again changes nothing. There is
+`owner.bootstrap`. When another org is pinned (`platform_org_pinned`) the whole
+migration is refused with nothing written. When the org already has an owner with
+another email (`platform_owner_exists`) or the email is an existing user
+(`user_exists`), nothing of the bootstrap is written, but the migration's steps and
+rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
 Stop every issuer for every owner migration: it locks tables that requests read, and
@@ -907,7 +947,8 @@ A database made before there was a record of steps is refused
 ## Not built
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
-page, adding or inviting a member, sign-out without an app, refresh tokens and standard sign-out for outside
+page, adding or inviting a member, a new org's first owner included, suspending or deleting
+an org, sign-out without an app, refresh tokens and standard sign-out for outside
 apps, creating users other than the first owner, account recovery, MFA and
 passkeys. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection

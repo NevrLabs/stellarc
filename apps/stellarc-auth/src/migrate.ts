@@ -11,6 +11,10 @@ import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { signInEmail } from "./sign-in";
 
+/** What every store that files something under an org's id accepts. Every org that
+ * is made from now on has such an id. */
+const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
 type Database = { origin: string; secret: string; database: Pool };
 const ownerIssuer = ({ origin, secret, database }: Database) =>
 	stellarcIssuer({
@@ -95,6 +99,17 @@ export async function migrateAuth(config: {
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
 			const instance = yield* createInstance(sql, origin);
+			if (org) {
+				// Here too, so that the wrong org leaves the rights as they are.
+				const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
+				if (pin && pin.org_id !== org)
+					throw new Refused(409, "platform_org_pinned");
+				// One that was pinned before there was this rule stays: ids never change.
+				if (!pin && !NEW_ORG.test(org))
+					throw new Error(
+						"STELLARC_AUTH_PLATFORM_ORG: a new platform org has an id of a-z, 0-9 and -, not - first, and at most 64 characters",
+					);
+			}
 			if (from && to && !role)
 				throw new Error(
 					"STELLARC_AUTH_RUNTIME_ROLE required: new steps change what it may do",
