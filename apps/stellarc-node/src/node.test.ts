@@ -147,6 +147,22 @@ describe("runTask (fake ACP agent)", () => {
 	});
 });
 
+test("a run cancelled before its prompt never gets it", async () => {
+	const items: Array<{ body: unknown }> = [];
+	const out = await runTask(TASK, FAKE, {
+		workdir: await workRoot(),
+		heartbeatMs: 50,
+		onStart: () => Bun.sleep(400),
+		onItems: async (batch) => {
+			items.push(...batch);
+		},
+		heartbeat: async () => ({ cancelled: true }),
+		onPermissionRequest: async () => {},
+	});
+	expect(out.outcome as string).toBe("cancelled");
+	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
+});
+
 describe("node ↔ plane protocol (fake plane)", () => {
 	// biome-ignore lint/suspicious/noExplicitAny: wire bodies in test doubles
 	const calls: Array<{ path: string; body: any }> = [];
@@ -154,6 +170,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	let heartbeatCancelled = false;
 	let revoked = false;
 	let lost = false;
+	let slow = 0;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -180,6 +197,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 					case "tasks/t1/finish":
 						return Response.json({ ok: true });
 					case "tasks/t1/heartbeat":
+						await Bun.sleep(slow);
+						calls.push({ path: "answered", body });
 						if (lost) return new Response("not yours", { status: 409 });
 						return Response.json({ cancelled: heartbeatCancelled });
 					default:
@@ -312,7 +331,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			`${s.dir}/ws postgresql://copy\n`,
 		);
 		expect(await Bun.file(join(s.dir, "calls")).text()).toBe(
-			"ensure --take-over -- shop acme/byo/t1\n",
+			"ensure --attempt 1 -- shop acme/byo/t1\n",
 		);
 	});
 
@@ -348,6 +367,26 @@ describe("node ↔ plane protocol (fake plane)", () => {
 				.slice(0, paths.indexOf("tasks/t1/start"))
 				.filter((p) => p === "tasks/t1/heartbeat").length,
 		).toBeGreaterThanOrEqual(2);
+	});
+
+	test("no heartbeat from the preparation is left when the run starts", async () => {
+		calls.length = 0;
+		slow = 800;
+		const s = await stelos(`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		try {
+			await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: FAKE })), stelos: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+		} finally {
+			slow = 0;
+		}
+		const paths = calls.map((c) => c.path);
+		expect(paths.slice(0, paths.indexOf("tasks/t1/start"))).toEqual([
+			"tasks/t1/heartbeat",
+			"answered",
+		]);
 	});
 
 	test("a task lost while the workspace is prepared stops that too", async () => {

@@ -680,10 +680,8 @@ export async function runTask(
 			recorded.push(task.prompt);
 			folder.userPrompt(recorded.join("\n\n---\n\n"));
 			const text = seed.join("\n\n---\n\n");
-			if (cancelled)
-				await agent.notify(acp.AGENT_METHODS.session_cancel, {
-					sessionId: session.sessionId,
-				});
+			// Before the prompt there is nothing to cancel, so just do not send it.
+			if (cancelled) return { outcome: "cancelled", stopReason: "cancelled" };
 			const res = await agent.request(acp.AGENT_METHODS.session_prompt, {
 				sessionId: session.sessionId,
 				prompt: [{ type: "text", text }],

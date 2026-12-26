@@ -44,16 +44,18 @@ async function stelos(
 /** The task's workspace. The same task gets the same one again, so a retry
  * continues in it. Whatever an earlier attempt left running there is ended
  * first: the plane gave the task to this attempt, so the old one has lost it.
+ * An old attempt that comes late is refused.
  * Being stopped half-way is safe: the next call finishes it. */
 export async function ensureWorkspace(
 	config: StelosConfig,
 	project: string,
 	run: string,
+	attempt: number,
 	signal: AbortSignal,
 ) {
 	const out = await stelos(
 		config,
-		["ensure", "--take-over", "--", project, run],
+		["ensure", "--attempt", String(attempt), "--", project, run],
 		300_000,
 		signal,
 	);

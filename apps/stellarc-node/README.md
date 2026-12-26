@@ -39,7 +39,7 @@ The built-in harness names are `hermes`, `goose`, `claude-code`, `codex`,
 ## A copy of the repo and its database for every task
 
 Optional. By default an agent starts in an empty folder. With
-[stelos](https://github.com/NevrLabs/stellaros) on the machine it starts in its
+[stelos](https://github.com/NevrLabs/stellaros) (not public yet) on the machine it starts in its
 own copy of a repo, dependencies installed, with its own copy of the database
 in `DATABASE_URL`. A copy shares unchanged data with the original; making one took well under a second in our tests.
 

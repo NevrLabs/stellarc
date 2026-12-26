@@ -138,7 +138,7 @@ export async function executeClaimed(
 			.call<{
 				cancelled: boolean;
 				permission?: "granted" | "denied";
-			}>(`tasks/${task.id}/heartbeat`, base)
+			}>(`tasks/${task.id}/heartbeat`, base, AbortSignal.timeout(task.leaseMs))
 			.catch((error) => {
 				// 401: this machine was revoked. 409: the task is no longer ours,
 				// perhaps another attempt has it. Nothing we do counts any more.
@@ -155,19 +155,22 @@ export async function executeClaimed(
 	if (harness && config.stelos && project) {
 		// It can take longer than a lease: a database may have to recover first.
 		const gone = new AbortController();
-		const beat = setInterval(
-			() =>
-				void heartbeat()
-					// Another attempt may have the task by now: do not end that one.
-					.then((s) => s.cancelled && gone.abort())
-					.catch((e) => log(`heartbeat failed: ${e}`)),
-			heartbeatMs,
-		);
+		let beating: Promise<unknown> | undefined;
+		const beat = setInterval(() => {
+			beating ??= heartbeat()
+				// Another attempt has the task: stop preparing for this one.
+				.then((s) => s.cancelled && gone.abort())
+				.catch((e) => log(`heartbeat failed: ${e}`))
+				.finally(() => {
+					beating = undefined;
+				});
+		}, heartbeatMs);
 		try {
 			const ws = await ensureWorkspace(
 				config.stelos,
 				project,
 				`${task.org}/${task.agent.name}/${task.id}`,
+				task.attempt,
 				gone.signal,
 			);
 			workdir = ws.path;
@@ -176,6 +179,8 @@ export async function executeClaimed(
 			workspaceError = error;
 		} finally {
 			clearInterval(beat);
+			// One that is still on its way could swallow a permission meant for the run.
+			await beating;
 		}
 	}
 	let finish: Finish;
