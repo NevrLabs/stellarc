@@ -72,8 +72,8 @@ Add two files (three with a table), and edit the list and this README:
 
 | Topic | Rule |
 |---|---|
-| Path and fields | `/v1/<plural>`, `/v1/orgs/:org/<plural>[/:id]`; an action is `POST .../:id/<verb>`. `snake_case`; times in ISO 8601 |
-| Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only a body that is not JSON, broken, too large, too slow or no object is refused before that |
+| Path and fields | `/v1/<plural>`, `/v1/orgs/:org/<plural>[/:id]`; an action is `POST .../:id/<verb>`. `snake_case`; times in ISO 8601, but for `expires_at`, in seconds as in a token |
+| Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only a body that is not JSON, broken, too large, too slow or no object, or one request too many at once, is refused before that |
 | List | `page(query)`: `limit`, 1 to 100 and 50 without one (400 `invalid_limit`), and `after`, the `next` of the page before (400 `invalid_cursor`). The answer is `{ "<plural>": [...], "next": "..." }`, `null` at the end. Sorted by a unique key, compared under the collation it is sorted under. No offset and no totals |
 | Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one, but for the mail test, which refuses one that names anything. So **update this service before a caller that sends a new field, and roll it back after that caller**: an older one answers 400, which an app takes for a failing issuer, for everyone |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
@@ -84,7 +84,8 @@ without a line: `Origin`, `Sec-Fetch-Site`, no credential, someone who owns noth
 an app on another app's path, unknown names, and other spellings of its path. A route that is rightly different is
 named there with the reason. Add what is new about yours: a kind of id that is
 really there (`there`), and a field or parameter with a wrong value (`wrongFields`,
-`wrongQueries`).
+`wrongQueries`). It cannot see that an app's route forgets a scope: prove that in
+your own check.
 
 A store function asks the database through `src/db.ts`. A statement is an Effect:
 nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
