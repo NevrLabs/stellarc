@@ -337,6 +337,12 @@ await check(async () => {
 			"a\u2028b",
 			"crew\u200b",
 			"\u202ewerc",
+			"a\u2066b",
+			"a\u061cb",
+			"\u3164",
+			"crew\u034f",
+			"\u200d",
+			"\ufe0f \u200c",
 			"\ud83d",
 			"n".repeat(65),
 			null,
@@ -354,7 +360,7 @@ await check(async () => {
 			"🦉".repeat(64),
 			"n",
 			"Grüße, Team 7 (night)",
-			"می\u200cخواهم 👩\u200d🚀",
+			"می\u200cخواهم 👩\u200d🚀 ❤\ufe0f",
 		])
 			assert.equal(
 				(

@@ -26,11 +26,12 @@ import { ownerWithOrgLock } from "./orgs";
 const BUILTIN: readonly string[] = ["admin", "auditor", "member", "owner"];
 /** The most roles of its own that an organization may have. */
 const MAX_ROLES = 128;
-/** What people read: no control characters or line breaks, nothing that is not
- * seen or turns the text around, no half of a character, and no space at either
- * end. The two joiners stay: some scripts and emoji are not written without. */
+/** What people read: something to see, no control characters or line breaks,
+ * nothing that Unicode says is not shown (DI; what turns the text around is in
+ * it), no half of a character, and no space at either end. Two joiners and the mark that
+ * makes an emoji one stay: some scripts and emoji are not written without. */
 const NAME =
-	/^(?!\s)(?:[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|[\u200C\u200D]){1,64}(?<!\s)$/u;
+	/^(?=.*[\p{L}\p{N}\p{P}\p{S}])(?!\s)(?:[^\p{Cc}\p{Cs}\p{DI}\p{Zl}\p{Zp}]|\u200C|\u200D|\uFE0F){1,64}(?<!\s)$/u;
 
 /** Which roles an organization has, and what each one grants there. */
 export const area: Area = {

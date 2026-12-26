@@ -561,8 +561,10 @@ holds keys. Only a platform owner reads or changes roles and ceilings.
 - **`admin`, `auditor`, `member` and `owner` are built in.** Every org has them. They
   grant nothing until a platform owner says so, can't be deleted, and `name` for one is
   400 `builtin_role`.
-- **`name`** has 1 to 64 characters, no control characters or line breaks, none that are
-  invisible or turn the text around, and no space at either end, else 400 `invalid_name`. Without one a new role is called as its key, and another one
+- **`name`** has 1 to 64 characters and something to see, no control characters or line
+  breaks, none that Unicode says are not shown or that turn the text around (but for the
+  joiners that some scripts and emoji need), and no space at either end, else 400
+  `invalid_name`. Names need not differ; the key says which role it is. Without one a new role is called as its key, and another one
   keeps its name. The audit row says `renamed`, never the name.
 - **A grant names a permission that an app has**, else 409 `unknown_permission` with
   the list: once an app registered it, somebody would have it without anyone deciding
