@@ -98,8 +98,8 @@ type Member = {
 	/** What they hold: each name once, sorted. */
 	held: readonly string[];
 	banned: boolean;
-	/** Whether the org has an owner beside them who is not banned. Only asked
-	 * when they are one themselves. */
+	/** Whether the org has an owner beside them who can sign in. Only asked when
+	 * they are one themselves. */
 	anotherOwner: boolean;
 };
 
@@ -158,7 +158,9 @@ export function mayChangeRoles(
 	// Who has too many can still get rid of some.
 	if (next.length > MAX_HELD && next.length >= held.length)
 		throw new Refused(409, "too_many_roles", { max: MAX_HELD });
-	return next.length ? next : ["member"];
+	// Maybe none. Not `member` then: that is a role like others, and may grant more
+	// than what was taken.
+	return next;
 }
 
 /** What a change of roles asks for, or a refusal. It may take any name: one that
@@ -229,7 +231,9 @@ const memberOf = Effect.fnUntraced(function* (
 		held,
 		banned: isBanned(row),
 		anotherOwner: others.some(
-			(other) => roles(other.role).includes("owner") && !isBanned(other),
+			// Nor one whose ban has ended: they can't sign in until it is lifted
+			// (`sign-in.ts`).
+			(other) => roles(other.role).includes("owner") && !other.banned,
 		),
 	};
 	return member;

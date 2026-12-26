@@ -181,7 +181,7 @@ that both add a step conflict on that line, which is wanted: the second goes las
    in every database, which then refuses the build.
 2. Literals only, no constants from the code: a step means the same in a year.
 3. Add; do not remove. `old_code_ok: true` promises that **every** build since the
-   last `false` step still works on the result, not only the one before. So a drop
+   last `false` step still works on the result, alone, not only the one before. So a drop
    or a rename is `false`, unless none of those builds uses what goes away.
 4. A step that meets bad rows refuses and names them, or repairs them with an
    audit row. It never guesses.
@@ -625,16 +625,17 @@ Whatever will write `member.role` calls it, under the org's lock. In this order:
 | The caller is an owner or admin of this org. The answer is the same for an org that is not there | 403 `org_admin_required` |
 | Only an owner gives or takes `owner`, `admin` and `auditor`, and changes or removes whoever holds one. Dropping one's own is free | 403 `org_owner_required` |
 | Nobody gives themselves a role, owners included | 403 `own_role` |
-| An org that has an owner who is not banned keeps one. For leaving too | 409 `last_owner` |
+| An org that has an owner who is not banned keeps one who can sign in: one whose ban has ended can't, until it is lifted in the database. For leaving too | 409 `last_owner` |
 | What is given is a role of the org | 409 `unknown_role`, with those that are not |
 | A banned person gets nothing new. Taking from them works, and so does removing them | 409 `user_banned` |
-| Nobody holds more than 50 names. A change that leaves fewer than before always works | 409 `too_many_roles` |
+| No change leaves more than 50 names, unless they are fewer than before | 409 `too_many_roles` |
 
 - `add` and `remove` have at most 50 names each. The same name in both, or neither list,
   is 400 `invalid_roles`. `add` takes role keys (400 `invalid_role`). `remove` takes any text,
   because `member.role` may hold a name that is no role, from before there were rules. One
   that is not held changes nothing.
-- Who has no role left is a `member`. Names are written once each, sorted. One that is no
+- Who has no role left is still a member, and may do nothing. They do not get the role
+  `member` instead: it may grant something. Names are written once each, sorted. One that is no
   role stays as it is until somebody takes it; the audit row counts those
   (`previous_unnamed`) and does not write them, because somebody typed them.
 - Nobody removes themselves (403 `own_membership`): that is leaving. Leaving an org that one
@@ -644,7 +645,8 @@ Whatever will write `member.role` calls it, under the org's lock. In this order:
 
 **How soon it counts.** The next live decision knows of a role that was given or taken, or
 of a person who is gone (`not_a_member`), and `/v1/decisions/orgs` leaves that org out. The
-Gateway may use an answer for up to 60 seconds more. A token's `orgs` stays as it was until
+Gateway and the server may use an answer for up to 60 seconds after it arrived, and what
+they let through before is not called back (ADR 0018, §10). A token's `orgs` stays as it was until
 the token expires, which is why it is no authority. Nobody is signed out: they may be in
 other orgs.
 
@@ -857,8 +859,11 @@ another email (`platform_owner_exists`) or when the email is an existing
 user (`user_exists`); the owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
-Stop the issuer for every owner migration: it locks tables that requests read, and
-in another order than some of them do, so either could be aborted.
+Stop every issuer for every owner migration: it locks tables that requests read, and
+in another order than some of them do, so either could be aborted. Then start the new
+build alone, and stop it before you go back. `old_code_ok` never means that two builds
+may run at once: an older one does not take every lock that a newer one relies on, so a
+change that waits in it can go through after its owner was demoted in the newer one.
 
 Changes to one org run one at a time. Whoever waits holds one of the issuer's four
 connections, for 2 seconds at most for each lock, so four of them hold up live decisions

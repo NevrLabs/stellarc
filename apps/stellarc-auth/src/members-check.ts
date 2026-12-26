@@ -263,10 +263,7 @@ await check(async () => {
 		);
 		assert.equal(reason({ ...other, unknown: [] }), "admin");
 		// Nobody is protected as the last owner by being banned.
-		assert.equal(
-			reason({ ...boss, banned: true, add: [], unknown: [] }),
-			"member",
-		);
+		assert.equal(reason({ ...boss, banned: true, add: [], unknown: [] }), "");
 	});
 
 	await scenario("the-list-is-for-who-runs-the-org", async () => {
@@ -488,13 +485,28 @@ await check(async () => {
 			await refuses(remove(by, by), 403, "own_membership");
 		}
 		assert.deepEqual(
+			(await answer(await change("olga", "olga", { remove: ["owner"] }))).roles,
+			[],
+		);
+		// Nor by dropping what they hold, when `member` grants something.
+		await setRoleGrants("owner-user", "acme", "member", [stream]);
+		const bearer = await userToken(gateway, await cookie("adam"));
+		assert.deepEqual(
 			(await answer(await change("adam", "adam", { remove: ["admin"] }))).roles,
-			["member"],
+			[],
 		);
 		assert.deepEqual(
-			(await answer(await change("olga", "olga", { remove: ["owner"] }))).roles,
-			["member"],
+			(await answer(await decision(gatewayToken, bearer, "acme"))).permissions,
+			[],
+			"still a member, who may nothing",
 		);
+		await setRoleGrants("owner-user", "acme", "member", []);
+		await refuses(
+			change("adam", "adam", { add: ["crew"] }),
+			403,
+			"org_admin_required",
+		);
+		assert.deepEqual(await answer(await leave("adam")), { left: "acme" });
 		await reset();
 	});
 
@@ -515,8 +527,10 @@ await check(async () => {
 		await reset();
 		await owner`UPDATE "user" SET banned=true WHERE id='odin'`;
 		await alone("beside one who is banned");
-		// Whose ban has ended counts, and a name that is padded.
 		await owner`UPDATE "user" SET "banExpires"=now() - interval '1 minute' WHERE id='odin'`;
+		await alone("beside one who can't sign in, though their ban has ended");
+		// A name that is padded counts.
+		await owner`UPDATE "user" SET banned=false, "banExpires"=null WHERE id='odin'`;
 		await owner`UPDATE member SET role='crew,\t owner ' WHERE "userId"='odin'`;
 		assert.deepEqual(await answer(await leave("olga")), { left: "acme" });
 		await reset();
@@ -609,37 +623,40 @@ await check(async () => {
 		await reset();
 	});
 
-	await scenario("nobody-is-left-without-a-role-or-with-too-many", async () => {
-		await answer(await change("adam", "pete", { remove: ["crew"] }));
-		assert.equal(await held("pete"), "member");
-		await answer(await change("adam", "pete", { remove: ["member"] }));
-		assert.equal(await held("pete"), "member");
-		const some = (n: number) =>
-			Array.from({ length: n }, (_, i) => `Name ${i}`).join();
-		await reset({ pete: some(50) });
-		await refuses(
-			change("adam", "pete", { add: ["crew"] }),
-			409,
-			"too_many_roles",
-		);
-		await answer(
-			await change("adam", "pete", { add: ["crew"], remove: ["Name 0"] }),
-		);
-		await reset({ pete: some(60) });
-		await refuses(
-			change("adam", "pete", { add: ["crew"], remove: ["Name 0"] }),
-			409,
-			"too_many_roles",
-		);
-		await answer(await change("adam", "pete", { remove: ["Name 0"] }));
-		await answer(
-			await change("adam", "pete", {
-				add: ["crew"],
-				remove: ["Name 1", "Name 2"],
-			}),
-		);
-		await reset();
-	});
+	await scenario(
+		"who-loses-every-role-has-none-and-nobody-too-many",
+		async () => {
+			await answer(await change("adam", "pete", { remove: ["crew"] }));
+			assert.equal(await held("pete"), "");
+			await answer(await change("adam", "pete", { add: ["crew"] }));
+			assert.equal(await held("pete"), "crew");
+			const some = (n: number) =>
+				Array.from({ length: n }, (_, i) => `Name ${i}`).join();
+			await reset({ pete: some(50) });
+			await refuses(
+				change("adam", "pete", { add: ["crew"] }),
+				409,
+				"too_many_roles",
+			);
+			await answer(
+				await change("adam", "pete", { add: ["crew"], remove: ["Name 0"] }),
+			);
+			await reset({ pete: some(60) });
+			await refuses(
+				change("adam", "pete", { add: ["crew"], remove: ["Name 0"] }),
+				409,
+				"too_many_roles",
+			);
+			await answer(await change("adam", "pete", { remove: ["Name 0"] }));
+			await answer(
+				await change("adam", "pete", {
+					add: ["crew"],
+					remove: ["Name 1", "Name 2"],
+				}),
+			);
+			await reset();
+		},
+	);
 
 	await scenario("who-is-banned-only-loses", async () => {
 		await owner`UPDATE "user" SET banned=true WHERE id IN ('pete', 'alice')`;
@@ -652,7 +669,7 @@ await check(async () => {
 			await change("olga", "pete", { add: ["crew"], remove: ["viewer"] }),
 		);
 		await answer(await change("olga", "pete", { remove: ["crew"] }));
-		assert.equal(await held("pete"), "member");
+		assert.equal(await held("pete"), "");
 		await answer(await remove("adam", "alice"));
 		await reset();
 	});

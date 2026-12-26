@@ -33,7 +33,8 @@ export const steps: readonly Step[] = [
 	{ id: "instance", old_code_ok: false, sql: instance },
 	// An older build gives agents names that are no role.
 	{ id: "roles", old_code_ok: false, sql: roles },
-	// An older build only reads members, each of whom now has one row at most.
+	// An older build only reads members, each of whom now has one row at most. For
+	// going back, not for both at once: it does not take the platform org's lock.
 	{ id: "members", old_code_ok: true, sql: members },
 ];
 

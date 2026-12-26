@@ -1005,7 +1005,7 @@ await check(async () => {
 				assert.equal(
 					await lockWaiters(2),
 					2,
-					"both disables wait on the agent row",
+					"one disable waits on the agent row, the other on the org's lock",
 				);
 			});
 			const done = await Promise.all(raced);
