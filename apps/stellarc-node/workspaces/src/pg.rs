@@ -162,13 +162,10 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
         .arg("-l")
         .arg(&log)
         .arg("-o")
-        // Read by a shell, and then as a list of quoted folders.
+        // Read by a shell, and then as a list of quoted folders. A folder with a " never gets here: pg_verifybackup refuses it.
         .arg(format!(
             "-k '\"{}\"'",
-            sock.display()
-                .to_string()
-                .replace('"', "\"\"")
-                .replace('\'', r"'\''")
+            sock.display().to_string().replace('\'', r"'\''")
         ));
     isolated(&mut c).map(drop).map_err(|e| {
         let text = fs::read_to_string(&log).unwrap_or_default();

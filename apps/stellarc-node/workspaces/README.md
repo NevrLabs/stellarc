@@ -24,7 +24,8 @@ Its own files are in `~/.local/share/stellarc-node/workspaces`. If that is on XF
 faster. Else they go into the btrfs folder.
 
 The btrfs folder gets a small marker file, `.stellarc-workspaces.json`. Without it, for example when the disk is not
-mounted, everything stops and nothing is written. If the folder moves, name it again with `check --volume`.
+mounted, everything stops and nothing is written. So mount the disk before you name the folder for the first time. If
+the folder moves, name it again with `check --volume`.
 
 ### Network
 

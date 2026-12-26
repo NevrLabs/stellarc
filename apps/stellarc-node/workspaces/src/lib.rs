@@ -240,9 +240,10 @@ impl Workspaces {
                 write(&ours, &known)?;
             } else if known != theirs {
                 return err(format!(
-                    "the copies are already in another folder, last seen at {}. {} is not that one",
+                    "the copies are already in another folder, last seen at {}. {} is not that one. Only if those copies are gone for good, or there never were any: delete {} and try again",
                     fs::read_link(&link).unwrap_or_default().display(),
-                    v.display()
+                    v.display(),
+                    ours.display()
                 ));
             }
             // It may have moved.
