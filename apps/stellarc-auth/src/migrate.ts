@@ -99,10 +99,13 @@ export async function migrateAuth(config: {
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
 			const instance = yield* createInstance(sql, origin);
-			if (org && !NEW_ORG.test(org)) {
+			if (org) {
+				// Here too, so that the wrong org leaves the rights as they are.
+				const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
+				if (pin && pin.org_id !== org)
+					throw new Refused(409, "platform_org_pinned");
 				// One that was pinned before there was this rule stays: ids never change.
-				const [pinned] = yield* sql`SELECT 1 FROM auth_platform`;
-				if (!pinned)
+				if (!pin && !NEW_ORG.test(org))
 					throw new Error(
 						"STELLARC_AUTH_PLATFORM_ORG: a new platform org has an id of a-z, 0-9 and -, not - first, and at most 64 characters",
 					);

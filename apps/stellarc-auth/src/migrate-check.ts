@@ -293,8 +293,15 @@ await check(async () => {
 					(await older`SELECT name FROM organization WHERE id=${id}`)[0].name,
 					"Old",
 				);
-				const other = await again("Another_Org");
-				assert.match(other.stderr, /platform_org_pinned/);
+				// The rights are as an older build left them, and stay so.
+				await older.unsafe(`REVOKE INSERT ON organization FROM ${roleName}`);
+				for (const wrong of ["Another_Org", "another-org"]) {
+					const other = await again(wrong);
+					assert.match(other.stderr, /platform_org_pinned/);
+				}
+				const [{ held }] =
+					await older`SELECT has_table_privilege(${roleName}, 'organization', 'INSERT') AS held`;
+				assert.equal(held, false, "refused before it gave rights");
 			} finally {
 				await older.end();
 			}

@@ -134,7 +134,7 @@ is taken away while the call waits for `lock`. Take the lock first and read in
 the next statement: what was read before the wait is old. So a change stays in the
 usual isolation: under repeatable read the lock's own statement fixes what is seen.
 
-**Every change by a platform owner goes through `ownerWithLocks`** (`src/orgs.ts`). It
+**Every change that only a platform owner may make goes through `ownerWithLocks`** (`src/orgs.ts`). It
 asks for their session, ban and role, in one statement; takes the locks; and asks again.
 Asked first, so that a stranger never waits. `actingMember` does the
 same for whoever runs an org, with that org's lock alone. A change that both may make, as a
@@ -614,7 +614,7 @@ at the mail provider too: it rewrites links.
 ## Organizations
 
 A platform owner makes an org, and only its name is asked for. Its id is 32 lowercase hex
-digits, chosen here. It never changes, and every other store files its rows under it.
+digits, chosen here. It never changes, and every other store accepts it as an org's id.
 
 - **Nobody is in a new org**, whoever made it neither, and nothing says who should be: a body
   with an `owner` is 400 `unknown_field`. Its built-in roles are there (*Roles*), it has no
@@ -923,10 +923,11 @@ first platform owner, and only the first: in one transaction under a bootstrap
 lock, the platform pin, the platform org if missing, a new user, a password
 credential hashed by Better Auth (read from stdin, 12 to 128 characters,
 never from the environment) and an `owner` membership recorded as
-`owner.bootstrap`. It is refused with nothing written when another org is
-pinned (`platform_org_pinned`), when the org already has an owner with
-another email (`platform_owner_exists`) or when the email is an existing
-user (`user_exists`); the owner's own email again changes nothing. There is
+`owner.bootstrap`. When another org is pinned (`platform_org_pinned`) the whole
+migration is refused with nothing written. When the org already has an owner with
+another email (`platform_owner_exists`) or the email is an existing user
+(`user_exists`), nothing of the bootstrap is written, but the migration's steps and
+rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role reads `account` and cannot write it.
 
 Stop every issuer for every owner migration: it locks tables that requests read, and
