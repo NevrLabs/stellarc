@@ -9,7 +9,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, parameters } from "./conventions";
-import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, run, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 
 /** Lifetimes in seconds, until a platform owner sets others. */
@@ -116,7 +116,7 @@ export const settingsStore = (sql: Sql) => ({
 
 	/** Platform owner only. */
 	readSettings: (who: Who, query: URLSearchParams) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requirePlatformOwner(sql, who);
@@ -129,7 +129,7 @@ export const settingsStore = (sql: Sql) => ({
 	/** Platform owner only. Changes only what it is given, so a stale form
 	 * cannot undo another owner's change. Counts for the next sign-in. */
 	setSettings: (who: Who, change: Record<string, unknown>) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who);
@@ -155,7 +155,7 @@ export const settingsStore = (sql: Sql) => ({
 	 * app's next tokens and app sessions. Turning app sessions off refuses
 	 * the ones it holds at once, but still lets people sign out. */
 	setAppSettings: (who: Who, app: string, change: Record<string, unknown>) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who);

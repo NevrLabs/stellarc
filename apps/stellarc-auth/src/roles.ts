@@ -19,7 +19,7 @@ import {
 	precondition,
 	preconditions,
 } from "./conventions";
-import { SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 
 /** Every organization has these, with a row or without. Their name is fixed, and
@@ -213,7 +213,7 @@ export const roleStore = (sql: Sql) => ({
 	/** For the org's owners and admins too: nobody can give what they cannot see.
 	 * One page of its roles, by key. */
 	listRoles: (who: Who, org: string, query: URLSearchParams) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requireOrgReader(sql, who, org);
@@ -241,7 +241,7 @@ export const roleStore = (sql: Sql) => ({
 		body: Record<string, unknown>,
 		sent: Preconditions,
 	) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who, org);
@@ -300,7 +300,7 @@ export const roleStore = (sql: Sql) => ({
 	/** Platform owner only. Deletes a role that nobody holds, and what it
 	 * granted. */
 	deleteRole: (who: Who, org: unknown, role: unknown, sent: Preconditions) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who, org);

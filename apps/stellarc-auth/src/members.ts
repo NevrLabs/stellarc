@@ -14,7 +14,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, page } from "./conventions";
-import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, run, SNAPSHOT, type Sql } from "./db";
 import { lockOrg } from "./orgs";
 import { undefinedRoles } from "./roles";
 
@@ -254,7 +254,7 @@ export const memberStore = (sql: Sql) => ({
 	/** For the org's owners and admins, and platform owners. One page of its
 	 * members, by user id. */
 	listMembers: (who: Who, org: string, query: URLSearchParams) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requireOrgReader(sql, who, org);
@@ -297,7 +297,7 @@ export const memberStore = (sql: Sql) => ({
 		user: string,
 		body: Record<string, unknown>,
 	) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const actor = yield* actingMember(sql, who, org, requireOrgAdmin);
@@ -335,7 +335,7 @@ export const memberStore = (sql: Sql) => ({
 	/** Takes someone out of an org, by whoever may take all that they hold. Their
 	 * sessions go on: they may be in other orgs. */
 	removeMember: (who: Who, org: string, user: string) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				const actor = yield* actingMember(sql, who, org, requireOrgAdmin);
@@ -361,7 +361,7 @@ export const memberStore = (sql: Sql) => ({
 
 	/** Any member, for themselves. */
 	leaveOrg: (who: Who, org: string) =>
-		transaction(
+		managed(
 			sql,
 			Effect.gen(function* () {
 				yield* actingMember(sql, who, org, requireMember);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { connect, createServer, type Socket } from "node:net";
 import { Effect } from "effect";
-import type { Area } from "./area";
+import { type Area, Refused } from "./area";
 import { areas } from "./areas";
 import {
 	aliceRole,
@@ -22,9 +22,11 @@ import {
 	sqlState,
 	start,
 	who,
+	withoutTurns,
 } from "./check-harness";
 import {
 	LIMITS,
+	managed,
 	openDatabase,
 	run,
 	SNAPSHOT,
@@ -508,6 +510,121 @@ await check(async () => {
 			await aliceRole("engineer");
 		}
 	});
+
+	await scenario(
+		"two-managed-at-once-and-every-turn-comes-back",
+		async () => {
+			const { sql, close } = await open();
+			/** How many of these began while none could end. */
+			const begun = async (n: number) => {
+				const gate = Promise.withResolvers<void>();
+				let count = 0;
+				const all = Array.from({ length: n }, () =>
+					managed(
+						sql,
+						Effect.promise(() => {
+							count++;
+							return gate.promise;
+						}),
+					),
+				);
+				await Bun.sleep(200);
+				const early = count;
+				gate.resolve();
+				await Promise.all(all);
+				assert.equal(count, n, "the others go on when there is a turn");
+				return early;
+			};
+			assert.equal(await begun(6), 2);
+
+			// However one ends.
+			const lost = await open();
+			await lost.close();
+			const change = sql`UPDATE db_check SET n = 7 WHERE id = 1`;
+			const [before] = await owner`SELECT n FROM db_check WHERE id = 1`;
+			const failing: [string, () => Promise<unknown>][] = [
+				[
+					"403",
+					() =>
+						managed(
+							sql,
+							Effect.gen(function* () {
+								yield* change;
+								throw new Refused(403, "refused");
+							}),
+						),
+				],
+				["22012", () => managed(sql, sql`SELECT 1/0`)],
+				["25006", () => managed(sql, change, SNAPSHOT)],
+				["42601", () => managed(sql, sql`SELECT 1`, "BEGIN nonsense")],
+				["no database", () => managed(lost.sql, sql`SELECT 1`)],
+			];
+			for (let i = 0; i < 50; i++) {
+				const [how, fail] = failing[i % failing.length];
+				const error = await fail().then(
+					() => undefined,
+					(e) => e,
+				);
+				assert.ok(error, how);
+				if (how !== "no database")
+					assert.equal(String(error.status ?? error.code), how);
+			}
+			assert.equal(await begun(4), 2, "after 50 that failed");
+			// One that PostgreSQL ends, and one whose connection is gone.
+			await owner.begin(async (tx) => {
+				await tx`SELECT 1 FROM db_check WHERE id = 1 FOR UPDATE`;
+				const waits = timed(() => managed(sql, change));
+				const gone = sqlState(() =>
+					managed(
+						sql,
+						Effect.gen(function* () {
+							const [here] = yield* sql<{
+								pid: number;
+							}>`SELECT pg_backend_pid() AS pid`;
+							yield* Effect.promise(
+								() => tx`SELECT pg_terminate_backend(${here.pid})`,
+							);
+							yield* change;
+						}),
+					),
+				);
+				assert.notEqual(await gone, "allowed");
+				assert.equal((await waits).code, "55P03");
+			});
+			assert.equal(await begun(4), 2, "after a timeout and a lost connection");
+
+			// Too late for a turn: told so, and it never runs.
+			let ran = 0;
+			await withoutTurns(async () => {
+				const late = await Promise.all(
+					Array.from({ length: 20 }, async () => {
+						const since = Date.now();
+						const error = await managed(
+							sql,
+							Effect.sync(() => ran++),
+						).catch((e) => e);
+						assert.ok(error instanceof Refused);
+						return {
+							answer: [error.status, error.reason, error.detail],
+							took: Date.now() - since,
+						};
+					}),
+				);
+				for (const { answer, took } of late) {
+					assert.deepEqual(answer, [429, "capacity", { retry_after: 1 }]);
+					between(took, 1_900, 3_000);
+				}
+			});
+			assert.equal(await begun(4), 2, "after 20 that came too late");
+			assert.equal(ran, 0);
+			assert.deepEqual(
+				(await owner`SELECT n FROM db_check WHERE id = 1`)[0],
+				before,
+			);
+			await close();
+		},
+		20_000,
+	);
 
 	await scenario("a-snapshot-is-one-moment-and-only-reads", async () => {
 		const { sql, close } = await open();

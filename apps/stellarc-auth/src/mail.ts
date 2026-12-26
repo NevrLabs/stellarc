@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { createTransport } from "nodemailer";
 import { type Area, json, Refused, requirePlatformOwner } from "./area";
 import { known } from "./conventions";
-import { SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, SNAPSHOT, type Sql } from "./db";
 import { type Message, testMail } from "./mail-templates";
 import { signInEmail, signInWindow } from "./sign-in";
 
@@ -191,7 +191,7 @@ export const area: Area = {
 				caller: "person",
 				async answer({ who, body }) {
 					const asked = await body();
-					const { deliver, name, address } = await transaction(
+					const { deliver, name, address } = await managed(
 						sql,
 						Effect.gen(function* () {
 							yield* requirePlatformOwner(sql, who);

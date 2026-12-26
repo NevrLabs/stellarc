@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
+import { Effect } from "effect";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { Pool } from "pg";
 import postgres from "postgres";
@@ -9,7 +10,7 @@ import { z } from "zod";
 import { authApps } from "./apps";
 import { Refused, type Who } from "./area";
 import { areas } from "./areas";
-import { openDatabase, run, transaction } from "./db";
+import { managed, openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
 import { hashClientSecret, stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
@@ -629,7 +630,8 @@ async function whileHeld<T>(
  * if a call never waits. A refusal (401 or 403) is recorded there too, so it
  * waits even if it came too early: check its `error`, not only the status. At
  * most three calls, because the issuer has four connections and recording a
- * refusal takes one. */
+ * refusal takes one; two when people make them, because no more are `managed` at
+ * once. */
 export async function overlap<T>(
 	table: string,
 	calls: (() => PromiseLike<T>)[],
@@ -650,6 +652,31 @@ export async function during<T>(
 ) {
 	const [answer] = await whileHeld(lock, [call], change);
 	return answer;
+}
+/** Runs `work` while both turns of `managed` are taken, on connections that are
+ * not the issuer's. */
+export async function withoutTurns<T>(work: () => Promise<T>): Promise<T> {
+	const gate = Promise.withResolvers<void>();
+	const taken = [0, 1].map(() => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const over = managed(
+			runtimeSql,
+			Effect.promise(() => {
+				resolve();
+				return gate.promise;
+			}),
+		);
+		return { promise, over };
+	});
+	try {
+		await Promise.all(
+			taken.map(({ promise, over }) => Promise.race([promise, over])),
+		);
+		return await work();
+	} finally {
+		gate.resolve();
+		await Promise.all(taken.map(({ over }) => over));
+	}
 }
 /** What `lockOrg` takes, for `during`: whoever changes the org waits. The
  * platform org's is also what every change by a platform owner waits for. */

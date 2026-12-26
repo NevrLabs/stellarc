@@ -4,6 +4,7 @@ import { authApps } from "./apps";
 import {
 	type Client,
 	type Context,
+	full,
 	isBanned,
 	json,
 	Refused,
@@ -587,16 +588,15 @@ export async function stellarcAuthApp(
 				byThem && (method === "GET" || found.route?.caller === "person")
 					? await issuer.signedSession(request)
 					: undefined;
-			// Someone with many tabs open goes on in the strangers' places.
+			// Someone with many tabs open goes on in some of the strangers' places.
 			const release = client
 				? take("app", client)
-				: (person && take("person", person)) || take("stranger");
+				: (person && take("person", person)) ||
+					take("stranger", person && "signed in");
 			if (!release)
 				// Not recorded, for want of a place, but the same 401 as always: it is
 				// what tells an App to get a new token, and 429 would not.
-				throw forApp && !token
-					? noMachine()
-					: new Refused(429, "capacity", { retry_after: 1 });
+				throw forApp && !token ? noMachine() : full();
 			try {
 				if (isV1) return await v1(request, found, token);
 				const headers = new Headers(request.headers);

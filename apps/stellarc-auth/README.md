@@ -19,7 +19,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
-| `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
+| `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
 | `src/keys.ts` | An area without routes: the signing keys, and the proof at startup that the service can sign |
 | `src/rights.ts` | Who may do what in the database: a migration sets it and compares, every startup compares again (*Rights*) |
@@ -27,7 +27,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/migrate.ts` | Owner-only migrate: the missing steps and the rights in one transaction, with the installation's id, then first signing key, first platform owner, platform pin |
 | `src/main.ts` | The server: startup refusals, the runtime role check, limits, body reading, caller authentication, finding a route, recording and answering refusals |
 | `src/mail-templates.ts` | What mails say, and their one layout |
-| `src/places.ts` | How many requests are answered at once, by who asks |
+| `src/places.ts` | How many requests are answered at once, by who asks (*Limits*) |
 | `src/*-check.ts` | The fixture checks, one per area, each on its own disposable PostgreSQL cluster |
 | `src/check-harness.ts` | What the checks share |
 
@@ -94,13 +94,15 @@ your own check.
 
 A store function asks the database through `src/db.ts`. A statement is an Effect:
 nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
-several on one connection. In a transaction every statement and every helper that
-reads takes `yield*`; one without it is **silently skipped**, an audit row too.
+several on one connection. What a route with `caller: "person"` asks, a read too, is a
+`transaction` called `managed`: at most two of those run at once (*Limits*), and
+`src/routes-check.ts` fails for a route that doesn't wait its turn. In a transaction
+every statement and every helper that reads takes `yield*`; one without it is **silently skipped**, an audit row too.
 Never `run` there, or call a store function that does: that is another
 connection, which sees nothing of the transaction and holds none of its locks.
 
 ```ts
-return transaction(
+return managed(
 	sql,
 	Effect.gen(function* () {
 		const owner = yield* ownerWithLocks(sql, who, org);
@@ -149,7 +151,8 @@ the second question and the commit still gets that one change: it counts as made
 4. an agent's row,
 5. the audit row.
 
-Leave out what you do not need, and never go back. Whoever waits for one longer
+A turn of `managed` comes before all of them, and whoever holds a lock never waits for
+one. Leave out what you do not need, and never go back. Whoever waits for one longer
 than 2 seconds gets 503 `unavailable`, and nothing has changed.
 
 A case that hangs ends the file, after printing
@@ -482,7 +485,7 @@ need:
 | Who | Places | Told by |
 |---|---|---|
 | Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
-| Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
+| Browsers signed in here | 8, one session at most 4, then 16 of the 24 below, for all of them together | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
 | Everyone else | 24 | the rest, wrong secrets and bad tokens too |
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
 
@@ -490,6 +493,14 @@ need:
   and the server count a 429 as Stellarc Auth failing, and three in a row stop
   them asking for 5 seconds. So one client must not ask more than 24 things at
   once, over all its processes; a Gateway asks 4, a server 8 and a few sign-ins.
+- **Management runs two transactions at once**, reads included: half of the issuer's
+  four connections, so that the live decisions that every app waits for have the others,
+  whatever one organization does. The others wait, without a connection, and keep their
+  place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
+  was changed or recorded, and nothing of it runs later. The turn is around the
+  transaction alone, not around reading a body or sending a mail. Decisions, tokens,
+  sign-in, everything else an app asks and the record of a refusal need none. A request
+  whose client has gone meanwhile still gets its turn and may change what it asked for.
 - A place is taken before the body is read. Until then no request asks the
   database anything of its own: client secrets are compared with hashes in memory,
   which a try with an unknown one reads again, once a second at most. So an app's
@@ -501,10 +512,11 @@ need:
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
   20 token requests a minute, or nobody a limit.
 - A flood can still stop sign-ins with a password while it lasts, and a fast one
-  slows every answer. People who are signed in get new tokens and manage as before,
-  unless other people with an account here hold those 8 places: two sessions are
-  enough, old ones too. Requests per second and per address, connections, and slow
-  headers are for the proxy in front to limit. **Exempt the Gateway and the server
+  slows every answer. What people who are signed in ask leaves 8 places for signing in.
+  They get new tokens and manage as before, unless other people with an account
+  here hold their 8 places: two sessions are enough, old ones too. Requests per
+  second and per address, connections, and slow headers are for the proxy in front
+  to limit. **Exempt the Gateway and the server
   there**: they ask on behalf of everybody.
 - Each of Better Auth's queries, the shared read of the keys included, ends after 4
   seconds without an answer. A connection that died silently is replaced within about a
@@ -640,6 +652,9 @@ Whatever will write `member.role` calls it, under the org's lock. In this order:
   (`previous_unnamed`) and does not write them, because somebody typed them.
 - Nobody removes themselves (403 `own_membership`): that is leaving. Leaving an org that one
   is not in, or that is not there, is 403 `not_a_member`.
+- Owners whose bans have all ended, and who are still signed in, can neither leave nor
+  demote each other: none of them counts as the one who is left (`last_owner`). The way
+  out is to make somebody an owner who has no ban at all.
 - An org whose owners are all banned, or that has none, is not stuck: its admins do what
   admins may. Nobody but an owner makes an owner, so to get one back takes the database.
 
@@ -865,9 +880,10 @@ build alone, and stop it before you go back. `old_code_ok` never means that two 
 may run at once: an older one does not take every lock that a newer one relies on, so a
 change that waits in it can go through after its owner was demoted in the newer one.
 
-Changes to one org run one at a time. Whoever waits holds one of the issuer's four
-connections, for 2 seconds at most for each lock, so four of them hold up live decisions
-for as long as they wait. Usually that is milliseconds.
+Changes to one org run one at a time. Whoever waits for its lock holds a connection, for 2
+seconds at most for each lock. That is two people at most, because no more have a turn
+(*Limits*), so live decisions go on meanwhile. Other management waits, that of other orgs
+too, and may get a 429.
 
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.

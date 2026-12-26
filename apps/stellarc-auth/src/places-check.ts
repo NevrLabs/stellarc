@@ -14,6 +14,7 @@ import {
 	basic,
 	build,
 	type Client,
+	call,
 	callback,
 	check,
 	code,
@@ -31,13 +32,16 @@ import {
 	origin,
 	owner,
 	provision,
+	rootPassword,
 	rows,
 	scenario,
+	signIn,
 	start,
 	userToken,
 	why,
 	withGateway,
 	withKernel,
+	withoutTurns,
 } from "./check-harness";
 import { places } from "./places";
 
@@ -205,7 +209,7 @@ await check(async () => {
 	const { bootstrap } = await start();
 	const { gateway, gatewayToken, ownerCookie } = await withGateway();
 	await grantAlice();
-	const { kernel } = await withKernel(bootstrap);
+	const { kernel, appSettings } = await withKernel(bootstrap);
 	const alice = await cookie("alice");
 	const aliceToken = await userToken(gateway, alice);
 	const asGateway = { authorization: basic(gateway) };
@@ -228,8 +232,15 @@ await check(async () => {
 				return release;
 			});
 		const strangers: Who = ["stranger"];
-		const [first] = fill(24, ...strangers);
+		const signedIn: Who = ["stranger", "signed in"];
+		const guests = fill(16, ...signedIn);
+		assert.equal(take(...signedIn), undefined, "a 17th who is signed in");
+		fill(8, ...strangers);
 		assert.equal(take(...strangers), undefined, "a 25th stranger");
+		for (const release of guests) release();
+		const [first] = fill(16, ...strangers);
+		assert.equal(take(...strangers), undefined, "24 of strangers alone");
+		assert.equal(take(...signedIn), undefined, "and then nobody else");
 		const [one] = fill(24, "app", "one");
 		assert.equal(take("app", "one"), undefined, "a 25th of one client");
 		const [two] = fill(8, "app", "two");
@@ -388,8 +399,104 @@ await check(async () => {
 				await end([...strangers, ...busy]);
 			}
 			// With room elsewhere, many tabs are no reason to refuse someone.
-			await exactly(28, saves(one), "their own and the strangers'");
+			await exactly(20, saves(one), "their own and 16 of the strangers'");
 		},
+	);
+
+	await scenario(
+		"while-managers-wait-for-a-turn-everything-else-goes-on",
+		async () => {
+			await appSettings("kernel");
+			const ask = (path: string, body: unknown) =>
+				machine(kernel).then((caller) =>
+					call("POST", path, {
+						headers: { authorization: `Bearer ${caller}` },
+						body,
+					}),
+				);
+			const opened = await ask("/v1/sessions", {
+				token: await userToken(kernel, await cookie("sam")),
+			});
+			const { session } = await json(await expect(opened, 201));
+			const setting = (seconds: number) =>
+				call("PATCH", "/v1/settings", {
+					headers: as({ cookie: ownerCookie }),
+					body: { session_seconds: seconds },
+				});
+			const seconds = async () =>
+				(await live().apps.settings()).session_seconds;
+
+			let waiting: Promise<Response>[] = [];
+			await withoutTurns(async () => {
+				const began = Date.now();
+				let answered = 0;
+				// As many as one person has places, so more than there are
+				// connections. Beyond that nobody waits.
+				waiting = Array.from({ length: 28 }, (_, n) => setting(1000 + n));
+				for (const one of waiting) void one.then(() => answered++);
+				for (let i = 0; i < 50 && answered < 8; i++) await Bun.sleep(10);
+				assert.equal(answered, 8, "20 wait");
+
+				await expect(await decision(gatewayToken, aliceToken, "acme"), 200);
+				await expect(await ask("/v1/decisions/orgs", { session }), 200);
+				// A code, a token for it, and one for an App.
+				await userToken(gateway, alice);
+				const query = (await authorize(kernel, "")).target.search.slice(1);
+				const page = await get(`${SIGN_IN}?${query}`);
+				await expect(page, 200);
+				await expect(
+					await signIn({
+						email: "kim@identity.invalid",
+						password: rootPassword,
+						oauth_query: query,
+					}),
+					303,
+				);
+				assert.deepEqual(
+					await json(
+						await expect(await ask("/v1/sessions/end", { session }), 200),
+					),
+					{ ended: "all" },
+				);
+				await expect(
+					await manifest(
+						gatewayToken,
+						"gateway",
+						{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
+						"*",
+					),
+					200,
+				);
+				await (await build()).dispose();
+				const took = Date.now() - began;
+				assert.ok(took < 1_900, `before any of them had a turn: ${took} ms`);
+				assert.equal(answered, 8, "and they still wait");
+			});
+			const statuses = (await Promise.all(waiting)).map((r) => r.status);
+			assert.deepEqual(
+				statuses.sort(),
+				Array.from({ length: 28 }, (_, n) => (n < 20 ? 200 : 429)),
+				"then each has its turn",
+			);
+			assert.ok((await seconds()) >= 1000);
+
+			// In time or not at all.
+			const before = await seconds();
+			await withoutTurns(async () => {
+				const late = await setting(before + 100);
+				assert.equal(late.headers.get("retry-after"), "1");
+				assert.equal(await why(late, 429), "capacity");
+			});
+			await expect(await setting(before + 200), 200);
+			assert.equal(await seconds(), before + 200);
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='platform.settings' AND detail->>'session_seconds'=${String(before + 100)}`),
+				0,
+			);
+		},
+		15_000,
 	);
 
 	await scenario(
