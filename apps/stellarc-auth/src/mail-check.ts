@@ -543,8 +543,8 @@ await check(async () => {
 				["origin_denied", 403, { cookie: me.cookie }],
 				["origin_denied", 403, { ...me, origin: "https://x.auth.invalid" }],
 				["cross_site_refused", 403, { ...me, "sec-fetch-site": "same-site" }],
-				["invalid_request", 400, me, { to: "x@mail.test" }],
-				["invalid_request", 400, me, { email: OWNER }],
+				["unknown_field", 400, me, { to: "x@mail.test" }],
+				["unknown_field", 400, me, { email: OWNER }],
 				["object_required", 400, me, ["x@mail.test"]],
 				["not_found", 404, me, undefined, "GET"],
 			] as const)

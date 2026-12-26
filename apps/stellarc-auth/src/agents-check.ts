@@ -535,7 +535,9 @@ await check(async () => {
 		200,
 	);
 	const READ_WRITE = ["agentapp:run:read", "agentapp:run:write"];
-	await live().apps.setCeiling("owner-user", "acme", READ_WRITE);
+	await live().apps.setCeiling("owner-user", "acme", {
+		permissions: READ_WRITE,
+	});
 	await live().apps.setRoleGrants("owner-user", "acme", "operator", [
 		"agentapp:run:read",
 		"agentapp:tool:call",
@@ -704,22 +706,23 @@ await check(async () => {
 				["agentapp:run:write"],
 				"a grant outside the ceiling stays out",
 			);
-			await apps.setCeiling("owner-user", "acme", [
-				...READ_WRITE,
-				"agentapp:tool:call",
-			]);
+			await apps.setCeiling("owner-user", "acme", {
+				permissions: [...READ_WRITE, "agentapp:tool:call"],
+			});
 			assert.deepEqual(
 				await permsOf(runnerId),
 				["agentapp:run:write", "agentapp:tool:call"],
 				"a widened ceiling applies at the next resolution",
 			);
-			await apps.setCeiling("owner-user", "acme", ["agentapp:run:read"]);
+			await apps.setCeiling("owner-user", "acme", {
+				permissions: ["agentapp:run:read"],
+			});
 			assert.deepEqual(
 				await permsOf(runnerId),
 				[],
 				"a lowered ceiling applies at the next resolution",
 			);
-			await apps.setCeiling("owner-user", "acme", READ_WRITE);
+			await apps.setCeiling("owner-user", "acme", { permissions: READ_WRITE });
 			await apps.setRoleGrants("owner-user", "acme", "writer", [
 				"agentapp:run:write",
 			]);
@@ -893,10 +896,9 @@ await check(async () => {
 					if (between) return;
 					between = true;
 					await live().apps.disableAgent("owner-user", "acme", snapId);
-					await live().apps.setCeiling("owner-user", "acme", [
-						...READ_WRITE,
-						"agentapp:tool:call",
-					]);
+					await live().apps.setCeiling("owner-user", "acme", {
+						permissions: [...READ_WRITE, "agentapp:tool:call"],
+					});
 				},
 			});
 			try {
@@ -904,7 +906,7 @@ await check(async () => {
 					"owner-user",
 					"acme",
 					snapId,
-					AUD,
+					new URLSearchParams({ audience: AUD }),
 				);
 				assert.ok(between, "the disable and the wider ceiling landed mid-read");
 				assert.deepEqual(
@@ -920,14 +922,17 @@ await check(async () => {
 					"the next resolution refuses the disabled agent",
 				);
 			} finally {
-				await live().apps.setCeiling("owner-user", "acme", READ_WRITE);
+				await live().apps.setCeiling("owner-user", "acme", {
+					permissions: READ_WRITE,
+				});
 			}
 		},
 	);
 
 	await scenario("agent-resolve-is-one-moment", async () => {
 		const id = await newAgent("acme", "one-moment");
-		const resolve = () => live().apps.resolveAgent("owner-user", "acme", id);
+		const resolve = () =>
+			live().apps.resolveAgent("owner-user", "acme", id, new URLSearchParams());
 		// Its first read is done when it waits here.
 		const found = await during(
 			(tx) => tx`LOCK TABLE auth_agent IN ACCESS EXCLUSIVE MODE`,

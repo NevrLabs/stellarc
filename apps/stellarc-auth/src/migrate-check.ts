@@ -535,7 +535,8 @@ await check(async () => {
 				const gatewayApp = await authApps(freshDb.sql, {
 					issuerOrigin: origin,
 					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
-				}).provisionApp(ownerId, "gateway", {
+				}).provisionApp(ownerId, {
+					app: "gateway",
 					audience: "https://gateway.test",
 					redirects: [callback],
 				});

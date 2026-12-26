@@ -425,10 +425,13 @@ await check(async () => {
 	// The changes whose own check has no such case.
 	await scenario("a-change-and-its-audit-row-land-together", async () => {
 		const target = { audience: "https://db-check.test", redirects: [] };
-		await apps.provisionApp("owner-user", "first", {
+		await apps.provisionApp("owner-user", {
+			app: "first",
 			audience: "https://first.test",
 		});
-		await apps.setCeiling("owner-user", "acme", ["first:a:read"]);
+		await apps.setCeiling("owner-user", "acme", {
+			permissions: ["first:a:read"],
+		});
 		await apps.setRoleGrants("owner-user", "acme", "crew", ["first:a:read"]);
 		await owner`DELETE FROM auth_platform`;
 		await owner.unsafe(`
@@ -457,8 +460,12 @@ await check(async () => {
 		try {
 			await refused(() => ownerApps.pinPlatformOrg("platform-org"));
 			await pin();
-			await refused(() => apps.provisionApp("owner-user", "second", target));
-			await refused(() => apps.setCeiling("owner-user", "acme", []));
+			await refused(() =>
+				apps.provisionApp("owner-user", { app: "second", ...target }),
+			);
+			await refused(() =>
+				apps.setCeiling("owner-user", "acme", { permissions: [] }),
+			);
 			await refused(() => apps.setRoleGrants("owner-user", "acme", "crew", []));
 			await refused(() =>
 				apps.setSettings("owner-user", { session_seconds: 999 }),

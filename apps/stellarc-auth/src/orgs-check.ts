@@ -33,10 +33,9 @@ await check(async () => {
 	);
 	await apps.setRoleGrants("owner-user", "acme", "engineer", grants);
 	await assert.rejects(
-		apps.setCeiling("owner-user", "acme", [
-			"gateway:llm:stream",
-			"bad permission",
-		]),
+		apps.setCeiling("owner-user", "acme", {
+			permissions: ["gateway:llm:stream", "bad permission"],
+		}),
 		(e: unknown) => e instanceof Refused && e.status === 400,
 	);
 	assert.deepEqual(
@@ -44,7 +43,9 @@ await check(async () => {
 		[],
 		"no ceiling row means nothing",
 	);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 	assert.deepEqual(
 		await apps.effectivePermissions("alice", "https://gateway.test"),
 		[{ id: "acme", permissions: ["gateway:llm:stream"] }],
@@ -93,10 +94,9 @@ await check(async () => {
 				"gateway:llm:stream",
 				"gateway:mcp:status",
 			]);
-			await apps.setCeiling("owner-user", "acme", [
-				"gateway:llm:stream",
-				"gateway:mcp:status",
-			]);
+			await apps.setCeiling("owner-user", "acme", {
+				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+			});
 		},
 	});
 	assert.deepEqual(
@@ -113,7 +113,9 @@ await check(async () => {
 	await apps.setRoleGrants("owner-user", "acme", "viewer", [
 		"gateway:llm:stream",
 	]);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 	await aliceRole("engineer");
 	assert.deepEqual(
 		await apps.effectivePermissions("bob", "https://gateway.test"),
@@ -156,9 +158,14 @@ await check(async () => {
 		apps.registerManifest("not-a-client", { permissions: [] }, "*"),
 		403,
 	);
-	await refused(apps.setCeiling("owner-user", "no-such-org", []), 404);
 	await refused(
-		apps.setCeiling("owner-user", "'; DROP TABLE member; --", []),
+		apps.setCeiling("owner-user", "no-such-org", { permissions: [] }),
+		404,
+	);
+	await refused(
+		apps.setCeiling("owner-user", "'; DROP TABLE member; --", {
+			permissions: [],
+		}),
 		400,
 	);
 	await refused(apps.setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
@@ -169,17 +176,23 @@ await check(async () => {
 	for (const [name, set, stored] of [
 		[
 			"ceiling",
-			(list: string[]) => apps.setCeiling("owner-user", "acme", list),
+			(list: string[], by = "owner-user") =>
+				apps.setCeiling(by, "acme", { permissions: list }),
 			() => owner`SELECT permission FROM auth_org_ceiling WHERE org_id='acme'`,
 		],
 		[
 			"role-grants",
-			(list: string[]) =>
-				apps.setRoleGrants("owner-user", "acme", "crew", list),
+			(list: string[], by = "owner-user") =>
+				apps.setRoleGrants(by, "acme", "crew", list),
 			() =>
 				owner`SELECT permission FROM auth_role_grant WHERE org_id='acme' AND role='crew'`,
 		],
 	] as const) {
+		// What lockOrg() takes.
+		const held: Parameters<typeof during>[0] = (tx) =>
+			tx`SELECT pg_advisory_xact_lock(hashtextextended('stellarc-auth:org:acme', 0))`;
+		const denied = (e: unknown) =>
+			e instanceof Refused && e.reason === "platform_owner_required";
 		const now = async () => (await stored()).map((row) => row.permission);
 
 		await scenario(`${name}-set-twice-at-once-is-the-later-one`, async () => {
@@ -194,20 +207,25 @@ await check(async () => {
 			try {
 				await assert.rejects(
 					during(
-						// What lockOrg() takes.
-						(tx) =>
-							tx`SELECT pg_advisory_xact_lock(hashtextextended('stellarc-auth:org:acme', 0))`,
+						held,
 						() => set([status]),
 						() =>
 							owner`UPDATE member SET role='member' WHERE "userId"='owner-user'`,
 					),
-					(e: unknown) =>
-						e instanceof Refused && e.reason === "platform_owner_required",
+					denied,
 				);
 			} finally {
 				await owner`UPDATE member SET role='owner' WHERE "userId"='owner-user'`;
 			}
 			assert.deepEqual(await now(), [stream], "nothing written");
 		});
+
+		await scenario(`${name}-never-makes-a-stranger-wait`, () =>
+			// The lock is held until the answer is there.
+			owner.begin(async (tx) => {
+				await held(tx);
+				await assert.rejects(set([status], "bob"), denied);
+			}),
+		);
 	}
 });

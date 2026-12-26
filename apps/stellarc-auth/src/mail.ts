@@ -1,6 +1,8 @@
+import { Effect } from "effect";
 import { createTransport } from "nodemailer";
-import { type Area, json, Refused } from "./area";
-import { run, type Sql } from "./db";
+import { type Area, json, Refused, requirePlatformOwner } from "./area";
+import { known } from "./conventions";
+import { SNAPSHOT, type Sql, transaction } from "./db";
 import { type Message, testMail } from "./mail-templates";
 import { signInEmail, signInWindow } from "./sign-in";
 
@@ -161,14 +163,14 @@ export function smtp(
 
 /** Someone's own address, the only one a test is sent to. Proven to be theirs:
  * else an owner could send to a stranger by giving that address as their own. */
-async function ownMailbox(sql: Sql, userId: string) {
-	const [user] = await run(sql`
-		SELECT name, email, "emailVerified" AS verified FROM "user" WHERE id = ${userId}`);
+const ownMailbox = Effect.fnUntraced(function* (sql: Sql, userId: string) {
+	const [user] = yield* sql`
+		SELECT name, email, "emailVerified" AS verified FROM "user" WHERE id = ${userId}`;
 	if (!user?.verified) throw new Refused(409, "email_unverified");
 	const address = deliverable(String(user.email));
 	if (!address) throw new Refused(409, "email_undeliverable");
 	return { name: String(user.name), address };
-}
+});
 
 /** Mail, and the one request that sends it. */
 export const area: Area = {
@@ -189,12 +191,17 @@ export const area: Area = {
 				caller: "person",
 				async answer({ userId, body }) {
 					const asked = await body();
-					await apps.requirePlatformOwner(userId);
-					// Nothing to choose, least of all who gets it.
-					if (Object.keys(asked).length)
-						throw new Refused(400, "invalid_request");
-					if (!send) throw new Refused(409, "mail_not_configured");
-					const { name, address } = await ownMailbox(sql, userId);
+					const { deliver, name, address } = await transaction(
+						sql,
+						Effect.gen(function* () {
+							yield* requirePlatformOwner(sql, userId);
+							// Nothing to choose, least of all who gets it.
+							known(asked, []);
+							if (!send) throw new Refused(409, "mail_not_configured");
+							return { deliver: send, ...(yield* ownMailbox(sql, userId)) };
+						}),
+						SNAPSHOT,
+					);
 					// Waiting for a slow mail server holds one of the 8 places all
 					// people share. One at a time, so that is all it ever holds.
 					if (sending)
@@ -206,7 +213,7 @@ export const area: Area = {
 						throw new Refused(429, "mail_test_limited", { retry_after: wait });
 					const mail = testMail(address, name, origin);
 					sending = true;
-					const sent = await send(mail).finally(() => {
+					const sent = await deliver(mail).finally(() => {
 						sending = false;
 					});
 					const why = sent.ok

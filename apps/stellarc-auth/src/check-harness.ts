@@ -808,7 +808,9 @@ export async function grantAlice(apps: App["apps"]) {
 	await apps.setRoleGrants("owner-user", "acme", "viewer", [
 		"gateway:llm:stream",
 	]);
-	await apps.setCeiling("owner-user", "acme", ["gateway:llm:stream"]);
+	await apps.setCeiling("owner-user", "acme", {
+		permissions: ["gateway:llm:stream"],
+	});
 }
 
 /** A second org for `alice`, with a role grant and no ceiling. */
@@ -880,7 +882,7 @@ export async function withKernel(bootstrap: Issuer, apps: App["apps"]) {
 		),
 		200,
 	);
-	await apps.setCeiling("owner-user", "harbor", [read]);
+	await apps.setCeiling("owner-user", "harbor", { permissions: [read] });
 	await apps.setRoleGrants("owner-user", "harbor", "crew", [read]);
 	const patch = (
 		path: string,

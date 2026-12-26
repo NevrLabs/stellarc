@@ -1,0 +1,357 @@
+import assert from "node:assert/strict";
+import type { Route, Server } from "./area";
+import { areas } from "./areas";
+import {
+	call,
+	check,
+	cookie,
+	expect,
+	live,
+	origin,
+	owner,
+	rows,
+	scenario,
+	start,
+	withGateway,
+} from "./check-harness";
+import { routeTable } from "./main";
+
+/** Every route there is, tomorrow's too: nothing here names one, but for the
+ * exceptions. A new route that does not keep a rule fails this check. */
+const routes = areas.flatMap((area) => area.routes?.({} as Server) ?? []);
+const table = routeTable(routes);
+const nameOf = ({ method, path }: Route) => `${method} ${path}`;
+
+/** Routes that are neither for a platform owner nor for an app, and why. One for
+ * what is a person's own would be here too. */
+const different: Record<string, string> = {
+	"GET /v1/sign-in":
+		"nobody is signed in yet, and an app on another site sends them here",
+	"POST /v1/sign-in":
+		"nobody is signed in yet; it is told from another site by its Origin alone",
+};
+/** Routes that change something and read no body, so that there is no field to
+ * refuse. */
+const withoutBody = ["POST /v1/orgs/:org/agents/:agent/disable"];
+/** The fields that bodies have. A route's own has the wrong type here. */
+const wrongFields = [
+	"app",
+	"audience",
+	"redirects",
+	"permissions",
+	"name",
+	"roles",
+	"session_seconds",
+	"app_sessions",
+];
+const wrongQueries = ["?limit=0", "?after=!", "?audience=x"];
+
+/** What stands for a `:name`: something that is there, and something that is
+ * not. A name that is new is always something that is not, until it is added. */
+const there: Record<string, string> = { app: "gateway", org: "acme" };
+const madeUp: Record<string, string> = {
+	app: "no-such-app",
+	org: "no-such-org",
+	agent: `agent_${"0".repeat(32)}`,
+	domain: "no-such.example",
+	hash: "0".repeat(64),
+};
+const namesIn = (path: string) =>
+	[...path.matchAll(/:([a-z]+)/g)].map(([, name]) => name);
+const fill = ({ path, files }: Route, missing?: string) =>
+	path.replace(/:([a-z]+)/g, (_, name) => {
+		if (name === "file") return files?.[0] ?? "";
+		return (
+			(name === missing ? undefined : there[name]) ?? madeUp[name] ?? "no-such"
+		);
+	});
+/** Its path with everything there, then with one name after the other made up. */
+const paths = (route: Route) => [
+	fill(route),
+	...namesIn(route.path).map((name) => fill(route, name)),
+];
+
+await check(async () => {
+	const { apps } = await start();
+	const { ownerCookie, gatewayToken } = await withGateway();
+	const agent = await apps.createAgent("owner-user", "acme", {
+		name: "helper",
+	});
+	there.agent = agent.id;
+	const bobCookie = await cookie("bob");
+	const bearer = { authorization: `Bearer ${gatewayToken}` };
+
+	const people = routes.filter(({ caller }) => caller === "person");
+	const machines = routes.filter(({ caller }) => caller === "app");
+	const newest = async () =>
+		String((await owner`SELECT max(id) AS id FROM auth_audit`)[0].id);
+	const send = (
+		{ method }: Route,
+		path: string,
+		headers: Record<string, string>,
+		body: unknown = {},
+	) => call(method, path, { headers, ...(method === "GET" ? {} : { body }) });
+	/** Refused with this and nothing else, and one row of the route's own kind
+	 * says so. Nothing else was recorded, and so no change that is. */
+	async function refused(
+		route: Route,
+		answer: () => Promise<Response>,
+		status: number,
+		error: string,
+		what: string,
+	) {
+		const said = `${nameOf(route)}: ${what}`;
+		const before = await newest();
+		const got = await answer();
+		assert.deepEqual(
+			[got.status, await got.text()],
+			[status, JSON.stringify({ error })],
+			said,
+		);
+		const written = await owner`
+			SELECT kind, detail->>'reason' AS reason FROM auth_audit WHERE id > ${before}`;
+		assert.deepEqual(
+			written.map((row) => ({ ...row })),
+			[{ kind: route.deny, reason: error }],
+			said,
+		);
+	}
+
+	await scenario("every-route-has-a-caller-this-check-knows", async () => {
+		for (const route of routes)
+			if (route.caller === "browser" || route.caller === "public")
+				assert.ok(
+					nameOf(route) in different,
+					`${nameOf(route)}: say in \`different\` why`,
+				);
+		const known = routes.map(nameOf);
+		for (const name of [...Object.keys(different), ...withoutBody])
+			assert.ok(known.includes(name), `${name} is gone`);
+		assert.ok(people.length >= 12 && machines.length >= 5, "the walk is real");
+	});
+
+	await scenario(
+		"every-change-from-a-browser-needs-the-exact-origin",
+		async () => {
+			for (const route of routes) {
+				if (route.method === "GET") continue;
+				if (route.caller !== "person" && route.caller !== "browser") continue;
+				// With and without a session: this is asked first.
+				for (const from of [
+					undefined,
+					"null",
+					"https://foreign.invalid",
+					`${origin}.foreign.invalid`,
+					origin.replace("https:", "http:"),
+				])
+					for (const session of [ownerCookie, ""])
+						await refused(
+							route,
+							() =>
+								send(route, fill(route), {
+									cookie: session,
+									...(from ? { origin: from } : {}),
+								}),
+							403,
+							"origin_denied",
+							`Origin ${from}`,
+						);
+			}
+		},
+		60_000,
+	);
+
+	await scenario(
+		"every-persons-route-is-for-the-issuers-own-pages",
+		async () => {
+			for (const route of people)
+				for (const site of ["", "none", "same-site", "cross-site"])
+					await refused(
+						route,
+						() =>
+							send(route, fill(route), {
+								origin,
+								cookie: ownerCookie,
+								"sec-fetch-site": site,
+							}),
+						403,
+						"cross_site_refused",
+						`Sec-Fetch-Site ${site}`,
+					);
+		},
+		60_000,
+	);
+
+	await scenario(
+		"every-route-needs-a-credential-of-its-own-kind",
+		async () => {
+			const site = { origin, "sec-fetch-site": "same-origin" };
+			for (const route of people)
+				for (const wrong of [{}, bearer] as Record<string, string>[])
+					await refused(
+						route,
+						() => send(route, fill(route), { ...site, ...wrong }),
+						401,
+						"sign_in_required",
+						`with ${Object.keys(wrong)}`,
+					);
+			for (const route of machines)
+				for (const wrong of [{}, { cookie: ownerCookie }] as Record<
+					string,
+					string
+				>[])
+					await refused(
+						route,
+						() => send(route, fill(route), { ...site, ...wrong }),
+						401,
+						"client_credentials_token_required",
+						`with ${Object.keys(wrong)}`,
+					);
+		},
+		60_000,
+	);
+
+	// So authority comes before the input and before what is there: else one of
+	// these would be another answer.
+	await scenario(
+		"someone-who-owns-nothing-gets-one-answer-everywhere",
+		async () => {
+			const bob = { origin, cookie: bobCookie };
+			for (const route of people) {
+				if (nameOf(route) in different) continue;
+				for (const path of paths(route)) {
+					const asks: [string, unknown][] =
+						route.method === "GET"
+							? ["", "?no_such=1", ...wrongQueries].map((q) => [path + q, {}])
+							: [
+									[path, {}],
+									[path, { no_such_field: 1 }],
+									...wrongFields.map((field): [string, unknown] => [
+										path,
+										{ [field]: {} },
+									]),
+								];
+					for (const [to, body] of asks)
+						await refused(
+							route,
+							() => send(route, to, bob, body),
+							403,
+							"platform_owner_required",
+							`${to} ${JSON.stringify(body)}`,
+						);
+				}
+			}
+		},
+		60_000,
+	);
+
+	await scenario("an-app-gets-one-answer-on-another-apps-path", async () => {
+		const others = machines.filter(({ path }) => namesIn(path).includes("app"));
+		assert.ok(others.length, "there is one");
+		for (const route of others)
+			await refused(
+				route,
+				() => send(route, fill(route, "app"), bearer, { no_such: 1 }),
+				403,
+				"app_client_mismatch",
+				"another app's path",
+			);
+	});
+
+	// Also of what is not there: the input comes before that.
+	await scenario("every-route-refuses-a-name-it-does-not-know", async () => {
+		const before = await newest();
+		for (const route of [...people, ...machines]) {
+			if (withoutBody.includes(nameOf(route))) continue;
+			const reads = route.method === "GET";
+			const person = route.caller === "person";
+			for (const path of person ? paths(route) : [fill(route)]) {
+				const answer = await send(
+					route,
+					reads ? `${path}?no_such=1` : path,
+					person ? { origin, cookie: ownerCookie } : bearer,
+					{ no_such: 1 },
+				);
+				assert.deepEqual(
+					[answer.status, await answer.json()],
+					[
+						400,
+						reads
+							? { error: "unknown_parameter", parameter: "no_such" }
+							: { error: "unknown_field", field: "no_such" },
+					],
+					`${nameOf(route)}: ${path}`,
+				);
+			}
+		}
+		assert.equal(await newest(), before, "nothing changed or recorded");
+	});
+
+	await scenario(
+		"a-path-spelled-otherwise-is-404-and-reads-no-session",
+		async () => {
+			const api = live().auth.api as { getSession: unknown };
+			const { getSession } = api;
+			let read = 0;
+			api.getSession = (...args: unknown[]) => {
+				read++;
+				return (getSession as (...args: unknown[]) => unknown)(...args);
+			};
+			try {
+				const headers = { origin, cookie: ownerCookie };
+				// The control: this is how one is read.
+				await expect(await call("GET", "/v1/settings", { headers }), 200);
+				assert.equal(read, 1);
+				read = 0;
+				const before = await newest();
+				for (const route of routes) {
+					const path = fill(route);
+					const segments = path.split("/").slice(1);
+					const changed = (at: number, how: (segment: string) => string) =>
+						`/${segments.map((s, i) => (i === at ? how(s) : s)).join("/")}`;
+					const escaped = (segment: string) =>
+						`%${segment.charCodeAt(0).toString(16)}${segment.slice(1)}`;
+					const odd: [string, string][] = [
+						`${path}/`,
+						`${path}/more`,
+						`${path}%2f`,
+						...segments.flatMap((_, i) => [
+							changed(i, (segment) => `/${segment}`),
+							changed(i, escaped),
+						]),
+					].map((to) => [route.method, to]);
+					for (const method of [
+						"GET",
+						"HEAD",
+						"OPTIONS",
+						"POST",
+						"PUT",
+						"PATCH",
+						"DELETE",
+					])
+						if (!table.some((t) => t.route.method === method && t.match(path)))
+							odd.push([method, path]);
+					for (const [method, to] of odd)
+						assert.equal(
+							(await call(method, to, { headers })).status,
+							404,
+							`${method} ${to}`,
+						);
+				}
+				assert.equal(read, 0, "no session was read");
+				assert.equal(await newest(), before, "nothing was recorded");
+			} finally {
+				api.getSession = getSession;
+			}
+		},
+		60_000,
+	);
+
+	assert.equal(
+		await rows(
+			owner`SELECT count(*)::int AS n FROM auth_agent WHERE status <> 'active'`,
+		),
+		0,
+		"the walk disabled nobody",
+	);
+});

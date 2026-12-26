@@ -77,6 +77,9 @@ export type Ask = {
 	/** The `:names` in the route's path. */
 	params: Record<string, string>;
 	context: Context;
+	/** For a read to hand to its store call, which refuses what it does not
+	 * know (`conventions.ts`). */
+	query: URLSearchParams;
 	/** A JSON object of at most 64 KiB, or the route's `body` and `types`, read
 	 * under a deadline. */
 	body: () => Promise<Record<string, unknown>>;
@@ -129,7 +132,8 @@ export type Route = {
 	  }
 	| {
 			/** Someone signed in, not banned: not someone allowed to. That is the
-			 * store's check, in the transaction of the change. */
+			 * store's check, in the transaction of the read or change, and before
+			 * the input's: so the store gets the whole `body` or `query`. */
 			caller: "person";
 			answer: (ask: Ask & { userId: string }) => Promise<Response>;
 	  }

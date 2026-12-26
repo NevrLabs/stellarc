@@ -559,7 +559,8 @@ async function journey() {
 			hashSecret: async (value) => hashClientSecret(authSecret, value),
 		});
 		shortcut("first-app");
-		const kernel: App = await store.provisionApp(ownerId, "kernel", {
+		const kernel: App = await store.provisionApp(ownerId, {
+			app: "kernel",
 			audience: "https://kernel.stellarc.test",
 			redirects: [`${APP}/auth/callback`],
 		});

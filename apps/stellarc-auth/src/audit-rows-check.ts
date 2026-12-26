@@ -358,7 +358,9 @@ await check(async () => {
 					const began = performance.now();
 					await Promise.all(
 						orgs.map((org) =>
-							store.setCeiling("owner-user", org, ["gateway:llm:stream"]),
+							store.setCeiling("owner-user", org, {
+								permissions: ["gateway:llm:stream"],
+							}),
 						),
 					);
 					console.log(
@@ -396,7 +398,9 @@ await check(async () => {
 		await refused("acme"); // Hers.
 		await owner`UPDATE "user" SET banned = false WHERE id = 'alice'`;
 		// Not by what the path names, whoever asks: an agent of that one, or not.
-		const { id } = await apps.createAgent("owner-user", "acme", "helper");
+		const { id } = await apps.createAgent("owner-user", "acme", {
+			name: "helper",
+		});
 		for (const org of ["acme", "beta"])
 			await expect(
 				await call("GET", `/v1/orgs/${org}/agents/${id}`, {
