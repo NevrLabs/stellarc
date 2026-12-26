@@ -161,6 +161,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
+| Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
+| Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member, and only for an address that has an account. |
 | Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
@@ -503,11 +505,17 @@ Each item ends with what it blocks or gates.
   BYPASSRLS, CREATEROLE, CREATEDB, REPLICATION); the owner email follows the sign-in page's own rule,
   stored lowercased; the password has no line breaks. A
   second owner (roles parsed as the issuer parses them), another org than the
-  pinned one and an existing user are refused with nothing written; the runtime role reads
-  `account` and cannot write it ([issuer.ts][issuer]). No public
-  registration. Open: other users, adding members, and one confidential
-  client with an exact callback, still
-  come from the fixture and store calls; the client secret must go to the
+  pinned one and an existing user are refused with nothing written. No public
+  registration.
+
+  Everybody else comes in by an invitation ([invitations.ts][invitations],
+  [README][auth-readme], *Invitations*). An invitation is no authority: whether whoever
+  made it may do so is asked again when it is accepted. **Changed:** the runtime role
+  could not write `account`; now it may add people and passwords, for an org's first owner
+  who has no account, and still change or delete none. Open: an account for anybody
+  else waits for mail, because a link that its maker hands on proves no address. And one
+  confidential client with an exact callback still
+  comes from the fixture and store calls; the client secret must go to the
   server-side client directly, never to a terminal or a browser.
   **Blocks step 4.**
 - **Agents and delegation at the token layer** ([#314][delegate]). Not built
@@ -898,6 +906,7 @@ claim; whether it is closed is the reviewer's to judge.
 [orgs]: ../../apps/stellarc-auth/src/orgs.ts
 [roles]: ../../apps/stellarc-auth/src/roles.ts
 [members]: ../../apps/stellarc-auth/src/members.ts
+[invitations]: ../../apps/stellarc-auth/src/invitations.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts
 [sign-in]: ../../apps/stellarc-auth/src/sign-in.ts

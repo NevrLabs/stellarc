@@ -6,7 +6,7 @@ permission catalog; an access token says who somebody is, and a decisions
 endpoint answers what they may do, live.
 
 **Fixture-only.** The sign-in slice adds the sign-in page (email and password) and the
-owner bootstrap; there is still no consent page and nothing is deployed. The
+owner bootstrap, and people come in by invitation; there is still no consent page and nothing is deployed. The
 gateway's existing Zitadel-client login (`packages/core-auth`) is unchanged,
 and issuing a token never activates an app in the kernel registry
 (`packages/apps`).
@@ -17,7 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
@@ -152,7 +152,8 @@ the second question and the commit still gets that one change: it counts as made
    once and alone: two that shared it first would wait for each other,
 3. apps (`FOR SHARE`, by app id),
 4. an agent's row,
-5. the audit row.
+5. the address of a new account: whoever makes one for the same address waits,
+6. the audit row.
 
 A turn of `managed` comes before all of them, and whoever holds a lock never waits for
 one. Leave out what you do not need, and never go back. Whoever waits for one longer
@@ -253,6 +254,8 @@ put the rows in, `migrate()`, look at them.
 | `auth_role_grant` | What a role grants in an org, gone with the role |
 | `organization` | Better Auth's: the orgs. Id, name and when it was made; `slug` is the id again, because Better Auth wants one. The runtime role adds rows and changes `name`, nothing else (*Organizations*) |
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
+| `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
+| `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account, and changes none (*Invitations*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
@@ -435,6 +438,11 @@ admin routes.
 | `GET /v1/orgs/:org/roles?limit=&after=` | owner or admin of the org, or platform owner → `{ roles: [{ role, name, builtin, permissions, outside_ceiling, people, agents, etag }], next }`, by role key, in pages as `GET /v1/apps` |
 | `PUT /v1/orgs/:org/roles/:role` | platform owner: `{ name?, permissions }`, `If-None-Match: *` to make it (201) or `If-Match` to replace it → the role |
 | `DELETE /v1/orgs/:org/roles/:role` | platform owner: `If-Match` → `{ deleted }` |
+| `POST /v1/orgs/:org/invitations` | owner or admin of the org; a platform owner for its first owner: `{ email, roles }` → 201 `{ id, email, roles, expires_at, link }`, the link this once (*Invitations*) |
+| `GET /v1/orgs/:org/invitations?limit=&after=` | owner or admin of the org, or platform owner → `{ invitations: [{ id, email, roles, invited_by, expires_at }], next }`, the open ones, by id, in pages as `GET /v1/apps` |
+| `DELETE /v1/orgs/:org/invitations/:id` | owner or admin of the org, or platform owner → `{ revoked }` |
+| `GET /v1/invitation?token=` | whoever has the link, from any site: the page to accept on. It changes nothing |
+| `POST /v1/invitation` | browser: form `token`, `password`, and `name` for a new account, at most 16 KiB, exact `Origin` → a page. It signs nobody in |
 | `GET /v1/orgs/:org/members?limit=&after=` | owner or admin of the org, or platform owner → `{ members: [{ user, name, email, roles, banned, since }], next }`, by user id, in pages as `GET /v1/apps` |
 | `PATCH /v1/orgs/:org/members/:user/roles` | owner or admin of the org: `{ add?: [], remove?: [] }` → `{ org, user, roles, previous }` (*Members*) |
 | `DELETE /v1/orgs/:org/members/:user` | owner or admin of the org → `{ removed }` |
@@ -475,7 +483,7 @@ against the account, or a tag (*Audit trail*). Whether there is an account or no
 and the number of queries are the same. Before the password hash, at most 4 sign-ins
 run at once and each email gets 10 attempts per sliding 15 minutes (at most
 10,000 emails remembered, per process); beyond either the answer is 429 with
-`Retry-After`. Password hashing (scrypt) runs in the request, outside any
+`Retry-After`. An invitation's page counts in the same four and the same ten. Password hashing (scrypt) runs in the request, outside any
 transaction. The sign-in page's CSP omits `form-action`: the redirect after
 the post goes to the App's callback on another origin.
 
@@ -517,8 +525,11 @@ need:
   place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
   was changed or recorded, and nothing of it runs later. The turn is around the
   transaction alone, not around reading a body or sending a mail. Decisions, tokens,
-  sign-in, everything else an app asks, the record of a refusal and that of a test mail
-  need none. A request whose client has gone meanwhile still gets its turn and may change what it asked for.
+  sign-in, opening an invitation, everything else an app asks, the record of a refusal and
+  that of a test mail need none. Accepting an invitation does, though nobody is signed in: it
+  waits for an organization like any other change, and four strangers with links could
+  otherwise hold all four connections. Only who has shown the right password, or uses a
+  first owner's link, gets as far as a turn. A request whose client has gone meanwhile still gets its turn and may change what it asked for.
 - Turns go in the order they were asked for, for all orgs together. Somebody who keeps
   asking for lists of a very large org can make others, a platform owner too, get a 429
   again and again. And a turn lasts as long as its transaction: when the database takes
@@ -617,7 +628,8 @@ A platform owner makes an org, and only its name is asked for. Its id is 32 lowe
 digits, chosen here. It never changes, and every other store accepts it as an org's id.
 
 - **Nobody is in a new org**, whoever made it neither, and nothing says who should be: a body
-  with an `owner` is 400 `unknown_field`. Its built-in roles are there (*Roles*), it has no
+  with an `owner` is 400 `unknown_field`. A platform owner then invites its first owner
+  (*Invitations*). Its built-in roles are there (*Roles*), it has no
   ceiling, so nobody may do anything in it. A ceiling and roles that a platform owner sets
   there work at once.
 - **`name`** follows the rule for a role's name (*Roles*), else 400 `invalid_name`. Two orgs may
@@ -674,18 +686,11 @@ go. A platform owner sees the list of every org and changes it only where they a
 or admin. In the platform org the same rules hold: its owners are the platform's, so only
 they make another one, and its `admin` is no platform owner.
 
-Nothing adds anybody yet. So a new org has no members, and until there are invitations its
-first owner takes the database, as the tables' owner:
-
-```sql
-INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-VALUES (gen_random_uuid(), '<org id>', '<user id>', 'owner', now());
-```
-
-No audit row says so.
+Whoever comes in does so by an invitation (*Invitations*).
 
 One function, `mayChangeRoles` in `src/members.ts`, says who may change what of whom.
-Whatever will write `member.role` calls it, under the org's lock. In this order:
+Whatever writes `member.role` calls it, under the org's lock; an invitation too, when it is
+made and when it is accepted. In this order:
 
 | Rule | Else |
 |---|---|
@@ -711,7 +716,9 @@ Whatever will write `member.role` calls it, under the org's lock. In this order:
   demote each other: none of them counts as the one who is left (`last_owner`). The way
   out is to make somebody an owner who has no ban at all.
 - An org whose owners are all banned, or that has none, is not stuck: its admins do what
-  admins may. Nobody but an owner makes an owner, so to get one back takes the database.
+  admins may, and a platform owner can invite an owner again (*Invitations*).
+- Removing somebody also takes back an open invitation for their address in that org
+  (`invitations` in the audit row), so that no older link brings them back.
 
 **How soon it counts.** The next live decision knows of a role that was given or taken, or
 of a person who is gone (`not_a_member`), and `/v1/decisions/orgs` leaves that org out. The
@@ -719,6 +726,58 @@ Gateway and the server may use an answer for up to 60 seconds after it arrived, 
 they let through before is not called back (ADR 0018, §10). A token's `orgs` stays as it was until
 the token expires, which is why it is no authority. Nobody is signed out: they may be in
 other orgs.
+
+## Invitations
+
+A link, and the password of the account with the address it was made for, make somebody a
+member. There is no mail yet: whoever makes the link passes it on.
+
+| Who | Invites |
+|---|---|
+| An owner or admin of the org | Anybody but themselves, with the roles that they could give a member who holds none (*Members*) |
+| A platform owner | The first owner of an org that has no owner who can sign in, never themselves. The roles are exactly `owner`. If they run the org as well, also what the line above says |
+
+**A first owner's link also makes the account**, when the address has none: the page asks for a
+name and a new password of 12 to 128 characters. Until invitations are mailed, that is the only
+way in for a new person. Nobody proved the address, so it is not verified. Anybody else needs an
+account already, and the page says so.
+
+- **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
+  accepted too: not banned, with the roles they hold then, and for a first owner still a platform
+  owner, of an org that still has no owner who can sign in. Whether they are signed in does not
+  matter then. Nothing stores which kind a link is: it makes an account when whoever made it could
+  make a first owner's link at that moment.
+- **The token** is 32 random bytes. It is in the link and nowhere else: the database and the audit
+  trail have its SHA-256, which is the invitation's id and opens nothing. The link is shown once.
+- **It works once, for 7 days.** A new one for the same address in the same org replaces the old
+  one. An org has at most 100 open ones (409 `too_many_invitations`).
+- **Accepting signs nobody in** and changes nothing of an account that is there: not its name, its
+  password or its other orgs. The page asks for the password and does not look at a session.
+- **Whether an address has an account is not said** by any answer to an org's admin, nor by the
+  page of their link: a wrong password and an address without an account get the same page after
+  the same work. A platform owner can tell by the page of a first owner's link.
+- Whoever may take the roles from a member may take an invitation back that gives them, and a
+  platform owner any.
+
+| Answer | When |
+|---|---|
+| 403 `org_admin_required` | As for members, and the same for an org that is not there. Only a platform owner is told 404 `unknown_org` |
+| 400 `invalid_email`, `invalid_role`, `invalid_roles` | The address is none that can sign in, or the list has no role, more than 50, or a name that is no key. `invalid_roles` too when a platform owner who does not run the org asks for anything but `["owner"]` |
+| 403 `org_owner_required`, `own_role`, 409 `unknown_role` | As for members. `own_role` also when the account that accepts is the one that invited |
+| 409 `org_has_owner` | There is an owner who can sign in, so the platform's part is over |
+| 409 `already_member` | Whoever has the address is a member. When accepting too |
+| 404 `unknown_invitation` | There is no such open one in that org |
+| 410, a page | The link was used, taken back or replaced, is over or none, or whoever made it may no longer. It says the same for all of these, and is not recorded |
+| 401, the page again | Another password than the account's, or no account. Recorded as `invitation.deny`, with the account or the tag, as at sign-in |
+| 403 `sign_in_refused` | The account is banned, or was and nobody lifted it |
+| 429 | As at sign-in, and `capacity` for want of a turn (*Limits*) |
+
+**The token is in the address of the page.** This service writes no address anywhere. A proxy in
+front must not log the query of `/v1/invitation`, nor the `Referer` of what is asked for
+from there, which is the same address.
+
+`invitation.create`, `invitation.revoke`, `invitation.accept` and `user.create` hold the
+invitation's id, ids of people, the org and role keys.
 
 ## Agents
 
@@ -928,7 +987,11 @@ migration is refused with nothing written. When the org already has an owner wit
 another email (`platform_owner_exists`) or the email is an existing user
 (`user_exists`), nothing of the bootstrap is written, but the migration's steps and
 rights stay. The owner's own email again changes nothing. There is
-no public sign-up. The runtime role reads `account` and cannot write it.
+no public sign-up. The runtime role adds people and passwords, for first owners who accept an
+invitation, and cannot change or delete any: not `role`, `banned` or a password that is there. So
+whoever takes over this service or its database login can make an account and make it an owner,
+and could give somebody a second password row; they cannot replace a password. That is the price
+of letting a new person in without the owner's login.
 
 Stop every issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted. Then start the new
@@ -947,9 +1010,9 @@ A database made before there was a record of steps is refused
 ## Not built
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
-page, adding or inviting a member, a new org's first owner included, suspending or deleting
+page, mailing an invitation or sending it again, suspending or deleting
 an org, sign-out without an app, refresh tokens and standard sign-out for outside
-apps, creating users other than the first owner, account recovery, MFA and
+apps, an account for a new person who is no org's first owner, account recovery, MFA and
 passkeys. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
 behind a proxy.

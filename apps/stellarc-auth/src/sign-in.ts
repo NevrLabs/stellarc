@@ -10,6 +10,16 @@ import { SESSION_COOKIE } from "./issuer";
 const MAX_SIGNIN_ACTIVE = 4;
 /** Better Auth's own limit. */
 const MAX_PASSWORD = 128;
+const MIN_PASSWORD = 12;
+/** What is wrong with a password that somebody chooses, or nothing. One rule for
+ * the owner CLI and an invitation's page. */
+export function badPassword(password: string) {
+	// Better Auth refuses a longer password at sign-in.
+	if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD)
+		return `must be between ${MIN_PASSWORD} and ${MAX_PASSWORD} characters`;
+	// A browser's password field strips line breaks: never typeable.
+	if (/[\r\n]/.test(password)) return "must not contain line breaks";
+}
 
 /** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
  * form itself accepts. */
@@ -41,21 +51,19 @@ const duration = (seconds: number) => {
 	const n = seconds / size;
 	return `${n} ${unit}${n === 1 ? "" : "s"}`;
 };
-/** The sign-in page. `query` is the signed authorize request it resumes;
- * `stay` is how long "Stay signed in" lasts, null for no box. */
-const signInPage = (query: string, stay: number | null, status = 200) =>
+/** A page of the issuer's own. `main` is markup: escape what goes in it. */
+export const htmlPage = (
+	title: string,
+	main: string,
+	status: number,
+	headers: Record<string, string> = {},
+) =>
 	new Response(
 		`<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · Stellarc</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)} · Stellarc</title></head>
 <body><main>
-<h1>Sign in to Stellarc</h1>
-${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
-<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
-<p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
-<p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
-${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in for ${duration(stay)}</label></p>\n` : ""}<p><button type="submit">Sign in</button></p>
-</form>
+${main}
 </main></body>
 </html>
 `,
@@ -63,12 +71,29 @@ ${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in
 			status,
 			headers: {
 				...SECURITY,
-				// No form-action: the post-submit redirect goes to the App's
-				// callback on another origin, which form-action would block.
-				"content-security-policy":
-					"default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+				...headers,
 				"content-type": "text/html; charset=utf-8",
 			},
+		},
+	);
+/** The sign-in page. `query` is the signed authorize request it resumes;
+ * `stay` is how long "Stay signed in" lasts, null for no box. */
+const signInPage = (query: string, stay: number | null, status = 200) =>
+	htmlPage(
+		"Sign in",
+		`<h1>Sign in to Stellarc</h1>
+${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
+<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
+<p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
+<p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
+${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in for ${duration(stay)}</label></p>\n` : ""}<p><button type="submit">Sign in</button></p>
+</form>`,
+		status,
+		{
+			// No form-action: the post-submit redirect goes to the App's
+			// callback on another origin, which form-action would block.
+			"content-security-policy":
+				"default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
 		},
 	);
 
@@ -93,6 +118,27 @@ export function signInWindow(
 		if (attempts.size > maxKeys)
 			attempts.delete(attempts.keys().next().value as string);
 		return 0;
+	};
+}
+
+/** What holds back whoever tries passwords: at most four are hashed at once, and
+ * each address has its window. One for a started issuer, so that every page that
+ * takes a password counts in it: a second page is no second set of tries. */
+export function passwordTries() {
+	let hashing = 0;
+	const attempts = signInWindow();
+	return async <T>(email: string, hash: () => Promise<T>): Promise<T> => {
+		if (hashing >= MAX_SIGNIN_ACTIVE)
+			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
+		const wait = attempts(email);
+		if (wait)
+			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+		hashing++;
+		try {
+			return await hash();
+		} finally {
+			hashing--;
+		}
 	};
 }
 
@@ -127,7 +173,7 @@ export const area: Area = {
 	events: {
 		"signin.deny": { says: "Someone could not sign in", to: "platform" },
 	},
-	routes({ apps, issuer, secret, sql }) {
+	routes({ apps, issuer, passwords, secret, sql }) {
 		/** Who a refused sign-in is about, never by address. It works out and asks
 		 * as much whether there is an account or not: Better Auth has looked for the
 		 * password of a user it found, so this looks when there is none. After a
@@ -149,8 +195,6 @@ export const area: Area = {
 				throw new Refused(400, "invalid_request");
 			return query;
 		}
-		let signingIn = 0;
-		const attempts = signInWindow();
 		/** Email and password sign-in for the signed authorize request it
 		 * resumes. Only these three fields reach Better Auth, whose JSON reply is
 		 * never forwarded: the browser gets the session cookie and a redirect to
@@ -162,18 +206,11 @@ export const area: Area = {
 			const password = form.get("password") ?? "";
 			if (!email || password.length > MAX_PASSWORD)
 				throw new Refused(401, "invalid_credentials");
-			if (signingIn >= MAX_SIGNIN_ACTIVE)
-				throw new Refused(429, "sign_in_busy", { retry_after: 1 });
-			const wait = attempts(email);
-			if (wait)
-				throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
 			const chosen = { stay: form.get("stay") === "1", seconds: 0 };
-			signingIn++;
-			let result: Response;
-			try {
-				// `oauth_query` is read by the provider's hook, not typed on the route.
-				const body = { email, password, oauth_query: query };
-				result = await signingInAs
+			// `oauth_query` is read by the provider's hook, not typed on the route.
+			const body = { email, password, oauth_query: query };
+			const result = await passwords(email, () =>
+				signingInAs
 					.run(chosen, () =>
 						issuer.auth.api.signInEmail({
 							body,
@@ -188,10 +225,8 @@ export const area: Area = {
 							SELECT 1 FROM "user" WHERE email = ${email} AND banned`);
 						if (banned) throw new Refused(403, "sign_in_refused");
 						throw error;
-					});
-			} finally {
-				signingIn--;
-			}
+					}),
+			);
 			if (result.status === 401) throw new Refused(401, "invalid_credentials");
 			if (result.status === 403) throw new Refused(403, "sign_in_refused");
 			const next = (result.ok ? await result.json() : null) as {

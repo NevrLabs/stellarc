@@ -474,10 +474,11 @@ flowchart LR
   the issuer's. It needs a session and one org id across both. Slice 1 can use a stand-in on its disposable database. **Blocks real data.**
 - **Who may read an artifact?** No artifact access rules exist in the code.
   **Blocks slice 1.**
-- ~~**Who can make someone an org admin?**~~ Answered: an owner of that org, and
-  nobody else. An admin can't, a platform owner has no right to change the members of
-  an org they do not run, themselves included, and an agent can't call the route
-  (`apps/stellarc-auth/README.md`, *Members*).
+- ~~**Who can make someone an org admin?**~~ Answered: an owner of that org. An
+  admin can't, and an agent can't call the route. A platform owner has no right to change
+  the members of an org they do not run. They only invite its first owner, never
+  themselves, while it has no owner who can sign in
+  (`apps/stellarc-auth/README.md`, *Members* and *Invitations*).
 - **What Better Auth's provider allows.** Not checked in its source: whether
   checks can be added at code exchange and userinfo, whether its error redirects
   can be stopped, what it ties consent to, and whether an app's client can be

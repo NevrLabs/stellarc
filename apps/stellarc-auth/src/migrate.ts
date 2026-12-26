@@ -5,11 +5,12 @@ import { ORG, Refused, roles } from "./area";
 import { audit } from "./audit";
 import { openDatabase, type Sql, transaction } from "./db";
 import { checkOrigin, createInstance } from "./instance";
+import { addMember, addPerson } from "./invitations";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
-import { signInEmail } from "./sign-in";
+import { badPassword, signInEmail } from "./sign-in";
 
 /** What every store that files something under an org's id accepts. Every org that
  * is made from now on has such an id. */
@@ -78,15 +79,9 @@ export async function migrateAuth(config: {
 			throw new Error(
 				"STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts",
 			);
-		// Better Auth refuses a longer password at sign-in.
 		const { password } = config.owner;
-		if (password.length < 12 || password.length > 128)
-			throw new Error(
-				"The owner password must be between 12 and 128 characters",
-			);
-		// A browser's password field strips line breaks: never typeable.
-		if (/[\r\n]/.test(password))
-			throw new Error("The owner password must not contain line breaks");
+		const wrong = badPassword(password);
+		if (wrong) throw new Error(`The owner password ${wrong}`);
 		owner = { email, password };
 	}
 	// A refused upgrade leaves no part of it.
@@ -214,19 +209,17 @@ async function bootstrapOwner(
 			const [taken] =
 				yield* sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
 			if (taken) throw new Refused(409, "user_exists");
-			const userId = crypto.randomUUID();
 			yield* sql`
 				INSERT INTO organization(id, name, slug, "createdAt")
 				VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
-			yield* sql`
-				INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
-				VALUES (${userId}, ${email}, ${email}, true, now(), now())`;
-			yield* sql`
-				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-				VALUES (${crypto.randomUUID()}, ${userId}, 'credential', ${userId}, ${hash}, now(), now())`;
-			yield* sql`
-				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-				VALUES (${crypto.randomUUID()}, ${org}, ${userId}, 'owner', now())`;
+			const userId = yield* addPerson(sql, {
+				email,
+				name: email,
+				verified: true,
+				hash,
+			});
+			if (!userId) throw new Refused(409, "user_exists");
+			yield* addMember(sql, org, userId, ["owner"]);
 			yield* recordPin;
 			yield* record("owner.bootstrap", `user:${userId}`);
 		}),

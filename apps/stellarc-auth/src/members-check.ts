@@ -974,6 +974,13 @@ await check(async () => {
 						"platform-org",
 					),
 			];
+			// The one for the same address is replaced each time.
+			kinds.push(async (n) =>
+				call("POST", "/v1/orgs/acme/invitations", {
+					headers: await signedInAs("adam"),
+					body: { email: `guest-${n % 2}@identity.invalid`, roles: ["crew"] },
+				}),
+			);
 			for (const by of ["adam", "olga", "owner-user"]) await signedInAs(by);
 			const seen = new Map<number, number>();
 			const each = async (kind: (n: number) => Promise<Response>) => {
@@ -983,10 +990,10 @@ await check(async () => {
 				}
 			};
 			await Promise.all(kinds.map(each));
-			// 429 is for want of a place: ten kinds, and eight places for people.
+			// 429 is for want of a place: eleven kinds, and eight places for people.
 			console.log(`  answers: ${JSON.stringify(Object.fromEntries(seen))}`);
 			assert.deepEqual(
-				[...seen.keys()].filter((status) => ![200, 429].includes(status)),
+				[...seen.keys()].filter((status) => ![200, 201, 429].includes(status)),
 				[],
 			);
 			assert.ok((seen.get(200) ?? 0) > 60, "most of them went through");
@@ -994,9 +1001,8 @@ await check(async () => {
 		30_000,
 	);
 
-	await scenario("the-runtime-role-adds-and-moves-nobody", async () => {
+	await scenario("the-runtime-role-moves-nobody", async () => {
 		for (const statement of [
-			`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('x', 'acme', 'zoe', 'owner', now())`,
 			`UPDATE member SET "userId"='zoe'`,
 			`UPDATE member SET "organizationId"='beta'`,
 			"TRUNCATE member",

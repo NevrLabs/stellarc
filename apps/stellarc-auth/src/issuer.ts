@@ -10,8 +10,8 @@ import type { Area } from "./area";
 import type { OrgPermissions } from "./orgs";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
-/** Better Auth's own tables, as `migrations/` creates them. Password credentials
- * are read-only; the signing keys are in `keys.ts`. */
+/** Better Auth's own tables, as `migrations/` creates them. Who may be added to
+ * them is in `invitations.ts`; the signing keys are in `keys.ts`. */
 export const area: Area = {
 	restore: {
 		'"user"': "keep",
@@ -132,7 +132,7 @@ export function stellarcIssuer(config: {
 		secret: config.secret,
 		database: config.database,
 		// Sign-in only, through `/v1/sign-in`. Users come from the owner
-		// bootstrap; sign-up is refused here as well as by the allowlist.
+		// bootstrap and from invitations; sign-up is refused here as well as by the allowlist.
 		emailAndPassword: { enabled: true, disableSignUp: true },
 		account: { accountLinking: { enabled: false } },
 		session: {
