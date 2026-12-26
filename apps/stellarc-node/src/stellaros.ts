@@ -3,31 +3,31 @@ import { promisify } from "node:util";
 import { harnessEnv } from "./runner";
 
 /** Optional: gives each task its own copy of a repo and its database, through
- * the `stelos` program (https://github.com/NevrLabs/stellaros). Agents that are
+ * the `stellaros` program (https://github.com/NevrLabs/stellaros). Agents that are
  * not listed keep their plain folder under `workRoot`. */
-export interface StelosConfig {
-	/** Agent name → stelos project. */
+export interface StellarosConfig {
+	/** Agent name → stellaros project. */
 	readonly projects: Readonly<Record<string, string>>;
-	/** Default: `stelos` from the PATH. */
+	/** Default: `stellaros` from the PATH. */
 	readonly command?: string;
 }
 
 const exec = promisify(execFile);
 
-async function stelos(
-	config: StelosConfig,
+async function stellaros(
+	config: StellarosConfig,
 	args: ReadonlyArray<string>,
 	timeout = 0,
 	signal?: AbortSignal,
 ) {
 	try {
-		const { stdout } = await exec(config.command ?? "stelos", [...args], {
+		const { stdout } = await exec(config.command ?? "stellaros", [...args], {
 			timeout,
 			signal,
-			// Never our own token: what stelos starts, an agent can look into.
+			// Never our own token: what stellaros starts, an agent can look into.
 			env: harnessEnv({
-				env: process.env.STELOS_ROOT
-					? { STELOS_ROOT: process.env.STELOS_ROOT }
+				env: process.env.STELLAROS_ROOT
+					? { STELLAROS_ROOT: process.env.STELLAROS_ROOT }
 					: {},
 			}),
 			maxBuffer: 16 * 1024 * 1024,
@@ -47,33 +47,33 @@ async function stelos(
  * An old attempt that comes late is refused.
  * Being stopped half-way is safe: the next call finishes it. */
 export async function ensureWorkspace(
-	config: StelosConfig,
+	config: StellarosConfig,
 	project: string,
 	run: string,
 	attempt: number,
 	signal: AbortSignal,
 ) {
-	const out = await stelos(
+	const out = await stellaros(
 		config,
 		["ensure", "--attempt", String(attempt), "--", project, run],
 		300_000,
 		signal,
 	);
 	const ws = JSON.parse(out) as { path: string; env: Record<string, string> };
-	if (typeof ws.path !== "string") throw new Error("stelos named no folder");
+	if (typeof ws.path !== "string") throw new Error("stellaros named no folder");
 	return ws;
 }
 
 /** Refuses to start on a machine that is not fit for it. */
-export async function checkMachine(config: StelosConfig) {
+export async function checkMachine(config: StellarosConfig) {
 	const projects = Object.values(config.projects);
 	const args = projects.flatMap((p) => ["--project", p]);
-	const out = await stelos(config, ["doctor", "--json", ...args]).catch(
+	const out = await stellaros(config, ["doctor", "--json", ...args]).catch(
 		(error) => {
 			// It exits with 1 when something is wrong, and still says what.
 			if (error.stdout) return error.stdout as string;
 			throw new Error(
-				`stelos is configured but does not run: ${error.message}`,
+				`stellaros is configured but does not run: ${error.message}`,
 			);
 		},
 	);
@@ -93,5 +93,5 @@ export async function checkMachine(config: StelosConfig) {
 	);
 }
 
-export const sweep = (config: StelosConfig) =>
-	stelos(config, ["sweep"], 600_000);
+export const sweep = (config: StellarosConfig) =>
+	stellaros(config, ["sweep"], 600_000);

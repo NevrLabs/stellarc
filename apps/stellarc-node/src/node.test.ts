@@ -295,11 +295,11 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		expect(failureCode).toBe("platform.harness_unavailable");
 	});
 
-	/** A stand-in for the stelos program; the real one has its own tests. */
-	const stelos = async (script: string) => {
+	/** A stand-in for the stellaros program; the real one has its own tests. */
+	const stellaros = async (script: string) => {
 		const dir = await workRoot();
 		await mkdir(join(dir, "ws"));
-		const command = join(dir, "stelos");
+		const command = join(dir, "stellaros");
 		await writeFile(
 			command,
 			`#!/bin/sh\ncd ${dir}; echo "$@" >> calls\n${script}`,
@@ -308,8 +308,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		return { dir, command, projects: { byo: "shop" } };
 	};
 
-	test("a listed agent works in its stelos workspace, with its database", async () => {
-		const s = await stelos(
+	test("a listed agent works in its stellaros workspace, with its database", async () => {
+		const s = await stellaros(
 			`echo '{"path":"'$PWD'/ws","env":{"DATABASE_URL":"postgresql://copy"}}'`,
 		);
 		const seen = {
@@ -323,7 +323,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		};
 		const finish = await executeClaimed(
 			new PlaneClient(url, "test-token"),
-			{ ...(await config({ fake: seen })), stelos: s },
+			{ ...(await config({ fake: seen })), stellaros: s },
 			TASK,
 		);
 		expect(finish.outcome as string).toBe("completed");
@@ -335,13 +335,15 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		);
 	});
 
-	test("stelos never gets the daemon's token", async () => {
-		const s = await stelos(`env > env; echo '{"path":"'$PWD'/ws","env":{}}'`);
+	test("stellaros never gets the daemon's token", async () => {
+		const s = await stellaros(
+			`env > env; echo '{"path":"'$PWD'/ws","env":{}}'`,
+		);
 		process.env.STELLARC_NODE_TOKEN = "leak";
 		try {
 			await executeClaimed(
 				new PlaneClient(url, "test-token"),
-				{ ...(await config({ fake: FAKE })), stelos: s },
+				{ ...(await config({ fake: FAKE })), stellaros: s },
 				TASK,
 			);
 		} finally {
@@ -354,10 +356,12 @@ describe("node ↔ plane protocol (fake plane)", () => {
 
 	test("the lease is kept while the workspace is prepared", async () => {
 		calls.length = 0;
-		const s = await stelos(`sleep 2.5; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		const s = await stellaros(
+			`sleep 2.5; echo '{"path":"'$PWD'/ws","env":{}}'`,
+		);
 		const finish = await executeClaimed(
 			new PlaneClient(url, "test-token"),
-			{ ...(await config({ fake: FAKE })), stelos: s },
+			{ ...(await config({ fake: FAKE })), stellaros: s },
 			{ ...TASK, leaseMs: 1500 },
 		);
 		const paths = calls.map((c) => c.path);
@@ -372,11 +376,13 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	test("no heartbeat from the preparation is left when the run starts", async () => {
 		calls.length = 0;
 		slow = 800;
-		const s = await stelos(`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`);
+		const s = await stellaros(
+			`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`,
+		);
 		try {
 			await executeClaimed(
 				new PlaneClient(url, "test-token"),
-				{ ...(await config({ fake: FAKE })), stelos: s },
+				{ ...(await config({ fake: FAKE })), stellaros: s },
 				{ ...TASK, leaseMs: 1500 },
 			);
 		} finally {
@@ -392,12 +398,12 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	test("a task lost while the workspace is prepared stops that too", async () => {
 		calls.length = 0;
 		lost = true;
-		const s = await stelos("exec sleep 20");
+		const s = await stellaros("exec sleep 20");
 		const began = Date.now();
 		try {
 			const finish = await executeClaimed(
 				new PlaneClient(url, "test-token"),
-				{ ...(await config({ fake: FAKE })), stelos: s },
+				{ ...(await config({ fake: FAKE })), stellaros: s },
 				{ ...TASK, leaseMs: 1500 },
 			);
 			expect(finish.failureCode as string).toBe("platform.node_error");
@@ -409,10 +415,10 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	});
 
 	test("a workspace that is gone is not replaced by an empty folder", async () => {
-		const s = await stelos(`echo '{"path":"'$PWD'/gone","env":{}}'`);
+		const s = await stellaros(`echo '{"path":"'$PWD'/gone","env":{}}'`);
 		const finish = await executeClaimed(
 			new PlaneClient(url, "test-token"),
-			{ ...(await config({ fake: FAKE })), stelos: s },
+			{ ...(await config({ fake: FAKE })), stellaros: s },
 			TASK,
 		);
 		expect(finish.outcome as string).toBe("failed");
@@ -435,10 +441,10 @@ describe("node ↔ plane protocol (fake plane)", () => {
 
 	test("no workspace: the task fails and the agent never starts", async () => {
 		calls.length = 0;
-		const s = await stelos(`echo "only 5% free" >&2; exit 1`);
+		const s = await stellaros(`echo "only 5% free" >&2; exit 1`);
 		const finish = await executeClaimed(
 			new PlaneClient(url, "test-token"),
-			{ ...(await config({ fake: FAKE })), stelos: s },
+			{ ...(await config({ fake: FAKE })), stellaros: s },
 			TASK,
 		);
 		expect(finish.failureCode as string).toBe("platform.node_error");
@@ -448,11 +454,11 @@ describe("node ↔ plane protocol (fake plane)", () => {
 
 	test("a machine that is not ready takes no work", async () => {
 		calls.length = 0;
-		const s = await stelos(
+		const s = await stellaros(
 			`echo '{"ok":false,"checks":[{"name":"storage","level":"fail","found":"not on btrfs","advice":"do this"}]}'; exit 1`,
 		);
 		await expect(
-			runNode({ ...(await config({ fake: FAKE })), stelos: s }),
+			runNode({ ...(await config({ fake: FAKE })), stellaros: s }),
 		).rejects.toThrow("storage: not on btrfs -> do this");
 		expect(calls).toEqual([]);
 	});

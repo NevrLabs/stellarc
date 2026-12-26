@@ -12,9 +12,9 @@ import { type HarnessSpec, runTask } from "./runner";
 import {
 	checkMachine,
 	ensureWorkspace,
-	type StelosConfig,
+	type StellarosConfig,
 	sweep,
-} from "./stelos";
+} from "./stellaros";
 
 /** stellarc-node: the bring-your-own-agent runtime. Runs on the agent owner's
  * machine, holds harness binaries + credentials, pulls tasks routed to agents
@@ -26,7 +26,7 @@ export interface NodeConfig {
 	readonly workRoot: string;
 	readonly concurrency: number;
 	readonly harnesses: Readonly<Record<string, HarnessSpec>>;
-	readonly stelos?: StelosConfig;
+	readonly stellaros?: StellarosConfig;
 }
 
 /** Well-known ACP launchers, used when the node config names a harness without
@@ -55,7 +55,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 		workRoot?: string;
 		concurrency?: number;
 		harnesses: Record<string, Partial<HarnessSpec> | null>;
-		stelos?: StelosConfig;
+		stellaros?: StellarosConfig;
 	};
 	const token =
 		raw.token ??
@@ -84,7 +84,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 			join(homedir(), ".local", "share", "stellarc-node", "work"),
 		concurrency: raw.concurrency ?? 2,
 		harnesses,
-		stelos: raw.stelos,
+		stellaros: raw.stellaros,
 	};
 }
 
@@ -151,8 +151,8 @@ export async function executeClaimed(
 			});
 		return state ?? { cancelled: false };
 	};
-	const project = config.stelos?.projects[task.agent.name];
-	if (harness && config.stelos && project) {
+	const project = config.stellaros?.projects[task.agent.name];
+	if (harness && config.stellaros && project) {
 		// It can take longer than a lease: a database may have to recover first.
 		const gone = new AbortController();
 		let beating: Promise<unknown> | undefined;
@@ -167,7 +167,7 @@ export async function executeClaimed(
 		}, heartbeatMs);
 		try {
 			const ws = await ensureWorkspace(
-				config.stelos,
+				config.stellaros,
 				project,
 				`${task.org}/${task.agent.name}/${task.id}`,
 				task.attempt,
@@ -257,8 +257,8 @@ export async function runNode(
 ) {
 	const log = options.log ?? (() => {});
 	const plane = new PlaneClient(config.server, config.token);
-	const { stelos } = config;
-	if (stelos) await checkMachine(stelos);
+	const { stellaros } = config;
+	if (stellaros) await checkMachine(stellaros);
 	await plane.call("hello", {
 		version: options.version ?? "0.1.0",
 		harnesses: Object.keys(config.harnesses),
@@ -268,8 +268,8 @@ export async function runNode(
 	);
 	let sweeping: Promise<unknown> | undefined;
 	const clean = () => {
-		if (!stelos || sweeping) return;
-		sweeping = sweep(stelos)
+		if (!stellaros || sweeping) return;
+		sweeping = sweep(stellaros)
 			.catch((e) => log(`clean-up failed: ${e}`))
 			.finally(() => {
 				sweeping = undefined;
