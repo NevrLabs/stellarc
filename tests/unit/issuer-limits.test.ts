@@ -284,3 +284,42 @@ test("a closed tab gives back its place in the line", async () => {
 	expect(await Promise.all(reads)).toEqual([200, 200]);
 	await Promise.all(others);
 });
+
+/** What another installation at the address says. */
+const another = () => Response.json({ instance: `inst_${"0b".repeat(16)}` });
+
+test("a late answer from before another issuer's is no sign that the right one is back", async () => {
+	const { read, held, counts, release } = fixture();
+	const people = Array.from({ length: 4 }, (_, i) => read(`p${i}`));
+	await wait(20);
+	const [first, second, late, third] = held.splice(0);
+	first.answer(another());
+	second.answer(another());
+	await wait(20);
+	late.answer();
+	await wait(20);
+	third.answer(another());
+	await wait(20);
+	// Three in a row, so nobody is asked for now.
+	const before = counts[DECISION];
+	const next = read("next");
+	await wait(20);
+	expect(counts[DECISION]).toBe(before);
+	release();
+	expect(await next).toBe(503);
+	await Promise.all(people);
+});
+
+test("who waited in line while another issuer answered is asked about once", async () => {
+	const { read, held, counts, release } = fixture({
+		limits: { atOnce: 1, queued: 1, perPerson: 1 },
+	});
+	const people = [read("ann"), read("bob")];
+	await wait(20);
+	expect(counts[DECISION]).toBe(1);
+	held.shift()?.answer(another());
+	await wait(20);
+	release();
+	expect(await Promise.all(people)).toEqual([503, 200]);
+	expect(counts[DECISION]).toBe(2);
+});

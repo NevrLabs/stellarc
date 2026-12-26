@@ -323,6 +323,7 @@ await check(async () => {
 	const UNAVAILABLE = "503 issuer_unavailable";
 	const CHANGED = (id: string) =>
 		`issuer instance changed: pinned ${PINNED}, answering ${id}`;
+	const MISSING = `issuer instance missing: pinned ${PINNED}, answered without an id`;
 	const tokenOf = async (person: string, client = gateway) =>
 		userToken(client, await cookie(person));
 	/** What a browser brings back to the server from signing in. */
@@ -732,7 +733,7 @@ await check(async () => {
 						await forgets("a sign-in", () =>
 							server.openSession(code.code, code.verifier, code.redirect),
 						);
-					assert.deepEqual(lines, [CHANGED(id === OTHER ? OTHER : "none")]);
+					assert.deepEqual(lines, [id === OTHER ? CHANGED(OTHER) : MISSING]);
 					// Signing out needs no name.
 					assert.equal(await server.endSession(session), "all");
 				}
@@ -810,10 +811,12 @@ await check(async () => {
 				});
 				answer.arrive();
 				assert.equal(await waiting, "yes");
-				assert.equal(
-					sentTo("pinned").filter(({ path }) => path === TOKEN).length,
-					2,
-					"the late one was not kept",
+				assert.deepEqual(
+					sentTo("pinned")
+						.map(({ path }) => path)
+						.filter((path) => path === TOKEN || path === DECISION),
+					[TOKEN, TOKEN, DECISION, DECISION],
+					"nothing was sent with the late one",
 				);
 			},
 			20_000,

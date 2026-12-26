@@ -108,9 +108,15 @@ While it runs, the id has to be in every person's token (else 401
 and in every decision. Another id in one of the last two, or none, is 503
 `issuer_unavailable` and a failure for the breaker, and all saved answers and the
 Gateway's own token are dropped at once. `issuer instance changed` is logged once for
-each id, with both. A replacement that does not know the Gateway's client never says an
+each id until the next start, with both; `issuer instance missing` is an answer without
+one, which can also be the page of a proxy. A replacement that does not know the Gateway's client never says an
 id: it is as when stellarc-auth is down, and saved answers end within 60 seconds.
 There is no lasting state: once the bound one answers again, calls work again.
+
+*What another one is sent until then:* the client's secret, each time the Gateway asks for
+its own token; and persons' tokens, with the questions asked before it is noticed. The
+server also sends session keys, and a sign-in's code and verifier. So if somebody else
+held the address, replace the secret of every client once the right one is back.
 
 *Updating to the version with this:* update stellarc-auth first, so that it has an
 id. Then add `GATEWAY_STELLARC_AUTH_INSTANCE` where the other four are set, run the

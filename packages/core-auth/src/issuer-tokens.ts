@@ -392,12 +392,12 @@ export function issuerTokens(
 		settled(false);
 		// Only what looks like an id: anything can come from there.
 		const id =
-			typeof instance === "string" && INSTANCE.test(instance)
-				? instance
-				: "none";
+			typeof instance === "string" && INSTANCE.test(instance) ? instance : "";
 		if (!seen.has(id))
 			warn(
-				`issuer instance changed: pinned ${config.instance}, answering ${id}`,
+				id
+					? `issuer instance changed: pinned ${config.instance}, answering ${id}`
+					: `issuer instance missing: pinned ${config.instance}, answered without an id`,
 			);
 		remember(seen, id, true);
 		throw new OtherInstance();
@@ -466,7 +466,9 @@ export function issuerTokens(
 		// nothing more: the keys would come from the same address.
 		fromPinned(instance);
 		withinBudget(deadline, signal);
-		if (typeof exp === "number" && asOf === changes) {
+		// From before another installation answered: nothing goes out with it.
+		if (asOf !== changes) return machineToken(signal, deadline, spent);
+		if (typeof exp === "number") {
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
 		}
