@@ -19,9 +19,9 @@ import {
 } from "./check-harness";
 
 await check(async () => {
-	const { apps } = await start();
+	await start();
 	const { gateway, gatewayToken, ownerCookie } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 	const aliceCookie = await cookie("alice");
 	const aliceToken = await userToken(gateway, aliceCookie);
 	const bobCookie = await cookie("bob");

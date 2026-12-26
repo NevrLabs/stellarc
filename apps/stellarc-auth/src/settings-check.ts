@@ -28,12 +28,9 @@ import {
 } from "./check-harness";
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway } = await withGateway();
-	const { owner1, kernel, patch, appSettings } = await withKernel(
-		bootstrap,
-		apps,
-	);
+	const { owner1, kernel, patch, appSettings } = await withKernel(bootstrap);
 
 	await scenario("settings-are-the-platform-owners-and-in-range", async () => {
 		const good = { session_seconds: 28_800, stay_signed_in_seconds: null };

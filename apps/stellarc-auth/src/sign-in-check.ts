@@ -60,7 +60,7 @@ async function sent(run: () => Promise<unknown>) {
 }
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway } = await withGateway();
 
 	// The browser signs in with email and password on the issuer's page, and
@@ -510,7 +510,7 @@ await check(async () => {
 		}
 	});
 
-	const { owner1 } = await withKernel(bootstrap, apps);
+	const { owner1 } = await withKernel(bootstrap);
 	await scenario(
 		"the-session-cookie-is-this-host-and-same-origin-only",
 		async () => {

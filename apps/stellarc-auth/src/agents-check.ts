@@ -10,6 +10,7 @@ import {
 	during,
 	expect,
 	failures,
+	grantUnregistered,
 	json,
 	live,
 	lockWaiters,
@@ -28,6 +29,8 @@ import {
 	runtimeSql,
 	scenario,
 	secret,
+	setCeiling,
+	setRoleGrants,
 	sqlState,
 	start,
 	withGateway,
@@ -535,17 +538,15 @@ await check(async () => {
 		200,
 	);
 	const READ_WRITE = ["agentapp:run:read", "agentapp:run:write"];
-	await live().apps.setCeiling("owner-user", "acme", {
+	await setCeiling("owner-user", "acme", {
 		permissions: READ_WRITE,
 	});
-	await live().apps.setRoleGrants("owner-user", "acme", "operator", [
+	await setRoleGrants("owner-user", "acme", "operator", [
 		"agentapp:run:read",
 		"agentapp:tool:call",
-		"agentapp:unregistered:x",
 	]);
-	await live().apps.setRoleGrants("owner-user", "acme", "writer", [
-		"agentapp:run:write",
-	]);
+	await grantUnregistered("acme", "operator", "agentapp:unregistered:x");
+	await setRoleGrants("owner-user", "acme", "writer", ["agentapp:run:write"]);
 	const newAgent = async (org: string, name: string) => {
 		const r = await createAgent(org, { name }, as({ cookie: agentOwner }));
 		await expect(r, 201);
@@ -678,7 +679,6 @@ await check(async () => {
 	await scenario(
 		"agent-roles-revoke-and-grant-or-ceiling-changes-apply-live",
 		async () => {
-			const apps = live().apps;
 			const only = await setRoles(
 				"acme",
 				runnerId,
@@ -691,13 +691,13 @@ await check(async () => {
 				["agentapp:run:write"],
 				"a revoked role's grants are gone at the next resolution",
 			);
-			await apps.setRoleGrants("owner-user", "acme", "writer", []);
+			await setRoleGrants("owner-user", "acme", "writer", []);
 			assert.deepEqual(
 				await permsOf(runnerId),
 				[],
 				"a role grant removed applies at the next resolution",
 			);
-			await apps.setRoleGrants("owner-user", "acme", "writer", [
+			await setRoleGrants("owner-user", "acme", "writer", [
 				"agentapp:run:write",
 				"agentapp:tool:call",
 			]);
@@ -706,7 +706,7 @@ await check(async () => {
 				["agentapp:run:write"],
 				"a grant outside the ceiling stays out",
 			);
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("owner-user", "acme", {
 				permissions: [...READ_WRITE, "agentapp:tool:call"],
 			});
 			assert.deepEqual(
@@ -714,7 +714,7 @@ await check(async () => {
 				["agentapp:run:write", "agentapp:tool:call"],
 				"a widened ceiling applies at the next resolution",
 			);
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("owner-user", "acme", {
 				permissions: ["agentapp:run:read"],
 			});
 			assert.deepEqual(
@@ -722,8 +722,8 @@ await check(async () => {
 				[],
 				"a lowered ceiling applies at the next resolution",
 			);
-			await apps.setCeiling("owner-user", "acme", { permissions: READ_WRITE });
-			await apps.setRoleGrants("owner-user", "acme", "writer", [
+			await setCeiling("owner-user", "acme", { permissions: READ_WRITE });
+			await setRoleGrants("owner-user", "acme", "writer", [
 				"agentapp:run:write",
 			]);
 			const cleared = await setRoles(
@@ -896,7 +896,7 @@ await check(async () => {
 					if (between) return;
 					between = true;
 					await live().apps.disableAgent("owner-user", "acme", snapId);
-					await live().apps.setCeiling("owner-user", "acme", {
+					await setCeiling("owner-user", "acme", {
 						permissions: [...READ_WRITE, "agentapp:tool:call"],
 					});
 				},
@@ -922,7 +922,7 @@ await check(async () => {
 					"the next resolution refuses the disabled agent",
 				);
 			} finally {
-				await live().apps.setCeiling("owner-user", "acme", {
+				await setCeiling("owner-user", "acme", {
 					permissions: READ_WRITE,
 				});
 			}

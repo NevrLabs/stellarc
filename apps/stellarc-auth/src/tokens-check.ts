@@ -24,9 +24,9 @@ import {
 } from "./check-harness";
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway } = await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 
 	// Authorization code + PKCE; access token verified against JWKS.
 	const aliceCookie = await cookie("alice");
@@ -145,7 +145,7 @@ await check(async () => {
 	assert.equal(wrongRedirect.target.searchParams.get("code"), null);
 	pass("refuse-replay-mismatched-pkce-and-unauthenticated-authorize");
 
-	const { kernel } = await withKernel(bootstrap, apps);
+	const { kernel } = await withKernel(bootstrap);
 	await scenario("every-access-token-is-for-exactly-one-app", async () => {
 		const browser = await cookie("sam");
 		const userinfo = `${origin}/api/auth/oauth2/userinfo`;

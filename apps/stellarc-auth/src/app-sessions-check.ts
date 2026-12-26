@@ -24,6 +24,7 @@ import {
 	rows,
 	runtime,
 	scenario,
+	setCeiling,
 	signedIn,
 	sqlState,
 	start,
@@ -34,10 +35,10 @@ import {
 } from "./check-harness";
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway } = await withGateway();
-	await grantAlice(apps);
-	const { kernel, read, appSettings } = await withKernel(bootstrap, apps);
+	await grantAlice();
+	const { kernel, read, appSettings } = await withKernel(bootstrap);
 	const post = (caller: string, path: string, body: unknown) =>
 		call("POST", path, {
 			headers: { authorization: `Bearer ${caller}` },
@@ -209,9 +210,9 @@ await check(async () => {
 			])
 				assert.equal(await why(r, 403), "session_client_mismatch");
 			// Policy, membership and bans count at the next call.
-			await apps.setCeiling("owner-user", "harbor", { permissions: [] });
+			await setCeiling("owner-user", "harbor", { permissions: [] });
 			assert.deepEqual((await json(await by(kernel, session))).permissions, []);
-			await apps.setCeiling("owner-user", "harbor", { permissions: [read] });
+			await setCeiling("owner-user", "harbor", { permissions: [read] });
 			await owner`UPDATE "user" SET banned=true WHERE id='sam'`;
 			try {
 				assert.equal(await why(await by(kernel, session), 403), "user_banned");

@@ -5,6 +5,7 @@ import {
 	aliceRole,
 	check,
 	during,
+	grantUnregistered,
 	origin,
 	overlap,
 	owner,
@@ -12,6 +13,8 @@ import {
 	runtimeSql,
 	scenario,
 	secret,
+	setCeiling,
+	setRoleGrants,
 	start,
 	withGateway,
 } from "./check-harness";
@@ -22,18 +25,15 @@ await check(async () => {
 	const { gateway } = await withGateway();
 
 	// Grants: role grants ∩ catalog ∩ ceiling, fail closed without a ceiling.
-	const grants = [
-		"gateway:llm:stream",
-		"gateway:mcp:status",
-		"gateway:unregistered:thing",
-	];
+	const grants = ["gateway:llm:stream", "gateway:mcp:status"];
 	await assert.rejects(
-		apps.setRoleGrants("alice", "acme", "engineer", grants),
+		setRoleGrants("alice", "acme", "engineer", grants),
 		(e: unknown) => e instanceof Refused && e.status === 403,
 	);
-	await apps.setRoleGrants("owner-user", "acme", "engineer", grants);
+	await setRoleGrants("owner-user", "acme", "engineer", grants);
+	await grantUnregistered("acme", "engineer", "gateway:unregistered:thing");
 	await assert.rejects(
-		apps.setCeiling("owner-user", "acme", {
+		setCeiling("owner-user", "acme", {
 			permissions: ["gateway:llm:stream", "bad permission"],
 		}),
 		(e: unknown) => e instanceof Refused && e.status === 400,
@@ -43,7 +43,7 @@ await check(async () => {
 		[],
 		"no ceiling row means nothing",
 	);
-	await apps.setCeiling("owner-user", "acme", {
+	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream"],
 	});
 	assert.deepEqual(
@@ -52,9 +52,7 @@ await check(async () => {
 	);
 	// Role names match whole, never by prefix: a grant on `engineer` must not
 	// reach a member whose role is `engineer2`. A member may hold several.
-	await apps.setRoleGrants("owner-user", "acme", "viewer", [
-		"gateway:llm:stream",
-	]);
+	await setRoleGrants("owner-user", "acme", "viewer", ["gateway:llm:stream"]);
 	await aliceRole("engineer2");
 	assert.deepEqual(
 		await apps.effectivePermissions("alice", "https://gateway.test"),
@@ -90,11 +88,11 @@ await check(async () => {
 		afterMembershipRead: async () => {
 			between = true;
 			await aliceRole("engi neer");
-			await apps.setRoleGrants("owner-user", "acme", "viewer", [
+			await setRoleGrants("owner-user", "acme", "viewer", [
 				"gateway:llm:stream",
 				"gateway:mcp:status",
 			]);
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("owner-user", "acme", {
 				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 			});
 		},
@@ -110,10 +108,8 @@ await check(async () => {
 		[],
 		"and was committed",
 	);
-	await apps.setRoleGrants("owner-user", "acme", "viewer", [
-		"gateway:llm:stream",
-	]);
-	await apps.setCeiling("owner-user", "acme", {
+	await setRoleGrants("owner-user", "acme", "viewer", ["gateway:llm:stream"]);
+	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream"],
 	});
 	await aliceRole("engineer");
@@ -159,16 +155,16 @@ await check(async () => {
 		403,
 	);
 	await refused(
-		apps.setCeiling("owner-user", "no-such-org", { permissions: [] }),
+		setCeiling("owner-user", "no-such-org", { permissions: [] }),
 		404,
 	);
 	await refused(
-		apps.setCeiling("owner-user", "'; DROP TABLE member; --", {
+		setCeiling("owner-user", "'; DROP TABLE member; --", {
 			permissions: [],
 		}),
 		400,
 	);
-	await refused(apps.setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
+	await refused(setRoleGrants("owner-user", "acme", "Bad Role", []), 400);
 	pass("grants-role-intersected-by-catalog-and-ceiling");
 
 	const stream = "gateway:llm:stream";
@@ -177,13 +173,13 @@ await check(async () => {
 		[
 			"ceiling",
 			(list: string[], by = "owner-user") =>
-				apps.setCeiling(by, "acme", { permissions: list }),
+				setCeiling(by, "acme", { permissions: list }),
 			() => owner`SELECT permission FROM auth_org_ceiling WHERE org_id='acme'`,
 		],
 		[
 			"role-grants",
 			(list: string[], by = "owner-user") =>
-				apps.setRoleGrants(by, "acme", "crew", list),
+				setRoleGrants(by, "acme", "crew", list),
 			() =>
 				owner`SELECT permission FROM auth_role_grant WHERE org_id='acme' AND role='crew'`,
 		],
@@ -198,7 +194,10 @@ await check(async () => {
 		await scenario(`${name}-set-twice-at-once-is-the-later-one`, async () => {
 			await set([]);
 			// Never both lists together: neither owner asked for that.
-			await overlap("auth_audit", [() => set([stream]), () => set([status])]);
+			await overlap<unknown>("auth_audit", [
+				() => set([stream]),
+				() => set([status]),
+			]);
 			assert.deepEqual(await now(), [status]);
 		});
 
@@ -206,7 +205,7 @@ await check(async () => {
 			await set([stream]);
 			try {
 				await assert.rejects(
-					during(
+					during<unknown>(
 						held,
 						() => set([status]),
 						() =>

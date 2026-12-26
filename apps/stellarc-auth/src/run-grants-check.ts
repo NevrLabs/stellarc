@@ -29,6 +29,8 @@ import {
 	runtimeSql,
 	scenario,
 	secret,
+	setCeiling,
+	setRoleGrants,
 	sqlState,
 	start,
 	withGateway,
@@ -38,7 +40,7 @@ import { fixtureRunGrants } from "./run-grant-fixture";
 await check(async () => {
 	const { apps, bootstrap } = await start();
 	const { gateway, ownerCookie } = await withGateway();
-	await joinBeta(bootstrap, apps);
+	await joinBeta(bootstrap);
 	const agentOwner = ownerCookie;
 	const agentAlice = await cookie("alice");
 	const agentBob = await cookie("bob");
@@ -115,9 +117,9 @@ await check(async () => {
 		"no resource bridge",
 	);
 	const bound = (list: string[]) =>
-		apps.setCeiling("owner-user", "acme", { permissions: list });
+		setCeiling("owner-user", "acme", { permissions: list });
 	const policy = (role: string, list: string[]) =>
-		apps.setRoleGrants("owner-user", "acme", role, list);
+		setRoleGrants("owner-user", "acme", role, list);
 	await aliceRole("engineer");
 	await bound([statusOp, delegate]);
 	await policy("engineer", [statusOp, delegate, wider]);
@@ -478,6 +480,7 @@ await check(async () => {
 		await owner`DELETE FROM session WHERE id=${String((await claims(gone)).sid)}`;
 		await denied(ended.use, "session", "session ended");
 		const other = await newAgent("beta", "wrong-org");
+		await setRoleGrants("owner-user", "beta", "runner", []);
 		await apps.setAgentRoles("owner-user", "beta", other, {
 			roles: ["runner"],
 		});

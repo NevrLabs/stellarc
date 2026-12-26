@@ -420,13 +420,22 @@ const registered = await authCall("PUT", "/v1/apps/gateway/manifest", {
 });
 await expect(registered, 200);
 const apps = live().apps;
-await apps.setCeiling("owner-user", "acme", {
+/** What an org may be granted from now on, whatever it was before. */
+const setCeiling = (org: string, body: { permissions: string[] }) =>
+	apps.setCeiling("owner-user", org, body, { match: "*" });
+/** What a role grants from now on, whether the org had it or not. */
+const setRole = (org: string, role: string, permissions: string[]) => {
+	const set = (sent: { match: string } | { noneMatch: string }) =>
+		apps.setRole("owner-user", org, role, { permissions }, sent);
+	return set({ match: "*" }).catch((error) => {
+		if (error?.reason !== "unknown_role") throw error;
+		return set({ noneMatch: "*" });
+	});
+};
+await setCeiling("acme", {
 	permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 });
-await apps.setRoleGrants("owner-user", "acme", "engineer", [
-	"gateway:llm:stream",
-	"gateway:mcp:status",
-]);
+await setRole("acme", "engineer", ["gateway:llm:stream", "gateway:mcp:status"]);
 console.log("PASS issuer-bootstrapped-gateway-provisioned-and-granted");
 
 // ---- Gateway database and fixture, against the OTHER database ----
@@ -1272,7 +1281,7 @@ try {
 	await check(
 		"permission-revocation-rewrites-principal-with-audit",
 		async () => {
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("acme", {
 				permissions: ["gateway:llm:stream"],
 			});
 			gw.stellarcAuth?.resetCaches();
@@ -1292,7 +1301,7 @@ try {
 				await owner`SELECT payload FROM gw_audit WHERE kind='principal.sync'`;
 			assert.equal(syncs.length, 1, "one principal.sync audit row");
 			assert.equal(syncs[0].payload.permissions, "llm:stream");
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("acme", {
 				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 			});
 			gw.stellarcAuth?.resetCaches();
@@ -1313,7 +1322,7 @@ try {
 	await check(
 		"ceiling-removal-live-decision-403-and-regrant",
 		async () => {
-			await apps.setCeiling("owner-user", "acme", { permissions: [] });
+			await setCeiling("acme", { permissions: [] });
 			gw.stellarcAuth?.resetCaches();
 			const sentBefore = countSends();
 			const runsBefore = await countRuns();
@@ -1322,7 +1331,7 @@ try {
 			await denied.text();
 			assert.equal(countSends(), sentBefore);
 			assert.equal(await countRuns(), runsBefore);
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("acme", {
 				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 			});
 			gw.stellarcAuth?.resetCaches();
@@ -1490,12 +1499,10 @@ try {
 				role: "engineer",
 				createdAt: new Date(),
 			});
-			await apps.setCeiling("owner-user", "beta", {
+			await setCeiling("beta", {
 				permissions: ["gateway:llm:stream"],
 			});
-			await apps.setRoleGrants("owner-user", "beta", "engineer", [
-				"gateway:llm:stream",
-			]);
+			await setRole("beta", "engineer", ["gateway:llm:stream"]);
 			const twoOrgToken = await userToken(gateway, "alice");
 			assert.equal(
 				(payloadOf(twoOrgToken).orgs as { id: string }[]).length,
@@ -3311,11 +3318,11 @@ try {
 					"scope_denied",
 					async () => {
 						await sleep(1100);
-						await apps.setCeiling("owner-user", "acme", { permissions: [] });
+						await setCeiling("acme", { permissions: [] });
 					},
 				);
 			} finally {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4054,7 +4061,7 @@ try {
 				assert.equal(await countRuns(), runs + 1, "control: one run");
 			}
 			const revoke = async () => {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:llm:stream"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4077,7 +4084,7 @@ try {
 					"a run was admitted for the tool all the same",
 				);
 			} finally {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4256,7 +4263,7 @@ try {
 				assert.deepEqual(JSON.parse(text), { input_tokens: 11 });
 			}
 			const revoke = async () => {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4282,7 +4289,7 @@ try {
 					"asked once at admission and again before the upstream call",
 				);
 			} finally {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4331,7 +4338,7 @@ try {
 				assert.match(await control.text(), /event: message_stop/);
 			}
 			const revoke = async () => {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -4363,7 +4370,7 @@ try {
 					"asked once at admission and again before the run",
 				);
 			} finally {
-				await apps.setCeiling("owner-user", "acme", {
+				await setCeiling("acme", {
 					permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 				});
 				gw.stellarcAuth?.resetCaches();
@@ -5418,8 +5425,8 @@ try {
 				return response.headers.get("mcp-session-id") ?? "";
 			};
 			const both = ["gateway:llm:stream", "gateway:mcp:status"];
-			await apps.setCeiling("owner-user", "beta", { permissions: both });
-			await apps.setRoleGrants("owner-user", "beta", "engineer", both);
+			await setCeiling("beta", { permissions: both });
+			await setRole("beta", "engineer", both);
 			const first = await open("acme");
 			for (let i = 1; i < 100; i++) await open("beta");
 			const again = () => mcp(bearer, "acme", "tools/list", first);
@@ -5556,20 +5563,18 @@ try {
 				200,
 			);
 			for (const org of ["globex", "initech"]) {
-				await apps.setCeiling("owner-user", org, {
+				await setCeiling(org, {
 					permissions: [
 						"kernel:shape:other",
 						"kernel:shape:read",
 						"gateway:llm:stream",
 					],
 				});
-				await apps.setRoleGrants("owner-user", org, "engineer", [
+				await setRole(org, "engineer", [
 					"kernel:shape:read",
 					"gateway:llm:stream",
 				]);
-				await apps.setRoleGrants("owner-user", org, "guest", [
-					"kernel:shape:other",
-				]);
+				await setRole(org, "guest", ["kernel:shape:other"]);
 			}
 
 			await owner.unsafe("CREATE DATABASE stellarc_kernel");

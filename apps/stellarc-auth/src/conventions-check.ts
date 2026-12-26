@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { Refused } from "./area";
 import {
 	as,
 	call,
@@ -190,32 +189,17 @@ await check(async () => {
 			);
 	});
 
-	await scenario("role-grants-ask-for-authority-first-too", async () => {
-		// They have no route yet, so no other check comes by here.
-		const reason = (actor: string, org: string, role: string, list: unknown) =>
-			apps.setRoleGrants(actor, org, role, list).then(
-				() => "done",
-				(e: Refused) => e.reason,
-			);
-		const denied = "platform_owner_required";
-		assert.equal(await reason("bob", "acme", "Bad Role", []), denied);
-		assert.equal(await reason("bob", "acme", "crew", "x"), denied);
-		assert.equal(await reason("bob", "nowhere", "crew", []), denied);
-		const by = "owner-user";
-		assert.equal(await reason(by, "nowhere", "Bad Role", []), "invalid_role");
-		assert.equal(
-			await reason(by, "nowhere", "crew", "x"),
-			"invalid_permissions",
-		);
-		assert.equal(await reason(by, "nowhere", "crew", []), "unknown_org");
-	});
-
 	for (const [table, path, change] of [
 		["auth_app", "/v1/apps?limit=1", "UPDATE auth_app SET version = 99"],
 		[
 			"auth_settings",
 			"/v1/settings",
 			"UPDATE auth_settings SET session_seconds = 999",
+		],
+		[
+			"auth_org_ceiling",
+			"/v1/orgs/acme/ceiling",
+			"INSERT INTO auth_org_ceiling VALUES ('acme', 'gateway:newer:use')",
 		],
 	] as const)
 		await scenario(

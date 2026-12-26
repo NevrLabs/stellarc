@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Refused } from "./area";
 
 // What every route does the same way (README, *Adding a feature*). Called in the
@@ -37,6 +38,37 @@ export function parameters<Name extends string>(
 		found[name] = value;
 	}
 	return found;
+}
+
+/** The version of what is answered: another one whenever `value` is another. */
+export const etag = (value: unknown) =>
+	`"${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}"`;
+
+/** What a change says of the version it was made for, as it was sent. */
+export type Preconditions = { match?: string; noneMatch?: string };
+export const preconditions = (headers: Headers): Preconditions => ({
+	match: headers.get("if-match") ?? undefined,
+	noneMatch: headers.get("if-none-match") ?? undefined,
+});
+
+/** `If-Match` with a tag or `*` changes what is there, `If-None-Match: *` makes
+ * what is not. One of them is needed, so that nobody overwrites what they have
+ * not seen. This is input; `compare` it with the tag read after the lock. */
+export function precondition({ match, noneMatch }: Preconditions) {
+	const creates = noneMatch !== undefined;
+	if (!creates && match === undefined)
+		throw new Refused(428, "precondition_required");
+	if (creates && (match !== undefined || noneMatch !== "*"))
+		throw new Refused(400, "invalid_precondition");
+	return {
+		creates,
+		/** Refuses unless this is the tag of what was asked for. It never is for
+		 * whoever wants to make it: they sent no tag. */
+		compare(tag: string) {
+			if (match !== "*" && match !== tag)
+				throw new Refused(412, "precondition_failed");
+		},
+	};
 }
 
 /** A cursor is the key of the last row that was answered. It is not signed: it

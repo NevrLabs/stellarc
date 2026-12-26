@@ -18,6 +18,7 @@ import {
 	origin,
 	owner,
 	pass,
+	setCeiling,
 	start,
 	userToken,
 	withGateway,
@@ -25,10 +26,10 @@ import {
 import { stellarcAuthApp } from "./main";
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	const { bootstrap } = await start();
 	const { gateway, gatewayToken, ownerCookie, consoleApp } =
 		await withGateway();
-	await grantAlice(apps);
+	await grantAlice();
 	const aliceCookie = await cookie("alice");
 	const aliceToken = await userToken(gateway, aliceCookie);
 	const access = await claims(aliceToken);
@@ -59,11 +60,11 @@ await check(async () => {
 		(d.expires_at as number) > Math.floor(Date.now() / 1000) &&
 			(d.expires_at as number) <= (access.exp as number),
 	);
-	await apps.setCeiling("owner-user", "acme", { permissions: [] });
+	await setCeiling("owner-user", "acme", { permissions: [] });
 	const emptied = await decision(gatewayToken, aliceToken, "acme");
 	await expect(emptied, 200);
 	assert.deepEqual((await json(emptied)).permissions, []);
-	await apps.setCeiling("owner-user", "acme", {
+	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream"],
 	});
 	assert.deepEqual(
@@ -81,7 +82,7 @@ await check(async () => {
 			raced = true;
 			await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
 			await owner`UPDATE auth_instance SET id=${`inst_${"0".repeat(32)}`}`;
-			await apps.setCeiling("owner-user", "acme", {
+			await setCeiling("owner-user", "acme", {
 				permissions: ["gateway:llm:stream", "gateway:mcp:status"],
 			});
 		},
@@ -112,7 +113,7 @@ await check(async () => {
 		await racing.dispose();
 		await owner`UPDATE auth_instance SET id=${instance}`;
 		await owner`UPDATE "user" SET banned=false WHERE id='alice'`;
-		await apps.setCeiling("owner-user", "acme", {
+		await setCeiling("owner-user", "acme", {
 			permissions: ["gateway:llm:stream"],
 		});
 	}
@@ -135,7 +136,7 @@ await check(async () => {
 	await owner`UPDATE session SET "expiresAt"=${before?.expiresAt} WHERE id=${sid}`;
 	// Permissions are computed per call, never read from the token: an org the
 	// user joined after issuance is decided from current rows.
-	await joinBeta(bootstrap, apps);
+	await joinBeta(bootstrap);
 	const unceiled = await decision(gatewayToken, aliceToken, "beta");
 	await expect(unceiled, 200);
 	assert.deepEqual(
@@ -143,7 +144,7 @@ await check(async () => {
 		[],
 		"a member of an org without a ceiling is granted nothing",
 	);
-	await apps.setCeiling("owner-user", "beta", {
+	await setCeiling("owner-user", "beta", {
 		permissions: ["gateway:llm:stream"],
 	});
 	const joined = await decision(gatewayToken, aliceToken, "beta");

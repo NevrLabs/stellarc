@@ -54,7 +54,7 @@ what S1 to S3 already shipped, and are what review should challenge.
 | **permission** | `<app>:<resource>:<action>`, for example `gateway:llm:stream`. The prefix is the App. | `auth_permission` |
 | **catalog** | The permissions an App registered for itself. | `PUT /v1/apps/:app/manifest` |
 | **ceiling** | What an org may ever be granted. No rows means nothing. | `auth_org_ceiling` |
-| **role grant** | What a role name grants in an org. Members hold role names. | `auth_role_grant`, `member.role` |
+| **role grant** | What a role grants in an org. Members hold role keys. | `auth_role`, `auth_role_grant`, `member.role` |
 | **effective permissions** | Per org: role grants ∩ catalog ∩ ceiling. | `effectivePermissions`, [orgs.ts][orgs] |
 | **platform owner** | A member of the pinned platform org with the role `owner`. Provisions Apps and sets ceilings. | `auth_platform` |
 | **user token** | An access token from authorization code + PKCE. Names the user, its session and the App. | [issuer.ts][issuer] |
@@ -114,9 +114,9 @@ per org.
 **Two kinds of table.** Better Auth owns its tables (`user`, `session`,
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
-`auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`), written as plain SQL DDL and
+`auth_role`, `auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`), written as plain SQL DDL and
 plain SQL queries through Effect's client ([platform.ts][platform],
-[apps.ts][apps], [orgs.ts][orgs]).
+[apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles]).
 
 **Owner and runtime are different database roles.**
 [`src/migrate.ts`][auth-migrate] is owner-only: it runs the numbered SQL
@@ -161,9 +161,9 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
-| Set role grants | A platform owner: a store call only | What a role name grants in an org. No HTTP route yet. |
+| Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 
-Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [README][auth-readme]):
+Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles], [README][auth-readme]):
 
 - An App id starts with a lowercase letter and continues with lowercase
   letters, digits and hyphens. `auth`, `platform` and `system` are kept by the
@@ -496,7 +496,7 @@ Each item ends with what it blocks or gates.
   pinned one and an existing user are refused with nothing written; the runtime role reads
   `account` and cannot write it ([issuer.ts][issuer]). No public
   registration. Open: other users and memberships, and one confidential
-  client with an exact callback, then catalog, ceiling and role grants, still
+  client with an exact callback, still
   come from the fixture and store calls; the client secret must go to the
   server-side client directly, never to a terminal or a browser.
   **Blocks step 4.**
@@ -884,6 +884,7 @@ claim; whether it is closed is the reviewer's to judge.
 [apps]: ../../apps/stellarc-auth/src/apps.ts
 [area]: ../../apps/stellarc-auth/src/area.ts
 [orgs]: ../../apps/stellarc-auth/src/orgs.ts
+[roles]: ../../apps/stellarc-auth/src/roles.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts
 [sign-in]: ../../apps/stellarc-auth/src/sign-in.ts
