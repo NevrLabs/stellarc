@@ -241,7 +241,7 @@ export const isBanned = ({
 /** The roles that whoever asks holds in an org now; nothing when they are no
  * member. Their session, their ban and those roles are one statement, so all of
  * one moment, and it is asked in the transaction of the read or change. */
-const rolesIn = Effect.fnUntraced(function* (
+export const rolesIn = Effect.fnUntraced(function* (
 	sql: Sql,
 	{ sub, sid }: Who,
 	org: string | Statement.Fragment,
@@ -263,6 +263,14 @@ const rolesIn = Effect.fnUntraced(function* (
 	return row.role === null ? undefined : roles(row.role);
 });
 
+const ownsPlatform = Effect.fnUntraced(function* (sql: Sql, who: Who) {
+	const held = yield* rolesIn(
+		sql,
+		who,
+		sql`(SELECT org_id FROM auth_platform)`,
+	);
+	return held?.includes("owner") === true;
+});
 /** Platform authority is membership of the pinned org with the `owner` role. A
  * read asks this in its `SNAPSHOT`. A change asks `ownerWithLocks` (`orgs.ts`):
  * without its lock somebody demoted before the commit still gets it through. */
@@ -270,14 +278,26 @@ export const requirePlatformOwner = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,
 ) {
-	const held = yield* rolesIn(
-		sql,
-		who,
-		sql`(SELECT org_id FROM auth_platform)`,
-	);
-	if (!held?.includes("owner"))
+	if (!(yield* ownsPlatform(sql, who)))
 		throw new Refused(403, "platform_owner_required");
 	return who.sub;
+});
+/** Refuses whoever does not run an org, by what they hold there. The same for an
+ * org that is not there. */
+export const requireOrgAdmin = (held?: readonly string[]) => {
+	if (!held?.some((role) => role === "owner" || role === "admin"))
+		throw new Refused(403, "org_admin_required");
+	return held;
+};
+/** Who may look at how an org is run: its owners and admins, and platform
+ * owners. For a read, in its `SNAPSHOT`. */
+export const requireOrgReader = Effect.fnUntraced(function* (
+	sql: Sql,
+	who: Who,
+	org: string,
+) {
+	if (!(yield* ownsPlatform(sql, who)))
+		requireOrgAdmin(yield* rolesIn(sql, who, org));
 });
 export const existingOrg = Effect.fnUntraced(function* (
 	sql: Sql,

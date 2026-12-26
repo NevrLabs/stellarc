@@ -16,6 +16,7 @@ import { audit } from "./audit";
 import { known, page, precondition } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
+import { memberStore } from "./members";
 import { orgStore, ownerWithLocks } from "./orgs";
 import { platformStore } from "./platform";
 import { roleStore } from "./roles";
@@ -384,5 +385,6 @@ export const authApps = (
 	...appStore(sql, deps),
 	...orgStore(sql, deps),
 	...roleStore(sql),
+	...memberStore(sql),
 	...agentStore(sql, deps),
 });

@@ -6,7 +6,7 @@ import {
 	permissions,
 	Refused,
 	ROLE,
-	requirePlatformOwner,
+	requireOrgReader,
 	roles,
 	type Who,
 } from "./area";
@@ -210,12 +210,13 @@ const requireRegistered = Effect.fnUntraced(function* (
 });
 
 export const roleStore = (sql: Sql) => ({
-	/** Platform owner only. One page of an org's roles, by key. */
-	listRoles: (who: Who, org: unknown, query: URLSearchParams) =>
+	/** For the org's owners and admins too: nobody can give what they cannot see.
+	 * One page of its roles, by key. */
+	listRoles: (who: Who, org: string, query: URLSearchParams) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				yield* requirePlatformOwner(sql, who);
+				yield* requireOrgReader(sql, who, org);
 				const { after, rows, cut } = page(query);
 				const orgId = yield* existingOrg(sql, org);
 				const found = yield* sql<{ role: string; name: string }>`

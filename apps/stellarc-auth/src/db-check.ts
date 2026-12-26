@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import type { Area } from "./area";
 import { areas } from "./areas";
 import {
+	aliceRole,
 	check,
 	env,
 	fixture,
@@ -437,6 +438,8 @@ await check(async () => {
 			permissions: ["first:a:read"],
 		});
 		await grantUnregistered("acme", "crew", "first:a:read");
+		await aliceRole("owner");
+		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-bob', 'acme', 'bob', 'member', now())`;
 		await owner`DELETE FROM auth_platform`;
 		await owner.unsafe(`
 			CREATE FUNCTION db_check_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit row'; END $$;
@@ -455,6 +458,7 @@ await check(async () => {
 					owner`SELECT * FROM auth_role ORDER BY 1, 2`,
 					owner`SELECT * FROM auth_role_grant ORDER BY 1, 2, 3`,
 					owner`SELECT * FROM auth_settings`,
+					owner`SELECT * FROM member ORDER BY 1`,
 				]),
 			);
 		const refused = async (change: () => Promise<unknown>) => {
@@ -489,10 +493,19 @@ await check(async () => {
 					sign_out: "app",
 				}),
 			);
+			await refused(async () =>
+				apps.changeRoles(await who("alice"), "acme", "bob", { add: ["admin"] }),
+			);
+			await refused(async () =>
+				apps.removeMember(await who("alice"), "acme", "bob"),
+			);
+			await refused(async () => apps.leaveOrg(await who("bob"), "acme"));
 		} finally {
 			await owner`DROP FUNCTION db_check_refuse() CASCADE`;
 			await owner`DELETE FROM auth_platform`;
 			await pin();
+			await owner`DELETE FROM member WHERE id='m-bob'`;
+			await aliceRole("engineer");
 		}
 	});
 

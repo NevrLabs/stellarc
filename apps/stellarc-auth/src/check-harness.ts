@@ -669,15 +669,32 @@ export async function everything() {
 		).map(({ row }) => row);
 	return found;
 }
-/** Ways to lose the right to go on, with the reason each one gives. `undo` gives
- * it back; whoever signed out needs a new session. */
-export const ways = (userId: string, org: string, demoted: string) =>
-	[
+/** Tries every way in which someone can lose the right to a change while it waits
+ * for the org's lock, and gives it back after each. `attempt` is told what goes
+ * wrong, and the reason that it has to be refused with. */
+export async function losing(
+	userId: string,
+	org: string,
+	/** What somebody who is no more than a member is told; and who is none. */
+	reasons: { demoted?: string; removed: string },
+	attempt: (how: string, error: string, lose: Hold) => Promise<void>,
+) {
+	// As text: a JavaScript date would round its time.
+	const [{ member }] = await owner`
+		SELECT to_jsonb(m)::text AS member FROM member m WHERE "userId"=${userId} AND "organizationId"=${org}`;
+	const { id } = JSON.parse(member);
+	const [{ banned }] =
+		await owner`SELECT banned FROM "user" WHERE id=${userId}`;
+	const ways: [string, string | undefined, Hold][] = [
 		[
 			"demoted",
-			demoted,
-			() =>
-				owner`UPDATE member SET role='member' WHERE "userId"=${userId} AND "organizationId"=${org}`,
+			reasons.demoted,
+			() => owner`UPDATE member SET role='member' WHERE id=${id}`,
+		],
+		[
+			"removed",
+			reasons.removed,
+			() => owner`DELETE FROM member WHERE id=${id}`,
 		],
 		[
 			"banned",
@@ -695,7 +712,19 @@ export const ways = (userId: string, org: string, demoted: string) =>
 			() =>
 				owner`UPDATE session SET "expiresAt"=now() WHERE "userId"=${userId}`,
 		],
-	] as const;
+	];
+	for (const [how, error, lose] of ways) {
+		if (!error) continue;
+		try {
+			await attempt(how, error, lose);
+		} finally {
+			await owner`
+				INSERT INTO member SELECT * FROM jsonb_populate_record(null::member, ${member}::text::jsonb)
+				ON CONFLICT (id) DO UPDATE SET role=excluded.role`;
+			await owner`UPDATE "user" SET banned=${banned} WHERE id=${userId}`;
+		}
+	}
+}
 /** Who waits for whom, in any database of the cluster (some cases make their
  * own), for a case that hangs. On a connection of its own: the others may be
  * what hangs. PostgreSQL keeps `$1` in a statement's text, never

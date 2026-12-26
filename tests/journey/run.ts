@@ -59,12 +59,11 @@ const SHORTCUTS = {
 		"the Gateway's own console sign-in is not walked: it needs Zitadel, and gets addresses that don't exist",
 	],
 	"second-factor": [2, "there is no second factor"],
-	organization: [3, "an organization is created with SQL"],
+	organization: [3, "an organization and its first owner are made with SQL"],
 	invitation: [
 		4,
-		"people are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
+		"people and their memberships are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
 	],
-	role: [5, "who has a role is set with SQL"],
 	"web-app": [
 		6,
 		"the page reads the server directly: the web app can't sign in yet",
@@ -78,8 +77,7 @@ const SHORTCUTS = {
 		6,
 		"the Gateway answers from its built-in fixture: no model provider is set",
 	],
-	"take-role": [7, "a role is taken away with SQL"],
-	leave: [8, "people are removed and deactivated with SQL"],
+	deactivate: [8, "someone is deactivated with SQL"],
 	backup: [9, "there is no backup or restore command"],
 } as const satisfies Record<string, readonly [number, string]>;
 const taken = new Set<string>();
@@ -456,7 +454,9 @@ async function journey() {
 		condition: Record<string, string> = {},
 	) => {
 		shortcut("owner-pages");
-		await owner.page.goto(`${AUTH}/health`);
+		// Two steps manage at once: going there again would end what the other asked.
+		if (owner.page.url() !== `${AUTH}/health`)
+			await owner.page.goto(`${AUTH}/health`);
 		const answer = await owner.page.evaluate(
 			async ([method, path, body, headers]) => {
 				const r = await fetch(path, {
@@ -642,6 +642,9 @@ async function journey() {
 		await auth`
 			INSERT INTO organization(id, name, slug, "createdAt")
 			VALUES (${ORG}, 'Lantern Works', ${ORG}, now())`;
+		await auth`
+			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+			VALUES ('first-owner', ${ORG}, ${ownerId}, 'owner', now())`;
 		await manage(
 			"PUT",
 			`/v1/orgs/${ORG}/ceiling`,
@@ -665,11 +668,13 @@ async function journey() {
 			await auth`
 				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
 				VALUES (${id}, ${id}, 'credential', ${id}, ${await hashPassword(password)}, now(), now())`;
+			await auth`
+				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+				VALUES (${id}, ${ORG}, ${id}, 'member', now())`;
 		}
 	});
 
 	await step(5, async () => {
-		shortcut("role");
 		await manage(
 			"PUT",
 			`/v1/orgs/${ORG}/roles/crew`,
@@ -680,9 +685,9 @@ async function journey() {
 			{ "if-none-match": "*" },
 		);
 		for (const { id } of people)
-			await auth`
-				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-				VALUES (${id}, ${ORG}, ${id}, 'crew', now())`;
+			await manage("PATCH", `/v1/orgs/${ORG}/members/${id}/roles`, {
+				add: ["crew"],
+			});
 	});
 
 	await step(6, async () => {
@@ -800,15 +805,16 @@ async function journey() {
 	// enough for all four.
 	await Promise.all([
 		step(7, async () => {
-			shortcut("take-role");
 			const since = Date.now();
-			await auth`UPDATE member SET role = 'member' WHERE "userId" = 'mira'`;
+			await manage("PATCH", `/v1/orgs/${ORG}/members/mira/roles`, {
+				remove: ["crew"],
+			});
 			await cutOff(mira, since, 403, 403);
 		}),
 		step(8, async () => {
-			shortcut("leave");
+			shortcut("deactivate");
 			const since = Date.now();
-			await auth`DELETE FROM member WHERE "userId" = 'theo'`;
+			await manage("DELETE", `/v1/orgs/${ORG}/members/theo`, {});
 			await auth`UPDATE "user" SET banned = true WHERE id = 'nadia'`;
 			await omar.page.goto(`${APP}/health`);
 			const ended = await omar.page.evaluate(() =>

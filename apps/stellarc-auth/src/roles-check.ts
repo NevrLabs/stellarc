@@ -506,18 +506,18 @@ await check(async () => {
 		assert.deepEqual(await newest(), before);
 	});
 
-	await scenario("only-a-platform-owner-reads-or-changes-roles", async () => {
+	await scenario("only-a-platform-owner-changes-roles", async () => {
 		await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('beta', 'Beta', 'beta', now())`;
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m1', 'beta', 'alice', 'owner', now())`;
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m2', 'acme', 'bob', 'admin,owner', now())`;
 		const before = await rows(owner`SELECT count(*)::int AS n FROM auth_role`);
 		// An org's own owner and admin, a member, and another org's owner.
-		for (const [who, orgs] of [
-			["alice", ["acme", "beta"]],
-			["bob", ["acme", "beta"]],
-		] as const) {
+		for (const [who, runs] of [
+			["alice", "beta"],
+			["bob", "acme"],
+		]) {
 			const headers = as({ cookie: await cookie(who), ...any });
-			for (const org of orgs)
+			for (const org of ["acme", "beta"])
 				for (const [method, to] of [
 					["GET", path("", org)],
 					["PUT", path("crew", org)],
@@ -526,11 +526,16 @@ await check(async () => {
 					["PUT", `/v1/orgs/${org}/ceiling`],
 				]) {
 					const body = method === "PUT" ? { permissions: [] } : undefined;
-					assert.equal(
-						await why(await call(method, to, { headers, body }), 403),
-						"platform_owner_required",
-						`${who} ${method} ${to}`,
-					);
+					const got = await call(method, to, { headers, body });
+					const reads = method === "GET" && to.endsWith("/roles");
+					// Who runs the org sees its roles, or they could give none.
+					if (reads && runs === org) await expect(got, 200);
+					else
+						assert.equal(
+							await why(got, 403),
+							reads ? "org_admin_required" : "platform_owner_required",
+							`${who} ${method} ${to}`,
+						);
 				}
 		}
 		for (const from of ["https://foreign.invalid", "null"])

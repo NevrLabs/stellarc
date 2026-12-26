@@ -17,7 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot. Better Auth keeps a `pg` pool of its own |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
@@ -58,8 +58,9 @@ Add two files (three with a table), and edit the list and this README:
      is never told who is signed in: its request has no cookie.
      `caller: "person"` means signed in, **not** allowed: the route hands `who`, the
      person and their browser session, to its store call, which asks what they may do,
-     first in the transaction of its read or change: a read `requirePlatformOwner`, a
-     change `ownerWithLocks`. It gets the whole
+     first in the transaction of its read or change: a read `requirePlatformOwner` or
+     `requireOrgReader`, a platform owner's change `ownerWithLocks`, a change to who is in
+     an org `actingMember`. It gets the whole
      `body` or `query` and checks it after that (*Conventions*). `about` names the
      subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
@@ -79,6 +80,7 @@ Add two files (three with a table), and edit the list and this README:
 | List | `page(query)`: `limit`, 1 to 100 and 50 without one (400 `invalid_limit`), and `after`, the `next` of the page before (400 `invalid_cursor`). The answer is `{ "<plural>": [...], "next": "..." }`, `null` at the end. Sorted by a unique key, compared under the collation it is sorted under. No offset and no totals |
 | Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one, but for the mail test, which refuses one that names anything. So **update this service before a caller that sends a new field, and roll it back after that caller**: an older one answers 400, which an app takes for a failing issuer, for everyone |
 | Versions | What is replaced whole is read with an `etag`, an opaque string, and changed with `If-Match: "<etag>"`, or `*` for whatever is there. What a `PUT` makes is made with `If-None-Match: *` (201). Neither is 428 `precondition_required`, both or anything else in the second 400 `invalid_precondition`, another version or making what is there 412 `precondition_failed`. `precondition()` reads them with the input; `compare` the tag with what is read after the lock. An app's manifest looks at `If-Match` only. A change that changes nothing is 200 and writes no audit row |
+| Give and take | What several people change bit by bit, as a member's roles, takes `{ add?, remove? }` and no `If-Match`: two who change different ones at once both get what they asked, and neither undoes the other. The answer has what there was (`previous`) and is now |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
 | An app's route | The app, that the path is its own, and its scope come before the body |
 
@@ -131,8 +133,10 @@ usual isolation: under repeatable read the lock's own statement fixes what is se
 
 **Every change by a platform owner goes through `ownerWithLocks`** (`src/orgs.ts`). It
 asks for their session, ban and role, in one statement; takes the locks; and asks again.
-Asked first, so that a stranger never waits. `src/routes-check.ts` takes their right away
-while each of those routes waits: demoted, banned, signed out. Add yours to its `changes`.
+Asked first, so that a stranger never waits. `actingMember` (`src/members.ts`) does the
+same for whoever runs an org, with that org's lock alone. `src/routes-check.ts` takes their
+right away while each changing route waits: demoted, removed, banned, signed out. Add yours
+to its `changes`.
 
 **Locks are taken in one order**, or two changes can wait for each other:
 
@@ -239,7 +243,8 @@ put the rows in, `migrate()`, look at them.
 | `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row |
 | `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
 | `auth_role` | The roles of each org: key, the name that people read, who made it. `admin`, `auditor`, `member` and `owner` are in every org, also without a row (*Roles*) |
-| `auth_role_grant` | What a role grants in an org, gone with the role; members hold role keys in `member.role` |
+| `auth_role_grant` | What a role grants in an org, gone with the role |
+| `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
@@ -406,9 +411,13 @@ admin routes.
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `GET /v1/orgs/:org/ceiling` | platform owner → `{ org, permissions, etag }` |
 | `PUT /v1/orgs/:org/ceiling` | platform owner: `{ permissions }`, `If-Match` → the same, and `takes_effect: [{ role, permission }]` (*Roles*) |
-| `GET /v1/orgs/:org/roles?limit=&after=` | platform owner → `{ roles: [{ role, name, builtin, permissions, outside_ceiling, people, agents, etag }], next }`, by role key, in pages as `GET /v1/apps` |
+| `GET /v1/orgs/:org/roles?limit=&after=` | owner or admin of the org, or platform owner → `{ roles: [{ role, name, builtin, permissions, outside_ceiling, people, agents, etag }], next }`, by role key, in pages as `GET /v1/apps` |
 | `PUT /v1/orgs/:org/roles/:role` | platform owner: `{ name?, permissions }`, `If-None-Match: *` to make it (201) or `If-Match` to replace it → the role |
 | `DELETE /v1/orgs/:org/roles/:role` | platform owner: `If-Match` → `{ deleted }` |
+| `GET /v1/orgs/:org/members?limit=&after=` | owner or admin of the org, or platform owner → `{ members: [{ user, name, email, roles, banned, since }], next }`, by user id, in pages as `GET /v1/apps` |
+| `PATCH /v1/orgs/:org/members/:user/roles` | owner or admin of the org: `{ add?: [], remove?: [] }` → `{ org, user, roles, previous }` (*Members*) |
+| `DELETE /v1/orgs/:org/members/:user` | owner or admin of the org → `{ removed }` |
+| `POST /v1/orgs/:org/leave` | any member, for themselves → `{ left }` |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at, instance }` |
 | `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at, instance }` |
 | `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out, instance }` |
@@ -420,7 +429,8 @@ admin routes.
 | `GET /v1/orgs/:org/agents/:id/permissions?audience=<app audience>` | platform owner: `{ id, org, audience, roles, permissions }` for an active agent |
 
 A platform owner is a member of the pinned platform org with the `owner`
-role. Every `/v1` route that uses a browser session requires
+role. An org's owners and admins are its members with exactly the role `owner` or
+`admin`. Every `/v1` route that uses a browser session requires
 `Sec-Fetch-Site: same-origin`, reads included: another host under the same
 domain is refused, and so is a browser that does not send it (Safari before
 16.4). The session cookie is `__Host-stellarc-auth.session_token`, which no
@@ -569,7 +579,8 @@ at the mail provider too: it rewrites links.
 
 A role belongs to one org: a key (`[a-z][a-z0-9_-]{0,63}`), which never changes, a
 name for people, and the permissions it grants there. A member or an agent of the org
-holds keys. Only a platform owner reads or changes roles and ceilings.
+holds keys. Only a platform owner changes roles and ceilings, or reads a ceiling. The
+org's owners and admins see its roles too: nobody can give what they cannot see.
 
 - **`admin`, `auditor`, `member` and `owner` are built in.** Every org has them. They
   grant nothing until a platform owner says so, can't be deleted, and `name` for one is
@@ -597,6 +608,44 @@ Decisions don't read `auth_role`. The step `roles` filled it with every name tha
 grant, an agent or a member had. A name in `member.role` that can't be a key, because
 of a capital letter or a space inside for example, became no role. It stays where it
 is, grants nothing, as before, and is not in the list.
+
+## Members
+
+An org runs itself: its owners and admins say who holds which role there, and who has to
+go. A platform owner sees the list of every org and changes it only where they are owner
+or admin. In the platform org the same rules hold: its owners are the platform's, so only
+they make another one, and its `admin` is no platform owner. Nothing adds anybody yet.
+
+One function, `mayChangeRoles` in `src/members.ts`, says who may change what of whom.
+Whatever will write `member.role` calls it, under the org's lock. In this order:
+
+| Rule | Else |
+|---|---|
+| The caller is an owner or admin of this org. The answer is the same for an org that is not there | 403 `org_admin_required` |
+| Only an owner gives or takes `owner`, `admin` and `auditor`, and changes or removes whoever holds one. Dropping one's own is free | 403 `org_owner_required` |
+| Nobody gives themselves a role, owners included | 403 `own_role` |
+| An org that has an owner who is not banned keeps one. For leaving too | 409 `last_owner` |
+| What is given is a role of the org | 409 `unknown_role`, with those that are not |
+| A banned person gets nothing new. Taking from them works, and so does removing them | 409 `user_banned` |
+| Nobody holds more than 50 names. A change that leaves fewer than before always works | 409 `too_many_roles` |
+
+- `add` and `remove` have at most 50 names each. The same name in both, or neither list,
+  is 400 `invalid_roles`. `add` takes role keys (400 `invalid_role`). `remove` takes any text,
+  because `member.role` may hold a name that is no role, from before there were rules. One
+  that is not held changes nothing.
+- Who has no role left is a `member`. Names are written once each, sorted. One that is no
+  role stays as it is until somebody takes it; the audit row counts those
+  (`previous_unnamed`) and does not write them, because somebody typed them.
+- Nobody removes themselves (403 `own_membership`): that is leaving. Leaving an org that one
+  is not in, or that is not there, is 403 `not_a_member`.
+- An org whose owners are all banned, or that has none, is not stuck: its admins do what
+  admins may. Nobody but an owner makes an owner, so to get one back takes the database.
+
+**How soon it counts.** The next live decision knows of a role that was given or taken, or
+of a person who is gone (`not_a_member`), and `/v1/decisions/orgs` leaves that org out. The
+Gateway may use an answer for up to 60 seconds more. A token's `orgs` stays as it was until
+the token expires, which is why it is no authority. Nobody is signed out: they may be in
+other orgs.
 
 ## Agents
 
@@ -735,6 +784,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `migration_out_of_order` | the database and this build have different steps in one place |
 | `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
 | `bad_record` | the comment of `auth_migration` was changed. Only at a startup of an older build: run the newer build's migration |
+| `member_twice` | a person is in an org more than once, which nothing in Stellarc Auth writes. It names each org and user id. Decide which row says what they hold, then delete the others as the tables' owner |
 | `bad_role_names` | `auth_role_grant` has a role that can't be one, which somebody wrote by hand. It names the org and the role. Decide who should keep that permission, then delete or rename those rows as the tables' owner |
 | `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
@@ -809,7 +859,9 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 Stop the issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted.
 
-Changes to one org run one at a time.
+Changes to one org run one at a time. Whoever waits holds one of the issuer's four
+connections, for 2 seconds at most, so four of them hold up live decisions for as long as
+they wait. Usually that is milliseconds.
 
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.
@@ -817,7 +869,7 @@ A database made before there was a record of steps is refused
 ## Not built
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
-page, sign-out without an app, refresh tokens and standard sign-out for outside
+page, adding or inviting a member, sign-out without an app, refresh tokens and standard sign-out for outside
 apps, creating users other than the first owner, account recovery, MFA and
 passkeys. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
