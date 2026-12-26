@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { harnessEnv } from "./runner";
 
@@ -60,7 +61,8 @@ export async function ensureWorkspace(
 		signal,
 	);
 	const ws = JSON.parse(out) as { path: string; env: Record<string, string> };
-	if (typeof ws.path !== "string") throw new Error("stellaros named no folder");
+	if (!(await stat(ws.path)).isDirectory())
+		throw new Error(`${ws.path} is not a folder`);
 	return ws;
 }
 
@@ -93,5 +95,6 @@ export async function checkMachine(config: StellarosConfig) {
 	);
 }
 
-export const sweep = (config: StellarosConfig) =>
-	stellaros(config, ["sweep"], 600_000);
+/** Stopping it half-way is safe too. */
+export const sweep = (config: StellarosConfig, signal?: AbortSignal) =>
+	stellaros(config, ["sweep"], 600_000, signal);

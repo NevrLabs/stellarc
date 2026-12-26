@@ -151,7 +151,11 @@ export async function executeClaimed(
 			});
 		return state ?? { cancelled: false };
 	};
-	const project = config.stellaros?.projects[task.agent.name];
+	// Only what is really listed: an agent may be called "constructor".
+	const projects = config.stellaros?.projects ?? {};
+	const project = Object.hasOwn(projects, task.agent.name)
+		? projects[task.agent.name]
+		: undefined;
 	if (harness && config.stellaros && project) {
 		// It can take longer than a lease: a database may have to recover first.
 		const gone = new AbortController();
@@ -181,6 +185,8 @@ export async function executeClaimed(
 			clearInterval(beat);
 			// One that is still on its way could swallow a permission meant for the run.
 			await beating;
+			// That one may also say that the task is lost, with the workspace just ready.
+			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
 		}
 	}
 	let finish: Finish;
@@ -269,7 +275,7 @@ export async function runNode(
 	let sweeping: Promise<unknown> | undefined;
 	const clean = () => {
 		if (!stellaros || sweeping) return;
-		sweeping = sweep(stellaros)
+		sweeping = sweep(stellaros, options.signal)
 			.catch((e) => log(`clean-up failed: ${e}`))
 			.finally(() => {
 				sweeping = undefined;

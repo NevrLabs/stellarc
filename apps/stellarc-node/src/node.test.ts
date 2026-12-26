@@ -414,6 +414,61 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		}
 	});
 
+	test("a task lost just as its workspace is ready never starts the agent", async () => {
+		lost = true;
+		slow = 800;
+		const s = await stellaros(
+			`sleep 1.2; echo '{"path":"'$PWD'/ws","env":{}}'`,
+		);
+		const seen = { command: "sh", args: ["-c", `touch ${s.dir}/started`] };
+		try {
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: seen })), stellaros: s },
+				{ ...TASK, leaseMs: 1500 },
+			);
+			expect(finish.failureCode as string).toBe("platform.node_error");
+			expect(existsSync(join(s.dir, "started"))).toBe(false);
+		} finally {
+			lost = false;
+			slow = 0;
+		}
+	});
+
+	test("an unlisted agent with an unlucky name keeps its plain folder", async () => {
+		const s = await stellaros("exit 1");
+		const finish = await executeClaimed(
+			new PlaneClient(url, "test-token"),
+			{ ...(await config({ fake: FAKE })), stellaros: s },
+			{ ...TASK, agent: { ...TASK.agent, name: "constructor" } },
+		);
+		expect(finish.outcome as string).toBe("completed");
+		expect(existsSync(join(s.dir, "calls"))).toBe(false);
+	});
+
+	test("shutting down does not wait for a clean-up", async () => {
+		const s = await stellaros(
+			`[ "$1" = sweep ] && exec sleep 30; echo '{"ok":true,"checks":[]}'`,
+		);
+		const ctl = new AbortController();
+		const node = runNode(
+			{ ...(await config({ fake: FAKE })), stellaros: s },
+			{ signal: ctl.signal },
+		);
+		while (
+			!(
+				await Bun.file(join(s.dir, "calls"))
+					.text()
+					.catch(() => "")
+			).includes("sweep")
+		)
+			await Bun.sleep(50);
+		const began = Date.now();
+		ctl.abort();
+		await node;
+		expect(Date.now() - began).toBeLessThan(5000);
+	});
+
 	test("a workspace that is gone is not replaced by an empty folder", async () => {
 		const s = await stellaros(`echo '{"path":"'$PWD'/gone","env":{}}'`);
 		const finish = await executeClaimed(
@@ -421,7 +476,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			{ ...(await config({ fake: FAKE })), stellaros: s },
 			TASK,
 		);
-		expect(finish.outcome as string).toBe("failed");
+		expect(finish.failureCode as string).toBe("platform.node_error");
 		expect(existsSync(join(s.dir, "gone"))).toBe(false);
 	});
 
