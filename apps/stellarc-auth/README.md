@@ -224,10 +224,12 @@ put the rows in, `migrate()`, look at them.
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The role names an agent holds in its org (never `owner`) |
 
-**The installation's id** tells an app this Stellarc Auth from another one at the same
-address. The owner migration makes it once, at random, and records `instance.create`;
+**The installation's id** tells an app this Stellarc Auth from another one, made by
+another migration, at the same address. The owner migration makes it once, at random, and records `instance.create`;
 a database from before it had one gets it the same way. It is public and proves
 nothing alone. It stays the same after a restore. The runtime role only reads it.
+A copy has the same id, keys and secrets: at the same address, apps cannot tell it from
+the original.
 Should the row ever be lost, put it back before you run a migration, with the id from
 the backup or from `instance.create`: a migration would make a new id, and so another
 installation.
@@ -237,10 +239,11 @@ both discovery documents, as `stellarc_instance`.
 **The database belongs to one address**, the `STELLARC_AUTH_ORIGIN` of that migration.
 With another one neither the issuer nor a migration runs, and nothing is changed:
 `This database belongs to <origin>`. So a copy of production does not start as a
-second Auth somewhere else. There is no command that changes it yet. A wrong address at
-the very first migration: nobody has used that database, so make a new one. A database
-that is in use gets its address in the update that adds this, so look at
-`STELLARC_AUTH_ORIGIN` before that one: after a wrong one, restore the backup made before.
+second Auth somewhere else. A database that is in use gets its address in the update
+that adds this, so look at `STELLARC_AUTH_ORIGIN` before that one. No command changes
+it yet. If it was mistyped, correct it as the tables' owner, and run the migration again:
+`UPDATE auth_instance SET origin = '<the right address>'`. No audit row says so. That is
+for a typing mistake only, not for moving an installation or starting a copy.
 
 Tokens and answers say the id that the database has at that moment. Tokens are compared,
 and the documents written, with the id from the start, because anyone can ask for
@@ -344,9 +347,11 @@ An access token is a JWT signed with EdDSA and published at
 - `orgs`: `[{ id, permissions }]` for orgs where the user has at least one
   effective permission. A user without membership gets `[]`.
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
-  without it, or with another, is refused as any bad token is, but by userinfo (*Registry*). So the tokens from
-  before the update that added it are too: an app gets a new one by itself after
-  the 401, a person's tool when it renews its own, an hour later at most.
+  without it, or with another, is refused as any bad token is, except by userinfo
+  (*Registry*). So the tokens from before the update that added it are too. An app
+  gets a new one by itself after the 401. A person's tool gets 403
+  `issuer_decision_denied` from the Gateway until the person signs in again, or until
+  its token expires, an hour later at most.
 
 An audience cannot have claims of its own (`auth_no_custom_claims`): the provider would
 put them over these.
@@ -673,6 +678,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
+| `auth_no_custom_claims ... is violated` | an audience has claims of its own, which this version forbids. See what they are for, then set `"customClaims"` in `"oauthResource"` to `NULL` as the tables' owner |
 | `foreign_objects` | somebody else left a function, operator, trigger or foreign key, or owns the schema `public`. At a startup too. Do not just drop it: find out who made it, and whether it ran |
 | `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
 | `missing_tables` | one of Auth's own is gone. At a startup too |

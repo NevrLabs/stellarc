@@ -358,6 +358,7 @@ await check(async () => {
 				[" https://auth.example", /must be an exact origin/],
 				["auth.example", /must be an exact origin/],
 				["null", /must be an exact origin/],
+				["https://auth.example.", /must be an exact origin/],
 				["http://auth.example", /HTTPS origin is required/],
 				["http://127.0.0.2", /HTTPS origin is required/],
 				["http://localhost.example", /HTTPS origin is required/],
@@ -384,6 +385,14 @@ await check(async () => {
 			await assert.rejects(start({}), /needs STELLARC_AUTH_LOOPBACK_DEV=1/);
 			await assert.rejects(
 				start({ STELLARC_AUTH_LOOPBACK_DEV: "1" }),
+				/Platform org not pinned/,
+			);
+			// The README's way out of a mistyped one.
+			await assert.rejects(migrate(), /This database belongs to http:/);
+			await sql`UPDATE auth_instance SET origin = ${origin}`;
+			await migrate();
+			await assert.rejects(
+				start({ STELLARC_AUTH_ORIGIN: origin }),
 				/Platform org not pinned/,
 			);
 		});

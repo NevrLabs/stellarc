@@ -36,7 +36,8 @@ export const area: Area = {
  * What it lets through can be stored and compared. */
 export function checkOrigin(origin: string) {
 	const url = URL.canParse(origin) ? new URL(origin) : undefined;
-	if (url?.origin !== origin)
+	// A name may end in a dot, but no certificate or proxy is made for one.
+	if (url?.origin !== origin || url.hostname.endsWith("."))
 		throw new Error(
 			"STELLARC_AUTH_ORIGIN must be an exact origin, such as https://auth.example",
 		);
