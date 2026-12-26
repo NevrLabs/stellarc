@@ -9,6 +9,12 @@ import type {
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
 import { type HarnessSpec, runTask } from "./runner";
+import {
+	checkMachine,
+	ensureWorkspace,
+	type StellarosConfig,
+	sweep,
+} from "./stellaros";
 
 /** stellarc-node: the bring-your-own-agent runtime. Runs on the agent owner's
  * machine, holds harness binaries + credentials, pulls tasks routed to agents
@@ -20,6 +26,7 @@ export interface NodeConfig {
 	readonly workRoot: string;
 	readonly concurrency: number;
 	readonly harnesses: Readonly<Record<string, HarnessSpec>>;
+	readonly stellaros?: StellarosConfig;
 }
 
 /** Well-known ACP launchers, used when the node config names a harness without
@@ -48,6 +55,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 		workRoot?: string;
 		concurrency?: number;
 		harnesses: Record<string, Partial<HarnessSpec> | null>;
+		stellaros?: StellarosConfig;
 	};
 	const token =
 		raw.token ??
@@ -76,6 +84,7 @@ export async function loadConfig(path?: string): Promise<NodeConfig> {
 			join(homedir(), ".local", "share", "stellarc-node", "work"),
 		concurrency: raw.concurrency ?? 2,
 		harnesses,
+		stellaros: raw.stellaros,
 	};
 }
 
@@ -120,8 +129,66 @@ export async function executeClaimed(
 	log: (m: string) => void = () => {},
 ): Promise<Finish> {
 	const base = { attempt: task.attempt };
-	const harness = config.harnesses[task.agent.harness];
-	const workdir = join(config.workRoot, task.org, task.agent.name, task.id);
+	let harness = config.harnesses[task.agent.harness];
+	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
+	let workspaceError: unknown;
+	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
+	const heartbeat = async (signal?: AbortSignal) => {
+		const state = await plane
+			.call<{
+				cancelled: boolean;
+				permission?: "granted" | "denied";
+			}>(`tasks/${task.id}/heartbeat`, base, signal)
+			.catch((error) => {
+				// 401: this machine was revoked. 409: the task is no longer ours,
+				// perhaps another attempt has it. Nothing we do counts any more.
+				if (
+					error instanceof PlaneError &&
+					(error.status === 401 || error.status === 409)
+				)
+					return { cancelled: true };
+				throw error;
+			});
+		return state ?? { cancelled: false };
+	};
+	// Only what is really listed: an agent may be called "constructor".
+	const projects = config.stellaros?.projects ?? {};
+	const project = Object.hasOwn(projects, task.agent.name)
+		? projects[task.agent.name]
+		: undefined;
+	if (harness && config.stellaros && project) {
+		// It can take longer than a lease: a database may have to recover first.
+		const gone = new AbortController();
+		let beating: Promise<unknown> | undefined;
+		const beat = setInterval(() => {
+			beating ??= heartbeat(AbortSignal.timeout(task.leaseMs))
+				// Another attempt has the task: stop preparing for this one.
+				.then((s) => s.cancelled && gone.abort())
+				.catch((e) => log(`heartbeat failed: ${e}`))
+				.finally(() => {
+					beating = undefined;
+				});
+		}, heartbeatMs);
+		try {
+			const ws = await ensureWorkspace(
+				config.stellaros,
+				project,
+				`${task.org}/${task.agent.name}/${task.id}`,
+				task.attempt,
+				gone.signal,
+			);
+			workdir = ws.path;
+			harness = { ...harness, env: { ...harness.env, ...ws.env } };
+		} catch (error) {
+			workspaceError = error;
+		} finally {
+			clearInterval(beat);
+			// One that is still on its way could swallow a permission meant for the run.
+			await beating;
+			// That one may also say that the task is lost, with the workspace just ready.
+			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
+		}
+	}
 	let finish: Finish;
 	if (!harness) {
 		finish = {
@@ -130,6 +197,14 @@ export async function executeClaimed(
 			failureCode: "platform.harness_unavailable",
 			failureMessage: `harness "${task.agent.harness}" not configured on this node`,
 		};
+	} else if (workspaceError) {
+		// Never fall back to an empty folder: the agent would work on nothing.
+		finish = {
+			...base,
+			outcome: "failed",
+			failureCode: "platform.node_error",
+			failureMessage: `no workspace: ${workspaceError}`.slice(0, 4000),
+		};
 	} else {
 		// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
 		// before the harness spawns; at finish, exactly the entries appended
@@ -137,7 +212,8 @@ export async function executeClaimed(
 		const baseline = await snapshotPushState(workdir);
 		const result = await runTask(task, harness, {
 			workdir,
-			heartbeatMs: Math.max(1000, Math.floor(task.leaseMs / 3)),
+			workdirExists: Boolean(project),
+			heartbeatMs,
 			log,
 			onStart: async (nativeSessionId, contextReceipt) => {
 				await plane.call(`tasks/${task.id}/start`, {
@@ -149,20 +225,8 @@ export async function executeClaimed(
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
 			},
-			heartbeat: async () => {
-				const state = await plane
-					.call<{
-						cancelled: boolean;
-						permission?: "granted" | "denied";
-					}>(`tasks/${task.id}/heartbeat`, base)
-					.catch((error) => {
-						// This machine was revoked: nothing it does counts any more.
-						if (error instanceof PlaneError && error.status === 401)
-							return { cancelled: true };
-						throw error;
-					});
-				return state ?? { cancelled: false };
-			},
+			// No time limit: the plane tells a permission only once.
+			heartbeat: () => heartbeat(),
 			onPermissionRequest: async (request) => {
 				await plane.call(`tasks/${task.id}/permission`, {
 					...base,
@@ -199,6 +263,8 @@ export async function runNode(
 ) {
 	const log = options.log ?? (() => {});
 	const plane = new PlaneClient(config.server, config.token);
+	const { stellaros } = config;
+	if (stellaros) await checkMachine(stellaros);
 	await plane.call("hello", {
 		version: options.version ?? "0.1.0",
 		harnesses: Object.keys(config.harnesses),
@@ -206,6 +272,17 @@ export async function runNode(
 	log(
 		`connected to ${config.server}; harnesses: ${Object.keys(config.harnesses).join(", ")}`,
 	);
+	let sweeping: Promise<unknown> | undefined;
+	const clean = () => {
+		if (!stellaros || sweeping) return;
+		sweeping = sweep(stellaros, options.signal)
+			.catch((e) => log(`clean-up failed: ${e}`))
+			.finally(() => {
+				sweeping = undefined;
+			});
+	};
+	clean();
+	const cleaning = setInterval(clean, 3_600_000);
 	const running = new Set<Promise<unknown>>();
 	let backoff = 1000;
 	while (!options.signal?.aborted) {
@@ -243,7 +320,9 @@ export async function runNode(
 			.finally(() => running.delete(p));
 		running.add(p);
 	}
+	clearInterval(cleaning);
 	await Promise.allSettled(running);
+	await sweeping;
 }
 
 if (import.meta.main) {

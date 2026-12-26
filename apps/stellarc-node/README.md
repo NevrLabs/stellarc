@@ -36,6 +36,30 @@ The built-in harness names are `hermes`, `goose`, `claude-code`, `codex`,
 `gemini` and `opencode`. Any other ACP-over-stdio agent works through
 `command` + `args`. See `docs/adrs/0011-byo-agent-runtime.md`.
 
+## A copy of the repo and its database for every task
+
+Optional. By default an agent starts in an empty folder. With
+[stellaros](https://github.com/NevrLabs/stellaros) (not public yet) on the machine it starts in its
+own copy of a repo, dependencies installed, with its own copy of the database
+in `DATABASE_URL`. A copy shares unchanged data with the original; making one took well under a second in our tests.
+
+```bash
+sudo stellaros doctor --fix --size 50   # check the machine and set it up
+stellaros refresh shop                  # prepare a project, see the stellaros README
+```
+
+Then say in `node.json` which agent works on which project:
+
+```json
+"stellaros": { "projects": { "builder": "shop" } }
+```
+
+- A retry of a task continues in the same copy, after ending whatever the earlier attempt left running there. An
+  agent that is not listed keeps its empty folder.
+- The daemon does not start if `stellaros doctor` finds something that would break this, and says what.
+- Once an hour it cleans up: a copy unused for a day goes to the trash, and is deleted 14 days later.
+- This is no wall: an agent still runs as your user and can reach whatever you can.
+
 ## Stop a machine for good
 
 For a machine that is lost, stolen or retired:
