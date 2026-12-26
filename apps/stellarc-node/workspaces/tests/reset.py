@@ -34,7 +34,8 @@ def drive(want, folder, ssh):
         except subprocess.TimeoutExpired: return None
     def up(old):
         for _ in range(60):
-            p = on("cat /proc/sys/kernel/random/boot_id; stellarc-workspaces list >/dev/null && echo up", 15)
+            p = on("cat /proc/sys/kernel/random/boot_id; test -e /etc/stellarc-disposable || exit 9; stellarc-workspaces list >/dev/null && echo up", 15)
+            if p and p.returncode == 9: sys.exit("refused: not a throwaway machine")
             if p and p.returncode == 0 and p.stdout.split()[0] != old: return p.stdout.split()[0]
             time.sleep(2)
         sys.exit("the machine did not come back")

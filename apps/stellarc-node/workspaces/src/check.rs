@@ -57,17 +57,24 @@ pub fn check(root: &Path, volume: Option<&Path>, projects: &[String]) -> Vec<Che
             "sudo apt install git btrfs-progs",
         )
     }];
+    let w = Workspaces::open(root, volume);
+    // Only databases need it. A project that cannot be read fails below.
+    let databases = w.as_ref().is_ok_and(|w| {
+        projects
+            .iter()
+            .any(|n| w.project(n).is_ok_and(|p| p.database.is_some()))
+    });
     v.push(if pg::can_isolate() {
         ok("isolation", "database copies can run without network")
     } else {
         bad(
             "isolation",
-            Level::Fail,
+            if databases { Level::Fail } else { Level::Warn },
             "database copies cannot be cut off from the network, so they will not start",
             "allow it for this program, see \"Network\" in apps/stellarc-node/workspaces/README.md",
         )
     });
-    let w = match Workspaces::open(root, volume) {
+    let w = match w {
         Ok(w) => w,
         Err(e) => {
             v.push(bad(

@@ -60,7 +60,7 @@ def live_project():
     sh(f"{BIN}initdb -D pg -U postgres -A trust")
     open("pg/postgresql.conf", "a").write(f"listen_addresses=''\nunix_socket_directories='{LIVE}/s'\narchive_mode=on\narchive_command='touch {LIVE}/ARCHIVED-BY-%f'\n")
     sh(f"{BIN}pg_ctl -D pg -w -l log start"); live = f"postgresql://postgres@/shop?host={LIVE}/s"
-    sql(SRC, "create database shop"); sql(SRC, "create role app login password 'live-password'")
+    sql(SRC, "create database shop"); sql(SRC, "create role app login password 'live-password'"); sql(SRC, "create role stellarc")
     sql(live, f"create table customer(id int primary key, name text); insert into customer select g, '{SECRET}-' || g from generate_series(1, 20000) g; grant select on customer to app")
     sh("git init -q -b main repo && cd repo && git config user.name t && git config user.email t@t && echo one > a.ts && echo node_modules > .gitignore && git add -A && git commit -qm one")
     open(CONF, "w").write(SHOP)

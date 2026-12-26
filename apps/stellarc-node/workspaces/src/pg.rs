@@ -2,7 +2,7 @@
 //! Every server here, and every program that works on a copy, runs without network. It still runs as our user and sees
 //! our files: this stops a copy from sending, replicating or archiving, not a determined attacker.
 
-use crate::{Database, Error, Result, err, processes, run, signal, sync, tied};
+use crate::{Database, Error, Result, err, new_id, processes, run, signal, sync, tied};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -162,7 +162,14 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
         .arg("-l")
         .arg(&log)
         .arg("-o")
-        .arg(format!("-k {}", sock.display()));
+        // Read by a shell, and then as a list of quoted folders.
+        .arg(format!(
+            "-k '\"{}\"'",
+            sock.display()
+                .to_string()
+                .replace('"', "\"\"")
+                .replace('\'', r"'\''")
+        ));
     isolated(&mut c).map(drop).map_err(|e| {
         let text = fs::read_to_string(&log).unwrap_or_default();
         let tail: Vec<&str> = text.lines().rev().take(3).collect();
@@ -247,10 +254,12 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
         isolated(&mut on(sh)).map_err(|e| Error(format!("mask: {e}")))?;
         // Old rows, other databases and logs stay in the copied files. So only the masked content moves on, into new ones.
         let new_sock = sock.join("new");
+        // The live roles come in next, and none of them may have this name.
+        let owner = format!("stellarc_{}", new_id()?);
         run(local(d, "initdb")?
             .args([
                 "-U",
-                "stellarc",
+                &owner,
                 "-A",
                 "trust",
                 "-E",
@@ -268,7 +277,7 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
                 "-v",
                 "ON_ERROR_STOP=1",
                 "-U",
-                "stellarc",
+                &owner,
                 "-d",
                 "template1",
                 "-h",

@@ -457,9 +457,9 @@ impl Workspaces {
                 "DATABASE_URL".into(),
                 format!(
                     "postgresql://{}@/{}?host={}&port=5432",
-                    d.superuser,
-                    d.name,
-                    sock.display()
+                    encode(&d.superuser),
+                    encode(&d.name),
+                    encode(&sock.display().to_string()).replace("%2F", "/")
                 ),
             );
         }
@@ -923,6 +923,17 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+/// For one part of a URL.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 fn new_id() -> Result<String> {
     let mut b = [0u8; 8];

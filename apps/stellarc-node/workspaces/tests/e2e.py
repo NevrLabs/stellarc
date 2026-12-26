@@ -2,12 +2,12 @@
 """End-to-end test, see common.py. usage: e2e.py [how often to kill each operation half-way]"""
 import json, os, random, shutil, signal, subprocess, sys, time
 import common
-from common import BIN, CONF, LIVE, ROOT, SECRET, SHOP, check, live_project, record, sh, sql, st
+from common import BIN, CONF, LIVE, ROOT, SECRET, SHOP, SRC, check, live_project, record, sh, sql, st
 
 live = live_project()
 
 # ---------------------------------------------------------------- where the copies go
-VOL = os.path.realpath(f"{ROOT}/trees"); other = lambda *a: sh(["stellarc-workspaces", "--root", f"{LIVE}/new", *a], ok=False); shutil.rmtree(f"{VOL}/x", ignore_errors=True); shutil.rmtree(f"{VOL}/y", ignore_errors=True); os.makedirs(f"{VOL}/x/a"); os.makedirs(f"{VOL}/y")
+VOL = os.path.realpath(f"{ROOT}/trees"); NEW = f"{LIVE}/100% it's \"new\""; other = lambda *a: sh(["stellarc-workspaces", "--root", NEW, *a], ok=False); shutil.rmtree(f"{VOL}/x", ignore_errors=True); shutil.rmtree(f"{VOL}/y", ignore_errors=True); os.makedirs(f"{VOL}/x/a"); os.makedirs(f"{VOL}/y")
 p = st("check", "--volume", f"{VOL}/y", ok=False); check("a second folder is refused", p.returncode and "already in another folder" in p.stdout, p.stdout)
 p = other("check", "--volume", "/proc"); check("a folder that is not on btrfs is refused", p.returncode and "not on btrfs" in p.stdout, p.stdout)
 p = other("list"); check("no folder yet: says what to do", p.returncode and "--volume DIR" in p.stderr, p.stderr)
@@ -15,7 +15,11 @@ other("check", "--volume", f"{VOL}/x/a"); check("the first one is remembered", o
 os.rename(f"{VOL}/x/a", f"{VOL}/x/b"); os.mkdir(f"{VOL}/x/a"); p = other("list")
 check("not mounted, with an empty folder on btrfs in its place: stops, and writes nothing there", p.returncode and "Is it mounted?" in p.stderr and not os.listdir(f"{VOL}/x/a"), p.stderr)
 p = other("check", "--volume", f"{VOL}/x/a"); check("nor can that empty folder be named", p.returncode and "already in another folder" in p.stdout and not os.listdir(f"{VOL}/x/a"), p.stdout)
-other("check", "--volume", f"{VOL}/x/b"); check("the folder moved: naming the new place is enough", other("list").returncode == 0 and os.path.isdir(f"{LIVE}/new/db/run"))
+other("check", "--volume", f"{VOL}/x/b"); check("the folder moved: naming the new place is enough", other("list").returncode == 0 and os.path.isdir(NEW + "/db/run"))
+sql(SRC, 'create database "sales%Q1"'); open(NEW + "/projects/odd.toml", "w").write(SHOP.replace('name = "shop"', 'name = "sales%Q1"'))
+p = other("refresh", "odd"); q = other("ensure", "odd", "odd", "--json"); check("names with spaces, quotes and % work", q.returncode == 0 and sql(json.loads(q.stdout)["env"]["DATABASE_URL"], "select current_database()") == "sales%Q1", p.stderr + q.stderr)
+p = other("discard", "odd"); check("and stop again", p.returncode == 0, p.stderr); sql(SRC, 'drop database "sales%Q1"')
+sh(f"chmod -R u+rwX {VOL}/x/b/db; for t in {VOL}/x/b/[abt]*/*; do btrfs property set -ts $t ro false; btrfs -q subvolume delete $t; done", ok=False)
 shutil.rmtree(f"{VOL}/x"); shutil.rmtree(f"{VOL}/y")
 
 # ---------------------------------------------------------------- the ordinary path
@@ -117,9 +121,9 @@ p = st("list", ok=False); check("a record that is about another workspace stops 
 u = z["env"]["DATABASE_URL"]; sql(u, "create table kept as select 1 as n"); f = f"{ROOT}/db/run/{z['id']}/postmaster.pid"; pid = open(f).readline().strip(); text = open(f).read()
 sh(f"kill -9 {pid}"); time.sleep(1); open(f, "w").write(text.replace(pid, str(os.getpid()), 1)); st("ensure", "shop", "y"); check("a process number that now belongs to somebody else is no database server", sql(u, "select n from kept") == "1")
 st("discard", "y"); st("ensure", "shop", "y", env={**os.environ, "STELLARC_NODE_TOKEN": "leak", "PGPORT": "1", "PGHOST": "/nowhere"})
+seen = sql(u, "create temp table e(l text); copy e from program 'env'; select string_agg(l, ' ') from e"); check("the database server knows none of the caller's secrets", "PATH=" in seen and "leak" not in seen, seen)
 hidden = subprocess.Popen([sys.executable, "-c", "import ctypes, time; c = ctypes.CDLL(None); c.prctl(15, b'postgres'); c.prctl(4, 0); print(1, flush=True); time.sleep(99)"], stdout=subprocess.PIPE, cwd=f"{ROOT}/db/run/{z['id']}"); hidden.stdout.readline()
 p = st("discard", "y", ok=False); check("a database server that cannot be looked at does not count as stopped", p.returncode and "cannot see" in p.stderr and os.path.exists(f"{ROOT}/db/run/{z['id']}"), p.stderr); hidden.kill(); hidden.wait(); st("ensure", "shop", "y")
-seen = sql(u, "create temp table e(l text); copy e from program 'env'; select string_agg(l, ' ') from e"); check("the database server knows none of the caller's secrets", "PATH=" in seen and "leak" not in seen, seen)
 
 # ---------------------------------------------------------------- one attempt at a time
 stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; done'], cwd="/", env={**os.environ, "STELLARC_WORKSPACE": z["id"]}); person = subprocess.Popen(["sleep", "99"], cwd=z["path"])
