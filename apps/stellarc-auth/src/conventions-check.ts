@@ -12,6 +12,7 @@ import {
 	rows,
 	scenario,
 	start,
+	who,
 	why,
 	withGateway,
 } from "./check-harness";
@@ -21,8 +22,11 @@ import {
 await check(async () => {
 	const { apps } = await start();
 	const session = await cookie("owner-user");
-	const add = (app: string) =>
-		apps.provisionApp("owner-user", { app, audience: `https://${app}.test` });
+	const add = async (app: string) =>
+		apps.provisionApp(await who("owner-user"), {
+			app,
+			audience: `https://${app}.test`,
+		});
 	const read = (path: string) =>
 		call("GET", path, { headers: { cookie: session } });
 	type Page = { apps: { app: string }[]; next: string | null };

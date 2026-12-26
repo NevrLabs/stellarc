@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
+import type { Statement } from "effect/sql";
 import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import type { stellarcIssuer } from "./issuer";
@@ -60,6 +61,10 @@ export type Client = {
 	audience: string;
 	scopes: string[];
 };
+
+/** A person who asks, and the browser session they ask with. Whether it still
+ * holds, and what they may do, is read in the transaction of the change. */
+export type Who = { sub: string; sid: string };
 
 /** What is known of the caller so far: a refusal is recorded against it. */
 export type Context = {
@@ -133,9 +138,10 @@ export type Route = {
 	| {
 			/** Someone signed in, not banned: not someone allowed to. That is the
 			 * store's check, in the transaction of the read or change, and before
-			 * the input's: so the store gets the whole `body` or `query`. */
+			 * the input's: so the store gets `who`, and the whole `body` or
+			 * `query`. */
 			caller: "person";
-			answer: (ask: Ask & { userId: string }) => Promise<Response>;
+			answer: (ask: Ask & { who: Who }) => Promise<Response>;
 	  }
 	| {
 			caller: "app";
@@ -220,23 +226,58 @@ export function audience(value: unknown): string {
 	return url.pathname === "/" ? url.origin : url.href;
 }
 
-/** Platform authority is membership of the pinned org with the `owner`
- * role, read in the caller's transaction. An owner demoted after this read and
- * before the commit still gets that one change through: no route demotes yet,
- * and the first one must take a lock that this read shares. Not a row lock:
- * the runtime role may only read `member`. */
+/** Whether a ban holds now. */
+export const isBanned = ({
+	banned,
+	banExpires,
+}: {
+	banned?: boolean | null;
+	banExpires?: Date | string | null;
+}) =>
+	banned === true &&
+	// An end that is no date ('infinity') is none.
+	!(banExpires && new Date(banExpires).getTime() <= Date.now());
+
+/** The roles that whoever asks holds in an org now; nothing when they are no
+ * member. Their session, their ban and those roles are one statement, so all of
+ * one moment, and it is asked in the transaction of the read or change. */
+const rolesIn = Effect.fnUntraced(function* (
+	sql: Sql,
+	{ sub, sid }: Who,
+	org: string | Statement.Fragment,
+) {
+	const [row] = yield* sql<{
+		until: Date;
+		banned: boolean | null;
+		banExpires: Date | null;
+		role: string | null;
+	}>`
+		SELECT s."expiresAt" AS until, u.banned, u."banExpires", m.role
+		FROM session s JOIN "user" u ON u.id = s."userId"
+			LEFT JOIN member m ON m."userId" = u.id AND m."organizationId" = ${org}
+		WHERE s.id = ${sid} AND s."userId" = ${sub}`;
+	// This way round, a date that is none is refused.
+	if (!(row && row.until.getTime() > Date.now()))
+		throw new Refused(401, "sign_in_required");
+	if (isBanned(row)) throw new Refused(403, "user_banned");
+	return row.role === null ? undefined : roles(row.role);
+});
+
+/** Platform authority is membership of the pinned org with the `owner` role. A
+ * read asks this in its `SNAPSHOT`. A change asks `ownerWithLocks` (`orgs.ts`):
+ * without its lock somebody demoted before the commit still gets it through. */
 export const requirePlatformOwner = Effect.fnUntraced(function* (
 	sql: Sql,
-	userId: unknown,
+	who: Who,
 ) {
-	if (typeof userId !== "string" || !userId)
-		throw new Refused(401, "sign_in_required");
-	const [row] = yield* sql<{ role: string }>`
-		SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
-		WHERE m."userId" = ${userId}`;
-	if (!row || !roles(row.role).includes("owner"))
+	const held = yield* rolesIn(
+		sql,
+		who,
+		sql`(SELECT org_id FROM auth_platform)`,
+	);
+	if (!held?.includes("owner"))
 		throw new Refused(403, "platform_owner_required");
-	return userId;
+	return who.sub;
 });
 export const existingOrg = Effect.fnUntraced(function* (
 	sql: Sql,

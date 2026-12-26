@@ -10,12 +10,13 @@ import {
 	permissions,
 	Refused,
 	requirePlatformOwner,
+	type Who,
 } from "./area";
 import { audit } from "./audit";
 import { known, page, precondition } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
-import { orgStore } from "./orgs";
+import { orgStore, ownerWithLocks } from "./orgs";
 import { platformStore } from "./platform";
 import { roleStore } from "./roles";
 import { DEFAULTS, settingsStore } from "./settings";
@@ -56,16 +57,15 @@ export const area: Area = {
 			path: "/v1/apps",
 			deny: "manage.deny",
 			caller: "person",
-			answer: async ({ userId, body }) =>
-				json(await apps.provisionApp(userId, await body()), 201),
+			answer: async ({ who, body }) =>
+				json(await apps.provisionApp(who, await body()), 201),
 		},
 		{
 			method: "GET",
 			path: "/v1/apps",
 			deny: "manage.deny",
 			caller: "person",
-			answer: async ({ userId, query }) =>
-				json(await apps.listApps(userId, query)),
+			answer: async ({ who, query }) => json(await apps.listApps(who, query)),
 		},
 		{
 			method: "PUT",
@@ -179,11 +179,11 @@ const appStore = (
 			return right ? sent.clientId : undefined;
 		},
 		/** Platform owner only. One page of the apps, by app id. */
-		listApps: (actor: unknown, query: URLSearchParams) =>
+		listApps: (who: Who, query: URLSearchParams) =>
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					yield* requirePlatformOwner(sql, actor);
+					yield* requirePlatformOwner(sql, who);
 					const { after, rows, cut } = page(query);
 					const found = yield* sql`
 						SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
@@ -211,7 +211,7 @@ const appStore = (
 		/** Platform owner only. One transaction inserts the audience, the
 		 * confidential client, their link, the registry row and the audit row.
 		 * The client secret is returned here and never again. */
-		async provisionApp(actor: unknown, body: Record<string, unknown>) {
+		async provisionApp(who: Who, body: Record<string, unknown>) {
 			const clientId = id();
 			const clientSecret = randomBytes(32).toString("base64url");
 			// Not in the transaction, which may not wait for it.
@@ -222,7 +222,7 @@ const appStore = (
 				return await transaction(
 					sql,
 					Effect.gen(function* () {
-						const owner = yield* requirePlatformOwner(sql, actor);
+						const owner = yield* ownerWithLocks(sql, who);
 						const { app, target, redirectUris } = newApp(body);
 						wanted = app;
 						const grantTypes = redirectUris.length

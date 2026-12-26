@@ -5,14 +5,19 @@ import {
 	call,
 	check,
 	cookie,
+	during,
+	everything,
 	expect,
 	live,
+	orgLock,
 	origin,
 	owner,
 	rows,
 	scenario,
 	setRoleGrants,
 	start,
+	ways,
+	who,
 	withGateway,
 } from "./check-harness";
 import { routeTable } from "./main";
@@ -37,6 +42,28 @@ const withoutBody = [
 	"POST /v1/orgs/:org/agents/:agent/disable",
 	"DELETE /v1/orgs/:org/roles/:role",
 ];
+/** A request to each route by which a platform owner changes something, that does
+ * change it. A new one is missing here, and that fails the check. */
+const changes: Record<
+	string,
+	{ names?: Record<string, string>; body?: unknown }
+> = {
+	"POST /v1/apps": { body: { app: "extra", audience: "https://extra.test" } },
+	"PATCH /v1/apps/:app/settings": { body: { access_token_seconds: 120 } },
+	"PATCH /v1/settings": { body: { session_seconds: 3600 } },
+	"PUT /v1/orgs/:org/ceiling": {
+		body: { permissions: ["gateway:llm:stream"] },
+	},
+	"PUT /v1/orgs/:org/roles/:role": {
+		body: { permissions: ["gateway:llm:stream"] },
+	},
+	"DELETE /v1/orgs/:org/roles/:role": { names: { role: "spare" } },
+	"POST /v1/orgs/:org/agents": { body: { name: "extra-agent" } },
+	"POST /v1/orgs/:org/agents/:agent/disable": {},
+	"PUT /v1/orgs/:org/agents/:agent/roles": { body: { roles: ["admin"] } },
+};
+/** The ones that change nothing here, and why they are no GET. */
+const changesNothing = ["POST /v1/mail/test"];
 /** The fields that bodies have. A route's own has the wrong type here. */
 const wrongFields = [
 	"app",
@@ -79,7 +106,7 @@ const paths = (route: Route) => [
 await check(async () => {
 	const { apps } = await start();
 	const { ownerCookie, gatewayToken } = await withGateway();
-	const agent = await apps.createAgent("owner-user", "acme", {
+	const agent = await apps.createAgent(await who("owner-user"), "acme", {
 		name: "helper",
 	});
 	there.agent = agent.id;
@@ -365,5 +392,74 @@ await check(async () => {
 		await rows(owner`SELECT count(*)::int AS n FROM auth_role`),
 		1,
 		"and neither made nor deleted a role",
+	);
+
+	// Of every change, and every way to lose the right to it: who waits is asked
+	// again, by the lock that a demotion takes too.
+	await setRoleGrants("owner-user", "acme", "spare", []);
+	const change = async (route: Route) => {
+		const { names = {}, body } = changes[nameOf(route)] ?? {};
+		let made = "";
+		if (nameOf(route) === "POST /v1/orgs/:org/agents/:agent/disable")
+			made = (
+				await apps.createAgent(await who("owner-user"), "acme", {
+					name: "spare-agent",
+				})
+			).id;
+		const path = route.path.replace(
+			/:([a-z]+)/g,
+			(_, name) => (name === "agent" && made) || (names[name] ?? there[name]),
+		);
+		return (session: string) =>
+			call(route.method, path, {
+				headers: { origin, cookie: session, "if-match": "*" },
+				body,
+			});
+	};
+	const [{ banned }] =
+		await owner`SELECT banned FROM "user" WHERE id='owner-user'`;
+	await scenario(
+		"an-owner-who-is-one-no-more-while-they-wait-changes-nothing",
+		async () => {
+			const changing = people.filter(
+				(route) =>
+					route.method !== "GET" && !changesNothing.includes(nameOf(route)),
+			);
+			assert.deepEqual(
+				changing.map(nameOf).sort(),
+				Object.keys(changes).sort(),
+				"say in `changes` how to ask for it",
+			);
+			for (const route of changing) {
+				const ask = await change(route);
+				for (const [how, error, lose] of ways(
+					"owner-user",
+					"platform-org",
+					"platform_owner_required",
+				)) {
+					const mine = await cookie("owner-user");
+					const before = await everything();
+					try {
+						await refused(
+							route,
+							() => during(orgLock("platform-org"), () => ask(mine), lose),
+							error === "sign_in_required" ? 401 : 403,
+							error,
+							`${how} while waiting`,
+						);
+					} finally {
+						await owner`UPDATE member SET role='owner' WHERE "userId"='owner-user' AND "organizationId"='platform-org'`;
+						await owner`UPDATE "user" SET banned=${banned} WHERE id='owner-user'`;
+					}
+					assert.deepEqual(await everything(), before, nameOf(route));
+				}
+				// The control: asked by someone who still may, it does change things.
+				const before = await everything();
+				const answer = await ask(await cookie("owner-user"));
+				assert.ok(answer.ok, `${nameOf(route)}: ${await answer.text()}`);
+				assert.notDeepEqual(await everything(), before, nameOf(route));
+			}
+		},
+		120_000,
 	);
 });

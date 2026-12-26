@@ -56,9 +56,10 @@ Add two files (three with a table), and edit the list and this README:
      The caller is a `person`, a `browser` not signed in yet, an `app`, or
      `public`: anyone, from anywhere, with no `Origin` check. A `public` route
      is never told who is signed in: its request has no cookie.
-     `caller: "person"` means signed in, **not** allowed: the store call of every
-     management route calls `requirePlatformOwner` itself, first in the transaction
-     of its read or change (and again after a lock, if there is one). It gets the whole
+     `caller: "person"` means signed in, **not** allowed: the route hands `who`, the
+     person and their browser session, to its store call, which asks what they may do,
+     first in the transaction of its read or change: a read `requirePlatformOwner`, a
+     change `ownerWithLocks`. It gets the whole
      `body` or `query` and checks it after that (*Conventions*). `about` names the
      subject and org of a refusal, never the actor.
 2. `src/<area>-check.ts` is one `await check(async () => { ... })` with the
@@ -100,7 +101,7 @@ connection, which sees nothing of the transaction and holds none of its locks.
 return transaction(
 	sql,
 	Effect.gen(function* () {
-		const owner = yield* requirePlatformOwner(sql, actor);
+		const owner = yield* ownerWithLocks(sql, who, org);
 		const { name } = known(body, ["name"]);
 		yield* sql`UPDATE ... SET name = ${name} WHERE id = ${id}`;
 		yield* audit(sql, `user:${owner}`, "thing.change", `thing:${id}`, { org });
@@ -125,13 +126,25 @@ all of them succeed, every time. A 401 or 403 is written to `auth_audit` too, so
 one that came too early also waits: if the loser gets one, assert its `error` as
 well. `during(lock, call, change)` is for a right that
 is taken away while the call waits for `lock`. Take the lock first and read in
-the next statement: what was read before the wait is old. A change to an org
-asks for authority, takes `lockOrg` and asks again (`ownerWithOrgLock` in
-`src/orgs.ts`), so that a stranger never waits for it.
+the next statement: what was read before the wait is old. So a change stays in the
+usual isolation: under repeatable read the lock's own statement fixes what is seen.
 
-**Locks are taken in one order**, or two changes can wait for each other: the org
-(`lockOrg`), then apps (`FOR SHARE`, by app id), then an agent's row, then the audit
-row. Leave out what you do not need, and never go back. Whoever waits for one longer
+**Every change by a platform owner goes through `ownerWithLocks`** (`src/orgs.ts`). It
+asks for their session, ban and role, in one statement; takes the locks; and asks again.
+Asked first, so that a stranger never waits. `src/routes-check.ts` takes their right away
+while each of those routes waits: demoted, banned, signed out. Add yours to its `changes`.
+
+**Locks are taken in one order**, or two changes can wait for each other:
+
+1. the platform org, *shared* by the changes of its owners, so that they do not wait for
+   each other, but do for whoever changes the platform org itself,
+2. the org that is changed (`lockOrg`). For the platform org that is the lock of 1, taken
+   once and alone: two that shared it first would wait for each other,
+3. apps (`FOR SHARE`, by app id),
+4. an agent's row,
+5. the audit row.
+
+Leave out what you do not need, and never go back. Whoever waits for one longer
 than 2 seconds gets 503 `unavailable`, and nothing has changed.
 
 A case that hangs ends the file, after printing
@@ -796,7 +809,7 @@ no public sign-up. The runtime role reads `account` and cannot write it.
 Stop the issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted.
 
-Changes to one org's ceiling and roles run one at a time.
+Changes to one org run one at a time.
 
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.

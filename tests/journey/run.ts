@@ -565,11 +565,19 @@ async function journey() {
 			hashSecret: async (value) => hashClientSecret(authSecret, value),
 		});
 		shortcut("first-app");
-		const kernel: App = await store.provisionApp(ownerId, {
-			app: "kernel",
-			audience: "https://kernel.stellarc.test",
-			redirects: [`${APP}/auth/callback`],
-		});
+		// The store takes nobody's word for who asks, so they get a session.
+		await auth`
+			INSERT INTO session(id, token, "userId", "expiresAt", "createdAt", "updatedAt")
+			VALUES ('first-app', ${secret()}, ${ownerId}, now() + interval '1 minute', now(), now())`;
+		const kernel: App = await store.provisionApp(
+			{ sub: ownerId, sid: "first-app" },
+			{
+				app: "kernel",
+				audience: "https://kernel.stellarc.test",
+				redirects: [`${APP}/auth/callback`],
+			},
+		);
+		await auth`DELETE FROM session WHERE id = 'first-app'`;
 		secrets.add(kernel.client_secret);
 
 		await up(

@@ -532,10 +532,16 @@ await check(async () => {
 				);
 				// The owner signs in through the issuer's own page, typing the
 				// email as configured (mixed case), and the request resumes.
+				// Signing in needs an app and adding one a sign-in, so the first one
+				// is added with a session that the tables' owner wrote.
+				await fresh`
+					INSERT INTO session(id, token, "userId", "expiresAt", "createdAt", "updatedAt")
+					VALUES ('first', 'first', ${ownerId}, now() + interval '1 minute', now(), now())`;
+				const asOwner = { sub: ownerId, sid: "first" };
 				const gatewayApp = await authApps(freshDb.sql, {
 					issuerOrigin: origin,
 					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
-				}).provisionApp(ownerId, {
+				}).provisionApp(asOwner, {
 					app: "gateway",
 					audience: "https://gateway.test",
 					redirects: [callback],

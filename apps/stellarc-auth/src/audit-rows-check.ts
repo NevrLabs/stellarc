@@ -33,6 +33,7 @@ import {
 	signIn,
 	sqlState,
 	userToken,
+	who,
 	withGateway,
 } from "./check-harness";
 import { openDatabase } from "./db";
@@ -358,11 +359,12 @@ await check(async () => {
 					],
 				] as const) {
 					const from = await newest();
+					const by = await who("owner-user");
 					const began = performance.now();
 					await Promise.all(
 						orgs.map((org) =>
 							store.setCeiling(
-								"owner-user",
+								by,
 								org,
 								{ permissions: [permission] },
 								{ match: "*" },
@@ -405,7 +407,7 @@ await check(async () => {
 		await refused("acme"); // Hers.
 		await owner`UPDATE "user" SET banned = false WHERE id = 'alice'`;
 		// Not by what the path names, whoever asks: an agent of that one, or not.
-		const { id } = await apps.createAgent("owner-user", "acme", {
+		const { id } = await apps.createAgent(await who("owner-user"), "acme", {
 			name: "helper",
 		});
 		for (const org of ["acme", "beta"])

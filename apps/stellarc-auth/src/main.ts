@@ -4,11 +4,13 @@ import { authApps } from "./apps";
 import {
 	type Client,
 	type Context,
+	isBanned,
 	json,
 	Refused,
 	type Route,
 	SECURITY,
 	type Server,
+	type Who,
 } from "./area";
 import { areas } from "./areas";
 import { LIMITS, openDatabase, run, type Sql, transaction } from "./db";
@@ -282,8 +284,9 @@ export async function stellarcAuthApp(
 		if (request.headers.get("origin") !== origin)
 			throw new Refused(403, "origin_denied");
 	};
-	/** A browser session: the signed-in user, or a refusal. */
-	async function session(request: Request) {
+	/** Who is signed in here, or a refusal. Asked again, with what they may do,
+	 * in the transaction of what they ask for. */
+	async function session(request: Request): Promise<Who> {
 		// Reads too, and never another host under the same domain. A browser
 		// that does not say where a request comes from is refused.
 		if (request.headers.get("sec-fetch-site") !== "same-origin")
@@ -292,17 +295,8 @@ export async function stellarcAuthApp(
 			headers: request.headers,
 		});
 		if (!found) throw new Refused(401, "sign_in_required");
-		const { banned, banExpires } = found.user as {
-			banned?: boolean | null;
-			banExpires?: Date | string | null;
-		};
-		if (
-			banned === true &&
-			// An end that is no date ('infinity') is none.
-			!(banExpires && new Date(banExpires).getTime() <= Date.now())
-		)
-			throw new Refused(403, "user_banned");
-		return found.user.id;
+		if (isBanned(found.user)) throw new Refused(403, "user_banned");
+		return { sub: found.user.id, sid: found.session.id };
 	}
 	/** At most `limit` bytes, all of them within `millis`. */
 	async function bytes(
@@ -515,9 +509,9 @@ export async function stellarcAuthApp(
 			}
 			if (request.method !== "GET") sameOrigin(request);
 			if (route.caller === "browser") return await route.answer(ask);
-			const userId = await session(request);
-			context.actor = `user:${userId}`;
-			return await route.answer({ ...ask, userId });
+			const who = await session(request);
+			context.actor = `user:${who.sub}`;
+			return await route.answer({ ...ask, who });
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;
 			if (error.status === 401 || error.status === 403)

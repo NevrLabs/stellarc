@@ -7,6 +7,7 @@ import {
 	permissions,
 	requirePlatformOwner,
 	roles,
+	type Who,
 } from "./area";
 import { audit } from "./audit";
 import {
@@ -35,8 +36,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			answer: async ({ userId, params, query }) =>
-				json(await apps.getCeiling(userId, params.org, query)),
+			answer: async ({ who, params, query }) =>
+				json(await apps.getCeiling(who, params.org, query)),
 		},
 		{
 			method: "PUT",
@@ -44,10 +45,10 @@ export const area: Area = {
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			answer: async ({ userId, params, body, request }) =>
+			answer: async ({ who, params, body, request }) =>
 				json(
 					await apps.setCeiling(
-						userId,
+						who,
 						params.org,
 						await body(),
 						preconditions(request.headers),
@@ -85,26 +86,41 @@ export const granted = Effect.fnUntraced(function* (
 	);
 });
 
+/** What two changes to an org both take. An advisory lock, because the runtime
+ * role may only read `organization`. */
+const orgKey = (org: string) => `stellarc-auth:org:${org}`;
+
 /** One change to an org at a time, until the transaction ends. Read again after
- * it: what is read before the wait is old, the caller's authority included. An
- * advisory lock, because the runtime role may only read `organization`. What
+ * it: what is read before the wait is old, the caller's authority included. What
  * is not an org id is left for the caller's own checks to refuse. */
 export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
 	if (typeof org === "string" && ORG.test(org))
-		yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
+		yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${orgKey(org)}, 0))`;
 });
 
-/** The platform owner who changes an org, holding its lock. Asked before the
- * wait, so that a stranger never waits: that would tell them that the org is
- * there, and hold a connection. And again after it, for what changed meanwhile. */
-export const ownerWithOrgLock = Effect.fnUntraced(function* (
+/** A platform owner who changes something, an org when one is named. Every such
+ * change takes the platform org's lock shared, so they do not wait for each
+ * other, but whoever changes the platform's own members does, and they for that.
+ * A change to the platform org itself takes it once and alone: two that took it
+ * shared first would wait for each other.
+ *
+ * Asked before the wait, so that a stranger never waits: that would tell them
+ * that the org is there, and hold a connection. And again after it, for what
+ * changed meanwhile. */
+export const ownerWithLocks = Effect.fnUntraced(function* (
 	sql: Sql,
-	actor: unknown,
-	org: unknown,
+	who: Who,
+	org?: unknown,
 ) {
-	yield* requirePlatformOwner(sql, actor);
+	yield* requirePlatformOwner(sql, who);
+	// Written once, so no wait makes it old.
+	const [platform] = yield* sql<{
+		org_id: string;
+	}>`SELECT org_id FROM auth_platform`;
+	if (org !== platform.org_id)
+		yield* sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${orgKey(platform.org_id)}, 0))`;
 	yield* lockOrg(sql, org);
-	return yield* requirePlatformOwner(sql, actor);
+	return yield* requirePlatformOwner(sql, who);
 });
 
 /** An org's ceiling, as it is answered. */
@@ -139,11 +155,11 @@ export const orgStore = (
 	});
 	return {
 		/** Platform owner only. What the org may be granted. */
-		getCeiling: (actor: unknown, org: unknown, query: URLSearchParams) =>
+		getCeiling: (who: Who, org: unknown, query: URLSearchParams) =>
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					yield* requirePlatformOwner(sql, actor);
+					yield* requirePlatformOwner(sql, who);
 					parameters(query, []);
 					return yield* ceilingOf(sql, yield* existingOrg(sql, org));
 				}),
@@ -154,7 +170,7 @@ export const orgStore = (
 		 * ever be granted. An org with no rows is granted nothing. A name that no
 		 * app has is taken, because alone it grants nothing. */
 		setCeiling: (
-			actor: unknown,
+			who: Who,
 			org: unknown,
 			body: Record<string, unknown>,
 			sent: Preconditions,
@@ -162,7 +178,7 @@ export const orgStore = (
 			transaction(
 				sql,
 				Effect.gen(function* () {
-					const owner = yield* ownerWithOrgLock(sql, actor, org);
+					const owner = yield* ownerWithLocks(sql, who, org);
 					const next = permissions(known(body, ["permissions"]).permissions);
 					const { compare } = precondition(sent);
 					const orgId = yield* existingOrg(sql, org);

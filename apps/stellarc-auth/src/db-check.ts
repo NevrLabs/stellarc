@@ -20,6 +20,7 @@ import {
 	setRoleGrants,
 	sqlState,
 	start,
+	who,
 } from "./check-harness";
 import {
 	LIMITS,
@@ -428,7 +429,7 @@ await check(async () => {
 	// The changes whose own check has no such case.
 	await scenario("a-change-and-its-audit-row-land-together", async () => {
 		const target = { audience: "https://db-check.test", redirects: [] };
-		await apps.provisionApp("owner-user", {
+		await apps.provisionApp(await who("owner-user"), {
 			app: "first",
 			audience: "https://first.test",
 		});
@@ -464,22 +465,29 @@ await check(async () => {
 		try {
 			await refused(() => ownerApps.pinPlatformOrg("platform-org"));
 			await pin();
-			await refused(() =>
-				apps.provisionApp("owner-user", { app: "second", ...target }),
+			await refused(async () =>
+				apps.provisionApp(await who("owner-user"), {
+					app: "second",
+					...target,
+				}),
 			);
 			await refused(() =>
 				setCeiling("owner-user", "acme", { permissions: [] }),
 			);
 			await refused(() => setRoleGrants("owner-user", "acme", "crew", []));
 			await refused(() => setRoleGrants("owner-user", "acme", "new", []));
-			await refused(() =>
-				apps.deleteRole("owner-user", "acme", "crew", { match: "*" }),
+			await refused(async () =>
+				apps.deleteRole(await who("owner-user"), "acme", "crew", {
+					match: "*",
+				}),
 			);
-			await refused(() =>
-				apps.setSettings("owner-user", { session_seconds: 999 }),
+			await refused(async () =>
+				apps.setSettings(await who("owner-user"), { session_seconds: 999 }),
 			);
-			await refused(() =>
-				apps.setAppSettings("owner-user", "first", { sign_out: "app" }),
+			await refused(async () =>
+				apps.setAppSettings(await who("owner-user"), "first", {
+					sign_out: "app",
+				}),
 			);
 		} finally {
 			await owner`DROP FUNCTION db_check_refuse() CASCADE`;

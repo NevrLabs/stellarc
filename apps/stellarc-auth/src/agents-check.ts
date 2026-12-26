@@ -33,6 +33,7 @@ import {
 	setRoleGrants,
 	sqlState,
 	start,
+	who,
 	withGateway,
 } from "./check-harness";
 import { openDatabase, type Sql } from "./db";
@@ -895,7 +896,11 @@ await check(async () => {
 				afterMembershipRead: async () => {
 					if (between) return;
 					between = true;
-					await live().apps.disableAgent("owner-user", "acme", snapId);
+					await live().apps.disableAgent(
+						await who("owner-user"),
+						"acme",
+						snapId,
+					);
 					await setCeiling("owner-user", "acme", {
 						permissions: [...READ_WRITE, "agentapp:tool:call"],
 					});
@@ -903,7 +908,7 @@ await check(async () => {
 			});
 			try {
 				const inFlight = await snapshotApps.agentPermissions(
-					"owner-user",
+					await who("owner-user"),
 					"acme",
 					snapId,
 					new URLSearchParams({ audience: AUD }),
@@ -931,8 +936,13 @@ await check(async () => {
 
 	await scenario("agent-resolve-is-one-moment", async () => {
 		const id = await newAgent("acme", "one-moment");
-		const resolve = () =>
-			live().apps.resolveAgent("owner-user", "acme", id, new URLSearchParams());
+		const resolve = async () =>
+			live().apps.resolveAgent(
+				await who("owner-user"),
+				"acme",
+				id,
+				new URLSearchParams(),
+			);
 		// Its first read is done when it waits here.
 		const found = await during(
 			(tx) => tx`LOCK TABLE auth_agent IN ACCESS EXCLUSIVE MODE`,

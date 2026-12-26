@@ -6,10 +6,13 @@ import {
 	check,
 	during,
 	grantUnregistered,
+	orgLock,
 	origin,
 	overlap,
 	owner,
 	pass,
+	roleName,
+	rows,
 	runtimeSql,
 	scenario,
 	secret,
@@ -184,9 +187,7 @@ await check(async () => {
 				owner`SELECT permission FROM auth_role_grant WHERE org_id='acme' AND role='crew'`,
 		],
 	] as const) {
-		// What lockOrg() takes.
-		const held: Parameters<typeof during>[0] = (tx) =>
-			tx`SELECT pg_advisory_xact_lock(hashtextextended('stellarc-auth:org:acme', 0))`;
+		const held = orgLock("acme");
 		const denied = (e: unknown) =>
 			e instanceof Refused && e.reason === "platform_owner_required";
 		const now = async () => (await stored()).map((row) => row.permission);
@@ -227,4 +228,64 @@ await check(async () => {
 			}),
 		);
 	}
+
+	const set = (org: string, list: string[]) => () =>
+		setCeiling("owner-user", org, { permissions: list });
+	const ceilings = async () =>
+		(
+			await owner`SELECT org_id, permission FROM auth_org_ceiling ORDER BY 1, 2`
+		).map((row) => `${row.org_id} ${row.permission}`);
+
+	await scenario("owners-who-change-two-orgs-do-not-wait", async () => {
+		await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('beta', 'Beta', 'beta', now())`;
+		// As one of them holds the platform org while they change something.
+		await owner.begin(async (tx) => {
+			await tx`SELECT pg_advisory_xact_lock_shared(hashtextextended('stellarc-auth:org:platform-org', 0))`;
+			await set("acme", [stream])();
+			await set("beta", [status])();
+		});
+		assert.deepEqual(await ceilings(), [`acme ${stream}`, `beta ${status}`]);
+	});
+
+	await scenario("a-change-to-the-platform-org-is-alone", async () => {
+		// It holds nothing of that org while it waits for it. Two that held it shared
+		// already would each keep the other from going on.
+		let held = -1;
+		await during(
+			(tx) =>
+				tx`SELECT pg_advisory_xact_lock_shared(hashtextextended('stellarc-auth:org:platform-org', 0))`,
+			set("platform-org", ["gateway:any:use"]),
+			async () => {
+				held = await rows(owner`
+					SELECT count(*)::int AS n FROM pg_locks JOIN pg_stat_activity USING (pid)
+					WHERE locktype='advisory' AND granted AND usename=${roleName}`);
+			},
+		);
+		assert.equal(held, 0);
+		const [first, second] = await overlap("auth_audit", [
+			set("platform-org", [stream]),
+			set("platform-org", [status]),
+		]);
+		assert.deepEqual(
+			[first.permissions, second.permissions],
+			[[stream], [status]],
+		);
+		// It waits for a change to another org, and that one for it.
+		await overlap("auth_audit", [
+			set("platform-org", []),
+			set("acme", [status]),
+		]);
+		await overlap("auth_audit", [
+			set("acme", []),
+			set("platform-org", [stream]),
+		]);
+		assert.deepEqual(await ceilings(), [
+			`beta ${status}`,
+			`platform-org ${stream}`,
+		]);
+	});
+
+	const [{ deadlocks }] = await owner`
+		SELECT deadlocks::int AS deadlocks FROM pg_stat_database WHERE datname=current_database()`;
+	assert.equal(deadlocks, 0, "nothing waited in a circle");
 });

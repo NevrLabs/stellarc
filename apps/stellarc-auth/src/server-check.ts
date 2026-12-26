@@ -699,7 +699,7 @@ await check(async () => {
 					path: "/v1/kinds/person",
 					deny: "fixture.deny",
 					caller: "person",
-					answer: async ({ userId }) => reply({ user: userId }),
+					answer: async ({ who }) => reply({ user: who.sub }),
 				},
 			]),
 			{
