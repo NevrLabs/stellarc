@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import type { Area } from "./area";
 import { areas } from "./areas";
 import {
+	aliceRole,
 	check,
 	env,
 	fixture,
@@ -20,6 +21,7 @@ import {
 	setRoleGrants,
 	sqlState,
 	start,
+	who,
 } from "./check-harness";
 import {
 	LIMITS,
@@ -428,7 +430,7 @@ await check(async () => {
 	// The changes whose own check has no such case.
 	await scenario("a-change-and-its-audit-row-land-together", async () => {
 		const target = { audience: "https://db-check.test", redirects: [] };
-		await apps.provisionApp("owner-user", {
+		await apps.provisionApp(await who("owner-user"), {
 			app: "first",
 			audience: "https://first.test",
 		});
@@ -436,6 +438,8 @@ await check(async () => {
 			permissions: ["first:a:read"],
 		});
 		await grantUnregistered("acme", "crew", "first:a:read");
+		await aliceRole("owner");
+		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-bob', 'acme', 'bob', 'member', now())`;
 		await owner`DELETE FROM auth_platform`;
 		await owner.unsafe(`
 			CREATE FUNCTION db_check_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit row'; END $$;
@@ -454,6 +458,7 @@ await check(async () => {
 					owner`SELECT * FROM auth_role ORDER BY 1, 2`,
 					owner`SELECT * FROM auth_role_grant ORDER BY 1, 2, 3`,
 					owner`SELECT * FROM auth_settings`,
+					owner`SELECT * FROM member ORDER BY 1`,
 				]),
 			);
 		const refused = async (change: () => Promise<unknown>) => {
@@ -464,27 +469,43 @@ await check(async () => {
 		try {
 			await refused(() => ownerApps.pinPlatformOrg("platform-org"));
 			await pin();
-			await refused(() =>
-				apps.provisionApp("owner-user", { app: "second", ...target }),
+			await refused(async () =>
+				apps.provisionApp(await who("owner-user"), {
+					app: "second",
+					...target,
+				}),
 			);
 			await refused(() =>
 				setCeiling("owner-user", "acme", { permissions: [] }),
 			);
 			await refused(() => setRoleGrants("owner-user", "acme", "crew", []));
 			await refused(() => setRoleGrants("owner-user", "acme", "new", []));
-			await refused(() =>
-				apps.deleteRole("owner-user", "acme", "crew", { match: "*" }),
+			await refused(async () =>
+				apps.deleteRole(await who("owner-user"), "acme", "crew", {
+					match: "*",
+				}),
 			);
-			await refused(() =>
-				apps.setSettings("owner-user", { session_seconds: 999 }),
+			await refused(async () =>
+				apps.setSettings(await who("owner-user"), { session_seconds: 999 }),
 			);
-			await refused(() =>
-				apps.setAppSettings("owner-user", "first", { sign_out: "app" }),
+			await refused(async () =>
+				apps.setAppSettings(await who("owner-user"), "first", {
+					sign_out: "app",
+				}),
 			);
+			await refused(async () =>
+				apps.changeRoles(await who("alice"), "acme", "bob", { add: ["admin"] }),
+			);
+			await refused(async () =>
+				apps.removeMember(await who("alice"), "acme", "bob"),
+			);
+			await refused(async () => apps.leaveOrg(await who("bob"), "acme"));
 		} finally {
 			await owner`DROP FUNCTION db_check_refuse() CASCADE`;
 			await owner`DELETE FROM auth_platform`;
 			await pin();
+			await owner`DELETE FROM member WHERE id='m-bob'`;
+			await aliceRole("engineer");
 		}
 	});
 

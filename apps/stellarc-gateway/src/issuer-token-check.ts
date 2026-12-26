@@ -420,13 +420,17 @@ const registered = await authCall("PUT", "/v1/apps/gateway/manifest", {
 });
 await expect(registered, 200);
 const apps = live().apps;
+/** The platform owner, with the browser session that added the app. */
+const [{ id: ownerSession }] = await ownerAuth`
+	SELECT id FROM session WHERE "userId" = 'owner-user' LIMIT 1`;
+const platformOwner = { sub: "owner-user", sid: String(ownerSession) };
 /** What an org may be granted from now on, whatever it was before. */
 const setCeiling = (org: string, body: { permissions: string[] }) =>
-	apps.setCeiling("owner-user", org, body, { match: "*" });
+	apps.setCeiling(platformOwner, org, body, { match: "*" });
 /** What a role grants from now on, whether the org had it or not. */
 const setRole = (org: string, role: string, permissions: string[]) => {
 	const set = (sent: { match: string } | { noneMatch: string }) =>
-		apps.setRole("owner-user", org, role, { permissions }, sent);
+		apps.setRole(platformOwner, org, role, { permissions }, sent);
 	return set({ match: "*" }).catch((error) => {
 		if (error?.reason !== "unknown_role") throw error;
 		return set({ noneMatch: "*" });

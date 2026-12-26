@@ -22,6 +22,7 @@ import {
 	sqlState,
 	start,
 	userToken,
+	who,
 	why,
 	withGateway,
 	withKernel,
@@ -161,8 +162,8 @@ await check(async () => {
 	await scenario("two-settings-changed-at-once-are-both-kept", async () => {
 		const { apps } = live();
 		const before = await apps.settings();
-		const change = (what: Record<string, number | null>) => () =>
-			apps.setSettings("owner-user", what);
+		const change = (what: Record<string, number | null>) => async () =>
+			apps.setSettings(await who("owner-user"), what);
 		await overlap("auth_audit", [
 			change({ session_seconds: 600 }),
 			change({ stay_signed_in_seconds: 86_400 }),

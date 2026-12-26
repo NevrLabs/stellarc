@@ -6,8 +6,9 @@ import {
 	permissions,
 	Refused,
 	ROLE,
-	requirePlatformOwner,
+	requireOrgReader,
 	roles,
+	type Who,
 } from "./area";
 import { audit } from "./audit";
 import {
@@ -19,7 +20,7 @@ import {
 	preconditions,
 } from "./conventions";
 import { SNAPSHOT, type Sql, transaction } from "./db";
-import { ownerWithOrgLock } from "./orgs";
+import { ownerWithLocks } from "./orgs";
 
 /** Every organization has these, with a row or without. Their name is fixed, and
  * they grant nothing until somebody says so. */
@@ -55,8 +56,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			answer: async ({ userId, params, query }) =>
-				json(await apps.listRoles(userId, params.org, query)),
+			answer: async ({ who, params, query }) =>
+				json(await apps.listRoles(who, params.org, query)),
 		},
 		{
 			method: "PUT",
@@ -64,10 +65,10 @@ export const area: Area = {
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			async answer({ userId, params, body, request }) {
+			async answer({ who, params, body, request }) {
 				const sent = preconditions(request.headers);
 				const { created, role } = await apps.setRole(
-					userId,
+					who,
 					params.org,
 					params.role,
 					await body(),
@@ -82,10 +83,10 @@ export const area: Area = {
 			deny: "manage.deny",
 			about: ({ org }) => ({ org }),
 			caller: "person",
-			answer: async ({ userId, params, request }) =>
+			answer: async ({ who, params, request }) =>
 				json(
 					await apps.deleteRole(
-						userId,
+						who,
 						params.org,
 						params.role,
 						preconditions(request.headers),
@@ -209,12 +210,13 @@ const requireRegistered = Effect.fnUntraced(function* (
 });
 
 export const roleStore = (sql: Sql) => ({
-	/** Platform owner only. One page of an org's roles, by key. */
-	listRoles: (actor: unknown, org: unknown, query: URLSearchParams) =>
+	/** For the org's owners and admins too: nobody can give what they cannot see.
+	 * One page of its roles, by key. */
+	listRoles: (who: Who, org: string, query: URLSearchParams) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				yield* requirePlatformOwner(sql, actor);
+				yield* requireOrgReader(sql, who, org);
 				const { after, rows, cut } = page(query);
 				const orgId = yield* existingOrg(sql, org);
 				const found = yield* sql<{ role: string; name: string }>`
@@ -233,7 +235,7 @@ export const roleStore = (sql: Sql) => ({
 	/** Platform owner only. Makes a role, or replaces what it grants in an org,
 	 * and its name if one is sent. */
 	setRole: (
-		actor: unknown,
+		who: Who,
 		org: unknown,
 		role: unknown,
 		body: Record<string, unknown>,
@@ -242,7 +244,7 @@ export const roleStore = (sql: Sql) => ({
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* ownerWithOrgLock(sql, actor, org);
+				const owner = yield* ownerWithLocks(sql, who, org);
 				const roleKey = key(role);
 				const input = known(body, ["name", "permissions"]);
 				if (input.name !== undefined) {
@@ -297,16 +299,11 @@ export const roleStore = (sql: Sql) => ({
 
 	/** Platform owner only. Deletes a role that nobody holds, and what it
 	 * granted. */
-	deleteRole: (
-		actor: unknown,
-		org: unknown,
-		role: unknown,
-		sent: Preconditions,
-	) =>
+	deleteRole: (who: Who, org: unknown, role: unknown, sent: Preconditions) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* ownerWithOrgLock(sql, actor, org);
+				const owner = yield* ownerWithLocks(sql, who, org);
 				const roleKey = key(role);
 				if (BUILTIN.includes(roleKey)) throw new Refused(400, "builtin_role");
 				const { compare } = precondition(sent);

@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { type Area, existingOrg, Refused, requirePlatformOwner } from "./area";
+import { type Area, existingOrg, Refused, roles } from "./area";
 import { audit } from "./audit";
 import { run, type Sql, transaction } from "./db";
 
@@ -31,9 +31,13 @@ export const area: Area = {
 };
 
 export const platformStore = (sql: Sql) => ({
+	/** For Better Auth, which knows no session here. A route of ours asks
+	 * `requirePlatformOwner`. */
 	isPlatformOwner: (userId: string) =>
-		run(requirePlatformOwner(sql, userId)).then(
-			() => true,
+		run(sql<{ role: string }>`
+			SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
+			WHERE m."userId" = ${userId}`).then(
+			(found) => found.some(({ role }) => roles(role).includes("owner")),
 			() => false,
 		),
 

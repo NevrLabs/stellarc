@@ -189,16 +189,16 @@ export const area: Area = {
 				path: "/v1/mail/test",
 				deny: "manage.deny",
 				caller: "person",
-				async answer({ userId, body }) {
+				async answer({ who, body }) {
 					const asked = await body();
 					const { deliver, name, address } = await transaction(
 						sql,
 						Effect.gen(function* () {
-							yield* requirePlatformOwner(sql, userId);
+							yield* requirePlatformOwner(sql, who);
 							// Nothing to choose, least of all who gets it.
 							known(asked, []);
 							if (!send) throw new Refused(409, "mail_not_configured");
-							return { deliver: send, ...(yield* ownMailbox(sql, userId)) };
+							return { deliver: send, ...(yield* ownMailbox(sql, who.sub)) };
 						}),
 						SNAPSHOT,
 					);
@@ -208,7 +208,7 @@ export const area: Area = {
 						throw new Refused(429, "mail_test_busy", {
 							retry_after: SEND_MILLIS / 1000,
 						});
-					const wait = attempts(userId);
+					const wait = attempts(who.sub);
 					if (wait)
 						throw new Refused(429, "mail_test_limited", { retry_after: wait });
 					const mail = testMail(address, name, origin);
@@ -219,7 +219,7 @@ export const area: Area = {
 					const why = sent.ok
 						? {}
 						: { code: sent.code, smtp_status: sent.smtpStatus };
-					await apps.record("mail.test", `user:${userId}`, "platform", {
+					await apps.record("mail.test", `user:${who.sub}`, "platform", {
 						sent: sent.ok,
 						...why,
 					});

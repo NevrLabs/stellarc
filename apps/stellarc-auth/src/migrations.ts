@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
+import members from "../migrations/members.sql" with { type: "text" };
 import roles from "../migrations/roles.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
@@ -32,6 +33,9 @@ export const steps: readonly Step[] = [
 	{ id: "instance", old_code_ok: false, sql: instance },
 	// An older build gives agents names that are no role.
 	{ id: "roles", old_code_ok: false, sql: roles },
+	// An older build only reads members, each of whom now has one row at most. For
+	// going back, not for both at once: it does not take the platform org's lock.
+	{ id: "members", old_code_ok: true, sql: members },
 ];
 
 const checksum = (step: Step) =>

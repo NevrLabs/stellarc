@@ -26,6 +26,7 @@ import {
 	setCeiling,
 	start,
 	token,
+	who,
 } from "./check-harness";
 import { hashClientSecret } from "./issuer";
 
@@ -402,7 +403,7 @@ await check(async () => {
 			return hashClientSecret(secret, value);
 		},
 	});
-	await slow.provisionApp("owner-user", {
+	await slow.provisionApp(await who("owner-user"), {
 		app: "slow",
 		audience: "https://slow.test",
 	});

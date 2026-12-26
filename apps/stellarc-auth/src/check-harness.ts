@@ -7,7 +7,7 @@ import { Pool } from "pg";
 import postgres from "postgres";
 import { z } from "zod";
 import { authApps } from "./apps";
-import { Refused } from "./area";
+import { Refused, type Who } from "./area";
 import { areas } from "./areas";
 import { openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
@@ -344,6 +344,18 @@ export async function cookie(userId: string) {
 	assert.ok(value.includes("session_token="), "fixture session cookie");
 	return value;
 }
+/** Someone with a browser session, as the store takes them: one they have, or a
+ * new one. */
+export async function who(sub: string): Promise<Who> {
+	const held = () =>
+		owner`SELECT id FROM session WHERE "userId"=${sub} AND "expiresAt">now() LIMIT 1`;
+	let [session] = await held();
+	if (!session) {
+		await cookie(sub);
+		[session] = await held();
+	}
+	return { sub, sid: session.id };
+}
 // Bootstrap identity rows are written through the owner role's adapter.
 export async function create(
 	issuer: Issuer,
@@ -639,6 +651,80 @@ export async function during<T>(
 	const [answer] = await whileHeld(lock, [call], change);
 	return answer;
 }
+/** What `lockOrg` takes, for `during`: whoever changes the org waits. The
+ * platform org's is also what every change by a platform owner waits for. */
+export const orgLock =
+	(org: string): Hold =>
+	(tx) =>
+		tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
+/** All that is in the database, but for who is signed in and the audit trail: to
+ * say that nothing was changed. */
+export async function everything() {
+	const found: Record<string, unknown> = {};
+	for (const { name } of await owner`
+		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+			AND relname NOT IN ('session', 'auth_audit', 'auth_audit_head') ORDER BY 1`)
+		found[name] = (
+			await owner`SELECT to_jsonb(t) AS row FROM ${owner.unsafe(name)} t ORDER BY 1`
+		).map(({ row }) => row);
+	return found;
+}
+/** Tries every way in which someone can lose the right to a change while it waits
+ * for the org's lock, and gives it back after each. `attempt` is told what goes
+ * wrong, and the reason that it has to be refused with. */
+export async function losing(
+	userId: string,
+	org: string,
+	/** What somebody who is no more than a member is told; and who is none. */
+	reasons: { demoted?: string; removed: string },
+	attempt: (how: string, error: string, lose: Hold) => Promise<void>,
+) {
+	// As text: a JavaScript date would round its time.
+	const [{ member }] = await owner`
+		SELECT to_jsonb(m)::text AS member FROM member m WHERE "userId"=${userId} AND "organizationId"=${org}`;
+	const { id } = JSON.parse(member);
+	const [{ banned }] =
+		await owner`SELECT banned FROM "user" WHERE id=${userId}`;
+	const ways: [string, string | undefined, Hold][] = [
+		[
+			"demoted",
+			reasons.demoted,
+			() => owner`UPDATE member SET role='member' WHERE id=${id}`,
+		],
+		[
+			"removed",
+			reasons.removed,
+			() => owner`DELETE FROM member WHERE id=${id}`,
+		],
+		[
+			"banned",
+			"user_banned",
+			() => owner`UPDATE "user" SET banned=true WHERE id=${userId}`,
+		],
+		[
+			"signed out",
+			"sign_in_required",
+			() => owner`DELETE FROM session WHERE "userId"=${userId}`,
+		],
+		[
+			"out of time",
+			"sign_in_required",
+			() =>
+				owner`UPDATE session SET "expiresAt"=now() WHERE "userId"=${userId}`,
+		],
+	];
+	for (const [how, error, lose] of ways) {
+		if (!error) continue;
+		try {
+			await attempt(how, error, lose);
+		} finally {
+			await owner`
+				INSERT INTO member SELECT * FROM jsonb_populate_record(null::member, ${member}::text::jsonb)
+				ON CONFLICT (id) DO UPDATE SET role=excluded.role`;
+			await owner`UPDATE "user" SET banned=${banned} WHERE id=${userId}`;
+		}
+	}
+}
 /** Who waits for whom, in any database of the cluster (some cases make their
  * own), for a case that hangs. On a connection of its own: the others may be
  * what hangs. PostgreSQL keeps `$1` in a statement's text, never
@@ -809,11 +895,11 @@ export async function withGateway() {
 }
 
 /** What an org may be granted from now on, whatever it was before. */
-export const setCeiling = (
+export const setCeiling = async (
 	actor: string,
 	org: string,
 	body: Record<string, unknown>,
-) => live().apps.setCeiling(actor, org, body, { match: "*" });
+) => live().apps.setCeiling(await who(actor), org, body, { match: "*" });
 
 /** What a role grants from now on, whether the org had it or not. */
 export async function setRoleGrants(
@@ -822,8 +908,9 @@ export async function setRoleGrants(
 	role: string,
 	permissions: unknown,
 ) {
+	const by = await who(actor);
 	const set = (sent: { match: string } | { noneMatch: string }) =>
-		live().apps.setRole(actor, org, role, { permissions }, sent);
+		live().apps.setRole(by, org, role, { permissions }, sent);
 	try {
 		return await set({ match: "*" });
 	} catch (error) {

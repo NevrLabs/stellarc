@@ -5,10 +5,12 @@ import {
 	Refused,
 	requirePlatformOwner,
 	unready,
+	type Who,
 } from "./area";
 import { audit } from "./audit";
 import { known, parameters } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { ownerWithLocks } from "./orgs";
 
 /** Lifetimes in seconds, until a platform owner sets others. */
 export const DEFAULTS = { session: 8 * 60 * 60, accessToken: 300 } as const;
@@ -86,24 +88,24 @@ export const area: Area = {
 			path: "/v1/settings",
 			deny: "manage.deny",
 			caller: "person",
-			answer: async ({ userId, query }) =>
-				json(await apps.readSettings(userId, query)),
+			answer: async ({ who, query }) =>
+				json(await apps.readSettings(who, query)),
 		},
 		{
 			method: "PATCH",
 			path: "/v1/settings",
 			deny: "manage.deny",
 			caller: "person",
-			answer: async ({ userId, body }) =>
-				json(await apps.setSettings(userId, await body())),
+			answer: async ({ who, body }) =>
+				json(await apps.setSettings(who, await body())),
 		},
 		{
 			method: "PATCH",
 			path: "/v1/apps/:app/settings",
 			deny: "manage.deny",
 			caller: "person",
-			answer: async ({ userId, params, body }) =>
-				json(await apps.setAppSettings(userId, params.app, await body())),
+			answer: async ({ who, params, body }) =>
+				json(await apps.setAppSettings(who, params.app, await body())),
 		},
 	],
 };
@@ -113,11 +115,11 @@ export const settingsStore = (sql: Sql) => ({
 	settings: () => run(settings(sql)),
 
 	/** Platform owner only. */
-	readSettings: (actor: unknown, query: URLSearchParams) =>
+	readSettings: (who: Who, query: URLSearchParams) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				yield* requirePlatformOwner(sql, actor);
+				yield* requirePlatformOwner(sql, who);
 				parameters(query, []);
 				return yield* settings(sql);
 			}),
@@ -126,11 +128,11 @@ export const settingsStore = (sql: Sql) => ({
 
 	/** Platform owner only. Changes only what it is given, so a stale form
 	 * cannot undo another owner's change. Counts for the next sign-in. */
-	setSettings: (actor: unknown, change: Record<string, unknown>) =>
+	setSettings: (who: Who, change: Record<string, unknown>) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* requirePlatformOwner(sql, actor);
+				const owner = yield* ownerWithLocks(sql, who);
 				known(change, ["session_seconds", "stay_signed_in_seconds"]);
 				yield* sql`SELECT 1 FROM auth_settings FOR UPDATE`;
 				const previous = yield* settings(sql);
@@ -152,15 +154,11 @@ export const settingsStore = (sql: Sql) => ({
 	/** Platform owner only. Changes only what it is given; counts for the
 	 * app's next tokens and app sessions. Turning app sessions off refuses
 	 * the ones it holds at once, but still lets people sign out. */
-	setAppSettings: (
-		actor: unknown,
-		app: string,
-		change: Record<string, unknown>,
-	) =>
+	setAppSettings: (who: Who, app: string, change: Record<string, unknown>) =>
 		transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* requirePlatformOwner(sql, actor);
+				const owner = yield* ownerWithLocks(sql, who);
 				checkAppSettings(change);
 				// Alone first: a join would keep the lifetime from before the wait.
 				yield* sql`SELECT 1 FROM auth_app WHERE app = ${app} FOR UPDATE`;

@@ -33,6 +33,7 @@ import {
 	setRoleGrants,
 	sqlState,
 	start,
+	who,
 	withGateway,
 } from "./check-harness";
 import { fixtureRunGrants } from "./run-grant-fixture";
@@ -45,7 +46,7 @@ await check(async () => {
 	const agentAlice = await cookie("alice");
 	const agentBob = await cookie("bob");
 	const newAgent = async (org: string, name: string) =>
-		(await apps.createAgent("owner-user", org, { name })).id;
+		(await apps.createAgent(await who("owner-user"), org, { name })).id;
 
 	// Disposable store only. Neither the issuer migration nor its HTTP router
 	// knows about the assignment ledger.
@@ -84,7 +85,7 @@ await check(async () => {
 		CREATE TRIGGER fixture_transition BEFORE UPDATE ON fixture_run FOR EACH ROW EXECUTE FUNCTION fixture_transition();
 		GRANT SELECT ON fixture_run, fixture_pair TO "${roleName}";
 		GRANT UPDATE(state,locator,sid,expires) ON fixture_run TO "${roleName}";`);
-	const harness = await apps.provisionApp("owner-user", {
+	const harness = await apps.provisionApp(await who("owner-user"), {
 		app: "harness",
 		audience: "https://harness.test",
 		redirects: [callback],
@@ -125,7 +126,9 @@ await check(async () => {
 	await policy("engineer", [statusOp, delegate, wider]);
 	await policy("runner", [statusOp, wider]);
 	const runner = await newAgent("acme", "one-shot");
-	await apps.setAgentRoles("owner-user", "acme", runner, { roles: ["runner"] });
+	await apps.setAgentRoles(await who("owner-user"), "acme", runner, {
+		roles: ["runner"],
+	});
 	const pair = () =>
 		owner`INSERT INTO fixture_pair VALUES (${harness.client_id},${gateway.client_id})`;
 	await pair();
@@ -453,9 +456,11 @@ await check(async () => {
 		await policy("runner", []);
 		await both("agent", "no agent grant");
 		await policy("runner", [statusOp]);
-		await apps.setAgentRoles("owner-user", "acme", runner, { roles: [] });
+		await apps.setAgentRoles(await who("owner-user"), "acme", runner, {
+			roles: [],
+		});
 		await both("agent", "no roles");
-		await apps.setAgentRoles("owner-user", "acme", runner, {
+		await apps.setAgentRoles(await who("owner-user"), "acme", runner, {
 			roles: ["runner"],
 		});
 		await owner`UPDATE "user" SET banned=true WHERE id='alice'`;
@@ -481,7 +486,7 @@ await check(async () => {
 		await denied(ended.use, "session", "session ended");
 		const other = await newAgent("beta", "wrong-org");
 		await setRoleGrants("owner-user", "beta", "runner", []);
-		await apps.setAgentRoles("owner-user", "beta", other, {
+		await apps.setAgentRoles(await who("owner-user"), "beta", other, {
 			roles: ["runner"],
 		});
 		await denied(
@@ -655,7 +660,7 @@ await check(async () => {
 		}
 		await policy("runner", []);
 		const raced = runGrant(runtimeSql, async () => {
-			await apps.disableAgent("owner-user", "acme", runner);
+			await apps.disableAgent(await who("owner-user"), "acme", runner);
 			await policy("runner", [statusOp]);
 		});
 		assert.equal(

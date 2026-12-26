@@ -12,6 +12,7 @@ import {
 	manifest,
 	migrate,
 	migrateTo,
+	orgLock,
 	overlap,
 	owner,
 	ownerSql,
@@ -22,6 +23,7 @@ import {
 	setCeiling,
 	setRoleGrants,
 	sqlState,
+	who,
 	why,
 	withGateway,
 } from "./check-harness";
@@ -179,8 +181,6 @@ await check(async () => {
 		(await apps.effectivePermissions("alice", "https://gateway.test")).flatMap(
 			(org) => org.permissions,
 		);
-	const orgLock = (tx: Parameters<Parameters<typeof during>[0]>[0]) =>
-		tx`SELECT pg_advisory_xact_lock(hashtextextended('stellarc-auth:org:acme', 0))`;
 
 	await scenario("an-org-has-the-built-in-roles-before-any-other", async () => {
 		const { roles, next } = await list();
@@ -506,18 +506,18 @@ await check(async () => {
 		assert.deepEqual(await newest(), before);
 	});
 
-	await scenario("only-a-platform-owner-reads-or-changes-roles", async () => {
+	await scenario("only-a-platform-owner-changes-roles", async () => {
 		await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('beta', 'Beta', 'beta', now())`;
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m1', 'beta', 'alice', 'owner', now())`;
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m2', 'acme', 'bob', 'admin,owner', now())`;
 		const before = await rows(owner`SELECT count(*)::int AS n FROM auth_role`);
 		// An org's own owner and admin, a member, and another org's owner.
-		for (const [who, orgs] of [
-			["alice", ["acme", "beta"]],
-			["bob", ["acme", "beta"]],
-		] as const) {
+		for (const [who, runs] of [
+			["alice", "beta"],
+			["bob", "acme"],
+		]) {
 			const headers = as({ cookie: await cookie(who), ...any });
-			for (const org of orgs)
+			for (const org of ["acme", "beta"])
 				for (const [method, to] of [
 					["GET", path("", org)],
 					["PUT", path("crew", org)],
@@ -526,11 +526,16 @@ await check(async () => {
 					["PUT", `/v1/orgs/${org}/ceiling`],
 				]) {
 					const body = method === "PUT" ? { permissions: [] } : undefined;
-					assert.equal(
-						await why(await call(method, to, { headers, body }), 403),
-						"platform_owner_required",
-						`${who} ${method} ${to}`,
-					);
+					const got = await call(method, to, { headers, body });
+					const reads = method === "GET" && to.endsWith("/roles");
+					// Who runs the org sees its roles, or they could give none.
+					if (reads && runs === org) await expect(got, 200);
+					else
+						assert.equal(
+							await why(got, 403),
+							reads ? "org_admin_required" : "platform_owner_required",
+							`${who} ${method} ${to}`,
+						);
 				}
 		}
 		for (const from of ["https://foreign.invalid", "null"])
@@ -656,24 +661,28 @@ await check(async () => {
 		await owner`UPDATE member SET role=' crew,\tengineer, crew ' WHERE "userId"='alice'`;
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m2', 'acme', 'bob', 'crew', now())`;
 		assert.deepEqual(await held(), [2, 0], "each person once, padded or not");
-		const { id } = await apps.createAgent("owner-user", "acme", {
+		const { id } = await apps.createAgent(await who("owner-user"), "acme", {
 			name: "hand",
 		});
-		await apps.setAgentRoles("owner-user", "acme", id, { roles: ["crew"] });
+		await apps.setAgentRoles(await who("owner-user"), "acme", id, {
+			roles: ["crew"],
+		});
 		assert.deepEqual(await held(), [2, 1]);
 		assert.equal((await list("", "beta")).roles.length, 4);
 		// An agent of another org with a role of the same key, and two people whose
 		// roles are written the same.
 		await setRoleGrants("owner-user", "beta", "crew", []);
-		const theirs = await apps.createAgent("owner-user", "beta", {
+		const theirs = await apps.createAgent(await who("owner-user"), "beta", {
 			name: "hand",
 		});
-		await apps.setAgentRoles("owner-user", "beta", theirs.id, {
+		await apps.setAgentRoles(await who("owner-user"), "beta", theirs.id, {
 			roles: ["crew"],
 		});
 		await owner`UPDATE member SET role='crew' WHERE "organizationId"='acme' AND "userId" IN ('alice', 'bob')`;
 		assert.deepEqual(await held(), [2, 1]);
-		await apps.setAgentRoles("owner-user", "beta", theirs.id, { roles: [] });
+		await apps.setAgentRoles(await who("owner-user"), "beta", theirs.id, {
+			roles: [],
+		});
 		await owner`DELETE FROM auth_role WHERE org_id='beta'`;
 		assert.deepEqual(
 			await json(await expect(await remove(path("crew"), any), 409)),
@@ -685,7 +694,9 @@ await check(async () => {
 			{ error: "role_in_use", people: 0, agents: 1 },
 		);
 		await owner`UPDATE member SET role='crew2' WHERE "userId"='alice'`;
-		await apps.setAgentRoles("owner-user", "acme", id, { roles: [] });
+		await apps.setAgentRoles(await who("owner-user"), "acme", id, {
+			roles: [],
+		});
 		assert.deepEqual(await held(), [0, 0]);
 		await owner`UPDATE member SET role='crew' WHERE "userId"='bob' AND "organizationId"='acme'`;
 		assert.deepEqual(
@@ -699,10 +710,12 @@ await check(async () => {
 		"a-role-made-again-is-held-by-nobody-who-can-act",
 		async () => {
 			const agent = async (name: string) =>
-				(await apps.createAgent("owner-user", "acme", { name })).id;
+				(await apps.createAgent(await who("owner-user"), "acme", { name })).id;
 			const id = await agent("retired");
-			await apps.setAgentRoles("owner-user", "acme", id, { roles: ["crew"] });
-			await apps.disableAgent("owner-user", "acme", id);
+			await apps.setAgentRoles(await who("owner-user"), "acme", id, {
+				roles: ["crew"],
+			});
+			await apps.disableAgent(await who("owner-user"), "acme", id);
 			const crew = (await one("crew")) as Role;
 			assert.equal(crew.agents, 0, "a disabled agent holds nothing");
 			assert.deepEqual(
@@ -747,14 +760,14 @@ await check(async () => {
 				),
 				{ error: "unknown_role", roles: ["crew", "never"] },
 			);
-			await apps.setAgentRoles("owner-user", "acme", other, {
+			await apps.setAgentRoles(await who("owner-user"), "acme", other, {
 				roles: ["admin"],
 			});
 			const again = await make("crew", [stream]);
 			assert.deepEqual([again.people, again.agents], [0, 0]);
 			await assert.rejects(
 				apps.agentPermissions(
-					"owner-user",
+					await who("owner-user"),
 					"acme",
 					id,
 					new URLSearchParams({ audience: "https://gateway.test" }),
@@ -762,13 +775,17 @@ await check(async () => {
 				/agent_disabled/,
 			);
 			await assert.rejects(
-				apps.setAgentRoles("owner-user", "acme", id, { roles: ["crew"] }),
+				apps.setAgentRoles(await who("owner-user"), "acme", id, {
+					roles: ["crew"],
+				}),
 				/agent_disabled/,
 			);
 			// Another org's role is none here.
 			await setRoleGrants("owner-user", "beta", "theirs", []);
 			await assert.rejects(
-				apps.setAgentRoles("owner-user", "acme", other, { roles: ["theirs"] }),
+				apps.setAgentRoles(await who("owner-user"), "acme", other, {
+					roles: ["theirs"],
+				}),
 				/unknown_role/,
 			);
 		},
@@ -864,7 +881,7 @@ await check(async () => {
 	);
 
 	await scenario("no-role-is-given-while-it-is-deleted", async () => {
-		const { id } = await apps.createAgent("owner-user", "acme", {
+		const { id } = await apps.createAgent(await who("owner-user"), "acme", {
 			name: "racer",
 		});
 		const give = () =>
@@ -873,7 +890,9 @@ await check(async () => {
 		const [given, kept] = await overlap("auth_audit", [give, end]);
 		await expect(given, 200);
 		assert.equal(await why(kept, 409), "role_in_use");
-		await apps.setAgentRoles("owner-user", "acme", id, { roles: [] });
+		await apps.setAgentRoles(await who("owner-user"), "acme", id, {
+			roles: [],
+		});
 		const [gone, refused] = await overlap("auth_audit", [end, give]);
 		await expect(gone, 200);
 		assert.equal(await why(refused, 409), "unknown_role");
@@ -886,7 +905,7 @@ await check(async () => {
 	});
 
 	await scenario("who-waits-for-an-org-is-asked-again", async () => {
-		const { id } = await apps.createAgent("owner-user", "acme", {
+		const { id } = await apps.createAgent(await who("owner-user"), "acme", {
 			name: "waits",
 		});
 		await setRoleGrants("owner-user", "acme", "spare", []);
@@ -912,7 +931,7 @@ await check(async () => {
 				call(method, to, { headers: as({ cookie: session, ...any }), body });
 			try {
 				const answer = await during(
-					orgLock,
+					orgLock("acme"),
 					() => ask(ownerCookie),
 					() =>
 						owner`UPDATE member SET role='member' WHERE "userId"='owner-user'`,
@@ -923,7 +942,7 @@ await check(async () => {
 			}
 			// The lock is held until the answer is there.
 			await owner.begin(async (tx) => {
-				await orgLock(tx);
+				await orgLock("acme")(tx);
 				assert.equal(await why(await ask(bob), 403), "platform_owner_required");
 			});
 		}
@@ -932,7 +951,7 @@ await check(async () => {
 
 	await scenario("who-waits-too-long-is-told-to-try-again", async () => {
 		await owner.begin(async (tx) => {
-			await orgLock(tx);
+			await orgLock("acme")(tx);
 			const since = Date.now();
 			assert.equal(
 				await why(await put(path("crew"), any, { permissions: [] }), 503),

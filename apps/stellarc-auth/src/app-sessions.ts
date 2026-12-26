@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Effect } from "effect";
-import { type Area, json, Refused, unready } from "./area";
+import { type Area, isBanned, json, Refused, unready, type Who } from "./area";
 import { audit } from "./audit";
 import { known } from "./conventions";
 import { run, type Sql, transaction } from "./db";
@@ -88,7 +88,7 @@ export function sessionKey(value: unknown): string {
  * Returns when it ends, in whole seconds. */
 export const liveSession = Effect.fnUntraced(function* (
 	sql: Sql,
-	{ sid, sub }: { sid: string; sub: string },
+	{ sid, sub }: Who,
 ) {
 	const [current] = yield* sql<{ userId: string; expiresAt: Date }>`
 		SELECT "userId", "expiresAt" FROM session WHERE id = ${sid}`;
@@ -101,11 +101,7 @@ export const liveSession = Effect.fnUntraced(function* (
 		banExpires: Date | null;
 	}>`
 		SELECT banned, "banExpires" FROM "user" WHERE id = ${sub}`;
-	const banned =
-		user?.banned === true &&
-		// An end that is no date ('infinity') is none.
-		!(user.banExpires && user.banExpires.getTime() <= Date.now());
-	if (!user || banned) throw new Refused(403, "user_banned");
+	if (!user || isBanned(user)) throw new Refused(403, "user_banned");
 	return Math.floor(ends / 1000);
 });
 

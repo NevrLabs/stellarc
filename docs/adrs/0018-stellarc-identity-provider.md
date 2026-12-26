@@ -162,8 +162,11 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
+| Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
+| Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
 
-Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles], [README][auth-readme]):
+Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles],
+[members.ts][members], [README][auth-readme]):
 
 - An App id starts with a lowercase letter and continues with lowercase
   letters, digits and hyphens. `auth`, `platform` and `system` are kept by the
@@ -495,7 +498,7 @@ Each item ends with what it blocks or gates.
   second owner (roles parsed as the issuer parses them), another org than the
   pinned one and an existing user are refused with nothing written; the runtime role reads
   `account` and cannot write it ([issuer.ts][issuer]). No public
-  registration. Open: other users and memberships, and one confidential
+  registration. Open: other users, adding members, and one confidential
   client with an exact callback, still
   come from the fixture and store calls; the client secret must go to the
   server-side client directly, never to a terminal or a browser.
@@ -885,6 +888,7 @@ claim; whether it is closed is the reviewer's to judge.
 [area]: ../../apps/stellarc-auth/src/area.ts
 [orgs]: ../../apps/stellarc-auth/src/orgs.ts
 [roles]: ../../apps/stellarc-auth/src/roles.ts
+[members]: ../../apps/stellarc-auth/src/members.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts
 [sign-in]: ../../apps/stellarc-auth/src/sign-in.ts

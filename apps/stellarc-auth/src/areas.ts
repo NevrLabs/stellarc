@@ -8,6 +8,7 @@ import { area as instance } from "./instance";
 import { area as betterAuth } from "./issuer";
 import { area as keys } from "./keys";
 import { area as mail } from "./mail";
+import { area as members } from "./members";
 import { area as orgs } from "./orgs";
 import { area as platform } from "./platform";
 import { area as roles } from "./roles";
@@ -25,6 +26,7 @@ export const areas: readonly Area[] = [
 	apps,
 	orgs,
 	roles,
+	members,
 	agents,
 	settings,
 	sessions,

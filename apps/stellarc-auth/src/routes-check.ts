@@ -5,14 +5,20 @@ import {
 	call,
 	check,
 	cookie,
+	create,
+	during,
+	everything,
 	expect,
 	live,
+	losing,
+	orgLock,
 	origin,
 	owner,
 	rows,
 	scenario,
 	setRoleGrants,
 	start,
+	who,
 	withGateway,
 } from "./check-harness";
 import { routeTable } from "./main";
@@ -31,12 +37,48 @@ const different: Record<string, string> = {
 	"POST /v1/sign-in":
 		"nobody is signed in yet; it is told from another site by its Origin alone",
 };
+/** Routes that are not a platform owner's alone, and what someone who has no part
+ * in the org is told. */
+const orgsOwn: Record<string, string> = {
+	"GET /v1/orgs/:org/roles": "org_admin_required",
+	"GET /v1/orgs/:org/members": "org_admin_required",
+	"PATCH /v1/orgs/:org/members/:user/roles": "org_admin_required",
+	"DELETE /v1/orgs/:org/members/:user": "org_admin_required",
+	"POST /v1/orgs/:org/leave": "not_a_member",
+};
 /** Routes that change something and read no body, so that there is no field to
  * refuse. */
 const withoutBody = [
 	"POST /v1/orgs/:org/agents/:agent/disable",
 	"DELETE /v1/orgs/:org/roles/:role",
+	"DELETE /v1/orgs/:org/members/:user",
+	"POST /v1/orgs/:org/leave",
 ];
+/** A request to each route by which a person changes something, that does change
+ * it. A new one is missing here, and that fails the check. */
+const changes: Record<
+	string,
+	{ names?: Record<string, string>; body?: unknown }
+> = {
+	"POST /v1/apps": { body: { app: "extra", audience: "https://extra.test" } },
+	"PATCH /v1/apps/:app/settings": { body: { access_token_seconds: 120 } },
+	"PATCH /v1/settings": { body: { session_seconds: 3600 } },
+	"PUT /v1/orgs/:org/ceiling": {
+		body: { permissions: ["gateway:llm:stream"] },
+	},
+	"PUT /v1/orgs/:org/roles/:role": {
+		body: { permissions: ["gateway:llm:stream"] },
+	},
+	"DELETE /v1/orgs/:org/roles/:role": { names: { role: "spare" } },
+	"POST /v1/orgs/:org/agents": { body: { name: "extra-agent" } },
+	"POST /v1/orgs/:org/agents/:agent/disable": {},
+	"PUT /v1/orgs/:org/agents/:agent/roles": { body: { roles: ["admin"] } },
+	"PATCH /v1/orgs/:org/members/:user/roles": { body: { add: ["auditor"] } },
+	"DELETE /v1/orgs/:org/members/:user": {},
+	"POST /v1/orgs/:org/leave": {},
+};
+/** The ones that change nothing here, and why they are no GET. */
+const changesNothing = ["POST /v1/mail/test"];
 /** The fields that bodies have. A route's own has the wrong type here. */
 const wrongFields = [
 	"app",
@@ -47,17 +89,23 @@ const wrongFields = [
 	"roles",
 	"session_seconds",
 	"app_sessions",
+	"add",
 ];
 const wrongQueries = ["?limit=0", "?after=!", "?audience=x"];
 
 /** What stands for a `:name`: something that is there, and something that is
  * not. A name that is new is always something that is not, until it is added. */
-const there: Record<string, string> = { app: "gateway", org: "acme" };
+const there: Record<string, string> = {
+	app: "gateway",
+	org: "acme",
+	user: "alice",
+};
 const madeUp: Record<string, string> = {
 	app: "no-such-app",
 	org: "no-such-org",
 	agent: `agent_${"0".repeat(32)}`,
 	role: "no-such-role",
+	user: "no-such-user",
 	domain: "no-such.example",
 	hash: "0".repeat(64),
 };
@@ -77,15 +125,26 @@ const paths = (route: Route) => [
 ];
 
 await check(async () => {
-	const { apps } = await start();
+	const { apps, bootstrap } = await start();
 	const { ownerCookie, gatewayToken } = await withGateway();
-	const agent = await apps.createAgent("owner-user", "acme", {
+	const agent = await apps.createAgent(await who("owner-user"), "acme", {
 		name: "helper",
 	});
 	there.agent = agent.id;
 	await setRoleGrants("owner-user", "acme", "engineer", []);
 	there.role = "engineer";
 	const bobCookie = await cookie("bob");
+	// She runs acme. A platform owner has no part in it.
+	await create(bootstrap, "user", {
+		id: "carol",
+		name: "Carol",
+		email: "carol@identity.invalid",
+		emailVerified: true,
+		createdAt: new Date(),
+		updatedAt: new Date(),
+	});
+	await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-carol', 'acme', 'carol', 'owner', now())`;
+	const carolCookie = await cookie("carol");
 	const bearer = { authorization: `Bearer ${gatewayToken}` };
 
 	const people = routes.filter(({ caller }) => caller === "person");
@@ -132,7 +191,11 @@ await check(async () => {
 					`${nameOf(route)}: say in \`different\` why`,
 				);
 		const known = routes.map(nameOf);
-		for (const name of [...Object.keys(different), ...withoutBody])
+		for (const name of [
+			...Object.keys(different),
+			...Object.keys(orgsOwn),
+			...withoutBody,
+		])
 			assert.ok(known.includes(name), `${name} is gone`);
 		assert.ok(people.length >= 12 && machines.length >= 5, "the walk is real");
 	});
@@ -226,6 +289,7 @@ await check(async () => {
 			const bob = { origin, cookie: bobCookie };
 			for (const route of people) {
 				if (nameOf(route) in different) continue;
+				const reason = orgsOwn[nameOf(route)] ?? "platform_owner_required";
 				for (const path of paths(route)) {
 					const asks: [string, unknown][] =
 						route.method === "GET"
@@ -243,7 +307,7 @@ await check(async () => {
 							route,
 							() => send(route, to, bob, body),
 							403,
-							"platform_owner_required",
+							reason,
 							`${to} ${JSON.stringify(body)}`,
 						);
 				}
@@ -272,11 +336,16 @@ await check(async () => {
 			if (withoutBody.includes(nameOf(route))) continue;
 			const reads = route.method === "GET";
 			const person = route.caller === "person";
+			// Only who runs an org may ask for these, and nobody runs one that is not
+			// there.
+			const own = !reads && nameOf(route) in orgsOwn;
+			const session = own ? carolCookie : ownerCookie;
 			for (const path of person ? paths(route) : [fill(route)]) {
+				if (own && !path.includes(`/${there.org}/`)) continue;
 				const answer = await send(
 					route,
 					reads ? `${path}?no_such=1` : path,
-					person ? { origin, cookie: ownerCookie } : bearer,
+					person ? { origin, cookie: session } : bearer,
 					{ no_such: 1 },
 				);
 				assert.deepEqual(
@@ -365,5 +434,87 @@ await check(async () => {
 		await rows(owner`SELECT count(*)::int AS n FROM auth_role`),
 		1,
 		"and neither made nor deleted a role",
+	);
+
+	// Of every change, and every way to lose the right to it: who waits is asked
+	// again, by the lock that a demotion takes too.
+	await setRoleGrants("owner-user", "acme", "spare", []);
+	const change = async (route: Route) => {
+		const { names = {}, body } = changes[nameOf(route)] ?? {};
+		let made = "";
+		if (nameOf(route) === "POST /v1/orgs/:org/agents/:agent/disable")
+			made = (
+				await apps.createAgent(await who("owner-user"), "acme", {
+					name: "spare-agent",
+				})
+			).id;
+		const path = route.path.replace(
+			/:([a-z]+)/g,
+			(_, name) => (name === "agent" && made) || (names[name] ?? there[name]),
+		);
+		return (session: string) =>
+			call(route.method, path, {
+				headers: { origin, cookie: session, "if-match": "*" },
+				body,
+			});
+	};
+	await scenario("a-session-is-one-persons", async () => {
+		const { sid } = await who("bob");
+		await assert.rejects(
+			apps.listApps({ sub: "owner-user", sid }, new URLSearchParams()),
+			/sign_in_required/,
+		);
+	});
+	await scenario(
+		"who-may-no-more-while-they-wait-changes-nothing",
+		async () => {
+			const changing = people.filter(
+				(route) =>
+					route.method !== "GET" && !changesNothing.includes(nameOf(route)),
+			);
+			assert.deepEqual(
+				changing.map(nameOf).sort(),
+				Object.keys(changes).sort(),
+				"say in `changes` how to ask for it",
+			);
+			// So that carol may leave.
+			await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-second', 'acme', 'owner-user', 'owner', now())`;
+			for (const route of changing) {
+				const ask = await change(route);
+				const reason = orgsOwn[nameOf(route)];
+				const [person, org] = reason
+					? ["carol", "acme"]
+					: ["owner-user", "platform-org"];
+				const removed = reason ?? "platform_owner_required";
+				const reasons = {
+					removed,
+					// Any member may leave.
+					...(reason === "not_a_member" ? {} : { demoted: removed }),
+				};
+				const before = await everything();
+				// Whoever changes an org waits for its own lock too.
+				const locks = new Set([
+					org,
+					...(route.path.includes("/:org") ? ["acme"] : []),
+				]);
+				for (const held of locks)
+					await losing(person, org, reasons, async (how, error, lose) => {
+						const mine = await cookie(person);
+						await refused(
+							route,
+							() => during(orgLock(held), () => ask(mine), lose),
+							error === "sign_in_required" ? 401 : 403,
+							error,
+							`${how} while waiting for ${held}`,
+						);
+					});
+				assert.deepEqual(await everything(), before, nameOf(route));
+				// The control: asked by someone who still may, it does change things.
+				const answer = await ask(await cookie(person));
+				assert.ok(answer.ok, `${nameOf(route)}: ${await answer.text()}`);
+				assert.notDeepEqual(await everything(), before, nameOf(route));
+			}
+		},
+		60_000,
 	);
 });

@@ -10,11 +10,12 @@ import {
 	ROLE,
 	requirePlatformOwner,
 	unready,
+	type Who,
 } from "./area";
 import { audit } from "./audit";
 import { known, parameters } from "./conventions";
 import { run, SNAPSHOT, type Sql, transaction } from "./db";
-import { granted, ownerWithOrgLock } from "./orgs";
+import { granted, ownerWithLocks } from "./orgs";
 import { undefinedRoles } from "./roles";
 
 /** An agent's name within its org. Never email-shaped, so it can never be a
@@ -79,8 +80,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params, body }) =>
-				json(await apps.createAgent(userId, params.org, await body()), 201),
+			answer: async ({ who, params, body }) =>
+				json(await apps.createAgent(who, params.org, await body()), 201),
 		},
 		{
 			method: "GET",
@@ -88,8 +89,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params, query }) =>
-				json(await apps.resolveAgent(userId, params.org, params.agent, query)),
+			answer: async ({ who, params, query }) =>
+				json(await apps.resolveAgent(who, params.org, params.agent, query)),
 		},
 		{
 			method: "POST",
@@ -97,8 +98,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params }) =>
-				json(await apps.disableAgent(userId, params.org, params.agent)),
+			answer: async ({ who, params }) =>
+				json(await apps.disableAgent(who, params.org, params.agent)),
 		},
 		{
 			method: "PUT",
@@ -106,14 +107,9 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params, body }) =>
+			answer: async ({ who, params, body }) =>
 				json(
-					await apps.setAgentRoles(
-						userId,
-						params.org,
-						params.agent,
-						await body(),
-					),
+					await apps.setAgentRoles(who, params.org, params.agent, await body()),
 				),
 		},
 		{
@@ -122,10 +118,8 @@ export const area: Area = {
 			deny: "manage.deny",
 			about,
 			caller: "person",
-			answer: async ({ userId, params, query }) =>
-				json(
-					await apps.agentPermissions(userId, params.org, params.agent, query),
-				),
+			answer: async ({ who, params, query }) =>
+				json(await apps.agentPermissions(who, params.org, params.agent, query)),
 		},
 	],
 };
@@ -184,16 +178,12 @@ export const agentStore = (
 	/** Platform owner only. A new agent identity in an org: no user, no
 	 * credential, no membership, so no grant. The name is unique in its
 	 * org for good, disabled agents included. */
-	async createAgent(
-		actor: unknown,
-		org: unknown,
-		body: Record<string, unknown>,
-	) {
+	async createAgent(who: Who, org: unknown, body: Record<string, unknown>) {
 		try {
 			return await transaction(
 				sql,
 				Effect.gen(function* () {
-					const owner = yield* requirePlatformOwner(sql, actor);
+					const owner = yield* ownerWithLocks(sql, who, org);
 					const { name } = known(body, ["name"]);
 					if (typeof name !== "string" || !AGENT_NAME.test(name))
 						throw new Refused(400, "invalid_agent_name");
@@ -219,16 +209,11 @@ export const agentStore = (
 
 	/** Platform owner only. The agent in this org, if it is active: an
 	 * agent of another org is unknown here, a disabled one is refused. */
-	resolveAgent(
-		actor: unknown,
-		org: string,
-		agentId: string,
-		query: URLSearchParams,
-	) {
+	resolveAgent(who: Who, org: string, agentId: string, query: URLSearchParams) {
 		return transaction(
 			sql,
 			Effect.gen(function* () {
-				yield* requirePlatformOwner(sql, actor);
+				yield* requirePlatformOwner(sql, who);
 				parameters(query, []);
 				const [row] = yield* sql`
 					SELECT * FROM auth_agent WHERE id = ${agentId} AND org_id = ${org}`;
@@ -241,11 +226,11 @@ export const agentStore = (
 	},
 
 	/** Platform owner only. Disabling is final: there is no enable. */
-	disableAgent(actor: unknown, org: string, agentId: string) {
+	disableAgent(who: Who, org: string, agentId: string) {
 		return transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* requirePlatformOwner(sql, actor);
+				const owner = yield* ownerWithLocks(sql, who, org);
 				const [row] = yield* sql`
 					UPDATE auth_agent SET status = 'disabled', disabled_by = ${owner}, disabled_at = clock_timestamp()
 					WHERE id = ${agentId} AND org_id = ${org} AND status = 'active' RETURNING *`;
@@ -270,7 +255,7 @@ export const agentStore = (
 	 * serialize and a disabled agent's roles stay as they were. `owner` is a
 	 * human role and never an agent's. */
 	setAgentRoles(
-		actor: unknown,
+		who: Who,
 		org: string,
 		agentId: string,
 		body: Record<string, unknown>,
@@ -278,7 +263,7 @@ export const agentStore = (
 		return transaction(
 			sql,
 			Effect.gen(function* () {
-				const owner = yield* ownerWithOrgLock(sql, actor, org);
+				const owner = yield* ownerWithLocks(sql, who, org);
 				const { roles } = known(body, ["roles"]);
 				if (
 					!Array.isArray(roles) ||
@@ -318,7 +303,7 @@ export const agentStore = (
 	 * one repeatable-read snapshot; another org's agent is unknown here
 	 * and a disabled one is refused. */
 	agentPermissions(
-		actor: unknown,
+		who: Who,
 		org: string,
 		agentId: string,
 		query: URLSearchParams,
@@ -326,7 +311,7 @@ export const agentStore = (
 		return transaction(
 			sql,
 			Effect.gen(function* () {
-				yield* requirePlatformOwner(sql, actor);
+				yield* requirePlatformOwner(sql, who);
 				const target = audience(parameters(query, ["audience"]).audience);
 				return yield* readActiveAgent(
 					sql,
