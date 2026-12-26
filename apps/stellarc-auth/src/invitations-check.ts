@@ -702,6 +702,14 @@ await check(async () => {
 				() => owner`UPDATE "user" SET banned=true WHERE id='adam'`,
 			],
 			[
+				"an admin whose ban has ended",
+				"adam",
+				["crew"],
+				"acme",
+				() =>
+					owner`UPDATE "user" SET banned=true, "banExpires"=now() - interval '1 minute' WHERE id='adam'`,
+			],
+			[
 				"an owner who is an admin now",
 				"olga",
 				["auditor"],
@@ -986,6 +994,24 @@ await check(async () => {
 			);
 			await reset();
 		}
+		// Nor into the platform org, when none of its owners can sign in.
+		const platform = tokenOf(
+			await invited("owner-user", mail("new-boss"), ["owner"], "platform-org"),
+		);
+		await owner`
+			UPDATE account SET password=null WHERE "userId" IN
+				(SELECT "userId" FROM member WHERE "organizationId"='platform-org')`;
+		await refuses(() => accept(platform, { name: "Boss" }), 401, WRONG);
+		await reset();
+		// Nor beside an account that SQL made with a capital in its address.
+		const capital = await guest();
+		await owner`UPDATE "user" SET email=${`Guest${mail(capital).slice(5)}`} WHERE id=${capital}`;
+		const second = tokenOf(
+			await invited("owner-user", mail(capital), ["owner"], "vacant"),
+		);
+		await refuses(() => accept(second, { name: "Second" }), 401, WRONG);
+		await owner`UPDATE "user" SET email=${mail(capital)} WHERE id=${capital}`;
+		await reset();
 		const dana = await guest();
 		// Somebody without a password has an account: nobody gives it one.
 		await owner`DELETE FROM account WHERE id=${dana}`;
@@ -1237,6 +1263,63 @@ await check(async () => {
 			(await list("carl", "beta")).invitations.map(({ id }) => id),
 			[elsewhere.id],
 		);
+		await reset();
+	});
+
+	await scenario("an-address-is-one-whatever-its-capitals", async () => {
+		const dana = await guest();
+		await owner`UPDATE "user" SET email=${`Guest${mail(dana).slice(5)}`} WHERE id=${dana}`;
+		const token = tokenOf(await invited("adam", mail(dana), ["crew"]));
+		await join(dana, "acme", "crew");
+		await refuses(
+			() => invite("adam", mail(dana), ["crew"]),
+			409,
+			"already_member",
+		);
+		await expect(
+			await send("adam", "DELETE", `/v1/orgs/acme/members/${dana}`),
+			200,
+		);
+		await gone(token, "of a removed member");
+		await owner`UPDATE "user" SET email='Adam@identity.invalid' WHERE id='adam'`;
+		await refuses(
+			() => invite("adam", mail("adam"), ["crew"]),
+			403,
+			"own_role",
+		);
+		await owner`UPDATE "user" SET email=${mail("adam")} WHERE id='adam'`;
+		await reset();
+	});
+
+	await scenario("a-deleted-role-takes-its-links-along", async () => {
+		await setRoleGrants("owner-user", "acme", "passing", []);
+		const made = await invited("adam", mail(await guest()), [
+			"crew",
+			"passing",
+		]);
+		const other = await invited("adam", mail(await guest()), ["crew"]);
+		const { roles } = (await json(
+			await expect(await send("owner-user", "GET", "/v1/orgs/acme/roles"), 200),
+		)) as unknown as { roles: { role: string; etag: string }[] };
+		await expect(
+			await call("DELETE", "/v1/orgs/acme/roles/passing", {
+				headers: {
+					origin,
+					cookie: sessions.get("owner-user") ?? "",
+					"if-match": roles.find(({ role }) => role === "passing")?.etag ?? "",
+				},
+			}),
+			200,
+		);
+		assert.deepEqual((await newest())[0].detail, {
+			org: "acme",
+			previous: [],
+			invitations: [made.id],
+		});
+		// Another role with the same key is not what was offered.
+		await setRoleGrants("owner-user", "acme", "passing", []);
+		await gone(tokenOf(made), "of a deleted role");
+		await expect(await accept(tokenOf(other)), 200);
 		await reset();
 	});
 

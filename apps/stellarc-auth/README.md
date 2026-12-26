@@ -669,7 +669,8 @@ org's owners and admins see its roles too: nobody can give what they cannot see.
   no app has any more. That is no refusal. `takes_effect` in the answer to a new ceiling says which roles'
   permissions it switched on just now.
 - **`people` and `agents`** count who holds the role. A role that anybody holds can't
-  be deleted (409 `role_in_use`, with both). A disabled agent doesn't count: it is
+  be deleted (409 `role_in_use`, with both). Open invitations that give it are taken back with it
+  (`invitations` in the audit row). A disabled agent doesn't count: it is
   disabled for good and keeps its roles only as history. A banned person does.
 - An org can't make more than 128 roles beside the built-in ones (409 `role_limit`). The
   step `roles` kept every name in use, even above that.
@@ -716,7 +717,8 @@ made and when it is accepted. In this order:
   demote each other: none of them counts as the one who is left (`last_owner`). The way
   out is to make somebody an owner who has no ban at all.
 - An org whose owners are all banned, or that has none, is not stuck: its admins do what
-  admins may, and a platform owner can invite an owner again (*Invitations*).
+  admins may, and a platform owner can invite an owner again (*Invitations*). Not somebody who is a
+  member already (409 `already_member`): they have to leave first.
 - Removing somebody also takes back an open invitation for their address in that org
   (`invitations` in the audit row), so that no older link brings them back.
 
@@ -743,10 +745,11 @@ way in for a new person. Nobody proved the address, so it is not verified. Anybo
 account already, and the page says so.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
-  accepted too: not banned, with the roles they hold then, and for a first owner still a platform
-  owner, of an org that still has no owner who can sign in. Whether they are signed in does not
+  accepted too: without a ban, also one that has ended, with the roles they hold then, and for a
+  first owner still a platform owner, of an org that still has no owner who can sign in. Whether they are signed in does not
   matter then. Nothing stores which kind a link is: it makes an account when whoever made it could
-  make a first owner's link at that moment.
+  make a first owner's link at that moment. The platform org has its first owner from the owner
+  CLI: no link into it makes an account.
 - **The token** is 32 random bytes. It is in the link and nowhere else: the database and the audit
   trail have its SHA-256, which is the invitation's id and opens nothing. The link is shown once.
 - **It works once, for 7 days.** A new one for the same address in the same org replaces the old

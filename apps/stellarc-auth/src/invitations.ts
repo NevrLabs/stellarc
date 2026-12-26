@@ -4,7 +4,6 @@ import {
 	type Area,
 	displayName,
 	existingOrg,
-	isBanned,
 	json,
 	ownsPlatform,
 	Refused,
@@ -227,7 +226,7 @@ type Standing = {
 	platform: boolean;
 	/** What they hold in the org. */
 	held: readonly string[];
-	/** The org has an owner who can sign in. */
+	/** The org has an owner who can sign in, or is the platform's. */
 	owned: boolean;
 	/** What is given and is no role of the org. */
 	unknown: readonly string[];
@@ -241,19 +240,23 @@ const standing = Effect.fnUntraced(function* (
 ) {
 	const [row] = yield* sql<{
 		banned: boolean | null;
-		banExpires: Date | null;
 		role: string | null;
 		platform_role: string | null;
+		is_platform: boolean | null;
 	}>`
-		SELECT u.banned, u."banExpires", m.role, p.role AS platform_role FROM "user" u
+		SELECT u.banned, m.role, p.role AS platform_role, a.org_id = ${org} AS is_platform FROM "user" u
+			LEFT JOIN auth_platform a ON true
 			LEFT JOIN member m ON m."userId" = u.id AND m."organizationId" = ${org}
-			LEFT JOIN member p ON p."userId" = u.id AND p."organizationId" = (SELECT org_id FROM auth_platform)
+			LEFT JOIN member p ON p."userId" = u.id AND p."organizationId" = a.org_id
 		WHERE u.id = ${inviter}`;
 	const now: Standing = {
-		banned: !row || isBanned(row),
+		// Also when the ban has ended, as at sign-in.
+		banned: !row || row.banned === true,
 		platform: platformLocked && roles(row?.platform_role).includes("owner"),
 		held: roles(row?.role),
-		owned: yield* hasOwner(sql, org),
+		// The platform org's comes from the owner CLI: no link makes an account that
+		// owns the platform, whatever became of its owners.
+		owned: row?.is_platform === true || (yield* hasOwner(sql, org)),
 		unknown: yield* undefinedRoles(sql, org, given),
 	};
 	return now;
@@ -341,7 +344,8 @@ export const addPerson = Effect.fnUntraced(function* (
 	const { name, email, verified, hash } = person;
 	const [made] = yield* sql<{ id: string }>`
 		INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
-		VALUES (${crypto.randomUUID()}, ${name}, ${email}, ${verified}, now(), now())
+		SELECT ${crypto.randomUUID()}, ${name}, ${email}, ${verified}::boolean, now(), now()
+		WHERE NOT EXISTS (SELECT 1 FROM "user" WHERE lower(email) = ${email})
 		ON CONFLICT (email) DO NOTHING RETURNING id`;
 	if (!made) return undefined;
 	yield* sql`
@@ -386,7 +390,7 @@ const invitationStore = (sql: Sql, origin: string) => ({
 				);
 				const [member] = yield* sql`
 					SELECT 1 FROM member m JOIN "user" u ON u.id = m."userId"
-					WHERE m."organizationId" = ${org} AND u.email = ${email}`;
+					WHERE m."organizationId" = ${org} AND lower(u.email) = ${email}`;
 				if (member) throw new Refused(409, "already_member");
 
 				const token = randomBytes(32).toString("base64url");

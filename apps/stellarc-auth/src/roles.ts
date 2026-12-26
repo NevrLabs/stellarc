@@ -309,14 +309,22 @@ export const roleStore = (sql: Sql) => ({
 				const { people, agents } = found;
 				if (people || agents)
 					throw new Refused(409, "role_in_use", { people, agents });
-				// Its grants go with it.
+				// Its grants go with it, and open invitations that give it: a new role with
+				// this key would be one that somebody is about to hold.
 				yield* sql`DELETE FROM auth_role WHERE org_id = ${orgId} AND role = ${roleKey}`;
+				const links = yield* sql<{ id: string }>`
+					DELETE FROM invitation WHERE "organizationId" = ${orgId}
+						AND ${roleKey} = ANY(string_to_array(role, ',')) RETURNING id`;
 				yield* audit(
 					sql,
 					`user:${owner}`,
 					"org.role_delete",
 					`role:${orgId}/${roleKey}`,
-					{ org: orgId, previous: found.permissions },
+					{
+						org: orgId,
+						previous: found.permissions,
+						...(links.length ? { invitations: links.map(({ id }) => id) } : {}),
+					},
 				);
 				return { deleted: roleKey };
 			}),
