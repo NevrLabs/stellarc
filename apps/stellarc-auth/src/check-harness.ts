@@ -51,6 +51,7 @@ export type Client = {
 	audience: string;
 	client_id: string;
 	client_secret: string;
+	instance: string;
 };
 export type Issuer = ReturnType<typeof stellarcIssuer>;
 export type App = Awaited<ReturnType<typeof stellarcAuthApp>>;
