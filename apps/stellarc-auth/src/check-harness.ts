@@ -181,11 +181,19 @@ export async function call(method: string, path: string, init: Call = {}) {
 }
 export const json = async (r: Response) =>
 	(await r.json()) as Record<string, unknown>;
+/** What a wrong reply says is wrong. Never the reply: it can hold a token. */
+const wrong = (raw: string) => {
+	try {
+		return String(JSON.parse(raw).error);
+	} catch {
+		return "no JSON";
+	}
+};
 /** Status first; the body is read only to explain a wrong one. */
 export async function expect(r: Response, status: number) {
 	if (r.status !== status)
 		throw new assert.AssertionError({
-			message: `${r.status} (expected ${status}) ${await r.text()}`,
+			message: `${r.status} (expected ${status}) ${wrong(await r.text())}`,
 			expected: status,
 			actual: r.status,
 		});
@@ -391,7 +399,11 @@ export async function token(
 		body: form(params),
 	});
 	const raw = await r.text();
-	assert.equal(r.status, status, raw);
+	assert.equal(
+		r.status,
+		status,
+		`${r.status} (expected ${status}) ${wrong(raw)}`,
+	);
 	return JSON.parse(raw) as Record<string, unknown>;
 }
 export async function machine(client: Client) {

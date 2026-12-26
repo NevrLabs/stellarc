@@ -48,8 +48,9 @@ const COOKIES = "__Host-stellarc-auth";
 export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
 const SIGNING_ALG = "EdDSA" as const;
-/** Every reader of access tokens refuses a longer one: this service, the Gateway
- * and the server (`packages/core-auth`). */
+/** No longer access token is issued. Who reads a person's refuses a longer one:
+ * this service, the Gateway and the server (`packages/core-auth`). An app's own
+ * is not measured when it comes back here. */
 export const MAX_TOKEN = 4096;
 const SECURITY = {
 	"cache-control": "no-store",

@@ -380,9 +380,13 @@ An access token is a JWT signed with EdDSA and published at
   permission of the app, and `[]` when there is none or more than one. It is no list of
   their orgs, only the one to take when a request names none. It has no permissions: ask
   for a decision. So a token does not grow with what a person holds. This service, the
-  Gateway and the server refuse one over 4,096 characters, so none is issued: the token
-  route answers 400 `invalid_request`, for a scope that is asked for hundreds of times,
-  for example.
+  Gateway and the server refuse a person's token over 4,096 characters, so none is
+  issued, and no longer one for an app itself either: the token route answers 400
+  `invalid_request`, for a scope that is asked for hundreds of times, for example. An
+  app's own token is not measured when it comes back, so a longer one of an older build
+  works until it expires. A new app's address has at most 512 characters as it is
+  stored. One that an older build registered with more stays, but when it has thousands
+  its tokens are too long, and it gets none.
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
   without it, or with another, is refused as any bad token is, except by userinfo
   (*Registry*). So the tokens from before the update that added it are too. An app

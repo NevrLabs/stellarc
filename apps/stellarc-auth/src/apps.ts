@@ -125,6 +125,10 @@ const appStore = (
 		if (typeof app !== "string" || !APP_ID.test(app))
 			throw new Refused(400, "invalid_app_id");
 		const target = audience(asked);
+		// Again: a letter that is not ASCII becomes up to twelve characters, and
+		// every token has this in it. Of a new app only: one that is registered
+		// is still found by what it was registered with.
+		if (target.length > 512) throw new Refused(400, "invalid_audience");
 		if (new URL(target).origin === issuerOrigin)
 			throw new Refused(400, "issuer_audience_refused");
 		const list = redirects ?? [];

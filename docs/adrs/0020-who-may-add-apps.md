@@ -288,9 +288,10 @@ looks at the ban and the session.
 | Userinfo | The token still verifies until it expires: 5 minutes by default, an hour at most. |
 | Live decision | The same. |
 
-This holds for every kind of token, an ID token too, which skips the code that adds
-the org to an access token (`apps/stellarc-auth/src/issuer.ts`). A check placed only
-there would be missed.
+This holds for every kind of token. The code that adds the org to an access token
+(`apps/stellarc-auth/src/issuer.ts`) runs before the ID token of the same request is
+made, so a check there stops both. But it does not run when a code is issued, for
+userinfo or for a live decision: a check placed only there would miss those.
 
 - **One org.** For an org-owned app, a live decision is answered for the owner org
   only, and any other org is refused before membership is looked up. Today's

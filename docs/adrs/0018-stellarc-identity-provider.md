@@ -211,10 +211,11 @@ every user grant ends with its session.
 A user access token carries `aud` (the App's audience; with the `openid` scope,
 the userinfo URL as well), `azp` and `client_id` (the App's client), `sid` (the
 session), `jti`, and `orgs`: `[{ id }]` when exactly one org gives the user an
-effective permission of the App, otherwise `[]`. It carries no permissions, and for
-somebody in several orgs none of them: a list of either grows with what a person
-holds, and a part of a list would choose an org for them. Everybody refuses a token
-over 4,096 characters, so the issuer does not hand one out. ID token and userinfo carry identity only, never permissions. An ID
+effective permission of the App, otherwise `[]`. It carries no permissions, and when
+several orgs give one it names none of them: a list of either grows with what a person
+holds, and a part of a list would choose an org for them. Everybody refuses a
+person's token over 4,096 characters, so the issuer hands out none, for an App itself
+neither. ID token and userinfo carry identity only, never permissions. An ID
 token is for the App's client, as OIDC defines it; it is not a credential for
 an App's API. Without a resource no user token is issued.
 
