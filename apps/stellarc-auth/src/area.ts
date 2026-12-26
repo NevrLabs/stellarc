@@ -307,7 +307,8 @@ export const requireOrgAdmin = (held?: readonly string[]) => {
 	return held;
 };
 /** Who may look at how an org is run: its owners and admins, and platform
- * owners. For a read, in its `SNAPSHOT`. */
+ * owners. For a read, in its `SNAPSHOT`: these are two questions. A change may ask
+ * it only while it holds the locks of both, as `ownerOrAdmin` (`orgs.ts`) does. */
 export const requireOrgReader = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,

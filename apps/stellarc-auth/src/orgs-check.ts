@@ -829,25 +829,33 @@ await check(async () => {
 		const seen: string[] = [];
 		const added: string[] = [];
 		let next: string | null = null;
-		do {
-			const page = (await json(
-				await expect(
-					await send(
-						"owner-user",
-						"GET",
-						`/v1/orgs?limit=100${next ? `&after=${next}` : ""}`,
+		// A database that was made with another language: it looks past the hyphen.
+		await owner`CREATE COLLATION past_hyphens (provider = icu, locale = 'en-u-ka-shifted')`;
+		await owner`ALTER TABLE organization ALTER COLUMN id TYPE text COLLATE past_hyphens`;
+		try {
+			do {
+				const page = (await json(
+					await expect(
+						await send(
+							"owner-user",
+							"GET",
+							`/v1/orgs?limit=100${next ? `&after=${next}` : ""}`,
+						),
+						200,
 					),
-					200,
-				),
-			)) as { orgs: Org[]; next: string | null };
-			assert.ok(page.orgs.length <= 100);
-			seen.push(...page.orgs.map(({ id }) => id));
-			next = page.next;
-			// Somebody makes one meanwhile, before the cursor or after it.
-			added.push(
-				(await org(await make("owner-user", { name: "Meanwhile" }), 201)).id,
-			);
-		} while (next);
+				)) as { orgs: Org[]; next: string | null };
+				assert.ok(page.orgs.length <= 100);
+				seen.push(...page.orgs.map(({ id }) => id));
+				next = page.next;
+				// Somebody makes one meanwhile, before the cursor or after it.
+				added.push(
+					(await org(await make("owner-user", { name: "Meanwhile" }), 201)).id,
+				);
+			} while (next);
+		} finally {
+			await owner`ALTER TABLE organization ALTER COLUMN id TYPE text COLLATE "default"`;
+			await owner`DROP COLLATION past_hyphens`;
+		}
 		assert.deepEqual(seen, [...seen].sort());
 		assert.equal(new Set(seen).size, seen.length, "none twice");
 		assert.deepEqual(
