@@ -1,0 +1,57 @@
+name: Workspaces
+
+# The Rust program behind the daemon's workspaces, on real btrfs, XFS and
+# Postgres 18. Only when it changes.
+on:
+  push:
+    branches: [dev, main]
+    paths: ["apps/stellarc-node/workspaces/**", ".github/workflows/workspaces.yml"]
+  pull_request:
+    paths: ["apps/stellarc-node/workspaces/**", ".github/workflows/workspaces.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  workspaces:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/stellarc-node/workspaces
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # v1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Install Postgres 18
+        run: |
+          sudo apt-get install -y postgresql-common btrfs-progs xfsprogs
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+      - name: Set this machine up as the README says, databases on XFS
+        run: |
+          cd "$RUNNER_TEMP"
+          truncate -s 6G trees.img && mkfs.btrfs -q trees.img
+          truncate -s 6G data.img && mkfs.xfs -q data.img
+          home=~/.local/share/stellarc-node/workspaces
+          sudo mkdir -p /srv/agents && mkdir -p "$home"
+          sudo mount -o loop,noatime,nosuid,nodev,user_subvol_rm_allowed trees.img /srv/agents
+          sudo mount -o loop,noatime data.img "$home"
+          sudo chown "$USER:" /srv/agents "$home"
+          sudo touch /etc/stellarc-disposable
+          cd "$GITHUB_WORKSPACE/apps/stellarc-node/workspaces"
+          sudo install -m 755 target/release/stellarc-workspaces /usr/local/bin/
+          sudo cp apparmor /etc/apparmor.d/stellarc-workspaces
+          sudo apparmor_parser -r /etc/apparmor.d/stellarc-workspaces
+          stellarc-workspaces check --volume /srv/agents
+      - run: python3 tests/e2e.py 5
+      - name: Again, with the databases on btrfs too
+        run: |
+          mkdir "$RUNNER_TEMP/two" && mkdir /srv/agents/two
+          export STELLARC_WORKSPACES_ROOT="$RUNNER_TEMP/two"
+          stellarc-workspaces check --volume /srv/agents/two
+          test "$(readlink "$RUNNER_TEMP/two/db")" = /srv/agents/two/db
+          python3 tests/e2e.py 1
