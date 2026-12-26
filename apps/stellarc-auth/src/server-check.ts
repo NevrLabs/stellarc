@@ -251,7 +251,7 @@ await check(async () => {
 	);
 	pass("body-bounds-deadline-and-stalled-reader");
 
-	// Admission is bounded: 4 requests in flight of one signed-in browser and 24
+	// Admission is bounded: 4 requests in flight of one signed-in browser and 16
 	// more in the strangers' places, the rest refused at once, and the places
 	// come back when they settle (places-check.ts has the rest).
 	const stalledBody = () =>
@@ -276,8 +276,8 @@ await check(async () => {
 			.then((r) => r.status),
 	);
 	const answered = await Promise.all(flood);
-	assert.equal(answered.filter((status) => status === 429).length, 42);
-	assert.equal(answered.filter((status) => status === 408).length, 28);
+	assert.equal(answered.filter((status) => status === 429).length, 50);
+	assert.equal(answered.filter((status) => status === 408).length, 20);
 	assert.equal(
 		(await call("GET", "/v1/sign-in")).status,
 		400,

@@ -1,7 +1,8 @@
 import { PgClient } from "@effect/sql-pg";
-import { Effect, Exit, Redacted, Scope } from "effect";
+import { Effect, Exit, Redacted, Scope, Semaphore } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { SqlClient, SqlError } from "effect/sql";
+import { full } from "./area";
 
 /** The issuer's own connections; Better Auth has a pool of its own. What a
  * transaction does, `Effect`s of this client that are part of it, runs on the
@@ -64,15 +65,41 @@ export const run = <A, E>(work: Effect.Effect<A, E>): Promise<A> =>
 /** Reads that all see the database as it was at the first of them. */
 export const SNAPSHOT = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
+const whole = <A, E>(sql: Sql, work: Effect.Effect<A, E>, begin?: string) =>
+	sql
+		.withTransaction(work)
+		.pipe(Effect.provideService(SqlClient.BeginTransaction, begin));
+
 /** One transaction on one connection. What fails or is thrown in it takes all
  * of it back. */
 export const transaction = <A, E>(
 	sql: Sql,
 	work: Effect.Effect<A, E>,
 	begin?: string,
+): Promise<A> => run(whole(sql, work, begin));
+
+/** Half of the connections, so that management never has them all: every App
+ * waits for the live decisions that need the others. Per process. */
+const turns = Semaphore.makeUnsafe(2);
+const TURN_WAIT = "2 seconds";
+
+/** A `transaction` that a person asked for, a read too: every one of a route with
+ * `caller: "person"`. It has its turn before it has a connection, and gives it
+ * back however it ends. Whoever gets none in time is told to come back, and
+ * nothing of theirs runs later. */
+export const managed = <A, E>(
+	sql: Sql,
+	work: Effect.Effect<A, E>,
+	begin?: string,
 ): Promise<A> =>
 	run(
-		sql
-			.withTransaction(work)
-			.pipe(Effect.provideService(SqlClient.BeginTransaction, begin)),
+		Effect.scoped(
+			turns.takeScoped(1).pipe(
+				Effect.timeoutOrElse({
+					duration: TURN_WAIT,
+					orElse: () => Effect.fail(full()),
+				}),
+				Effect.andThen(whole(sql, work, begin)),
+			),
+		),
 	);

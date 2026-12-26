@@ -678,6 +678,40 @@ await check(async () => {
 	);
 
 	await scenario(
+		"an-app-with-a-longer-address-than-a-new-one-may-have-is-still-found",
+		async () => {
+			// 80 characters as it is asked for, 560 as it is stored.
+			const asked = `https://legacy.test/${"€".repeat(60)}`;
+			const stored = new URL(asked).href;
+			assert.deepEqual([asked.length, stored.length], [80, 560]);
+			await owner`
+				INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", disabled) VALUES ('legacy', ${stored}, 'legacy', 300, false)`;
+			await owner`
+				INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, "redirectUris") VALUES ('legacy', 'legacy-client', 'x', 'legacy', '[]')`;
+			await owner`INSERT INTO auth_app(app, audience, client_id) VALUES ('legacy', ${stored}, 'legacy-client')`;
+			await owner`INSERT INTO auth_permission VALUES ('legacy', 'legacy:run:read')`;
+			const permissions = ["legacy:run:read"];
+			await setCeiling("owner-user", "platform-org", { permissions });
+			await setRoleGrants("owner-user", "platform-org", "legacy", permissions);
+			const agentId = await newAgent("platform-org", "finder");
+			await expect(
+				await setRoles(
+					"platform-org",
+					agentId,
+					["legacy"],
+					as({ cookie: agentOwner }),
+				),
+				200,
+			);
+			const found = await perms("platform-org", agentId, agentOwner, asked);
+			assert.deepEqual(
+				(await json(await expect(found, 200))).permissions,
+				permissions,
+			);
+		},
+	);
+
+	await scenario(
 		"agent-roles-revoke-and-grant-or-ceiling-changes-apply-live",
 		async () => {
 			const only = await setRoles(

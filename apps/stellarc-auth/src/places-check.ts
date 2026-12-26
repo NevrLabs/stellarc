@@ -14,6 +14,7 @@ import {
 	basic,
 	build,
 	type Client,
+	call,
 	callback,
 	check,
 	code,
@@ -31,13 +32,16 @@ import {
 	origin,
 	owner,
 	provision,
+	rootPassword,
 	rows,
 	scenario,
+	signIn,
 	start,
 	userToken,
 	why,
 	withGateway,
 	withKernel,
+	withoutTurns,
 } from "./check-harness";
 import { places } from "./places";
 
@@ -205,7 +209,7 @@ await check(async () => {
 	const { bootstrap } = await start();
 	const { gateway, gatewayToken, ownerCookie } = await withGateway();
 	await grantAlice();
-	const { kernel } = await withKernel(bootstrap);
+	const { kernel, appSettings } = await withKernel(bootstrap);
 	const alice = await cookie("alice");
 	const aliceToken = await userToken(gateway, alice);
 	const asGateway = { authorization: basic(gateway) };
@@ -228,8 +232,15 @@ await check(async () => {
 				return release;
 			});
 		const strangers: Who = ["stranger"];
-		const [first] = fill(24, ...strangers);
+		const managers: Who = ["stranger", "management"];
+		const guests = fill(16, ...managers);
+		assert.equal(take(...managers), undefined, "a 17th manager");
+		fill(8, ...strangers);
 		assert.equal(take(...strangers), undefined, "a 25th stranger");
+		for (const release of guests) release();
+		const [first] = fill(16, ...strangers);
+		assert.equal(take(...strangers), undefined, "24 of strangers alone");
+		assert.equal(take(...managers), undefined, "and then nobody else");
 		const [one] = fill(24, "app", "one");
 		assert.equal(take("app", "one"), undefined, "a 25th of one client");
 		const [two] = fill(8, "app", "two");
@@ -388,8 +399,118 @@ await check(async () => {
 				await end([...strangers, ...busy]);
 			}
 			// With room elsewhere, many tabs are no reason to refuse someone.
-			await exactly(28, saves(one), "their own and the strangers'");
+			await exactly(20, saves(one), "their own and 16 of the strangers'");
 		},
+	);
+
+	await scenario(
+		"while-managers-wait-for-a-turn-everything-else-goes-on",
+		async () => {
+			await appSettings("kernel");
+			const ask = (path: string, body: unknown) =>
+				machine(kernel).then((caller) =>
+					call("POST", path, {
+						headers: { authorization: `Bearer ${caller}` },
+						body,
+					}),
+				);
+			const opened = await ask("/v1/sessions", {
+				token: await userToken(kernel, await cookie("sam")),
+			});
+			const { session } = await json(await expect(opened, 201));
+			const second = await cookie("owner-user");
+			// Better Auth reads this one, and the count by cookie does not.
+			const respelled = `x=1;${ownerCookie}`;
+			const ended = await cookie("sam");
+			await owner`DELETE FROM session WHERE token = ${decodeURIComponent(ended).split("=")[1].split(".")[0]}`;
+			const setting = (seconds: number, by = ownerCookie) =>
+				call("PATCH", "/v1/settings", {
+					headers: as({ cookie: by }),
+					body: { session_seconds: seconds },
+				});
+			const seconds = async () =>
+				(await live().apps.settings()).session_seconds;
+
+			let waiting: Promise<Response>[] = [];
+			await withoutTurns(async () => {
+				const began = Date.now();
+				let answered = 0;
+				// All places that management has: 8 of people and 16 of the
+				// strangers', however the cookie is written.
+				waiting = [
+					...Array.from({ length: 20 }, () => ownerCookie),
+					...Array.from({ length: 10 }, () => second),
+					...Array.from({ length: 10 }, () => respelled),
+				].map((by, n) => setting(1000 + n, by));
+				for (const one of waiting) void one.then(() => answered++);
+				for (let i = 0; i < 50 && answered < 16; i++) await Bun.sleep(10);
+				assert.equal(answered, 16, "24 wait");
+
+				await expect(await decision(gatewayToken, aliceToken, "acme"), 200);
+				await expect(await ask("/v1/decisions/orgs", { session }), 200);
+				// A code, a token for it, and one for an App.
+				await userToken(gateway, alice);
+				const query = (await authorize(kernel, "")).target.search.slice(1);
+				// For a browser that was signed in before, too.
+				for (const held of ["", ended]) {
+					const page = await get(`${SIGN_IN}?${query}`, { cookie: held });
+					await expect(page, 200);
+				}
+				const again = await authorize(kernel, ended);
+				assert.ok(again.target.pathname.startsWith("/v1/sign-in"));
+				await expect(
+					await signIn({
+						email: "kim@identity.invalid",
+						password: rootPassword,
+						oauth_query: query,
+					}),
+					303,
+				);
+				assert.deepEqual(
+					await json(
+						await expect(await ask("/v1/sessions/end", { session }), 200),
+					),
+					{ ended: "all" },
+				);
+				await expect(
+					await manifest(
+						gatewayToken,
+						"gateway",
+						{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
+						"*",
+					),
+					200,
+				);
+				await (await build()).dispose();
+				const took = Date.now() - began;
+				assert.ok(took < 1_900, `before any of them had a turn: ${took} ms`);
+				assert.equal(answered, 16, "and they still wait");
+			});
+			const statuses = (await Promise.all(waiting)).map((r) => r.status);
+			assert.deepEqual(
+				statuses.sort(),
+				Array.from({ length: 40 }, (_, n) => (n < 24 ? 200 : 429)),
+				"then each has its turn",
+			);
+			assert.ok((await seconds()) >= 1000);
+
+			// In time or not at all.
+			const before = await seconds();
+			await withoutTurns(async () => {
+				const late = await setting(before + 100);
+				assert.equal(late.headers.get("retry-after"), "1");
+				assert.equal(await why(late, 429), "capacity");
+			});
+			await expect(await setting(before + 200, respelled), 200);
+			assert.equal(await seconds(), before + 200);
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM auth_audit
+					WHERE kind='platform.settings' AND detail->>'session_seconds'=${String(before + 100)}`),
+				0,
+			);
+		},
+		15_000,
 	);
 
 	await scenario(

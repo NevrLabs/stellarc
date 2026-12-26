@@ -14,7 +14,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, page, precondition } from "./conventions";
-import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, run, SNAPSHOT, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
 import { memberStore } from "./members";
 import { orgStore, ownerWithLocks } from "./orgs";
@@ -125,6 +125,10 @@ const appStore = (
 		if (typeof app !== "string" || !APP_ID.test(app))
 			throw new Refused(400, "invalid_app_id");
 		const target = audience(asked);
+		// Again: a letter that is not ASCII becomes up to twelve characters, and
+		// every token has this in it. Of a new app only: one that is registered
+		// is still found by what it was registered with.
+		if (target.length > 512) throw new Refused(400, "invalid_audience");
 		if (new URL(target).origin === issuerOrigin)
 			throw new Refused(400, "issuer_audience_refused");
 		const list = redirects ?? [];
@@ -181,7 +185,7 @@ const appStore = (
 		},
 		/** Platform owner only. One page of the apps, by app id. */
 		listApps: (who: Who, query: URLSearchParams) =>
-			transaction(
+			managed(
 				sql,
 				Effect.gen(function* () {
 					yield* requirePlatformOwner(sql, who);
@@ -220,7 +224,7 @@ const appStore = (
 			/** The app id that was asked for, once it is known to be one. */
 			let wanted = "";
 			try {
-				return await transaction(
+				return await managed(
 					sql,
 					Effect.gen(function* () {
 						const owner = yield* ownerWithLocks(sql, who);
@@ -268,7 +272,8 @@ const appStore = (
 			} catch (error) {
 				if ((error as { code?: string }).code !== "23505") throw error;
 				// The transaction is gone; whichever key is now taken names the clash.
-				const [same] = await run(
+				const [same] = await managed(
+					sql,
 					sql`SELECT 1 FROM auth_app WHERE app = ${wanted}`,
 				);
 				throw new Refused(409, same ? "app_exists" : "audience_taken");

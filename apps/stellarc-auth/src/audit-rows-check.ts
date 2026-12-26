@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { Effect } from "effect";
 import type postgres from "postgres";
-import { authApps } from "./apps";
 import type { Server } from "./area";
 import { areas } from "./areas";
+import { audit } from "./audit";
 import {
 	as,
 	auditFaults,
@@ -36,7 +37,7 @@ import {
 	who,
 	withGateway,
 } from "./check-harness";
-import { openDatabase } from "./db";
+import { openDatabase, transaction } from "./db";
 import { steps } from "./migrations";
 
 const starts = async () => (await build()).dispose();
@@ -340,37 +341,41 @@ await check(async () => {
 			const orgs = Array.from({ length: 50 }, (_, i) => `many-${i}`);
 			for (const org of orgs)
 				await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES (${org}, ${org}, ${org}, now())`;
-			// The issuer's own four connections, then as many as there are changes.
+			// As people make them, two at a time; then as many as there are.
 			const wide = await openDatabase(runtimeDsn, {
 				maxConnections: 50,
 				startupParameters: { lock_timeout: "2000", statement_timeout: "3000" },
 			});
 			try {
-				// Another list each time: setting the same one again is no change.
-				for (const [what, permission, store] of [
-					["4 connections", "gateway:llm:stream", live().apps],
+				const by = await who("owner-user");
+				const permissions = ["gateway:llm:stream"];
+				for (const [what, change] of [
+					[
+						"two turns",
+						(org: string) =>
+							live().apps.setCeiling(by, org, { permissions }, { match: "*" }),
+					],
 					[
 						"50 connections",
-						"gateway:mcp:status",
-						authApps(wide.sql, {
-							issuerOrigin: "https://auth.invalid",
-							hashSecret: async (value) => value,
-						}),
-					],
-				] as const) {
-					const from = await newest();
-					const by = await who("owner-user");
-					const began = performance.now();
-					await Promise.all(
-						orgs.map((org) =>
-							store.setCeiling(
-								by,
-								org,
-								{ permissions: [permission] },
-								{ match: "*" },
+						(org: string) =>
+							transaction(
+								wide.sql,
+								Effect.gen(function* () {
+									yield* wide.sql`DELETE FROM auth_org_ceiling WHERE org_id = ${org}`;
+									yield* audit(
+										wide.sql,
+										`user:${by.sub}`,
+										"org.ceiling",
+										`org:${org}`,
+										{ org, permissions: [], previous: permissions },
+									);
+								}),
 							),
-						),
-					);
+					],
+				] as [string, (org: string) => Promise<unknown>][]) {
+					const from = await newest();
+					const began = performance.now();
+					await Promise.all(orgs.map(change));
 					console.log(
 						`50 changes, ${what}: ${(performance.now() - began).toFixed(0)} ms`,
 					);

@@ -48,6 +48,10 @@ const COOKIES = "__Host-stellarc-auth";
 export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
 const SIGNING_ALG = "EdDSA" as const;
+/** No longer access token is issued. Who reads a person's refuses a longer one:
+ * this service, the Gateway and the server (`packages/core-auth`). An app's own
+ * is not measured when it comes back here. */
+export const MAX_TOKEN = 4096;
 const SECURITY = {
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
@@ -203,9 +207,11 @@ export function stellarcIssuer(config: {
 					hash: (clientSecret) =>
 						Promise.resolve(hashClientSecret(config.secret, clientSecret)),
 				},
-				// Which installation signs, in every access token, and permissions
-				// for the token's single app audience. Machine tokens carry no user
-				// and so no permissions. ID token and userinfo stay the provider's
+				// Which installation signs, in every access token, and the user's org
+				// for the token's single app audience, if there is exactly one. Never
+				// a list, which could be longer than a token may be (`MAX_TOKEN`),
+				// nor a part of one, which would choose an org for them. What they may
+				// do is the live decision's to say. ID token and userinfo stay the provider's
 				// standard identity claims. Only an audience's own claims would go
 				// over these, and the database refuses those (`instance.ts`).
 				customAccessTokenClaims: async ({ user, resources }) => {
@@ -215,8 +221,9 @@ export function stellarcIssuer(config: {
 						(resource) => !resource.startsWith(`${origin}/`),
 					);
 					if (!app || more.length) throw noApp();
+					const held = await config.effectivePermissions(user.id, app);
 					return {
-						orgs: await config.effectivePermissions(user.id, app),
+						orgs: held.length === 1 ? [{ id: held[0].id }] : [],
 						instance: await signedAs(),
 					};
 				},
@@ -262,6 +269,21 @@ export function stellarcIssuer(config: {
 				{ status: 403, headers: { ...SECURITY, ...UNFRAMED } },
 			);
 		const response = await auth.handler(request);
+		// Here, because more than our claims makes one long: a scope that is asked
+		// for many times, for example. Told now, and not as a bad token later.
+		if (url.pathname === `${BASE}/oauth2/token` && response.ok) {
+			const { access_token } = (await response.clone().json()) as {
+				access_token?: string;
+			};
+			if (access_token && access_token.length > MAX_TOKEN)
+				return Response.json(
+					{
+						error: "invalid_request",
+						error_description: `the access token would be longer than ${MAX_TOKEN} characters`,
+					},
+					{ status: 400, headers: SECURITY },
+				);
+		}
 		// Both documents say which installation answers. Not for HEAD, which has no
 		// body. The provider sends neither a length nor a tag of the shorter one.
 		const document =

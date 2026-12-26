@@ -18,7 +18,7 @@ import {
 	precondition,
 	preconditions,
 } from "./conventions";
-import { SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, SNAPSHOT, type Sql, transaction } from "./db";
 
 /** What an org may be granted. What its roles grant is in `roles.ts`. */
 export const area: Area = {
@@ -156,7 +156,7 @@ export const orgStore = (
 	return {
 		/** Platform owner only. What the org may be granted. */
 		getCeiling: (who: Who, org: unknown, query: URLSearchParams) =>
-			transaction(
+			managed(
 				sql,
 				Effect.gen(function* () {
 					yield* requirePlatformOwner(sql, who);
@@ -175,7 +175,7 @@ export const orgStore = (
 			body: Record<string, unknown>,
 			sent: Preconditions,
 		) =>
-			transaction(
+			managed(
 				sql,
 				Effect.gen(function* () {
 					const owner = yield* ownerWithLocks(sql, who, org);

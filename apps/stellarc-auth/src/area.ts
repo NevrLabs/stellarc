@@ -139,7 +139,7 @@ export type Route = {
 			/** Someone signed in, not banned: not someone allowed to. That is the
 			 * store's check, in the transaction of the read or change, and before
 			 * the input's: so the store gets `who`, and the whole `body` or
-			 * `query`. */
+			 * `query`. That transaction is a `managed` one (`db.ts`). */
 			caller: "person";
 			answer: (ask: Ask & { who: Who }) => Promise<Response>;
 	  }
@@ -160,6 +160,9 @@ export class Refused extends Error {
 		super(reason);
 	}
 }
+
+/** What is asked for could be done, but not now: too much is under way. */
+export const full = () => new Refused(429, "capacity", { retry_after: 1 });
 
 /** An area's startup refusal. */
 export const unready = (what: string) =>

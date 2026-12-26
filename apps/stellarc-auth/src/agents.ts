@@ -14,7 +14,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, parameters } from "./conventions";
-import { run, SNAPSHOT, type Sql, transaction } from "./db";
+import { managed, run, SNAPSHOT, type Sql } from "./db";
 import { granted, ownerWithLocks } from "./orgs";
 import { undefinedRoles } from "./roles";
 
@@ -180,7 +180,7 @@ export const agentStore = (
 	 * org for good, disabled agents included. */
 	async createAgent(who: Who, org: unknown, body: Record<string, unknown>) {
 		try {
-			return await transaction(
+			return await managed(
 				sql,
 				Effect.gen(function* () {
 					const owner = yield* ownerWithLocks(sql, who, org);
@@ -210,7 +210,7 @@ export const agentStore = (
 	/** Platform owner only. The agent in this org, if it is active: an
 	 * agent of another org is unknown here, a disabled one is refused. */
 	resolveAgent(who: Who, org: string, agentId: string, query: URLSearchParams) {
-		return transaction(
+		return managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requirePlatformOwner(sql, who);
@@ -227,7 +227,7 @@ export const agentStore = (
 
 	/** Platform owner only. Disabling is final: there is no enable. */
 	disableAgent(who: Who, org: string, agentId: string) {
-		return transaction(
+		return managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who, org);
@@ -260,7 +260,7 @@ export const agentStore = (
 		agentId: string,
 		body: Record<string, unknown>,
 	) {
-		return transaction(
+		return managed(
 			sql,
 			Effect.gen(function* () {
 				const owner = yield* ownerWithLocks(sql, who, org);
@@ -285,8 +285,8 @@ export const agentStore = (
 					(yield* sql`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`)
 						.map((r) => String(r.role))
 						.sort();
-				for (const role of next)
-					yield* sql`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
+				yield* sql`
+					INSERT INTO auth_agent_role(agent_id, role) SELECT ${agentId}, unnest(${next}::text[])`;
 				yield* audit(sql, `user:${owner}`, "agent.roles", `agent:${agentId}`, {
 					org,
 					roles: next,
@@ -308,7 +308,7 @@ export const agentStore = (
 		agentId: string,
 		query: URLSearchParams,
 	) {
-		return transaction(
+		return managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requirePlatformOwner(sql, who);

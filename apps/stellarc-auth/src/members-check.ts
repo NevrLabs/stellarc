@@ -544,6 +544,23 @@ await check(async () => {
 		await answer(await remove("adam", "pete"));
 		await answer(await leave("adam"));
 		await reset();
+
+		// Two whose bans have ended, still signed in: neither counts for the other,
+		// until there is an owner who can sign in.
+		await signedInAs("olga");
+		await signedInAs("odin");
+		await owner`
+			UPDATE "user" SET banned=true, "banExpires"=now() - interval '1 minute' WHERE id IN ('olga', 'odin')`;
+		await alone("beside another whose ban has ended");
+		for (const [by, user] of [
+			["olga", "odin"],
+			["odin", "olga"],
+		])
+			await refuses(change(by, user, { remove: ["owner"] }), 409, "last_owner");
+		await answer(await change("olga", "pete", { add: ["owner"] }));
+		await answer(await change("olga", "odin", { remove: ["owner"] }));
+		await answer(await leave("olga"));
+		await reset();
 	});
 
 	await scenario("what-a-change-may-say", async () => {
@@ -630,6 +647,13 @@ await check(async () => {
 			assert.equal(await held("pete"), "");
 			await answer(await change("adam", "pete", { add: ["crew"] }));
 			assert.equal(await held("pete"), "crew");
+			// `member` is a role as any other, and nobody gets it back by losing it.
+			await reset({ pete: "member" });
+			const none = await answer(
+				await change("adam", "pete", { remove: ["member"] }),
+			);
+			assert.deepEqual([none.roles, none.previous], [[], ["member"]]);
+			assert.equal(await held("pete"), "");
 			const some = (n: number) =>
 				Array.from({ length: n }, (_, i) => `Name ${i}`).join();
 			await reset({ pete: some(50) });

@@ -20,6 +20,7 @@ import {
 	start,
 	who,
 	withGateway,
+	withoutTurns,
 } from "./check-harness";
 import { routeTable } from "./main";
 
@@ -439,13 +440,15 @@ await check(async () => {
 	// Of every change, and every way to lose the right to it: who waits is asked
 	// again, by the lock that a demotion takes too.
 	await setRoleGrants("owner-user", "acme", "spare", []);
+	let spare = 0;
 	const change = async (route: Route) => {
-		const { names = {}, body } = changes[nameOf(route)] ?? {};
+		const { names = {}, body = route.method === "GET" ? undefined : {} } =
+			changes[nameOf(route)] ?? {};
 		let made = "";
 		if (nameOf(route) === "POST /v1/orgs/:org/agents/:agent/disable")
 			made = (
 				await apps.createAgent(await who("owner-user"), "acme", {
-					name: "spare-agent",
+					name: `spare-agent-${spare++}`,
 				})
 			).id;
 		const path = route.path.replace(
@@ -458,6 +461,49 @@ await check(async () => {
 				body,
 			});
 	};
+	// Its transaction is a `managed` one, a read's too, and nothing on the issuer's
+	// connections comes before that.
+	await scenario("every-persons-route-waits-for-its-turn", async () => {
+		const asks = await Promise.all(
+			people.map(async (route) => ({
+				name: nameOf(route),
+				ask: await change(route),
+				by: nameOf(route) in orgsOwn ? carolCookie : ownerCookie,
+			})),
+		);
+		const before = await everything();
+		const last = await newest();
+		await withoutTurns(async () => {
+			const [{ since }] = await owner`SELECT clock_timestamp()::text AS since`;
+			let answered = 0;
+			// A place for each: one session has 20.
+			const all = asks.map(async ({ name, ask, by }) => {
+				const answer = await ask(by);
+				answered++;
+				return { name, answer };
+			});
+			await Bun.sleep(1_000);
+			assert.equal(answered, 0, "they all wait");
+			assert.equal(
+				await rows(owner`
+					SELECT count(*)::int AS n FROM pg_stat_activity
+					WHERE application_name='stellarc-auth' AND query_start > ${since}::timestamptz`),
+				0,
+				"and hold no connection",
+			);
+			for (const { name, answer } of await Promise.all(all)) {
+				assert.equal(answer.headers.get("retry-after"), "1", name);
+				assert.deepEqual(
+					[answer.status, await answer.json()],
+					[429, { error: "capacity", retry_after: 1 }],
+					name,
+				);
+			}
+		});
+		await Bun.sleep(200);
+		assert.deepEqual(await everything(), before, "nor later");
+		assert.equal(await newest(), last, "nothing was recorded");
+	});
 	await scenario("a-session-is-one-persons", async () => {
 		const { sid } = await who("bob");
 		await assert.rejects(
