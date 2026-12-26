@@ -46,7 +46,11 @@ const orgsOwn: Record<string, string> = {
 	"PATCH /v1/orgs/:org/members/:user/roles": "org_admin_required",
 	"DELETE /v1/orgs/:org/members/:user": "org_admin_required",
 	"POST /v1/orgs/:org/leave": "not_a_member",
+	"GET /v1/orgs/:org": "org_admin_required",
+	"PATCH /v1/orgs/:org": "org_admin_required",
 };
+/** Changes in an org that a platform owner may make too, with no part in it. */
+const alsoOwners = ["PATCH /v1/orgs/:org"];
 /** Routes that change something and read no body, so that there is no field to
  * refuse. */
 const withoutBody = [
@@ -61,6 +65,8 @@ const changes: Record<
 	string,
 	{ names?: Record<string, string>; body?: unknown }
 > = {
+	"POST /v1/orgs": { body: { name: "Extra" } },
+	"PATCH /v1/orgs/:org": { body: { name: "Another" } },
 	"POST /v1/apps": { body: { app: "extra", audience: "https://extra.test" } },
 	"PATCH /v1/apps/:app/settings": { body: { access_token_seconds: 120 } },
 	"PATCH /v1/settings": { body: { session_seconds: 3600 } },
@@ -195,6 +201,7 @@ await check(async () => {
 		for (const name of [
 			...Object.keys(different),
 			...Object.keys(orgsOwn),
+			...alsoOwners,
 			...withoutBody,
 		])
 			assert.ok(known.includes(name), `${name} is gone`);
@@ -390,13 +397,13 @@ await check(async () => {
 						`%${segment.charCodeAt(0).toString(16)}${segment.slice(1)}`;
 					const odd: [string, string][] = [
 						`${path}/`,
-						`${path}/more`,
 						`${path}%2f`,
 						...segments.flatMap((_, i) => [
 							changed(i, (segment) => `/${segment}`),
 							changed(i, escaped),
 						]),
 					].map((to) => [route.method, to]);
+					// `more` can be the name of something: `/v1/orgs/more`.
 					for (const method of [
 						"GET",
 						"HEAD",
@@ -406,8 +413,9 @@ await check(async () => {
 						"PATCH",
 						"DELETE",
 					])
-						if (!table.some((t) => t.route.method === method && t.match(path)))
-							odd.push([method, path]);
+						for (const to of [path, `${path}/more`])
+							if (!table.some((t) => t.route.method === method && t.match(to)))
+								odd.push([method, to]);
 					for (const [method, to] of odd)
 						assert.equal(
 							(await call(method, to, { headers })).status,
@@ -524,13 +532,23 @@ await check(async () => {
 				"say in `changes` how to ask for it",
 			);
 			// So that carol may leave.
-			await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-second', 'acme', 'owner-user', 'owner', now())`;
-			for (const route of changing) {
-				const ask = await change(route);
+			await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-second', 'acme', 'bob', 'owner', now())`;
+			const asks = changing.flatMap((route) => {
 				const reason = orgsOwn[nameOf(route)];
-				const [person, org] = reason
-					? ["carol", "acme"]
-					: ["owner-user", "platform-org"];
+				const all = [];
+				if (reason) all.push({ route, reason, person: "carol", org: "acme" });
+				if (!reason || alsoOwners.includes(nameOf(route)))
+					all.push({
+						route,
+						reason,
+						person: "owner-user",
+						org: "platform-org",
+					});
+				return all;
+			});
+			for (const { route, reason, person, org } of asks) {
+				await owner`UPDATE organization SET name='Acme' WHERE id='acme'`;
+				const ask = await change(route);
 				const removed = reason ?? "platform_owner_required";
 				const reasons = {
 					removed,

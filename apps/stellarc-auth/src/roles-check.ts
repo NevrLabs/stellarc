@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
 	as,
+	badNames,
 	call,
 	check,
 	cookie,
@@ -325,30 +326,7 @@ await check(async () => {
 
 	await scenario("a-name-is-for-people-to-read", async () => {
 		const before = await newest();
-		for (const name of [
-			"",
-			" ",
-			" x",
-			"x ",
-			"x\u00a0",
-			"a\nb",
-			"a\0b",
-			"a\u0085b",
-			"a\u2028b",
-			"crew\u200b",
-			"\u202ewerc",
-			"a\u2066b",
-			"a\u061cb",
-			"\u3164",
-			"crew\u034f",
-			"\u200d",
-			"\ufe0f \u200c",
-			"\ud83d",
-			"n".repeat(65),
-			null,
-			7,
-			["x"],
-		])
+		for (const name of badNames)
 			assert.equal(
 				await why(await put(path("crew"), any, { name, permissions: [] }), 400),
 				"invalid_name",

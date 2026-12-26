@@ -255,6 +255,54 @@ await check(async () => {
 	};
 
 	await scenario(
+		"an-older-platform-org-keeps-its-id-and-goes-on",
+		async () => {
+			await owner.unsafe("CREATE DATABASE older_org");
+			const url = new URL(ownerDsn);
+			url.pathname = "/older_org";
+			const older = postgres(url.toString(), { max: 1, onnotice: () => {} });
+			const again = (org: string) =>
+				bootstrapCli(ownerEmail, rootPassword, org, url.toString());
+			try {
+				assert.equal((await again("platform-org")).code, 0);
+				// As a build before the rule would have made it.
+				const id = "Old_Platform";
+				await older`INSERT INTO organization(id, name, slug, "createdAt") VALUES (${id}, 'Old', ${id}, now())`;
+				await older`UPDATE member SET "organizationId"=${id}`;
+				await older`DELETE FROM auth_platform`;
+				const unpinned = await again(id);
+				assert.notEqual(unpinned.code, 0);
+				assert.match(unpinned.stderr, /a new platform org/);
+				assert.equal(
+					await rows(older`SELECT count(*)::int AS n FROM auth_platform`),
+					0,
+				);
+				await older`INSERT INTO auth_platform(one, org_id) VALUES (true, ${id})`;
+				const migrated = await again(id);
+				assert.equal(migrated.code, 0, migrated.stderr);
+				const runtimeUrl = new URL(runtimeDsn);
+				runtimeUrl.pathname = "/older_org";
+				await (
+					await stellarcAuthApp({
+						...env,
+						STELLARC_AUTH_DATABASE_URL: runtimeUrl.toString(),
+					})
+				).dispose();
+				// A name that somebody gave it stays.
+				assert.equal(
+					(await older`SELECT name FROM organization WHERE id=${id}`)[0].name,
+					"Old",
+				);
+				const other = await again("Another_Org");
+				assert.match(other.stderr, /platform_org_pinned/);
+			} finally {
+				await older.end();
+			}
+		},
+		60_000,
+	);
+
+	await scenario(
 		"owner-cli-bootstraps-first-owner-only",
 		async () => {
 			// A fresh installation: the CLI makes the first owner.
@@ -299,6 +347,17 @@ await check(async () => {
 						roleName,
 						/STELLARC_AUTH_PLATFORM_ORG/,
 					],
+					// The issuer would take these, other stores would not.
+					...["Acme", "a_b", "-a"].map(
+						(org) =>
+							[
+								rootEmail,
+								rootPassword,
+								org,
+								roleName,
+								/STELLARC_AUTH_PLATFORM_ORG: a new platform org/,
+							] as const,
+					),
 					[
 						rootEmail,
 						rootPassword,

@@ -1,12 +1,18 @@
 import { Effect } from "effect";
 import {
 	type Area,
+	displayName,
 	existingOrg,
+	id,
 	json,
 	ORG,
+	ownsPlatform,
 	permissions,
+	requireOrgAdmin,
+	requireOrgReader,
 	requirePlatformOwner,
 	roles,
+	rolesIn,
 	type Who,
 } from "./area";
 import { audit } from "./audit";
@@ -14,22 +20,69 @@ import {
 	etag,
 	known,
 	type Preconditions,
+	page,
 	parameters,
 	precondition,
 	preconditions,
 } from "./conventions";
 import { managed, SNAPSHOT, type Sql, transaction } from "./db";
 
-/** What an org may be granted. What its roles grant is in `roles.ts`. */
+/** Which orgs there are, and what each may be granted. What its roles grant is in
+ * `roles.ts`, who is in it in `members.ts`. */
 export const area: Area = {
+	// `organization` is Better Auth's (`issuer.ts`).
 	restore: { auth_org_ceiling: "keep" },
 	grants: {
+		// Its id is what everything else is filed under, so it never changes.
+		organization: "INSERT, UPDATE (name)",
 		auth_org_ceiling: "SELECT, INSERT, UPDATE, DELETE",
 	},
 	events: {
+		"org.create": { says: "An organization was made" },
+		"org.rename": { says: "An organization was given another name" },
 		"org.ceiling": { says: "What an organization may be granted was changed" },
 	},
 	routes: ({ apps }) => [
+		{
+			method: "POST",
+			path: "/v1/orgs",
+			deny: "manage.deny",
+			caller: "person",
+			answer: async ({ who, body }) =>
+				json(await apps.createOrg(who, await body()), 201),
+		},
+		{
+			method: "GET",
+			path: "/v1/orgs",
+			deny: "manage.deny",
+			caller: "person",
+			answer: async ({ who, query }) => json(await apps.listOrgs(who, query)),
+		},
+		{
+			method: "GET",
+			path: "/v1/orgs/:org",
+			deny: "manage.deny",
+			about: ({ org }) => ({ org }),
+			caller: "person",
+			answer: async ({ who, params, query }) =>
+				json(await apps.getOrg(who, params.org, query)),
+		},
+		{
+			method: "PATCH",
+			path: "/v1/orgs/:org",
+			deny: "manage.deny",
+			about: ({ org }) => ({ org }),
+			caller: "person",
+			answer: async ({ who, params, body, request }) =>
+				json(
+					await apps.renameOrg(
+						who,
+						params.org,
+						await body(),
+						preconditions(request.headers),
+					),
+				),
+		},
 		{
 			method: "GET",
 			path: "/v1/orgs/:org/ceiling",
@@ -86,8 +139,9 @@ export const granted = Effect.fnUntraced(function* (
 	);
 });
 
-/** What two changes to an org both take. An advisory lock, because the runtime
- * role may only read `organization`. */
+/** What two changes to an org both take. An advisory lock and not the org's row,
+ * though the runtime role could lock that one to rename it: this one can be
+ * shared, and it is the same for all that belongs to the org. */
 const orgKey = (org: string) => `stellarc-auth:org:${org}`;
 
 /** One change to an org at a time, until the transaction ends. Read again after
@@ -98,11 +152,21 @@ export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
 		yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${orgKey(org)}, 0))`;
 });
 
-/** A platform owner who changes something, an org when one is named. Every such
- * change takes the platform org's lock shared, so they do not wait for each
- * other, but whoever changes the platform's own members does, and they for that.
- * A change to the platform org itself takes it once and alone: two that took it
- * shared first would wait for each other.
+/** The locks of a platform owner's change. Each takes the platform org's
+ * shared, so they do not wait for each other, but whoever changes the platform's
+ * own members does, and they for that. A change to the platform org itself takes
+ * it once and alone: two that took it shared first would wait for each other. */
+const ownersLocks = Effect.fnUntraced(function* (sql: Sql, org?: unknown) {
+	// Written once, so no wait makes it old.
+	const [platform] = yield* sql<{
+		org_id: string;
+	}>`SELECT org_id FROM auth_platform`;
+	if (org !== platform.org_id)
+		yield* sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${orgKey(platform.org_id)}, 0))`;
+	yield* lockOrg(sql, org);
+});
+
+/** A platform owner who changes something, an org when one is named.
  *
  * Asked before the wait, so that a stranger never waits: that would tell them
  * that the org is there, and hold a connection. And again after it, for what
@@ -113,14 +177,48 @@ export const ownerWithLocks = Effect.fnUntraced(function* (
 	org?: unknown,
 ) {
 	yield* requirePlatformOwner(sql, who);
-	// Written once, so no wait makes it old.
-	const [platform] = yield* sql<{
-		org_id: string;
-	}>`SELECT org_id FROM auth_platform`;
-	if (org !== platform.org_id)
-		yield* sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${orgKey(platform.org_id)}, 0))`;
-	yield* lockOrg(sql, org);
+	yield* ownersLocks(sql, org);
 	return yield* requirePlatformOwner(sql, who);
+});
+
+/** A member who changes something in an org, holding its lock. `needs` refuses
+ * them by what they hold there: before the wait, so that a stranger never waits,
+ * and after it, for what changed meanwhile. The platform org's lock is not theirs
+ * to take: what they may do here does not come from there. */
+export const actingMember = Effect.fnUntraced(function* (
+	sql: Sql,
+	who: Who,
+	org: string,
+	needs: (held?: readonly string[]) => readonly string[],
+) {
+	needs(yield* rolesIn(sql, who, org));
+	yield* lockOrg(sql, org);
+	return needs(yield* rolesIn(sql, who, org));
+});
+
+/** A platform owner, or an owner or admin of the org, who changes it. Somebody
+ * can be both, and lose one while they wait: what is left is enough, if its lock
+ * is held. So who was no platform owner before the wait is not taken for one
+ * after it. */
+const ownerOrAdmin = Effect.fnUntraced(function* (
+	sql: Sql,
+	who: Who,
+	org: string,
+) {
+	if (!(yield* ownsPlatform(sql, who)))
+		return yield* actingMember(sql, who, org, requireOrgAdmin);
+	yield* ownersLocks(sql, org);
+	yield* requireOrgReader(sql, who, org);
+});
+
+type Org = { id: string; name: string; created_at: Date };
+/** An org as it is answered. */
+const answered = (org: Org) => ({ ...org, etag: etag([org.id, org.name]) });
+const orgOf = Effect.fnUntraced(function* (sql: Sql, org: string) {
+	const orgId = yield* existingOrg(sql, org);
+	const [found] = yield* sql<Org>`
+		SELECT id, name, "createdAt" AS created_at FROM organization WHERE id = ${orgId}`;
+	return answered(found);
 });
 
 /** An org's ceiling, as it is answered. */
@@ -154,6 +252,86 @@ export const orgStore = (
 		return yield* granted(sql, held, target);
 	});
 	return {
+		/** Platform owner only. Nobody is in it yet, whoever made it neither, and
+		 * nothing can be granted there without a ceiling. */
+		createOrg: (who: Who, body: Record<string, unknown>) =>
+			managed(
+				sql,
+				Effect.gen(function* () {
+					const owner = yield* ownerWithLocks(sql, who);
+					const name = displayName(known(body, ["name"]).name);
+					// Better Auth wants a slug that no other org has. Nothing reads it.
+					const orgId = id();
+					const [made] = yield* sql<Org>`
+						INSERT INTO organization(id, name, slug, "createdAt")
+						VALUES (${orgId}, ${name}, ${orgId}, now())
+						RETURNING id, name, "createdAt" AS created_at`;
+					yield* audit(sql, `user:${owner}`, "org.create", `org:${orgId}`, {
+						org: orgId,
+					});
+					return answered(made);
+				}),
+			),
+
+		/** Platform owner only. One page of the orgs, by id. */
+		listOrgs: (who: Who, query: URLSearchParams) =>
+			managed(
+				sql,
+				Effect.gen(function* () {
+					yield* requirePlatformOwner(sql, who);
+					const { after, rows, cut } = page(query);
+					const found = yield* sql<Org>`
+						SELECT id, name, "createdAt" AS created_at FROM organization
+						WHERE id COLLATE "C" > ${after} ORDER BY id COLLATE "C" LIMIT ${rows}`;
+					const { shown, next } = cut(found, ({ id }) => id);
+					return { orgs: shown.map(answered), next };
+				}),
+				SNAPSHOT,
+			),
+
+		/** For the org's owners and admins, and platform owners. */
+		getOrg: (who: Who, org: string, query: URLSearchParams) =>
+			managed(
+				sql,
+				Effect.gen(function* () {
+					yield* requireOrgReader(sql, who, org);
+					parameters(query, []);
+					return yield* orgOf(sql, org);
+				}),
+				SNAPSHOT,
+			),
+
+		/** For the same people. The name is all that ever changes. */
+		renameOrg: (
+			who: Who,
+			org: string,
+			body: Record<string, unknown>,
+			sent: Preconditions,
+		) =>
+			managed(
+				sql,
+				Effect.gen(function* () {
+					yield* ownerOrAdmin(sql, who, org);
+					const name = displayName(known(body, ["name"]).name);
+					const { compare } = precondition(sent);
+					const before = yield* orgOf(sql, org);
+					compare(before.etag);
+					if (before.name === name) return before;
+					yield* sql`UPDATE organization SET name = ${name} WHERE id = ${before.id}`;
+					// Neither name: somebody typed them.
+					yield* audit(
+						sql,
+						`user:${who.sub}`,
+						"org.rename",
+						`org:${before.id}`,
+						{
+							org: before.id,
+						},
+					);
+					return yield* orgOf(sql, org);
+				}),
+			),
+
 		/** Platform owner only. What the org may be granted. */
 		getCeiling: (who: Who, org: unknown, query: URLSearchParams) =>
 			managed(

@@ -59,7 +59,10 @@ const SHORTCUTS = {
 		"the Gateway's own console sign-in is not walked: it needs Zitadel, and gets addresses that don't exist",
 	],
 	"second-factor": [2, "there is no second factor"],
-	organization: [3, "an organization and its first owner are made with SQL"],
+	organization: [
+		3,
+		"an organization's first owner is made with SQL: there are no invitations",
+	],
 	invitation: [
 		4,
 		"people and their memberships are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
@@ -107,7 +110,8 @@ const address = (name: string) => `https://${name}.stellarc.test:14443`;
 const [APP, AUTH, GATEWAY, TOOL] = ["app", "auth", "gateway", "tool"].map(
 	address,
 );
-const ORG = "lantern";
+/** The organization's id, which Stellarc Auth chooses in step 3. */
+let ORG = "";
 /** Every one is new for this run, and none may turn up in a log. */
 const secrets = new Set<string>();
 const secret = () => {
@@ -259,7 +263,7 @@ async function submitPassword({ id, page, password }: Person) {
 }
 /** Asks the server for the org's data, with the cookie they had. */
 async function readData({ cookie }: Person) {
-	const response = await call(`${APP}${SHAPE}`, {
+	const response = await call(`${APP}${shape()}`, {
 		headers: { cookie, "sec-fetch-site": "same-origin" },
 	});
 	const text = await response.text();
@@ -291,7 +295,7 @@ const listModels = async ({ bearer }: Person) =>
 			headers: { authorization: `Bearer ${bearer}` },
 		})
 	).status;
-const SHAPE = `/orgs/${ORG}/v1/shape?table=sync_probe&offset=-1`;
+const shape = () => `/orgs/${ORG}/v1/shape?table=sync_probe&offset=-1`;
 const row = `row ${randomBytes(8).toString("hex")}`;
 
 /** Both services must refuse them within 70 seconds of `since`, with exactly this
@@ -638,10 +642,8 @@ async function journey() {
 	shortcut("second-factor");
 
 	await step(3, async () => {
+		({ id: ORG } = await manage("POST", "/v1/orgs", { name: "Lantern Works" }));
 		shortcut("organization");
-		await auth`
-			INSERT INTO organization(id, name, slug, "createdAt")
-			VALUES (${ORG}, 'Lantern Works', ${ORG}, now())`;
 		await auth`
 			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
 			VALUES ('first-owner', ${ORG}, ${ownerId}, 'owner', now())`;
@@ -713,7 +715,7 @@ async function journey() {
 			const seen = await page.evaluate(
 				async (paths) =>
 					Promise.all(paths.map((path) => fetch(path).then((r) => r.text()))),
-				["/auth/session", SHAPE],
+				["/auth/session", shape()],
 			);
 			const session = JSON.parse(seen[0]);
 			assert.deepEqual(

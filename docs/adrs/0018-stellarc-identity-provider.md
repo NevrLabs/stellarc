@@ -160,6 +160,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 |---|---|---|
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
+| Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
+| Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
@@ -598,7 +600,9 @@ Each item ends with what it blocks or gates.
   nonempty string of at most 128 characters ([api.ts][contracts-api]); its
   registry is keyed by `organization.id`. The issuer accepts
   `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. The kernel's
+  path accept `[a-z0-9-]{1,64}`. Built: the issuer makes orgs, under ids that all of these
+  accept (32 lowercase hex digits; for a new platform org `[a-z0-9][a-z0-9-]{0,63}`). An org
+  from before that keeps its id. The kernel's
   foundation read (step 8) compares the issuer's org id with the kernel's as is,
   and refuses an id the issuer cannot hold without asking it. That is a
   convention, not proof that both name the same organization: nothing creates one
