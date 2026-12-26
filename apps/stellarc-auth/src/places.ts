@@ -8,8 +8,8 @@ const SHARES = {
 	app: { all: 32, one: 24 },
 	/** A browser with a session cookie this issuer signed. */
 	person: { all: 8, one: 4 },
-	/** `one` is everybody who is signed in and has no place left above: the last 8
-	 * are for who signs in, however many managers wait. */
+	/** `one` is all requests for people's routes together: the last 8 are for who
+	 * signs in, however many managers wait. */
 	stranger: { all: 24, one: 16 },
 };
 

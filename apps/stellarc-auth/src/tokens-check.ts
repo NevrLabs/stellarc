@@ -229,6 +229,30 @@ await check(async () => {
 		},
 		30_000,
 	);
+	await scenario("no-token-that-everybody-refuses-is-issued", async () => {
+		const many = (scope: string) => Array(400).fill(scope).join(" ");
+		const sent = await authorize(gateway, aliceCookie, {
+			query: { scope: many("openid") },
+		});
+		const value = sent.target.searchParams.get("code");
+		assert.ok(value, sent.target.toString());
+		const refused = [
+			await exchange(gateway, { code: value, verifier: sent.verifier }, 400),
+			await token(
+				gateway,
+				{
+					grant_type: "client_credentials",
+					resource: gateway.audience,
+					scope: many("apps:register"),
+				},
+				400,
+			),
+		];
+		for (const body of refused) {
+			assert.equal(body.error, "invalid_request");
+			assert.ok(!("access_token" in body));
+		}
+	});
 	await scenario("every-access-token-is-for-exactly-one-app", async () => {
 		const browser = await cookie("sam");
 		const userinfo = `${origin}/api/auth/oauth2/userinfo`;

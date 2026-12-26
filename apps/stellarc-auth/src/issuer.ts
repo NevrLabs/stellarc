@@ -48,6 +48,9 @@ const COOKIES = "__Host-stellarc-auth";
 export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
 const SIGNING_ALG = "EdDSA" as const;
+/** Every reader of access tokens refuses a longer one: this service, the Gateway
+ * and the server (`packages/core-auth`). */
+export const MAX_TOKEN = 4096;
 const SECURITY = {
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
@@ -205,7 +208,7 @@ export function stellarcIssuer(config: {
 				},
 				// Which installation signs, in every access token, and the user's org
 				// for the token's single app audience, if there is exactly one. Never
-				// a list, which could be longer than a token may be (4,096 characters),
+				// a list, which could be longer than a token may be (`MAX_TOKEN`),
 				// nor a part of one, which would choose an org for them. What they may
 				// do is the live decision's to say. ID token and userinfo stay the provider's
 				// standard identity claims. Only an audience's own claims would go
@@ -265,6 +268,21 @@ export function stellarcIssuer(config: {
 				{ status: 403, headers: { ...SECURITY, ...UNFRAMED } },
 			);
 		const response = await auth.handler(request);
+		// Here, because more than our claims makes one long: a scope that is asked
+		// for many times, for example. Told now, and not as a bad token later.
+		if (url.pathname === `${BASE}/oauth2/token` && response.ok) {
+			const { access_token } = (await response.clone().json()) as {
+				access_token?: string;
+			};
+			if (access_token && access_token.length > MAX_TOKEN)
+				return Response.json(
+					{
+						error: "invalid_request",
+						error_description: `the access token would be longer than ${MAX_TOKEN} characters`,
+					},
+					{ status: 400, headers: SECURITY },
+				);
+		}
 		// Both documents say which installation answers. Not for HEAD, which has no
 		// body. The provider sends neither a length nor a tag of the shorter one.
 		const document =

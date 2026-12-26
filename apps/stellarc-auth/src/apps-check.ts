@@ -130,6 +130,11 @@ await check(async () => {
 		[{ app: "system", audience: "https://x.test" }, "invalid_app_id"],
 		[{ app: "Gateway", audience: "https://x.test" }, "invalid_app_id"],
 		[{ app: "x", audience: "http://x.test" }, "invalid_audience"],
+		// Short as it is sent, and 1,815 characters as it is stored.
+		[
+			{ app: "x", audience: `https://x.test/${"€".repeat(200)}` },
+			"invalid_audience",
+		],
 		[{ app: "x", audience: `${origin}/api` }, "issuer_audience_refused"],
 		[{ app: "x", audience: "https://user:pw@x.test" }, "invalid_audience"],
 		[{ app: "x", audience: "https://x.test?tenant=a" }, "invalid_audience"],

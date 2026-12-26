@@ -96,7 +96,8 @@ A store function asks the database through `src/db.ts`. A statement is an Effect
 nothing is sent until it is run. `run(sql`...`)` runs one, and `transaction` runs
 several on one connection. What a route with `caller: "person"` asks, a read too, is a
 `transaction` called `managed`: at most two of those run at once (*Limits*), and
-`src/routes-check.ts` fails for a route that doesn't wait its turn. In a transaction
+`src/routes-check.ts` fails for a route that doesn't wait its turn. It does not see what a
+route asks after that, so look for a second question yourself. In a transaction
 every statement and every helper that reads takes `yield*`; one without it is **silently skipped**, an audit row too.
 Never `run` there, or call a store function that does: that is another
 connection, which sees nothing of the transaction and holds none of its locks.
@@ -376,11 +377,12 @@ An access token is a JWT signed with EdDSA and published at
   contains `<origin>/api/auth/oauth2/userinfo`.
 - `azp` and `client_id`: the app's OAuth client.
 - `orgs`: `[{ id }]` when there is exactly one org where the user has an effective
-  permission of the app, and `[]` otherwise: for nobody's member, and for somebody in two
-  orgs or a hundred. It is no list of their orgs, only the one to take when a request
-  names none. It has no permissions: ask for a decision. So a token does not grow with
-  what a person holds, and stays under the 4,096 characters that this service, the
-  Gateway and the server accept.
+  permission of the app, and `[]` when there is none or more than one. It is no list of
+  their orgs, only the one to take when a request names none. It has no permissions: ask
+  for a decision. So a token does not grow with what a person holds. This service, the
+  Gateway and the server refuse one over 4,096 characters, so none is issued: the token
+  route answers 400 `invalid_request`, for a scope that is asked for hundreds of times,
+  for example.
 - `instance`: the installation's id (*Registry*), in an app's own token too. A token
   without it, or with another, is refused as any bad token is, except by userinfo
   (*Registry*). So the tokens from before the update that added it are too. An app
@@ -489,22 +491,28 @@ need:
 | Who | Places | Told by |
 |---|---|---|
 | Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
-| Browsers signed in here | 8, one session at most 4, then 16 of the 24 below, for all of them together | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
-| Everyone else | 24 | the rest, wrong secrets and bad tokens too |
+| Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
+| Everyone else | 24, at most 16 for routes with `caller: "person"` | the rest, wrong secrets and bad tokens too |
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
 
 - Beyond a share the answer is 429 `capacity` with `Retry-After: 1`. The Gateway
   and the server count a 429 as Stellarc Auth failing, and three in a row stop
   them asking for 5 seconds. So one client must not ask more than 24 things at
   once, over all its processes; a Gateway asks 4, a server 8 and a few sign-ins.
-- **Management runs two transactions at once**, reads included: half of the issuer's
-  four connections, so that the live decisions that every app waits for have the others,
-  whatever one organization does. The others wait, without a connection, and keep their
+- **Management runs two transactions at once**, reads included, so it never has more than
+  half of the issuer's four connections, whatever one organization does. The other two
+  are not kept for the live decisions that every app waits for: what else needs no turn
+  uses them too. Whoever has no turn waits, without a connection, and keep their
   place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
   was changed or recorded, and nothing of it runs later. The turn is around the
   transaction alone, not around reading a body or sending a mail. Decisions, tokens,
   sign-in, everything else an app asks and the record of a refusal need none. A request
   whose client has gone meanwhile still gets its turn and may change what it asked for.
+- Turns go in the order they were asked for, for all orgs together. Somebody who keeps
+  asking for lists of a very large org can make others, a platform owner too, get a 429
+  again and again. And a turn lasts as long as its transaction: when the database takes
+  a statement and never answers, on a connection that stays open, until that connection
+  is closed. Two of those stop all management, but no decisions; a restart ends it.
 - A place is taken before the body is read. Until then no request asks the
   database anything of its own: client secrets are compared with hashes in memory,
   which a try with an unknown one reads again, once a second at most. So an app's
@@ -516,8 +524,8 @@ need:
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
   20 token requests a minute, or nobody a limit.
 - A flood can still stop sign-ins with a password while it lasts, and a fast one
-  slows every answer. What people who are signed in ask leaves 8 places for signing in.
-  They get new tokens and manage as before, unless other people with an account
+  slows every answer. Management leaves 8 places for signing in. People who are signed in
+  get new tokens and manage as before, unless other people with an account
   here hold their 8 places: two sessions are enough, old ones too. Requests per
   second and per address, connections, and slow headers are for the proxy in front
   to limit. **Exempt the Gateway and the server

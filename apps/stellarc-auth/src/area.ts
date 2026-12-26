@@ -226,7 +226,11 @@ export function audience(value: unknown): string {
 		url.search
 	)
 		throw new Refused(400, "invalid_audience");
-	return url.pathname === "/" ? url.origin : url.href;
+	const canonical = url.pathname === "/" ? url.origin : url.href;
+	// Again: a letter that is not ASCII becomes up to nine characters, and every
+	// token has this in it.
+	if (canonical.length > 512) throw new Refused(400, "invalid_audience");
+	return canonical;
 }
 
 /** Whether a ban holds now. */

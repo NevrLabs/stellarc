@@ -285,8 +285,8 @@ export const agentStore = (
 					(yield* sql`DELETE FROM auth_agent_role WHERE agent_id = ${agentId} RETURNING role`)
 						.map((r) => String(r.role))
 						.sort();
-				for (const role of next)
-					yield* sql`INSERT INTO auth_agent_role(agent_id, role) VALUES (${agentId}, ${role})`;
+				yield* sql`
+					INSERT INTO auth_agent_role(agent_id, role) SELECT ${agentId}, unnest(${next}::text[])`;
 				yield* audit(sql, `user:${owner}`, "agent.roles", `agent:${agentId}`, {
 					org,
 					roles: next,

@@ -232,15 +232,15 @@ await check(async () => {
 				return release;
 			});
 		const strangers: Who = ["stranger"];
-		const signedIn: Who = ["stranger", "signed in"];
-		const guests = fill(16, ...signedIn);
-		assert.equal(take(...signedIn), undefined, "a 17th who is signed in");
+		const managers: Who = ["stranger", "management"];
+		const guests = fill(16, ...managers);
+		assert.equal(take(...managers), undefined, "a 17th manager");
 		fill(8, ...strangers);
 		assert.equal(take(...strangers), undefined, "a 25th stranger");
 		for (const release of guests) release();
 		const [first] = fill(16, ...strangers);
 		assert.equal(take(...strangers), undefined, "24 of strangers alone");
-		assert.equal(take(...signedIn), undefined, "and then nobody else");
+		assert.equal(take(...managers), undefined, "and then nobody else");
 		const [one] = fill(24, "app", "one");
 		assert.equal(take("app", "one"), undefined, "a 25th of one client");
 		const [two] = fill(8, "app", "two");
@@ -418,9 +418,14 @@ await check(async () => {
 				token: await userToken(kernel, await cookie("sam")),
 			});
 			const { session } = await json(await expect(opened, 201));
-			const setting = (seconds: number) =>
+			const second = await cookie("owner-user");
+			// Better Auth reads this one, and the count by cookie does not.
+			const respelled = `x=1;${ownerCookie}`;
+			const ended = await cookie("sam");
+			await owner`DELETE FROM session WHERE token = ${decodeURIComponent(ended).split("=")[1].split(".")[0]}`;
+			const setting = (seconds: number, by = ownerCookie) =>
 				call("PATCH", "/v1/settings", {
-					headers: as({ cookie: ownerCookie }),
+					headers: as({ cookie: by }),
 					body: { session_seconds: seconds },
 				});
 			const seconds = async () =>
@@ -430,20 +435,29 @@ await check(async () => {
 			await withoutTurns(async () => {
 				const began = Date.now();
 				let answered = 0;
-				// As many as one person has places, so more than there are
-				// connections. Beyond that nobody waits.
-				waiting = Array.from({ length: 28 }, (_, n) => setting(1000 + n));
+				// All places that management has: 8 of people and 16 of the
+				// strangers', however the cookie is written.
+				waiting = [
+					...Array.from({ length: 20 }, () => ownerCookie),
+					...Array.from({ length: 10 }, () => second),
+					...Array.from({ length: 10 }, () => respelled),
+				].map((by, n) => setting(1000 + n, by));
 				for (const one of waiting) void one.then(() => answered++);
-				for (let i = 0; i < 50 && answered < 8; i++) await Bun.sleep(10);
-				assert.equal(answered, 8, "20 wait");
+				for (let i = 0; i < 50 && answered < 16; i++) await Bun.sleep(10);
+				assert.equal(answered, 16, "24 wait");
 
 				await expect(await decision(gatewayToken, aliceToken, "acme"), 200);
 				await expect(await ask("/v1/decisions/orgs", { session }), 200);
 				// A code, a token for it, and one for an App.
 				await userToken(gateway, alice);
 				const query = (await authorize(kernel, "")).target.search.slice(1);
-				const page = await get(`${SIGN_IN}?${query}`);
-				await expect(page, 200);
+				// For a browser that was signed in before, too.
+				for (const held of ["", ended]) {
+					const page = await get(`${SIGN_IN}?${query}`, { cookie: held });
+					await expect(page, 200);
+				}
+				const again = await authorize(kernel, ended);
+				assert.ok(again.target.pathname.startsWith("/v1/sign-in"));
 				await expect(
 					await signIn({
 						email: "kim@identity.invalid",
@@ -470,12 +484,12 @@ await check(async () => {
 				await (await build()).dispose();
 				const took = Date.now() - began;
 				assert.ok(took < 1_900, `before any of them had a turn: ${took} ms`);
-				assert.equal(answered, 8, "and they still wait");
+				assert.equal(answered, 16, "and they still wait");
 			});
 			const statuses = (await Promise.all(waiting)).map((r) => r.status);
 			assert.deepEqual(
 				statuses.sort(),
-				Array.from({ length: 28 }, (_, n) => (n < 20 ? 200 : 429)),
+				Array.from({ length: 40 }, (_, n) => (n < 24 ? 200 : 429)),
 				"then each has its turn",
 			);
 			assert.ok((await seconds()) >= 1000);
@@ -487,7 +501,7 @@ await check(async () => {
 				assert.equal(late.headers.get("retry-after"), "1");
 				assert.equal(await why(late, 429), "capacity");
 			});
-			await expect(await setting(before + 200), 200);
+			await expect(await setting(before + 200, respelled), 200);
 			assert.equal(await seconds(), before + 200);
 			assert.equal(
 				await rows(owner`
