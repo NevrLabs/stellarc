@@ -156,7 +156,10 @@ export const lockOrg = Effect.fnUntraced(function* (sql: Sql, org: unknown) {
  * shared, so they do not wait for each other, but whoever changes the platform's
  * own members does, and they for that. A change to the platform org itself takes
  * it once and alone: two that took it shared first would wait for each other. */
-const ownersLocks = Effect.fnUntraced(function* (sql: Sql, org?: unknown) {
+export const ownersLocks = Effect.fnUntraced(function* (
+	sql: Sql,
+	org?: unknown,
+) {
 	// Written once, so no wait makes it old.
 	const [platform] = yield* sql<{
 		org_id: string;
@@ -199,16 +202,20 @@ export const actingMember = Effect.fnUntraced(function* (
 /** A platform owner, or an owner or admin of the org, who changes it. Somebody
  * can be both, and lose one while they wait: what is left is enough, if its lock
  * is held. So who was no platform owner before the wait is not taken for one
- * after it. */
-const ownerOrAdmin = Effect.fnUntraced(function* (
+ * after it: the answer is whether the platform org's lock is held, and so whether
+ * what they are there may count. */
+export const ownerOrAdmin = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,
 	org: string,
 ) {
-	if (!(yield* ownsPlatform(sql, who)))
-		return yield* actingMember(sql, who, org, requireOrgAdmin);
+	if (!(yield* ownsPlatform(sql, who))) {
+		yield* actingMember(sql, who, org, requireOrgAdmin);
+		return false;
+	}
 	yield* ownersLocks(sql, org);
 	yield* requireOrgReader(sql, who, org);
+	return true;
 });
 
 type Org = { id: string; name: string; created_at: Date };

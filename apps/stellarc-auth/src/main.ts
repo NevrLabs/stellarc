@@ -27,7 +27,7 @@ import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
 import { places } from "./places";
 import { assertNoStrangers, assertRights } from "./rights";
-import { sessionSeconds } from "./sign-in";
+import { passwordTries, sessionSeconds } from "./sign-in";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
@@ -265,6 +265,7 @@ export async function stellarcAuthApp(
 			sql,
 			issuer,
 			apps,
+			passwords: passwordTries(),
 			send,
 			userToken,
 			afterEligibilityRead,

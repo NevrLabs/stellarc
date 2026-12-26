@@ -37,6 +37,10 @@ const different: Record<string, string> = {
 		"nobody is signed in yet, and an app on another site sends them here",
 	"POST /v1/sign-in":
 		"nobody is signed in yet; it is told from another site by its Origin alone",
+	"GET /v1/invitation":
+		"whoever has the link opens it, from a mail or a chat, and it changes nothing",
+	"POST /v1/invitation":
+		"whoever has the link need not be signed in; as POST /v1/sign-in",
 };
 /** Routes that are not a platform owner's alone, and what someone who has no part
  * in the org is told. */
@@ -48,15 +52,23 @@ const orgsOwn: Record<string, string> = {
 	"POST /v1/orgs/:org/leave": "not_a_member",
 	"GET /v1/orgs/:org": "org_admin_required",
 	"PATCH /v1/orgs/:org": "org_admin_required",
+	"POST /v1/orgs/:org/invitations": "org_admin_required",
+	"GET /v1/orgs/:org/invitations": "org_admin_required",
+	"DELETE /v1/orgs/:org/invitations/:hash": "org_admin_required",
 };
 /** Changes in an org that a platform owner may make too, with no part in it. */
-const alsoOwners = ["PATCH /v1/orgs/:org"];
+const alsoOwners = [
+	"PATCH /v1/orgs/:org",
+	"POST /v1/orgs/:org/invitations",
+	"DELETE /v1/orgs/:org/invitations/:hash",
+];
 /** Routes that change something and read no body, so that there is no field to
  * refuse. */
 const withoutBody = [
 	"POST /v1/orgs/:org/agents/:agent/disable",
 	"DELETE /v1/orgs/:org/roles/:role",
 	"DELETE /v1/orgs/:org/members/:user",
+	"DELETE /v1/orgs/:org/invitations/:hash",
 	"POST /v1/orgs/:org/leave",
 ];
 /** A request to each route by which a person changes something, that does change
@@ -82,7 +94,16 @@ const changes: Record<
 	"PUT /v1/orgs/:org/agents/:agent/roles": { body: { roles: ["admin"] } },
 	"PATCH /v1/orgs/:org/members/:user/roles": { body: { add: ["auditor"] } },
 	"DELETE /v1/orgs/:org/members/:user": {},
+	"POST /v1/orgs/:org/invitations": {
+		body: { email: "extra@identity.invalid", roles: ["owner"] },
+	},
+	"DELETE /v1/orgs/:org/invitations/:hash": {},
 	"POST /v1/orgs/:org/leave": {},
+};
+/** Where a platform owner asks for it, when not in acme: they give a first owner
+ * only to an org that has none. */
+const ownersOrg: Record<string, string> = {
+	"POST /v1/orgs/:org/invitations": "vacant",
 };
 /** The ones that change nothing here, and why they are no GET. */
 const changesNothing = ["POST /v1/mail/test"];
@@ -97,6 +118,7 @@ const wrongFields = [
 	"session_seconds",
 	"app_sessions",
 	"add",
+	"email",
 ];
 const wrongQueries = ["?limit=0", "?after=!", "?audience=x"];
 
@@ -140,6 +162,16 @@ await check(async () => {
 	there.agent = agent.id;
 	await setRoleGrants("owner-user", "acme", "engineer", []);
 	there.role = "engineer";
+	await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('vacant', 'Vacant', 'vacant', now())`;
+	const invitation = async (n: number) => {
+		const id = n.toString(16).padStart(64, "0");
+		await owner`
+			INSERT INTO invitation(id, "organizationId", email, role, status, "expiresAt", "inviterId")
+			VALUES (${id}, 'acme', ${`guest-${n}@identity.invalid`}, 'engineer', 'pending', now() + interval '1 day', 'owner-user')`;
+		return id;
+	};
+	there.hash = await invitation(1);
+	madeUp.hash = "f".repeat(64);
 	const bobCookie = await cookie("bob");
 	// She runs acme. A platform owner has no part in it.
 	await create(bootstrap, "user", {
@@ -449,7 +481,7 @@ await check(async () => {
 	// again, by the lock that a demotion takes too.
 	await setRoleGrants("owner-user", "acme", "spare", []);
 	let spare = 0;
-	const change = async (route: Route) => {
+	const change = async (route: Route, org = there.org) => {
 		const { names = {}, body = route.method === "GET" ? undefined : {} } =
 			changes[nameOf(route)] ?? {};
 		let made = "";
@@ -459,9 +491,16 @@ await check(async () => {
 					name: `spare-agent-${spare++}`,
 				})
 			).id;
+		const hash = route.path.includes("/:hash")
+			? await invitation(100 + spare++)
+			: "";
 		const path = route.path.replace(
 			/:([a-z]+)/g,
-			(_, name) => (name === "agent" && made) || (names[name] ?? there[name]),
+			(_, name) =>
+				(name === "agent" && made) ||
+				(name === "hash" && hash) ||
+				(name === "org" && org) ||
+				(names[name] ?? there[name]),
 		);
 		return (session: string) =>
 			call(route.method, path, {
@@ -481,33 +520,37 @@ await check(async () => {
 		);
 		const before = await everything();
 		const last = await newest();
-		await withoutTurns(async () => {
-			const [{ since }] = await owner`SELECT clock_timestamp()::text AS since`;
-			let answered = 0;
-			// A place for each: one session has 20.
-			const all = asks.map(async ({ name, ask, by }) => {
-				const answer = await ask(by);
-				answered++;
-				return { name, answer };
-			});
-			await Bun.sleep(1_000);
-			assert.equal(answered, 0, "they all wait");
-			assert.equal(
-				await rows(owner`
+		// A place for each at once: two sessions have 4 each, and 16 beside those.
+		for (let from = 0; from < asks.length; from += 20)
+			await withoutTurns(async () => {
+				const [{ since }] =
+					await owner`SELECT clock_timestamp()::text AS since`;
+				let answered = 0;
+				const all = asks
+					.slice(from, from + 20)
+					.map(async ({ name, ask, by }) => {
+						const answer = await ask(by);
+						answered++;
+						return { name, answer };
+					});
+				await Bun.sleep(1_000);
+				assert.equal(answered, 0, "they all wait");
+				assert.equal(
+					await rows(owner`
 					SELECT count(*)::int AS n FROM pg_stat_activity
 					WHERE application_name='stellarc-auth' AND query_start > ${since}::timestamptz`),
-				0,
-				"and hold no connection",
-			);
-			for (const { name, answer } of await Promise.all(all)) {
-				assert.equal(answer.headers.get("retry-after"), "1", name);
-				assert.deepEqual(
-					[answer.status, await answer.json()],
-					[429, { error: "capacity", retry_after: 1 }],
-					name,
+					0,
+					"and hold no connection",
 				);
-			}
-		});
+				for (const { name, answer } of await Promise.all(all)) {
+					assert.equal(answer.headers.get("retry-after"), "1", name);
+					assert.deepEqual(
+						[answer.status, await answer.json()],
+						[429, { error: "capacity", retry_after: 1 }],
+						name,
+					);
+				}
+			});
 		await Bun.sleep(200);
 		assert.deepEqual(await everything(), before, "nor later");
 		assert.equal(await newest(), last, "nothing was recorded");
@@ -548,7 +591,11 @@ await check(async () => {
 			});
 			for (const { route, reason, person, org } of asks) {
 				await owner`UPDATE organization SET name='Acme' WHERE id='acme'`;
-				const ask = await change(route);
+				// She may have left, by the request before.
+				await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-carol', 'acme', 'carol', 'owner', now()) ON CONFLICT DO NOTHING`;
+				const at =
+					(person === "owner-user" && ownersOrg[nameOf(route)]) || "acme";
+				const ask = await change(route, at);
 				const removed = reason ?? "platform_owner_required";
 				const reasons = {
 					removed,
@@ -559,7 +606,7 @@ await check(async () => {
 				// Whoever changes an org waits for its own lock too.
 				const locks = new Set([
 					org,
-					...(route.path.includes("/:org") ? ["acme"] : []),
+					...(route.path.includes("/:org") ? [at] : []),
 				]);
 				for (const held of locks)
 					await losing(person, org, reasons, async (how, error, lose) => {

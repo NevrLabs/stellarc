@@ -126,8 +126,12 @@ const FIELDS: Record<string, Kept> = {
 	code_verifier: "code",
 };
 const handOutFields = (fields: Iterable<[string, unknown]>) => {
-	for (const [field, value] of fields)
+	for (const [field, value] of fields) {
 		if (Object.hasOwn(FIELDS, field)) handOut(FIELDS[field], value);
+		// An invitation's, which is told there alone.
+		if (field === "link")
+			handOut("token", new URL(String(value)).searchParams.get("token"));
+	}
 };
 /** A cookie's value, and what its signature is of. */
 const handOutCookies = (cookies: string[]) => {

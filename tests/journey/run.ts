@@ -59,13 +59,9 @@ const SHORTCUTS = {
 		"the Gateway's own console sign-in is not walked: it needs Zitadel, and gets addresses that don't exist",
 	],
 	"second-factor": [2, "there is no second factor"],
-	organization: [
-		3,
-		"an organization's first owner is made with SQL: there are no invitations",
-	],
 	invitation: [
 		4,
-		"people and their memberships are created with SQL, password included: there are no invitations and no mail, so no mail catcher either",
+		"people's accounts are created with SQL, password included: a link makes one for an organization's first owner only, until invitations are mailed, so no mail catcher either",
 	],
 	"web-app": [
 		6,
@@ -450,8 +446,11 @@ async function journey() {
 		return { id, password: secret(), context, page, cookie: "", bearer: "" };
 	};
 	const owner = await person("owner");
-	/** What the owner's own page at Stellarc Auth would send, if it had one. */
-	const manage = async (
+	/** The first owner of the organization, by the owner's invitation. */
+	const vera = await person("vera");
+	/** What someone's own page at Stellarc Auth would send, if it had one. */
+	const manageAs = async (
+		{ page }: Person,
 		method: string,
 		path: string,
 		body: unknown,
@@ -459,9 +458,8 @@ async function journey() {
 	) => {
 		shortcut("owner-pages");
 		// Two steps manage at once: going there again would end what the other asked.
-		if (owner.page.url() !== `${AUTH}/health`)
-			await owner.page.goto(`${AUTH}/health`);
-		const answer = await owner.page.evaluate(
+		if (page.url() !== `${AUTH}/health`) await page.goto(`${AUTH}/health`);
+		const answer = await page.evaluate(
 			async ([method, path, body, headers]) => {
 				const r = await fetch(path, {
 					method,
@@ -479,6 +477,30 @@ async function journey() {
 		);
 		assert(answer.ok, `${method} ${path}: ${answer.status} ${answer.text}`);
 		return JSON.parse(answer.text);
+	};
+	const manage = (
+		method: string,
+		path: string,
+		body: unknown,
+		condition?: Record<string, string>,
+	) => manageAs(owner, method, path, body, condition);
+	/** `by` makes a link, and whoever it is for opens it and types their password. */
+	const invite = async (
+		by: Person,
+		{ id, page, password }: Person,
+		role: string,
+		name?: string,
+	) => {
+		const { link } = await manageAs(by, "POST", `/v1/orgs/${ORG}/invitations`, {
+			email: email(id),
+			roles: [role],
+		});
+		secrets.add(new URL(link).searchParams.get("token") ?? "");
+		await page.goto(link);
+		if (name) await page.getByLabel("Your name").fill(name);
+		await page.getByLabel(/password/i).fill(password);
+		await page.getByRole("button", { name: "Accept" }).click();
+		await page.getByRole("heading", { name: "You are in" }).waitFor();
 	};
 	let auth!: postgres.Sql;
 	let ownerId = "";
@@ -643,10 +665,9 @@ async function journey() {
 
 	await step(3, async () => {
 		({ id: ORG } = await manage("POST", "/v1/orgs", { name: "Lantern Works" }));
-		shortcut("organization");
-		await auth`
-			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-			VALUES ('first-owner', ${ORG}, ${ownerId}, 'owner', now())`;
+		await invite(owner, vera, "owner", "Vera");
+		assert.equal(await submitPassword(vera), 303, "vera signs in");
+		await vera.page.waitForURL(`${APP}/health`);
 		await manage(
 			"PUT",
 			`/v1/orgs/${ORG}/ceiling`,
@@ -670,10 +691,8 @@ async function journey() {
 			await auth`
 				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
 				VALUES (${id}, ${id}, 'credential', ${id}, ${await hashPassword(password)}, now(), now())`;
-			await auth`
-				INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
-				VALUES (${id}, ${ORG}, ${id}, 'member', now())`;
 		}
+		for (const someone of people) await invite(vera, someone, "member");
 	});
 
 	await step(5, async () => {
@@ -687,7 +706,7 @@ async function journey() {
 			{ "if-none-match": "*" },
 		);
 		for (const { id } of people)
-			await manage("PATCH", `/v1/orgs/${ORG}/members/${id}/roles`, {
+			await manageAs(vera, "PATCH", `/v1/orgs/${ORG}/members/${id}/roles`, {
 				add: ["crew"],
 			});
 	});
@@ -808,7 +827,7 @@ async function journey() {
 	await Promise.all([
 		step(7, async () => {
 			const since = Date.now();
-			await manage("PATCH", `/v1/orgs/${ORG}/members/mira/roles`, {
+			await manageAs(vera, "PATCH", `/v1/orgs/${ORG}/members/mira/roles`, {
 				remove: ["crew"],
 			});
 			await cutOff(mira, since, 403, 403);
@@ -816,7 +835,7 @@ async function journey() {
 		step(8, async () => {
 			shortcut("deactivate");
 			const since = Date.now();
-			await manage("DELETE", `/v1/orgs/${ORG}/members/theo`, {});
+			await manageAs(vera, "DELETE", `/v1/orgs/${ORG}/members/theo`, {});
 			await auth`UPDATE "user" SET banned = true WHERE id = 'nadia'`;
 			await omar.page.goto(`${APP}/health`);
 			const ended = await omar.page.evaluate(() =>
