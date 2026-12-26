@@ -108,7 +108,7 @@ While it runs, the id has to be in every person's token (else 401
 and in every decision. Another id in one of the last two, or none, is 503
 `issuer_unavailable` and a failure for the breaker, and all saved answers and the
 Gateway's own token are dropped at once. `issuer instance changed` is logged once for
-each id until the next start, with both; `issuer instance missing` is an answer without
+each id until the next start (of the last 1,024), with both; `issuer instance missing` is an answer without
 one, which can also be the page of a proxy. A replacement that does not know the
 Gateway's client never says an id: it is as when stellarc-auth is down, and saved
 answers end within 60 seconds. There is no lasting state: once the bound one answers
@@ -133,8 +133,9 @@ with the next start of this version.
 version: a running one does not look again, and nothing stops it for you. Then run the
 owner migration with the new values and `GATEWAY_STELLARC_AUTH_REBIND=<instance>:<number>`,
 the row bound now, as the refusal without it says. It is good for that one change; any other
-value is refused before anything is written. Binding is the migration's last step, so one that
-failed has not changed it. The old row stays, and `issuer.rebind` is audited with both. A
+value is refused before anything is written, and so is a second migration while one runs. Binding
+is the migration's last step, so one that failed has not changed it. The owner's `search_path`
+has to be `public` alone, as the runtime role's. The old row stays, and `issuer.rebind` is audited with both. A
 backup from before the change brings the old binding back. **For now this is refused once someone from stellarc-auth has used
 this Gateway** (a `gw_principal` with `origin='stellarc-auth'`): their ids do not say which
 one they are from, so the same `sub` at another one would get their row (ADR 0018, *Open*).

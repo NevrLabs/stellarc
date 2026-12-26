@@ -30,9 +30,25 @@ const rebind = process.env[`${GATEWAY_PREFIX}_REBIND`];
 const role = process.env.GATEWAY_RUNTIME_ROLE;
 if (!role || !/^stellarc_gateway_runtime$/.test(role))
 	throw new Error("Exact candidate runtime role required");
-const sql = postgres(ownerUrl, { max: 2, onnotice: () => {} });
+const sql = postgres(ownerUrl, { max: 3, onnotice: () => {} });
 const pool = new Pool({ connectionString: ownerUrl, max: 2 });
 try {
+	// What the runtime requires too: in another schema the binding would be one
+	// that no Gateway reads.
+	const [{ schemas }] =
+		await sql`SELECT current_schemas(false)::text AS schemas`;
+	if (schemas !== "{public}")
+		throw new Error("The owner's search_path must be the schema public alone");
+	// One migration at a time, from before the first check to the end: the second
+	// would write before it finds out what the first has bound. Its own connection
+	// holds the lock until it is closed below.
+	const alone = await sql.reserve();
+	const [{ locked }] =
+		await alone`SELECT pg_try_advisory_lock(hashtext('stellarc-gateway:owner-migration')) AS locked`;
+	if (!locked)
+		throw new Error(
+			"Another owner migration runs on this database. This one has changed nothing",
+		);
 	if (stellarcAuth) await checkGatewayIssuer(sql, stellarcAuth, rebind);
 	// One transaction, and no queueing behind a long-held lock: the origin
 	// ALTER re-locks gw_principal, which every admission reads. On a lock it
@@ -125,6 +141,6 @@ try {
 		await bindGatewayIssuer(gatewayStore(sql), stellarcAuth, rebind);
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 } finally {
-	await sql.end();
+	await sql.end({ timeout: 5 });
 	await pool.end();
 }

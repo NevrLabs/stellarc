@@ -10,7 +10,10 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** An issuer that answers each question when told to. A key names its person:
  * `ann`, or `ann/2` for another key of hers. */
-function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
+function fixture(
+	options?: Parameters<typeof kernelIssuer>[2],
+	ownToken = async () => Response.json({ access_token: MACHINE }),
+) {
 	const held: { path: string; answer: (response?: Response) => void }[] = [];
 	const counts: Record<string, number> = {};
 	let hold = true;
@@ -26,7 +29,7 @@ function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 		async (input, init) => {
 			const path = new URL(String(input)).pathname;
 			const machine = String(init?.body).includes("client_credentials");
-			if (machine) return Response.json({ access_token: MACHINE });
+			if (machine) return ownToken();
 			counts[path] = (counts[path] ?? 0) + 1;
 			const { session, org } = path.startsWith("/v1/")
 				? JSON.parse(String(init?.body))
@@ -355,3 +358,27 @@ test("who is asked about again gets what is left of the four seconds, not four m
 		expect(ms).toBeLessThan(4600);
 	}
 }, 15000);
+
+test("nothing goes out with an own token when another issuer's arrives right behind it", async () => {
+	const arrived: ((response: Response) => void)[] = [];
+	const { read, counts, release } = fixture(
+		undefined,
+		() => new Promise((resolve) => arrived.push(resolve)),
+	);
+	release();
+	const own = (instance: string) =>
+		Response.json({
+			access_token: `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`,
+		});
+	const people = [read("ann"), read("bob")];
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	arrived[0](own(instance));
+	arrived[1](own(`inst_${"0b".repeat(16)}`));
+	await wait(20);
+	expect(counts[DECISION]).toBeUndefined();
+	// Ann's question goes out with a new one.
+	expect(arrived).toHaveLength(3);
+	arrived[2](own(instance));
+	expect(await Promise.all(people)).toEqual([200, 503]);
+});

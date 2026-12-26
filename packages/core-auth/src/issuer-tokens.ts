@@ -466,9 +466,7 @@ export function issuerTokens(
 		// nothing more: the keys would come from the same address.
 		fromPinned(instance);
 		withinBudget(deadline, signal);
-		// From before another installation answered: nothing goes out with it.
-		if (asOf !== changes) return machineToken(signal, deadline, spent);
-		if (typeof exp === "number") {
+		if (typeof exp === "number" && asOf === changes) {
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
 		}
@@ -489,7 +487,15 @@ export function issuerTokens(
 				? SESSION_REASONS
 				: USER_REASONS;
 		for (let attempt = 0; ; attempt++) {
-			const machine = await machineToken(signal, deadline, spent);
+			let machine: string;
+			let asOf: number;
+			// One from before another installation answered is not used. Asked here,
+			// right before it goes out: that answer can come while this one is
+			// handed over.
+			do {
+				asOf = changes;
+				machine = await machineToken(signal, deadline, spent);
+			} while (asOf !== changes);
 			let response: Response;
 			try {
 				response = await timedFetch(

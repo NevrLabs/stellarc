@@ -1182,7 +1182,7 @@ test.each([
 		(name) =>
 			[
 				`an issuer without ${name}`,
-				{ ...kernelIssuer, [name]: "" },
+				{ ...kernelIssuer, [name]: undefined },
 				"Invalid stellarc-auth issuer configuration",
 			] as const,
 	),
@@ -1327,6 +1327,8 @@ test("T18 production API is bound to the first Stellarc Auth it starts with", as
 	expect(await rows()).toEqual(both);
 	// Nor when the instance stays and only the audience changes.
 	const two = await bound();
+	// The tenth row is newer than the second, or the ninth.
+	await db.sql`ALTER TABLE stellarc.issuer_binding ALTER COLUMN seq RESTART WITH 10`;
 	const moved = (audience: string) =>
 		start({
 			...replaced,

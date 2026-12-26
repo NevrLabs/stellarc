@@ -15,6 +15,7 @@ import type { gatewayStore } from "./store";
  * The newest row is the pin, and no row is ever changed. */
 const PINNED = ["origin", "audience", "instance"] as const;
 type Pin = Pick<IssuerTokenConfig, (typeof PINNED)[number]>;
+/** `seq` is a bigint, which comes as text. Sorted as text, 9 is after 10. */
 type Row = Pin & { seq: string };
 
 export const GATEWAY_PREFIX = "GATEWAY_STELLARC_AUTH";
@@ -36,7 +37,7 @@ const pinned = async (
 	{ table }: Service,
 ): Promise<Row | undefined> => {
 	const [pin] = await sql<Row[]>`
-		SELECT seq::text,origin,audience,instance FROM ${sql(table)} ORDER BY seq DESC LIMIT 1`;
+		SELECT seq,origin,audience,instance FROM ${sql(table)} ORDER BY seq DESC LIMIT 1`;
 	return pin;
 };
 
@@ -88,7 +89,8 @@ const withoutPeople = async (sql: Sql | TransactionSql) => {
 		);
 };
 
-/** Refuses what `bindGatewayIssuer` would, before the owner migration writes. */
+/** Refuses what `bindGatewayIssuer` would, before the owner migration writes. Not
+ * for good: a Gateway that still runs can add a person after this. */
 export async function checkGatewayIssuer(
 	sql: Sql,
 	config: Pin,

@@ -405,7 +405,32 @@ await check(async () => {
 						assert.ok(why.includes(`owner migration with ${REBIND}=${now}`));
 						assert.ok(!why.includes(value), "not what the settings hold");
 					}
+				// Nor does it take a table of that name in another schema for it.
+				await store`CREATE SCHEMA beside`;
+				await store`ALTER DATABASE gateway SET search_path = beside, public`;
+				assert.match(await migration(five), /schema public alone/);
+				await store`ALTER DATABASE gateway RESET search_path`;
+				await store`DROP SCHEMA beside`;
 				assert.equal(await written(), before, "refused before it wrote");
+
+				// A second one while the first is under way. That one waits here for
+				// the lock of every admission, long after it began to write.
+				let first: Promise<string> | undefined;
+				await store.begin(async (tx) => {
+					await tx`SELECT pg_advisory_xact_lock(719324821)`;
+					first = migration(five);
+					for (;;) {
+						const [{ waits }] =
+							await store`SELECT count(*)::int AS waits FROM pg_locks WHERE locktype='advisory' AND NOT granted`;
+						if (waits) break;
+						await Bun.sleep(20);
+					}
+					const during = await written();
+					assert.notEqual(during, before, "the first had begun");
+					assert.match(await migration(five), /Another owner migration runs/);
+					assert.equal(await written(), during, "the second wrote nothing");
+				});
+				assert.equal(await first, "done");
 				assert.deepEqual(await pins(), [pin]);
 				assert.equal((await rebinds()).length, 0);
 			},
@@ -459,6 +484,8 @@ await check(async () => {
 
 				// Nor when the instance stays and only the audience changes.
 				const second = await bound();
+				// The tenth row is newer than the second, or the ninth.
+				await store`ALTER TABLE gw_issuer_binding ALTER COLUMN seq RESTART WITH 10`;
 				const moved = (audience: string) =>
 					migration({
 						...next,
