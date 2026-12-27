@@ -158,7 +158,7 @@ export const area: Area = {
 					}
 					// In the same window as the sign-in page, and one hash whether there is
 					// an account or not. Before the transaction, which holds locks.
-					const hash = await passwords(email, async () => {
+					const hash = await passwords(email, context, async () => {
 						const { password: hasher } = await issuer.auth.$context;
 						if (!account?.hash) return hasher.hash(password);
 						const right = await hasher.verify({ hash: account.hash, password });

@@ -76,6 +76,8 @@ export type Context = {
 	subject: string;
 	/** What was asked for, theirs or not. */
 	org: string;
+	/** A password was tried, within the limits for that (`passwordTries`). */
+	tried?: boolean;
 	/** A page that answers a refusal itself, once it is recorded. */
 	page?: (error: Refused) => Response | Promise<Response> | undefined;
 };

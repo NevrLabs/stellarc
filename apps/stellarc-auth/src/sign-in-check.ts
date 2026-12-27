@@ -9,12 +9,14 @@ import {
 	code,
 	create,
 	decision,
+	denials,
 	exchange,
 	expect,
 	failures,
 	json,
 	live,
 	machine,
+	minuteLater,
 	origin,
 	owner,
 	pass,
@@ -227,16 +229,24 @@ await check(async () => {
 			const known = await sent(() => attempt(rootEmail));
 			const unknown = await sent(() => attempt("stranger@identity.invalid"));
 			assert.ok(known.length > 3, `${known.length} statements`);
+			// One more or less would show in the time of the answer.
+			assert.equal(known.length, unknown.length);
 			// As many, of the same tables; Better Auth's own among them.
 			const tables = (statements: string[]) =>
 				statements.map((one) => /(?:from|into) "?(\w+)/i.exec(one)?.[1]).sort();
 			assert.deepEqual(tables(known), tables(unknown));
 			// One tag for one address, however it is typed. Nothing else that comes
 			// from the secret is like it.
-			await attempt("Stranger@Identity.invalid");
+			for (const typed of [
+				"Stranger@Identity.invalid",
+				"STRANGER@identity.invalid",
+			]) {
+				await minuteLater();
+				await attempt(typed);
+			}
 			const tags = (
 				await owner`
-				SELECT subject FROM auth_audit WHERE kind='signin.deny' AND subject LIKE 'email:%' ORDER BY id DESC LIMIT 3`
+				SELECT subject FROM auth_audit WHERE kind='signin.deny' AND subject LIKE 'email:%' ORDER BY id DESC LIMIT 2`
 			).map((row) => String(row.subject).slice(6));
 			assert.equal(new Set(tags).size, 1);
 			assert.match(tags[0], /^[0-9a-f]{32}$/);
@@ -251,21 +261,22 @@ await check(async () => {
 			assert.notEqual(emailTag(`${secret}.`, address), tags[0]);
 			// Nor does one too long to be tried, which no limit holds back.
 			const long = "x".repeat(129);
-			const asked = tables(await sent(() => attempt(rootEmail, long)));
-			assert.deepEqual(
-				asked,
-				tables(await sent(() => attempt("stranger@identity.invalid", long))),
-			);
+			const asks = async (email: string) => {
+				await minuteLater();
+				return tables(await sent(() => attempt(email, long)));
+			};
+			const asked = await asks(rootEmail);
+			assert.deepEqual(asked, await asks("stranger@identity.invalid"));
 			assert.ok(asked.includes("auth_audit") && !asked.includes("user"));
 		},
 	);
 
 	await scenario("sign-in-malformed-input-gets-the-page", async () => {
-		const invalidSubjects = () =>
-			rows(owner`
-				SELECT count(*)::int AS n FROM auth_audit
-				WHERE kind='signin.deny' AND subject='email:invalid'`);
-		const before = await invalidSubjects();
+		const refused = () =>
+			denials(
+				owner`kind='signin.deny' AND detail->>'reason'='invalid_credentials'`,
+			);
+		const before = await refused();
 		// A NUL cannot reach a text column, and an address over 254 bytes is
 		// no email: both are recorded as `email:invalid`, never as given.
 		const long = `${"a".repeat(60)}@${Array.from({ length: 4 }, () => "b".repeat(60)).join(".")}.invalid`;
@@ -286,7 +297,12 @@ await check(async () => {
 			assert.ok(html.includes('role="alert"'), "the page, with the alert");
 			assert.ok(html.includes(escaped(oauthQuery)), "the request is kept");
 		}
-		assert.equal(await invalidSubjects(), before + 5, "email:invalid subjects");
+		assert.equal(await refused(), before + 6, "each counts");
+		const kept = await owner`
+			SELECT DISTINCT subject FROM auth_audit WHERE kind='signin.deny' AND subject LIKE 'email:%'`;
+		assert.ok(kept.some((row) => row.subject === "email:invalid"));
+		for (const { subject } of kept)
+			assert.match(subject, /^email:(invalid|[0-9a-f]{32})$/);
 		assert.equal(await rootSessions(), 0);
 	});
 

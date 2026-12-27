@@ -20,6 +20,7 @@ import {
 	code,
 	cookie,
 	decision,
+	denials,
 	env,
 	expect,
 	form,
@@ -597,9 +598,9 @@ await check(async () => {
 		"a-bad-machine-token-takes-no-apps-place-and-is-always-a-401",
 		async () => {
 			const refusals = () =>
-				rows(owner`
-					SELECT count(*)::int AS n FROM auth_audit WHERE kind='decision.deny'
-						AND detail->>'reason'='client_credentials_token_required'`);
+				denials(
+					owner`kind='decision.deny' AND detail->>'reason'='client_credentials_token_required'`,
+				);
 			const flip = (token: string) =>
 				`${token.slice(0, -4)}${token.endsWith("AAAA") ? "BBBB" : "AAAA"}`;
 			const bad = [flip(gatewayToken), aliceToken, "x"];
@@ -610,15 +611,15 @@ await check(async () => {
 					"client_credentials_token_required",
 				);
 			assert.equal(await refusals(), before + 3, "each is recorded");
-			// While their refusals wait to be recorded they hold strangers'
-			// places, whatever client the token names.
+			// While the first refusal waits to be recorded, all of them hold
+			// strangers' places, whatever client the token names.
 			let forged: Promise<Response>[] = [];
 			await owner.begin(async (tx) => {
 				await tx`LOCK TABLE auth_audit IN SHARE ROW EXCLUSIVE MODE`;
 				forged = Array.from({ length: 40 }, () =>
 					decision(bad[0], aliceToken, "acme"),
 				);
-				assert.equal(await lockWaiters(4), 4);
+				assert.equal(await lockWaiters(1), 1);
 				assert.equal(await stranger(), 429);
 				await expect(
 					await askToken(asGateway.authorization, forMachine(gateway)),

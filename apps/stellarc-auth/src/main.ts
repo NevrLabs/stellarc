@@ -26,6 +26,7 @@ import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
 import { places } from "./places";
+import { refusals } from "./refusals";
 import { assertNoStrangers, assertRights } from "./rights";
 import { passwordTries, sessionSeconds } from "./sign-in";
 
@@ -42,6 +43,17 @@ const PUBLISHED = [
 	"/.well-known/oauth-authorization-server",
 	"/.well-known/openid-configuration",
 	"/api/auth/jwks",
+];
+
+/** What the token route may say is wrong (RFC 6749 section 5.2, RFC 8707). */
+const TOKEN_ERRORS = [
+	"invalid_request",
+	"invalid_client",
+	"invalid_grant",
+	"unauthorized_client",
+	"unsupported_grant_type",
+	"invalid_scope",
+	"invalid_target",
 ];
 
 /** The runtime connection must be a plain role: no createdb or createrole, no
@@ -278,6 +290,7 @@ export async function stellarcAuthApp(
 		throw error;
 	}
 
+	const refused = refusals(sql);
 	const refuse = ({ status, reason, detail }: Refused) => {
 		const refusal = Response.json(
 			{ error: reason, ...detail },
@@ -522,18 +535,45 @@ export async function stellarcAuthApp(
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;
 			if (error.status === 401 || error.status === 403)
-				try {
-					await apps.record(route.deny, context.actor, context.subject, {
-						reason: error.reason,
-						...(context.org ? { org: context.org } : {}),
-					});
-				} catch {
-					throw new Refused(503, "audit_unavailable");
-				}
+				await refused.record({
+					actor: context.actor,
+					kind: route.deny,
+					subject: context.subject,
+					reason: error.reason,
+					org: context.org || undefined,
+					at: route.path,
+					tried: context.tried,
+				});
 			const page = await context.page?.(error);
 			if (page) return page;
 			return refuse(error);
 		}
+	}
+
+	/** Records what Better Auth refuses at the token route, before it is answered:
+	 * which client and which standard error, never the words beside it. `client` is
+	 * who has shown its secret. */
+	async function tokenRefused(
+		answer: Response,
+		client: string | undefined,
+		request: Request,
+		form: string,
+	) {
+		const said = (await answer
+			.clone()
+			.json()
+			.catch(() => null)) as { error?: unknown } | null;
+		const named =
+			client ??
+			apps.registeredClient(request.headers.get("authorization"), form);
+		const subject = `client:${named ?? "unknown"}`;
+		await refused.record({
+			actor: client ? subject : "anonymous",
+			kind: "token.deny",
+			subject,
+			reason: TOKEN_ERRORS.find((error) => error === said?.error) ?? "other",
+			at: subject,
+		});
 	}
 
 	/** A published document. Everyone who asks meanwhile gets the same answer, so
@@ -616,11 +656,18 @@ export async function stellarcAuthApp(
 				// Better Auth reads a body without a limit, a GET's too. Only the
 				// token route needs one.
 				const body = isToken
-					? new Uint8Array(await bytes(request, FORM_LIMIT, FORM_MILLIS))
+					? await bytes(request, FORM_LIMIT, FORM_MILLIS)
 					: undefined;
-				return await issuer.handler(
-					new Request(request.url, { method, headers, body }),
+				const answer = await issuer.handler(
+					new Request(request.url, {
+						method,
+						headers,
+						body: body && new Uint8Array(body),
+					}),
 				);
+				if (body && [400, 401, 403].includes(answer.status))
+					await tokenRefused(answer, client, request, body.toString("utf8"));
+				return answer;
 			} finally {
 				release();
 			}
@@ -643,9 +690,11 @@ export async function stellarcAuthApp(
 		handler,
 		auth: issuer.auth,
 		apps,
+		refusals: refused,
 		async dispose() {
 			stopping = true;
 			await Promise.allSettled([...requests]);
+			await refused.close();
 			await close();
 			await pool.end();
 		},

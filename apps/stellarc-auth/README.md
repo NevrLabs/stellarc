@@ -20,6 +20,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
+| `src/refusals.ts` | The one place that records a 401 or 403: writes the first of a kind and counts the same ones after it (*Audit trail*) |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
 | `src/keys.ts` | An area without routes: the signing keys, and the proof at startup that the service can sign |
 | `src/rights.ts` | Who may do what in the database: a migration sets it and compares, every startup compares again (*Rights*) |
@@ -168,7 +169,8 @@ routes, goes in `src/issuer.ts`. A new kind of caller goes in `src/area.ts` and
 
 `main.ts` does the rest for every route, so a new one cannot forget it: an unknown
 path or method is 404, the caller is authenticated, a browser's change needs the
-exact `Origin`, a 401 or 403 is recorded before it is answered, and any other
+exact `Origin`, a 401 or 403 is recorded before it is answered (the same one again
+within a minute is counted: in a check, `minuteLater()` first), and any other
 failure is a 503. Two routes that could answer one request refuse to start.
 
 Run one check, or all of them:
@@ -319,9 +321,16 @@ membership and those permissions in one snapshot too.
 
 ## Audit trail
 
-A change and its audit row are one transaction. A 401 or 403 of a route under `/v1/`
-gets one of its own, before it is answered; not one for want of a place (*Limits*), nor
-what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes all of them.
+A change and its audit row are one transaction. A 401 or 403 of a route under `/v1/`, and a
+400, 401 or 403 of the token route, is recorded before it is answered (*Refusals* below); not one
+for want of a place (*Limits*), nor what Better Auth refuses elsewhere under `/api/auth/`.
+`audit()` in `src/audit.ts` writes all of them, but for `signin.ok`.
+
+**Every session that is made is a `signin.ok`**, with the session's id and its end (`expires_at`, in
+seconds), however somebody signed in. A trigger on `session` writes it at the commit, so there is
+never one without the other. When it can't be written, because somebody holds the newest number for
+more than 2 seconds for example, the answer to a sign-in is 503, without a cookie. Sessions from before
+the step `audit-sign-ins` have none.
 
 | Column | Holds |
 |---|---|
@@ -357,6 +366,34 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
   can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
   an agent of it at that moment, or when an app asked and the subject is. Otherwise it is
   `asked_org`, which `org_id` does not follow, or nothing if there is no such organization.
+
+### Refusals
+
+Anybody can be refused as often as they like, so not every refusal is a row.
+
+- **The first of a kind is written** before it is answered. If that fails, the answer is 503, also for
+  the same ones that came meanwhile and waited for it. **The same one again within a minute is only
+  counted.** Then one more row says how many there were: `reason`, `repeated` and `since`. So all
+  refusals are the rows without `repeated`, plus the sum of `repeated`.
+- **The same** is, for a person or an app: actor, kind, subject, reason and org. For a stranger: kind,
+  reason and the route, or at the token route the registered client that was named. What they can make up is not
+  looked at. When a count stands for several subjects its subject is `anonymous`, for several
+  reasons its reason is `various`, and for several orgs it names none.
+- **At most 1,000 are remembered, and 100 of one person or app.** Beyond that only who and which kind
+  count. So one person or app writes about 200 rows a minute at most, whatever ids they name, and
+  can't make what others are refused vague.
+- **A wrong password for an account is always a row.** The ten tries in 15 minutes bound that. One for an
+  address without an account is counted as a stranger's: there is no end of addresses. The same work is done for it, and
+  taken back, or the time of the answer would say which addresses have an account.
+- **Whose log a count is in** is decided when it is written, by the rule above. Who joins or leaves an
+  org within that minute can have the first row in its log and the count not, or the other way round.
+- **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
+  (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
+  client if it is registered, or `client:unknown`, also for the first second of a new one.
+- A count that can't be written goes on, and is tried again a minute later. Stopping writes what is left, for at
+  most 5 seconds, and logs how many it could not. All of this is in memory, per process: a
+  crash loses at most a minute of counts and never a first refusal. When the connection breaks just as
+  a count is committed, it is written twice.
 
 Every check ends with a look at all its audit rows. It fails on a kind that no area
 names, a malformed subject, a row that something was written after, and any address, name
@@ -440,7 +477,7 @@ admin routes.
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame, a script's request or a page loaded ahead, by `Sec-Fetch-Dest`, `Sec-Fetch-Mode` and `Sec-Purpose` when the browser sends them |
 | `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
 | `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
-| `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB |
+| `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB. A refusal is recorded as `token.deny` |
 | `GET /api/auth/oauth2/userinfo` | user access token |
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret, instance }` once |
 | `GET /v1/apps?limit=&after=` | platform owner → `{ apps, next }`, by app id: 50, or `limit` up to 100. `after` is the `next` of the page before; `null` at the end |
@@ -497,7 +534,7 @@ valid address of at most 254 bytes as typed (the HTML `type=email` grammar
 and Better Auth's own check; padding is refused, case is not), or a password over 128 characters, is 401 with the page again; a missing `oauth_query` or one whose
 signature does not verify is 400; a banned user is 403 `sign_in_refused`,
 also when the ban has expired (lifting it is a write to `user`, which the
-runtime role cannot make). Every 401 and 403 is recorded as `signin.deny`
+runtime role cannot make). A 401 or 403 is recorded as `signin.deny`
 against the account, or a tag (*Audit trail*). Whether there is an account or not, the answer
 and the number of queries are the same. Before the password hash, at most 4 sign-ins
 run at once and each email gets 10 attempts per sliding 15 minutes (at most
@@ -510,7 +547,7 @@ The decisions endpoint accepts a session key of the calling app (*App sessions*)
 or a user token issued to its own client and audience, with an unexpired live session and a user who is a
 member of the org and not banned. Permissions are computed at call time, so a
 ceiling or role change applies to the next call. Anything else is 401 or 403,
-and every refusal is recorded.
+and every refusal is recorded (*Audit trail*).
 
 Provisioned apps are first-party: the signed-in user is not asked to consent.
 An app can request only its own audience; another app's audience is
@@ -560,6 +597,11 @@ need:
   new secret counts as a stranger's for its first second. The cookie's signature is
   checked in memory too, so one of a session that has ended still counts here, and
   nowhere else.
+- **What is recorded has a bound too** (*Audit trail*, *Refusals*): a flood of one refusal is two rows a
+  minute. The counts are written one at a time, on one connection. A new address with a wrong password still costs the
+  database a row that it takes back, which its autovacuum clears away; the four hashes at once bound that.
+- A sign-in, a change and a first refusal wait for each other at the newest number of the audit trail, for 2 seconds
+  at most. Whoever holds it asks for no other connection or lock, so they can't wait in a ring.
 - A bad token on an app's route is a 401 even when there is no place, because that
   is what makes an app get a new one. It is recorded only when there is a place.
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together

@@ -7,6 +7,7 @@ import {
 	call,
 	check,
 	cookie,
+	denials,
 	during,
 	expect,
 	failures,
@@ -214,12 +215,12 @@ await check(async () => {
 				["bob", agentBob],
 				["alice", agentAlice],
 			] as const) {
-				const denials = () =>
-					rows(owner`
-						SELECT count(*)::int AS n FROM auth_audit
-						WHERE kind='manage.deny' AND actor=${`user:${who}`} AND coalesce(detail->>'org', detail->>'asked_org')='acme'
-							AND detail->>'reason'='platform_owner_required'`);
-				const denied = await denials();
+				const recorded = () =>
+					denials(
+						owner`kind='manage.deny' AND actor=${`user:${who}`} AND coalesce(detail->>'org', detail->>'asked_org')='acme'
+							AND detail->>'reason'='platform_owner_required'`,
+					);
+				const denied = await recorded();
 				const create = await createAgent(
 					"acme",
 					{ name: `by-${who}` },
@@ -250,7 +251,7 @@ await check(async () => {
 					`non-owner ${who} disable refused`,
 				);
 				assert.equal(
-					(await denials()) - denied,
+					(await recorded()) - denied,
 					3,
 					`non-owner ${who} denials recorded against the actor`,
 				);
@@ -1123,10 +1124,10 @@ await check(async () => {
 				200,
 			);
 			const denied = () =>
-				rows(owner`
-					SELECT count(*)::int AS n FROM auth_audit
-					WHERE kind='manage.deny' AND actor='user:owner-user' AND subject=${`agent:${runnerId}`}
-						AND detail->>'reason'='agent_disabled' AND detail->>'asked_org'='acme'`);
+				denials(
+					owner`kind='manage.deny' AND actor='user:owner-user' AND subject=${`agent:${runnerId}`}
+						AND detail->>'reason'='agent_disabled' AND detail->>'asked_org'='acme'`,
+				);
 			const before = await denied();
 			const after = await perms("acme", runnerId, agentOwner);
 			await expect(after, 403);

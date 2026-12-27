@@ -67,7 +67,8 @@ server stores nothing on disk.
 ### 2. Stellarc Auth answers for an app session
 
 These four routes need the App's machine token, take at most 64 KiB, and audit
-every 401 and 403 like the other `/v1` routes. The session key must belong to the
+every 401 and 403 like the other `/v1` routes: a repeat within a minute is counted in a
+later row. The session key must belong to the
 calling App.
 
 A platform owner turns them on per App, and only the server has them at first. The

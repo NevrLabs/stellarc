@@ -11,6 +11,7 @@ import {
 	expect,
 	live,
 	losing,
+	minuteLater,
 	orgLock,
 	origin,
 	owner,
@@ -206,6 +207,7 @@ await check(async () => {
 		what: string,
 	) {
 		const said = `${nameOf(route)}: ${what}`;
+		await minuteLater();
 		const before = await newest();
 		const got = await answer();
 		assert.deepEqual(
