@@ -30,8 +30,30 @@ const rebind = process.env[`${GATEWAY_PREFIX}_REBIND`];
 const role = process.env.GATEWAY_RUNTIME_ROLE;
 if (!role || !/^stellarc_gateway_runtime$/.test(role))
 	throw new Error("Exact candidate runtime role required");
-const sql = postgres(ownerUrl, { max: 3, onnotice: () => {} });
-const pool = new Pool({ connectionString: ownerUrl, max: 2 });
+// One migration at a time. It has two connections, each with a lock of its own that
+// lasts as long as the connection, and never gets another one: whatever it can still
+// write goes over a connection whose lock keeps the next migration out.
+let locked = false;
+const lost = () => {
+	if (!locked) return;
+	console.error(
+		"The migration lost a database connection, and its lock with it. It stopped halfway: run it again",
+	);
+	process.exit(1);
+};
+const sql = postgres(ownerUrl, {
+	max: 1,
+	max_lifetime: null,
+	onnotice: () => {},
+	onclose: lost,
+});
+const pool = new Pool({
+	connectionString: ownerUrl,
+	max: 1,
+	idleTimeoutMillis: 0,
+});
+const LOCK =
+	"SELECT pg_try_advisory_lock(hashtext('stellarc-gateway:owner-migration'), $1) AS locked";
 try {
 	// What the runtime requires too: in another schema the binding would be one
 	// that no Gateway reads.
@@ -39,13 +61,12 @@ try {
 		await sql`SELECT current_schemas(false)::text AS schemas`;
 	if (schemas !== "{public}")
 		throw new Error("The owner's search_path must be the schema public alone");
-	// One migration at a time, from before the first check to the end: the second
-	// would write before it finds out what the first has bound. Its own connection
-	// holds the lock until it is closed below.
-	const alone = await sql.reserve();
-	const [{ locked }] =
-		await alone`SELECT pg_try_advisory_lock(hashtext('stellarc-gateway:owner-migration')) AS locked`;
-	if (!locked)
+	// Before the first check: a second one would write before it finds out what the
+	// first has bound.
+	locked = (await sql.unsafe(LOCK, [1]))[0].locked;
+	const both = locked && (await pool.query(LOCK, [2])).rows[0].locked;
+	pool.on("connect", lost).on("error", lost);
+	if (!both)
 		throw new Error(
 			"Another owner migration runs on this database. This one has changed nothing",
 		);
@@ -141,6 +162,7 @@ try {
 		await bindGatewayIssuer(gatewayStore(sql), stellarcAuth, rebind);
 	console.log("MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 } finally {
+	locked = false;
 	await sql.end({ timeout: 5 });
 	await pool.end();
 }

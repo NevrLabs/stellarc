@@ -383,27 +383,76 @@ test("nothing goes out with an own token when another issuer's arrives right beh
 	expect(await Promise.all(people)).toEqual([200, 503]);
 });
 
+/** Everything asked about this person before now is asked again. */
+const signedOut = async (
+	{ issuer, held }: Pick<ReturnType<typeof fixture>, "issuer" | "held">,
+	person: string,
+) => {
+	const end = issuer.endSession({ key: `${person}/other`, subject: person });
+	await wait(20);
+	held.pop()?.answer();
+	expect(await end).toBe("all");
+};
+
 test("who has to wait in line to be asked about again gets no new four seconds either", async () => {
-	const { read, held } = fixture({
-		limits: { atOnce: 2, queued: 2, perPerson: 1 },
-	});
+	const issuer = fixture({ limits: { atOnce: 1, queued: 2, perPerson: 1 } });
+	const { read, held, counts } = issuer;
 	const began = performance.now();
-	const ann = read("ann");
-	const others = [read("bob"), read("cat"), read("dan")];
-	await wait(20);
-	const [first, second] = held.splice(0);
-	second.answer(another());
+	const [ann, dan] = [read("ann"), read("dan")];
 	await wait(2500);
-	expect(held).toHaveLength(1);
+	const [question] = held.splice(0);
+	await signedOut(issuer, "ann");
 	// Dan has the place now, and ann is behind him.
-	first.answer();
-	await wait(20);
-	expect(held).toHaveLength(2);
-	held[1].answer();
-	await wait(20);
-	expect(held).toHaveLength(3);
+	question.answer();
 	expect(await ann).toBe(503);
 	expect(performance.now() - began).toBeGreaterThan(3800);
 	expect(performance.now() - began).toBeLessThan(4600);
-	expect(await Promise.all(others)).toEqual([503, 503, 200]);
+	expect(held).toHaveLength(1);
+	held[0].answer();
+	expect(await dan).toBe(200);
+	await wait(20);
+	expect(counts[DECISION]).toBe(2);
+}, 15000);
+
+test("nor who is asked about again together with somebody who came later", async () => {
+	const issuer = fixture({ limits: { atOnce: 8, queued: 0, perPerson: 4 } });
+	const { read, held, counts } = issuer;
+	const who = () =>
+		issuer.issuer.person({ key: "ann", subject: "ann" }).then(
+			() => 200,
+			(error) => error.status,
+		);
+	const began = performance.now();
+	const first = [read("ann"), who()];
+	await wait(2500);
+	const [decision, person] = held.splice(0);
+	await signedOut(issuer, "ann");
+	// One is asked again before the later one comes, the other after.
+	decision.answer();
+	await wait(20);
+	const later = [read("ann"), who()];
+	await wait(20);
+	person.answer();
+	expect(await Promise.all(first)).toEqual([503, 503]);
+	expect(performance.now() - began).toBeGreaterThan(3800);
+	expect(performance.now() - began).toBeLessThan(4600);
+	// The later ones still have their time, on the same questions.
+	expect(held).toHaveLength(2);
+	for (const { answer } of held) answer();
+	expect(await Promise.all(later)).toEqual([200, 200]);
+	expect(counts[DECISION]).toBe(2);
+}, 15000);
+
+test("too little time left to be asked about again is not the issuer failing", async () => {
+	const issuer = fixture();
+	const { read, held, release } = issuer;
+	const names = ["ann", "bob", "cat"];
+	const people = names.map((name) => read(name));
+	await wait(2500);
+	const questions = held.splice(0);
+	for (const name of names) await signedOut(issuer, name);
+	for (const { answer } of questions) answer();
+	expect(await Promise.all(people)).toEqual([503, 503, 503]);
+	release();
+	expect(await read("dan")).toBe(200);
 }, 15000);

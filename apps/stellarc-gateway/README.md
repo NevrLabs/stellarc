@@ -133,9 +133,12 @@ with the next start of this version.
 version: a running one does not look again, and nothing stops it for you. Then run the
 owner migration with the new values and `GATEWAY_STELLARC_AUTH_REBIND=<instance>:<number>`,
 the row bound now, as the refusal without it says. It is good for that one change; any other
-value is refused before anything is written, and so is a second migration while one runs. Binding
-is the migration's last step, so one that failed has not changed it. The owner's `search_path`
-has to be `public` alone, as the runtime role's. The old row stays, and `issuer.rebind` is audited with both. A
+value is refused before anything is written, and so is a second migration while one runs. For that
+the migration holds a lock on each of its two connections, so its URL must not lead through a pooler
+that hands connections around. If it loses one it stops: run it again. Binding
+is the migration's last step, so one that failed has not changed it. The schemas that the owner's
+`search_path` comes down to have to be `public` alone, as the runtime role's: the usual
+`"$user", public` is fine as long as there is no schema with the owner's name. The old row stays, and `issuer.rebind` is audited with both. A
 backup from before the change brings the old binding back. **For now this is refused once someone from stellarc-auth has used
 this Gateway** (a `gw_principal` with `origin='stellarc-auth'`): their ids do not say which
 one they are from, so the same `sub` at another one would get their row (ADR 0018, *Open*).
@@ -168,7 +171,9 @@ Every issuer call must finish, body included, within 3 seconds, follows no
 redirect and may be at most 64 KiB; a larger reply is 503, and so is a JWKS
 document that is not a key set. One admission has 4 seconds in total across
 all of its calls, the retry below included, and nothing is sent once that
-budget is spent. The token and decision calls also end when the request
+budget is spent. When a question has to be asked again, because somebody signed out or
+another installation answered meanwhile, whoever waits on it still waits no longer than
+that. Giving up then says nothing about the issuer and doesn't count for the breaker. The token and decision calls also end when the request
 itself ends. (The JWKS fetch is shared by every caller waiting on it, so one
 request ending does not abort it; the bounds above cover it.) At most 4
 admissions wait on the issuer at once, half of the 8 request places; a fifth

@@ -433,6 +433,40 @@ await check(async () => {
 				assert.equal(await first, "done");
 				assert.deepEqual(await pins(), [pin]);
 				assert.equal((await rebinds()).length, 0);
+
+				// One that loses either of its connections stops, and whichever is left
+				// keeps the next one out.
+				for (const which of [1, 2]) {
+					await store.begin(async (tx) => {
+						await tx`SELECT pg_advisory_xact_lock(719324821)`;
+						first = migration(five);
+						for (;;) {
+							const [{ waits }] =
+								await store`SELECT count(*)::int AS waits FROM pg_locks WHERE locktype='advisory' AND NOT granted`;
+							if (waits) break;
+							await Bun.sleep(20);
+						}
+						const cut = await store`
+							SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted
+								AND objsubid=2 AND classid=hashtext('stellarc-gateway:owner-migration')::oid AND objid=${which}`;
+						assert.equal(cut.length, 1, `connection ${which}`);
+						assert.match(await first, /lost a database connection/);
+					});
+					for (;;) {
+						const left =
+							await store`SELECT 1 FROM pg_locks WHERE locktype='advisory'`;
+						if (!left.length) break;
+						await Bun.sleep(20);
+					}
+					const during = await written();
+					await store.begin(async (tx) => {
+						await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-gateway:owner-migration'), ${which}::int)`;
+						assert.match(await migration(five), /Another owner migration runs/);
+					});
+					assert.equal(await written(), during, "refused before it wrote");
+				}
+				assert.equal(await migration(five), "done");
+				assert.deepEqual(await pins(), [pin]);
 			},
 			60_000,
 		);

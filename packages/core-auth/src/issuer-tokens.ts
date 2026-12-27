@@ -712,7 +712,7 @@ export function issuerTokens(
 	type Refused = Refusal & { remember?: "org" | "token" };
 	type Outcome = { decision: Decision } | Refused;
 	type Flight<T> = {
-		/** `askAgain` is until when: all of it together is one budget. */
+		/** `askAgain` is until when whoever waited may go on waiting. */
 		outcome: Promise<T | Refused | { askAgain: number }>;
 		join: () => () => void;
 		subject: string;
@@ -863,6 +863,14 @@ export function issuerTokens(
 				}
 			},
 		);
+	/** Who is asked about again keeps the end of the first question. The new one
+	 * has the usual time: others may wait on it, and too little time left says
+	 * nothing about the issuer. */
+	const noLaterThan = (deadline: number, signal?: AbortSignal) =>
+		AbortSignal.any([
+			AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+			...(signal ? [signal] : []),
+		]);
 	/** Waits for the shared call. A caller that ends its request stops
 	 * waiting at once; the call goes on for anyone still waiting on it. */
 	const waitFor = async <T>(shared: Flight<T>, signal?: AbortSignal) => {
@@ -930,8 +938,8 @@ export function issuerTokens(
 				org,
 				subject,
 				sid,
-				outcome.askAgain,
-				signal,
+				Date.now() + BUDGET_MS,
+				noLaterThan(outcome.askAgain, signal),
 			);
 		if ("refused" in outcome)
 			throw outcome.remember === "org" ? decisionDenied() : over();
@@ -1139,10 +1147,10 @@ export function issuerTokens(
 			session: BrowserSession,
 			signal?: AbortSignal,
 		): Promise<Person> {
-			let deadline = Date.now() + BUDGET_MS;
+			let until = signal;
 			for (;;) {
 				if (ended.has(session.key)) throw invalid();
-				if (signal?.aborted) throw unavailable();
+				if (until?.aborted) throw unavailable();
 				// Tabs that open together ask together: one call for all of them.
 				const outcome = await waitFor(
 					share(
@@ -1150,16 +1158,16 @@ export function issuerTokens(
 						JSON.stringify([session.key, session.subject]),
 						session.subject,
 						session.key,
-						deadline,
+						Date.now() + BUDGET_MS,
 						(...call) => livePerson(session, ...call),
 					),
-					signal,
+					until,
 				).catch((error: unknown) => {
 					throw error instanceof Denied ? error : unavailable();
 				});
 				if ("refused" in outcome) throw invalid();
 				if ("person" in outcome) return outcome.person;
-				deadline = outcome.askAgain;
+				until = noLaterThan(outcome.askAgain, until);
 			}
 		},
 		/** A sign-in's code, traded for a session key. The access token in
