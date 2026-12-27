@@ -101,10 +101,12 @@ function ownList(client: Client, app: string) {
  * would be granted it without anyone deciding that. The foreign keys refuse it
  * too, without saying which.
  *
- * Whoever deletes a permission locks its row `FOR UPDATE`, in this order. Then
- * either they came first and it is not found, or they wait for this commit and
- * see the grant. An app that sends its list waits for neither. After the org's
- * lock, and before a row that names a permission is touched. */
+ * Whoever deletes a permission locks its app's row, so that no list comes
+ * between, and then its own `FOR UPDATE`, in this order. Then either they came
+ * first and it is not found, or they wait for this commit and see the grant. An
+ * app that sends its list and a grant don't wait for each other. After the org's
+ * lock, and before a row that names a permission is touched: whoever deletes one
+ * takes those rows last. */
 export const requireRegistered = Effect.fnUntraced(function* (
 	sql: Sql,
 	list: readonly string[],

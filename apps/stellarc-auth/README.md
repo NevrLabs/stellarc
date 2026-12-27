@@ -150,8 +150,8 @@ the second question and the commit still gets that one change: it counts as made
    each other, but do for whoever changes the platform org itself,
 2. the org that is changed (`lockOrg`). For the platform org that is the lock of 1, taken
    once and alone: two that shared it first would wait for each other,
-3. an app's row: `FOR NO KEY UPDATE` for its list, so that opening an app session does not
-   wait for it,
+3. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
+   permissions. Opening an app session does not wait for that,
 4. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
    deletes one,
 5. an agent's row,

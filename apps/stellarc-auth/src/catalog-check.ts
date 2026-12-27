@@ -545,7 +545,13 @@ await check(async () => {
 						detail,
 						code,
 					})),
-				(tx) => tx`DELETE FROM auth_permission WHERE permission = ${brief}`,
+				async (tx) => {
+					// Who deletes one takes what names it next, so whoever waits for the
+					// permission may hold none of that yet.
+					await tx`SELECT 1 FROM auth_org_ceiling WHERE org_id = 'acme' FOR UPDATE NOWAIT`;
+					await tx`SELECT 1 FROM auth_role_grant WHERE org_id = 'acme' FOR UPDATE NOWAIT`;
+					await tx`DELETE FROM auth_permission WHERE permission = ${brief}`;
+				},
 			);
 			assert.deepEqual(answer, {
 				reason: "unknown_permission",

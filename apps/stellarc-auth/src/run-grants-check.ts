@@ -473,7 +473,7 @@ await check(async () => {
 		await owner`DELETE FROM auth_role_grant WHERE permission=${statusOp}`;
 		await owner`DELETE FROM auth_org_ceiling WHERE permission=${statusOp}`;
 		await owner`DELETE FROM auth_permission WHERE permission=${statusOp}`;
-		await both("human", "catalog");
+		await both("human", "taken from the catalog, and its grants with it");
 		await owner`INSERT INTO auth_permission VALUES ('gateway',${statusOp})`;
 		await both("human", "listed again");
 		await bound([delegate, statusOp]);
