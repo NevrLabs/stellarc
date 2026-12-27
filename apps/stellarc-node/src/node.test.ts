@@ -295,19 +295,19 @@ describe("which request an answer belongs to", () => {
 		expect(told).toEqual(["no", "no"]);
 	});
 
-	for (const [status, answer] of [
-		[409, "no"],
-		[502, "yes"],
+	for (const [earlier, status, answer] of [
+		[500, 409, "no"],
+		[500, 502, "yes"],
+		[409, 502, "no"],
 	] as const)
-		test(`a grant whose transcript gets a ${status} is answered with "${answer}"`, async () => {
+		test(`a grant whose transcript gets a ${status} after a ${earlier} is answered with "${answer}"`, async () => {
 			let asked = 0;
 			const { told } = await askTwice({
 				onPermissionRequest: async () => {
 					asked++;
 				},
 				onItems: async (batch) => {
-					// An earlier upload that failed says nothing about this one.
-					if (says(batch, "pending")) throw new PlaneError(500, "");
+					if (says(batch, "pending")) throw new PlaneError(earlier, "");
 					if (says(batch, "granted")) throw new PlaneError(status, "");
 				},
 				heartbeat: async (waiting) => {

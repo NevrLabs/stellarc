@@ -568,9 +568,14 @@ export async function runTask(
 	let flushing = Promise.resolve();
 	const flush = (final = false) => {
 		const items = folder.take(final);
-		// One upload at a time; one that failed does not stop the next.
+		// One upload at a time. One that failed does not stop the next, unless
+		// it failed because the task is lost: that stays true.
 		if (items.length)
-			flushing = flushing.catch(() => {}).then(() => hooks.onItems(items));
+			flushing = flushing
+				.catch((e) => {
+					if (taskIsLost(e)) throw e;
+				})
+				.then(() => hooks.onItems(items));
 		return flushing;
 	};
 	let sessionId: string | undefined;
