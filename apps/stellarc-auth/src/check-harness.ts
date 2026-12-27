@@ -51,6 +51,7 @@ export type Client = {
 	audience: string;
 	client_id: string;
 	client_secret: string;
+	instance: string;
 };
 export type Issuer = ReturnType<typeof stellarcIssuer>;
 export type App = Awaited<ReturnType<typeof stellarcAuthApp>>;
@@ -825,10 +826,10 @@ async function printWaiting() {
 export const aliceRole = (role: string) =>
 	owner`UPDATE member SET role=${role} WHERE "userId"='alice' AND "organizationId"='acme'`;
 
-/** The runtime role, with no grant yet. */
-export const createRuntimeRole = () =>
+/** The runtime role, with no grant yet, or another one with its password. */
+export const createRuntimeRole = (name = roleName) =>
 	owner.unsafe(
-		`CREATE ROLE "${roleName}" LOGIN PASSWORD '${rolePassword.replaceAll("'", "''")}'`,
+		`CREATE ROLE "${name}" LOGIN PASSWORD '${rolePassword.replaceAll("'", "''")}'`,
 	);
 export const migrate = () =>
 	migrateAuth({

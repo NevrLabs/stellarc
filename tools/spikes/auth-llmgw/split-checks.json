@@ -37,7 +37,8 @@
     { "id": "observability", "path": "apps/stellarc-gateway/src/observability-check.ts", "freshPostgresCluster": true },
     { "id": "messages", "path": "apps/stellarc-gateway/src/messages-check.ts", "freshPostgresCluster": true },
     { "id": "provider-adapter", "path": "apps/stellarc-gateway/src/provider-adapter-check.ts", "freshPostgresCluster": true },
-    { "id": "gateway-issuer-tokens", "path": "apps/stellarc-gateway/src/issuer-token-check.ts", "freshPostgresCluster": true }
+    { "id": "gateway-issuer-tokens", "path": "apps/stellarc-gateway/src/issuer-token-check.ts", "freshPostgresCluster": true },
+    { "id": "gateway-issuer-binding", "path": "apps/stellarc-gateway/src/issuer-binding-check.ts", "freshPostgresCluster": true }
   ],
   "executionConstraints": [
     "Wait for supervisor acceptance of builder headroom; serialize heavy gates",

@@ -493,7 +493,7 @@ test("T06 migration exports its applied version through the caller trace", async
 		);
 		expect(applied).toHaveLength(1);
 		expect(applied[0].attributes["stellarc.migration.version"]).toBe(
-			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry",
+			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry,0011_issuer_binding",
 		);
 		expect(applied[0].spanContext().traceId).toBe(
 			spans.find((span) => span.name === "migration.caller")?.spanContext()
@@ -1028,6 +1028,7 @@ const kernelIssuer = {
 	KERNEL_STELLARC_AUTH_AUDIENCE: "https://kernel.invalid",
 	KERNEL_STELLARC_AUTH_CLIENT_ID: "client",
 	KERNEL_STELLARC_AUTH_CLIENT_SECRET: "secret",
+	KERNEL_STELLARC_AUTH_INSTANCE: `inst_${"0a".repeat(16)}`,
 };
 test.each([
 	["without an issuer", {}, 403],
@@ -1176,9 +1177,15 @@ test("T18 production API lets no other origin read an answer to the browser sess
 	}
 }, 90000);
 
-const { KERNEL_STELLARC_AUTH_CLIENT_SECRET: _, ...partial } = kernelIssuer;
 test.each([
-	["half an issuer", partial, "Invalid stellarc-auth issuer configuration"],
+	...Object.keys(kernelIssuer).map(
+		(name) =>
+			[
+				`an issuer without ${name}`,
+				{ ...kernelIssuer, [name]: undefined },
+				"Invalid stellarc-auth issuer configuration",
+			] as const,
+	),
 	[
 		"a browser origin and no issuer",
 		{ KERNEL_ORIGIN: "https://kernel.invalid" },
@@ -1208,6 +1215,170 @@ test.each([
 		expect(await new Response(child.stderr).text()).toContain(why);
 	},
 );
+
+test("T18 production API is bound to the first Stellarc Auth it starts with", async () => {
+	const { disposablePostgres } = await import("../helpers/postgres");
+	const { bindServerIssuer } = await import(
+		"../../packages/core-auth/src/issuer-binding"
+	);
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	/** "up", or why it did not start. */
+	const start = async (env: Record<string, string>) => {
+		const portProbe = Bun.serve({ port: 0, fetch: () => new Response() });
+		const port = portProbe.port;
+		portProbe.stop(true);
+		const child = Bun.spawn(
+			[process.execPath, "apps/stellarc-api/src/main.ts"],
+			{
+				env: {
+					...process.env,
+					...env,
+					STELLARC_KANEO: "off",
+					PORT: String(port),
+					DATABASE_URL: `postgresql://stellarc_owner@localhost/postgres?host=${encodeURIComponent(db.sql.options.host[0])}`,
+				},
+				stdout: "ignore",
+				stderr: "pipe",
+			},
+		);
+		try {
+			while (child.exitCode === null) {
+				const up = await fetch(`http://localhost:${port}/health`).then(
+					(r) => r.ok,
+					() => false,
+				);
+				if (up) return "up";
+				await Bun.sleep(50);
+			}
+			return await new Response(child.stderr).text();
+		} finally {
+			child.kill("SIGKILL");
+			await child.exited;
+		}
+	};
+	const rows = async () =>
+		(
+			await db.sql`SELECT origin,audience,instance FROM stellarc.issuer_binding ORDER BY seq`
+		).map((row) => ({ ...row }));
+	const first = {
+		origin: kernelIssuer.KERNEL_STELLARC_AUTH_ORIGIN,
+		audience: kernelIssuer.KERNEL_STELLARC_AUTH_AUDIENCE,
+		instance: kernelIssuer.KERNEL_STELLARC_AUTH_INSTANCE,
+	};
+	const other = `inst_${"0b".repeat(16)}`;
+	const rebind = "KERNEL_STELLARC_AUTH_REBIND";
+	/** What it has to be now. */
+	const bound = async () => {
+		const [row] =
+			await db.sql`SELECT instance,seq FROM stellarc.issuer_binding ORDER BY seq DESC LIMIT 1`;
+		return `${row.instance}:${row.seq}`;
+	};
+
+	expect(await start({})).toBe("up");
+	expect(await rows()).toEqual([]);
+	expect(await start(kernelIssuer)).toBe("up");
+	expect(await rows()).toEqual([first]);
+	expect(
+		await start({
+			...kernelIssuer,
+			KERNEL_STELLARC_AUTH_CLIENT_ID: "client2",
+			KERNEL_STELLARC_AUTH_CLIENT_SECRET: "secret2",
+		}),
+	).toBe("up");
+	const names = ["ORIGIN", "AUDIENCE", "INSTANCE"] as const;
+	const one = await bound();
+	for (const [name, value] of [
+		["ORIGIN", "https://auth2.invalid"],
+		["AUDIENCE", "https://kernel2.invalid"],
+		["INSTANCE", other],
+	] as const)
+		for (const told of [{}, { [rebind]: first.instance }] as Record<
+			string,
+			string
+		>[]) {
+			const why = await start({
+				...kernelIssuer,
+				...told,
+				[`KERNEL_STELLARC_AUTH_${name}`]: value,
+			});
+			expect(why).toContain("bound to another Stellarc Auth");
+			for (const each of names)
+				expect(why.includes(`KERNEL_STELLARC_AUTH_${each} (bound:`)).toBe(
+					each === name,
+				);
+			expect(why).toContain(`${rebind}=${one}`);
+			expect(why).not.toContain(value);
+		}
+	expect(await rows()).toEqual([first]);
+	// Nobody is asked for anything without the five.
+	expect(await start({})).toBe("up");
+
+	const replaced = { ...kernelIssuer, KERNEL_STELLARC_AUTH_INSTANCE: other };
+	const both = [first, { ...first, instance: other }];
+	// Left set, it does nothing the second time, and never leads back.
+	for (let i = 0; i < 2; i++) {
+		expect(await start({ ...replaced, [rebind]: one })).toBe("up");
+		expect(await rows()).toEqual(both);
+	}
+	expect(await start({ ...kernelIssuer, [rebind]: one })).toContain(
+		"bound to another Stellarc Auth",
+	);
+	expect(await rows()).toEqual(both);
+	// Nor when the instance stays and only the audience changes.
+	const two = await bound();
+	// The tenth row is newer than the second, or the ninth.
+	await db.sql`ALTER TABLE stellarc.issuer_binding ALTER COLUMN seq RESTART WITH 10`;
+	const moved = (audience: string) =>
+		start({
+			...replaced,
+			KERNEL_STELLARC_AUTH_AUDIENCE: audience,
+			[rebind]: two,
+		});
+	expect(await moved("https://moved.invalid")).toBe("up");
+	expect(await moved("https://again.invalid")).toContain(
+		"bound to another Stellarc Auth",
+	);
+	expect(await rows()).toHaveLength(3);
+
+	// Two that start at once with different settings.
+	await db.sql`DELETE FROM stellarc.issuer_binding`;
+	const starts = await Promise.all([start(kernelIssuer), start(replaced)]);
+	expect(starts.filter((how) => how === "up")).toHaveLength(1);
+	expect(await rows()).toHaveLength(1);
+	// And at the very same moment: both wait for the table.
+	await db.sql`DELETE FROM stellarc.issuer_binding`;
+	const pool = (await import("postgres")).default({
+		host: db.sql.options.host[0],
+		username: "stellarc_owner",
+		database: "postgres",
+		max: 2,
+		connection: { search_path: "stellarc" },
+	});
+	let racing: Promise<PromiseSettledResult<unknown>[]> | undefined;
+	try {
+		await db.sql.begin(async (tx) => {
+			await tx`LOCK TABLE stellarc.issuer_binding IN SHARE MODE`;
+			racing = Promise.allSettled(
+				both.map((pin) => bindServerIssuer(pool, pin, undefined)),
+			);
+			await expect
+				.poll(async () => {
+					const [row] =
+						await db.sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`;
+					return row.n;
+				})
+				.toBe(2);
+		});
+		expect((await racing)?.map((one) => one.status).sort()).toEqual([
+			"fulfilled",
+			"rejected",
+		]);
+		expect(await rows()).toHaveLength(1);
+	} finally {
+		await pool.end();
+	}
+}, 120000);
 
 test("T12 an expired snapshot is dropped when the next one is taken", async () => {
 	const { disposablePostgres } = await import("../helpers/postgres");
@@ -2306,7 +2477,7 @@ test("T06 migrations serialize, repeat safely, and reject checksum drift", async
 	resources.push(db.close);
 	await Promise.all([migrate(db.sql), migrate(db.sql)]);
 	expect((await db.sql`SELECT version FROM stellarc_migration`).length).toBe(
-		10,
+		11,
 	);
 	await db.sql`UPDATE stellarc_migration SET checksum='invalid'`;
 	await expect(migrate(db.sql)).rejects.toThrow("Migration checksum mismatch");

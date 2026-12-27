@@ -467,6 +467,7 @@ await check(async () => {
 				audience: gateway.audience,
 				clientId: gateway.client_id,
 				clientSecret: gateway.client_secret,
+				instance: gateway.instance,
 			},
 			async (input, init) => {
 				asked.push(new URL(String(input)).pathname);

@@ -17,6 +17,10 @@ import {
 	staticOperatorAuth,
 } from "../../../packages/agents/src/index";
 import { appsHttp, installApps } from "../../../packages/apps/src/index";
+import {
+	bindServerIssuer,
+	SERVER_PREFIX,
+} from "../../../packages/core-auth/src/issuer-binding";
 import { issuerConfig } from "../../../packages/core-auth/src/issuer-tokens";
 import { SqlLive } from "../../../packages/db/src/index";
 import { migrate } from "../../../packages/db/src/migrate";
@@ -95,18 +99,17 @@ const withoutSocketParam = (url: string) => {
 	}
 };
 
-/** With the four `KERNEL_STELLARC_AUTH_*` variables the kernel takes Stellarc
- * Auth's tokens; with none it refuses every domain request; with some it does
- * not start. With `KERNEL_ORIGIN` too, people can sign in from a browser at
- * that address. */
+const stellarcAuth = () => issuerConfig(process.env, SERVER_PREFIX, KERNEL_APP);
+
+/** With the five `KERNEL_STELLARC_AUTH_*` variables the kernel takes the tokens
+ * of that one Stellarc Auth, which its database is bound to from the first start
+ * on (`issuer-binding.ts`); with none it refuses every domain request; with some
+ * it does not start. With `KERNEL_ORIGIN` too, people can sign in from a browser
+ * at that address. */
 const AuthzConfigured = Layer.unwrap(
 	Effect.try({
 		try: () => {
-			const config = issuerConfig(
-				process.env,
-				"KERNEL_STELLARC_AUTH",
-				KERNEL_APP,
-			);
+			const config = stellarcAuth();
 			const origin = browserOrigin(process.env.KERNEL_ORIGIN);
 			if (!config) {
 				if (origin)
@@ -157,6 +160,14 @@ export const api = Effect.gen(function* () {
 				`migration failed: ${cause instanceof Error ? cause.message : String(cause)}`,
 			),
 	}).pipe(Effect.withSpan("stellarc.migrate"));
+	const issuer = stellarcAuth();
+	if (issuer)
+		yield* Effect.tryPromise({
+			try: () =>
+				bindServerIssuer(sql, issuer, process.env[`${SERVER_PREFIX}_REBIND`]),
+			catch: (cause) =>
+				cause instanceof Error ? cause : new Error(String(cause)),
+		});
 	yield* Effect.tryPromise({
 		try: () => installApps(sql),
 		catch: (cause) =>
