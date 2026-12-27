@@ -55,6 +55,7 @@ const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 export const gatewaySchema = `
 CREATE TABLE IF NOT EXISTS gw_installation(id uuid PRIMARY KEY);
 INSERT INTO gw_installation SELECT gen_random_uuid() WHERE NOT EXISTS(SELECT 1 FROM gw_installation);
+CREATE TABLE IF NOT EXISTS gw_issuer_binding(seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,origin text NOT NULL,audience text NOT NULL,instance text NOT NULL,bound_at timestamptz NOT NULL DEFAULT clock_timestamp());
 CREATE TABLE IF NOT EXISTS gw_principal(id text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('human','agent')),org text NOT NULL,subject text UNIQUE,enabled boolean NOT NULL DEFAULT true,permissions jsonb NOT NULL,origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth')));
 ALTER TABLE gw_principal ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'local' CHECK(origin IN ('local','stellarc-auth'));
 ALTER TABLE gw_principal DROP CONSTRAINT IF EXISTS gw_principal_issuer_human;

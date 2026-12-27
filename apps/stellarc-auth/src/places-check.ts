@@ -948,12 +948,14 @@ await check(async () => {
 					);
 				}
 
+				const [{ id: instance }] = await owner`SELECT id FROM auth_instance`;
 				const as = (client: Client, app: string): IssuerTokenConfig => ({
 					app,
 					origin,
 					audience: client.audience,
 					clientId: client.client_id,
 					clientSecret: client.client_secret,
+					instance,
 				});
 				// The Gateway's own client and the server's, with nothing cached.
 				const cold = async (i: number) => {

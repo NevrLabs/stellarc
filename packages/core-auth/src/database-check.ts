@@ -24,7 +24,7 @@ const runtime = postgres(runtimeDsn, {
 });
 try {
 	await bindIdentity(owner, "https://issuer.invalid", "fixture", true);
-	await owner`GRANT SELECT ON gw_identity_binding TO gateway_runtime`;
+	await owner`GRANT SELECT ON gw_identity_binding,gw_issuer_binding TO gateway_runtime`;
 	await bindIdentity(runtime, "https://issuer.invalid", "fixture");
 	await assert.rejects(
 		bindIdentity(runtime, "https://foreign.invalid", "fixture"),
@@ -40,7 +40,11 @@ try {
 	);
 	console.log("PASS immutable-installation-issuer-client-binding");
 	await assertRuntimeDatabase(runtime);
-	for (const table of ["gw_identity_binding", "gw_installation"] as const) {
+	for (const table of [
+		"gw_identity_binding",
+		"gw_issuer_binding",
+		"gw_installation",
+	] as const) {
 		for (const permission of [
 			"INSERT",
 			"UPDATE",
@@ -61,6 +65,14 @@ try {
 			}
 		}
 	}
+	// One column is enough to put another Stellarc Auth there.
+	await owner`GRANT UPDATE (instance) ON gw_issuer_binding TO gateway_runtime`;
+	try {
+		await assert.rejects(assertRuntimeDatabase(runtime));
+	} finally {
+		await owner`REVOKE UPDATE (instance) ON gw_issuer_binding FROM gateway_runtime`;
+	}
+	await assertRuntimeDatabase(runtime);
 	console.log(
 		"PASS immutable-identity-and-installation-effective-mutation-denied",
 	);

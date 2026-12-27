@@ -4,12 +4,16 @@ import { kernelIssuer } from "../../packages/domain/src/authz";
 const ORIGIN = "https://auth.test";
 const part = (value: object) =>
 	Buffer.from(JSON.stringify(value)).toString("base64url");
-const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600 })}.x`;
+const instance = `inst_${"0a".repeat(16)}`;
+const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** An issuer that answers each question when told to. A key names its person:
  * `ann`, or `ann/2` for another key of hers. */
-function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
+function fixture(
+	options?: Parameters<typeof kernelIssuer>[2],
+	ownToken = async () => Response.json({ access_token: MACHINE }),
+) {
 	const held: { path: string; answer: (response?: Response) => void }[] = [];
 	const counts: Record<string, number> = {};
 	let hold = true;
@@ -20,11 +24,12 @@ function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 			audience: "https://kernel.test",
 			clientId: "client",
 			clientSecret: "secret",
+			instance,
 		},
 		async (input, init) => {
 			const path = new URL(String(input)).pathname;
 			const machine = String(init?.body).includes("client_credentials");
-			if (machine) return Response.json({ access_token: MACHINE });
+			if (machine) return ownToken();
 			counts[path] = (counts[path] ?? 0) + 1;
 			const { session, org } = path.startsWith("/v1/")
 				? JSON.parse(String(init?.body))
@@ -43,6 +48,7 @@ function fixture(options?: Parameters<typeof kernelIssuer>[2]) {
 								org,
 								permissions: ["kernel:shape:read"],
 								expires_at: Math.floor(Date.now() / 1000) + 600,
+								instance,
 							});
 			if (!hold) return usual();
 			const { promise, resolve, reject } = Promise.withResolvers<Response>();
@@ -281,3 +287,202 @@ test("a closed tab gives back its place in the line", async () => {
 	expect(await Promise.all(reads)).toEqual([200, 200]);
 	await Promise.all(others);
 });
+
+/** What another installation at the address says. */
+const another = () => Response.json({ instance: `inst_${"0b".repeat(16)}` });
+
+test("a late answer from before another issuer's is no sign that the right one is back", async () => {
+	const { read, held, counts, release } = fixture();
+	const people = Array.from({ length: 4 }, (_, i) => read(`p${i}`));
+	await wait(20);
+	const [first, second, late, third] = held.splice(0);
+	first.answer(another());
+	second.answer(another());
+	await wait(20);
+	late.answer();
+	await wait(20);
+	third.answer(another());
+	await wait(20);
+	// Three in a row, so nobody is asked for now.
+	const before = counts[DECISION];
+	const next = read("next");
+	await wait(20);
+	expect(counts[DECISION]).toBe(before);
+	release();
+	expect(await next).toBe(503);
+	await Promise.all(people);
+});
+
+test("who waited in line while another issuer answered is asked about once", async () => {
+	const { read, held, counts, release } = fixture({
+		limits: { atOnce: 1, queued: 1, perPerson: 1 },
+	});
+	const people = [read("ann"), read("bob")];
+	await wait(20);
+	expect(counts[DECISION]).toBe(1);
+	held.shift()?.answer(another());
+	await wait(20);
+	release();
+	expect(await Promise.all(people)).toEqual([503, 200]);
+	expect(counts[DECISION]).toBe(2);
+});
+
+test("who is asked about again gets what is left of the four seconds, not four more", async () => {
+	const { read, issuer, held } = fixture();
+	const began = performance.now();
+	const took = async (answer: Promise<number>) => {
+		expect(await answer).toBe(503);
+		return performance.now() - began;
+	};
+	const waits = [
+		took(read("ann")),
+		took(
+			issuer.person({ key: "bob", subject: "bob" }).then(
+				() => 200,
+				(error) => error.status,
+			),
+		),
+	];
+	const other = read("cat");
+	await wait(20);
+	const [ann, bob, cat] = held.splice(0);
+	cat.answer(another());
+	expect(await other).toBe(503);
+	await wait(2500);
+	ann.answer();
+	bob.answer();
+	await wait(20);
+	expect(held).toHaveLength(2);
+	for (const ms of await Promise.all(waits)) {
+		expect(ms).toBeGreaterThan(3800);
+		expect(ms).toBeLessThan(4600);
+	}
+}, 15000);
+
+test("nothing goes out with an own token when another issuer's arrives right behind it", async () => {
+	const arrived: ((response: Response) => void)[] = [];
+	const { read, counts, release } = fixture(
+		undefined,
+		() => new Promise((resolve) => arrived.push(resolve)),
+	);
+	release();
+	const own = (instance: string) =>
+		Response.json({
+			access_token: `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`,
+		});
+	const people = [read("ann"), read("bob")];
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	arrived[0](own(instance));
+	arrived[1](own(`inst_${"0b".repeat(16)}`));
+	await wait(20);
+	expect(counts[DECISION]).toBeUndefined();
+	// Ann's question goes out with a new one.
+	expect(arrived).toHaveLength(3);
+	arrived[2](own(instance));
+	expect(await Promise.all(people)).toEqual([200, 503]);
+});
+
+/** Everything asked about this person before now is asked again. */
+const signedOut = async (
+	{ issuer, held }: Pick<ReturnType<typeof fixture>, "issuer" | "held">,
+	person: string,
+) => {
+	const end = issuer.endSession({ key: `${person}/other`, subject: person });
+	await wait(20);
+	held.pop()?.answer();
+	expect(await end).toBe("all");
+};
+
+test("who has to wait in line to be asked about again gets no new four seconds either", async () => {
+	const issuer = fixture({ limits: { atOnce: 1, queued: 2, perPerson: 1 } });
+	const { read, held, counts } = issuer;
+	const began = performance.now();
+	const [ann, dan] = [read("ann"), read("dan")];
+	await wait(2500);
+	const [question] = held.splice(0);
+	await signedOut(issuer, "ann");
+	// Dan has the place now, and ann is behind him.
+	question.answer();
+	expect(await ann).toBe(503);
+	expect(performance.now() - began).toBeGreaterThan(3800);
+	expect(performance.now() - began).toBeLessThan(4600);
+	expect(held).toHaveLength(1);
+	held[0].answer();
+	expect(await dan).toBe(200);
+	await wait(20);
+	expect(counts[DECISION]).toBe(2);
+}, 15000);
+
+test("nor who is asked about again together with somebody who came later", async () => {
+	const issuer = fixture({ limits: { atOnce: 8, queued: 0, perPerson: 4 } });
+	const { read, held, counts } = issuer;
+	const who = () =>
+		issuer.issuer.person({ key: "ann", subject: "ann" }).then(
+			() => 200,
+			(error) => error.status,
+		);
+	const began = performance.now();
+	const first = [read("ann"), who()];
+	await wait(2500);
+	const [decision, person] = held.splice(0);
+	await signedOut(issuer, "ann");
+	// One is asked again before the later one comes, the other after.
+	decision.answer();
+	await wait(20);
+	const later = [read("ann"), who()];
+	await wait(20);
+	person.answer();
+	expect(await Promise.all(first)).toEqual([503, 503]);
+	expect(performance.now() - began).toBeGreaterThan(3800);
+	expect(performance.now() - began).toBeLessThan(4600);
+	// The later ones still have their time, on the same questions.
+	expect(held).toHaveLength(2);
+	for (const { answer } of held) answer();
+	expect(await Promise.all(later)).toEqual([200, 200]);
+	expect(counts[DECISION]).toBe(2);
+}, 15000);
+
+test("too little time left to be asked about again is not the issuer failing", async () => {
+	const issuer = fixture();
+	const { read, held, release } = issuer;
+	const names = ["ann", "bob", "cat"];
+	const people = names.map((name) => read(name));
+	await wait(2500);
+	const questions = held.splice(0);
+	for (const name of names) await signedOut(issuer, name);
+	for (const { answer } of questions) answer();
+	expect(await Promise.all(people)).toEqual([503, 503, 503]);
+	release();
+	expect(await read("dan")).toBe(200);
+}, 15000);
+
+test("nor when the timer that should end it is late", async () => {
+	const asked = fixture();
+	const queued = fixture({ limits: { atOnce: 1, queued: 2, perPerson: 1 } });
+	const began = performance.now();
+	const first = [
+		asked.read("ann"),
+		asked.issuer.person({ key: "ann", subject: "ann" }).then(
+			() => 200,
+			(error) => error.status,
+		),
+	];
+	const [ann, dan] = [queued.read("ann"), queued.read("dan")];
+	await wait(2500);
+	for (const one of [asked, queued]) {
+		const questions = one.held.splice(0);
+		await signedOut(one, "ann");
+		for (const { answer } of questions) answer();
+	}
+	await wait(3950 - (performance.now() - began));
+	expect([asked.held.length, queued.held.length]).toEqual([2, 1]);
+	// Nothing else runs meanwhile, and the answers come before the timers.
+	while (performance.now() - began < 4100);
+	for (const { answer } of [...asked.held, ...queued.held]) answer();
+	expect(await Promise.all(first)).toEqual([503, 503]);
+	expect(await ann).toBe(503);
+	expect(await dan).toBe(200);
+	await wait(20);
+	expect(queued.counts[DECISION]).toBe(2);
+}, 15000);
