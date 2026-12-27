@@ -120,7 +120,7 @@ await check(async () => {
 	for (const id of ["dora", "eli"]) {
 		await create(bootstrap, "user", {
 			id,
-			name: id,
+			name: `Person ${id}`,
 			email: `${id}@identity.invalid`,
 			emailVerified: true,
 			createdAt: now,
