@@ -49,7 +49,14 @@ and an agent is `(node, harness, model?, instructions, mcpServers)`.
   closed) even when the agent allowlists the tool; harnesses should always
   report `toolCall.name`. Agents without a policy keep the legacy behaviour
   exactly: every request auto-allowed. Decisions travel on the heartbeat
-  response. Harness children run with an explicit env allowlist
+  response. Any response can be lost, so the node says in each heartbeat
+  whether it is `waiting` for an answer, and the plane repeats the answer until
+  it no longer is. The next request clears the answer, and the node takes a
+  grant only from a heartbeat that left after its current request was
+  confirmed, so a grant never approves a later request. An older node does not
+  send `waiting` and is told once, as before; an older plane ignores the field
+  and tells every node once. Both pairs are safe but can still lose an answer,
+  so update the plane first. Harness children run with an explicit env allowlist
   (`PATH`, `HOME`, `TMPDIR`, `LANG`, plus the harness spec's own `env`) —
   the node's `STELLARC_*` credentials never reach the harness or its MCP
   descendants. Consequence for operators: a harness that needs credentials

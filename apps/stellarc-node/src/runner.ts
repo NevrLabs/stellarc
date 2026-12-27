@@ -35,9 +35,9 @@ export interface RunHooks {
 		contextReceipt: ReadonlyArray<ContextReceiptRow>,
 	) => Promise<void>;
 	readonly onItems: (items: ReadonlyArray<Item>) => Promise<void>;
-	/** Latest plane state: cancelled flag plus, exactly once, the operator
-	 * verdict on a parked permission request. */
-	readonly heartbeat: () => Promise<{
+	/** Latest plane state: cancelled flag plus, while the run is `waiting`, the
+	 * operator verdict on its parked permission request. */
+	readonly heartbeat: (waiting: boolean) => Promise<{
 		cancelled: boolean;
 		permission?: "granted" | "denied";
 	}>;
@@ -504,7 +504,7 @@ export async function runTask(
 			// after the previous verdict was DELIVERED — the same
 			// heartbeat transaction that flips the plane row back to
 			// running — so it parks against a resumable row, and each
-			// request consumes exactly one verdict.
+			// request gets its own verdict.
 			const previousGate = parkGate;
 			let openGate!: () => void;
 			parkGate = new Promise<void>((o) => {
@@ -516,11 +516,10 @@ export async function runTask(
 				// delivered): answer reject locally instead of parking
 				// against a dead row (which would 409).
 				if (cancelled || deniedRun) return denyPermission(p.options);
-				const verdict = new Promise<"granted" | "denied" | "cancelled">(
-					(resolve) => {
-						parkedWaiter = resolve;
-					},
-				);
+				const { promise: verdict, resolve: settle } =
+					Promise.withResolvers<Verdict>();
+				const question = { settle, asked: false };
+				parked = question;
 				folder.approval({
 					request: {
 						...report,
@@ -532,6 +531,7 @@ export async function runTask(
 					hooks.log?.(`approval flush failed: ${e}`),
 				);
 				await hooks.onPermissionRequest(report);
+				question.asked = true;
 				const v = await verdict;
 				folder.approval({
 					request: {
@@ -570,12 +570,13 @@ export async function runTask(
 	// request still queued on parkGuard answers reject locally instead of
 	// parking against a failed row (which would 409).
 	let deniedRun = false;
-	/** The pending parked permission request's settle function, if any. The
-	 * verdict mailbox is one-slot: a verdict delivered while no request is
-	 * parked is dropped (it answers nothing), and each parked request consumes
-	 * at most one verdict — a grant never sticks to approve later requests. */
-	let parkedWaiter: ((v: "granted" | "denied" | "cancelled") => void) | null =
-		null;
+	/** The pending parked permission request, if any; `asked` once the plane has
+	 * confirmed it, which also clears the answer to the one before. The plane
+	 * repeats an answer until it arrives, so a grant counts only if this same
+	 * request was already asked when the heartbeat left: it never approves a
+	 * later one. */
+	type Verdict = "granted" | "denied" | "cancelled";
+	let parked: { settle: (v: Verdict) => void; asked: boolean } | null = null;
 	/** Serializes parking (NEVR-212 defect 1): while a request is parked, a
 	 * concurrent one awaits this gate. The gate opens only when the parked
 	 * request fully settled (verdict delivered, items flushed, response sent) —
@@ -583,17 +584,23 @@ export async function runTask(
 	 * needs_permission, so the queued request parks against a resumable row
 	 * instead of wedging or requeueing. */
 	let parkGate: Promise<void> = Promise.resolve();
-	const settleParked = (v: "granted" | "denied" | "cancelled") => {
-		const w = parkedWaiter;
-		parkedWaiter = null;
+	const settleParked = (v: Verdict) => {
+		const question = parked;
+		parked = null;
 		if (v === "denied") deniedRun = true;
-		w?.(v);
+		question?.settle(v);
 	};
 	const flushTimer = setInterval(() => void flush().catch(() => {}), 500);
 	const beat = setInterval(async () => {
+		const waiting = parked?.asked ? parked : null;
 		try {
-			const state = await hooks.heartbeat();
-			if (state.permission) settleParked(state.permission);
+			const state = await hooks.heartbeat(waiting !== null);
+			// A denial ends the whole run, so it needs no such care.
+			if (
+				state.permission === "denied" ||
+				(state.permission && waiting && waiting === parked)
+			)
+				settleParked(state.permission);
 			if (state.cancelled && !cancelled) {
 				cancelled = true;
 				settleParked("cancelled");

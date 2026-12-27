@@ -11,7 +11,7 @@ import {
 	PlaneClient,
 	runNode,
 } from "./main";
-import { runTask, TranscriptFolder } from "./runner";
+import { type RunHooks, runTask, TranscriptFolder } from "./runner";
 
 /**
  * Behavioural gate for the stellarc-node daemon. The daemon itself uses no
@@ -167,6 +167,97 @@ test("a run cancelled before its prompt never gets it", async () => {
 	});
 	expect(out.outcome as string).toBe("cancelled");
 	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
+});
+
+describe("which request an answer belongs to", () => {
+	const nothing = { cancelled: false };
+	const granted = { cancelled: false, permission: "granted" as const };
+	const denied = { cancelled: false, permission: "denied" as const };
+	/** The agent asks twice and then says what it was told. */
+	const askTwice = async (
+		hooks: Pick<RunHooks, "heartbeat" | "onPermissionRequest">,
+	) => {
+		const items: unknown[] = [];
+		const agent = { ...TASK.agent, permissionPolicy: { autoAllow: [] } };
+		const out = await runTask(
+			{ ...TASK, prompt: "perm-park twice", agent },
+			FAKE,
+			{
+				workdir: await workRoot(),
+				heartbeatMs: 50,
+				onStart: async () => {},
+				onItems: async (batch) => {
+					items.push(...batch);
+				},
+				...hooks,
+			},
+		);
+		return { outcome: out.outcome as string, said: JSON.stringify(items) };
+	};
+
+	test("a late reply with the first grant does not approve the second request", async () => {
+		let asked = 0;
+		let beats = 0;
+		const late = Promise.withResolvers<void>();
+		const { said } = await askTwice({
+			onPermissionRequest: async () => {
+				asked++;
+			},
+			heartbeat: async (waiting) => {
+				if (!waiting) return nothing;
+				if (asked === 1) {
+					if (beats++ === 0) await late.promise;
+					return granted;
+				}
+				late.resolve();
+				return beats++ < 8 ? nothing : denied;
+			},
+		});
+		expect(said).toContain("picked:yes,no");
+	});
+
+	test("a grant that comes before the plane confirmed the second request does not approve it", async () => {
+		let asked = 0;
+		let confirming = false;
+		const waited: boolean[] = [];
+		const { said } = await askTwice({
+			onPermissionRequest: async () => {
+				if (++asked === 1) return;
+				confirming = true;
+				await Bun.sleep(300);
+				confirming = false;
+			},
+			heartbeat: async (waiting) => {
+				if (confirming) {
+					waited.push(waiting);
+					return granted;
+				}
+				if (!waiting) return nothing;
+				return asked === 1 ? granted : denied;
+			},
+		});
+		expect(said).toContain("picked:yes,no");
+		expect(new Set(waited)).toEqual(new Set([false]));
+	});
+
+	test("a grant that arrives after the cancel approves nothing", async () => {
+		let beats = 0;
+		const late = Promise.withResolvers<void>();
+		const { outcome, said } = await askTwice({
+			onPermissionRequest: async () => {},
+			heartbeat: async (waiting) => {
+				if (!waiting) return nothing;
+				if (beats++ === 0) {
+					await late.promise;
+					return granted;
+				}
+				setTimeout(late.resolve, 0);
+				return { cancelled: true };
+			},
+		});
+		expect(outcome).toBe("cancelled");
+		expect(said).toContain("picked:no,no");
+	});
 });
 
 describe("node ↔ plane protocol (fake plane)", () => {
