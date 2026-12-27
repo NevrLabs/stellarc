@@ -17,7 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
@@ -79,7 +79,7 @@ Add two files (three with a table), and edit the list and this README:
 | Order of checks | Origin, caller, **authority**, input, existence. Authority and what it is for share one transaction, for reads a `SNAPSHOT`. So a stranger gets the same recorded 403 whatever they send and whether it is there or not. Only a body that is not JSON, broken, too large, too slow or no object, or one request too many at once, is refused before that |
 | List | `page(query)`: `limit`, 1 to 100 and 50 without one (400 `invalid_limit`), and `after`, the `next` of the page before (400 `invalid_cursor`). The answer is `{ "<plural>": [...], "next": "..." }`, `null` at the end. Sorted by a unique key, compared under the collation it is sorted under. No offset and no totals |
 | Known names | `known(body, [...])`: another field is 400 `unknown_field`. `parameters(query, [...])`, for a read: another parameter, or one twice, is 400 `unknown_parameter`. The answer says the name, up to 64 characters. A route that needs no body does not read one, but for the mail test, which refuses one that names anything. So **update this service before a caller that sends a new field, and roll it back after that caller**: an older one answers 400, which an app takes for a failing issuer, for everyone |
-| Versions | What is replaced whole is read with an `etag`, an opaque string, and changed with `If-Match: "<etag>"`, or `*` for whatever is there. What a `PUT` makes is made with `If-None-Match: *` (201). Neither is 428 `precondition_required`, both or anything else in the second 400 `invalid_precondition`, another version or making what is there 412 `precondition_failed`. `precondition()` reads them with the input; `compare` the tag with what is read after the lock. An app's manifest looks at `If-Match` only. A change that changes nothing is 200 and writes no audit row |
+| Versions | What is replaced whole is read with an `etag`, an opaque string, and changed with `If-Match: "<etag>"`, or `*` for whatever is there. What a `PUT` makes is made with `If-None-Match: *` (201). Neither is 428 `precondition_required`, both or anything else in the second 400 `invalid_precondition`, another version or making what is there 412 `precondition_failed`. `precondition()` reads them with the input; `compare` the tag with what is read after the lock. An app's list of permissions has a number as its version and looks at `If-Match` only (*An app's list*). A change that changes nothing is 200 and writes no audit row |
 | Give and take | What several people change bit by bit, as a member's roles, takes `{ add?, remove? }` and no `If-Match`: two who change different ones at once both get what they asked, and neither undoes the other. The answer has what there was (`previous`) and is now |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
 | An app's route | The app, that the path is its own, and its scope come before the body |
@@ -150,10 +150,13 @@ the second question and the commit still gets that one change: it counts as made
    each other, but do for whoever changes the platform org itself,
 2. the org that is changed (`lockOrg`). For the platform org that is the lock of 1, taken
    once and alone: two that shared it first would wait for each other,
-3. apps (`FOR SHARE`, by app id),
-4. an agent's row,
-5. the address of a new account: whoever makes one for the same address waits,
-6. the audit row.
+3. an app's row: `FOR NO KEY UPDATE` for its list, so that opening an app session does not
+   wait for it,
+4. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
+   deletes one,
+5. an agent's row,
+6. the address of a new account: whoever makes one for the same address waits,
+7. the audit row.
 
 A turn of `managed` comes before all of them, and whoever holds a lock never waits for
 one. Leave out what you do not need, and never go back. Whoever waits for one longer
@@ -244,14 +247,14 @@ put the rows in, `migrate()`, look at them.
 |---|---|
 | `auth_migration` | One row per step this database has: its place, id, checksum, whether older builds still work with it |
 | `auth_instance` | One row: the installation's id, `inst_<32 hex>`, and the origin that this database belongs to |
-| `auth_app` | One row per app: id, audience, OAuth client id, manifest, version, whether it may hold app sessions, what signing out ends |
+| `auth_app` | One row per app: id, audience, OAuth client id, the version of its list of permissions, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
 | `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one |
-| `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row |
-| `auth_org_ceiling` | What an org may ever be granted. No rows means nothing |
+| `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row, and since when the app no longer lists it (`unlisted_since`, empty while it does). Never deleted by the runtime role (*An app's list*) |
+| `auth_org_ceiling` | What an org may ever be granted, each a row of `auth_permission`. No rows means nothing |
 | `auth_role` | The roles of each org: key, the name that people read, who made it. `admin`, `auditor`, `member` and `owner` are in every org, also without a row (*Roles*) |
-| `auth_role_grant` | What a role grants in an org, gone with the role |
+| `auth_role_grant` | What a role grants in an org, each a row of `auth_permission`. Gone with the role |
 | `organization` | Better Auth's: the orgs. Id, name and when it was made; `slug` is the id again, because Better Auth wants one. The runtime role adds rows and changes `name`, nothing else (*Organizations*) |
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
@@ -312,6 +315,33 @@ A permission is `<app>:<resource>:<action>` (for example `gateway:llm:stream`)
 and its prefix must equal the app id. `auth`, `platform` and `system` are
 reserved app ids.
 
+**An app's list** can add, never take away. The app sends the names of all that its code
+uses, with `PUT /v1/apps/:app/manifest`, whenever it starts, with the version it read before
+(`GET`), or `*` for its first list.
+
+- What is new is added, and gives nobody anything until somebody grants it.
+- What the list lacks stays, with the day it went missing in `unlisted_since`, and **keeps
+  working**: an older build of the app may have sent the list. Decisions, roles and ceilings do not
+  look at that mark, and it may still be granted. Listed again, the mark is gone.
+- No route removes a permission yet. A person will, and its grants with it. To stop one that is in
+  use, take it out of the ceiling or the role.
+- The list that the app has already, in any order, is 200 for any version in `If-Match`, `*`
+  included, and changes and records nothing. Any other list raises the version by one and is
+  recorded as `app.manifest`, with what was `added`, `relisted` and `unlisted`.
+
+| Answer | When |
+|---|---|
+| 428 `precondition_required` | No `If-Match` |
+| 412 `precondition_failed` | Another list, for a version that is not the current one, or for `*` when the app has a list already. Read it again. Also an `If-Match` that is no version, whatever the list |
+| 400 `invalid_permissions` | A name that is none, or is another app's, or more than 256 |
+| 409 `catalog_full` | With it the app would have more than 256 in all, those it no longer lists included: `max`, and how many are `registered`. Nothing was added |
+
+The tables hold the same: a permission begins with its app (`auth_permission_prefix`), and a
+ceiling and a role name only what is registered (`auth_org_ceiling_registered`,
+`auth_role_grant_registered`). Nothing goes with a permission that is deleted: PostgreSQL refuses
+that while anything names it. The issuer does not start without one of these, or without the
+index `auth_permission_name` that they need.
+
 Effective permissions for a user, an app audience and an org are
 **role grants ∩ the app's catalog ∩ the org ceiling**, read in one
 repeatable-read snapshot. A live decision reads the session, the ban, the
@@ -330,7 +360,7 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
 | `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to |
 | `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the route (`/v1/orgs/:org/ceiling`) |
 | `org_id` | The organization it belongs to: `org` in the details, or nothing |
-| `detail` | The rest, with `previous` when something was replaced. The rows of a ceiling or a role's grants from before the step `roles` have none |
+| `detail` | The rest, with `previous` when something was replaced. The rows of a ceiling or a role's grants from before the step `roles` have none. Those of `app.manifest` from before the step `catalog` have `removed`: what the app itself took away |
 
 - **Numbers have no gaps and follow the commits.** Whoever has read up to number *n*
   never finds a new row below it, and a change that is undone leaves no hole. (Rows from
@@ -444,7 +474,8 @@ admin routes.
 | `GET /api/auth/oauth2/userinfo` | user access token |
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret, instance }` once |
 | `GET /v1/apps?limit=&after=` | platform owner → `{ apps, next }`, by app id: 50, or `limit` up to 100. `after` is the `next` of the page before; `null` at the end |
-| `PUT /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register`; body `{ permissions, confirm_removals? }`, header `If-Match: "<version>"` or `*` |
+| `GET /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register` → `{ app, version, permissions: [{ permission, unlisted_since }], etag }`, with `"<version>"` as `etag` (*An app's list*) |
+| `PUT /v1/apps/:app/manifest` | the same token; body `{ permissions }`, header `If-Match: "<version>"`, or `*` for the first list → `{ app, version, etag, permissions, added, relisted, unlisted }` |
 | `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
 | `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
@@ -679,13 +710,11 @@ org's owners and admins see its roles too: nobody can give what they cannot see.
   joiners that some scripts and emoji need), and no space at either end, else 400
   `invalid_name`. Names need not differ; the key says which role it is. Without one a new role is called as its key, and another one
   keeps its name. The audit row says `renamed`, never the name.
-- **A grant names a permission that an app has**, else 409 `unknown_permission` with
-  the list: once an app registered it, somebody would have it without anyone deciding
-  that. The apps are locked, so the grant and an unconfirmed removal can't both
-  succeed. A *confirmed* removal still leaves the grant behind, and whoever changes that role
-  next has to leave it out.
-- **`outside_ceiling`** lists what the role grants and the org's ceiling lacks, also what
-  no app has any more. That is no refusal. `takes_effect` in the answer to a new ceiling says which roles'
+- **A role and a ceiling name permissions that an app has**, listed or not (*An app's
+  list*), else 409 `unknown_permission` with those that none has, and nothing is written:
+  once an app registered it, somebody would have it without anyone deciding that. So an app
+  sends its first list before anybody can grant what is in it.
+- **`outside_ceiling`** lists what the role grants and the org's ceiling lacks. That is no refusal. `takes_effect` in the answer to a new ceiling says which roles'
   permissions it switched on just now.
 - **`people` and `agents`** count who holds the role. A role that anybody holds can't
   be deleted (409 `role_in_use`, with both). Open invitations that give it are taken back with it
@@ -958,6 +987,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `member_twice` | a person is in an org more than once, which nothing in Stellarc Auth writes. It names each org and user id. Decide which row says what they hold, then delete the others as the tables' owner |
 | `password_twice` | a person has more than one password row in `account`, which nothing in Stellarc Auth writes. It names each user id. Decide which one is theirs, and find out who added the other, then delete that one as the tables' owner |
 | `bad_role_names` | `auth_role_grant` has a role that can't be one, which somebody wrote by hand. It names the org and the role. Decide who should keep that permission, then delete or rename those rows as the tables' owner |
+| `foreign_permissions` | `auth_permission` has a name that begins with another app's id than its own, which nothing in Stellarc Auth writes. It names both. Find out which app it is for, then delete the row as the tables' owner |
 | `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
 | `database_without_history` | it has Auth's tables and no record of how they came |
@@ -971,6 +1001,22 @@ safe to repeat. It refuses, naming the step or the tables:
 The issuer compares the same list at every startup. With a step missing it does
 not start: run the owner migration. With later steps it does not know, it starts
 if all of them say `old_code_ok`, and logs their ids.
+
+**Updating to the step `catalog`.** Until now a ceiling or a role could name what no app had
+registered. It did nothing, and would have begun to work the day an app listed it. The step
+deletes those rows and records them, for each org, as `org.ceiling_prune` and
+`org.role_grants_prune` (`removed`). No decision changes. So after the update:
+
+1. Read those rows: `SELECT org_id, kind, detail FROM auth_audit WHERE kind LIKE 'org.%_prune'`.
+   What somebody meant to have, grant again, once its app has listed it.
+2. A script that sends an app's list has to stop sending `confirm_removals` (400
+   `unknown_field`), and to read the version first: `*` is for the first list only.
+3. Whoever read `manifest` in `GET /v1/apps` finds an app's list at the app's own route.
+
+The list was stored twice until now. Only somebody who wrote in the tables by hand can have made the
+two differ. Then `auth_permission` counts, because decisions read it: what `auth_app.manifest`
+lacked is marked as not listed and keeps working, and what only that had is not added. The app adds
+it when it sends its list.
 
 **Going back.** A failed upgrade undoes itself. After a bad release, run the build
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
@@ -1056,8 +1102,8 @@ A database made before there was a record of steps is refused
 ## Not built
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
-page, mailing an invitation or sending it again, suspending or deleting
-an org, sign-out without an app, refresh tokens and standard sign-out for outside
+page, mailing an invitation or sending it again, taking a permission away from an app,
+suspending or deleting an org, sign-out without an app, refresh tokens and standard sign-out for outside
 apps, an account for a new person who is no org's first owner, account recovery, MFA and
 passkeys. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection

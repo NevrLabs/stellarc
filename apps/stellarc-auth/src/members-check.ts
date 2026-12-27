@@ -18,6 +18,7 @@ import {
 	orgLock,
 	overlap,
 	owner,
+	relist,
 	rows,
 	runtime,
 	scenario,
@@ -964,15 +965,11 @@ await check(async () => {
 					access_token_seconds: 100 + n,
 				})),
 				(n) =>
-					call("PUT", "/v1/apps/gateway/manifest", {
-						headers: {
-							authorization: `Bearer ${gatewayToken}`,
-							"if-match": "*",
-						},
-						body: {
-							permissions: [stream, "gateway:mcp:status", `gateway:n${n}:use`],
-						},
-					}),
+					relist(gatewayToken, "gateway", [
+						stream,
+						"gateway:mcp:status",
+						`gateway:n${n}:use`,
+					]),
 				(n) =>
 					change(
 						"adam",

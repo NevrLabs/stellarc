@@ -3,6 +3,7 @@ import { area as sessions } from "./app-sessions";
 import { area as apps } from "./apps";
 import type { Area } from "./area";
 import { area as audit } from "./audit";
+import { area as catalog } from "./catalog";
 import { area as decisions } from "./decisions";
 import { area as instance } from "./instance";
 import { area as invitations } from "./invitations";
@@ -25,6 +26,7 @@ export const areas: readonly Area[] = [
 	audit,
 	keys,
 	apps,
+	catalog,
 	orgs,
 	roles,
 	members,

@@ -39,10 +39,7 @@ await check(async () => {
 		await manifest(
 			gatewayToken,
 			"gateway",
-			{
-				permissions: ["gateway:llm:stream"],
-				confirm_removals: ["gateway:mcp:status"],
-			},
+			{ permissions: ["gateway:llm:stream"] },
 			'"1"',
 		),
 		200,
@@ -115,20 +112,23 @@ await check(async () => {
 			owner`SELECT count(*)::int AS n FROM "oauthClientResource" l LEFT JOIN "oauthClient" c ON c."clientId"=l."clientId" WHERE c.id IS NULL`,
 	])
 		assert.equal(Number((await left())[0].n), 0);
+	// One name comes, one comes back and one goes.
+	const catalog = async () => [
+		...(await owner`SELECT version FROM auth_app WHERE app='gateway'`),
+		...(await owner`SELECT * FROM auth_permission ORDER BY permission`),
+	];
+	const before = await catalog();
 	const unlogged = await manifest(
 		gatewayToken,
 		"gateway",
-		{ permissions: ["gateway:llm:stream"] },
+		{ permissions: ["gateway:mcp:status", "gateway:new:use"] },
 		'"2"',
 	);
 	await expect(unlogged, 503);
-	assert.equal(
-		Number(
-			(await owner`SELECT version FROM auth_app WHERE app='gateway'`)[0]
-				.version,
-		),
-		2,
-		"an unrecorded manifest change does not land",
+	assert.deepEqual(
+		await catalog(),
+		before,
+		"an unrecorded change of a list does not land",
 	);
 	const silentDeny = await decision(gatewayToken, bobToken, "acme");
 	await expect(silentDeny, 503);
@@ -143,14 +143,14 @@ await check(async () => {
 	);
 	const recordedAgain = await decision(gatewayToken, bobToken, "acme");
 	await expect(recordedAgain, 403);
-	const anyMatch = await manifest(
+	const logged = await manifest(
 		gatewayToken,
 		"gateway",
-		{ permissions: ["gateway:llm:stream"] },
-		"*",
+		{ permissions: ["gateway:mcp:status", "gateway:new:use"] },
+		'"2"',
 	);
-	await expect(anyMatch, 200);
-	assert.equal((await json(anyMatch)).version, 3);
+	await expect(logged, 200);
+	assert.equal((await json(logged)).version, 3);
 	assert.equal(
 		Number((await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n),
 		audited + 2,

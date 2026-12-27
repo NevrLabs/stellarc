@@ -9,13 +9,10 @@ import {
 	claims,
 	cookie,
 	expect,
-	grantAlice,
-	joinBeta,
 	json,
 	machine,
 	manifest,
 	origin,
-	overlap,
 	owner,
 	pass,
 	provision,
@@ -23,7 +20,6 @@ import {
 	rows,
 	runtimeSql,
 	secret,
-	setCeiling,
 	start,
 	token,
 	who,
@@ -31,7 +27,7 @@ import {
 import { hashClientSecret } from "./issuer";
 
 await check(async () => {
-	const { apps, bootstrap } = await start();
+	await start();
 
 	// Provision gateway: secret once, client linked only to its resource.
 	const ownerCookie = await cookie("owner-user");
@@ -294,104 +290,6 @@ await check(async () => {
 		"invalid_scope",
 	);
 	pass("manifest-precondition-prefix-and-client-binding");
-
-	await grantAlice();
-	await joinBeta(bootstrap);
-	await setCeiling("owner-user", "beta", {
-		permissions: ["gateway:llm:stream"],
-	});
-
-	// Removing a permission that is still granted needs confirmation.
-	await setCeiling("owner-user", "acme", {
-		permissions: ["gateway:llm:stream", "gateway:mcp:status"],
-	});
-	const unconfirmed = await manifest(
-		gatewayToken,
-		"gateway",
-		{ permissions: ["gateway:llm:stream"] },
-		'"1"',
-	);
-	await expect(unconfirmed, 409);
-	const conflict = await json(unconfirmed);
-	assert.equal(conflict.error, "removal_unconfirmed");
-	assert.deepEqual(conflict.permissions, ["gateway:mcp:status"]);
-	assert.deepEqual(
-		(
-			await owner`SELECT permission FROM auth_permission WHERE app='gateway' ORDER BY permission`
-		).map((c) => c.permission),
-		["gateway:llm:stream", "gateway:mcp:status"],
-		"a refused removal changes nothing",
-	);
-	const confirmed = await manifest(
-		gatewayToken,
-		"gateway",
-		{
-			permissions: ["gateway:llm:stream"],
-			confirm_removals: ["gateway:mcp:status"],
-		},
-		'"1"',
-	);
-	await expect(confirmed, 200);
-	assert.equal((await json(confirmed)).version, 2);
-	const aliceEverywhere = [
-		{ id: "acme", permissions: ["gateway:llm:stream"] },
-		{ id: "beta", permissions: ["gateway:llm:stream"] },
-	];
-	assert.deepEqual(
-		await apps.effectivePermissions("alice", gateway.audience),
-		aliceEverywhere,
-	);
-	const ceiling = (who: string, permissions: string[]) =>
-		call("PUT", "/v1/orgs/acme/ceiling", {
-			headers: { cookie: who, origin, "if-match": "*" },
-			body: { permissions },
-		});
-	assert.equal(
-		(await ceiling(ownerCookie, ["gateway:llm:stream", "gateway:mcp:status"]))
-			.status,
-		200,
-	);
-	// A signed-in non-owner (bob's earlier session was ended above).
-	const deniedCeiling = await ceiling(await cookie("bob"), []);
-	await expect(deniedCeiling, 403);
-	assert.equal((await json(deniedCeiling)).error, "platform_owner_required");
-	assert.deepEqual(
-		await apps.effectivePermissions("alice", gateway.audience),
-		aliceEverywhere,
-		"the catalog, not only the ceiling, bounds permissions",
-	);
-	pass("manifest-removal-still-granted-requires-confirmation");
-
-	// Version 3, so that both writers below name it.
-	await expect(
-		await manifest(
-			gatewayToken,
-			"gateway",
-			{ permissions: ["gateway:llm:stream"] },
-			"*",
-		),
-		200,
-	);
-
-	// Two writers presenting the same precondition: exactly one lands.
-	const write = (permissions: string[]) => () =>
-		manifest(gatewayToken, "gateway", { permissions }, '"3"');
-	const writers = await overlap("auth_audit", [
-		write(["gateway:llm:stream", "gateway:mcp:status"]),
-		write(["gateway:llm:stream"]),
-	]);
-	assert.deepEqual(
-		writers.map((r) => r.status),
-		[200, 412],
-	);
-	assert.equal(
-		Number(
-			(await owner`SELECT version FROM auth_app WHERE app='gateway'`)[0]
-				.version,
-		),
-		4,
-	);
-	pass("concurrent-manifest-writers-exactly-one-lands");
 
 	// The database ends a transaction that waits three seconds for its issuer.
 	let hashed = 0;

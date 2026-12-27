@@ -28,10 +28,10 @@ import {
 	live,
 	lockWaiters,
 	machine,
-	manifest,
 	origin,
 	owner,
 	provision,
+	relist,
 	rootPassword,
 	rows,
 	scenario,
@@ -305,12 +305,10 @@ await check(async () => {
 					200,
 				);
 				await expect(
-					await manifest(
-						gatewayToken,
-						"gateway",
-						{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
-						"*",
-					),
+					await relist(gatewayToken, "gateway", [
+						"gateway:llm:stream",
+						"gateway:flood:use",
+					]),
 					200,
 				);
 				for (const path of [
@@ -473,12 +471,10 @@ await check(async () => {
 					{ ended: "all" },
 				);
 				await expect(
-					await manifest(
-						gatewayToken,
-						"gateway",
-						{ permissions: ["gateway:llm:stream", "gateway:mcp:status"] },
-						"*",
-					),
+					await relist(gatewayToken, "gateway", [
+						"gateway:llm:stream",
+						"gateway:turn:use",
+					]),
 					200,
 				);
 				await (await build()).dispose();

@@ -16,6 +16,7 @@ import {
 	type Who,
 } from "./area";
 import { audit } from "./audit";
+import { requireRegistered } from "./catalog";
 import {
 	etag,
 	known,
@@ -352,8 +353,7 @@ export const orgStore = (
 			),
 
 		/** Platform owner only. Replaces the org's ceiling: what the org may
-		 * ever be granted. An org with no rows is granted nothing. A name that no
-		 * app has is taken, because alone it grants nothing. */
+		 * ever be granted. An org with no rows is granted nothing. */
 		setCeiling: (
 			who: Who,
 			org: unknown,
@@ -371,15 +371,16 @@ export const orgStore = (
 					compare(before.etag);
 					if (before.etag === etag(next))
 						return { ...before, takes_effect: [] };
+					yield* requireRegistered(sql, next);
 					yield* sql`DELETE FROM auth_org_ceiling WHERE org_id = ${orgId}`;
 					yield* sql`
 						INSERT INTO auth_org_ceiling(org_id, permission)
 						SELECT ${orgId}, unnest(${next}::text[])`;
 					const added = next.filter((p) => !before.permissions.includes(p));
 					const takesEffect = yield* sql<{ role: string; permission: string }>`
-						SELECT g.role, g.permission FROM auth_role_grant g JOIN auth_permission p ON p.permission = g.permission
-						WHERE g.org_id = ${orgId} AND g.permission = ANY(${added}::text[])
-						ORDER BY g.role COLLATE "C", g.permission COLLATE "C"`;
+						SELECT role, permission FROM auth_role_grant
+						WHERE org_id = ${orgId} AND permission = ANY(${added}::text[])
+						ORDER BY role COLLATE "C", permission COLLATE "C"`;
 					yield* audit(sql, `user:${owner}`, "org.ceiling", `org:${orgId}`, {
 						org: orgId,
 						permissions: next,

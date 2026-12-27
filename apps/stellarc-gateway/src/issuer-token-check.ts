@@ -1638,9 +1638,9 @@ try {
 				!admitted.permissions.includes("approvals:accept"),
 				"the issuer adapter strips approvals:accept before anything downstream",
 			);
-			await ownerAuth`DELETE FROM auth_permission WHERE app='gateway' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			await ownerAuth`DELETE FROM auth_org_ceiling WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			await ownerAuth`DELETE FROM auth_role_grant WHERE org_id='acme' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
+			await ownerAuth`DELETE FROM auth_permission WHERE app='gateway' AND permission IN ('gateway:manage','gateway:approvals:accept')`;
 			gw.stellarcAuth?.resetCaches();
 		},
 		8000,

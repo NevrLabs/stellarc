@@ -337,9 +337,10 @@ in a wiki would make them an org admin, and `editor` in one app would mean
 An org admin sets both. Platform Apps keep today's tables and today's rule that a
 platform owner sets their grants.
 
-**Keeping the catalog in step.** The app sends its own list of permissions, as
-today, with `If-Match`. One rule changes, for every App: **a list can add, but
-only a person can remove.**
+**Keeping the catalog in step.** The app sends its own list of permissions, with
+`If-Match`. For every App, **a list can add, but only a person can remove.** Built
+for platform Apps, but for the removal by a person
+([README](../../apps/stellarc-auth/README.md), *An app's list*).
 
 - A new permission is added and gives nobody anything until a role is granted it.
 - A permission missing from the list stays, marked "no longer used by the app". An
@@ -347,11 +348,11 @@ only a person can remove.**
   once. The page shows how many people would lose something. Removing also deletes
   every grant and ceiling row that names it, in one transaction with an audit row,
   and is refused if the app has listed it again since the page was loaded.
-- An app has at most 256 permissions **in total**. Today's limit counts one
-  request, which is no limit once lists only add.
-- `If-Match: *` is accepted for the first list only. `confirm_removals` goes away.
+- An app has at most 256 permissions **in total**. A limit for one request is no
+  limit once lists only add.
+- `If-Match: *` is accepted for the first list only. `confirm_removals` is gone.
 
-This closes two gaps in today's protocol. An old deploy that sends an old list
+This closes two gaps in the protocol before it. An old deploy that sends an old list
 removes nothing. Adding a removed permission back gives nobody access, because the
 grants are gone.
 
