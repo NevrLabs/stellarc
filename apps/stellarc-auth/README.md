@@ -772,7 +772,8 @@ saying so. An app may show it, and must know a person by `subject`, as the Gatew
 do. Whoever uses the link first has the address here, also when it is somebody else's: the real
 owner can't sign in, and links for the address reach the wrong account. No route undoes that. The
 tables' owner can delete that `"user"` row. All its memberships go with it, so look at them first.
-The real owner then gets an account by a new first owner's link, into an org that has no owner who
+In the same transaction delete the rows of `invitation` with that address, in every org: another
+first owner's link for it would make the account again for whoever has that link. The real owner then gets an account by a new first owner's link, into an org that has no owner who
 can sign in; elsewhere they need one made for them.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
@@ -793,7 +794,8 @@ can sign in; elsewhere they need one made for them.
   new password only when there is no account. An address that SQL wrote with a capital counts as none
   there, but gets no second account: the answer is 401.
 - Whoever may take the roles from a member may take an invitation back that gives them, and a
-  platform owner any.
+  platform owner any. Replacing an open one is taking it back too: an admin can't do either with an
+  invitation of an `owner`, `admin` or `auditor` (403 `org_owner_required`).
 
 | Answer | When |
 |---|---|

@@ -593,6 +593,20 @@ await check(async () => {
 		const crew = await invited("olga", mail("one"), ["crew"]);
 		const admin = await invited("olga", mail("two"), ["admin"]);
 		await refuses(() => revoke("adam", admin.id), 403, "org_owner_required");
+		// Nor by inviting the same address to something else.
+		await refuses(
+			() => invite("adam", mail("two"), ["crew"]),
+			403,
+			"org_owner_required",
+		);
+		await expect(await open(tokenOf(admin)), 200);
+		// One that is over is nobody's any more, and a platform owner takes any.
+		const over = await invited("olga", mail("three"), ["admin"]);
+		await owner`UPDATE invitation SET "expiresAt"=now() - interval '1 second' WHERE id=${over.id}`;
+		await invited("adam", mail("three"), ["crew"]);
+		const auditor = await invited("olga", mail("four"), ["auditor"]);
+		await invited("bo", mail("four"), ["crew"]);
+		await gone(tokenOf(auditor), "replaced by a platform owner");
 		await refuses(
 			() => revoke("carl", admin.id, "beta"),
 			404,

@@ -380,6 +380,29 @@ export const addMember = (
 /** In seconds, as in a token. */
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
 
+/** Whoever could take the roles from a member who holds them may take an
+ * invitation back that gives them, and a platform owner any. Replacing one is
+ * taking it back too. */
+const mayTakeBack = Effect.fnUntraced(function* (
+	sql: Sql,
+	who: Who,
+	org: string,
+	given: readonly string[],
+	platformLocked: boolean,
+) {
+	if (platformLocked && (yield* ownsPlatform(sql, who))) return;
+	mayChangeRoles({
+		actor: (yield* rolesIn(sql, who, org)) ?? [],
+		self: false,
+		held: given,
+		banned: false,
+		anotherOwner: true,
+		add: [],
+		remove: given,
+		unknown: [],
+	});
+});
+
 const invitationStore = (sql: Sql, origin: string) => ({
 	/** For the org's owners and admins, and for a platform owner who gives it its
 	 * first owner. It never says whether the address has an account. */
@@ -406,6 +429,12 @@ const invitationStore = (sql: Sql, origin: string) => ({
 					SELECT 1 FROM member m JOIN "user" u ON u.id = m."userId"
 					WHERE m."organizationId" = ${org} AND lower(u.email) = ${email}`;
 				if (member) throw new Refused(409, "already_member");
+
+				const [current] = yield* sql<{ role: string }>`
+					SELECT role FROM invitation WHERE "organizationId" = ${org}
+						AND email = ${email} AND "expiresAt" > clock_timestamp()`;
+				if (current)
+					yield* mayTakeBack(sql, who, org, roles(current.role), platform);
 
 				const token = randomBytes(32).toString("base64url");
 				const id = idOf(token);
@@ -479,8 +508,6 @@ const invitationStore = (sql: Sql, origin: string) => ({
 			SNAPSHOT,
 		),
 
-	/** Whoever could take the roles from a member who holds them, and a platform
-	 * owner any. */
 	revoke: (who: Who, org: string, id: string) =>
 		managed(
 			sql,
@@ -492,17 +519,7 @@ const invitationStore = (sql: Sql, origin: string) => ({
 					WHERE id = ${id} AND "organizationId" = ${org} AND "expiresAt" > clock_timestamp()`;
 				if (!found) throw new Refused(404, "unknown_invitation");
 				const given = roles(found.role);
-				if (!(platform && (yield* ownsPlatform(sql, who))))
-					mayChangeRoles({
-						actor: (yield* rolesIn(sql, who, org)) ?? [],
-						self: false,
-						held: given,
-						banned: false,
-						anotherOwner: true,
-						add: [],
-						remove: given,
-						unknown: [],
-					});
+				yield* mayTakeBack(sql, who, org, given, platform);
 				yield* sql`DELETE FROM invitation WHERE id = ${id}`;
 				yield* audit(
 					sql,
