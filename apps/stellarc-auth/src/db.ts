@@ -103,3 +103,17 @@ export const managed = <A, E>(
 			),
 		),
 	);
+
+/** Refuses to start without a unique index as a step made it. */
+export async function assertIndex(sql: Sql, step: string, made: string) {
+	const [, name, table] =
+		/^CREATE UNIQUE INDEX (\w+) ON public\.(\w+) /.exec(made) ?? [];
+	const [index] = await run(sql`
+		SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass(${name}) AND i.indisvalid
+			AND pg_get_indexdef(i.indexrelid) = ${made}`);
+	// No migration makes it again, so not the words that say to run one.
+	if (!index)
+		throw new Error(
+			`${name} is missing on "${table}", or is not as migrations/${step}.sql made it: make it again by hand`,
+		);
+}

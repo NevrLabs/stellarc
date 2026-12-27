@@ -13,7 +13,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, page } from "./conventions";
-import { managed, run, SNAPSHOT, type Sql } from "./db";
+import { assertIndex, managed, SNAPSHOT, type Sql } from "./db";
 import { actingMember } from "./orgs";
 import { undefinedRoles } from "./roles";
 
@@ -27,7 +27,7 @@ const MAX_HELD = 50;
 export const area: Area = {
 	// The table is Better Auth's (`issuer.ts`).
 	restore: {},
-	// Nothing here adds anybody.
+	// Whoever comes in does so by an invitation (`invitations.ts`).
 	grants: { member: "UPDATE (role), DELETE" },
 	events: {
 		"member.roles": { says: "A member was given roles, or lost some" },
@@ -35,18 +35,12 @@ export const area: Area = {
 		"member.leave": { says: "A member left an organization" },
 	},
 	// Two rows for one person would be two answers to what they hold.
-	async assertReady(sql) {
-		const [members] = await run(sql`
-			SELECT EXISTS (
-				SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('member_organization_user') AND i.indisvalid
-					AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX member_organization_user ON public.member USING btree ("organizationId", "userId")'
-			) AS ready`);
-		// No migration makes it again, so not the words that say to run one.
-		if (!members?.ready)
-			throw new Error(
-				'member_organization_user is missing on "member", or is not as migrations/members.sql made it: make it again by hand',
-			);
-	},
+	assertReady: (sql) =>
+		assertIndex(
+			sql,
+			"members",
+			'CREATE UNIQUE INDEX member_organization_user ON public.member USING btree ("organizationId", "userId")',
+		),
 	// No route says in `about` which person: a path holds what somebody typed, and
 	// whoever is refused must not write it into the trail. A row about a person who
 	// is a member names them, because then it is an id.
@@ -162,18 +156,21 @@ export function mayChangeRoles(
 	return next;
 }
 
+/** A list of names, each once, or a refusal. */
+export function nameList(value: unknown, valid: (name: string) => boolean) {
+	if (!Array.isArray(value) || value.length > MAX_HELD)
+		throw new Refused(400, "invalid_roles", { max: MAX_HELD });
+	if (value.some((name) => typeof name !== "string" || !valid(name)))
+		throw new Refused(400, "invalid_role");
+	return [...new Set(value as string[])];
+}
+
 /** What a change of roles asks for, or a refusal. It may take any name: one that
  * is no role can be held, from before there were rules. */
 function deltas(body: Record<string, unknown>) {
 	const { add, remove } = known(body, ["add", "remove"]);
-	const list = (value: unknown, valid: (name: string) => boolean) => {
-		if (value === undefined) return [];
-		if (!Array.isArray(value) || value.length > MAX_HELD)
-			throw new Refused(400, "invalid_roles", { max: MAX_HELD });
-		if (value.some((name) => typeof name !== "string" || !valid(name)))
-			throw new Refused(400, "invalid_role");
-		return [...new Set(value as string[])];
-	};
+	const list = (value: unknown, valid: (name: string) => boolean) =>
+		value === undefined ? [] : nameList(value, valid);
 	const given = list(add, (name) => ROLE.test(name));
 	const taken = list(remove, () => true);
 	if (
@@ -193,6 +190,26 @@ const requireMember = (held?: readonly string[]) => {
 const names = (role: string) =>
 	[...new Set(roles(role))].filter((name) => name !== "").sort();
 
+/** Whether an org has an owner who can sign in, beside this person. */
+export const hasOwner = Effect.fnUntraced(function* (
+	sql: Sql,
+	org: string,
+	beside = "",
+) {
+	// Split below, as everywhere: SQL would read " owner" another way. LIKE only
+	// leaves out who can't be one: an org may have many members, and its lock is held.
+	const owners = yield* sql<{ role: string; banned: boolean | null }>`
+		SELECT DISTINCT m.role, u.banned FROM member m JOIN "user" u ON u.id = m."userId"
+		WHERE m."organizationId" = ${org} AND m."userId" <> ${beside} AND m.role LIKE '%owner%'
+			AND EXISTS (SELECT 1 FROM account a WHERE a."userId" = u.id AND a."providerId" = 'credential'
+				AND a."accountId" = u.id AND a.password IS NOT NULL)`;
+	return owners.some(
+		// Nor one without a password, or whose ban has ended: they can't sign in until it is lifted
+		// (`sign-in.ts`).
+		({ role, banned }) => roles(role).includes("owner") && !banned,
+	);
+});
+
 /** Someone in an org, if they are, read under its lock. */
 const memberOf = Effect.fnUntraced(function* (
 	sql: Sql,
@@ -205,21 +222,10 @@ const memberOf = Effect.fnUntraced(function* (
 		WHERE m."organizationId" = ${org} AND m."userId" = ${user}`;
 	if (!row) return undefined;
 	const held = names(row.role);
-	// Split here, as everywhere: SQL would read " owner" another way. LIKE only
-	// leaves out who can't be one: an org may have many members, and its lock is held.
-	const others = held.includes("owner")
-		? yield* sql<Row>`
-			SELECT DISTINCT m.role, u.banned, u."banExpires" FROM member m JOIN "user" u ON u.id = m."userId"
-			WHERE m."organizationId" = ${org} AND m."userId" <> ${user} AND m.role LIKE '%owner%'`
-		: [];
 	const member: Member = {
 		held,
 		banned: isBanned(row),
-		anotherOwner: others.some(
-			// Nor one whose ban has ended: they can't sign in until it is lifted
-			// (`sign-in.ts`).
-			(other) => roles(other.role).includes("owner") && !other.banned,
-		),
+		anotherOwner: held.includes("owner") && (yield* hasOwner(sql, org, user)),
 	};
 	return member;
 });
@@ -336,9 +342,15 @@ export const memberStore = (sql: Sql) => ({
 					unknown: [],
 				});
 				yield* drop(sql, org, user);
+				// Nor may an older link bring them back.
+				const links = yield* sql<{ id: string }>`
+					DELETE FROM invitation WHERE "organizationId" = ${org}
+						AND email = (SELECT lower(email) FROM "user" WHERE id = ${user})
+					RETURNING id`;
 				yield* audit(sql, `user:${who.sub}`, "member.remove", `user:${user}`, {
 					org,
 					...written("previous", member.held),
+					...(links.length ? { invitations: links.map(({ id }) => id) } : {}),
 				});
 				return { removed: user };
 			}),

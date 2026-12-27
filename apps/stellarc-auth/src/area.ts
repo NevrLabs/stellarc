@@ -5,6 +5,7 @@ import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
+import type { passwordTries } from "./sign-in";
 
 /** A restored backup brings back what was taken away since it was made.
  * `clear`: delete the rows, because a person or program gets them back by
@@ -41,6 +42,8 @@ export type Server = {
 	sql: Sql;
 	issuer: ReturnType<typeof stellarcIssuer>;
 	apps: ReturnType<typeof authApps>;
+	/** Every check of a password somebody typed goes through this one. */
+	passwords: ReturnType<typeof passwordTries>;
 	/** Sends one mail; absent while mail is off. */
 	send?: Send;
 	/** A user token the calling app holds: issued to its own client and
@@ -74,7 +77,7 @@ export type Context = {
 	/** What was asked for, theirs or not. */
 	org: string;
 	/** A page that answers a refusal itself, once it is recorded. */
-	page?: (error: Refused) => Promise<Response> | undefined;
+	page?: (error: Refused) => Response | Promise<Response> | undefined;
 };
 
 export type Ask = {

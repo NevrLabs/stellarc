@@ -81,8 +81,7 @@ await check(async () => {
 			runtime`INSERT INTO jwks(id, "publicKey", "privateKey", "createdAt") VALUES ('x', '{}', '{}', now())`,
 		() => runtime`DELETE FROM auth_app WHERE false`,
 		() => runtime`UPDATE account SET password='x' WHERE false`,
-		() =>
-			runtime`INSERT INTO account(id, "accountId", "providerId", "userId", "createdAt", "updatedAt") VALUES ('x', 'x', 'credential', 'alice', now(), now())`,
+		() => runtime`DELETE FROM account WHERE false`,
 		() => runtime`ALTER TABLE auth_audit ADD COLUMN x integer`,
 		() => runtime`CREATE TABLE shadow(i integer)`,
 	]) {
