@@ -107,6 +107,57 @@ async function proxied() {
 
 await check(async () => {
 	const { apps, ownerApps } = await start();
+	// Before the table below, which this one would not start with.
+	await scenario(
+		"stopping-ends-while-the-database-is-silent",
+		async () => {
+			const proxy = await proxied();
+			const child = Bun.spawn(
+				[process.execPath, `${import.meta.dir}/main.ts`],
+				{
+					env: {
+						...env,
+						STELLARC_AUTH_PORT: "0",
+						STELLARC_AUTH_DATABASE_URL: proxy.url,
+					},
+					stdout: "pipe",
+					stderr: "inherit",
+				},
+			);
+			try {
+				const reader = child.stdout.getReader();
+				let said = "";
+				while (!/127\.0\.0\.1:\d+/.test(said)) {
+					const { value, done } = await reader.read();
+					assert.ok(!done, said);
+					said += new TextDecoder().decode(value);
+				}
+				const [at] = /127\.0\.0\.1:\d+/.exec(said) ?? [];
+				// The second is a count, which stopping writes.
+				for (let i = 0; i < 2; i++) {
+					const { status } = await fetch(`http://${at}/v1/apps`, {
+						method: "POST",
+						headers: { host: new URL(origin).host },
+					});
+					assert.equal(status, 403);
+				}
+				proxy.state.silent = true;
+				const began = Date.now();
+				child.kill("SIGTERM");
+				assert.equal(
+					await Promise.race([child.exited, Bun.sleep(20_000)]),
+					1,
+					"it ends, and says that it was not clean",
+				);
+				between(Date.now() - began, 14_000, 18_000);
+			} finally {
+				child.kill("SIGKILL");
+				proxy.stop();
+			}
+		},
+		40_000,
+	);
+
 	await owner`CREATE TABLE db_check(id integer PRIMARY KEY, n integer NOT NULL)`;
 	await owner`INSERT INTO db_check VALUES (1, 0), (2, 0)`;
 	await owner.unsafe(

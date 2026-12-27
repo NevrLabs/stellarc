@@ -46,8 +46,9 @@ const STRANGER = "anonymous";
  * afterwards how many there were: whoever is refused again and again must not be
  * able to fill the table.
  *
- * ponytail: in memory, per process, as the window for passwords. A crash loses a
- * minute of counts at most, never a first refusal. Two processes write twice as
+ * ponytail: in memory, per process, as the window for passwords. A crash loses
+ * the counts that are not written yet, never a first refusal: a minute of them, or
+ * more when writing them had failed. Two processes write twice as
  * many rows. */
 export function refusals(sql: Sql) {
 	const seen = new Map<string, Counted>();
@@ -142,6 +143,8 @@ export function refusals(sql: Sql) {
 			if (stopped) return;
 			if (!one.written || one.until > now) continue;
 			const { count } = one;
+			// What comes while this is written is in the next one, and so is its time.
+			const next = Date.now();
 			if (count)
 				try {
 					await run(
@@ -155,7 +158,7 @@ export function refusals(sql: Sql) {
 					continue;
 				}
 			one.count -= count;
-			one.since = Date.now();
+			one.since = next;
 			one.until = now + WINDOW;
 			// Unless there were more while it was written.
 			if (!one.count) seen.delete(key);

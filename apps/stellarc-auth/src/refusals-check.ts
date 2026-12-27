@@ -726,6 +726,33 @@ await check(async () => {
 	});
 
 	await scenario(
+		"what-comes-while-a-count-is-written-is-in-the-next",
+		async () => {
+			const from = await fresh();
+			const ask = () => call("POST", "/v1/apps");
+			for (let i = 0; i < 2; i++) await expect(await ask(), 403);
+			let came = 0;
+			let writing: Promise<void> | undefined;
+			await owner.begin(async (tx) => {
+				await tx`LOCK TABLE auth_audit IN SHARE ROW EXCLUSIVE MODE`;
+				writing = minuteLater();
+				assert.equal(await lockWaiters(1), 1);
+				came = Date.now();
+				await expect(await ask(), 403);
+				await Bun.sleep(50);
+			});
+			await writing;
+			await live().refusals.sweep(Date.now() + 130_000);
+			const [, first, second] = (await after(from)).map(({ detail }) => detail);
+			assert.deepEqual([first.repeated, second.repeated], [1, 1]);
+			assert.ok(
+				Date.parse(String(second.since)) <= came,
+				"since before it came",
+			);
+		},
+	);
+
+	await scenario(
 		"whose-log-a-count-is-in-is-decided-when-it-is-written",
 		async () => {
 			const alice = await cookie("alice");

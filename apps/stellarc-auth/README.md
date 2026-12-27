@@ -381,7 +381,8 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   reasons its reason is `various`, and for several orgs it names none.
 - **At most 1,000 are remembered, and 100 of one person or app.** Beyond that only who and which kind
   count. So one person or app writes about 200 rows a minute at most, whatever ids they name, and
-  can't make what others are refused vague.
+  can't make what others are refused vague. Ten of them together can: when all 1,000 are taken, whoever
+  comes next is counted that way too, until some are written.
 - **A wrong password for an account is always a row.** The ten tries in 15 minutes bound that. One for an
   address without an account is counted as a stranger's: there is no end of addresses. The same work is done for it, and
   taken back, or the time of the answer would say which addresses have an account.
@@ -391,8 +392,10 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
   client if it is registered, or `client:unknown`, also for the first second of a new one.
 - A count that can't be written goes on, and is tried again a minute later. Stopping writes what is left, for at
-  most 5 seconds, and logs how many it could not. All of this is in memory, per process: a
-  crash loses at most a minute of counts and never a first refusal. When the connection breaks just as
+  most 5 seconds, and logs how many it could not. The process ends after 15 seconds at the latest, with
+  exit code 1, also when the database says nothing any more. All of this is in memory, per process: a
+  crash loses the counts that are not written yet, never a first refusal. That is a minute of them, or
+  more when writing them had failed. When the connection breaks just as
   a count is committed, it is written twice.
 
 Every check ends with a look at all its audit rows. It fails on a kind that no area

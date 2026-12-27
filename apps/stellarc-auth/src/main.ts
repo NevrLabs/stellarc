@@ -724,6 +724,12 @@ if (import.meta.main) {
 	);
 	const stop = async () => {
 		server.stop(true);
+		// When the network to the database is silent, a statement that is under way
+		// has no end, and closing waits for it.
+		setTimeout(() => {
+			console.error("Stopped without an answer from the database");
+			process.exit(1);
+		}, 15_000);
 		await app.dispose();
 		process.exit(0);
 	};
