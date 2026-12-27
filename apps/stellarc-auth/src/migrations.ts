@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
+import catalog from "../migrations/catalog.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
 import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
@@ -41,6 +42,8 @@ export const steps: readonly Step[] = [
 	{ id: "members", old_code_ok: true, sql: members },
 	// An older build only reads passwords.
 	{ id: "invitations-one-password", old_code_ok: true, sql: onePassword },
+	// An older build deletes an app's permissions and writes them again.
+	{ id: "catalog", old_code_ok: false, sql: catalog },
 ];
 
 const checksum = (step: Step) =>

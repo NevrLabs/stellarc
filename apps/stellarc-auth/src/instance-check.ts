@@ -230,6 +230,12 @@ await check(async () => {
 						[],
 						table,
 					);
+				else if (table === "auth_app")
+					// The step `catalog` drops this column.
+					assert.deepEqual(
+						now,
+						was.map((row) => row.replace('"manifest": null, ', "")),
+					);
 				else if (table !== "auth_audit_head") assert.deepEqual(now, was, table);
 			}
 			assert.deepEqual(

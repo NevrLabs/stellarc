@@ -111,9 +111,27 @@ export async function assertIndex(sql: Sql, step: string, made: string) {
 	const [index] = await run(sql`
 		SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass(${name}) AND i.indisvalid
 			AND pg_get_indexdef(i.indexrelid) = ${made}`);
-	// No migration makes it again, so not the words that say to run one.
-	if (!index)
-		throw new Error(
-			`${name} is missing on "${table}", or is not as migrations/${step}.sql made it: make it again by hand`,
-		);
+	if (!index) throw notAsMade(step, table, name);
 }
+
+/** The same for a constraint. PostgreSQL keeps a foreign key with triggers, which
+ * a superuser can switch off without changing what it says of the key. */
+export async function assertConstraint(
+	sql: Sql,
+	step: string,
+	table: string,
+	name: string,
+	made: string,
+) {
+	const [constraint] = await run(sql`
+		SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass(${table}) AND c.conname = ${name}
+			AND pg_get_constraintdef(c.oid) = ${made}
+			AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgconstraint = c.oid AND t.tgenabled <> 'O')`);
+	if (!constraint) throw notAsMade(step, table, name);
+}
+
+/** No migration makes it again, so not the words that say to run one. */
+const notAsMade = (step: string, table: string, name: string) =>
+	new Error(
+		`${name} is missing on "${table}", or is not as migrations/${step}.sql made it: make it again by hand`,
+	);

@@ -12,6 +12,7 @@ import {
 	type Who,
 } from "./area";
 import { audit } from "./audit";
+import { requireRegistered } from "./catalog";
 import {
 	etag,
 	known,
@@ -142,7 +143,7 @@ const described = Effect.fnUntraced(function* (
 			name,
 			builtin: BUILTIN.includes(role),
 			permissions: list,
-			/** What the ceiling lacks, whether an app still has it or not. */
+			/** What the ceiling lacks. */
 			outside_ceiling: own
 				.filter(({ outside }) => outside)
 				.map(({ permission }) => permission)
@@ -177,31 +178,6 @@ export const undefinedRoles = Effect.fnUntraced(function* (
 	return names.filter(
 		(name) => !BUILTIN.includes(name) && !defined.includes(name),
 	);
-});
-
-/** Refuses a permission that no app has registered: when an app did, somebody
- * would be granted it without anyone deciding that. The apps are locked first,
- * in one order, and what they have is read in the next statement: an app that
- * takes one away meanwhile either came first and is seen, or waits for this
- * commit and then sees the grant. An app that was added since is not locked, so
- * it has nothing yet. */
-const requireRegistered = Effect.fnUntraced(function* (
-	sql: Sql,
-	list: readonly string[],
-) {
-	const apps = [...new Set(list.map((permission) => permission.split(":")[0]))];
-	const locked = (yield* sql<{ app: string }>`
-		SELECT app FROM auth_app WHERE app = ANY(${apps}::text[]) ORDER BY app FOR SHARE`).map(
-		({ app }) => app,
-	);
-	const registered = (yield* sql<{ permission: string }>`
-		SELECT permission FROM auth_permission
-		WHERE app = ANY(${locked}::text[]) AND permission = ANY(${list}::text[])`).map(
-		({ permission }) => permission,
-	);
-	const unknown = list.filter((permission) => !registered.includes(permission));
-	if (unknown.length)
-		throw new Refused(409, "unknown_permission", { permissions: unknown });
 });
 
 export const roleStore = (sql: Sql) => ({

@@ -441,6 +441,22 @@ export const manifest = (
 		},
 		body,
 	});
+/** The list an app has, as the app reads it. */
+export const readManifest = (bearer: string, app: string) =>
+	call("GET", `/v1/apps/${app}/manifest`, {
+		headers: { authorization: `Bearer ${bearer}` },
+	});
+/** The app sends another list, made for the version it has now. */
+export async function relist(
+	bearer: string,
+	app: string,
+	permissions: string[],
+) {
+	const { etag } = await json(
+		await expect(await readManifest(bearer, app), 200),
+	);
+	return manifest(bearer, app, { permissions }, String(etag));
+}
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
 export const claims = (bearer: string, audience?: string) => {
@@ -992,25 +1008,13 @@ export async function setRoleGrants(
 	}
 }
 
-/** A grant that no app has registered, as one whose permission was removed. The
- * store refuses it, so the tables' owner writes it. */
-export async function grantUnregistered(
-	org: string,
-	role: string,
-	permission: string,
-) {
-	await owner`INSERT INTO auth_role(org_id, role, name) VALUES (${org}, ${role}, ${role}) ON CONFLICT DO NOTHING`;
-	await owner`INSERT INTO auth_role_grant VALUES (${org}, ${role}, ${permission})`;
-}
-
 /** `alice` may do one thing through `gateway`: her role grants more than the
- * ceiling and the catalog let through. */
+ * ceiling lets through. */
 export async function grantAlice() {
 	await setRoleGrants("owner-user", "acme", "engineer", [
 		"gateway:llm:stream",
 		"gateway:mcp:status",
 	]);
-	await grantUnregistered("acme", "engineer", "gateway:unregistered:thing");
 	await setRoleGrants("owner-user", "acme", "viewer", ["gateway:llm:stream"]);
 	await setCeiling("owner-user", "acme", {
 		permissions: ["gateway:llm:stream"],
