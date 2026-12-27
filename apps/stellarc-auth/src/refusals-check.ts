@@ -522,47 +522,68 @@ await check(async () => {
 		);
 	});
 
-	await scenario("a-first-one-that-fails-late-takes-nothing-away", async () => {
+	await scenario("whoever-is-written-first-begins-the-minute", async () => {
 		const book = live().refusals;
-		const from = await fresh();
-		const attempt = (tag: string) =>
+		const attempt = (tag: string, tried = true) =>
 			book.record({
 				actor: "anonymous",
 				kind: "signin.deny",
 				subject: `email:${tag.repeat(32)}`,
 				reason: "invalid_credentials",
 				at: "/v1/sign-in",
-				tried: true,
+				tried,
 			});
+		const [a, b] = ["a", "b"].map((tag) => `email:${tag.repeat(32)}`);
+		const kept = async (from: number) =>
+			(await after(from)).map(({ subject, detail }) => [
+				subject,
+				detail.repeated,
+			]);
 		// It waits before the newest number is taken, so the others pass it by.
 		await owner.unsafe(`
 			CREATE FUNCTION a_wait() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN PERFORM pg_advisory_xact_lock(650); RETURN NEW; END $$;
 			CREATE TRIGGER a_wait BEFORE INSERT ON auth_audit FOR EACH ROW
-				WHEN (NEW.subject = 'email:${"a".repeat(32)}') EXECUTE FUNCTION a_wait()`);
+				WHEN (NEW.subject = '${a}') EXECUTE FUNCTION a_wait()`);
 		try {
+			// The one that asked first fails: nothing of it is left.
+			let from = await fresh();
 			await owner.begin(async (tx) => {
 				await tx`SELECT pg_advisory_xact_lock(650)`;
 				const first = attempt("a").then(() => "written", String);
 				assert.equal(await lockWaiters(1), 1);
-				for (const tag of ["b", "c", "d"]) await attempt(tag);
+				for (let i = 0; i < 3; i++) await attempt("b");
 				assert.match(await first, /audit_unavailable/);
 			});
+			await attempt("b");
+			await book.sweep(performance.now() + 61_000);
+			assert.deepEqual(await kept(from), [
+				[b, undefined],
+				[b, 3],
+			]);
+
+			// It is written late: a row, and the minute is the one that had begun.
+			from = await fresh();
+			let late: Promise<void> | undefined;
+			let begun = 0;
+			await owner.begin(async (tx) => {
+				await tx`SELECT pg_advisory_xact_lock(650)`;
+				late = attempt("a", false);
+				assert.equal(await lockWaiters(1), 1);
+				await attempt("b");
+				begun = performance.now();
+				await attempt("b");
+			});
+			await late;
+			await book.sweep(begun + 60_000);
+			assert.deepEqual(await kept(from), [
+				[b, undefined],
+				[a, undefined],
+				[b, 1],
+			]);
 		} finally {
 			await owner`DROP FUNCTION a_wait() CASCADE`;
 		}
-		await attempt("e");
-		await minuteLater();
-		assert.deepEqual(
-			(await after(from)).map(({ subject, detail }) => [
-				subject,
-				detail.repeated,
-			]),
-			[
-				[`email:${"b".repeat(32)}`, undefined],
-				["anonymous", 3],
-			],
-		);
 	});
 
 	await scenario(

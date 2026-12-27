@@ -425,8 +425,8 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   org within that minute can have the first row in its log and the count not, or the other way round.
 - **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
-  client if it is registered, or `client:unknown`, also for a new one until this process has read the
-  list again. A request that names it asks for that, once a second at most.
+  client if it is registered, or `client:unknown`. A new one is known as either only once this process
+  has read the list again. A request that names it asks for that, once a second at most.
 - A count that can't be written goes on, and is tried again a minute later. Stopping writes what is left, for at
   most 5 seconds, and logs how many it may not have. The process ends after 15 seconds at the latest, with
   exit code 1, also when the database says nothing any more, and cuts off what would have ended later. All of this is in memory, per process: a

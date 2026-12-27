@@ -51,9 +51,9 @@ const STRANGER = "anonymous";
  *
  * ponytail: in memory, per process, as the window for passwords. A crash loses
  * the counts that are not written yet, never a first refusal: about a minute of
- * them, or more when writing them is slow or had failed. Two processes write twice as many rows. What
- * stands for all of a kind is not among the `MOST`: there is one at most for each
- * person or app there is, and kind. */
+ * them, or more when writing them is slow or had failed. Two processes write twice
+ * as many rows. What stands for all of a kind is not among the `MOST`: there is one
+ * at most for each person or app there is, and kind. */
 export function refusals(sql: Sql) {
 	const seen = new Map<string, Counted>();
 	const { stringify } = JSON;
@@ -113,10 +113,12 @@ export function refusals(sql: Sql) {
 		seen.set(key, one);
 		return one;
 	};
-	/** Its row is there, and its minute begins. */
-	const begin = (one: Counted) => {
-		one.written = true;
-		one.until = performance.now() + WINDOW;
+	/** Its first row is there: its minute begins, and the count is of what that row
+	 * says. Whoever asked first may have failed, or be written later. */
+	const begin = (one: Counted, { subject, reason, org }: Refusal) => {
+		if (one.written) return;
+		const until = performance.now() + WINDOW;
+		Object.assign(one, { written: true, until, subject, reason, org });
 	};
 
 	async function record(refusal: Refusal) {
@@ -138,11 +140,11 @@ export function refusals(sql: Sql) {
 					kept = !one.written;
 					return kept;
 				});
-				if (kept && !one.written) begin(one);
+				if (kept) begin(one, refusal);
 			} else if (!one.written) {
 				kept = !one.first;
 				one.first ??= run(row(refusal))
-					.then(() => begin(one))
+					.then(() => begin(one, refusal))
 					.finally(() => {
 						one.first = undefined;
 					});

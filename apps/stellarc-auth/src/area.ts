@@ -78,7 +78,8 @@ export type Context = {
 	org: string;
 	/** A password was tried, within the limits for that (`passwordTries`). */
 	tried?: boolean;
-	/** A page that answers a refusal itself, once it is recorded. */
+	/** A page that answers a refusal itself. It is made before that is recorded,
+	 * and sent after. */
 	page?: (error: Refused) => Response | Promise<Response> | undefined;
 };
 

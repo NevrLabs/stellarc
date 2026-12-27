@@ -155,9 +155,15 @@ await check(async () => {
 					"it ends, and says that it was not clean",
 				);
 				between(Date.now() - began, 14_000, 18_000);
-				assert.match(
-					await new Response(child.stderr).text(),
-					/with work under way\nRepeated refusals maybe not recorded: 1\n/,
+				// Once: had stopping got to the counts, it would have said so too.
+				assert.deepEqual(
+					(await new Response(child.stderr).text()).match(
+						/^Stopped after.*|^Repeated refusals.*/gm,
+					),
+					[
+						"Stopped after 15 seconds with work under way",
+						"Repeated refusals maybe not recorded: 1",
+					],
 				);
 			} finally {
 				child.kill("SIGKILL");
