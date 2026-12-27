@@ -189,8 +189,13 @@ export const Claim = Schema.Struct({
 		Schema.withDecodingDefaultType(Effect.sync(() => 0)),
 	),
 });
-export const Attempt = Schema.Struct({
+export const Heartbeat = Schema.Struct({
 	attempt: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+	/** Was a permission request that the plane had confirmed still unanswered
+	 * when this heartbeat left? A node that says so gets the answer repeated
+	 * until it has it, and must drop one that is not for that request. Nodes
+	 * from before this field leave it out and are told once. */
+	waiting: Schema.optional(Schema.Boolean),
 });
 // ── per-attempt context receipt (NEVR-624) ──────────────────────────────────
 

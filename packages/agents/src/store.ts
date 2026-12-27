@@ -89,8 +89,10 @@ export interface TaskRow {
 	readonly nativeSessionId: string | null;
 	/** Which prior attempt this attempt resumed (NEVR-415); null = fresh. */
 	readonly resumedFromAttempt: number | null;
-	/** Operator verdict on a permission park: 'granted' until the heartbeat
-	 * delivers it (then cleared), 'denied' terminal. Null otherwise. */
+	/** The operator's answer to the attempt's latest permission request. It
+	 * stays until the next request or the end of the attempt, so that a lost
+	 * heartbeat reply can be repeated; a node that does not say whether it is
+	 * waiting clears it by being told. */
 	readonly permissionDecision: "granted" | "denied" | null;
 	readonly createdAt: string;
 	readonly updatedAt: string;
@@ -1616,9 +1618,12 @@ export class AgentStore {
 	}
 
 	/** Extend the lease. Returns cancelled=true when the operator cancelled,
-	 * and permission='granted' exactly once when an operator granted a parked
-	 * permission request (the marker is consumed on delivery). */
-	heartbeat(n: NodeRow, id: string, attempt: number) {
+	 * and the operator's answer for as long as the node says it is `waiting`:
+	 * any reply can be lost. That never answers a later request, because
+	 * permissionRequest clears the answer and a node only waits once that has
+	 * been confirmed. A node that leaves `waiting` out cannot tell a repeated
+	 * answer from a new one, so it is told once. */
+	heartbeat(n: NodeRow, id: string, attempt: number, waiting?: boolean) {
 		const leaseMs = this.leaseMs;
 		return this.byNode(n, "heartbeat", async (tx) => {
 			const row = await this.owned(tx, n, id, attempt);
@@ -1626,10 +1631,15 @@ export class AgentStore {
 			if (row.status === "cancelled") return { cancelled: true };
 			// A deny already failed the row; deliver the verdict so the node
 			// rejects the held request and winds the session down (its finish
-			// report is then a no-op).
+			// report is then a no-op). A node that is not waiting has the verdict,
+			// or asked after this heartbeat left: it is told to stop as well.
 			if (row.status === "failed" && row.permission_decision === "denied") {
-				await tx`UPDATE agent_task SET permission_decision=NULL, updated_at=now() WHERE id=${id}`;
-				return { cancelled: false, permission: "denied" as const };
+				if (waiting === undefined)
+					await tx`UPDATE agent_task SET permission_decision=NULL, updated_at=now() WHERE id=${id}`;
+				return {
+					cancelled: waiting === false,
+					permission: "denied" as const,
+				};
 			}
 			if (
 				row.status !== "claimed" &&
@@ -1637,17 +1647,18 @@ export class AgentStore {
 				row.status !== "needs_permission"
 			)
 				throw new Conflict({ message: `Task is ${row.status}` });
-			const permission =
-				row.status === "needs_permission" &&
-				row.permission_decision === "granted"
-					? ("granted" as const)
-					: undefined;
+			const granted = row.permission_decision === "granted";
 			await tx`UPDATE agent_task SET
           lease_until=now() + ${`${leaseMs} milliseconds`}::interval,
-          permission_decision = CASE WHEN ${permission ?? null}::text IS NULL THEN permission_decision ELSE NULL END,
-          status = CASE WHEN ${permission ?? null}::text IS NULL THEN status ELSE 'running' END,
+          permission_decision = CASE WHEN ${waiting === undefined}::boolean THEN NULL ELSE permission_decision END,
+          status = CASE WHEN ${granted}::boolean THEN 'running' ELSE status END,
           updated_at=now() WHERE id=${id}`;
-			return { cancelled: false, ...(permission ? { permission } : {}) };
+			return {
+				cancelled: false,
+				...(granted && waiting !== false
+					? { permission: "granted" as const }
+					: {}),
+			};
 		});
 	}
 
@@ -1795,8 +1806,8 @@ export class AgentStore {
 			// the held session is a no-op (the decision is the outcome). Narrow
 			// to deny (NEVR-212 defect 2): any OTHER failed row — e.g. an
 			// attempt-exhausted platform.lease_expired — keeps its legacy 409.
-			// Match on failure_code, not permission_decision: the heartbeat that
-			// DELIVERED the deny already cleared permission_decision.
+			// Match on failure_code, not permission_decision: telling an older
+			// node of the deny has already cleared permission_decision.
 			if (
 				row.status === "failed" &&
 				row.failure_code === "agent_error.permission_denied"

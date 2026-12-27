@@ -1,0 +1,270 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { executeClaimed, PlaneClient } from "../../apps/stellarc-node/src/main";
+import {
+	agentsHttp,
+	staticOperatorAuth,
+} from "../../packages/agents/src/index";
+import type { TaskDescriptor } from "../../packages/agents/src/protocol";
+import { migrate } from "../../packages/db/src/migrate";
+import { disposablePostgres } from "../helpers/postgres";
+
+/** The operator's answer to a permission request reaches the node although any
+ * heartbeat reply can be lost, and it answers that one request only. */
+
+const OPERATOR = "test-operator-token";
+const resources: Array<() => Promise<void>> = [];
+afterEach(async () => {
+	while (resources.length > 0) await resources.pop()?.();
+});
+
+/** A plane, one machine and an agent that must ask for everything. */
+async function plane() {
+	const db = await disposablePostgres();
+	resources.push(db.close);
+	await migrate(db.sql);
+	const agents = agentsHttp(db.sql, {
+		operatorAuth: staticOperatorAuth(OPERATOR),
+		leaseMs: 3000,
+	});
+	/** `lose`: how many replies that carry an answer still get lost on their
+	 * way. The others are in `told`; `beats` counts all heartbeats. */
+	const replies = { lose: 0, told: [] as string[], beats: 0 };
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(request) {
+			const res = await agents.handler(request);
+			if (!request.url.endsWith("/heartbeat")) return res;
+			replies.beats++;
+			const { permission } = await res.clone().json();
+			if (!permission) return res;
+			if (replies.lose === 0) {
+				replies.told.push(permission);
+				return res;
+			}
+			replies.lose--;
+			return new Response("proxy restarted", { status: 502 });
+		},
+	});
+	resources.push(async () => {
+		server.stop(true);
+		await agents.dispose();
+	});
+	const url = server.url.origin;
+	const call = async (path: string, token: string, body?: unknown) => {
+		const res = await fetch(url + path, {
+			method: body === undefined ? "GET" : "POST",
+			headers: { authorization: `Bearer ${token}` },
+			body: body === undefined ? undefined : JSON.stringify(body),
+		});
+		// biome-ignore lint/suspicious/noExplicitAny: test JSON
+		return { status: res.status, body: (await res.json()) as any };
+	};
+	const op = (path: string, body?: unknown) =>
+		call(`/orgs/acme/v1/${path}`, OPERATOR, body);
+
+	const { token, node } = (await op("nodes", { name: "box" })).body;
+	const client = new PlaneClient(url, token);
+	await client.call("hello", { version: "t", harnesses: ["fake"] });
+	const agent = await op("agents", {
+		name: "careful",
+		nodeId: node.id,
+		harness: "fake",
+		permissionPolicy: { autoAllow: [] },
+	});
+	expect(agent.status).toBe(201);
+
+	/** A claimed task and what its operator and its machine can do with it. */
+	const claimed = async (prompt = "go") => {
+		const { id } = (await op("tasks", { agentId: agent.body.id, prompt })).body;
+		const claim = await client.call<{ task: TaskDescriptor }>("claim", {});
+		if (!claim || claim.task.id !== id)
+			throw new Error("expected the new task");
+		const send = (path: string, body: object) =>
+			call(`/v1/node/tasks/${id}/${path}`, token, { attempt: 1, ...body });
+		return {
+			task: claim.task,
+			row: async () => (await op(`tasks/${id}`)).body,
+			decide: async (decision: "grant" | "deny") =>
+				expect((await op(`tasks/${id}/permission`, { decision })).status).toBe(
+					200,
+				),
+			cancel: () => op(`tasks/${id}/cancel`, {}),
+			ask: async () =>
+				expect(
+					(
+						await send("permission", {
+							request: {
+								sessionId: "s",
+								toolCallId: "c",
+								toolName: "deploy",
+								title: null,
+								options: [],
+							},
+						})
+					).status,
+				).toBe(200),
+			/** `waiting` left out: a node from before that field. */
+			beat: async (waiting?: boolean) => {
+				const { status, body } = await send("heartbeat", { waiting });
+				return status === 200 ? body : status;
+			},
+		};
+	};
+	/** The real node runs the task with the fake agent. */
+	const run = async (task: TaskDescriptor) => {
+		const workRoot = await mkdtemp(join(tmpdir(), "stellarc-verdict-"));
+		resources.push(() => rm(workRoot, { recursive: true, force: true }));
+		const fake = {
+			command: process.execPath,
+			args: [join(process.cwd(), "tests/fixtures/fake-acp-agent.ts")],
+		};
+		const config = { server: url, token, workRoot, concurrency: 1 };
+		return executeClaimed(client, { ...config, harnesses: { fake } }, task);
+	};
+	return { replies, claimed, run };
+}
+
+const within = <T>(what: string, work: Promise<T>) =>
+	Promise.race([
+		work,
+		new Promise<never>((_, reject) =>
+			setTimeout(() => reject(new Error(`${what}: not within 12s`)), 12_000),
+		),
+	]);
+const until = (what: string, seen: () => Promise<boolean>) =>
+	within(
+		what,
+		(async () => {
+			while (!(await seen())) await Bun.sleep(100);
+		})(),
+	);
+
+const NOTHING = { cancelled: false };
+const GRANTED = { cancelled: false, permission: "granted" };
+const DENIED = { cancelled: false, permission: "denied" };
+
+test("G1 a grant whose reply was lost comes with the next heartbeat", async () => {
+	const p = await plane();
+	const t = await p.claimed("perm-park please");
+	const running = p.run(t.task);
+	await until(
+		"the request",
+		async () => (await t.row()).task.status === "needs_permission",
+	);
+	p.replies.lose = 1;
+	await t.decide("grant");
+	const finish = await within("the run after the grant", running);
+	expect(p.replies.lose).toBe(0);
+	expect(finish.outcome).toBe("completed");
+	const { task, items } = await t.row();
+	expect(task).toMatchObject({ status: "completed", attempt: 1 });
+	expect(JSON.stringify(items)).toContain("granted-and-ran");
+});
+
+test("G2 a denial whose reply was lost comes with the next heartbeat", async () => {
+	const p = await plane();
+	const t = await p.claimed("perm-park please");
+	const running = p.run(t.task);
+	await until(
+		"the request",
+		async () => (await t.row()).task.status === "needs_permission",
+	);
+	p.replies.lose = 1;
+	await t.decide("deny");
+	await within("the run after the denial", running);
+	expect(p.replies.lose).toBe(0);
+	// Not only that the task is over.
+	expect(p.replies.told).toContain("denied");
+	expect((await t.row()).task).toMatchObject({
+		status: "failed",
+		failureCode: "agent_error.permission_denied",
+	});
+});
+
+test("G3 a grant that had to be repeated does not approve the next request", async () => {
+	const p = await plane();
+	const t = await p.claimed("perm-park twice");
+	const running = p.run(t.task);
+	const requests = async () => {
+		const { task, items } = await t.row();
+		const asked = items.filter(
+			(i: { kind: string; body: { status: string } }) =>
+				i.kind === "approval" && i.body.status === "pending",
+		).length;
+		return task.status === "needs_permission" ? asked : 0;
+	};
+	await until("the first request", async () => (await requests()) === 1);
+	p.replies.lose = 2;
+	await t.decide("grant");
+	await until("the second request", async () => (await requests()) === 2);
+	expect(p.replies.lose).toBe(0);
+	// Nobody has answered this one.
+	const before = p.replies.beats;
+	await until("more heartbeats", async () => p.replies.beats > before + 2);
+	expect((await t.row()).task).toMatchObject({
+		status: "needs_permission",
+		permissionDecision: null,
+	});
+	p.replies.lose = 1;
+	await t.decide("grant");
+	const finish = await within("the run after the second grant", running);
+	expect(p.replies.lose).toBe(0);
+	expect(finish.outcome).toBe("completed");
+	expect(JSON.stringify((await t.row()).items)).toContain("picked:yes,yes");
+});
+
+test("G4 a waiting node is told until it has the answer, and never the answer to an earlier request", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask();
+	expect(await t.beat(true)).toEqual(NOTHING);
+	await t.decide("grant");
+	// It left before the request was made and comes in only now.
+	expect(await t.beat(false)).toEqual(NOTHING);
+	// Answered, so a node that gave up on this request can make its next one.
+	expect((await t.row()).task.status).toBe("running");
+	for (let i = 0; i < 3; i++) expect(await t.beat(true)).toEqual(GRANTED);
+	expect(await t.beat(false)).toEqual(NOTHING);
+
+	await t.ask();
+	for (let i = 0; i < 2; i++) expect(await t.beat(true)).toEqual(NOTHING);
+	expect((await t.row()).task.status).toBe("needs_permission");
+	await t.decide("deny");
+	for (let i = 0; i < 2; i++) expect(await t.beat(true)).toEqual(DENIED);
+	// It has the answer, or asked after this one left. The task is over, so the
+	// node also stops the agent.
+	expect(await t.beat(false)).toEqual({
+		cancelled: true,
+		permission: "denied",
+	});
+});
+
+test("G5 a cancel replaces an answer that is still on its way", async () => {
+	const p = await plane();
+	for (const told of [false, true]) {
+		const t = await p.claimed();
+		await t.ask();
+		await t.decide("grant");
+		if (told) expect(await t.beat(true)).toEqual(GRANTED);
+		expect((await t.cancel()).status).toBe(200);
+		expect(await t.beat(true)).toEqual({ cancelled: true });
+	}
+});
+
+test("G6 a node from before `waiting` is told once, as it expects", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask();
+	await t.decide("grant");
+	expect(await t.beat()).toEqual(GRANTED);
+	expect(await t.beat()).toEqual(NOTHING);
+	await t.ask();
+	expect(await t.beat()).toEqual(NOTHING);
+	await t.decide("deny");
+	expect(await t.beat()).toEqual(DENIED);
+	expect(await t.beat()).toBe(409);
+});

@@ -11,13 +11,13 @@ import {
 	Unauthenticated,
 } from "./errors";
 import {
-	Attempt,
 	Claim,
 	CreateAgent,
 	CreateBudget,
 	CreateNode,
 	CreateTask,
 	Finish,
+	Heartbeat,
 	Hello,
 	Items,
 	MoveAgent,
@@ -147,8 +147,11 @@ export function agentsHttp(
 						);
 					}
 					if (action === "heartbeat") {
-						const a = yield* body(Attempt, request);
-						return json(200, yield* store.heartbeat(n, id, a.attempt));
+						const a = yield* body(Heartbeat, request);
+						return json(
+							200,
+							yield* store.heartbeat(n, id, a.attempt, a.waiting),
+						);
 					}
 					if (action === "items") {
 						const i = yield* body(Items, request);

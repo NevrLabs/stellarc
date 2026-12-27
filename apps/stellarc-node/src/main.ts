@@ -8,7 +8,7 @@ import type {
 	TaskDescriptor,
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
-import { type HarnessSpec, runTask } from "./runner";
+import { type HarnessSpec, runTask, taskIsLost } from "./runner";
 import {
 	checkMachine,
 	ensureWorkspace,
@@ -136,20 +136,18 @@ export async function executeClaimed(
 	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let workspaceError: unknown;
 	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
-	const heartbeat = async (signal?: AbortSignal) => {
+	const heartbeat = async (waiting: boolean) => {
 		const state = await plane
 			.call<{
 				cancelled: boolean;
 				permission?: "granted" | "denied";
-			}>(`tasks/${task.id}/heartbeat`, base, signal)
+			}>(
+				`tasks/${task.id}/heartbeat`,
+				{ ...base, waiting },
+				AbortSignal.timeout(task.leaseMs),
+			)
 			.catch((error) => {
-				// 401: this machine was revoked. 409: the task is no longer ours,
-				// perhaps another attempt has it. Nothing we do counts any more.
-				if (
-					error instanceof PlaneError &&
-					(error.status === 401 || error.status === 409)
-				)
-					return { cancelled: true };
+				if (taskIsLost(error)) return { cancelled: true };
 				throw error;
 			});
 		return state ?? { cancelled: false };
@@ -164,7 +162,7 @@ export async function executeClaimed(
 		const gone = new AbortController();
 		let beating: Promise<unknown> | undefined;
 		const beat = setInterval(() => {
-			beating ??= heartbeat(AbortSignal.timeout(task.leaseMs))
+			beating ??= heartbeat(false)
 				// Another attempt has the task: stop preparing for this one.
 				.then((s) => s.cancelled && gone.abort())
 				.catch((e) => log(`heartbeat failed: ${e}`))
@@ -186,9 +184,9 @@ export async function executeClaimed(
 			workspaceError = error;
 		} finally {
 			clearInterval(beat);
-			// One that is still on its way could swallow a permission meant for the run.
+			// One that is still on its way may say that the task is lost, with the
+			// workspace just ready.
 			await beating;
-			// That one may also say that the task is lost, with the workspace just ready.
 			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
 		}
 	}
@@ -228,8 +226,7 @@ export async function executeClaimed(
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
 			},
-			// No time limit: the plane tells a permission only once.
-			heartbeat: () => heartbeat(),
+			heartbeat,
 			onPermissionRequest: async (request) => {
 				await plane.call(`tasks/${task.id}/permission`, {
 					...base,
