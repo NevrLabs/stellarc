@@ -18,7 +18,8 @@ END $$;
 -- and is marked, and what only the copy has is not added.
 ALTER TABLE auth_permission ADD unlisted_since timestamptz;
 UPDATE auth_permission p SET unlisted_since = now() FROM auth_app a
-WHERE a.app = p.app AND NOT coalesce(a.manifest->'permissions' ? p.permission, false);
+WHERE a.app = p.app
+	AND NOT coalesce(jsonb_typeof(a.manifest->'permissions') = 'array' AND a.manifest->'permissions' ? p.permission, false);
 ALTER TABLE auth_app DROP manifest;
 
 ALTER TABLE auth_permission ADD CONSTRAINT auth_permission_prefix CHECK (split_part(permission, ':', 1) = app);

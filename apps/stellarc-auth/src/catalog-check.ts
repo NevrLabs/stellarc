@@ -86,6 +86,8 @@ await check(async () => {
 			}
 			// The two copies of the list differ, which only somebody by hand can do.
 			await owner`UPDATE auth_app SET version = 3, manifest = ${owner.json({ permissions: [a, b, gone] })} WHERE app = 'early'`;
+			// No list at all, though the name is in it.
+			await owner`UPDATE auth_app SET manifest = ${owner.json({ permissions: { "never:x:use": false } })} WHERE app = 'never'`;
 			await owner`INSERT INTO auth_permission VALUES ('early', ${a}), ('early', ${b}), ('early', ${hand}), ('never', 'never:x:use')`;
 			for (const [org, list] of [
 				["one", [a, b, hand, gone, ghost, "never:x:use"]],
@@ -445,6 +447,14 @@ await check(async () => {
 		const all = await answered(await put(mine(0, 256), '"3"'));
 		assert.equal((all.relisted as string[]).length, 200);
 		assert.equal((await read(consoleToken, "console")).permissions.length, 256);
+		// One that SQL gave more than that can still say what it uses.
+		await owner`INSERT INTO auth_permission VALUES ('console', ${mine(256, 257)[0]}, now())`;
+		const more = await answered(await put(mine(1, 257), '"4"'));
+		assert.deepEqual(
+			[more.added, more.relisted, more.unlisted],
+			[[], mine(256, 257), mine(0, 1)],
+		);
+		await full(mine(2, 258), '"5"', 257);
 	});
 
 	await scenario("two-lists-for-one-version-are-one-list", async () => {
@@ -564,6 +574,10 @@ await check(async () => {
 				[
 					`INSERT INTO auth_permission VALUES ('console', '${stream}')`,
 					"23514",
+				],
+				[
+					"INSERT INTO auth_permission VALUES ('gateway', 'gateway:x:y', now())",
+					"42501",
 				],
 				["DELETE FROM auth_permission WHERE false", "42501"],
 				["UPDATE auth_permission SET permission = 'gateway:x:y'", "42501"],

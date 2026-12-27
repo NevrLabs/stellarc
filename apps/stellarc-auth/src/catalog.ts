@@ -24,7 +24,8 @@ export const area: Area = {
 	grants: {
 		// Never deleted or renamed: that would be somebody's access. `FOR KEY SHARE`
 		// needs the right to update one column.
-		auth_permission: "SELECT, INSERT, UPDATE (unlisted_since)",
+		auth_permission:
+			"SELECT, INSERT (app, permission), UPDATE (unlisted_since)",
 	},
 	events: {
 		"app.manifest": {
@@ -196,8 +197,9 @@ export const catalogStore = (sql: Sql) => ({
 					return { app, version, etag, permissions: next, ...changes };
 				if (ifMatch === "*" ? version > 0 : ifMatch !== etag)
 					throw new Refused(412, "precondition_failed");
-				// With what it no longer lists, or an app could add for ever.
-				if (before.size + added.length > MAX_LIST)
+				// With what it no longer lists, or an app could add for ever. One that
+				// has more, which only SQL can do, may still mark what it has.
+				if (added.length && before.size + added.length > MAX_LIST)
 					throw new Refused(409, "catalog_full", {
 						max: MAX_LIST,
 						registered: before.size,

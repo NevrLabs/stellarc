@@ -357,7 +357,7 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
 |---|---|
 | `id`, `at` | The number and the time. The database chooses both: a trigger takes them from `auth_audit_head`, and the runtime role can name neither |
 | `actor` | Who did it: `user:<id>`, `client:<id>`, `agent:<id>`, `service:<id>`, `directory:<id>`, `system:<what>` or `anonymous`. Anything else is refused. The owner's commands are `system:owner-command` |
-| `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to |
+| `kind` | `<thing>.<what happened>`, from an area's `events`. `.deny` means that Stellarc Auth refused. Never renamed or reused; its fields are only added to, but for `removed` of `app.manifest`, which nothing can write any more |
 | `subject` | What it is about: `user:`, `client:`, `agent:`, `app:`, `org:` or `role:<org>/` and an id, or `platform`. For a refusal that knows no more, the route (`/v1/orgs/:org/ceiling`) |
 | `org_id` | The organization it belongs to: `org` in the details, or nothing |
 | `detail` | The rest, with `previous` when something was replaced. The rows of a ceiling or a role's grants from before the step `roles` have none. Those of `app.manifest` from before the step `catalog` have `removed`: what the app itself took away |
@@ -1010,8 +1010,9 @@ deletes those rows and records them, for each org, as `org.ceiling_prune` and
 1. Read those rows: `SELECT org_id, kind, detail FROM auth_audit WHERE kind LIKE 'org.%_prune'`.
    What somebody meant to have, grant again, once its app has listed it.
 2. A script that sends an app's list has to stop sending `confirm_removals` (400
-   `unknown_field`), and to read the version first: `*` is for the first list only.
-3. Whoever read `manifest` in `GET /v1/apps` finds an app's list at the app's own route.
+   `unknown_field`), and to read the version first: `*` changes a list only the first time.
+3. `GET /v1/apps` has no `manifest` any more. The app reads its list at its own route, with its
+   own token. For a platform owner there is no route yet: `SELECT * FROM auth_permission`.
 
 The list was stored twice until now. Only somebody who wrote in the tables by hand can have made the
 two differ. Then `auth_permission` counts, because decisions read it: what `auth_app.manifest`

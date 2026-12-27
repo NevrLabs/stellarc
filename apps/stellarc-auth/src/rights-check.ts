@@ -73,9 +73,11 @@ await check(async () => {
 					one.name === "auth_app" ? [`${one.right} ${one.column}`] : [],
 				),
 				[
-					"INSERT ",
 					"SELECT ",
+					"INSERT app",
 					"UPDATE app_sessions",
+					"INSERT audience",
+					"INSERT client_id",
 					"UPDATE sign_out",
 					"UPDATE version",
 				],

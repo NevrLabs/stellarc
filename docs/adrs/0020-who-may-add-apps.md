@@ -350,7 +350,8 @@ for platform Apps, but for the removal by a person
   and is refused if the app has listed it again since the page was loaded.
 - An app has at most 256 permissions **in total**. A limit for one request is no
   limit once lists only add.
-- `If-Match: *` is accepted for the first list only. `confirm_removals` is gone.
+- `If-Match: *` changes a list only the first time. A list that changes nothing is accepted
+  for any version. `confirm_removals` is gone.
 
 This closes two gaps in the protocol before it. An old deploy that sends an old list
 removes nothing. Adding a removed permission back gives nobody access, because the
