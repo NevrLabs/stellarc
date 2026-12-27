@@ -326,7 +326,8 @@ what Better Auth refuses under `/api/auth/`. `audit()` in `src/audit.ts` writes 
   row was committed since it began: take a lock and stay in the usual isolation, or
   begin again.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
-  the rows are never changed, so nothing in them can be erased. A failed sign-in names
+  the rows are never changed, so nothing in them can be erased. One id is a hash: an
+  invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
   the account. When the address has none, or the password was too long to be tried, it is
   `email:<tag>`, a keyed hash: the same address gets the same tag, and it takes
   `STELLARC_AUTH_SECRET` to work one out. Who can read the trail can still sign in with a
@@ -691,7 +692,8 @@ Whoever comes in does so by an invitation (*Invitations*).
 
 One function, `mayChangeRoles` in `src/members.ts`, says who may change what of whom.
 Whatever writes `member.role` calls it, under the org's lock; an invitation too, when it is
-made and when it is accepted. In this order:
+made and when it is accepted. Two things don't: the owner CLI, and a platform owner's
+invitation of a first owner, which has its own rule (*Invitations*). In this order:
 
 | Rule | Else |
 |---|---|
@@ -741,15 +743,19 @@ member. There is no mail yet: whoever makes the link passes it on.
 
 **A first owner's link also makes the account**, when the address has none: the page asks for a
 name and a new password of 12 to 128 characters. Until invitations are mailed, that is the only
-way in for a new person. Nobody proved the address, so it is not verified. Anybody else needs an
-account already, and the page says so.
+way in for a new person. Anybody else needs an account already, and the page says so.
+
+Nobody proved the address of such an account, so it is not verified: UserInfo says
+`email_verified: false`. `/v1/decisions/orgs` and the list of members give the address without
+saying so. An app may show it, and must know a person by `subject`, as the Gateway and the server
+do.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
   accepted too: without a ban, also one that has ended, with the roles they hold then, and for a
-  first owner still a platform owner, of an org that still has no owner who can sign in. Whether they are signed in does not
-  matter then. Nothing stores which kind a link is: it makes an account when whoever made it could
-  make a first owner's link at that moment. The platform org has its first owner from the owner
-  CLI: no link into it makes an account.
+  first owner still a platform owner, of an org that still has no owner who can sign in. Whether
+  they are signed in does not matter then. Nothing stores which kind a link is: it makes an
+  account when whoever made it could make a first owner's link at that moment. The platform org has
+  its first owner from the owner CLI: no link into it makes an account.
 - **The token** is 32 random bytes. It is in the link and nowhere else: the database and the audit
   trail have its SHA-256, which is the invitation's id and opens nothing. The link is shown once.
 - **It works once, for 7 days.** A new one for the same address in the same org replaces the old
@@ -939,6 +945,9 @@ if all of them say `old_code_ok`, and logs their ids.
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
 before the upgrade. There are no steps back. When there was no new step but the
 rights changed, the build before it says `wrong_rights`: run its own migration first.
+Open invitations stay in the database meanwhile. A build that doesn't know them doesn't
+answer their links, and they work again after the next upgrade, until their 7 days are over.
+To end one for good, take it back before you go back.
 
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
