@@ -764,7 +764,8 @@ do.
   password or its other orgs. The page asks for the password and does not look at a session.
 - **Whether an address has an account is not said** by any answer to an org's admin, nor by the
   page of their link: a wrong password and an address without an account get the same page after
-  the same work. A platform owner can tell by the page of a first owner's link.
+  the same work. A first owner's link does say it, to whoever has it: its page asks for a name and a
+  new password only when there is no account.
 - Whoever may take the roles from a member may take an invitation back that gives them, and a
   platform owner any.
 
@@ -947,7 +948,9 @@ before the upgrade. There are no steps back. When there was no new step but the
 rights changed, the build before it says `wrong_rights`: run its own migration first.
 Open invitations stay in the database meanwhile. A build that doesn't know them doesn't
 answer their links, and they work again after the next upgrade, until their 7 days are over.
-To end one for good, take it back before you go back.
+Nor does it take any back when it deletes a role or removes a member: an open link would then
+give a new role with the same key, or let that person in again. So take back every open
+invitation before you go back, unless neither will happen there.
 
 The service listens on `127.0.0.1:1439` (`STELLARC_AUTH_PORT`) behind a TLS
 ingress that forwards to the pinned origin. It refuses to start with an http
