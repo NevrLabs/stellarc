@@ -15,7 +15,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, page } from "./conventions";
-import { managed, SNAPSHOT, type Sql, transaction } from "./db";
+import { assertIndex, managed, SNAPSHOT, type Sql, transaction } from "./db";
 import { hasOwner, mayChangeRoles, nameList } from "./members";
 import { ownerOrAdmin, ownersLocks } from "./orgs";
 import { undefinedRoles } from "./roles";
@@ -63,6 +63,13 @@ export const area: Area = {
 			to: "platform",
 		},
 	},
+	// With two, whoever may add a row could sign in as anybody.
+	assertReady: (sql) =>
+		assertIndex(
+			sql,
+			"invitations-one-password",
+			`CREATE UNIQUE INDEX account_one_password ON public.account USING btree ("userId") WHERE ("providerId" = 'credential'::text)`,
+		),
 	routes({ issuer, origin, passwords, secret, sql }) {
 		const store = invitationStore(sql, origin);
 		return [
@@ -161,7 +168,7 @@ export const area: Area = {
 					if (!hash || !(making || account?.hash))
 						throw new Refused(401, "invalid_credentials");
 					await store.accept(token, org, hash, making ? name : undefined);
-					return htmlPage(
+					return linkPage(
 						"You are in",
 						`<h1>You are in ${escapeHtml(found.org_name)}</h1>
 <p>${escapeHtml(email)} is a member of ${escapeHtml(found.org_name)} (${escapeHtml(org)}) now. Sign in through the app you want to use, with the same address and password.</p>`,
@@ -173,11 +180,18 @@ export const area: Area = {
 	},
 };
 
+/** A page whose address has the token: whatever it asks for says only where from,
+ * and whoever opened it can't send its window elsewhere. */
+const linkPage = (title: string, main: string, status: number) =>
+	htmlPage(title, main, status, {
+		"referrer-policy": "strict-origin",
+		"cross-origin-opener-policy": "same-origin",
+	});
 const gone = () => new Refused(410, "invitation_gone");
 /** One page for a link that does not work, whyever that is. */
 const goneOnly = (error: Refused) =>
 	error.reason === "invitation_gone"
-		? htmlPage(
+		? linkPage(
 				"No invitation",
 				`<h1>This invitation does not work</h1>
 <p>It was used, taken back or replaced, or it is older than ${DAYS} days. Ask whoever sent it for a new one.</p>`,
@@ -205,7 +219,7 @@ function invitationPage(
 <p><label>New password, 12 to 128 characters <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required></label></p>`
 			: `<p>To accept, you need an account with this address. Without one, tell whoever sent you the link.</p>
 <p><label>Password of that account <input type="password" name="password" autocomplete="current-password" required></label></p>`;
-	return htmlPage(
+	return linkPage(
 		"Invitation",
 		`<h1>Join ${escapeHtml(org_name)}</h1>
 <p>${escapeHtml(inviter_name)} invites ${address} to ${escapeHtml(org_name)} (${escapeHtml(org)}) as ${escapeHtml(given.join(", "))}.</p>

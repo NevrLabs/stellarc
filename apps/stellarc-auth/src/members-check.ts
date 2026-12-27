@@ -50,33 +50,45 @@ await check(async () => {
 			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
 			VALUES (${`${org}-${user}`}, ${org}, ${user}, ${role}, '2026-01-02T03:04:05Z')`;
 
-	await scenario("a-person-twice-in-an-org-stops-the-migration", async () => {
-		await migrateTo("roles");
-		await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('old', 'Old', 'old', now()), ('older', 'Older', 'older', now())`;
-		await owner`INSERT INTO "user"(id, name, email, "emailVerified", "updatedAt") VALUES ('una', 'Una', 'una@identity.invalid', true, now()), ('duo', 'Duo', 'duo@identity.invalid', true, now())`;
-		await owner`
+	await scenario(
+		"a-person-twice-in-an-org-or-with-two-passwords-stops-the-migration",
+		async () => {
+			await migrateTo("roles");
+			await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('old', 'Old', 'old', now()), ('older', 'Older', 'older', now())`;
+			await owner`INSERT INTO "user"(id, name, email, "emailVerified", "updatedAt") VALUES ('una', 'Una', 'una@identity.invalid', true, now()), ('duo', 'Duo', 'duo@identity.invalid', true, now())`;
+			await owner`
 			INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES
 				('1', 'old', 'duo', 'admin', now()), ('2', 'old', 'duo', 'member', now()),
 				('3', 'older', 'una', 'crew', now()), ('4', 'older', 'una', 'crew', now()), ('5', 'older', 'duo', 'crew', now())`;
-		await assert.rejects(
-			migrate(),
-			/member_twice: member has more than one row for old duo, older una$/,
-		);
-		assert.equal(
-			await rows(owner`SELECT count(*)::int AS n FROM member`),
-			5,
-			"nothing was merged",
-		);
-		await owner`DELETE FROM member WHERE id IN ('2', '4')`;
-		await migrate();
-		assert.equal(
-			await sqlState(() => join("una", "older", "admin")),
-			"23505",
-			"nor can anybody be added twice from now on",
-		);
-		await owner`DELETE FROM "user"`;
-		await owner`DELETE FROM organization`;
-	});
+			await assert.rejects(
+				migrate(),
+				/member_twice: member has more than one row for old duo, older una$/,
+			);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM member`),
+				5,
+				"nothing was merged",
+			);
+			await owner`DELETE FROM member WHERE id IN ('2', '4')`;
+			await owner`
+			INSERT INTO account(id, "accountId", "providerId", "userId", password, "updatedAt") VALUES
+				('1', 'una', 'credential', 'una', 'x', now()), ('2', 'una', 'credential', 'una', 'y', now()),
+				('3', 'duo', 'credential', 'duo', 'x', now()), ('4', 'duo', 'other', 'duo', null, now()), ('5', 'duo-2', 'other', 'duo', null, now())`;
+			await assert.rejects(
+				migrate(),
+				/password_twice: account has more than one password row for una$/,
+			);
+			await owner`DELETE FROM account WHERE id='2'`;
+			await migrate();
+			assert.equal(
+				await sqlState(() => join("una", "older", "admin")),
+				"23505",
+				"nor can anybody be added twice from now on",
+			);
+			await owner`DELETE FROM "user"`;
+			await owner`DELETE FROM organization`;
+		},
+	);
 
 	const { bootstrap } = await seed();
 	const { ownerCookie, gateway, gatewayToken } = await withGateway();
@@ -103,7 +115,7 @@ await check(async () => {
 	// An owner without a password can't sign in. No case uses this one.
 	await owner`
 		INSERT INTO account(id, "accountId", "providerId", "userId", password, "updatedAt")
-		SELECT id, id, 'credential', id, 'unused', now() FROM "user"`;
+		SELECT id, id, 'credential', id, 'unused', now() FROM "user" ON CONFLICT DO NOTHING`;
 	await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('beta', 'Beta', 'beta', now())`;
 	await join("alice", "beta", "engineer");
 	const reset = async (changed: Record<string, string> = {}) => {
@@ -1033,21 +1045,31 @@ await check(async () => {
 	assert.equal(deadlocks, 0, "nothing waited in a circle");
 
 	await scenario("without-its-index-nothing-starts", async () => {
-		const [{ made }] = await owner`
-			SELECT pg_get_indexdef('member_organization_user'::regclass) AS made`;
-		const stops = () =>
-			assert.rejects(build(), /^Error: member_organization_user is missing/);
-		await owner`UPDATE pg_index SET indisvalid=false WHERE indexrelid='member_organization_user'::regclass`;
-		await stops();
-		await owner`DROP INDEX member_organization_user`;
-		await stops();
-		await owner.unsafe(made.replace("UNIQUE ", ""));
-		await stops();
-		await owner`DROP INDEX member_organization_user`;
-		await owner.unsafe(`${made} WHERE role <> 'x'`);
-		await stops();
-		await owner`DROP INDEX member_organization_user`;
-		await owner.unsafe(made);
-		await (await build()).dispose();
+		for (const [name, wider] of [
+			[
+				"member_organization_user",
+				(made: string) => `${made} WHERE role <> 'x'`,
+			],
+			[
+				"account_one_password",
+				(made: string) => made.replace("credential", "other"),
+			],
+		] as const) {
+			const [{ made }] = await owner`
+				SELECT pg_get_indexdef(${name}::regclass) AS made`;
+			const stops = () =>
+				assert.rejects(build(), new RegExp(`^Error: ${name} is missing`));
+			await owner`UPDATE pg_index SET indisvalid=false WHERE indexrelid=${name}::regclass`;
+			await stops();
+			await owner.unsafe(`DROP INDEX ${name}`);
+			await stops();
+			for (const other of [made.replace("UNIQUE ", ""), wider(made)]) {
+				await owner.unsafe(other);
+				await stops();
+				await owner.unsafe(`DROP INDEX ${name}`);
+			}
+			await owner.unsafe(made);
+			await (await build()).dispose();
+		}
 	});
 });

@@ -13,7 +13,7 @@ import {
 } from "./area";
 import { audit } from "./audit";
 import { known, page } from "./conventions";
-import { managed, run, SNAPSHOT, type Sql } from "./db";
+import { assertIndex, managed, SNAPSHOT, type Sql } from "./db";
 import { actingMember } from "./orgs";
 import { undefinedRoles } from "./roles";
 
@@ -35,18 +35,12 @@ export const area: Area = {
 		"member.leave": { says: "A member left an organization" },
 	},
 	// Two rows for one person would be two answers to what they hold.
-	async assertReady(sql) {
-		const [members] = await run(sql`
-			SELECT EXISTS (
-				SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('member_organization_user') AND i.indisvalid
-					AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX member_organization_user ON public.member USING btree ("organizationId", "userId")'
-			) AS ready`);
-		// No migration makes it again, so not the words that say to run one.
-		if (!members?.ready)
-			throw new Error(
-				'member_organization_user is missing on "member", or is not as migrations/members.sql made it: make it again by hand',
-			);
-	},
+	assertReady: (sql) =>
+		assertIndex(
+			sql,
+			"members",
+			'CREATE UNIQUE INDEX member_organization_user ON public.member USING btree ("organizationId", "userId")',
+		),
 	// No route says in `about` which person: a path holds what somebody typed, and
 	// whoever is refused must not write it into the trail. A row about a person who
 	// is a member names them, because then it is an id.

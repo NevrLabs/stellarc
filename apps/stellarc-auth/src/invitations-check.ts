@@ -265,7 +265,11 @@ await check(async () => {
 					'autocomplete="new-password"',
 				])
 					assert.ok(html.includes(text), text);
-				assert.equal(page.headers.get("referrer-policy"), "same-origin");
+				assert.equal(page.headers.get("referrer-policy"), "strict-origin");
+				assert.equal(
+					page.headers.get("cross-origin-opener-policy"),
+					"same-origin",
+				);
 				assert.equal(page.headers.get("cache-control"), "no-store");
 				assert.equal(page.headers.get("x-content-type-options"), "nosniff");
 				assert.equal(
@@ -1376,6 +1380,14 @@ await check(async () => {
 				"42501",
 				statement,
 			);
+		// Nor a second password for somebody who has one.
+		assert.equal(
+			await sqlState(
+				() =>
+					runtime`INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt") VALUES ('second', 'dana', 'credential', 'dana', ${hash}, now(), now())`,
+			),
+			"23505",
+		);
 	});
 
 	await scenario("a-token-is-in-the-link-alone", async () => {

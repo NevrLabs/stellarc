@@ -721,6 +721,9 @@ invitation of a first owner, which has its own rule (*Invitations*). In this ord
 - An org whose owners are all banned, or that has none, is not stuck: its admins do what
   admins may, and a platform owner can invite an owner again (*Invitations*). Not somebody who is a
   member already (409 `already_member`): they have to leave first.
+- The platform org is the exception: with no platform owner who can sign in, nobody is left to
+  invite one, and the owner CLI adds one only when the org lists none at all. Lift the ban, or
+  give the owner a password, in the database.
 - Removing somebody also takes back an open invitation for their address in that org
   (`invitations` in the audit row), so that no older link brings them back.
 
@@ -748,7 +751,9 @@ way in for a new person. Anybody else needs an account already, and the page say
 Nobody proved the address of such an account, so it is not verified: UserInfo says
 `email_verified: false`. `/v1/decisions/orgs` and the list of members give the address without
 saying so. An app may show it, and must know a person by `subject`, as the Gateway and the server
-do.
+do. Whoever uses the link first has the address here, also when it is somebody else's: the real
+owner can't sign in, and links for the address reach the wrong account. No route undoes that. The
+tables' owner deletes that `"user"` row, and a platform owner invites again.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
   accepted too: without a ban, also one that has ended, with the roles they hold then, and for a
@@ -783,8 +788,9 @@ do.
 | 429 | As at sign-in, and `capacity` for want of a turn (*Limits*) |
 
 **The token is in the address of the page.** This service writes no address anywhere. A proxy in
-front must not log the query of `/v1/invitation`, nor the `Referer` of what is asked for
-from there, which is the same address.
+front must not log the query of `/v1/invitation`. The pages themselves send only the origin as
+`Referer`. An answer that is no page, a 503 for example, can still send all of it when the browser
+asks for an icon, so leave the `Referer` from there out of the log as well.
 
 `invitation.create`, `invitation.revoke`, `invitation.accept` and `user.create` hold the
 invitation's id, ids of people, the org and role keys.
@@ -1005,8 +1011,9 @@ rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role adds people and passwords, for first owners who accept an
 invitation, and cannot change or delete any: not `role`, `banned` or a password that is there. So
 whoever takes over this service or its database login can make an account and make it an owner,
-and could give somebody a second password row; they cannot replace a password. That is the price
-of letting a new person in without the owner's login.
+or give a password to somebody who has none. They can't replace a password, nor add a second one
+beside it: the index `account_one_password` allows one per person, and nothing starts without it.
+That is the price of letting a new person in without the owner's login.
 
 Stop every issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted. Then start the new
