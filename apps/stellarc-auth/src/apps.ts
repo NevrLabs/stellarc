@@ -187,8 +187,8 @@ const appStore = (
 			return right ? sent.clientId : undefined;
 		},
 		/** The app's client that a token request names, whoever sent it, for the
-		 * record of its refusal. From memory too, so a new one may count as unknown
-		 * for a second. */
+		 * record of its refusal. From memory too, so a new one is unknown the
+		 * first time, which has the list read again. */
 		registeredClient(header: string | null, form: string) {
 			let named = new URLSearchParams(form).get("client_id") ?? "";
 			try {

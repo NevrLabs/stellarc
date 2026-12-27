@@ -238,8 +238,8 @@ earlier of the token's `exp` and the session's end, in epoch seconds. A member
 who holds no grant gets 200 with an empty list. Anything else is refused.
 The first 401 or 403 of a kind on the `/v1` management and decision routes is written to
 `auth_audit` before it is answered; if that write fails, the answer is 503. The same one
-again within a minute is counted, and a later row says how many there were
-([README][auth-readme], *Audit trail*).
+again within a minute is counted, and a later row says how many there were. A 401 for want of
+a place is not recorded ([README][auth-readme], *Audit trail* and *Limits*).
 
 **When a change takes effect.** A change at the issuer (a deleted session row,
 a ban, a removed membership, a lowered ceiling) is seen by every live decision

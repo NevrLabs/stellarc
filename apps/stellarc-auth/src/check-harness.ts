@@ -802,7 +802,8 @@ export async function losing(
 }
 /** The minute is over in which the same refusal is only counted: the counts are
  * written, and the next one of each kind is written again. */
-export const minuteLater = () => live().refusals.sweep(Date.now() + 61_000);
+export const minuteLater = () =>
+	live().refusals.sweep(performance.now() + 61_000);
 /** How many refusals the trail has with this in their rows, counted ones too. */
 export const denials = async (where: postgres.PendingQuery<postgres.Row[]>) => {
 	await minuteLater();

@@ -319,14 +319,14 @@ await check(async () => {
 		const from = await fresh();
 		for (let i = 0; i < 3; i++)
 			await expect(await call("POST", "/v1/apps"), 403);
-		const { now } = Date;
+		const now = performance.now.bind(performance);
 		// The clock alone, as the issuer reads it.
-		Date.now = () => now() + 61_000;
+		performance.now = () => now() + 61_000;
 		try {
 			for (let i = 0; i < 60 && (await after(from)).length < 2; i++)
 				await Bun.sleep(50);
 		} finally {
-			Date.now = now;
+			performance.now = now;
 		}
 		assert.deepEqual(
 			(await after(from)).map(({ detail }) => detail.repeated),
@@ -444,6 +444,94 @@ await check(async () => {
 		},
 		30_000,
 	);
+
+	await scenario(
+		"what-stands-for-all-does-so-until-its-minute-is-over",
+		async () => {
+			const book = refusals(runtimeSql);
+			const from = await newest();
+			const names = (i: number) =>
+				book.record({ ...told(0), subject: `org:o-${i}` });
+			for (let i = 0; i < 100; i++) await names(i);
+			await Bun.sleep(1000);
+			await names(100);
+			// The hundred are over, and that is not.
+			await book.sweep(performance.now() + 59_500);
+			await names(100);
+			await names(101);
+			assert.equal((await after(from)).length, 101);
+			await book.close();
+			const [count, ...more] = (await after(from)).slice(101);
+			assert.deepEqual([count.detail.repeated, more], [2, []]);
+		},
+	);
+
+	await scenario("a-try-does-not-fail-with-the-first-one", async () => {
+		// With the issuer's own limits.
+		const book = live().refusals;
+		const from = await fresh();
+		const attempt = (tag: string) =>
+			book.record({
+				actor: "anonymous",
+				kind: "signin.deny",
+				subject: `email:${tag.repeat(32)}`,
+				reason: "invalid_credentials",
+				at: "/v1/sign-in",
+				tried: true,
+			});
+		const both: Promise<unknown>[] = [];
+		await owner.begin(async (tx) => {
+			await tx`SELECT 1 FROM auth_audit_head FOR UPDATE`;
+			// It waits for two seconds at most, and the second has waited for one.
+			for (const tag of ["a", "b"]) {
+				both.push(attempt(tag).then(() => "written", String));
+				await Bun.sleep(1200);
+			}
+		});
+		const [first, second] = await Promise.all(both);
+		assert.match(String(first), /audit_unavailable/);
+		assert.equal(second, "written");
+		await attempt("c");
+		await minuteLater();
+		assert.deepEqual(
+			(await after(from)).map(({ subject, detail }) => [
+				subject,
+				detail.repeated,
+			]),
+			[
+				[`email:${"b".repeat(32)}`, undefined],
+				["anonymous", 1],
+			],
+		);
+	});
+
+	await scenario("a-try-under-way-is-counted-though-the-minute-ends", async () => {
+		const book = refusals(runtimeSql);
+		const from = await newest();
+		const attempt = (tag: string) =>
+			book.record({
+				actor: "anonymous",
+				kind: "signin.deny",
+				subject: `email:${tag.repeat(32)}`,
+				reason: "invalid_credentials",
+				at: "/v1/sign-in",
+				tried: true,
+			});
+		await attempt("a");
+		let second: Promise<void> | undefined;
+		await owner.begin(async (tx) => {
+			await tx`SELECT 1 FROM auth_audit_head FOR UPDATE`;
+			second = attempt("b");
+			assert.equal(await lockWaiters(1), 1);
+			await book.sweep(performance.now() + 61_000);
+		});
+		await second;
+		await book.close();
+		assert.deepEqual(
+			(await after(from)).map(({ detail }) => detail.repeated),
+			[undefined, 1],
+		);
+	});
 
 	const passwords = (from: number) =>
 		after(from).then((kept) =>
@@ -700,10 +788,13 @@ await check(async () => {
 		);
 		// A second one without an account does the work of one with an account, so
 		// it fails as that does.
+		const at = await newest();
 		await expect(await enter(mail("nobody-again")), 401);
 		await unwritable("kind LIKE '%.deny'", async () => {
 			await expect(await enter(mail("nobody-once-more")), 503);
 		});
+		await minuteLater();
+		assert.equal((await after(at)).length, 1, "nor is that one counted");
 	});
 
 	await scenario("a-count-that-fails-goes-on", async () => {
@@ -718,7 +809,7 @@ await check(async () => {
 		// Not at once: a minute after it failed.
 		await minuteLater();
 		assert.equal((await after(from)).length, 1);
-		await live().refusals.sweep(Date.now() + 130_000);
+		await live().refusals.sweep(performance.now() + 130_000);
 		assert.deepEqual(
 			(await after(from)).map(({ detail }) => detail.repeated),
 			[undefined, 3],
@@ -742,7 +833,7 @@ await check(async () => {
 				await Bun.sleep(50);
 			});
 			await writing;
-			await live().refusals.sweep(Date.now() + 130_000);
+			await live().refusals.sweep(performance.now() + 130_000);
 			const [, first, second] = (await after(from)).map(({ detail }) => detail);
 			assert.deepEqual([first.repeated, second.repeated], [1, 1]);
 			assert.ok(
@@ -783,7 +874,8 @@ await check(async () => {
 				app.handler(new Request(`${origin}${path}`, { method: "POST" }));
 			const app = await build();
 			for (let i = 0; i < 5; i++) await expect(await ask(app), 403);
-			await app.dispose();
+			// Both signals may come.
+			await Promise.all([app.dispose(), app.dispose()]);
 			assert.deepEqual(
 				(await after(from)).map(({ detail }) => detail.repeated),
 				[undefined, 4],

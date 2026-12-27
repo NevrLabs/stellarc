@@ -598,6 +598,7 @@ export async function stellarcAuthApp(
 
 	const take = places();
 	let stopping = false;
+	let stopped: Promise<void> | undefined;
 	const requests = new Set<Promise<Response>>();
 	/** Finds out who asks, takes their place and answers. Until there is a place
 	 * no body is read and nobody's own question reaches the database: an App must
@@ -691,12 +692,16 @@ export async function stellarcAuthApp(
 		auth: issuer.auth,
 		apps,
 		refusals: refused,
-		async dispose() {
+		/** Asked again, it is the same one. */
+		dispose() {
 			stopping = true;
-			await Promise.allSettled([...requests]);
-			await refused.close();
-			await close();
-			await pool.end();
+			stopped ??= (async () => {
+				await Promise.allSettled([...requests]);
+				await refused.close();
+				await close();
+				await pool.end();
+			})();
+			return stopped;
 		},
 	};
 }

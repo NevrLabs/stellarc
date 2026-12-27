@@ -372,7 +372,7 @@ the step `audit-sign-ins` have none.
 Anybody can be refused as often as they like, so not every refusal is a row.
 
 - **The first of a kind is written** before it is answered. If that fails, the answer is 503, also for
-  the same ones that came meanwhile and waited for it. **The same one again within a minute is only
+  the same ones that came meanwhile and waited for it. What ends as a 503 is not counted. **The same one again within a minute is only
   counted.** Then one more row says how many there were: `reason`, `repeated` and `since`. So all
   refusals are the rows without `repeated`, plus the sum of `repeated`.
 - **The same** is, for a person or an app: actor, kind, subject, reason and org. For a stranger: kind,
@@ -380,19 +380,25 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   looked at. When a count stands for several subjects its subject is `anonymous`, for several
   reasons its reason is `various`, and for several orgs it names none.
 - **At most 1,000 are remembered, and 100 of one person or app.** Beyond that only who and which kind
-  count. So one person or app writes about 200 rows a minute at most, whatever ids they name, and
+  count, for a minute, with one entry more for each person or app and kind: as many as there are
+  accounts, however much one of them asks. So one person or app writes about 200 rows a minute at most, whatever ids they name, and
   can't make what others are refused vague. Ten of them together can: when all 1,000 are taken, whoever
   comes next is counted that way too, until some are written.
-- **A wrong password for an account is always a row.** The ten tries in 15 minutes bound that. One for an
+- **A wrong password for an account is always a row.** The ten tries in 15 minutes bound that, and the four
+  hashes at once when somebody pushes an address out of the 10,000 that are remembered. One for an
   address without an account is counted as a stranger's: there is no end of addresses. The same work is done for it, and
-  taken back, or the time of the answer would say which addresses have an account.
+  taken back, or the time of the answer would say which addresses have an account. It never waits for another
+  one's row, so of several at the same moment more than one may be a row. **Not quite the same:** a row that
+  stays holds the newest number until its commit is on disk. With four tries for one address at once, an
+  account took about 2 ms longer (median, 0.4 ms before this was recorded so). One at a time shows nothing.
 - **Whose log a count is in** is decided when it is written, by the rule above. Who joins or leaves an
   org within that minute can have the first row in its log and the count not, or the other way round.
 - **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
-  client if it is registered, or `client:unknown`, also for the first second of a new one.
+  client if it is registered, or `client:unknown`, also for a new one that this process has not read yet: the
+  first request that names it starts that.
 - A count that can't be written goes on, and is tried again a minute later. Stopping writes what is left, for at
-  most 5 seconds, and logs how many it could not. The process ends after 15 seconds at the latest, with
+  most 5 seconds, and logs how many it may not have. The process ends after 15 seconds at the latest, with
   exit code 1, also when the database says nothing any more. All of this is in memory, per process: a
   crash loses the counts that are not written yet, never a first refusal. That is a minute of them, or
   more when writing them had failed. When the connection breaks just as
@@ -604,7 +610,8 @@ need:
   minute. The counts are written one at a time, on one connection. A new address with a wrong password still costs the
   database a row that it takes back, which its autovacuum clears away; the four hashes at once bound that.
 - A sign-in, a change and a first refusal wait for each other at the newest number of the audit trail, for 2 seconds
-  at most. Whoever holds it asks for no other connection or lock, so they can't wait in a ring.
+  at most. Whoever holds it asks for no other connection or lock, so they can't wait in a ring. Sign-ins that wait
+  hold up to all four connections of Better Auth, so tokens and the look at who is signed in can wait as long.
 - A bad token on an app's route is a 401 even when there is no place, because that
   is what makes an app get a new one. It is recorded only when there is a place.
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
@@ -879,8 +886,9 @@ when it is active and in the org named in the path: an agent of another org
 or an unknown id is 404 `unknown_agent`, a disabled one 403 `agent_disabled`.
 Disabling is final (a second disable is 409 `agent_disabled`; there is no
 enable route), and the runtime role can change only `status`, `disabled_by` and
-`disabled_at`: it cannot delete, rename or move an agent. Every 401 and 403
-is recorded as `manage.deny` with the org, as `asked_org` when the caller is not of it.
+`disabled_at`: it cannot delete, rename or move an agent. A 401 or 403
+is recorded as `manage.deny` with the org, as `asked_org` when the caller is not of it (*Audit trail*,
+*Refusals*, says when a count names none).
 
 The database enforces the same, for the runtime role too: a trigger refuses
 any change to a disabled agent (`restrict_violation`, so no reactivation and
