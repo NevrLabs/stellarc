@@ -1631,16 +1631,15 @@ export class AgentStore {
 			if (row.status === "cancelled") return { cancelled: true };
 			// A deny already failed the row; deliver the verdict so the node
 			// rejects the held request and winds the session down (its finish
-			// report is then a no-op). Once it has the verdict, the Conflict
-			// below stops the session.
-			if (
-				row.status === "failed" &&
-				row.permission_decision === "denied" &&
-				waiting !== false
-			) {
+			// report is then a no-op). A node that is not waiting has the verdict,
+			// or asked after this heartbeat left: it is told to stop as well.
+			if (row.status === "failed" && row.permission_decision === "denied") {
 				if (waiting === undefined)
 					await tx`UPDATE agent_task SET permission_decision=NULL, updated_at=now() WHERE id=${id}`;
-				return { cancelled: false, permission: "denied" as const };
+				return {
+					cancelled: waiting === false,
+					permission: "denied" as const,
+				};
 			}
 			if (
 				row.status !== "claimed" &&

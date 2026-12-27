@@ -175,7 +175,8 @@ describe("which request an answer belongs to", () => {
 	const denied = { cancelled: false, permission: "denied" as const };
 	/** The agent asks twice and then says what it was told. */
 	const askTwice = async (
-		hooks: Pick<RunHooks, "heartbeat" | "onPermissionRequest">,
+		hooks: Pick<RunHooks, "heartbeat" | "onPermissionRequest"> &
+			Partial<RunHooks>,
 	) => {
 		const items: unknown[] = [];
 		const agent = { ...TASK.agent, permissionPolicy: { autoAllow: [] } };
@@ -224,7 +225,7 @@ describe("which request an answer belongs to", () => {
 			onPermissionRequest: async () => {
 				if (++asked === 1) return;
 				confirming = true;
-				await Bun.sleep(300);
+				while (waited.length < 2) await Bun.sleep(10);
 				confirming = false;
 			},
 			heartbeat: async (waiting) => {
@@ -242,6 +243,7 @@ describe("which request an answer belongs to", () => {
 
 	test("a grant that arrives after the cancel approves nothing", async () => {
 		let beats = 0;
+		let arrived = false;
 		const late = Promise.withResolvers<void>();
 		const { outcome, said } = await askTwice({
 			onPermissionRequest: async () => {},
@@ -249,14 +251,39 @@ describe("which request an answer belongs to", () => {
 				if (!waiting) return nothing;
 				if (beats++ === 0) {
 					await late.promise;
+					arrived = true;
 					return granted;
 				}
 				setTimeout(late.resolve, 0);
 				return { cancelled: true };
 			},
 		});
+		expect(arrived).toBe(true);
 		expect(outcome).toBe("cancelled");
 		expect(said).toContain("picked:no,no");
+	});
+
+	test("a cancel that comes before the agent has heard of its grant wins", async () => {
+		const items: unknown[] = [];
+		const cancelled = Promise.withResolvers<void>();
+		let recording = false;
+		const { outcome } = await askTwice({
+			onPermissionRequest: async () => {},
+			// The grant goes into the transcript first, and that takes a while.
+			onItems: async (batch) => {
+				items.push(...batch);
+				if (!JSON.stringify(batch).includes('"status":"granted"')) return;
+				recording = true;
+				await cancelled.promise;
+			},
+			heartbeat: async (waiting) => {
+				if (!recording) return waiting ? granted : nothing;
+				setTimeout(cancelled.resolve, 0);
+				return { cancelled: true };
+			},
+		});
+		expect(outcome).toBe("cancelled");
+		expect(JSON.stringify(items)).toContain("picked:no,no");
 	});
 });
 

@@ -29,16 +29,22 @@ async function plane() {
 		operatorAuth: staticOperatorAuth(OPERATOR),
 		leaseMs: 3000,
 	});
-	/** How many replies that carry an answer still get lost on their way. */
-	const replies = { lose: 0 };
+	/** `lose`: how many replies that carry an answer still get lost on their
+	 * way. The others are in `told`; `beats` counts all heartbeats. */
+	const replies = { lose: 0, told: [] as string[], beats: 0 };
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
 		async fetch(request) {
 			const res = await agents.handler(request);
-			if (!request.url.endsWith("/heartbeat") || replies.lose === 0) return res;
+			if (!request.url.endsWith("/heartbeat")) return res;
+			replies.beats++;
 			const { permission } = await res.clone().json();
 			if (!permission) return res;
+			if (replies.lose === 0) {
+				replies.told.push(permission);
+				return res;
+			}
 			replies.lose--;
 			return new Response("proxy restarted", { status: 502 });
 		},
@@ -169,11 +175,10 @@ test("G2 a denial whose reply was lost comes with the next heartbeat", async () 
 	);
 	p.replies.lose = 1;
 	await t.decide("deny");
-	const finish = await within("the run after the denial", running);
+	await within("the run after the denial", running);
 	expect(p.replies.lose).toBe(0);
-	// It was told no and ended its turn. Not "cancelled", which it would be if
-	// the node had only learned that the task is over.
-	expect(finish.outcome).toBe("completed");
+	// Not only that the task is over.
+	expect(p.replies.told).toContain("denied");
 	expect((await t.row()).task).toMatchObject({
 		status: "failed",
 		failureCode: "agent_error.permission_denied",
@@ -197,8 +202,9 @@ test("G3 a grant that had to be repeated does not approve the next request", asy
 	await t.decide("grant");
 	await until("the second request", async () => (await requests()) === 2);
 	expect(p.replies.lose).toBe(0);
-	// More than two heartbeats, and nobody has answered this one.
-	await Bun.sleep(2500);
+	// Nobody has answered this one.
+	const before = p.replies.beats;
+	await until("more heartbeats", async () => p.replies.beats > before + 2);
 	expect((await t.row()).task).toMatchObject({
 		status: "needs_permission",
 		permissionDecision: null,
@@ -228,8 +234,12 @@ test("G4 a waiting node is told until it has the answer, and never the answer to
 	expect((await t.row()).task.status).toBe("needs_permission");
 	await t.decide("deny");
 	for (let i = 0; i < 2; i++) expect(await t.beat(true)).toEqual(DENIED);
-	// It has the answer. The task is over, so the node stops the agent.
-	expect(await t.beat(false)).toBe(409);
+	// It has the answer, or asked after this one left. The task is over, so the
+	// node also stops the agent.
+	expect(await t.beat(false)).toEqual({
+		cancelled: true,
+		permission: "denied",
+	});
 });
 
 test("G5 a cancel replaces an answer that is still on its way", async () => {

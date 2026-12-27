@@ -501,10 +501,9 @@ export async function runTask(
 			// SYNCHRONOUSLY at entry (before any await) and queue on the
 			// PREVIOUS holder: a concurrent callback can never slip past
 			// an already-resolved gate. The queued request parks only
-			// after the previous verdict was DELIVERED — the same
-			// heartbeat transaction that flips the plane row back to
-			// running — so it parks against a resumable row, and each
-			// request gets its own verdict.
+			// after the previous verdict ARRIVED, and by then a heartbeat
+			// has moved the plane row back to running: it parks against a
+			// resumable row, and each request gets its own verdict.
 			const previousGate = parkGate;
 			let openGate!: () => void;
 			parkGate = new Promise<void>((o) => {
@@ -547,7 +546,8 @@ export async function runTask(
 				// A cancelled run answers reject too: the harness gets a
 				// settled response and can wind down instead of blocking
 				// on a permission answer that will never come.
-				return v === "granted"
+				// So does a grant that a cancel has overtaken meanwhile.
+				return v === "granted" && !cancelled
 					? pickPermission(p.options)
 					: denyPermission(p.options);
 			} finally {
@@ -580,7 +580,7 @@ export async function runTask(
 	/** Serializes parking (NEVR-212 defect 1): while a request is parked, a
 	 * concurrent one awaits this gate. The gate opens only when the parked
 	 * request fully settled (verdict delivered, items flushed, response sent) —
-	 * by then the delivering heartbeat already moved the plane row out of
+	 * by then a heartbeat has already moved the plane row out of
 	 * needs_permission, so the queued request parks against a resumable row
 	 * instead of wedging or requeueing. */
 	let parkGate: Promise<void> = Promise.resolve();
