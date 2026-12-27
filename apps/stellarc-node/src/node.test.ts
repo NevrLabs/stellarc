@@ -306,6 +306,8 @@ describe("which request an answer belongs to", () => {
 					asked++;
 				},
 				onItems: async (batch) => {
+					// An earlier upload that failed says nothing about this one.
+					if (says(batch, "pending")) throw new PlaneError(500, "");
 					if (says(batch, "granted")) throw new PlaneError(status, "");
 				},
 				heartbeat: async (waiting) => {
