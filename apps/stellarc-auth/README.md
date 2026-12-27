@@ -721,9 +721,9 @@ invitation of a first owner, which has its own rule (*Invitations*). In this ord
 - An org whose owners are all banned, or that has none, is not stuck: its admins do what
   admins may, and a platform owner can invite an owner again (*Invitations*). Not somebody who is a
   member already (409 `already_member`): they have to leave first.
-- The platform org is the exception: with no platform owner who can sign in, nobody is left to
-  invite one, and the owner CLI adds one only when the org lists none at all. Lift the ban, or
-  give the owner a password, in the database.
+- The platform org is the exception: without a platform owner who can sign in, or still is, nobody
+  is left to invite one, and the owner CLI adds one only when the org lists none at all. Lift the
+  ban, or give the owner a password, in the database.
 - Removing somebody also takes back an open invitation for their address in that org
   (`invitations` in the audit row), so that no older link brings them back.
 
@@ -753,7 +753,9 @@ Nobody proved the address of such an account, so it is not verified: UserInfo sa
 saying so. An app may show it, and must know a person by `subject`, as the Gateway and the server
 do. Whoever uses the link first has the address here, also when it is somebody else's: the real
 owner can't sign in, and links for the address reach the wrong account. No route undoes that. The
-tables' owner deletes that `"user"` row, and a platform owner invites again.
+tables' owner can delete that `"user"` row. All its memberships go with it, so look at them first.
+The real owner then gets an account by a new first owner's link, into an org that has no owner who
+can sign in; elsewhere they need one made for them.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
   accepted too: without a ban, also one that has ended, with the roles they hold then, and for a
@@ -770,7 +772,8 @@ tables' owner deletes that `"user"` row, and a platform owner invites again.
 - **Whether an address has an account is not said** by any answer to an org's admin, nor by the
   page of their link: a wrong password and an address without an account get the same page after
   the same work. A first owner's link does say it, to whoever has it: its page asks for a name and a
-  new password only when there is no account.
+  new password only when there is no account. An address that SQL wrote with a capital counts as none
+  there, but gets no second account: the answer is 401.
 - Whoever may take the roles from a member may take an invitation back that gives them, and a
   platform owner any.
 
@@ -933,6 +936,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
 | `bad_record` | the comment of `auth_migration` was changed. Only at a startup of an older build: run the newer build's migration |
 | `member_twice` | a person is in an org more than once, which nothing in Stellarc Auth writes. It names each org and user id. Decide which row says what they hold, then delete the others as the tables' owner |
+| `password_twice` | a person has more than one password row in `account`, which nothing in Stellarc Auth writes. It names each user id. Decide which one is theirs, and find out who added the other, then delete that one as the tables' owner |
 | `bad_role_names` | `auth_role_grant` has a role that can't be one, which somebody wrote by hand. It names the org and the role. Decide who should keep that permission, then delete or rename those rows as the tables' owner |
 | `wrong_schema` | the login's `search_path` has another schema than `public`, or the login may not look into `public` (`none`). At a startup too. `ALTER ROLE <login> SET search_path = public`, or `GRANT USAGE ON SCHEMA public` |
 | `database_newer` | the database has steps of a later build |
