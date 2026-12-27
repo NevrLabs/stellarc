@@ -135,8 +135,11 @@ owner migration with the new values and `GATEWAY_STELLARC_AUTH_REBIND=<instance>
 the row bound now, as the refusal without it says. It is good for that one change; any other
 value is refused before anything is written, and so is a second migration while one runs. For that
 the migration holds a lock on each of its two connections, so its URL must not lead through a pooler
-that hands connections around. If it loses one it stops: run it again. Binding
-is the migration's last step, so one that failed has not changed it. The schemas that the owner's
+that hands connections around. Binding is
+the migration's last step, so one that failed before it has not changed it. One that loses a
+connection stops, and can't tell whether a commit on its way still got through: run it again with the
+same values, which leaves alone what is done. When it then says that `gw_audit_count_meter` is
+invalid, drop that index first, as it says. The schemas that the owner's
 `search_path` comes down to have to be `public` alone, as the runtime role's: the usual
 `"$user", public` is fine as long as there is no schema with the owner's name. The old row stays, and `issuer.rebind` is audited with both. A
 backup from before the change brings the old binding back. **For now this is refused once someone from stellarc-auth has used

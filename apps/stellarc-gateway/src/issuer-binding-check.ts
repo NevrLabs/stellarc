@@ -198,7 +198,10 @@ await check(async () => {
 	};
 	const REBIND = "GATEWAY_STELLARC_AUTH_REBIND";
 	/** The owner's command, as an operator runs it. "done", or what it said. */
-	const migration = async (settings: Record<string, string>) => {
+	const migration = async (
+		settings: Record<string, string>,
+		signals?: (send: (signal: "SIGSTOP" | "SIGCONT") => void) => void,
+	) => {
 		const child = Bun.spawn(
 			[
 				process.execPath,
@@ -218,6 +221,7 @@ await check(async () => {
 				stderr: "pipe",
 			},
 		);
+		signals?.((signal) => child.kill(signal));
 		const said = await new Response(child.stderr).text();
 		assert.ok(!said.includes(gateway.client_secret), "no secret is said");
 		return (await child.exited) === 0 ? "done" : said;
@@ -415,18 +419,33 @@ await check(async () => {
 
 				// A second one while the first is under way. That one waits here for
 				// the lock of every admission, long after it began to write.
+				/** Until something waits for a lock of this type. */
+				const waits = async (type: string) => {
+					for (let i = 0; i < 1000; i++) {
+						const found =
+							await store`SELECT 1 FROM pg_locks WHERE locktype=${type} AND NOT granted`;
+						if (found.length) return;
+						await Bun.sleep(20);
+					}
+					assert.fail(`waited too long for ${type}`);
+				};
+				/** Which of its two locks a migration holds now. */
+				const holds = async () =>
+					(
+						await store`
+							SELECT objid::int AS n FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
+								AND classid=hashtext('stellarc-gateway:owner-migration')::oid ORDER BY 1`
+					).map(({ n }) => n);
 				let first: Promise<string> | undefined;
 				await store.begin(async (tx) => {
 					await tx`SELECT pg_advisory_xact_lock(719324821)`;
 					first = migration(five);
-					for (;;) {
-						const [{ waits }] =
-							await store`SELECT count(*)::int AS waits FROM pg_locks WHERE locktype='advisory' AND NOT granted`;
-						if (waits) break;
-						await Bun.sleep(20);
-					}
+					await waits("advisory");
 					const during = await written();
 					assert.notEqual(during, before, "the first had begun");
+					// The other connection is closed by now: losing it could stop the
+					// process while the binding is committed.
+					assert.deepEqual(await holds(), [1]);
 					assert.match(await migration(five), /Another owner migration runs/);
 					assert.equal(await written(), during, "the second wrote nothing");
 				});
@@ -434,36 +453,42 @@ await check(async () => {
 				assert.deepEqual(await pins(), [pin]);
 				assert.equal((await rebinds()).length, 0);
 
-				// One that loses either of its connections stops, and whichever is left
-				// keeps the next one out.
-				for (const which of [1, 2]) {
+				// One that loses either connection stops. Until it knows, the lock of the
+				// other one keeps the next migration out.
+				for (const [lost, left] of [
+					[1, 2],
+					[2, 1],
+				]) {
 					await store.begin(async (tx) => {
-						await tx`SELECT pg_advisory_xact_lock(719324821)`;
-						first = migration(five);
-						for (;;) {
-							const [{ waits }] =
-								await store`SELECT count(*)::int AS waits FROM pg_locks WHERE locktype='advisory' AND NOT granted`;
-							if (waits) break;
-							await Bun.sleep(20);
+						await tx`LOCK TABLE gw_identity_binding`;
+						let send: (signal: "SIGSTOP" | "SIGCONT") => void = () => {};
+						first = migration(five, (one) => {
+							send = one;
+						});
+						await waits("relation");
+						assert.deepEqual(await holds(), [1, 2]);
+						const during = await written();
+						send("SIGSTOP");
+						try {
+							await store`
+								SELECT pg_terminate_backend(pid, 5000) FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
+									AND classid=hashtext('stellarc-gateway:owner-migration')::oid AND objid=${lost}`;
+							assert.deepEqual(await holds(), [left]);
+							assert.match(
+								await migration(five),
+								/Another owner migration runs/,
+							);
+							assert.equal(await written(), during, "it wrote nothing");
+						} finally {
+							send("SIGCONT");
 						}
-						const cut = await store`
-							SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted
-								AND objsubid=2 AND classid=hashtext('stellarc-gateway:owner-migration')::oid AND objid=${which}`;
-						assert.equal(cut.length, 1, `connection ${which}`);
 						assert.match(await first, /lost a database connection/);
 					});
-					for (;;) {
-						const left =
-							await store`SELECT 1 FROM pg_locks WHERE locktype='advisory'`;
-						if (!left.length) break;
+					// PostgreSQL finds out that the process is gone.
+					for (let i = 0; (await holds()).length; i++) {
+						assert.ok(i < 500, "a lock stayed");
 						await Bun.sleep(20);
 					}
-					const during = await written();
-					await store.begin(async (tx) => {
-						await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-gateway:owner-migration'), ${which}::int)`;
-						assert.match(await migration(five), /Another owner migration runs/);
-					});
-					assert.equal(await written(), during, "refused before it wrote");
 				}
 				assert.equal(await migration(five), "done");
 				assert.deepEqual(await pins(), [pin]);

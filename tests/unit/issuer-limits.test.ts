@@ -456,3 +456,33 @@ test("too little time left to be asked about again is not the issuer failing", a
 	release();
 	expect(await read("dan")).toBe(200);
 }, 15000);
+
+test("nor when the timer that should end it is late", async () => {
+	const asked = fixture();
+	const queued = fixture({ limits: { atOnce: 1, queued: 2, perPerson: 1 } });
+	const began = performance.now();
+	const first = [
+		asked.read("ann"),
+		asked.issuer.person({ key: "ann", subject: "ann" }).then(
+			() => 200,
+			(error) => error.status,
+		),
+	];
+	const [ann, dan] = [queued.read("ann"), queued.read("dan")];
+	await wait(2500);
+	for (const one of [asked, queued]) {
+		const questions = one.held.splice(0);
+		await signedOut(one, "ann");
+		for (const { answer } of questions) answer();
+	}
+	await wait(3950 - (performance.now() - began));
+	expect([asked.held.length, queued.held.length]).toEqual([2, 1]);
+	// Nothing else runs meanwhile, and the answers come before the timers.
+	while (performance.now() - began < 4100);
+	for (const { answer } of [...asked.held, ...queued.held]) answer();
+	expect(await Promise.all(first)).toEqual([503, 503]);
+	expect(await ann).toBe(503);
+	expect(await dan).toBe(200);
+	await wait(20);
+	expect(queued.counts[DECISION]).toBe(2);
+}, 15000);

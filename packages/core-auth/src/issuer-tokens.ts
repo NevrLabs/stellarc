@@ -714,7 +714,7 @@ export function issuerTokens(
 	type Flight<T> = {
 		/** `askAgain` is until when whoever waited may go on waiting. */
 		outcome: Promise<T | Refused | { askAgain: number }>;
-		join: () => () => void;
+		join: (limit: number) => () => void;
 		subject: string;
 		outdated?: true;
 	};
@@ -767,6 +767,8 @@ export function issuerTokens(
 			return question(controller.signal, until, spent);
 		};
 		let waiters = 0;
+		/** Until when somebody waits. */
+		let wanted = 0;
 		const forget = () => {
 			if (flights.get(key) === flight) flights.delete(key);
 		};
@@ -776,6 +778,7 @@ export function issuerTokens(
 			// that started it: no request's own end cuts it, its own bounds do.
 			outcome: (turn
 				? turn.then(() => {
+						withinBudget(wanted);
 						// Waiting in line takes none of the time that the issuer has.
 						asked = true;
 						until = Date.now() + left;
@@ -814,8 +817,9 @@ export function issuerTokens(
 					if (spent.pending) void spent.pending.then(release, release);
 					else release();
 				}),
-			join: () => {
+			join: (limit) => {
 				waiters++;
+				wanted = Math.max(wanted, limit);
 				return () => {
 					if (--waiters === 0) {
 						forget();
@@ -863,22 +867,30 @@ export function issuerTokens(
 				}
 			},
 		);
-	/** Who is asked about again keeps the end of the first question. The new one
-	 * has the usual time: others may wait on it, and too little time left says
-	 * nothing about the issuer. */
-	const noLaterThan = (deadline: number, signal?: AbortSignal) =>
-		AbortSignal.any([
-			AbortSignal.timeout(Math.max(0, deadline - Date.now())),
-			...(signal ? [signal] : []),
-		]);
 	/** Waits for the shared call. A caller that ends its request stops
-	 * waiting at once; the call goes on for anyone still waiting on it. */
-	const waitFor = async <T>(shared: Flight<T>, signal?: AbortSignal) => {
-		const leave = shared.join();
+	 * waiting at once; the call goes on for anyone still waiting on it.
+	 * `limit` is for who is asked about again: the end of their first question.
+	 * The new one has the usual time, since others may wait on it, and too little
+	 * time left says nothing about the issuer. */
+	const waitFor = async <T>(
+		shared: Flight<T>,
+		signal: AbortSignal | undefined,
+		limit: number,
+	) => {
+		const leave = shared.join(limit);
+		const ends = signal ? [signal] : [];
+		if (limit !== Number.POSITIVE_INFINITY)
+			ends.push(AbortSignal.timeout(Math.max(0, limit - Date.now())));
 		try {
-			return await (signal
-				? untilAborted(shared.outcome, signal)
+			const outcome = await (ends.length
+				? untilAborted(
+						shared.outcome,
+						ends.length > 1 ? AbortSignal.any(ends) : ends[0],
+					)
 				: shared.outcome);
+			// A timer can be late.
+			withinBudget(limit);
+			return outcome;
 		} finally {
 			leave();
 		}
@@ -904,7 +916,9 @@ export function issuerTokens(
 		deadline: number,
 		signal?: AbortSignal,
 		beforeAsking?: () => void,
+		limit = Number.POSITIVE_INFINITY,
 	): Promise<VerifiedIdentity> {
+		withinBudget(limit);
 		const tokenKey = JSON.stringify(identity);
 		const key = JSON.stringify([...identity, org]);
 		const person = (permissions: string[]): VerifiedIdentity => ({
@@ -930,6 +944,7 @@ export function issuerTokens(
 		const outcome = await waitFor(
 			decide(key, tokenKey, credential, org, subject, deadline),
 			signal,
+			limit,
 		);
 		if ("askAgain" in outcome)
 			return answered(
@@ -939,7 +954,9 @@ export function issuerTokens(
 				subject,
 				sid,
 				Date.now() + BUDGET_MS,
-				noLaterThan(outcome.askAgain, signal),
+				signal,
+				undefined,
+				Math.min(limit, outcome.askAgain),
 			);
 		if ("refused" in outcome)
 			throw outcome.remember === "org" ? decisionDenied() : over();
@@ -1147,10 +1164,11 @@ export function issuerTokens(
 			session: BrowserSession,
 			signal?: AbortSignal,
 		): Promise<Person> {
-			let until = signal;
+			let limit = Number.POSITIVE_INFINITY;
 			for (;;) {
 				if (ended.has(session.key)) throw invalid();
-				if (until?.aborted) throw unavailable();
+				if (signal?.aborted) throw unavailable();
+				withinBudget(limit);
 				// Tabs that open together ask together: one call for all of them.
 				const outcome = await waitFor(
 					share(
@@ -1161,13 +1179,14 @@ export function issuerTokens(
 						Date.now() + BUDGET_MS,
 						(...call) => livePerson(session, ...call),
 					),
-					until,
+					signal,
+					limit,
 				).catch((error: unknown) => {
 					throw error instanceof Denied ? error : unavailable();
 				});
 				if ("refused" in outcome) throw invalid();
 				if ("person" in outcome) return outcome.person;
-				until = noLaterThan(outcome.askAgain, until);
+				limit = Math.min(limit, outcome.askAgain);
 			}
 		},
 		/** A sign-in's code, traded for a session key. The access token in

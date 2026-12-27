@@ -37,7 +37,7 @@ let locked = false;
 const lost = () => {
 	if (!locked) return;
 	console.error(
-		"The migration lost a database connection, and its lock with it. It stopped halfway: run it again",
+		"The migration lost a database connection, and its lock with it, and stopped. Run it again with the same settings: what it had done stays done",
 	);
 	process.exit(1);
 };
@@ -110,6 +110,9 @@ try {
 		audit: gatewayStore(sql).securityEvent,
 	});
 	await (await getMigrations(auth.auth.options)).runMigrations();
+	// Not needed any more. Losing it later would stop this while the binding below
+	// is being committed, which then says that it failed and did not.
+	await pool.end();
 	const store = gatewayStore(sql);
 	await store.bootstrap(
 		"human-operator",
@@ -164,5 +167,5 @@ try {
 } finally {
 	locked = false;
 	await sql.end({ timeout: 5 });
-	await pool.end();
+	if (!pool.ended) await pool.end();
 }
