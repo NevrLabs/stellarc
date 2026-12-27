@@ -8,15 +8,14 @@ import {
 	createRuntimeRole,
 	during,
 	expect,
-	grantUnregistered,
 	json,
-	manifest,
 	migrate,
 	migrateTo,
 	orgLock,
 	overlap,
 	owner,
 	ownerSql,
+	relist,
 	rows,
 	runtime,
 	scenario,
@@ -541,37 +540,16 @@ await check(async () => {
 		assert.deepEqual(await newest(), before);
 		assert.equal(await one("engineer"), undefined, "nor was the role made");
 		// The app has it now. Nobody granted it, so nobody gets it.
-		await setCeiling("owner-user", "acme", { permissions: [stream, ...later] });
 		await expect(
-			await manifest(
-				gatewayToken,
-				"gateway",
-				{ permissions: [stream, status, later[0]] },
-				"*",
-			),
+			await relist(gatewayToken, "gateway", [stream, status, later[0]]),
 			200,
 		);
+		await setCeiling("owner-user", "acme", {
+			permissions: [stream, later[0]],
+		});
 		assert.deepEqual(await aliceMay(), []);
 		await make("engineer", [stream]);
 		assert.deepEqual(await aliceMay(), [stream]);
-		// One whose permission went away: it may stay as it is, or go.
-		await grantUnregistered("acme", "engineer", "gateway:old:use");
-		await answered(
-			await put(path("engineer"), any, {
-				permissions: ["gateway:old:use", stream],
-			}),
-		);
-		assert.equal(
-			await why(
-				await put(path("engineer"), any, {
-					name: "Engineer",
-					permissions: ["gateway:old:use", stream],
-				}),
-				409,
-			),
-			"unknown_permission",
-		);
-		await answered(await put(path("engineer"), any, { permissions: [stream] }));
 	});
 
 	await scenario("a-ceiling-says-what-it-switched-on", async () => {
@@ -587,30 +565,23 @@ await check(async () => {
 		// What another org grants, and may grant, is not counted here.
 		await setRoleGrants("owner-user", "beta", "sailor", [stream, status]);
 		await setCeiling("owner-user", "beta", { permissions: [status] });
-		await setRoleGrants("owner-user", "acme", "crew", [stream, status]);
-		await grantUnregistered("acme", "crew", "gateway:old:use");
-		assert.deepEqual((await one("crew"))?.outside_ceiling, [
-			stream,
-			status,
-			"gateway:old:use",
-		]);
+		const all = ["gateway:later:use", stream, status];
+		await setRoleGrants("owner-user", "acme", "crew", all);
+		assert.deepEqual((await one("crew"))?.outside_ceiling, all);
 		const first = await set([stream]);
 		assert.deepEqual(first.takes_effect, [
 			{ role: "crew", permission: stream },
 			{ role: "engineer", permission: stream },
 		]);
-		const all = [
-			stream,
-			status,
-			"gateway:old:use",
-			"gateway:unheard:of",
-		].sort();
 		const second = await set(all, String(first.etag));
 		assert.deepEqual(second, {
 			org: "acme",
 			permissions: all,
 			etag: second.etag,
-			takes_effect: [{ role: "crew", permission: status }],
+			takes_effect: [
+				{ role: "crew", permission: all[0] },
+				{ role: "crew", permission: status },
+			],
 		});
 		assert.deepEqual((await newest()).detail, {
 			org: "acme",
@@ -796,67 +767,6 @@ await check(async () => {
 			[200, 412],
 		);
 	});
-
-	await scenario(
-		"a-grant-and-the-removal-of-its-permission-never-both-succeed",
-		async () => {
-			const later = "gateway:later:use";
-			const all = [stream, status, later];
-			const grant = () => put(path("both"), any, { permissions: [later] });
-			const without = () =>
-				manifest(
-					gatewayToken,
-					"gateway",
-					{ permissions: [stream, status] },
-					"*",
-				);
-			const [granted, kept] = await overlap("auth_audit", [grant, without]);
-			await expect(granted, 200);
-			assert.deepEqual(await json(await expect(kept, 409)), {
-				error: "removal_unconfirmed",
-				permissions: [later],
-			});
-			await setRoleGrants("owner-user", "acme", "both", []);
-			const [gone, refused] = await overlap("auth_audit", [without, grant]);
-			await expect(gone, 200);
-			assert.deepEqual(await json(await expect(refused, 409)), {
-				error: "unknown_permission",
-				permissions: [later],
-			});
-			assert.deepEqual((await one("both"))?.permissions, []);
-			await expect(
-				await manifest(gatewayToken, "gateway", { permissions: all }, "*"),
-				200,
-			);
-		},
-	);
-
-	await scenario(
-		"a-grant-does-not-count-an-app-it-has-not-locked",
-		async () => {
-			const early = "late:shape:read";
-			// Added, with a permission, while the grant waits for another app.
-			const answer = await during(
-				(tx) => tx`SELECT 1 FROM auth_app WHERE app='gateway' FOR UPDATE`,
-				() => put(path("both"), any, { permissions: [stream, early] }),
-				async (tx) => {
-					await tx`
-					INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", disabled) VALUES ('late', 'https://late.test', 'late', 300, false)`;
-					await tx`
-					INSERT INTO "oauthClient"(id, "clientId", "clientSecret", name, "redirectUris") VALUES ('late', 'late-client', 'x', 'late', '[]')`;
-					await tx`INSERT INTO auth_app(app, audience, client_id) VALUES ('late', 'https://late.test', 'late-client')`;
-					await tx`INSERT INTO auth_permission VALUES ('late', ${early})`;
-				},
-			);
-			assert.deepEqual(await json(await expect(answer, 409)), {
-				error: "unknown_permission",
-				permissions: [early],
-			});
-			const again = await put(path("both"), any, { permissions: [early] });
-			assert.deepEqual((await answered(again)).permissions, [early]);
-			await setRoleGrants("owner-user", "acme", "both", []);
-		},
-	);
 
 	await scenario("no-role-is-given-while-it-is-deleted", async () => {
 		const { id } = await apps.createAgent(await who("owner-user"), "acme", {

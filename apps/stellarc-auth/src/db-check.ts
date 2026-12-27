@@ -8,7 +8,6 @@ import {
 	check,
 	env,
 	fixture,
-	grantUnregistered,
 	live,
 	lockWaiters,
 	origin,
@@ -487,10 +486,11 @@ await check(async () => {
 			app: "first",
 			audience: "https://first.test",
 		});
+		await owner`INSERT INTO auth_permission VALUES ('first', 'first:a:read')`;
 		await setCeiling("owner-user", "acme", {
 			permissions: ["first:a:read"],
 		});
-		await grantUnregistered("acme", "crew", "first:a:read");
+		await setRoleGrants("owner-user", "acme", "crew", ["first:a:read"]);
 		await aliceRole("owner");
 		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-bob', 'acme', 'bob', 'member', now())`;
 		await owner`DELETE FROM auth_platform`;

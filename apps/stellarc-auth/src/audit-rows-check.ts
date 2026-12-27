@@ -336,6 +336,7 @@ await check(async () => {
 		);
 	});
 
+	const { ownerCookie, gateway, gatewayToken } = await withGateway();
 	await scenario(
 		"fifty-changes-at-once",
 		async () => {
@@ -397,7 +398,6 @@ await check(async () => {
 		30_000,
 	);
 
-	const { ownerCookie, gateway, gatewayToken } = await withGateway();
 	await grantAlice();
 	await joinBeta(bootstrap);
 

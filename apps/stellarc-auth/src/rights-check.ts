@@ -73,10 +73,11 @@ await check(async () => {
 					one.name === "auth_app" ? [`${one.right} ${one.column}`] : [],
 				),
 				[
-					"INSERT ",
 					"SELECT ",
+					"INSERT app",
 					"UPDATE app_sessions",
-					"UPDATE manifest",
+					"INSERT audience",
+					"INSERT client_id",
 					"UPDATE sign_out",
 					"UPDATE version",
 				],
@@ -531,7 +532,7 @@ await check(async () => {
 		// The whole table is more than the columns that this build asks for.
 		await starts();
 		await owner`REVOKE UPDATE ON auth_app FROM ${owner(roleName)}`;
-		await assert.rejects(build(), says("auth_app(manifest) UPDATE is missing"));
+		await assert.rejects(build(), says("auth_app(version) UPDATE is missing"));
 		for (const broken of ["not a list", '{"tables":[]}', "null"]) {
 			await owner.unsafe(`COMMENT ON TABLE auth_migration IS '${broken}'`);
 			await assert.rejects(build(), says("bad_record: "), broken);

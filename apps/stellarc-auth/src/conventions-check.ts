@@ -203,7 +203,7 @@ await check(async () => {
 		[
 			"auth_org_ceiling",
 			"/v1/orgs/acme/ceiling",
-			"INSERT INTO auth_org_ceiling VALUES ('acme', 'gateway:newer:use')",
+			"INSERT INTO auth_permission VALUES ('bay', 'bay:newer:use'); INSERT INTO auth_org_ceiling VALUES ('acme', 'bay:newer:use')",
 		],
 	] as const)
 		await scenario(

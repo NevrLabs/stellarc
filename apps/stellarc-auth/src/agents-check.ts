@@ -11,7 +11,6 @@ import {
 	during,
 	expect,
 	failures,
-	grantUnregistered,
 	json,
 	live,
 	lockWaiters,
@@ -547,7 +546,6 @@ await check(async () => {
 		"agentapp:run:read",
 		"agentapp:tool:call",
 	]);
-	await grantUnregistered("acme", "operator", "agentapp:unregistered:x");
 	await setRoleGrants("owner-user", "acme", "writer", ["agentapp:run:write"]);
 	const newAgent = async (org: string, name: string) => {
 		const r = await createAgent(org, { name }, as({ cookie: agentOwner }));

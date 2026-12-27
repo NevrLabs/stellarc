@@ -14,7 +14,6 @@ import {
 	during,
 	everything,
 	expect,
-	grantUnregistered,
 	handedOut,
 	json,
 	live,
@@ -53,7 +52,6 @@ await check(async () => {
 		(e: unknown) => e instanceof Refused && e.status === 403,
 	);
 	await setRoleGrants("owner-user", "acme", "engineer", grants);
-	await grantUnregistered("acme", "engineer", "gateway:unregistered:thing");
 	await assert.rejects(
 		setCeiling("owner-user", "acme", {
 			permissions: ["gateway:llm:stream", "bad permission"],
@@ -166,7 +164,7 @@ await check(async () => {
 			gateway.client_id,
 			{
 				permissions: ["gateway:llm:stream"],
-				confirm_removals: "gateway:mcp:status",
+				confirm_removals: ["gateway:mcp:status"],
 			},
 			"*",
 		),
@@ -273,7 +271,7 @@ await check(async () => {
 		await during(
 			(tx) =>
 				tx`SELECT pg_advisory_xact_lock_shared(hashtextextended('stellarc-auth:org:platform-org', 0))`,
-			set("platform-org", ["gateway:any:use"]),
+			set("platform-org", [stream, status]),
 			async () => {
 				held = await rows(owner`
 					SELECT count(*)::int AS n FROM pg_locks JOIN pg_stat_activity USING (pid)

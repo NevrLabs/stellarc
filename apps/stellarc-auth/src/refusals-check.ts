@@ -84,7 +84,7 @@ async function many(n: number, ask: (i: number) => Promise<Response>) {
 await check(async () => {
 	await createRuntimeRole();
 	await scenario("sessions-from-before-get-no-row", async () => {
-		await migrateTo("invitations-one-password");
+		await migrateTo("catalog");
 		await owner`
 			INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
 			VALUES ('early', 'Early', 'early@identity.invalid', true, now(), now())`;
@@ -505,33 +505,36 @@ await check(async () => {
 		);
 	});
 
-	await scenario("a-try-under-way-is-counted-though-the-minute-ends", async () => {
-		const book = refusals(runtimeSql);
-		const from = await newest();
-		const attempt = (tag: string) =>
-			book.record({
-				actor: "anonymous",
-				kind: "signin.deny",
-				subject: `email:${tag.repeat(32)}`,
-				reason: "invalid_credentials",
-				at: "/v1/sign-in",
-				tried: true,
+	await scenario(
+		"a-try-under-way-is-counted-though-the-minute-ends",
+		async () => {
+			const book = refusals(runtimeSql);
+			const from = await newest();
+			const attempt = (tag: string) =>
+				book.record({
+					actor: "anonymous",
+					kind: "signin.deny",
+					subject: `email:${tag.repeat(32)}`,
+					reason: "invalid_credentials",
+					at: "/v1/sign-in",
+					tried: true,
+				});
+			await attempt("a");
+			let second: Promise<void> | undefined;
+			await owner.begin(async (tx) => {
+				await tx`SELECT 1 FROM auth_audit_head FOR UPDATE`;
+				second = attempt("b");
+				assert.equal(await lockWaiters(1), 1);
+				await book.sweep(performance.now() + 61_000);
 			});
-		await attempt("a");
-		let second: Promise<void> | undefined;
-		await owner.begin(async (tx) => {
-			await tx`SELECT 1 FROM auth_audit_head FOR UPDATE`;
-			second = attempt("b");
-			assert.equal(await lockWaiters(1), 1);
-			await book.sweep(performance.now() + 61_000);
-		});
-		await second;
-		await book.close();
-		assert.deepEqual(
-			(await after(from)).map(({ detail }) => detail.repeated),
-			[undefined, 1],
-		);
-	});
+			await second;
+			await book.close();
+			assert.deepEqual(
+				(await after(from)).map(({ detail }) => detail.repeated),
+				[undefined, 1],
+			);
+		},
+	);
 
 	const passwords = (from: number) =>
 		after(from).then((kept) =>

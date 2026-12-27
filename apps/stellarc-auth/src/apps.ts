@@ -7,14 +7,14 @@ import {
 	audience,
 	id,
 	json,
-	permissions,
 	Refused,
 	requirePlatformOwner,
 	type Who,
 } from "./area";
 import { audit } from "./audit";
-import { known, page, precondition } from "./conventions";
-import { managed, run, SNAPSHOT, type Sql, transaction } from "./db";
+import { catalogStore } from "./catalog";
+import { known, page } from "./conventions";
+import { managed, run, SNAPSHOT, type Sql } from "./db";
 import { instanceId } from "./instance";
 import { memberStore } from "./members";
 import { orgStore, ownerWithLocks } from "./orgs";
@@ -27,11 +27,10 @@ export const RESERVED_APPS = ["auth", "platform", "system"] as const;
 const APP_ID = /^(?!(?:auth|platform|system)$)[a-z][a-z0-9-]{0,62}$/;
 const MAX_REDIRECTS = 16;
 
-/** The App registry: each app's audience, OAuth client and catalog. */
+/** The App registry: each app's audience and OAuth client. */
 export const area: Area = {
 	restore: {
 		auth_app: "keep",
-		auth_permission: "keep",
 		'"oauthClient"': "keep",
 		'"oauthResource"': "keep",
 		'"oauthClientResource"': "keep",
@@ -39,18 +38,13 @@ export const area: Area = {
 	grants: {
 		// Whose it is, its audience and its client are never changed.
 		auth_app:
-			"SELECT, INSERT, UPDATE (manifest, version, app_sessions, sign_out)",
-		auth_permission: "SELECT, INSERT, UPDATE, DELETE",
+			"SELECT, INSERT (app, audience, client_id), UPDATE (version, app_sessions, sign_out)",
 		'"oauthClient"': "SELECT, INSERT",
 		'"oauthResource"': "SELECT, INSERT",
 		'"oauthClientResource"': "SELECT, INSERT",
 	},
 	events: {
 		"app.provision": { says: "An app was added", to: "platform" },
-		"app.manifest": {
-			says: "An app replaced its list of permissions",
-			to: "platform",
-		},
 	},
 	routes: ({ apps }) => [
 		{
@@ -68,30 +62,9 @@ export const area: Area = {
 			caller: "person",
 			answer: async ({ who, query }) => json(await apps.listApps(who, query)),
 		},
-		{
-			method: "PUT",
-			path: "/v1/apps/:app/manifest",
-			deny: "manage.deny",
-			caller: "app",
-			async answer({ client, params, body, request }) {
-				if (client.app !== params.app)
-					throw new Refused(403, "app_client_mismatch");
-				if (!client.scopes.includes("apps:register"))
-					throw new Refused(403, "apps_register_scope_required");
-				return json(
-					await apps.registerManifest(
-						client.clientId,
-						await body(),
-						request.headers.get("if-match") ?? undefined,
-					),
-				);
-			},
-		},
 	],
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	!!value && typeof value === "object" && !Array.isArray(value);
 /** Redirect URIs are matched exactly, so they are stored as given. */
 function redirect(value: unknown): string {
 	if (typeof value !== "string" || value.length > 512)
@@ -206,7 +179,7 @@ const appStore = (
 					yield* requirePlatformOwner(sql, who);
 					const { after, rows, cut } = page(query);
 					const found = yield* sql`
-						SELECT a.app, a.audience, a.client_id, a.manifest, a.version, a.created_at, a.app_sessions, a.sign_out,
+						SELECT a.app, a.audience, a.client_id, a.version, a.created_at, a.app_sessions, a.sign_out,
 							r."accessTokenTtl" AS access_token_seconds
 						FROM auth_app a JOIN "oauthResource" r ON r.identifier = a.audience
 						WHERE a.app > ${after} ORDER BY a.app LIMIT ${rows}`;
@@ -294,98 +267,6 @@ const appStore = (
 				throw new Refused(409, same ? "app_exists" : "audience_taken");
 			}
 		},
-
-		/** The app replaces its own permission catalog, identified by its
-		 * client id. `ifMatch` is the current version as an ETag (`"<n>"`) or
-		 * `*`. Removing a permission that an org ceiling or role still grants
-		 * needs it listed in `confirm_removals`; otherwise nothing changes. */
-		async registerManifest(
-			clientId: string,
-			body: unknown,
-			ifMatch?: string,
-		): Promise<{
-			app: string;
-			permissions: string[];
-			version: number;
-			etag: string;
-			removed: string[];
-		}> {
-			if (!isRecord(body)) throw new Refused(400, "invalid_manifest");
-			const input = known(body, ["permissions", "confirm_removals"]);
-			const next = permissions(input.permissions);
-			const confirmations =
-				input.confirm_removals === undefined ? [] : input.confirm_removals;
-			if (
-				!Array.isArray(confirmations) ||
-				confirmations.some((c) => typeof c !== "string")
-			)
-				throw new Refused(400, "invalid_confirm_removals");
-			return transaction(
-				sql,
-				Effect.gen(function* () {
-					const [row] = yield* sql`
-						SELECT app, version, manifest FROM auth_app WHERE client_id = ${clientId} FOR UPDATE`;
-					// Not a registered client.
-					if (!row) throw new Refused(403, "app_client_mismatch");
-					const app = String(row.app);
-					if (next.some((p) => !p.startsWith(`${app}:`)))
-						throw new Refused(400, "invalid_permissions");
-					const version = Number(row.version);
-					const current: unknown =
-						(row.manifest as { permissions?: unknown } | null)?.permissions ??
-						[];
-					if (
-						!Array.isArray(current) ||
-						current.some((p) => typeof p !== "string")
-					)
-						throw new Error("Stored manifest is not a permission list");
-					precondition({ match: ifMatch }).compare(`"${version}"`);
-					const removed = (current as string[]).filter(
-						(p) => !next.includes(p),
-					);
-					if (removed.length) {
-						const granted = yield* sql`
-							SELECT permission FROM (
-								SELECT permission FROM auth_org_ceiling WHERE permission = ANY(${removed}::text[])
-								UNION
-								SELECT permission FROM auth_role_grant WHERE permission = ANY(${removed}::text[])
-							) still_granted`;
-						const unconfirmed = granted
-							.map((g) => String(g.permission))
-							.filter((p) => !(confirmations as string[]).includes(p))
-							.sort();
-						if (unconfirmed.length)
-							throw new Refused(409, "removal_unconfirmed", {
-								permissions: unconfirmed,
-							});
-					}
-					yield* sql`DELETE FROM auth_permission WHERE app = ${app}`;
-					for (const permission of next)
-						yield* sql`INSERT INTO auth_permission(app, permission) VALUES (${app}, ${permission})`;
-					yield* sql`
-						UPDATE auth_app SET manifest = ${sql.json({ permissions: next })}, version = version + 1
-						WHERE app = ${app}`;
-					yield* audit(
-						sql,
-						`client:${clientId}`,
-						"app.manifest",
-						`app:${app}`,
-						{
-							permissions: next,
-							removed,
-							version: version + 1,
-						},
-					);
-					return {
-						app,
-						permissions: next,
-						version: version + 1,
-						etag: `"${version + 1}"`,
-						removed,
-					};
-				}),
-			);
-		},
 	};
 };
 
@@ -403,6 +284,7 @@ export const authApps = (
 	...platformStore(sql),
 	...settingsStore(sql),
 	...appStore(sql, deps),
+	...catalogStore(sql),
 	...orgStore(sql, deps),
 	...roleStore(sql),
 	...memberStore(sql),

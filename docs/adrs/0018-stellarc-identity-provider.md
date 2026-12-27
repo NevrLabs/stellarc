@@ -159,18 +159,18 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Step | Who | What is written |
 |---|---|---|
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
-| Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions, replacing the catalog. The catalog, the version and an audit row are one transaction. |
+| Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions: new ones are added, ones it no longer names are marked and keep working. The catalog, the version and an audit row are one transaction. |
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
 | Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member. It can be made for any address, and accepted only once that address has an account: this link makes none. |
 | Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
-| Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted. |
+| Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted, only what an App has registered. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
 | Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
 
-Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles],
-[members.ts][members], [README][auth-readme]):
+Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
+[roles.ts][roles], [members.ts][members], [README][auth-readme]):
 
 - An App id starts with a lowercase letter and continues with lowercase
   letters, digits and hyphens. `auth`, `platform` and `system` are kept by the
@@ -180,12 +180,13 @@ Rules ([area.ts][area], [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles],
   are exact HTTPS URIs, stored as given, at most 16. A client with a redirect
   gets `authorization_code` and `client_credentials`; one without gets
   `client_credentials` only.
-- **The catalog.** `If-Match` carries the quoted version or `*`: 428 if
-  absent, 412 if stale. At most 256 permissions. Removing a permission that a
-  ceiling or a role grant still names needs `confirm_removals`; without it the
-  answer is 409 and nothing changes. **A confirmed removal deletes catalog rows
-  only.** The ceiling and role grants keep the permission, so adding it back
-  restores access without another org grant.
+- **The catalog** ([ADR 0020][adr0020], §7). An App's list adds and never
+  removes. `If-Match` carries the quoted version, or `*` for the first list: 428
+  if absent, 412 if stale. The list that is there already is fine for any
+  version and changes nothing. At most 256 permissions in all, those no longer
+  listed included. Ceilings and role grants name registered permissions only, by
+  a foreign key without cascade, so a new permission gives nobody anything.
+  There is no route yet by which a person removes one.
 - Effective permissions for a user, an App and an org are
   **role grants ∩ the App's catalog ∩ the org ceiling**. An org without
   ceiling rows has none.
@@ -908,6 +909,7 @@ claim; whether it is closed is the reviewer's to judge.
 [r4]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7470413007
 [r5]: https://github.com/NevrLabs/stellarc/pull/441#issuecomment-7483829747
 [apps]: ../../apps/stellarc-auth/src/apps.ts
+[catalog]: ../../apps/stellarc-auth/src/catalog.ts
 [area]: ../../apps/stellarc-auth/src/area.ts
 [orgs]: ../../apps/stellarc-auth/src/orgs.ts
 [roles]: ../../apps/stellarc-auth/src/roles.ts
@@ -934,6 +936,7 @@ claim; whether it is closed is the reviewer's to judge.
 [domain-authz]: ../../packages/domain/src/authz.ts
 [model-shares]: ../../apps/llmgw/src/model-shares.ts
 [adr0015]: 0015-apps-clients-and-arclet.md
+[adr0020]: 0020-who-may-add-apps.md
 [adr0022]: 0022-plain-sql-through-effect.md
 [adr0022-d9]: 0022-plain-sql-through-effect.md#what-stays-from-adr-0016
 [charter]: ../v2-charter.md
