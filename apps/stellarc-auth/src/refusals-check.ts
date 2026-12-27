@@ -505,6 +505,66 @@ await check(async () => {
 		);
 	});
 
+	await scenario("what-could-not-be-written-takes-no-place", async () => {
+		const book = refusals(runtimeSql);
+		const from = await newest();
+		const names = (i: number) =>
+			book.record({ ...told(0), subject: `org:o-${i}` });
+		await unwritable("true", async () => {
+			for (let i = 0; i < 100; i++) await assert.rejects(names(i));
+		});
+		for (const i of [100, 101]) await names(i);
+		await book.close();
+		assert.deepEqual(
+			(await after(from)).map(({ detail }) => detail.repeated),
+			[undefined, undefined],
+			"each has its own",
+		);
+	});
+
+	await scenario("a-first-one-that-fails-late-takes-nothing-away", async () => {
+		const book = live().refusals;
+		const from = await fresh();
+		const attempt = (tag: string) =>
+			book.record({
+				actor: "anonymous",
+				kind: "signin.deny",
+				subject: `email:${tag.repeat(32)}`,
+				reason: "invalid_credentials",
+				at: "/v1/sign-in",
+				tried: true,
+			});
+		// It waits before the newest number is taken, so the others pass it by.
+		await owner.unsafe(`
+			CREATE FUNCTION a_wait() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN PERFORM pg_advisory_xact_lock(650); RETURN NEW; END $$;
+			CREATE TRIGGER a_wait BEFORE INSERT ON auth_audit FOR EACH ROW
+				WHEN (NEW.subject = 'email:${"a".repeat(32)}') EXECUTE FUNCTION a_wait()`);
+		try {
+			await owner.begin(async (tx) => {
+				await tx`SELECT pg_advisory_xact_lock(650)`;
+				const first = attempt("a").then(() => "written", String);
+				assert.equal(await lockWaiters(1), 1);
+				for (const tag of ["b", "c", "d"]) await attempt(tag);
+				assert.match(await first, /audit_unavailable/);
+			});
+		} finally {
+			await owner`DROP FUNCTION a_wait() CASCADE`;
+		}
+		await attempt("e");
+		await minuteLater();
+		assert.deepEqual(
+			(await after(from)).map(({ subject, detail }) => [
+				subject,
+				detail.repeated,
+			]),
+			[
+				[`email:${"b".repeat(32)}`, undefined],
+				["anonymous", 3],
+			],
+		);
+	});
+
 	await scenario(
 		"a-try-under-way-is-counted-though-the-minute-ends",
 		async () => {
@@ -798,6 +858,25 @@ await check(async () => {
 		});
 		await minuteLater();
 		assert.equal((await after(at)).length, 1, "nor is that one counted");
+	});
+
+	await scenario("no-page-no-row-and-no-count", async () => {
+		const from = await fresh();
+		// The sign-in page asks for the settings.
+		const pageless = async (email: string) => {
+			await owner`ALTER TABLE auth_settings RENAME TO not_now`;
+			try {
+				await expect(await enter(mail(email)), 503);
+			} finally {
+				await owner`ALTER TABLE not_now RENAME TO auth_settings`;
+			}
+		};
+		await pageless("nobody-first");
+		assert.deepEqual(await after(from), []);
+		await expect(await enter(mail("nobody-second")), 401);
+		await pageless("nobody-third");
+		await minuteLater();
+		assert.equal((await after(from)).length, 1);
 	});
 
 	await scenario("a-count-that-fails-goes-on", async () => {

@@ -30,10 +30,10 @@ export type Refusal = {
 type Counted = Refusal & {
 	/** Stands for all that this caller was refused of this kind. */
 	vague: boolean;
-	/** The one that is written before any is answered. */
-	first: Promise<void>;
+	/** Whether a row of it is there, and the one under way that others wait for. */
 	written: boolean;
-	/** How many wait to be counted here: it is not forgotten meanwhile. */
+	first?: Promise<void>;
+	/** How many are being recorded here: it is not forgotten meanwhile. */
 	waiting: number;
 	/** How many more there were, since when, and when that is written down, by a
 	 * clock that nobody sets. */
@@ -50,8 +50,8 @@ const STRANGER = "anonymous";
  * able to fill the table.
  *
  * ponytail: in memory, per process, as the window for passwords. A crash loses
- * the counts that are not written yet, never a first refusal: a minute of them, or
- * more when writing them had failed. Two processes write twice as many rows. What
+ * the counts that are not written yet, never a first refusal: about a minute of
+ * them, or more when writing them is slow or had failed. Two processes write twice as many rows. What
  * stands for all of a kind is not among the `MOST`: there is one at most for each
  * person or app there is, and kind. */
 export function refusals(sql: Sql) {
@@ -100,73 +100,65 @@ export function refusals(sql: Sql) {
 					: sql`ROLLBACK TO SAVEPOINT tried`;
 			}),
 		);
-	const write = async (refusal: Refusal) => {
-		await (refusal.tried ? tried(refusal, () => true) : run(row(refusal)));
-	};
-	const remember = (
-		key: string,
-		refusal: Refusal,
-		vague: boolean,
-		first: Promise<void>,
-		written: boolean,
-	) => {
+	const remember = (key: string, refusal: Refusal, vague: boolean) => {
 		const one: Counted = {
 			...refusal,
 			vague,
-			first,
-			written,
+			written: false,
 			waiting: 0,
 			count: 0,
 			since: Date.now(),
-			until: performance.now() + WINDOW,
+			until: 0,
 		};
 		seen.set(key, one);
 		return one;
+	};
+	/** Its row is there, and its minute begins. */
+	const begin = (one: Counted) => {
+		one.written = true;
+		one.until = performance.now() + WINDOW;
 	};
 
 	async function record(refusal: Refusal) {
 		// The window for passwords holds these back. Any other that names a person
 		// may have the name from the path.
-		if (refusal.tried && refusal.subject.startsWith("user:"))
-			return write(refusal);
-		const { key, vague } = keyOf(refusal);
-		const same = seen.get(key);
-		if (same) {
-			same.waiting++;
-			try {
-				let kept = false;
-				// Never by the first one's fate: somebody with an account does not wait
-				// for it either. So two at once may both be rows.
-				if (refusal.tried)
-					await tried(refusal, () => {
-						kept = !same.written;
-						return kept;
-					});
-				else await same.first;
-				if (kept) {
-					// The first one failed.
-					if (!seen.has(key))
-						remember(key, refusal, vague, Promise.resolve(), true);
-					return;
-				}
-				// Not before: what ends as a 503 is not counted.
-				same.count++;
-				if (same.subject !== refusal.subject) same.subject = STRANGER;
-				if (same.reason !== refusal.reason) same.reason = "various";
-				if (same.org !== refusal.org) same.org = undefined;
-			} finally {
-				same.waiting--;
-			}
+		if (refusal.tried && refusal.subject.startsWith("user:")) {
+			await tried(refusal, () => true);
 			return;
 		}
-		const one = remember(key, refusal, vague, write(refusal), false);
+		const { key, vague } = keyOf(refusal);
+		const one = seen.get(key) ?? remember(key, refusal, vague);
+		one.waiting++;
 		try {
-			await one.first;
-			one.written = true;
-		} catch (error) {
-			// With all that waited for it, which are refused the same way.
-			seen.delete(key);
-			throw error;
+			let kept = false;
+			if (refusal.tried) {
+				// Never by another one's fate: somebody with an account does not wait
+				// for it either. So of several at once more than one may be a row.
+				await tried(refusal, () => {
+					kept = !one.written;
+					return kept;
+				});
+				if (kept && !one.written) begin(one);
+			} else if (!one.written) {
+				kept = !one.first;
+				one.first ??= run(row(refusal))
+					.then(() => begin(one))
+					.finally(() => {
+						one.first = undefined;
+					});
+				await one.first;
+			}
+			if (kept) return;
+			// Not before: what is not recorded is not counted.
+			one.count++;
+			if (one.subject !== refusal.subject) one.subject = STRANGER;
+			if (one.reason !== refusal.reason) one.reason = "various";
+			if (one.org !== refusal.org) one.org = undefined;
+		} finally {
+			one.waiting--;
+			// Whoever fails leaves it to the others that are under way: it keeps its
+			// place while any of them may still write it.
+			if (!one.written && !one.waiting) seen.delete(key);
 		}
 	}
 
@@ -215,6 +207,11 @@ export function refusals(sql: Sql) {
 	}, 1000);
 	timer.unref();
 
+	/** Says how many counted ones have no row that is known of. */
+	const warn = () => {
+		const lost = [...seen.values()].reduce((n, one) => n + one.count, 0);
+		if (lost) console.error(`Repeated refusals maybe not recorded: ${lost}`);
+	};
 	return {
 		/** Resolves once it is written, or counted with one that is. */
 		record: (refusal: Refusal) =>
@@ -222,6 +219,7 @@ export function refusals(sql: Sql) {
 				throw new Refused(503, "audit_unavailable");
 			}),
 		sweep,
+		warn,
 		/** Writes what is left, as far as that goes in time. */
 		async close() {
 			clearInterval(timer);
@@ -234,8 +232,7 @@ export function refusals(sql: Sql) {
 			]);
 			clearTimeout(late);
 			stopped = true;
-			const lost = [...seen.values()].reduce((n, one) => n + one.count, 0);
-			if (lost) console.error(`Repeated refusals maybe not recorded: ${lost}`);
+			warn();
 		},
 	};
 }

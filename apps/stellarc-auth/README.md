@@ -425,13 +425,13 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   org within that minute can have the first row in its log and the count not, or the other way round.
 - **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
-  client if it is registered, or `client:unknown`, also for a new one that this process has not read yet: the
-  first request that names it starts that.
+  client if it is registered, or `client:unknown`, also for a new one until this process has read the
+  list again. A request that names it asks for that, once a second at most.
 - A count that can't be written goes on, and is tried again a minute later. Stopping writes what is left, for at
   most 5 seconds, and logs how many it may not have. The process ends after 15 seconds at the latest, with
-  exit code 1, also when the database says nothing any more. All of this is in memory, per process: a
-  crash loses the counts that are not written yet, never a first refusal. That is a minute of them, or
-  more when writing them had failed. When the connection breaks just as
+  exit code 1, also when the database says nothing any more, and cuts off what would have ended later. All of this is in memory, per process: a
+  crash loses the counts that are not written yet, never a first refusal. That is about a minute of them, or
+  more when writing them is slow or had failed. When the connection breaks just as
   a count is committed, it is written twice.
 
 Every check ends with a look at all its audit rows. It fails on a kind that no area
@@ -637,8 +637,8 @@ need:
   new secret counts as a stranger's for its first second. The cookie's signature is
   checked in memory too, so one of a session that has ended still counts here, and
   nowhere else.
-- **What is recorded has a bound too** (*Audit trail*, *Refusals*): a flood of one refusal is two rows a
-  minute. The counts are written one at a time, on one connection. A new address with a wrong password still costs the
+- **What is recorded has a bound too** (*Audit trail*, *Refusals*): a flood of one refusal is usually two rows a
+  minute, and a few more when the first ones overlap. Wrong passwords for an account have their own bound. The counts are written one at a time, on one connection. A new address with a wrong password still costs the
   database a row that it takes back, which its autovacuum clears away; the four hashes at once bound that.
 - A sign-in, a change and a first refusal wait for each other at the newest number of the audit trail, for 2 seconds
   at most. Whoever holds it asks for no other connection or lock, so they can't wait in a ring. Sign-ins that wait

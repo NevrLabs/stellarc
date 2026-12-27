@@ -120,7 +120,7 @@ await check(async () => {
 						STELLARC_AUTH_DATABASE_URL: proxy.url,
 					},
 					stdout: "pipe",
-					stderr: "inherit",
+					stderr: "pipe",
 				},
 			);
 			try {
@@ -141,6 +141,12 @@ await check(async () => {
 					assert.equal(status, 403);
 				}
 				proxy.state.silent = true;
+				// This one never ends, so stopping does not get to the counts.
+				const url = `http://${at}/v1/invitation?token=${"a".repeat(43)}`;
+				void fetch(url, { headers: { host: new URL(origin).host } }).catch(
+					() => {},
+				);
+				await Bun.sleep(300);
 				const began = Date.now();
 				child.kill("SIGTERM");
 				assert.equal(
@@ -149,6 +155,10 @@ await check(async () => {
 					"it ends, and says that it was not clean",
 				);
 				between(Date.now() - began, 14_000, 18_000);
+				assert.match(
+					await new Response(child.stderr).text(),
+					/with work under way\nRepeated refusals maybe not recorded: 1\n/,
+				);
 			} finally {
 				child.kill("SIGKILL");
 				proxy.stop();

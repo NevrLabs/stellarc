@@ -534,6 +534,8 @@ export async function stellarcAuthApp(
 			return await route.answer({ ...ask, who });
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;
+			// Before it is recorded: this may fail, and then the answer is a 503.
+			const answer = (await context.page?.(error)) || refuse(error);
 			if (error.status === 401 || error.status === 403)
 				await refused.record({
 					actor: context.actor,
@@ -544,9 +546,7 @@ export async function stellarcAuthApp(
 					at: route.path,
 					tried: context.tried,
 				});
-			const page = await context.page?.(error);
-			if (page) return page;
-			return refuse(error);
+			return answer;
 		}
 	}
 
@@ -730,9 +730,11 @@ if (import.meta.main) {
 	const stop = async () => {
 		server.stop(true);
 		// When the network to the database is silent, a statement that is under way
-		// has no end, and closing waits for it.
+		// has no end, and closing waits for it, as for every request. What would have
+		// ended later is cut off too.
 		setTimeout(() => {
-			console.error("Stopped without an answer from the database");
+			console.error("Stopped after 15 seconds with work under way");
+			app.refusals.warn();
 			process.exit(1);
 		}, 15_000);
 		await app.dispose();
