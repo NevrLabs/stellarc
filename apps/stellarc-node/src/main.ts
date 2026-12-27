@@ -8,7 +8,7 @@ import type {
 	TaskDescriptor,
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
-import { type HarnessSpec, runTask } from "./runner";
+import { type HarnessSpec, runTask, taskIsLost } from "./runner";
 import {
 	checkMachine,
 	ensureWorkspace,
@@ -147,13 +147,7 @@ export async function executeClaimed(
 				AbortSignal.timeout(task.leaseMs),
 			)
 			.catch((error) => {
-				// 401: this machine was revoked. 409: the task is no longer ours,
-				// perhaps another attempt has it. Nothing we do counts any more.
-				if (
-					error instanceof PlaneError &&
-					(error.status === 401 || error.status === 409)
-				)
-					return { cancelled: true };
+				if (taskIsLost(error)) return { cancelled: true };
 				throw error;
 			});
 		return state ?? { cancelled: false };

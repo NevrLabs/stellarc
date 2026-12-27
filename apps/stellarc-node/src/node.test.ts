@@ -9,6 +9,7 @@ import {
 	loadConfig,
 	type NodeConfig,
 	PlaneClient,
+	PlaneError,
 	runNode,
 } from "./main";
 import { type RunHooks, runTask, TranscriptFolder } from "./runner";
@@ -173,34 +174,41 @@ describe("which request an answer belongs to", () => {
 	const nothing = { cancelled: false };
 	const granted = { cancelled: false, permission: "granted" as const };
 	const denied = { cancelled: false, permission: "denied" as const };
-	/** The agent asks twice and then says what it was told. */
+	/** The agent asks twice; `told` are the options it got as answers. */
 	const askTwice = async (
 		hooks: Pick<RunHooks, "heartbeat" | "onPermissionRequest"> &
 			Partial<RunHooks>,
 	) => {
-		const items: unknown[] = [];
+		const workdir = await workRoot();
 		const agent = { ...TASK.agent, permissionPolicy: { autoAllow: [] } };
 		const out = await runTask(
 			{ ...TASK, prompt: "perm-park twice", agent },
-			FAKE,
 			{
-				workdir: await workRoot(),
+				command: "sh",
+				args: ["-c", 'tee heard | "$0" "$@"', FAKE.command, ...FAKE.args],
+			},
+			{
+				workdir,
 				heartbeatMs: 50,
 				onStart: async () => {},
-				onItems: async (batch) => {
-					items.push(...batch);
-				},
+				onItems: async () => {},
 				...hooks,
 			},
 		);
-		return { outcome: out.outcome as string, said: JSON.stringify(items) };
+		const heard = await Bun.file(join(workdir, "heard")).text();
+		return {
+			outcome: out.outcome as string,
+			told: [...heard.matchAll(/"optionId":"(\w+)"/g)].map((m) => m[1]),
+		};
 	};
+	const says = (batch: unknown, status: string) =>
+		JSON.stringify(batch).includes(`"status":"${status}"`);
 
 	test("a late reply with the first grant does not approve the second request", async () => {
 		let asked = 0;
 		let beats = 0;
 		const late = Promise.withResolvers<void>();
-		const { said } = await askTwice({
+		const { told } = await askTwice({
 			onPermissionRequest: async () => {
 				asked++;
 			},
@@ -214,14 +222,14 @@ describe("which request an answer belongs to", () => {
 				return beats++ < 8 ? nothing : denied;
 			},
 		});
-		expect(said).toContain("picked:yes,no");
+		expect(told).toEqual(["yes", "no"]);
 	});
 
 	test("a grant that comes before the plane confirmed the second request does not approve it", async () => {
 		let asked = 0;
 		let confirming = false;
 		const waited: boolean[] = [];
-		const { said } = await askTwice({
+		const { told } = await askTwice({
 			onPermissionRequest: async () => {
 				if (++asked === 1) return;
 				confirming = true;
@@ -237,42 +245,43 @@ describe("which request an answer belongs to", () => {
 				return asked === 1 ? granted : denied;
 			},
 		});
-		expect(said).toContain("picked:yes,no");
+		expect(told).toEqual(["yes", "no"]);
 		expect(new Set(waited)).toEqual(new Set([false]));
 	});
 
 	test("a grant that arrives after the cancel approves nothing", async () => {
 		let beats = 0;
-		let arrived = false;
 		const late = Promise.withResolvers<void>();
-		const { outcome, said } = await askTwice({
+		const arrived = Promise.withResolvers<void>();
+		const { outcome, told } = await askTwice({
 			onPermissionRequest: async () => {},
+			// The agent gets no answer, so it cannot end, before the grant is here.
+			onItems: async (batch) => {
+				if (says(batch, "cancelled")) await arrived.promise;
+			},
 			heartbeat: async (waiting) => {
 				if (!waiting) return nothing;
 				if (beats++ === 0) {
 					await late.promise;
-					arrived = true;
+					setTimeout(arrived.resolve, 0);
 					return granted;
 				}
 				setTimeout(late.resolve, 0);
 				return { cancelled: true };
 			},
 		});
-		expect(arrived).toBe(true);
 		expect(outcome).toBe("cancelled");
-		expect(said).toContain("picked:no,no");
+		expect(told).toEqual(["no", "no"]);
 	});
 
 	test("a cancel that comes before the agent has heard of its grant wins", async () => {
-		const items: unknown[] = [];
-		const cancelled = Promise.withResolvers<void>();
 		let recording = false;
-		const { outcome } = await askTwice({
+		const cancelled = Promise.withResolvers<void>();
+		const { outcome, told } = await askTwice({
 			onPermissionRequest: async () => {},
 			// The grant goes into the transcript first, and that takes a while.
 			onItems: async (batch) => {
-				items.push(...batch);
-				if (!JSON.stringify(batch).includes('"status":"granted"')) return;
+				if (!says(batch, "granted")) return;
 				recording = true;
 				await cancelled.promise;
 			},
@@ -283,8 +292,29 @@ describe("which request an answer belongs to", () => {
 			},
 		});
 		expect(outcome).toBe("cancelled");
-		expect(JSON.stringify(items)).toContain("picked:no,no");
+		expect(told).toEqual(["no", "no"]);
 	});
+
+	for (const [status, answer] of [
+		[409, "no"],
+		[502, "yes"],
+	] as const)
+		test(`a grant whose transcript gets a ${status} is answered with "${answer}"`, async () => {
+			let asked = 0;
+			const { told } = await askTwice({
+				onPermissionRequest: async () => {
+					asked++;
+				},
+				onItems: async (batch) => {
+					if (says(batch, "granted")) throw new PlaneError(status, "");
+				},
+				heartbeat: async (waiting) => {
+					if (!waiting) return nothing;
+					return asked === 1 ? granted : denied;
+				},
+			});
+			expect(told).toEqual([answer, "no"]);
+		});
 });
 
 describe("node ↔ plane protocol (fake plane)", () => {

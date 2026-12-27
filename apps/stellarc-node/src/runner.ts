@@ -413,6 +413,11 @@ export function harnessEnv(
 	return { ...env, ...spec.env };
 }
 
+/** The plane's word that nothing we do counts any more. 401: this machine was
+ * revoked. 409: the task is no longer ours, perhaps another attempt has it. */
+export const taskIsLost = (error: unknown) =>
+	[401, 409].includes((error as { status?: number }).status ?? 0);
+
 export async function runTask(
 	task: TaskDescriptor,
 	harness: HarnessSpec,
@@ -540,14 +545,16 @@ export async function runTask(
 					status: v,
 					decidedAt: new Date().toISOString(),
 				});
-				await flush(true).catch((e) =>
-					hooks.log?.(`approval flush failed: ${e}`),
-				);
+				let lost = false;
+				await flush(true).catch((e) => {
+					lost = taskIsLost(e);
+					hooks.log?.(`approval flush failed: ${e}`);
+				});
 				// A cancelled run answers reject too: the harness gets a
 				// settled response and can wind down instead of blocking
 				// on a permission answer that will never come.
-				// So does a grant that a cancel has overtaken meanwhile.
-				return v === "granted" && !cancelled
+				// So does a grant when the task has meanwhile ended.
+				return v === "granted" && !cancelled && !lost
 					? pickPermission(p.options)
 					: denyPermission(p.options);
 			} finally {

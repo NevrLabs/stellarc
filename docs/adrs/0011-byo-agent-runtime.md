@@ -55,8 +55,8 @@ and an agent is `(node, harness, model?, instructions, mcpServers)`.
   grant only from a heartbeat that left after its current request was
   confirmed, so a grant never approves a later request. An older node does not
   send `waiting` and is told once, as before. An older plane ignores the field
-  and tells every node once; if a heartbeat from before the request takes the
-  answer, a newer node drops it and waits until the task is cancelled. So
+  and tells every node once; if a heartbeat from before the request takes a
+  grant, a newer node drops it and waits until the task is cancelled. So
   update the plane before the nodes. Harness children run with an explicit env allowlist
   (`PATH`, `HOME`, `TMPDIR`, `LANG`, plus the harness spec's own `env`) —
   the node's `STELLARC_*` credentials never reach the harness or its MCP

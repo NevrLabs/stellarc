@@ -212,6 +212,7 @@ test("G3 a grant that had to be repeated does not approve the next request", asy
 	p.replies.lose = 1;
 	await t.decide("grant");
 	const finish = await within("the run after the second grant", running);
+	expect(p.replies.lose).toBe(0);
 	expect(finish.outcome).toBe("completed");
 	expect(JSON.stringify((await t.row()).items)).toContain("picked:yes,yes");
 });
