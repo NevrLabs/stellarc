@@ -885,7 +885,7 @@ apikey (1)
 - GET /get-session
   403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
 - GET /get-session
-  200 {"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"id":"k-old","token":"<id 8>","userId":"ben","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+10m>"}}
+  200 {"user":{"name":"Name ben","email":"ben@sql8.test","emailVerified":true,"image":null,"createdAt":"2020-01-02T03:04:05.678Z","updatedAt":"2020-01-02T03:04:05.678Z","isAnonymous":false,"role":"user","banned":false,"banReason":null,"banExpires":null,"locale":null,"id":"ben"},"session":{"id":"k-old","token":"<id 8>","userId":"ben","userAgent":null,"ipAddress":"<ip>","createdAt":"<now>","updatedAt":"<now>","expiresAt":"<+168h>"}}
 - GET /get-session
   403 {"message":"Invalid API key.","code":"INVALID_API_KEY"}
 - GET /get-session
