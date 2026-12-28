@@ -3,7 +3,7 @@ import "./instrument";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createNodeWebSocket } from "@hono/node-ws";
-import { upgradeWebSocket as bunUpgradeWebSocket } from "hono/bun";
+import { upgradeWebSocket as bunUpgradeWebSocket } from "@hono/bun";
 import * as Sentry from "@sentry/node";
 import type { Session, User } from "better-auth/types";
 import { Effect, Schema } from "effect";

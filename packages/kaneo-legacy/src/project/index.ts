@@ -7,6 +7,7 @@ import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
 import { requireResourcePrivilege } from "../resource-access";
+import { jsonRow } from "../utils/json-row";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireWriter } from "../utils/require-writer";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
@@ -500,7 +501,7 @@ const project = new Hono<{
       const organizationId = c.get("organizationId");
       const userId = c.get("userId");
       const unarchived = await unarchiveProjectCtrl(id, organizationId, userId);
-      return c.json(unarchived);
+      return jsonRow(c, unarchived);
     },
   )
   .get(

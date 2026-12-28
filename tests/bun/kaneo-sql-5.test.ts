@@ -8,7 +8,7 @@ import {
 	test,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { websocket } from "hono/bun";
+import { websocket } from "@hono/bun";
 import { HTTPException } from "hono/http-exception";
 import nodemailer from "nodemailer";
 import { disposablePostgres, quiet } from "../helpers/postgres";

@@ -1,5 +1,6 @@
 import { BunRuntime } from "@effect/platform-bun";
 import { PgClient } from "@effect/sql-pg";
+import { websocket as bunWebsocket } from "@hono/bun";
 import {
 	Cause,
 	Context,
@@ -10,7 +11,6 @@ import {
 	Redacted,
 	Runtime,
 } from "effect";
-import { websocket as bunWebsocket } from "hono/bun";
 import postgres from "postgres";
 import {
 	agentsHttp,
