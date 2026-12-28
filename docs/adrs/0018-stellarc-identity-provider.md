@@ -237,8 +237,10 @@ user and has not expired; that the user is not banned; and that the user is a
 member of the org. It returns the permissions in force, with `expires_at` the
 earlier of the token's `exp` and the session's end, in epoch seconds. A member
 who holds no grant gets 200 with an empty list. Anything else is refused.
-Every 401 and 403 on the `/v1` management and decision routes is written to
-`auth_audit`; if that write fails, the answer is 503.
+The first 401 or 403 of a kind on the `/v1` management and decision routes is written to
+`auth_audit` before it is answered; if that write fails, the answer is 503. The same one
+again within a minute is counted, and a later row says how many there were. A 401 for want of
+a place is not recorded ([README][auth-readme], *Audit trail* and *Limits*).
 
 **When a change takes effect.** A change at the issuer (a deleted session row,
 a ban, a removed membership, a lowered ceiling) is seen by every live decision
@@ -303,9 +305,11 @@ has a set length (ADR 0021 §6). The page itself is served only for a request wh
 signature verifies, and its CSP omits `form-action`, since the redirect after
 the post leaves for the App's origin. A wrong, malformed or over-long email or
 password is 401 with the page again, a missing or unverifiable signed request
-400, a banned user 403, an expired ban included; every 401 and 403 is written
-to `auth_audit` as `signin.deny`, with the account or a keyed hash of the
-address, never the address. Before the password hash, at most 4
+400, a banned user 403, an expired ban included. A 401 and a 403 are recorded in
+`auth_audit` as `signin.deny`, with the account or a keyed hash of the
+address, never the address: one row for each wrong password for an account, and for the rest a
+repeat within a minute is counted in a later row. Every session that is made has its `signin.ok`
+in the same transaction. Before the password hash, at most 4
 sign-ins run at once and each email has 10 attempts per sliding 15 minutes
 (10,000 emails remembered, per process): 429 with `Retry-After` beyond
 either. Password hashing runs in the request, outside any transaction.

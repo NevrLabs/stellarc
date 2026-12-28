@@ -40,6 +40,9 @@ export const area: Area = {
 		member: "SELECT",
 		'"oauthConsent"': "SELECT",
 	},
+	events: {
+		"token.deny": { says: "An app was refused a token", to: "platform" },
+	},
 };
 
 /** User-delegated scopes first, then the one machine scope. */

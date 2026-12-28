@@ -327,6 +327,9 @@ export async function check(run: () => Promise<void>) {
 		await run();
 		assert.deepEqual(failures, [], "failed cases");
 		assert.ok(passed > 0, "a check has cases");
+		// First, so that the counts it writes are looked at too.
+		await started?.dispose();
+		started = undefined;
 		assert.deepEqual(await auditFaults(), [], "the audit trail");
 	} finally {
 		await started?.dispose();
@@ -813,6 +816,17 @@ export async function losing(
 		}
 	}
 }
+/** The minute is over in which the same refusal is only counted: the counts are
+ * written, and the next one of each kind is written again. */
+export const minuteLater = () =>
+	live().refusals.sweep(performance.now() + 61_000);
+/** How many refusals the trail has with this in their rows, counted ones too. */
+export const denials = async (where: postgres.PendingQuery<postgres.Row[]>) => {
+	await minuteLater();
+	return rows(owner`
+		SELECT coalesce(sum(coalesce((detail->>'repeated')::int, 1)), 0)::int AS n FROM auth_audit
+		WHERE kind LIKE '%.deny' AND ${where}`);
+};
 /** Who waits for whom, in any database of the cluster (some cases make their
  * own), for a case that hangs. On a connection of its own: the others may be
  * what hangs. PostgreSQL keeps `$1` in a statement's text, never

@@ -65,8 +65,8 @@ export const platformStore = (sql: Sql) => ({
 		if (row?.org_id !== org) throw new Refused(409, "platform_org_pinned");
 	},
 
-	/** A refusal that is itself the event: its own transaction, so it is
-	 * committed even though the request is refused. */
+	/** A row that belongs to no change: its own transaction. A refused request is
+	 * recorded by `refusals.ts`. */
 	record: (
 		kind: string,
 		actor: string,

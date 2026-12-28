@@ -24,6 +24,7 @@ import {
 	lockWaiters,
 	migrate,
 	migrateTo,
+	minuteLater,
 	owner,
 	provision,
 	rootPassword,
@@ -403,6 +404,8 @@ await check(async () => {
 	await scenario("only-its-own-people-write-in-an-orgs-log", async () => {
 		const browser = await cookie("alice");
 		const bearer = await userToken(gateway, browser);
+		const bob = await cookie("bob");
+		await minuteLater();
 		const from = await newest();
 		const refused = async (org: string) =>
 			void (await expect(await decision(gatewayToken, bearer, org), 403));
@@ -418,7 +421,7 @@ await check(async () => {
 		for (const org of ["acme", "beta"])
 			await expect(
 				await call("GET", `/v1/orgs/${org}/agents/${id}`, {
-					headers: { cookie: await cookie("bob") },
+					headers: { cookie: bob },
 				}),
 				403,
 			);
@@ -451,6 +454,7 @@ await check(async () => {
 	});
 
 	await scenario("what-a-stranger-types-in-a-path-is-not-kept", async () => {
+		await minuteLater();
 		const from = await newest();
 		for (const [method, path] of [
 			["PUT", "/v1/orgs/Mary-Smith/ceiling"],
@@ -458,8 +462,10 @@ await check(async () => {
 			["PATCH", "/v1/apps/mary-smith/settings"],
 			["PUT", "/v1/orgs/acme/roles/mary-smith"],
 			["DELETE", "/v1/orgs/acme/roles/mary-smith"],
-		])
+		]) {
 			await expect(await call(method, path), method === "GET" ? 401 : 403);
+			await minuteLater();
+		}
 		const kept = await after(from);
 		assert.deepEqual(
 			kept.map((row) => row.subject),
@@ -477,6 +483,7 @@ await check(async () => {
 	await scenario("a-membership-is-read-when-the-row-is-written", async () => {
 		const bearer = await userToken(gateway, await cookie("alice"));
 		await owner`UPDATE "user" SET banned = true WHERE id = 'alice'`;
+		await minuteLater();
 		const from = await newest();
 		try {
 			// She leaves while her refusal waits to be written.

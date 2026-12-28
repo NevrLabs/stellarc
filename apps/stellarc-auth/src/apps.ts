@@ -131,6 +131,11 @@ const appStore = (
 		secrets = new Map(found.map((row) => [row.clientId, row.clientSecret]));
 		secretsStale = false;
 	};
+	/** Reads them again behind whoever asks now, unless that was just done. */
+	const refresh = (enough: number) => {
+		if (Date.now() - secretsReadAt >= enough)
+			void readClientSecrets().catch(() => {});
+	};
 	return {
 		readClientSecrets,
 		/** The app's client whose secret this `Authorization: Basic` holds. It
@@ -151,10 +156,20 @@ const appStore = (
 			const stored = Buffer.from(secrets.get(sent.clientId) ?? "");
 			const right =
 				stored.length === hash.length && timingSafeEqual(stored, hash);
-			const enough = right && !secretsStale ? 60_000 : 1000;
-			if (Date.now() - secretsReadAt >= enough)
-				void readClientSecrets().catch(() => {});
+			refresh(right && !secretsStale ? 60_000 : 1000);
 			return right ? sent.clientId : undefined;
+		},
+		/** The app's client that a token request names, whoever sent it, for the
+		 * record of its refusal. From memory too, so a new one is unknown until
+		 * the list has been read again, which this asks for once a second at most. */
+		registeredClient(header: string | null, form: string) {
+			let named = new URLSearchParams(form).get("client_id") ?? "";
+			try {
+				named = decodeBasicCredentials(header ?? "").clientId;
+			} catch {}
+			if (secrets.has(named)) return named;
+			refresh(1000);
+			return undefined;
 		},
 		/** Platform owner only. One page of the apps, by app id. */
 		listApps: (who: Who, query: URLSearchParams) =>

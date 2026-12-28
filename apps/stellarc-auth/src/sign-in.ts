@@ -2,7 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, hkdfSync } from "node:crypto";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { z } from "zod";
-import { type Area, Refused, SECURITY, type Server } from "./area";
+import {
+	type Area,
+	type Context,
+	Refused,
+	SECURITY,
+	type Server,
+	unready,
+} from "./area";
 import { run } from "./db";
 import { SESSION_COOKIE } from "./issuer";
 
@@ -123,16 +130,22 @@ export function signInWindow(
 
 /** What holds back whoever tries passwords: at most four are hashed at once, and
  * each address has its window. One for a started issuer, so that every page that
- * takes a password counts in it: a second page is no second set of tries. */
+ * takes a password counts in it: a second page is no second set of tries. What is
+ * refused after it is known as a try (`refusals.ts`). */
 export function passwordTries() {
 	let hashing = 0;
 	const attempts = signInWindow();
-	return async <T>(email: string, hash: () => Promise<T>): Promise<T> => {
+	return async <T>(
+		email: string,
+		context: Context,
+		hash: () => Promise<T>,
+	): Promise<T> => {
 		if (hashing >= MAX_SIGNIN_ACTIVE)
 			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
 		const wait = attempts(email);
 		if (wait)
 			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
+		context.tried = true;
 		hashing++;
 		try {
 			return await hash();
@@ -167,11 +180,35 @@ export const emailTag = (secret: string, email: string) =>
 		.digest("hex")
 		.slice(0, 32);
 
-/** The sign-in page and what it posts. */
+/** The body of the trigger that records a session, as `migrations/` has it. */
+const signedInBody = `
+BEGIN
+	INSERT INTO public.auth_audit(actor, kind, subject, detail)
+	VALUES ('user:' || NEW."userId", 'signin.ok', 'user:' || NEW."userId", jsonb_build_object(
+		'session', NEW.id, 'expires_at', floor(extract(epoch FROM NEW."expiresAt"))::bigint));
+	RETURN NULL;
+END `;
+
+/** The sign-in page and what it posts, and the record of every session. */
 export const area: Area = {
 	restore: {},
 	events: {
+		"signin.ok": { says: "Someone signed in", to: "platform" },
 		"signin.deny": { says: "Someone could not sign in", to: "platform" },
+	},
+	// pg_trigger.tgtype 5 = row (1) + insert (4), after, no WHEN or column filter.
+	async assertReady(sql) {
+		const [sessions] = await run(sql`
+			SELECT EXISTS (
+				SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+				WHERE t.tgrelid = to_regclass('session') AND t.tgname = 'session_signed_in'
+					AND t.tgenabled = 'A' AND t.tgfoid = to_regprocedure('session_signed_in()')
+					AND t.tgtype = 5 AND t.tgattr = ''::int2vector AND t.tgqual IS NULL
+					AND t.tgdeferrable AND t.tginitdeferred
+					AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prosrc = ${signedInBody}
+					AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
+			) AS ready`);
+		if (!sessions?.ready) throw unready("sign-in");
 	},
 	routes({ apps, issuer, passwords, secret, sql }) {
 		/** Who a refused sign-in is about, never by address. It works out and asks
@@ -201,7 +238,11 @@ export const area: Area = {
 		 * the authorize result. Malformed input never reaches it; the concurrency
 		 * cap and the per-email window are checked before the password hash,
 		 * which runs here, in the request, outside any transaction. */
-		async function signIn(form: URLSearchParams, query: string) {
+		async function signIn(
+			form: URLSearchParams,
+			query: string,
+			context: Context,
+		) {
 			const email = signInEmail(form.get("email") ?? "");
 			const password = form.get("password") ?? "";
 			if (!email || password.length > MAX_PASSWORD)
@@ -209,7 +250,7 @@ export const area: Area = {
 			const chosen = { stay: form.get("stay") === "1", seconds: 0 };
 			// `oauth_query` is read by the provider's hook, not typed on the route.
 			const body = { email, password, oauth_query: query };
-			const result = await passwords(email, () =>
+			const result = await passwords(email, context, () =>
 				signingInAs
 					.run(chosen, () =>
 						issuer.auth.api.signInEmail({
@@ -279,15 +320,17 @@ export const area: Area = {
 							? page(query, 401)
 							: undefined;
 					await signedQuery(query);
-					return await signIn(fields, query).catch(async (error: unknown) => {
-						// Only what is recorded is worth a question.
-						if (error instanceof Refused && error.status !== 429)
-							context.subject = await attempted(
-								signInEmail(fields.get("email") ?? ""),
-								fields.get("password") ?? "",
-							);
-						throw error;
-					});
+					return await signIn(fields, query, context).catch(
+						async (error: unknown) => {
+							// Only what is recorded is worth a question.
+							if (error instanceof Refused && error.status !== 429)
+								context.subject = await attempted(
+									signInEmail(fields.get("email") ?? ""),
+									fields.get("password") ?? "",
+								);
+							throw error;
+						},
+					);
 				},
 			},
 		];

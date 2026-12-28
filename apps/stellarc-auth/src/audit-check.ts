@@ -8,6 +8,7 @@ import {
 	grantAlice,
 	json,
 	manifest,
+	minuteLater,
 	owner,
 	pass,
 	provision,
@@ -91,7 +92,8 @@ await check(async () => {
 
 	// A change and its audit row commit together. With the audit insert
 	// refused, no change lands, and a refusal that cannot be recorded is
-	// not answered as a refusal.
+	// not answered as a refusal. Bob's was, less than a minute ago.
+	await minuteLater();
 	await owner.unsafe(`REVOKE INSERT ON auth_audit FROM "${roleName}"`);
 	const audited = Number(
 		(await owner`SELECT count(*)::int AS n FROM auth_audit`)[0].n,

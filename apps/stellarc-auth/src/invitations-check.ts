@@ -17,6 +17,7 @@ import {
 	json,
 	lockWaiters,
 	losing,
+	minuteLater,
 	orgLock,
 	origin,
 	overlap,
@@ -192,6 +193,7 @@ await check(async () => {
 		what = words,
 	) => {
 		const before = await everything();
+		await minuteLater();
 		const from = await last();
 		const got = await ask();
 		const text = await got.text();
