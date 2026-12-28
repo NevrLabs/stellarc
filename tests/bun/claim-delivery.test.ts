@@ -1,6 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
-import { PlaneClient } from "../../apps/stellarc-node/src/main";
+import {
+	executeClaimed,
+	type NodeConfig,
+	PlaneClient,
+} from "../../apps/stellarc-node/src/main";
+import { StartAborted } from "../../apps/stellarc-node/src/runner";
 import {
 	agentsHttp,
 	staticOperatorAuth,
@@ -34,6 +42,21 @@ import { disposablePostgres } from "../helpers/postgres";
  * - D6 a redelivered claim carries the SAME resume the lost response had.
  * - D7 unparseable/oversized held lists disable recovery for that claim —
  *   they never read as "holds nothing" and mass-redeliver.
+ *
+ * The settle seam (NEVR-1368, Paseo #15352 pattern — a deadline releases the
+ * lane, never the claim), driven end-to-end through executeClaimed, the real
+ * plane, and the fake ACP harness:
+ * - S1 a start whose response is lost, with the plane having processed it, is
+ *   never re-admitted while the original settles: the node's retry settles
+ *   idempotently against the same generation and the attempt completes.
+ * - S2 a late items upload and finish from a superseded generation are
+ *   rejected at the claim-generation fence, never merged.
+ * - S3 a refused start is abandoned with NO failure report — the work returns
+ *   through the redelivery lane with no attempt burn.
+ * - S4 a start that never settles within the deadline releases the lane, never
+ *   the claim: no report, no requeue, no burn; redelivery re-hands the attempt.
+ * - S5 a retried start from the current generation settles idempotently: 200,
+ *   one task-started, no rewrite.
  */
 
 const OPERATOR = "test-operator-token";
@@ -141,6 +164,65 @@ async function expectConflict(fn: () => Promise<unknown>) {
 		status = (error as { status?: number }).status ?? -1;
 	}
 	expect(status).toBe(409);
+}
+
+// ── the settle seam (NEVR-1368): S-play harness ─────────────────────────────
+
+/** Fake ACP harness (the node test fixture): "echo <text>" answers the prompt
+ * and ends the turn — enough to drive executeClaimed end-to-end against the
+ * real plane. */
+const FAKE_HARNESS = {
+	command: process.execPath,
+	args: [join(import.meta.dir, "../fixtures/fake-acp-agent.ts")],
+};
+
+/** A node config pointing one "fake" harness at a fresh work root; the token
+ * is inert (executeClaimed authenticates through the plane it is handed). */
+async function nodeConfig(
+	server: string,
+	startResolveMs?: number,
+): Promise<NodeConfig> {
+	return {
+		server,
+		token: "inert-under-executeClaimed",
+		workRoot: await mkdtemp(join(tmpdir(), "settle-seam-")),
+		concurrency: 1,
+		harnesses: { fake: FAKE_HARNESS },
+		startResolveMs,
+	};
+}
+
+/** A PlaneClient for the settle-seam plays: every call is forwarded to the
+ * real plane over the real HTTP seam, but start reports can be made to die
+ * in transit, and finish reports are recorded. Per start attempt (1-based):
+ * - "blackhole" — the request never reaches the plane (dead network);
+ * - "lost" — the plane processes it, the response dies on the way back;
+ * - "forward" — normal delivery. */
+class SeamPlane extends PlaneClient {
+	readonly finishCalls: string[] = [];
+	private startCalls = 0;
+	constructor(
+		server: string,
+		token: string,
+		private readonly startMode: (n: number) => "blackhole" | "lost" | "forward",
+	) {
+		super(server, token);
+	}
+	override async call<T>(
+		path: string,
+		body: unknown,
+		signal?: AbortSignal,
+	): Promise<T | null> {
+		if (path.endsWith("/finish")) this.finishCalls.push(path);
+		if (path.endsWith("/start")) {
+			const mode = this.startMode(++this.startCalls);
+			if (mode === "blackhole") throw new Error("simulated dead network");
+			const reply = await super.call<T>(path, body, signal);
+			if (mode === "lost") throw new Error("simulated lost start response");
+			return reply;
+		}
+		return super.call<T>(path, body, signal);
+	}
 }
 
 // ── D1: lost claim response redelivered on the very next claim ──────────────
@@ -422,4 +504,212 @@ test("D7 an unparseable or oversized held list disables recovery for that claim 
 	// A well-formed empty list is a real report and DOES redeliver.
 	const t2 = await claim(client, []);
 	expect(t2?.task.claimGen).toBe(2);
+}, 120_000);
+
+// ── S1: the settle seam — a lost start response, plane having processed it ──
+
+test("S1 a lost start response, plane having processed it, never re-admits: the retry settles idempotently and the attempt completes", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const id = await createTask(p, agentId, "echo done");
+
+	const t1 = await claim(client);
+	if (!t1) throw new Error("expected a task");
+	expect(t1.task.claimGen).toBe(1);
+
+	// The first start is processed by the plane (row running, task-started
+	// written, receipts recorded) but its response dies in transit: the node
+	// cannot know whether the plane got it.
+	const seam = new SeamPlane(p.url, token, (n) =>
+		n === 1 ? "lost" : "forward",
+	);
+	await executeClaimed(seam, await nodeConfig(p.url), t1.task);
+
+	// The retry settled against the SAME generation — the receipt completed
+	// on the original's resolution — and the run finished normally: no
+	// re-admission, no phantom fault, no second start event.
+	const row = await taskRow(p, id);
+	expect(row.status).toBe("completed");
+	expect(row.attempt).toBe(1);
+	expect(row.claim_gen).toBe(1);
+	expect(row.failure_code).toBeNull();
+
+	const evs = await events(p);
+	expect(evs.filter((e) => e.type === "agents:task-redelivered")).toEqual([]);
+	expect(evs.filter((e) => e.type === "agents:task-requeued")).toEqual([]);
+	expect(evs.filter((e) => e.type === "agents:task-started")).toHaveLength(1);
+}, 120_000);
+
+// ── S2: the fence rejects a superseded generation's upload, never merges ────
+
+test("S2 a late items upload and finish from a superseded generation are 409'd at the fence, never merged", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const id = await createTask(p, agentId, "echo done");
+
+	const t1 = await claim(client);
+	if (!t1) throw new Error("expected a task");
+	const t2 = await claim(client, []); // redelivery: generation 2
+	if (!t2) throw new Error("expected a redelivery");
+	expect(t2.task.claimGen).toBe(2);
+	await client.call(`tasks/${id}/start`, { attempt: 1, claimGen: 2 });
+
+	// The superseded generation's late upload and finish are rejected at the
+	// claim-generation fence (owned()'s CAS) — never merged.
+	const stale = {
+		seq: 0,
+		kind: "message",
+		body: { text: "stale write" },
+		occurredAt: new Date().toISOString(),
+	};
+	await expectConflict(() =>
+		client.call(`tasks/${id}/items`, {
+			attempt: 1,
+			claimGen: 1,
+			items: [stale],
+		}),
+	);
+	await expectConflict(() =>
+		client.call(`tasks/${id}/finish`, {
+			attempt: 1,
+			claimGen: 1,
+			outcome: "completed",
+		}),
+	);
+
+	// The current generation's upload and finish land.
+	const live = {
+		seq: 0,
+		kind: "message",
+		body: { text: "live write" },
+		occurredAt: new Date().toISOString(),
+	};
+	await client.call(`tasks/${id}/items`, {
+		attempt: 1,
+		claimGen: 2,
+		items: [live],
+	});
+	await client.call(`tasks/${id}/finish`, {
+		attempt: 1,
+		claimGen: 2,
+		outcome: "completed",
+	});
+
+	const items = await p.db.sql<
+		{ body: { text: string } }[]
+	>`SELECT body FROM agent_task_item WHERE task_id=${id} AND kind='message' ORDER BY seq`;
+	expect(items.map((r) => r.body.text)).toEqual(["live write"]);
+	const row = await taskRow(p, id);
+	expect(row.status).toBe("completed");
+}, 120_000);
+
+// ── S3: a refused start is abandoned with no report, no attempt burn ────────
+
+test("S3 a refused start is abandoned with NO failure report — the work returns through redelivery with no attempt burn", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const id = await createTask(p, agentId, "echo done");
+
+	const t1 = await claim(client);
+	if (!t1) throw new Error("expected a task");
+	const t2 = await claim(client, []); // redelivery: generation 2
+	if (!t2) throw new Error("expected a redelivery");
+	expect(t2.task.claimGen).toBe(2);
+
+	// The node is still driving the STALE generation-1 descriptor; the plane
+	// refuses its start at the fence.
+	const seam = new SeamPlane(p.url, token, () => "forward");
+	await expect(
+		executeClaimed(seam, await nodeConfig(p.url), t1.task),
+	).rejects.toBeInstanceOf(StartAborted);
+
+	// A refusal is not a run failure: no finish was even attempted, and the
+	// row is untouched — claimed, generation 2, no failure code.
+	expect(seam.finishCalls).toEqual([]);
+	const row = await taskRow(p, id);
+	expect(row.status).toBe("claimed");
+	expect(row.attempt).toBe(1);
+	expect(row.claim_gen).toBe(2);
+	expect(row.failure_code).toBeNull();
+
+	// The current generation completes the work as attempt 1 — the refused
+	// start burned nothing.
+	await executeClaimed(client, await nodeConfig(p.url), t2.task);
+	const done = await taskRow(p, id);
+	expect(done.status).toBe("completed");
+	expect(done.attempt).toBe(1);
+	expect(done.claim_gen).toBe(2);
+}, 120_000);
+
+// ── S4: a deadline releases the lane, never the claim ───────────────────────
+
+test("S4 a start that never settles releases the lane, never the claim: no report, no requeue, redelivery re-hands the attempt", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const id = await createTask(p, agentId, "echo done");
+
+	const t1 = await claim(client);
+	if (!t1) throw new Error("expected a task");
+
+	// The network to the plane is dead for start: every request dies in
+	// transit, so the original start never settles within the deadline.
+	const seam = new SeamPlane(p.url, token, () => "blackhole");
+	await expect(
+		executeClaimed(seam, await nodeConfig(p.url, 300), t1.task),
+	).rejects.toBeInstanceOf(StartAborted);
+
+	// The deadline released the lane — not the admission: no report, no
+	// requeue, no failure code; the task is still claimed, attempt 1.
+	expect(seam.finishCalls).toEqual([]);
+	const row = await taskRow(p, id);
+	expect(row.status).toBe("claimed");
+	expect(row.attempt).toBe(1);
+	expect(row.claim_gen).toBe(1);
+	expect(row.failure_code).toBeNull();
+	const evs = await events(p);
+	expect(evs.filter((e) => e.type === "agents:task-finished")).toEqual([]);
+	expect(evs.filter((e) => e.type === "agents:task-requeued")).toEqual([]);
+
+	// The node's next claim reports the task unheld: the redelivery lane
+	// re-hands the SAME attempt — no burn.
+	const t2 = await claim(client, []);
+	expect(t2?.task.attempt).toBe(1);
+	expect(t2?.task.claimGen).toBe(2);
+}, 120_000);
+
+// ── S5: a retried start from the current generation settles idempotently ────
+
+test("S5 a retried start from the current generation settles idempotently: 200, one task-started, no rewrite", async () => {
+	const p = await plane();
+	const { token, agentId } = await registerNodeAndAgent(p);
+	const client = new PlaneClient(p.url, token);
+	const id = await createTask(p, agentId, "echo done");
+
+	const t1 = await claim(client);
+	if (!t1) throw new Error("expected a task");
+	expect(t1.task.claimGen).toBe(1);
+	await client.call(`tasks/${id}/start`, {
+		attempt: 1,
+		claimGen: 1,
+		nativeSessionId: "s1",
+	});
+
+	// The retry (a lost response, the plane had processed it): same
+	// generation — settles idempotently, never a 409 for a start that
+	// succeeded.
+	await client.call(`tasks/${id}/start`, {
+		attempt: 1,
+		claimGen: 1,
+		nativeSessionId: "s1",
+	});
+
+	const row = await taskRow(p, id);
+	expect(row.status).toBe("running");
+	expect(row.native_session_id).toBe("s1"); // no rewrite
+	const evs = await events(p);
+	expect(evs.filter((e) => e.type === "agents:task-started")).toHaveLength(1);
 }, 120_000);

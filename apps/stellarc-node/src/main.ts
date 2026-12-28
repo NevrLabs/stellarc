@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+	ContextReceiptRow,
 	Finish,
 	Item,
 	Push,
 	TaskDescriptor,
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
-import { type HarnessSpec, runTask } from "./runner";
+import { type HarnessSpec, runTask, StartAborted } from "./runner";
 
 /** stellarc-node: the bring-your-own-agent runtime. Runs on the agent owner's
  * machine, holds harness binaries + credentials, pulls tasks routed to agents
@@ -20,6 +21,11 @@ export interface NodeConfig {
 	readonly workRoot: string;
 	readonly concurrency: number;
 	readonly harnesses: Readonly<Record<string, HarnessSpec>>;
+	/** How long a start report may stay unsettled before the run is
+	 * abandoned (NEVR-1368): a deadline releases the lane, never the claim.
+	 * Defaults to each task's own lease — the node stops waiting about when
+	 * the claim's admission horizon would lapse anyway. */
+	readonly startResolveMs?: number;
 }
 
 /** Well-known ACP launchers, used when the node config names a harness without
@@ -113,6 +119,55 @@ export class PlaneError extends Error {
 	}
 }
 
+/** Resolve a start report to settlement (NEVR-1368, Paseo #15352 pattern).
+ *
+ * `tasks/{id}/start`'s response can be lost AFTER the plane processed it, so
+ * a transport failure is not a verdict — the original start may still be
+ * settling. Retry until the plane answers:
+ * - 200 settles it as SUCCESS — a fresh claim's first start, or, for the
+ *   SAME generation on a row already running, the plane's idempotent
+ *   re-start: the original settled and the receipt completes;
+ * - 409 settles it as REFUSED — a superseded generation, or a task reaped,
+ *   cancelled or otherwise re-admitted out from under this descriptor: the
+ *   run is abandoned with NO report, and the work returns through the
+ *   plane's queue or the redelivery lane with no attempt burn;
+ * - anything else is unresolved: keep waiting — the run's heartbeats keep
+ *   the claim admitted and its held-set membership keeps the task
+ *   un-redeliverable while the original settles — until the deadline. A
+ *   deadline releases the lane, never the claim: past it the run is
+ *   abandoned with no report, and the task stays claimed or queued wherever
+ *   the plane holds it. */
+async function resolveStart(
+	plane: PlaneClient,
+	config: NodeConfig,
+	task: TaskDescriptor,
+	log: (m: string) => void,
+	nativeSessionId?: string,
+	contextReceipt?: ReadonlyArray<ContextReceiptRow>,
+): Promise<void> {
+	const deadline = Date.now() + (config.startResolveMs ?? task.leaseMs);
+	for (let backoff = 250; ; backoff = Math.min(backoff * 2, 2000)) {
+		try {
+			await plane.call(`tasks/${task.id}/start`, {
+				attempt: task.attempt,
+				claimGen: task.claimGen,
+				nativeSessionId,
+				contextReceipt,
+			});
+			return;
+		} catch (error) {
+			if (error instanceof PlaneError && error.status === 409)
+				throw new StartAborted("refused");
+			if (Date.now() >= deadline) throw new StartAborted("unresolved");
+			const wait = Math.min(backoff, Math.max(0, deadline - Date.now()));
+			log(
+				`task ${task.id} start not settled (${error}); retrying in ${wait}ms`,
+			);
+			await new Promise((r) => setTimeout(r, wait));
+		}
+	}
+}
+
 export async function executeClaimed(
 	plane: PlaneClient,
 	config: NodeConfig,
@@ -143,11 +198,14 @@ export async function executeClaimed(
 			heartbeatMs: Math.max(1000, Math.floor(task.leaseMs / 3)),
 			log,
 			onStart: async (nativeSessionId, contextReceipt) => {
-				await plane.call(`tasks/${task.id}/start`, {
-					...base,
+				await resolveStart(
+					plane,
+					config,
+					task,
+					log,
 					nativeSessionId,
 					contextReceipt,
-				});
+				);
 			},
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
@@ -244,7 +302,17 @@ export async function runNode(
 					`task ${task.id} ${f.outcome}${f.failureCode ? ` (${f.failureCode})` : ""}`,
 				),
 			)
-			.catch((error) => log(`task ${task.id} report failed: ${error}`))
+			.catch((error) => {
+				// The settle seam (NEVR-1368): a refused or unresolved start
+				// abandons the run with NO report — the work returns via the
+				// plane's queue or the redelivery lane, never a phantom
+				// platform fault burning an attempt.
+				if (error instanceof StartAborted) {
+					log(`task ${task.id} abandoned: ${error.message}`);
+					return;
+				}
+				log(`task ${task.id} report failed: ${error}`);
+			})
 			.finally(() => {
 				held.delete(task.id);
 				running.delete(p);

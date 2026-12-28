@@ -29,6 +29,22 @@ export interface HarnessSpec {
 	readonly env?: Readonly<Record<string, string>>;
 }
 
+/** The attempt's start never settled as this node's to run (NEVR-1368,
+ * Paseo #15352 pattern): the plane refused it — the claim generation is
+ * superseded, or the task was reaped, cancelled or otherwise re-admitted out
+ * from under this descriptor — or the resolve deadline expired (a deadline
+ * releases the lane, never the claim). Thrown from an onStart hook that could
+ * not settle its start report and RETHROWN by runTask instead of being
+ * laundered into a run failure: executeClaimed reports NOTHING for an
+ * abandoned start, so only a refusal ever returns work to the queue — through
+ * the plane's queue or the redelivery lane, never a phantom platform fault
+ * burning an attempt. */
+export class StartAborted extends Error {
+	constructor(readonly reason: "refused" | "unresolved") {
+		super(`start ${reason}: the attempt is not this generation's to run`);
+	}
+}
+
 export interface RunHooks {
 	readonly onStart: (
 		nativeSessionId: string,
@@ -721,6 +737,9 @@ export async function runTask(
 			};
 			return usage ? { ...base, usage } : base;
 		} catch (error) {
+			// The settle seam (NEVR-1368): an abandoned start is not a run
+			// failure — let it escape so executeClaimed skips the report.
+			if (error instanceof StartAborted) throw error;
 			const message =
 				error instanceof Error
 					? error.message
@@ -737,10 +756,19 @@ export async function runTask(
 		}
 	})();
 
-	let outcome = await Promise.race([drive, exited]);
+	// Only StartAborted escapes drive's own catch (everything else becomes a
+	// failed RunOutcome): hold it, run the harness teardown, then rethrow —
+	// the abandoned run still owes the child a clean kill, never a report.
+	let aborted: unknown;
+	let outcome: RunOutcome | undefined;
+	try {
+		outcome = await Promise.race([drive, exited]);
+	} catch (error) {
+		aborted = error;
+	}
 	// A crashing harness closes stdout before 'exit' fires, so the ACP call
 	// rejects first: give the exit a moment to win the attribution.
-	if (outcome.failureCode === "platform.protocol_error") {
+	if (outcome?.failureCode === "platform.protocol_error") {
 		const exit = await Promise.race([
 			exited,
 			new Promise<null>((r) => setTimeout(() => r(null), 500)),
@@ -756,7 +784,9 @@ export async function runTask(
 	const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
 	await Promise.race([exited, new Promise((r) => setTimeout(r, 3500))]);
 	clearTimeout(killer);
-	return cancelled && outcome.outcome !== "completed"
+	if (aborted !== undefined) throw aborted;
+	const result = outcome as RunOutcome;
+	return cancelled && result.outcome !== "completed"
 		? { outcome: "cancelled", stopReason: "cancelled" }
-		: outcome;
+		: result;
 }

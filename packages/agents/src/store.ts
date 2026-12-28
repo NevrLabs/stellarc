@@ -1697,6 +1697,15 @@ export class AgentStore {
 		const leaseMs = this.leaseMs;
 		return txn(this.sql, "start", async (tx) => {
 			const row = await this.owned(tx, n, id, attempt, claimGen);
+			// The settle seam (NEVR-1368, Paseo #15352 pattern): a start whose
+			// response was lost may be retried by the SAME generation — and if
+			// the plane already processed the original, the row is running for
+			// exactly this node/attempt/generation. That retry IS the original
+			// settling: answer it idempotently — the receipt completes — with
+			// no second task-started event, no lease or session rewrite, never
+			// a 409 for a start that succeeded. Every other non-claimed status
+			// keeps refusing: only a refusal returns the work to the queue.
+			if (row.status === "running") return task(row);
 			if (row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const [u] =
