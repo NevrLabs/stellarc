@@ -1008,7 +1008,7 @@ organizations may use them all (`53200`) and trouble other requests meanwhile: b
 | `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org. A person's never starts with `agent_`: that is a live agent's |
 | `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
-| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no usable password here after the run is counted, as `without_password` |
+| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
 | `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep. So on a later run: while the password here is still what an import wrote, it is taken away (`passwords_cleared`), the person is signed out, and a file must bring one |
 | `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
 | `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
@@ -1032,7 +1032,7 @@ is written and the exit code is 1.
 | `banned_admin` | A banned person, for good or for now, is given `admin` or `owner`, here or by this file: the members route refuses that too. What they hold already is not given |
 | `role_limit` | The org would have more than 128 roles of its own |
 | `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
-| `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now |
+| `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now, or the file now says `link` where an earlier run made it: a link changes nothing, so that is refused |
 | `platform_owner_required` | `--by` is no platform owner, or one who is banned |
 | `import_running` | Another import is under way |
 
@@ -1042,7 +1042,9 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
 **Running it again** with a later file of the same source is what it is made for.
 
 - What was brought before is never made again. What is new is added. Nothing changed is no write and
-  no audit row, except the link's note of the run when a file agrees with what is here.
+  no audit row. When a file agrees with what is here but not with what an import wrote, the import lets
+  that membership go (`members_released`, and `released` on its audit row): from then on no file changes its
+  roles.
 - A password or a member's roles are replaced only while they are what an import wrote. Whatever was
   changed here stays, with the warning `password_kept` or `roles_kept`.
 - A password that the file drops (`password_dropped`) or no longer has (`password_gone`) is taken away
@@ -1050,7 +1052,7 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
   a file brings one.
 - An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
   file that closes the person named with `--by`, or takes their password, says `closes_runner`: they can't
-  sign in after it, and if they are the last platform owner who can sign in, no import can run after it.
+  sign in after it, and if they are the last platform owner who is not banned, no import can run after it.
 - Another name or address than here is only a warning (`name_differs`, `email_differs`), and so is what the
   file does not have any more (`not_in_file`). **Whoever has left the old provider stays here** until
   the file says `disabled`.

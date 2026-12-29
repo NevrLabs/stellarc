@@ -119,6 +119,7 @@ const nothing = () => ({
 	members_made: 0,
 	members_linked: 0,
 	members_changed: 0,
+	members_released: 0,
 	without_password: 0,
 });
 /** Takes the transaction back, and has the answer. */
@@ -280,7 +281,7 @@ type Link = {
 	written: string | null;
 };
 
-/** The platform owner with this address, who can sign in. */
+/** The platform owner with this address, who is not banned. */
 const platformOwner = Effect.fnUntraced(function* (sql: Sql, by: string) {
 	const found = yield* sql<{ id: string; role: string }>`
 		SELECT u.id, m.role FROM auth_platform p
@@ -429,6 +430,9 @@ const importAll = Effect.fnUntraced(function* (
 			const { local_id: id, made } = before;
 			if (!before.here) return fail("link_dangling", id);
 			if ((linked ?? asked ?? id) !== id) return fail("link_differs", id);
+			// Made by an import, and the file now says `link`: a link changes nothing,
+			// and this one's password and roles are an import's to replace.
+			if (linked !== undefined && made) return fail("link_differs", id);
 			map.push({ kind, ext, id });
 			return { id, made, before };
 		}
@@ -489,7 +493,7 @@ const importAll = Effect.fnUntraced(function* (
 	const newPeople: { person: Person; id: string; hash?: string }[] = [];
 	const newPasswords: { link: Link; hash: string; at: string }[] = [];
 	/** The password an earlier file brought, that this one drops or no longer has. */
-	const cleared: { link: Link; at: string }[] = [];
+	const cleared: { link: Link; at: string; gone: boolean }[] = [];
 	const bans = new Set<string>();
 	for (const person of file.users) {
 		const { at, ext, password, disabled, had_mfa, must_change } = person;
@@ -567,10 +571,10 @@ const importAll = Effect.fnUntraced(function* (
 			else warn("password_kept");
 		} else if (hash === undefined && here?.hash) {
 			// The source drops it or no longer has it: while it is the import's, it goes.
-			if (digest(here.hash) === before.written) {
-				cleared.push({ link, at });
-				if (password === undefined) warn("password_gone");
-			}
+			if (digest(here.hash) === before.written)
+				cleared.push({ link, at, gone: password === undefined });
+			// Changed here since: not the import's to take away.
+			else warn("password_kept");
 		}
 		// One that ends is made one that does not: the source has closed the account.
 		if (disabled && !here?.closed) bans.add(id);
@@ -590,6 +594,8 @@ const importAll = Effect.fnUntraced(function* (
 	};
 	const memberships: Change[] = [];
 	const linkedMembers: Change[] = [];
+	/** Memberships an import made and lets go, because what is here was changed here. */
+	const released: { org: string; user: string }[] = [];
 	const given = new Map<string, Set<string>>();
 	const namesOf = (role: string) => roles(role).filter((name) => name !== "");
 	/** As the members route does: a banned person is given no `admin` and no `owner`.
@@ -640,16 +646,20 @@ const importAll = Effect.fnUntraced(function* (
 				continue;
 			}
 			if (here.role === role) {
-				// The file agrees with what is here now: from now on, that is what it wrote.
-				if (before.made && before.written !== role)
-					written.push(link(here.id, true));
+				// The file agrees with what is here, but an import wrote something else:
+				// what is here was changed here. The import lets the membership go, and
+				// no file changes its roles again.
+				if (before.made && before.written && before.written !== role) {
+					written.push({ ...link(here.id, true), written: null });
+					released.push({ org: inOrg.id, user: person.id });
+				}
 				continue;
 			}
 			if (here.role !== before.written) {
 				kept();
 				continue;
 			}
-			// As the members route does: a closed person is given no `admin`.
+			// As the members route does: a banned person is given no `admin` or `owner`.
 			if (givesPower(person, held, here.role)) fail("banned_admin", person.id);
 			memberships.push({ ...change, previous: namesOf(here.role) });
 			written.push(link(here.id, true));
@@ -762,7 +772,7 @@ const importAll = Effect.fnUntraced(function* (
 		note(id, "password");
 		counts.passwords_replaced++;
 	}
-	for (const { link, at } of cleared) {
+	for (const { link, at, gone } of cleared) {
 		const here = userHere.get(link.local_id);
 		const [set] = yield* sql`
 			UPDATE account SET password = NULL, "updatedAt" = now()
@@ -775,6 +785,7 @@ const importAll = Effect.fnUntraced(function* (
 		out.add(link.local_id);
 		note(link.local_id, "password");
 		counts.passwords_cleared++;
+		if (gone) warnings.push({ warning: "password_gone", at, ext: link.ext });
 	}
 	for (const id of bans) note(id, "banned");
 	counts.users_banned = bans.size;
@@ -798,6 +809,9 @@ const importAll = Effect.fnUntraced(function* (
 		]);
 	}
 	counts.members_linked = linkedMembers.length;
+	counts.members_released = released.length;
+	for (const { org, user } of released)
+		trail.push(["import.member", `user:${user}`, { org, released: true }]);
 	for (const { org, user } of linkedMembers)
 		trail.push(["import.member", `user:${user}`, { org, linked: true }]);
 	const placeOf = (ext: string) => {

@@ -665,26 +665,25 @@ await check(async () => {
 			"id_taken",
 			"orgs[0]",
 		]);
-		// The platform's own, also when it is one that the source made.
+		// The platform's own, also when it is one that the source made: made first,
+		// and the platform's org moved onto it afterwards.
+		await imported(file("pins", { orgs: [org("p", { id: "pinned-only" })] }));
+		await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-pin', 'pinned-only', 'owner-user', 'owner', now())`;
 		await owner`UPDATE auth_platform SET org_id='pinned-only'`;
 		try {
-			await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('pinned-only', 'Pinned', 'pinned-only', now())`;
-			await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-pin', 'pinned-only', 'owner-user', 'owner', now())`;
-			await imported(
-				file("pins", { orgs: [org("p", { link: "pinned-only" })] }),
-			);
-			await owner`UPDATE auth_import_link SET made=true WHERE source='pins'`;
 			await refuses(
 				file("pins", {
-					orgs: [org("p", { link: "pinned-only" })],
+					orgs: [org("p", { id: "pinned-only" })],
 					users,
 					members: [member("p", "sly", "owner")],
 				}),
 				[["owner_refused", "members[0]"]],
 			);
 		} finally {
-			await owner`DELETE FROM organization WHERE id='pinned-only'`;
 			await owner`UPDATE auth_platform SET org_id='platform-org'`;
+			await owner`DELETE FROM auth_import_link WHERE source='pins'`;
+			await owner`DELETE FROM member WHERE id='m-pin'`;
+			await owner`DELETE FROM organization WHERE id='pinned-only'`;
 		}
 	});
 
@@ -1004,6 +1003,8 @@ await check(async () => {
 			sent.users[2].password =
 				"$2b$10$abcdefghijklmnopqrstuuK1Zc7rYjq0Pj1Pj1Pj1Pj1Pj1Pj1Pj1";
 			sent.users[3].password = undefined;
+			// Hers was changed here, and the file now drops it too: kept, and said.
+			sent.users[5].had_mfa = true;
 			const from = await newest();
 			const second = await imported(sent);
 			assert.deepEqual(did(second), {
@@ -1014,9 +1015,11 @@ await check(async () => {
 				["password_dropped", "users[0]"],
 				["password_dropped", "users[1]"],
 				["password_dropped", "users[2]"],
-				["password_gone", "users[3]"],
 				// Hers was changed here: the file's is not written over it.
+				["password_dropped", "users[5]"],
 				["password_kept", "users[5]"],
+				// Said once the password is really gone.
+				["password_gone", "users[3]"],
 			]);
 			// Gone, with the sessions and the renewals; the other two keep theirs.
 			assert.deepEqual(await Promise.all(ids.map((id) => hashOf(id))), [
@@ -1090,16 +1093,81 @@ await check(async () => {
 		});
 		const first = await imported(sent);
 		const [rita, inOrg] = ["rita", "r"].map((ext) => idOf(first, ext));
-		// Given here, and a file that agrees: from now on that is what the file wrote.
+		// Given here, and a file that agrees with what is here: the import lets go.
 		await owner`UPDATE member SET role='admin,crew' WHERE "userId"=${rita} AND "organizationId"=${inOrg}`;
 		sent.members[0].roles = ["admin", "crew"];
-		assert.deepEqual(did(await imported(sent)), {});
+		const from = await newest();
+		assert.deepEqual(did(await imported(sent)), { members_released: 1 });
+		assert.deepEqual(
+			(await after(from))
+				.filter(({ kind }) => kind === "import.member")
+				.map(({ kind, subject, detail }) => [kind, subject, detail.released]),
+			[["import.member", `user:${rita}`, true]],
+		);
+		assert.equal(
+			(
+				await owner`SELECT written FROM auth_import_link WHERE source='taken-roles' AND kind='member'`
+			)[0].written,
+			null,
+		);
 		// Taken away here: it stays away, and the file is told.
 		await owner`UPDATE member SET role='crew' WHERE "userId"=${rita} AND "organizationId"=${inOrg}`;
 		const kept = await imported(sent);
 		assert.deepEqual(did(kept), {});
 		assert.deepEqual(warningsOf(kept), [["roles_kept", "members[0]"]]);
 		assert.equal(await roleOf(rita, inOrg), "crew");
+	});
+	await scenario("a-membership-changed-here-is-let-go", async () => {
+		const sent = file("letgo", {
+			orgs: [org("g")],
+			users: [person("gary", { password: hash })],
+			members: [member("g", "gary", "admin", "member")],
+		});
+		const first = await imported(sent);
+		const [gary, inOrg] = ["gary", "g"].map((ext) => idOf(first, ext));
+		// Taken away here, and then a file that agrees with what is here.
+		await owner`UPDATE member SET role='member' WHERE "userId"=${gary} AND "organizationId"=${inOrg}`;
+		const agreed = structuredClone(sent);
+		agreed.members[0].roles = ["member"];
+		const from = await newest();
+		assert.deepEqual(did(await imported(agreed)), { members_released: 1 });
+		assert.deepEqual(
+			(await after(from))
+				.filter(({ kind }) => kind === "import.member")
+				.map(({ kind, subject, detail }) => [
+					kind,
+					subject,
+					detail.org,
+					detail.released,
+				]),
+			[["import.member", `user:${gary}`, inOrg, true]],
+		);
+		// The first file again: the decision made here stands.
+		const again = await imported(sent);
+		assert.deepEqual(warningsOf(again), [["roles_kept", "members[0]"]]);
+		assert.equal(await roleOf(gary, inOrg), "member");
+		// And the file that agreed lets go of nothing twice.
+		assert.deepEqual(did(await imported(agreed)), {});
+	});
+	await scenario("a-record-an-import-made-does-not-become-a-link", async () => {
+		const sent = file("madelink", {
+			orgs: [org("o", { id: "MadeOrg_1" })],
+			users: [person("p", { id: "MadeUser_1", password: hash })],
+		});
+		const first = await imported(sent);
+		await refuses(
+			file("madelink", {
+				orgs: [org("o", { link: "MadeOrg_1" })],
+				users: [person("p", { link: "MadeUser_1" })],
+			}),
+			[
+				["link_differs", "orgs[0]"],
+				["link_differs", "users[0]"],
+			],
+		);
+		assert.equal(await hashOf(idOf(first, "p")), hash, "the password stays");
+		// Without `link` the same file goes in and changes nothing.
+		assert.deepEqual(did(await imported(sent)), {});
 	});
 	await scenario("closing-the-runner-is-said", async () => {
 		const sent = file("boss", { users: [person("boss", { password: hash })] });
