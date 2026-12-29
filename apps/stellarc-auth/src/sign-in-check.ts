@@ -309,7 +309,7 @@ await check(async () => {
 	await scenario(
 		"sign-in-rate-limited-per-email-and-concurrency-capped",
 		async () => {
-			// At most four sign-ins hash a password at once; the rest are 429.
+			// At most three sign-ins hash a password at once; the rest are 429.
 			const burst = await Promise.all(
 				Array.from({ length: 8 }, (_, i) =>
 					signIn({
@@ -321,7 +321,7 @@ await check(async () => {
 			);
 			assert.deepEqual(
 				burst.map((r) => r.status).sort(),
-				[401, 401, 401, 401, 429, 429, 429, 429],
+				[401, 401, 401, 429, 429, 429, 429, 429],
 			);
 			for (const r of burst.filter((r) => r.status === 429))
 				assert.equal(r.headers.get("retry-after"), "1");

@@ -28,7 +28,8 @@ import { assertMigrated } from "./migrations";
 import { places } from "./places";
 import { refusals } from "./refusals";
 import { assertNoStrangers, assertRights } from "./rights";
-import { passwordTries, sessionSeconds } from "./sign-in";
+import { newSession } from "./sign-in";
+import { passwordTries } from "./signin-throttle";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
@@ -266,7 +267,7 @@ export async function stellarcAuthApp(
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
-			sessionSeconds: () => sessionSeconds(apps),
+			newSession: (session) => newSession(sql, apps, session),
 			instance: { id: instance, current: () => signingInstance(pool) },
 			plugins,
 		});
@@ -277,7 +278,7 @@ export async function stellarcAuthApp(
 			sql,
 			issuer,
 			apps,
-			passwords: passwordTries(),
+			passwords: passwordTries(sql),
 			send,
 			userToken,
 			afterEligibilityRead,

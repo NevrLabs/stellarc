@@ -3,14 +3,16 @@ import { Effect } from "effect";
 import { Pool } from "pg";
 import { ORG, Refused, roles } from "./area";
 import { audit } from "./audit";
-import { openDatabase, type Sql, transaction } from "./db";
+import { openDatabase, run, type Sql, transaction } from "./db";
 import { checkOrigin, createInstance } from "./instance";
 import { addMember, addPerson } from "./invitations";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
+import { checkNewPassword, DEFAULT_RULE, passwordAlert } from "./password-rule";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
-import { badPassword, signInEmail } from "./sign-in";
+import { settings } from "./settings";
+import { signInEmail } from "./sign-in";
 
 /** What every store that files something under an org's id accepts. Every org that
  * is made from now on has such an id, but for one that an import gives its old id. */
@@ -41,6 +43,20 @@ export async function libraryPlan(config: Database) {
 		problems: [...plan.unsafeChanges, ...plan.schemaProblems],
 	};
 }
+
+/** What a table or a column that a step has yet to make would say. */
+const orElse =
+	<T>(fallback: T) =>
+	(error: { code?: string }) => {
+		if (error?.code === "42P01" || error?.code === "42703") return fallback;
+		throw error;
+	};
+const isHere = (sql: Sql, email: string) =>
+	run(sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`).then(
+		(found) => found.length > 0,
+		orElse(false),
+	);
+const ruleOf = (sql: Sql) => run(settings(sql)).catch(orElse(DEFAULT_RULE));
 
 /** Owner-only. In one transaction: runs the missing steps, gives the database
  * its id and address or refuses another address than it has, leaves the runtime
@@ -80,8 +96,14 @@ export async function migrateAuth(config: {
 				"STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts",
 			);
 		const { password } = config.owner;
-		const wrong = badPassword(password);
-		if (wrong) throw new Error(`The owner password ${wrong}`);
+		// Not of somebody who is here: their password stays as it is, whatever is typed.
+		if (!(await isHere(sql, email)))
+			await checkNewPassword(password, email, await ruleOf(sql)).catch(
+				(error: unknown) => {
+					const said = error instanceof Refused && passwordAlert(error);
+					throw said ? new Error(`The owner's password: ${said}`) : error;
+				},
+			);
 		owner = { email, password };
 	}
 	// A refused upgrade leaves no part of it.

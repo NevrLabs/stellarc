@@ -1007,21 +1007,25 @@ await check(async () => {
 	);
 
 	await scenario("sign-ins-and-decisions-do-not-wait-in-a-ring", async () => {
-		const ids = ["r1", "r2", "r3", "r4"];
+		const ids = ["r1", "r2", "r3"];
 		for (const id of ids) await person(id);
 		const bearer = await userToken(gateway, await cookie("bob"));
 		await fresh();
-		// Every connection of both pools wants the newest number at once.
+		// Every connection of both pools wants the newest number at once. Three sign-ins hash
+		// at once, so the fourth of Better Auth's is a session made without a password.
 		let entered: Promise<Response[]> = Promise.resolve([]);
 		let refused: Promise<Response[]> = Promise.resolve([]);
+		let other: Promise<string> | undefined;
 		await owner.begin(async (tx) => {
 			await tx`SELECT 1 FROM auth_audit_head FOR UPDATE`;
-			entered = times(4, (i) => enter(mail(ids[i])));
+			entered = times(3, (i) => enter(mail(ids[i])));
+			other = cookie("bob");
 			assert.equal(await lockWaiters(4), 4);
 			refused = times(6, (i) => decision(gatewayToken, bearer, `org-${i}`));
 			assert.ok((await lockWaiters(5)) >= 5);
 		});
 		for (const answer of await entered) await expect(answer, 303);
+		await other;
 		for (const answer of await refused) await expect(answer, 403);
 	});
 });

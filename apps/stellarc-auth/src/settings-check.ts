@@ -34,7 +34,17 @@ await check(async () => {
 	const { owner1, kernel, patch, appSettings } = await withKernel(bootstrap);
 
 	await scenario("settings-are-the-platform-owners-and-in-range", async () => {
-		const good = { session_seconds: 28_800, stay_signed_in_seconds: null };
+		const good = {
+			session_seconds: 28_800,
+			stay_signed_in_seconds: null,
+			signin_max_failures: 10,
+			signin_window_seconds: 900,
+			signin_max_streak: 100,
+			signin_lock_seconds: 86_400,
+			password_min_length: 15,
+			password_breach_check: true,
+			temporary_password_seconds: 259_200,
+		};
 		const app = {
 			app_sessions: true,
 			sign_out: "all",
@@ -73,6 +83,22 @@ await check(async () => {
 			{ session_seconds: null },
 			{ stay_signed_in_seconds: 28_799 },
 			{ stay_signed_in_seconds: 7_776_001 },
+			...(
+				[
+					["signin_max_failures", 3, 100],
+					["signin_window_seconds", 60, 86_400],
+					["signin_max_streak", 10, 100],
+					["signin_lock_seconds", 900, 604_800],
+					["password_min_length", 12, 64],
+					["temporary_password_seconds", 600, 604_800],
+				] as const
+			).flatMap(([field, min, max]) => [
+				{ [field]: min - 1 },
+				{ [field]: max + 1 },
+				{ [field]: null },
+			]),
+			{ password_breach_check: 0 },
+			{ password_breach_check: null },
 		])
 			assert.equal(
 				await why(await patch("/v1/settings", { ...good, ...change }), 400),
@@ -162,13 +188,14 @@ await check(async () => {
 	await scenario("two-settings-changed-at-once-are-both-kept", async () => {
 		const { apps } = live();
 		const before = await apps.settings();
-		const change = (what: Record<string, number | null>) => async () =>
+		const change = (what: Record<string, unknown>) => async () =>
 			apps.setSettings(await who("owner-user"), what);
 		await overlap("auth_audit", [
 			change({ session_seconds: 600 }),
 			change({ stay_signed_in_seconds: 86_400 }),
 		]);
 		assert.deepEqual(await apps.settings(), {
+			...before,
 			session_seconds: 600,
 			stay_signed_in_seconds: 86_400,
 		});
@@ -223,14 +250,15 @@ await check(async () => {
 			);
 			const [changed] =
 				await owner`SELECT actor, detail FROM auth_audit WHERE kind='platform.settings' ORDER BY id DESC LIMIT 1`;
+			const now = await live().apps.settings();
 			assert.deepEqual(
 				{ ...changed },
 				{
 					actor: "user:owner-user",
 					detail: {
-						session_seconds: 600,
-						stay_signed_in_seconds: 2_592_000,
+						...now,
 						previous: {
+							...now,
 							session_seconds: 28_800,
 							stay_signed_in_seconds: null,
 						},
@@ -245,7 +273,7 @@ await check(async () => {
 			// At the same moment, each gets the length it asked for.
 			const query = (await authorize(gateway, "")).target.search.slice(1);
 			const together = await Promise.all(
-				["", "1", "", "1"].map(async (stay) => {
+				["", "1", ""].map(async (stay) => {
 					const r = await signIn({
 						email: "kim@identity.invalid",
 						password: rootPassword,
@@ -256,7 +284,7 @@ await check(async () => {
 					return Number(/; Max-Age=(\d+)/i.exec(set.join())?.[1]);
 				}),
 			);
-			assert.deepEqual(together, [600, 2_592_000, 600, 2_592_000]);
+			assert.deepEqual(together, [600, 2_592_000, 600]);
 			assert.deepEqual(await ends(), unchanged, "no existing sign-in changes");
 			assert.equal(await signedIn(earlier), true);
 		} finally {

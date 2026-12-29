@@ -236,7 +236,14 @@ await check(async () => {
 						now,
 						was.map((row) => row.replace('"manifest": null, ', "")),
 					);
-				else if (table !== "auth_audit_head") assert.deepEqual(now, was, table);
+				else if (table === "auth_settings") {
+					// The step `passwords` adds columns.
+					const [[old], [row]] = [was, now ?? []].map((all) =>
+						all.map((one) => JSON.parse(one) as Record<string, unknown>),
+					);
+					assert.deepEqual({ ...row, ...old }, row, table);
+				} else if (table !== "auth_audit_head")
+					assert.deepEqual(now, was, table);
 			}
 			assert.deepEqual(
 				[...after.keys()].filter((table) => !rows.has(table)).sort(),
@@ -244,7 +251,10 @@ await check(async () => {
 					"auth_audit_private",
 					"auth_import_link",
 					"auth_instance",
+					"auth_password_state",
+					"auth_password_token",
 					"auth_role",
+					"auth_signin_throttle",
 				],
 			);
 			assert.deepEqual(await created(), [

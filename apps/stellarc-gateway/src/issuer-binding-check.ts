@@ -37,6 +37,7 @@ import {
 	userToken,
 	withGateway,
 } from "../../stellarc-auth/src/check-harness";
+import "../../stellarc-auth/src/breach-fixture";
 import { openDatabase } from "../../stellarc-auth/src/db";
 import { stellarcAuthApp } from "../../stellarc-auth/src/main";
 import { migrateAuth } from "../../stellarc-auth/src/migrate";

@@ -5,7 +5,7 @@ import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
-import type { passwordTries } from "./sign-in";
+import type { passwordTries } from "./signin-throttle";
 
 /** A restored backup brings back what was taken away since it was made.
  * `clear`: delete the rows, because a person or program gets them back by

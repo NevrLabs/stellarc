@@ -19,6 +19,11 @@ import { type BrowserContext, chromium, type Page } from "@playwright/test";
 import { hashPassword } from "better-auth/crypto";
 import postgres from "postgres";
 import { authApps } from "../../apps/stellarc-auth/src/apps";
+// Nobody here asks the real list of stolen passwords.
+import {
+	standInArgs,
+	standInEnv,
+} from "../../apps/stellarc-auth/src/breach-fixture";
 import { openDatabase } from "../../apps/stellarc-auth/src/db";
 import { hashClientSecret } from "../../apps/stellarc-auth/src/issuer";
 
@@ -575,9 +580,10 @@ async function journey() {
 				run(
 					"auth-migrate",
 					"apps/stellarc-auth",
-					["src/migrate.ts"],
+					[...standInArgs, "src/migrate.ts"],
 					{
 						...authEnv,
+						...standInEnv,
 						STELLARC_AUTH_OWNER_DATABASE_URL: dsn("owner", "auth"),
 						STELLARC_AUTH_PLATFORM_ORG: "platform",
 						STELLARC_AUTH_RUNTIME_ROLE: "stellarc_auth_runtime",
@@ -619,8 +625,9 @@ async function journey() {
 
 		await up(
 			"Stellarc Auth",
-			run("auth", "apps/stellarc-auth", ["src/main.ts"], {
+			run("auth", "apps/stellarc-auth", [...standInArgs, "src/main.ts"], {
 				...authEnv,
+				...standInEnv,
 				STELLARC_AUTH_DATABASE_URL: dsn("stellarc_auth_runtime", "auth"),
 			}),
 			AUTH,

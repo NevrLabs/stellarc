@@ -18,14 +18,11 @@ import { known, page } from "./conventions";
 import { assertIndex, managed, SNAPSHOT, type Sql, transaction } from "./db";
 import { hasOwner, mayChangeRoles, nameList } from "./members";
 import { ownerOrAdmin, ownersLocks } from "./orgs";
+import { checkNewPassword, MAX_PASSWORD, passwordAlert } from "./password-rule";
+import { credentialOf } from "./password-store";
 import { undefinedRoles } from "./roles";
-import {
-	badPassword,
-	emailTag,
-	escapeHtml,
-	htmlPage,
-	signInEmail,
-} from "./sign-in";
+import { emailTag, escapeHtml, htmlPage, signInEmail } from "./sign-in";
+import { deviceOf } from "./signin-throttle";
 
 /** How long a link works. */
 const DAYS = 7;
@@ -70,8 +67,9 @@ export const area: Area = {
 			"invitations-one-password",
 			`CREATE UNIQUE INDEX account_one_password ON public.account USING btree ("userId") WHERE ("providerId" = 'credential'::text)`,
 		),
-	routes({ issuer, origin, passwords, secret, sql }) {
+	routes({ apps, issuer, origin, passwords, secret, sql }) {
 		const store = invitationStore(sql, origin);
+		const shortest = async () => (await apps.settings()).password_min_length;
 		return [
 			{
 				method: "POST",
@@ -110,7 +108,11 @@ export const area: Area = {
 					context.page = goneOnly;
 					const token = query.get("token") ?? "";
 					const found = await store.look(token);
-					return invitationPage(token, found, !found.account);
+					return invitationPage(
+						token,
+						found,
+						found.account ? undefined : await shortest(),
+					);
 				},
 			},
 			{
@@ -118,7 +120,7 @@ export const area: Area = {
 				path: "/v1/invitation",
 				deny: "invitation.deny",
 				caller: "browser",
-				async answer({ context, form }) {
+				async answer({ context, form, request }) {
 					const fields = await form();
 					const token = fields.get("token") ?? "";
 					const password = fields.get("password") ?? "";
@@ -131,11 +133,12 @@ export const area: Area = {
 					context.subject = account
 						? `user:${account.id}`
 						: `email:${emailTag(secret, email)}`;
+					const set = await apps.settings();
 					context.page = (error) => {
 						// Always the page that asks for the password of an account: the same
 						// with one and without, or whoever made the link learns which.
 						if (error.reason === "invalid_credentials")
-							return invitationPage(token, found, false, {
+							return invitationPage(token, found, undefined, {
 								status: 401,
 								alert:
 									"That is not the password of the account with this address.",
@@ -143,26 +146,34 @@ export const area: Area = {
 						const alert =
 							error.reason === "invalid_name"
 								? "Your name has 1 to 64 characters, and no space before or after it."
-								: error.reason === "invalid_password" &&
-									`The password ${badPassword(password)}.`;
+								: passwordAlert(error);
 						return alert
-							? invitationPage(token, found, true, { status: 400, alert, name })
+							? invitationPage(token, found, set.password_min_length, {
+									status: error.status,
+									alert,
+									name,
+								})
 							: goneOnly(error);
 					};
 
 					const making = first && !account;
 					if (making) {
 						displayName(name);
-						if (badPassword(password))
-							throw new Refused(400, "invalid_password");
+						await checkNewPassword(password, email, set);
 					}
-					// In the same window as the sign-in page, and one hash whether there is
+					// Counted with the tries of the sign-in page, and one hash whether there is
 					// an account or not. Before the transaction, which holds locks.
-					const hash = await passwords(email, context, async () => {
+					const bucket = {
+						subject: `email:${emailTag(secret, email)}`,
+						device: deviceOf(request, secret, email),
+					};
+					const hash = await passwords.tried(bucket, context, async (right) => {
 						const { password: hasher } = await issuer.auth.$context;
 						if (!account?.hash) return hasher.hash(password);
-						const right = await hasher.verify({ hash: account.hash, password });
-						return right ? account.hash : undefined;
+						if (!(await hasher.verify({ hash: account.hash, password })))
+							return undefined;
+						right();
+						return account.hash;
 					});
 					// Here, and not only below: a stranger never waits for an org.
 					if (!hash || !(making || account?.hash))
@@ -199,12 +210,12 @@ const goneOnly = (error: Refused) =>
 			)
 		: undefined;
 
-/** What a link leads to. `making`: whoever has it may choose a password, if it is
- * one that makes an account. */
+/** What a link leads to. `min`: whoever has it may choose a password, of so many
+ * characters at least, if it is one that makes an account. */
 function invitationPage(
 	token: string,
 	{ email, first, given, inviter_name, org, org_name }: Found,
-	making: boolean,
+	min: number | undefined,
 	{
 		status = 200,
 		alert = "",
@@ -213,10 +224,10 @@ function invitationPage(
 ) {
 	const address = escapeHtml(email);
 	const fields =
-		first && making
+		first && min !== undefined
 			? `<p>There is no account with this address yet. Choose a password and you have one.</p>
 <p><label>Your name <input type="text" name="name" autocomplete="name" maxlength="64" value="${escapeHtml(name)}" required></label></p>
-<p><label>New password, 12 to 128 characters <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required></label></p>`
+<p><label>New password, at least ${min} characters <input type="password" name="password" autocomplete="new-password" minlength="${min}" maxlength="${MAX_PASSWORD}" required></label></p>`
 			: `<p>To accept, you need an account with this address. Without one, tell whoever sent you the link.</p>
 <p><label>Password of that account <input type="password" name="password" autocomplete="current-password" required></label></p>`;
 	return linkPage(
@@ -335,17 +346,11 @@ const invited = Effect.fnUntraced(function* (sql: Sql, id: string) {
 	}
 });
 
-/** The account that signs in with this address, and its password's hash. */
+/** The account that signs in with this address, and its password's hash. A temporary
+ * password is none here: all it opens is the page that asks for another. */
 const accountOf = Effect.fnUntraced(function* (sql: Sql, email: string) {
-	const [found] = yield* sql<{
-		id: string;
-		banned: boolean | null;
-		hash: string | null;
-	}>`
-		SELECT u.id, u.banned, a.password AS hash FROM "user" u
-			LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential' AND a."accountId" = u.id
-		WHERE u.email = ${email}`;
-	return found;
+	const found = yield* credentialOf(sql, { email });
+	return found && { ...found, hash: found.must_change ? null : found.hash };
 });
 type Found = Effect.Success<ReturnType<typeof invited>>;
 

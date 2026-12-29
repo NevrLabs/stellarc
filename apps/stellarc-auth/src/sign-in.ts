@@ -10,25 +10,25 @@ import {
 	type Server,
 	unready,
 } from "./area";
-import { run } from "./db";
+import { run, type Sql, transaction } from "./db";
 import { SESSION_COOKIE } from "./issuer";
+import {
+	hashPassword,
+	isOldHash,
+	MAX_PASSWORD,
+	verifyHash,
+} from "./password-rule";
+import {
+	type Credential,
+	credentialOf,
+	keptPassword,
+	newToken,
+} from "./password-store";
+import { endSessions } from "./sessions";
+import { deviceCookie, deviceOf } from "./signin-throttle";
 
-/** Sign-ins hashing a password at once: scrypt must not starve the rest. */
-const MAX_SIGNIN_ACTIVE = 4;
-/** Better Auth's own limit. */
-const MAX_PASSWORD = 128;
-const MIN_PASSWORD = 12;
 /** What is kept of a browser's name for itself, in bytes. */
 const MAX_DEVICE = 512;
-/** What is wrong with a password that somebody chooses, or nothing. One rule for
- * the owner CLI and an invitation's page. */
-export function badPassword(password: string) {
-	// Better Auth refuses a longer password at sign-in.
-	if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD)
-		return `must be between ${MIN_PASSWORD} and ${MAX_PASSWORD} characters`;
-	// A browser's password field strips line breaks: never typeable.
-	if (/[\r\n]/.test(password)) return "must not contain line breaks";
-}
 
 /** The HTML spec's `input type=email` grammar, verbatim: what the sign-in
  * form itself accepts. */
@@ -106,10 +106,34 @@ ${stay ? `<p><label><input type="checkbox" name="stay" value="1"> Stay signed in
 		},
 	);
 
-/** Sign-in attempts per key: at most `limit` in `windowMs`. Returns 0 and
+/** Whoever has shown a temporary password chooses another one here. Nobody is signed in
+ * by it. */
+export const newPasswordPage = (
+	token: string,
+	query: string,
+	min: number,
+	{ status = 200, alert = "" }: { status?: number; alert?: string } = {},
+) =>
+	htmlPage(
+		"Choose a new password",
+		`<h1>Choose a new password</h1>
+<p>The password you used is a temporary one. Choose your own, then sign in with it.</p>
+${alert ? `<p role="alert">${escapeHtml(alert)}</p>\n` : ""}<form method="post" action="/v1/password/new">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
+${newPasswordFields(min)}
+<p><button type="submit">Set password</button></p>
+</form>`,
+		status,
+	);
+/** Where somebody types a password of their own choice, twice. */
+export const newPasswordFields = (min: number) =>
+	`<p><label>New password, at least ${min} characters <input type="password" name="password" autocomplete="new-password" minlength="${min}" maxlength="${MAX_PASSWORD}" required></label></p>
+<p><label>The same again <input type="password" name="confirm" autocomplete="new-password" required></label></p>`;
+
+/** Attempts per key: at most `limit` in `windowMs`. Returns 0 and
  * records the attempt, or the seconds until one is allowed.
- * ponytail: per-process memory only; per-IP limiting comes when the trusted
- * ingress IP is wired. */
+ * ponytail: per-process memory only. Not for passwords (`signin-throttle.ts`). */
 export function signInWindow(
 	limit = 10,
 	windowMs = 15 * 60_000,
@@ -130,43 +154,72 @@ export function signInWindow(
 	};
 }
 
-/** What holds back whoever tries passwords: at most four are hashed at once, and
- * each address has its window. One for a started issuer, so that every page that
- * takes a password counts in it: a second page is no second set of tries. What is
- * refused after it is known as a try (`refusals.ts`). */
-export function passwordTries() {
-	let hashing = 0;
-	const attempts = signInWindow();
-	return async <T>(
-		email: string,
-		context: Context,
-		hash: () => Promise<T>,
-	): Promise<T> => {
-		if (hashing >= MAX_SIGNIN_ACTIVE)
-			throw new Refused(429, "sign_in_busy", { retry_after: 1 });
-		const wait = attempts(email);
-		if (wait)
-			throw new Refused(429, "sign_in_rate_limited", { retry_after: wait });
-		context.tried = true;
-		hashing++;
-		try {
-			return await hash();
-		} finally {
-			hashing--;
-		}
-	};
-}
-
-/** This sign-in's "Stay signed in", and the length it was given. */
-const signingInAs = new AsyncLocalStorage<{ stay: boolean; seconds: number }>();
-/** How long the session being created lasts. */
-export async function sessionSeconds(apps: Server["apps"]) {
+/** A sign-in with a password: its "Stay signed in", and what became of it. */
+type SigningIn = {
+	stay: boolean;
+	/** The length its session was given, and that session's token. */
+	seconds: number;
+	token: string;
+	/** The password was right and is a temporary one, so there is no session. */
+	mustChange: boolean;
+};
+const signingInAs = new AsyncLocalStorage<SigningIn>();
+/** How long the session being created lasts, or null when there is to be none: with a
+ * password that has to be changed first. One whose time is over gets what a wrong one
+ * does. Whoever signs in by other means is not asked. */
+export async function newSession(
+	sql: Sql,
+	apps: Server["apps"],
+	{ userId, token }: { userId: string; token: string },
+) {
 	const set = await apps.settings();
 	const chosen = signingInAs.getStore();
+	if (!chosen) return set.session_seconds;
+	const person = await run(credentialOf(sql, { id: userId }));
+	if (person?.must_change) {
+		chosen.mustChange = !person.over;
+		return null;
+	}
 	const seconds =
-		(chosen?.stay && set.stay_signed_in_seconds) || set.session_seconds;
-	if (chosen) chosen.seconds = seconds;
+		(chosen.stay && set.stay_signed_in_seconds) || set.session_seconds;
+	Object.assign(chosen, { seconds, token });
 	return seconds;
+}
+
+/** After a sign-in with a password. The session is there, but the password was looked up
+ * before it: somebody who changed it meanwhile has ended the sessions they saw, and may
+ * not have seen this one. So it stays only while the password is still the same one. */
+async function settle(
+	sql: Sql,
+	{ id, hash }: Credential & { hash: string },
+	password: string,
+	token: string,
+) {
+	let kept = hash;
+	let upgrade = isOldHash(hash) ? await hashPassword(password) : undefined;
+	for (;;) {
+		const now = await transaction(sql, keptPassword(sql, id, kept, upgrade));
+		if (now && (now === kept || now === upgrade)) return;
+		// Another sign-in of theirs may have stored the same one in the newer format.
+		if (!now || !(await verifyHash({ hash: now, password }))) break;
+		kept = now;
+		upgrade = undefined;
+	}
+	const [session] = await run(
+		sql<{ id: string }>`SELECT id FROM session WHERE token = ${token}`,
+	);
+	if (session)
+		await transaction(
+			sql,
+			endSessions(sql, id, {
+				actor: `user:${id}`,
+				by: "system",
+				why: "password_change",
+				only: session.id,
+				renewals: false,
+			}),
+		);
+	throw new Refused(409, "password_changed");
 }
 
 /** What stands for an address without an account in the audit trail: the same one
@@ -238,24 +291,37 @@ export const area: Area = {
 		 * resumes. Only these three fields reach Better Auth, whose JSON reply is
 		 * never forwarded: the browser gets the session cookie and a redirect to
 		 * the authorize result. Malformed input never reaches it; the concurrency
-		 * cap and the per-email window are checked before the password hash,
+		 * cap and the count of tries come before the password hash,
 		 * which runs here, in the request, outside any transaction. `device` is
-		 * kept with the session, for the list of where somebody is signed in. */
+		 * kept with the session, for the list of where somebody is signed in. A temporary
+		 * password signs nobody in: the answer is a page that asks for another one. */
 		async function signIn(
 			form: URLSearchParams,
 			query: string,
 			context: Context,
 			device: string,
+			request: Request,
 		) {
 			const email = signInEmail(form.get("email") ?? "");
 			const password = form.get("password") ?? "";
 			if (!email || password.length > MAX_PASSWORD)
 				throw new Refused(401, "invalid_credentials");
-			const chosen = { stay: form.get("stay") === "1", seconds: 0 };
+			const chosen: SigningIn = {
+				stay: form.get("stay") === "1",
+				seconds: 0,
+				token: "",
+				mustChange: false,
+			};
 			// `oauth_query` is read by the provider's hook, not typed on the route.
 			const body = { email, password, oauth_query: query };
-			const result = await passwords(email, context, () =>
-				signingInAs
+			const bucket = {
+				subject: `email:${emailTag(secret, email)}`,
+				device: deviceOf(request, secret, email),
+			};
+			const result = await passwords.tried(bucket, context, async (right) => {
+				// Before Better Auth looks it up, so that a change since then shows.
+				const before = await run(credentialOf(sql, { email }));
+				const answer = await signingInAs
 					.run(chosen, () =>
 						issuer.auth.api.signInEmail({
 							body,
@@ -273,10 +339,32 @@ export const area: Area = {
 							SELECT 1 FROM "user" WHERE email = ${email} AND banned`);
 						if (banned) throw new Refused(403, "sign_in_refused");
 						throw error;
-					}),
-			);
-			if (result.status === 401) throw new Refused(401, "invalid_credentials");
-			if (result.status === 403) throw new Refused(403, "sign_in_refused");
+					});
+				// Nobody who is banned gets here: Better Auth asks that first.
+				if (chosen.mustChange && before?.hash) {
+					const { id, hash } = before;
+					const token = await transaction(sql, newToken(sql, id, hash));
+					right();
+					const { password_min_length } = await apps.settings();
+					return newPasswordPage(token, query, password_min_length);
+				}
+				if (answer.status === 401)
+					throw new Refused(401, "invalid_credentials");
+				if (answer.status === 403) throw new Refused(403, "sign_in_refused");
+				if (answer.ok) {
+					if (!before?.hash || !chosen.token)
+						throw new Error("Signed in without a password");
+					await settle(
+						sql,
+						{ ...before, hash: before.hash },
+						password,
+						chosen.token,
+					);
+					right();
+				}
+				return answer;
+			});
+			if (chosen.mustChange) return result;
 			const next = (result.ok ? await result.json() : null) as {
 				redirect?: unknown;
 				url?: unknown;
@@ -299,6 +387,7 @@ export const area: Area = {
 				response.headers.append("set-cookie", line);
 			}
 			if (!dated) throw new Error("Sign-in set no session cookie to date");
+			response.headers.append("set-cookie", deviceCookie(secret, email));
 			return response;
 		}
 		const page = async (query: string, status = 200) =>
@@ -331,7 +420,7 @@ export const area: Area = {
 					const device = (request.headers.get("user-agent") ?? "")
 						.replace(/[^\x20-\x7e]/g, "?")
 						.slice(0, MAX_DEVICE);
-					return await signIn(fields, query, context, device).catch(
+					return await signIn(fields, query, context, device, request).catch(
 						async (error: unknown) => {
 							// Only what is recorded is worth a question.
 							if (error instanceof Refused && error.status !== 429)

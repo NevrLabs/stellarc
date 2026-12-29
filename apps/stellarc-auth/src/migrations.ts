@@ -13,6 +13,7 @@ import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
 };
 import members from "../migrations/members.sql" with { type: "text" };
+import passwords from "../migrations/passwords.sql" with { type: "text" };
 import roles from "../migrations/roles.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
@@ -55,6 +56,8 @@ export const steps: readonly Step[] = [
 	{ id: "audit-private", old_code_ok: true, sql: auditPrivate },
 	// An older build has no right on the new table and never asks for it.
 	{ id: "import-links", old_code_ok: true, sql: importLinks },
+	// An older build can't check a hash in the new format, which whoever signs in gets.
+	{ id: "passwords", old_code_ok: false, sql: passwords },
 ];
 
 const checksum = (step: Step) =>
