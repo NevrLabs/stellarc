@@ -59,7 +59,14 @@ export async function asOwner<T>(
 			idle_in_transaction_session_timeout: "30000",
 		},
 	});
-	const database = new Pool({ connectionString: url, max: 1 });
+	// The same deadlines as ours: a stalled connection must not hold a command for ever.
+	const database = new Pool({
+		connectionString: url,
+		max: 1,
+		connectionTimeoutMillis: 30_000,
+		statement_timeout: 30_000,
+		idle_in_transaction_session_timeout: 30_000,
+	});
 	database.on("error", () => {});
 	try {
 		return await work({ sql, database });

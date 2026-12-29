@@ -295,7 +295,8 @@ A copy has the same id, keys and secrets: at the same address, apps cannot tell 
 the original.
 Should the row ever be lost, put it back before you run a migration, with the id from
 the backup or from `instance.create`: a migration would make a new id, and so another
-installation. With the id alone in the row, the migration writes the rest of it.
+installation. Put the row back with `one`, `id` and `origin`, as it was: the migration then writes where the
+ database is (the seal), and nothing else of it.
 It is in every access token and in the answers an app relies on, as `instance`, and in
 both discovery documents, as `stellarc_instance`.
 
