@@ -25,8 +25,8 @@
 	},
 	"dependencies": {
 		"@agentclientprotocol/sdk": "2.16.1",
-		"@aws-sdk/client-s3": "3.1197.0",
-		"@aws-sdk/s3-request-presigner": "3.1197.0",
+		"@aws-sdk/client-s3": "3.1198.0",
+		"@aws-sdk/s3-request-presigner": "3.1198.0",
 		"@better-auth/api-key": "1.7.32",
 		"@better-auth/oauth-provider": "1.7.32",
 		"@effect/opentelemetry": "4.2.2",
@@ -87,8 +87,8 @@
 		"@types/react": "19.3.4",
 		"@types/react-dom": "19.3.0",
 		"knip": "6.59.0",
-		"oxc-parser": "0.164.0",
-		"turbo": "2.11.17",
+		"oxc-parser": "0.165.1",
+		"turbo": "2.11.18",
 		"typescript": "7.1.2",
 		"vitest": "5.1.2",
 		"yaml": "2.9.1"
