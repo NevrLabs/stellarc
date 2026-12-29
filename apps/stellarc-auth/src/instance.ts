@@ -70,7 +70,8 @@ const placeOf = Effect.fnUntraced(function* (sql: Sql, role?: string) {
 	const [may] = yield* sql<{ cluster: boolean; timeline: boolean }>`
 		SELECT bool_and(coalesce(has_function_privilege(oid, to_regprocedure('pg_control_system()'), 'EXECUTE'), false)) AS cluster,
 			bool_and(coalesce(has_function_privilege(oid, to_regprocedure('pg_walfile_name(pg_lsn)'), 'EXECUTE')
-				AND has_function_privilege(oid, to_regprocedure('pg_current_wal_lsn()'), 'EXECUTE'), false)) AS timeline
+				AND has_function_privilege(oid, to_regprocedure('pg_current_wal_lsn()'), 'EXECUTE')
+				AND NOT pg_is_in_recovery(), false)) AS timeline
 		FROM pg_roles WHERE rolname IN (current_user, ${role ?? null})`;
 	const [place] = yield* sql<Place>`
 		SELECT to_regclass('public.auth_instance')::oid::text AS "table",
@@ -89,10 +90,28 @@ const only = <A extends { id: string }>([row]: readonly A[]) => {
 		);
 	return row;
 };
-/** The same while running, where a row that is there and not found was restored. */
-const live = (rows: readonly { id: string }[]) => {
+/** How often this database was opened again, as it was when this connection
+ * first read it. Only `restored` changes it, and that asks for every issuer to
+ * be stopped: a service that was missed (idle, its connections closed) must not
+ * come back on the resealed database with the keys it keeps. Per connection, as
+ * a process may hold more than one database's. */
+const generations = new WeakMap<object, number>();
+
+/** The same while running, where a row that is there and not found was restored,
+ * and where one was opened again since this process started. */
+const live = (
+	rows: readonly { id: string; restores: number }[],
+	of: object,
+) => {
 	if (!rows.length)
 		throw new Error("This database has no instance id, or was restored");
+	const [row] = rows;
+	const started = generations.get(of);
+	if (started === undefined) generations.set(of, row.restores);
+	else if (row.restores !== started)
+		throw new Error(
+			"This database was opened again since this service started: restart it",
+		);
 	return only(rows).id;
 };
 
@@ -104,10 +123,9 @@ const live = (rows: readonly { id: string }[]) => {
  * connection. */
 export const instanceId = (sql: Sql) =>
 	Effect.map(
-		sql<{
-			id: string;
-		}>`SELECT id FROM auth_instance WHERE sealed_table = tableoid`,
-		live,
+		sql<{ id: string; restores: number }>`
+			SELECT id, restores FROM auth_instance WHERE sealed_table = tableoid`,
+		(rows) => live(rows, sql),
 	);
 
 /** The same for a token, on Better Auth's connections, like the key that signs
@@ -116,10 +134,11 @@ export const instanceId = (sql: Sql) =>
 export const signingInstance = async (pool: Pool) =>
 	live(
 		(
-			await pool.query<{ id: string }>(
-				"SELECT id FROM auth_instance WHERE sealed_table = tableoid",
+			await pool.query<{ id: string; restores: number }>(
+				"SELECT id, restores FROM auth_instance WHERE sealed_table = tableoid",
 			)
 		).rows,
+		pool,
 	);
 
 /** The row, where the database was sealed, where it is, and which of the two differ. */
@@ -162,6 +181,8 @@ export const assertSealed = Effect.fnUntraced(function* (
 	origin?: string,
 ) {
 	const row = yield* sealOf(sql);
+	// Where this connection started, said once.
+	if (!generations.has(sql)) generations.set(sql, row.restores);
 	if (origin !== undefined && row.origin !== origin)
 		throw new Error(`This database belongs to ${row.origin}`);
 	if (!row.sealed.table || !row.sealed.database)

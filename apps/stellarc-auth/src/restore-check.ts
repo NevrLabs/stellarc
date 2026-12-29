@@ -32,6 +32,7 @@ import {
 	ownerDsn,
 	passwordCookie,
 	provision,
+	readManifest,
 	roleName,
 	rows,
 	runtimeDsn,
@@ -222,8 +223,6 @@ try {
 		await owner`
 			INSERT INTO invitation(id, "organizationId", email, role, status, "expiresAt", "createdAt", "inviterId")
 			VALUES ('open', 'acme', 'x@identity.invalid', 'viewer', 'pending', now() + interval '7 days', now(), 'owner-user')`;
-		const [{ id: lastId, at: lastAt }] =
-			await owner`SELECT id::int, at FROM auth_audit_head`;
 		await dump(ownerDsn);
 
 		// And after it: the token is used, she is signed out, bob is banned, and the key
@@ -414,6 +413,15 @@ try {
 			"opened-again-it-brings-nothing-back",
 			async () => {
 				const kept = await rowsOf(copy.db);
+				// The backup's own newest row that no owner command wrote.
+				const [{ id: lastId, at: lastAt }] = await copy.db`
+					SELECT id::int, at FROM auth_audit WHERE actor <> 'system:owner-command' ORDER BY id DESC LIMIT 1`;
+				// A migration run on the restored copy before the command, as the
+				// README's way for a backup from before the seal step has it.
+				const [{ id: later }] = await copy.db`
+					INSERT INTO auth_audit(actor, kind, subject, detail)
+					VALUES ('system:owner-command', 'platform.migrate', 'platform', '{}') RETURNING id::int`;
+				assert.ok(later > lastId, "a row came after the backup's newest");
 				const said = await ownerCommand(
 					"instance-command.ts",
 					["restored", "--by", BY],
@@ -428,7 +436,7 @@ try {
 				assert.match(
 					said.out,
 					new RegExp(
-						`^Everything done after this is lost: ${lastAt.toISOString()} \\(audit row ${lastId}\\)\n`,
+						`^The newest row in the trail, not counting owner commands: ${lastAt.toISOString()} \\(audit row ${lastId}\\).\n`,
 					),
 				);
 				assert.match(
@@ -451,7 +459,7 @@ try {
 					)
 						assert.deepEqual(now[name], kept[name], name);
 				const [{ actor, subject, detail }] = await copy.db`
-					SELECT actor, subject, detail FROM auth_audit WHERE id > ${lastId}`;
+					SELECT actor, subject, detail FROM auth_audit WHERE id = ${later + 1}`;
 				const { session, verification, ...counted } = detail.ended;
 				assert.ok(session > 0 && verification > 0);
 				assert.deepEqual(
@@ -697,6 +705,19 @@ try {
 				// At once, though the session and the key are the same.
 				await expect(await decision(now, bearer, "acme"), 503);
 				await expect(await decision(now, bearer, "acme"), 503);
+				// The management routes and the sign-in too: roles are kept by
+				// `restored`, so what a dismissed owner changes here would stay.
+				// As the owner: allowed any other time.
+				await expect(
+					await call("GET", "/v1/users/owner-user/sessions", {
+						headers: as({ cookie: ownerCookie }),
+					}),
+					503,
+				);
+				await assert.rejects(
+					passwordCookie(gateway, "alice@identity.invalid", password),
+					/503/,
+				);
 				const answer = await call("POST", "/api/auth/oauth2/token", {
 					headers: {
 						authorization: `Basic ${Buffer.from(`${gateway.client_id}:${gateway.client_secret}`).toString("base64")}`,
@@ -725,6 +746,37 @@ try {
 				);
 			},
 			30_000,
+		);
+
+		await scenario(
+			"a-service-that-was-missed-does-not-come-back",
+			async () => {
+				const caller = await machine(gateway);
+				const manifest = (token: string) => readManifest(token, "gateway");
+				await expect(await manifest(caller), 200);
+				await dump(ownerDsn);
+				// Idle until it has no connection: `restored` does not see it.
+				for (let waited = 0; waited < 40; waited++) {
+					const [{ n }] =
+						await owner`SELECT count(*)::int AS n FROM pg_stat_activity
+						WHERE datname = current_database() AND usename = ${roleName}`;
+					if (!n) break;
+					await Bun.sleep(500);
+				}
+				await pg("pg_restore", "--clean", "--if-exists", "-d", ownerDsn, file);
+				// It went through: nobody was seen. The key is a new one.
+				await real.restored();
+				// The service that was missed keeps its old keys for minutes, and
+				// must not answer with them: this is not 200.
+				const stale = await manifest(caller);
+				assert.ok([401, 503].includes(stale.status), String(stale.status));
+				// Restarted, it is the new one's: the old token is refused for good.
+				const before = askInstead(await build());
+				await before.dispose();
+				await expect(await manifest(caller), 401);
+				await expect(await manifest(await machine(gateway)), 200);
+			},
+			40_000,
 		);
 		await real.end();
 	});

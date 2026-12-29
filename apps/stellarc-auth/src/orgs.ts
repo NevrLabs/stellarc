@@ -27,6 +27,7 @@ import {
 	preconditions,
 } from "./conventions";
 import { managed, SNAPSHOT, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 
 /** Which orgs there are, and what each may be granted. What its roles grant is in
  * `roles.ts`, who is in it in `members.ts`. */
@@ -195,6 +196,8 @@ export const actingMember = Effect.fnUntraced(function* (
 	org: string,
 	needs: (held?: readonly string[]) => readonly string[],
 ) {
+	// Not on a database that was restored under this service (as `requirePlatformOwner`).
+	yield* instanceId(sql);
 	needs(yield* rolesIn(sql, who, org));
 	yield* lockOrg(sql, org);
 	return needs(yield* rolesIn(sql, who, org));

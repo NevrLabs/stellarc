@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { Statement } from "effect/sql";
 import type { authApps } from "./apps";
 import type { Sql } from "./db";
+import { instanceId } from "./instance";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
 import type { passwordTries } from "./sign-in";
@@ -312,6 +313,9 @@ export const requirePlatformOwner = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,
 ) {
+	// Not on a database that was restored under this service: its roles are
+	// the backup's. Read here, inside the route's turn.
+	yield* instanceId(sql);
 	if (!(yield* ownsPlatform(sql, who)))
 		throw new Refused(403, "platform_owner_required");
 	return who.sub;

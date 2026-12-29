@@ -134,8 +134,15 @@ export async function restored({
 				yield* Effect.promise(() =>
 					assertSigns(ownerIssuer({ origin, secret, database }), origin),
 				);
+			// Not a row of an owner command: a migration or a command run on the
+			// restored database before this one would say that nothing was lost.
 			const [last] = yield* sql<{ id: string; at: Date }>`
-				SELECT id::text, at FROM auth_audit_head`;
+				SELECT id::text, at FROM auth_audit
+				WHERE actor <> 'system:owner-command' ORDER BY auth_audit.id DESC LIMIT 1`;
+			if (!last)
+				throw new Error(
+					"This database has no audit row: not a backup of Stellarc Auth's",
+				);
 
 			const count = Effect.fnUntraced(function* (names: string[]) {
 				const found: Record<string, number> = {};
@@ -253,7 +260,7 @@ if (import.meta.main)
 					`Instance ${id} at ${origin}, restored ${restores} times`,
 					...Object.entries(sealed).map(
 						([part, was]) =>
-							`  ${part}: ${was === null ? "not compared, the service may not read it" : was}${was !== null && was !== here[part as keyof typeof here] ? `, but here it is ${here[part as keyof typeof here] ?? "not to be read"}` : ""}`,
+							`  ${part}: ${was === null ? "not compared: it cannot be read from here, or this is a standby" : was}${was !== null && was !== here[part as keyof typeof here] ? `, but here it is ${here[part as keyof typeof here] ?? "not to be read"}` : ""}`,
 					),
 					differs.length
 						? "This is not where the database was sealed: Stellarc Auth does not start"
@@ -277,7 +284,9 @@ if (import.meta.main)
 				secret: setting("STELLARC_AUTH_SECRET"),
 			});
 			return [
-				`Everything done after this is lost: ${lost_after.toISOString()} (audit row ${last_id})`,
+				`The newest row in the trail, not counting owner commands: ${lost_after.toISOString()} (audit row ${last_id}).`,
+				"Everything done after the backup is lost. The backup's own moment is the truth (pg_restore -l shows it),",
+				"and anything run on this database since the restore, a migration included, makes the loss start earlier.",
 				"Ended, by table and rows:",
 				...list(ended),
 				"Came back as it was then. Check it by hand (README, Backup and restore):",

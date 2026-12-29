@@ -435,8 +435,10 @@ the step `audit-sign-ins` have none.
 - **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
   `password`, `owner`), how many sessions and renewals ended, and how many `other_owners` there
   are; never the password. A `session.end` with `why: "owner_recover"` stands before it.
-  `instance.restored`: the number and time of the last row that the backup had (`last_id`,
-  `last_at`), what the seal differed in, and how many rows went, by table (`ended`).
+  `instance.restored`: the number and time of the newest row in the trail that no owner
+  command wrote (`last_id`, `last_at`: a migration or a command run on the restored database
+  first would make the loss look small), what the seal differed in, and how many rows went,
+  by table (`ended`).
   `instance.accepted`: what it differed in.
 - **Nobody writes in the log of an organization that is not theirs.** A refused caller
   can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
@@ -1296,7 +1298,7 @@ it when it sends its list.
 
 **Going back.** A failed upgrade undoes itself. After a bad release, run the build
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
-before the upgrade, which then has to be opened again by that older build (*Backup and restore*). There are no steps back. When there was no new step but the
+before the upgrade. A build from before *Backup and restore* starts on it without opening it: whoever was signed out, banned or removed since is back, so check by hand what that section lists, or open it first with a build that has the command. There are no steps back. When there was no new step but the
 rights changed, the build before it says `wrong_rights`: run its own migration first.
 Open invitations stay in the database meanwhile. A build that doesn't know them doesn't
 answer their links, and they work again after the next upgrade, until their 7 days are over.
@@ -1419,6 +1421,8 @@ is in memory, a restart ends it), a forced change of this password (09-4), passw
 | `STELLARC_AUTH_OWNER_EMAIL: ...`, `The owner password ...` | As for the first owner |
 | `user_exists` | Somebody made that account at the same moment. Run it again |
 | `Database error 55P03` | Somebody held a lock for more than 2 seconds. Nothing changed. Run it again |
+| `Database error 40P01` | Two commands chose opposite orders. Nothing changed. Run it again |
+| `Database error 0A000` | A kept table hangs on one that is cleared. Find which (`\d <table>` names the foreign key) and name it in its area's `restore` as that area's report says, before you open the backup |
 
 A migration makes the first owner, and only the first. When the last owner's membership is gone, it says
 `owner_recovery_required` instead of making another by the way.
@@ -1434,8 +1438,10 @@ dump: it holds everybody's address, the hashes of their passwords, and tokens th
 consent that was withdrawn, a signing key that was replaced after a leak. So Stellarc Auth writes down where its database is (the seal: the
 table's number, the database's, the server's id and its timeline), and compares at every start and every migration. A
 dump that is restored, into a new database or over the old one, is somewhere else. Then neither starts:
-`database_restored`. Under a service that is still running, decisions, new app sessions and tokens are 503 at once. Its
-other pages do not look, so stop it first. `bun src/instance-command.ts status` shows the seal and what differs.
+`database_restored`. Under a service that is still running, decisions, new app sessions, tokens, the management
+routes and sign-in are 503 at once, so nobody changes the backup's rows; stop it first all the same: it only comes
+back, after a restart, as the service of the resealed database. `bun src/instance-command.ts status` shows the seal
+and what differs.
 
 **After a restore**, with every issuer on this database stopped:
 
@@ -1450,7 +1456,9 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
   or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
   as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
   were deleted are there.
-- **It prints the last moment that the backup knows.** Everything done after that is lost.
+- **It prints the newest row in the trail, not counting owner commands.** Everything done after the backup is lost.
+  The backup's own moment is the truth: `pg_restore -l auth.dump` says when it was made. Anything run on this
+  database since the restore, a migration included, makes the loss start earlier.
 - If something leaked since the backup was made, replace that app's client too.
 
 It is one transaction. If it fails or is cut off, the database is as closed as before: run it again. Use the same build as
@@ -1470,7 +1478,7 @@ Everybody stays signed in. That nothing was lost is your word: the database can'
 | Answer | When |
 |---|---|
 | `not_restored` | The database is where it was sealed. There is nothing to do |
-| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself |
+| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself. One that was missed does not come back: it answers 503 until it is restarted, with its old keys |
 | `confirmation_required` | `accept` without `--nothing-lost` |
 | `Cannot sign: ...` | `STELLARC_AUTH_SECRET` is not the one of the backup. If it is, the key in the backup is damaged: `DELETE FROM jwks` as the tables' owner, and run it again |
 | `unclassified_tables` | There is a table that no area names. Find out whose it is |
@@ -1478,7 +1486,7 @@ Everybody stays signed in. That nothing was lost is your word: the database can'
 | `owner_login_required`, `Usage: ...`, `--by: ...`, `Database error ...` | As for *A locked-out owner* |
 
 **What it does not notice:** a snapshot of the disk or the volume that is put back, because nothing about the place
-changes; a copy of the data directory likewise; a backup from before the step `instance-seal`, which the next migration seals as if it had always
+changes; a copy of the data directory likewise; rows restored alone over the same database (`--data-only`), for the same reason; a backup from before the step `instance-seal`, which the next migration seals as if it had always
 been there; and an older build, which starts on any restored database that has the step, and looks at nothing. In these cases say it yourself, as
 the tables' owner and with the service stopped (after the migration, if there was no seal), and then run `restored`:
 

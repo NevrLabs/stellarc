@@ -54,7 +54,8 @@ const standing = Effect.fnUntraced(function* (
 	).length;
 	const held = person && person.role !== null ? roles(person.role) : undefined;
 	return {
-		person: person && { id: person.id, held },
+		person: person && { id: person.id },
+		held,
 		others,
 		/** What will be another than it is, and the same words in the audit row. */
 		changes: {
@@ -112,6 +113,7 @@ export async function recoverOwner({
 	password,
 	by,
 	reason,
+	seams,
 	...meant
 }: Meant & {
 	secret: string;
@@ -120,6 +122,7 @@ export async function recoverOwner({
 	/** The name of whoever runs it. */
 	by: string;
 	reason: string;
+	seams?: { locked?: () => Promise<void> };
 }) {
 	const { sql, origin, instance, org } = meant;
 	const who = operator(by);
@@ -137,12 +140,20 @@ export async function recoverOwner({
 			yield* lockOwners(sql);
 			// As for whoever gives a role there: nobody else changes its members now.
 			yield* lockOrg(sql, org);
-			const { person, others, changes } = yield* standing(
+			const { person, held, others, changes } = yield* standing(
 				sql,
 				org,
 				owner.email,
 			);
-			const user = yield* makeOwner(sql, org, owner, person);
+			const user = yield* makeOwner(
+				sql,
+				org,
+				owner,
+				person && { ...person, held },
+			);
+			// A check holds the recovery here, between the password and the end of
+			// the sessions, to see a sign-in wait.
+			if (seams?.locked) yield* Effect.promise(seams.locked);
 			const actor = "system:owner-command";
 			const { sessions, renewals } = yield* endSessions(sql, user, {
 				actor,
@@ -150,7 +161,13 @@ export async function recoverOwner({
 				why: "owner_recover",
 				renewals: true,
 			});
-			const done = { ...changes, sessions, renewals, other_owners: others };
+			const done = {
+				...changes,
+				sessions,
+				renewals,
+				other_owners: others,
+				roles_before: held ?? [],
+			};
 			yield* audit(sql, actor, "owner.recover", `user:${user}`, {
 				org,
 				by: who,

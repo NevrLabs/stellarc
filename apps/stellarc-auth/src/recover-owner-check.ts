@@ -187,6 +187,7 @@ await check(async () => {
 			assert.deepEqual(JSON.parse(done.out), {
 				user: "owner-user",
 				...changes,
+				roles_before: ["owner"],
 			});
 			for (const text of [done.out, done.err, shown.out])
 				assert.ok(!text.includes(password), "the password is not printed");
@@ -202,7 +203,12 @@ await check(async () => {
 						kind: "owner.recover",
 						subject: "user:owner-user",
 						org_id: "platform-org",
-						detail: { org: "platform-org", by: BY, ...changes },
+						detail: {
+							org: "platform-org",
+							by: BY,
+							...changes,
+							roles_before: ["owner"],
+						},
 						private: [["reason", "owner-user", REASON]],
 					},
 					{
@@ -279,6 +285,7 @@ await check(async () => {
 			sessions: 0,
 			renewals: 0,
 			other_owners: 1,
+			roles_before: ["auditor", "member"],
 		});
 		assert.equal(await rolesOf("bob"), "auditor,member,owner");
 		assert.equal(await rolesOf("owner-user"), "owner");
@@ -289,6 +296,71 @@ await check(async () => {
 		assert.equal((await recover(mail("bob"), { password })).unbanned, true);
 		assert.equal(await rolesOf("bob"), "auditor,member,owner", "once");
 		await passwordCookie(gateway, mail("bob"), password);
+	});
+
+	await scenario(
+		"a-sign-in-with-the-old-password-waits-for-the-recovery",
+		async () => {
+			const old = newPassword();
+			await recover(mail("bob"), { password: old });
+			let release!: () => void;
+			const held = new Promise<void>((done) => {
+				release = done;
+			});
+			let atTheSeam!: () => void;
+			const seam = new Promise<void>((done) => {
+				atTheSeam = done;
+			});
+			const recovery = recover(mail("bob"), {
+				seams: {
+					locked: async () => {
+						atTheSeam();
+						await held;
+					},
+				},
+			});
+			try {
+				await seam;
+				// The password is the recovery's already, its sessions not ended yet.
+				const signingIn = passwordCookie(gateway, mail("bob"), old);
+				const early = await Promise.race([
+					signingIn.then(
+						() => "signed in",
+						() => "refused",
+					),
+					new Promise<string>((done) => setTimeout(() => done("waiting"), 500)),
+				]);
+				assert.equal(early, "waiting", "the sign-in waits for the user's row");
+				release();
+				await recovery;
+				// This build lets that sign in once its wait is over: 09-3 ends it by
+				// reading the hash again. Here only the wait is proven.
+				await signingIn.catch(() => undefined);
+			} finally {
+				release();
+				await recovery.catch(() => undefined);
+			}
+		},
+		30_000,
+	);
+
+	await scenario("an-address-stored-with-capitals", async () => {
+		const password = newPassword();
+		const context = await bootstrap.auth.$context;
+		await owner`
+			INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
+			VALUES ('caps', 'Caps', 'Caps@Identity.invalid', true, now(), now())`;
+		await owner`
+			INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+			VALUES ('caps-account', 'caps', 'credential', 'caps', ${await context.password.hash("another-password-1")}, now(), now())`;
+		// Found whatever the case, and stored as sign-in looks for it.
+		const made = await recover("Caps@Identity.invalid", { password });
+		assert.equal(made.user, "caps");
+		assert.equal(
+			(await owner`SELECT email FROM "user" WHERE id = 'caps'`)[0].email,
+			"caps@identity.invalid",
+		);
+		await passwordCookie(gateway, "caps@identity.invalid", password);
 	});
 
 	await scenario("somebody-new-and-somebody-of-another-org", async () => {

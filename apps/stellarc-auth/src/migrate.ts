@@ -205,18 +205,25 @@ export const makeOwner = Effect.fnUntraced(function* (
 	// Also when somebody else makes one just now.
 	if (!user) throw new Refused(409, "user_exists");
 	if (here) {
+		// Held to the end: a sign-in that read the old password waits here for
+		// the key its session row needs, so that `endSessions` after this sees
+		// that session, or the re-read of the hash after the sign-in (09-3) the
+		// new one. Without it one sign-in in four got through.
+		yield* sql`SELECT 1 FROM "user" WHERE id = ${user} FOR UPDATE`;
 		const [set] = yield* sql`
 			UPDATE account SET password = ${hash}, "updatedAt" = now()
 			WHERE "userId" = ${user} AND "providerId" = 'credential' RETURNING 1`;
 		if (!set) yield* addPassword(sql, user, hash);
+		// The address as sign-in looks for it: one stored with capitals could be
+		// made an owner, and never sign in.
 		yield* sql`
-			UPDATE "user" SET banned = false, "banReason" = NULL, "banExpires" = NULL, "updatedAt" = now()
-			WHERE id = ${user} AND banned`;
+			UPDATE "user" SET banned = false, "banReason" = NULL, "banExpires" = NULL, email = ${email}, "updatedAt" = now()
+			WHERE id = ${user}`;
 	}
 	if (!here?.held) yield* addMember(sql, org, user, [OWNER]);
 	else if (!here.held.includes(OWNER))
 		yield* sql`
-			UPDATE member SET role = ${[...here.held, OWNER].filter(Boolean).join(",")}
+			UPDATE member SET role = ${[...new Set([...here.held, OWNER])].filter(Boolean).join(",")}
 			WHERE "organizationId" = ${org} AND "userId" = ${user}`;
 	return user;
 });
@@ -299,6 +306,9 @@ if (import.meta.main) {
 			for (const problem of plan.problems) console.log(`-- ${problem}`);
 			console.log(plan.sql || "-- Better Auth wants nothing more");
 		} else {
+			// PostgreSQL's own words are left out: its message carries a failing
+			// row, and that row can hold a password's hash. Any other refusal is
+			// printed as it is, with its name.
 			await migrateAuth({
 				...database,
 				sql,
@@ -311,8 +321,14 @@ if (import.meta.main) {
 							password: (await Bun.stdin.text()).replace(/\r?\n$/, ""),
 						}
 					: undefined,
+			}).catch((error: unknown) => {
+				const { code } = (error ?? {}) as { code?: unknown };
+				if (typeof code !== "string") throw error;
+				console.error(`Database error ${code}`);
+				process.exitCode = 1;
 			});
-			console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
+			if (!process.exitCode)
+				console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 		}
 	} finally {
 		await close();
