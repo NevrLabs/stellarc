@@ -16,18 +16,14 @@ import {
 import { areas } from "./areas";
 import { LIMITS, openDatabase, run, type Sql, transaction } from "./db";
 import { assertInstance, checkOrigin, signingInstance } from "./instance";
-import {
-	assertNoOverrides,
-	hashClientSecret,
-	MAX_TOKEN,
-	stellarcIssuer,
-} from "./issuer";
+import { assertNoOverrides, MAX_TOKEN, stellarcIssuer } from "./issuer";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
 import { places } from "./places";
 import { refusals } from "./refusals";
 import { assertNoStrangers, assertRights } from "./rights";
+import { loadSecrets, outerSecret } from "./secrets";
 import { passwordTries, sessionSeconds } from "./sign-in";
 
 const BODY_LIMIT = 64 * 1024;
@@ -79,6 +75,11 @@ const required = (env: Record<string, string | undefined>, key: string) => {
 	const value = env[key];
 	if (typeof value !== "string" || !value) throw new Error(`Missing ${key}`);
 	return value;
+};
+/** Nothing in it counts, unless nobody could look. */
+const badToken = (error: unknown) => {
+	if (error instanceof Refused) throw error;
+	return null;
 };
 const audiences = (value: unknown, audience: string) =>
 	value === audience || (Array.isArray(value) && value.includes(audience));
@@ -201,14 +202,12 @@ export async function stellarcAuthApp(
 ) {
 	assertNoOverrides();
 	const origin = required(env, "STELLARC_AUTH_ORIGIN");
-	const secret = required(env, "STELLARC_AUTH_SECRET");
+	const outer = outerSecret(env);
 	const databaseUrl = required(env, "STELLARC_AUTH_DATABASE_URL");
 	if (checkOrigin(origin).loopback && env.STELLARC_AUTH_LOOPBACK_DEV !== "1")
 		throw new Error(
 			"An HTTPS origin is required; loopback development needs STELLARC_AUTH_LOOPBACK_DEV=1",
 		);
-	if (secret.length < 32)
-		throw new Error("STELLARC_AUTH_SECRET must be at least 32 characters");
 	const send = smtp(env, origin);
 
 	const { sql, close } = await openDatabase(databaseUrl, LIMITS);
@@ -251,17 +250,18 @@ export async function stellarcAuthApp(
 			throw new Error(
 				"Platform org not pinned: run the owner migration with STELLARC_AUTH_PLATFORM_ORG",
 			);
+		const secrets = await loadSecrets(sql, outer);
 		const [key] = await run(sql`SELECT 1 FROM jwks LIMIT 1`);
 		if (!key) throw new Error("No signing key: run the owner migration first");
 		apps = authApps(sql, {
 			issuerOrigin: origin,
 			hashSecret: (clientSecret) =>
-				Promise.resolve(hashClientSecret(secret, clientSecret)),
+				Promise.resolve(secrets.hashClientSecret(clientSecret)),
 		});
 		await apps.readClientSecrets();
 		issuer = stellarcIssuer({
 			origin,
-			secret,
+			secrets,
 			database: pool,
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
@@ -273,7 +273,7 @@ export async function stellarcAuthApp(
 		await assertSigns(issuer, origin);
 		routes = routesOf({
 			origin,
-			secret,
+			secrets,
 			sql,
 			issuer,
 			apps,
@@ -414,15 +414,14 @@ export async function stellarcAuthApp(
 	}
 	/** A client_credentials token this issuer signed: its subject is the client
 	 * itself, and it has no session. Anyone can make this run, so it asks the
-	 * database nothing but the keys: one read at a time for everyone, and none for
-	 * 30 s after one that worked. */
+	 * database nothing but the keys: one read at a time for everyone. */
 	async function machineToken(request: Request) {
 		const bearer =
 			/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(
 				request.headers.get("authorization") ?? "",
 			)?.[1];
 		const payload = bearer
-			? await issuer.verifyAccessToken(bearer).catch(() => null)
+			? await issuer.verifyAccessToken(bearer).catch(badToken)
 			: null;
 		return payload?.azp &&
 			payload.sub === payload.azp &&
@@ -449,7 +448,7 @@ export async function stellarcAuthApp(
 	async function userToken(client: Client, token: unknown, context: Context) {
 		if (typeof token !== "string" || token.length > MAX_TOKEN)
 			throw new Refused(401, "invalid_token");
-		const payload = await issuer.verifyAccessToken(token).catch(() => null);
+		const payload = await issuer.verifyAccessToken(token).catch(badToken);
 		if (!payload) throw new Refused(401, "invalid_token");
 		// The subject of an app's own token is its client.
 		context.subject = `${payload.sub === payload.azp ? "client" : "user"}:${payload.sub}`;

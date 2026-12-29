@@ -9,6 +9,9 @@ import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
 import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
+import instanceSecret from "../migrations/instance-secret.sql" with {
+	type: "text",
+};
 import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
 };
@@ -55,6 +58,10 @@ export const steps: readonly Step[] = [
 	{ id: "audit-private", old_code_ok: true, sql: auditPrivate },
 	// An older build has no right on the new table and never asks for it.
 	{ id: "import-links", old_code_ok: true, sql: importLinks },
+	// An older build goes on with the secret it had, which is the first version of the
+	// inner one now, also after the outer one was changed. Once this build made a key it
+	// can't read that, and does not start.
+	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 ];
 
 const checksum = (step: Step) =>

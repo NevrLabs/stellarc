@@ -1011,6 +1011,8 @@ await check(async () => {
 		for (const id of ids) await person(id);
 		const bearer = await userToken(gateway, await cookie("bob"));
 		await fresh();
+		// So that the keys are not read again meanwhile: that needs a connection too.
+		await decision(gatewayToken, bearer, "org-first");
 		// Every connection of both pools wants the newest number at once.
 		let entered: Promise<Response[]> = Promise.resolve([]);
 		let refused: Promise<Response[]> = Promise.resolve([]);

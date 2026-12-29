@@ -140,8 +140,8 @@ connection. It refuses a role that:
   chooses the number and the time, from `auth_audit_head`, and keeps a typed
   reason apart, in `auth_audit_private`. The role has no right at all on either;
 - can write `auth_migration`, the record of the steps, or any column of it;
-- can do anything but read `auth_platform` or `jwks`, on a column or through
-  `PUBLIC` too.
+- can do anything but read `auth_platform`, `jwks` or `auth_secret`, on a column or
+  through `PUBLIC` too.
 
 Before that it compares that record with its own steps, and refuses a database
 with a missing, changed or reordered one, or with a later one that it cannot run
@@ -658,10 +658,14 @@ Each item ends with what it blocks or gates.
   unlinked or conflicting identities are refused; an upstream role claim
   grants nothing. **Blocks step 7 only. It does not wait for the Zitadel
   retirement.**
-- **Signing keys and client secrets.** One Ed25519 key, its private half
-  stored encrypted at rest by Better Auth; client secrets stored HMAC-keyed
-  with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either.
-  **Gate: public rollout.**
+- **Signing keys and client secrets.** Built: the owner's commands turn the Ed25519 key
+  over with a day's notice, or replace it at once after a leak, and change
+  `STELLARC_AUTH_SECRET` without signing anybody out. That secret now opens an inner one in the database, which encrypts the
+  private keys and keys the hashes of client secrets ([README][auth-readme], *Keys* and *The
+  instance secret*). So the gate that asked for a rotation and a recovery is
+  met. Open: a copy of the database together with its secret keeps the inner one, and
+  no command makes that copy useless yet. The Gateway's own secrets (`packages/core-auth`)
+  are not part of this.
 - **Abuse controls.** Strangers cannot use up the places of Apps and of people who
   are signed in ([README][auth-readme], *Limits*). The client address behind the ingress is not
   detected, so nothing is limited per address. Better Auth's own limiter is off:

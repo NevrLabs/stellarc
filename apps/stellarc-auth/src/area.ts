@@ -5,6 +5,7 @@ import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
+import type { Secrets } from "./secrets";
 import type { passwordTries } from "./sign-in";
 
 /** A restored backup brings back what was taken away since it was made.
@@ -38,7 +39,9 @@ export type Area = {
 /** What the routes of an area are given. */
 export type Server = {
 	origin: string;
-	secret: string;
+	/** What takes the place of a secret: `seal` and `open` for what is stored,
+	 * `stableKey` for what is compared. */
+	secrets: Secrets;
 	sql: Sql;
 	issuer: ReturnType<typeof stellarcIssuer>;
 	apps: ReturnType<typeof authApps>;

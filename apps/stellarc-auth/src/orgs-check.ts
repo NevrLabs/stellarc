@@ -28,7 +28,7 @@ import {
 	runtime,
 	runtimeSql,
 	scenario,
-	secret,
+	secrets,
 	setCeiling,
 	setRoleGrants,
 	sqlState,
@@ -39,7 +39,6 @@ import {
 	withGateway,
 	withKernel,
 } from "./check-harness";
-import { hashClientSecret } from "./issuer";
 
 await check(async () => {
 	const { apps, bootstrap } = await start();
@@ -104,7 +103,7 @@ await check(async () => {
 	let between = false;
 	const snapshotApps = authApps(runtimeSql, {
 		issuerOrigin: origin,
-		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+		hashSecret: async (v) => (await secrets()).hashClientSecret(v),
 		afterMembershipRead: async () => {
 			between = true;
 			await aliceRole("engi neer");

@@ -42,6 +42,7 @@ import {
 	runtimeDsn,
 	scenario,
 	secret,
+	secrets,
 	seed,
 	sqlState,
 	token,
@@ -54,6 +55,7 @@ import { stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
 import { type Step, steps } from "./migrations";
+import { secretsOf } from "./secrets";
 
 const ID = /^inst_[0-9a-f]{32}$/;
 const elsewhere = "https://copy.invalid";
@@ -162,7 +164,7 @@ await check(async () => {
 			// As the build before left it: a person, an app, a key and what was done.
 			const before = stellarcIssuer({
 				origin,
-				secret,
+				secrets: secretsOf([{ version: 1, value: secret }]),
 				database: ownerPool,
 				resources: [],
 				isPlatformOwner: async () => false,
@@ -245,6 +247,7 @@ await check(async () => {
 					"auth_import_link",
 					"auth_instance",
 					"auth_role",
+					"auth_secret",
 				],
 			);
 			assert.deepEqual(await created(), [
@@ -619,7 +622,7 @@ await check(async () => {
 		// that says none, and sign none.
 		const nobody = stellarcIssuer({
 			origin,
-			secret,
+			secrets: await secrets(),
 			database: ownerPool,
 			resources: [],
 			isPlatformOwner: async () => false,
