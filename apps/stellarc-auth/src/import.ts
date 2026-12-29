@@ -13,7 +13,9 @@ async function bytesOf(path: string) {
 		// It holds the hashes of people's passwords.
 		if (mode & 0o077) return "file_readable_by_others";
 		if (size > MAX_BYTES) return "file_too_large";
-		return await file.readFile();
+		// A pipe or /dev/stdin says 0: what was read is counted too.
+		const bytes = await file.readFile();
+		return bytes.length > MAX_BYTES ? "file_too_large" : bytes;
 	} finally {
 		await file.close();
 	}

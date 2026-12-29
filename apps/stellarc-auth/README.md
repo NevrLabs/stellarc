@@ -989,6 +989,9 @@ import at a time. Either all of the file is written or nothing.
 with the orgs and people that its memberships name; `not_in_file` then lists those of the others. Only its owner may read it (`chmod 600`). A field
 that is not here is refused.
 
+Every organization of the file takes one of PostgreSQL's locks. A file of more than about a thousand
+organizations may use them all (`53200`) and trouble other requests meanwhile: bring such a file in parts.
+
 ```json
 {
   "source": "old-provider",
@@ -1002,11 +1005,11 @@ that is not here is refused.
 |---|---|
 | `source` | The name you give the provider, `[a-z0-9][a-z0-9_-]{0,63}`. Always the same one: a second run knows by it what the first one did |
 | `ext` | The id that the org or person has there, `[A-Za-z0-9._:\|-]{1,128}`. It is in the answer, so it can't be an email address. `members` names both by it, and both have to be in the file |
-| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org |
+| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org. A person's never starts with `agent_`: that is a live agent's |
 | `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
 | `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no usable password here after the run is counted, as `without_password` |
-| `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep |
+| `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep. So on a later run: while the password here is still what an import wrote, it is taken away (`passwords_cleared`), the person is signed out, and a file must bring one |
 | `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
 | `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
 | `roles` | Role keys, at most 50. One that the org does not have is made, and **grants nothing** until a platform owner says so. `owner` only in an org that this source made, never the platform's |
@@ -1019,21 +1022,22 @@ is written and the exit code is 1.
 
 | Error | When |
 |---|---|
-| `file_readable_by_others`, `file_too_large` | Somebody but its owner may read, write or run it. More than 8 MiB or 5,000 records |
+| `file_readable_by_others`, `file_too_large` | Somebody but its owner may read, write or run it. More than 8 MiB, counted again once read: a pipe or `/dev/stdin` is no way round |
 | `invalid_file` | No JSON, a field that is missing, unknown or of the wrong kind, an `ext` or a membership twice, `id` and `link` together |
 | `bad_email`, `bad_name`, `bad_id`, `bad_role` | Not of the form above |
-| `duplicate_email`, `email_taken` | The same address twice, in any case, or that of an account that is here. **Nobody is merged by an address:** if it is the same person, say so with `link` |
-| `id_taken` | An org or person here has the `id`, or something is still filed under it. Also when two of the source would be one here |
+| `duplicate_email`, `email_taken` | The same address twice, in any case, or that of an account that is here. **Nobody is merged by an address:** if it is the same person, say so with `link`. Also when it is the old address of somebody in this file whose address changed at the source: they keep it here (`email_differs`), so `link` them or take the new record out |
+| `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id |
 | `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here |
 | `owner_refused` | `owner` in the platform's org, or in one that the source did not make |
+| `banned_admin` | A closed person, closed here or by this file, gets `admin`: the members route refuses that too |
 | `role_limit` | The org would have more than 128 roles of its own |
 | `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
 | `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now |
 | `platform_owner_required` | `--by` is no platform owner, or one who is banned |
 | `import_running` | Another import is under way |
 
-`Nothing was imported: database error 55P03` on stderr means that somebody held a lock for more than 2
-seconds. Run it again.
+`Nothing was imported: database error 55P03` or `40P01` on stderr means that somebody held a lock for more
+than 2 seconds, or that two waits met. Nothing was written. Run it again.
 
 **Running it again** with a later file of the same source is what it is made for.
 
@@ -1041,6 +1045,12 @@ seconds. Run it again.
   no audit row.
 - A password or a member's roles are replaced only while they are what an import wrote. Whatever was
   changed here stays, with the warning `password_kept` or `roles_kept`.
+- A password that the file drops (`password_dropped`) or no longer has (`password_gone`) is taken away
+  while it is what an import wrote (`passwords_cleared`): the person is signed out and can't sign in until
+  a file brings one.
+- An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
+  file that closes the person named with `--by` says `closes_runner`: if they are the last platform owner
+  who can sign in, no import can run after it.
 - Another name or address than here is only a warning (`name_differs`, `email_differs`), and so is what the
   file does not have any more (`not_in_file`). **Whoever has left the old provider stays here** until
   the file says `disabled`.
@@ -1054,9 +1064,10 @@ seconds. Run it again.
 that they belong to. The first has the source, the counts and the SHA-256 of the file.
 
 **Beside a running issuer.** This is so for a dry run too. Changes to the orgs in the file wait until it is done, and whoever waits
-longer than 2 seconds gets 503. Sign-ins wait only while the audit rows are written, at the very end: about half a
-second for 5,000 records, however many are signed out. The run itself takes longer: a few seconds for thousands of
-people who all get another password, and a dry run as long.
+longer than 2 seconds gets 503. Sign-ins, app sign-ins and live decisions wait only while the audit
+rows are written, at the very end: about half a second for 5,000 records, however many are signed out, with the
+database on the same machine. The run itself takes longer: a few seconds for thousands of people who all get another
+password, and a dry run as long.
 
 ### Moving from another provider
 

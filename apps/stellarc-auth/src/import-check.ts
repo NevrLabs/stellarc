@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdtemp,
+	open,
+	rm,
+	truncate,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashPassword } from "better-auth/crypto";
@@ -242,6 +249,18 @@ await check(async () => {
 					);
 				}
 				await chmod(path, 0o600);
+				// A pipe says 0 to `stat`: what was read is counted too.
+				const fifo = join(dir, "people.fifo");
+				Bun.spawnSync(["mkfifo", "-m", "600", fifo]);
+				const reading = command([fifo, "--by", by, "--apply"]);
+				const into = await open(fifo, "w");
+				await into.write(Buffer.alloc(9 * 1024 * 1024, 32));
+				await into.close();
+				const piped = await reading;
+				assert.deepEqual(
+					[piped.code, piped.reply?.errors ?? null, piped.err.slice(0, 300)],
+					[1, [{ error: "file_too_large" }], ""],
+				);
 				for (const args of [
 					[path, "--apply"],
 					[path, "--by", by, "--aply"],
@@ -662,6 +681,33 @@ await check(async () => {
 		}
 	});
 
+	await scenario("an-agent-s-id-and-a-closed-admin-are-refused", async () => {
+		// What is left of an org keeps its id taken.
+		await owner`INSERT INTO auth_agent(id, org_id, name, created_by) VALUES ('agent_0123456789abcdef0123456789abcdef', 'gone-org', 'Gone', 'owner-user')`;
+		try {
+			await refuses(
+				file("bots", {
+					orgs: [org("g", { id: "gone-org" })],
+					users: [person("bot", { id: "agent_live" })],
+				}),
+				[
+					["bad_id", "users[0]"],
+					["id_taken", "orgs[0]"],
+				],
+			);
+		} finally {
+			await owner`DELETE FROM auth_agent WHERE id='agent_0123456789abcdef0123456789abcdef'`;
+		}
+		// A closed person holds no admin, as the members route says.
+		await refuses(
+			file("shut", {
+				orgs: [org("s")],
+				users: [person("shut", { disabled: true })],
+				members: [member("s", "shut", "admin")],
+			}),
+			[["banned_admin", "members[0]"]],
+		);
+	});
 	await scenario("an-org-has-at-most-128-roles-of-its-own", async () => {
 		const names = (from: number, n: number) =>
 			Array.from({ length: n }, (_, i) => `role-${from + i}`);
@@ -687,8 +733,11 @@ await check(async () => {
 			["$2b$10$abcdefghijklmnopqrstuuK1Zc7rYjq0Pj1Pj1Pj1Pj1Pj1Pj1Pj1", "2b"],
 			["$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g", "argon2id"],
 			["pbkdf2_sha256$600000$saltsalt$aGFzaGhhc2g=", "pbkdf2_sha256"],
-			// Somebody's password, not a hash.
+			// Somebody's password, not a hash: no start of it is named.
 			["hunter2222$hunter", "unknown"],
+			["1$ecret-pass", "unknown"],
+			["S$ummer2024", "unknown"],
+			["scrypt$hunter2", "unknown"],
 			[`${hash}0`, "unknown"],
 			[hash, "scrypt", { had_mfa: true }],
 			[hash, "scrypt", { must_change: true }],
@@ -721,7 +770,12 @@ await check(async () => {
 				format,
 				...more,
 			})),
-			{ warning: "identity_dropped", at: "users[8]", ext: "none", n: 1 },
+			{
+				warning: "identity_dropped",
+				at: `users[${secrets.length + 1}]`,
+				ext: "none",
+				n: 1,
+			},
 		]);
 		assert.equal(
 			await rows(owner`
@@ -815,6 +869,7 @@ await check(async () => {
 		assert.deepEqual(did(again), { without_password: 1 });
 		assert.deepEqual(warningsOf(again), [
 			["password_kept", "users[1]"],
+			["still_closed", "users[1]"],
 			["roles_kept", "members[1]"],
 		]);
 		assert.deepEqual(await whole(), same, "a ban made here stays too");
@@ -843,6 +898,7 @@ await check(async () => {
 			["name_differs", "users[0]"],
 			["email_differs", "users[1]"],
 			["password_kept", "users[1]"],
+			["still_closed", "users[1]"],
 			["roles_kept", "members[1]"],
 		]);
 		assert.deepEqual(await kinds(from), [
@@ -876,6 +932,138 @@ await check(async () => {
 		assert.deepEqual(await whole(), settled);
 	});
 
+	await scenario(
+		"a-later-file-drops-a-password-it-wrote",
+		async () => {
+			const exts = ["mfa", "must", "fmt", "gone", "same", "mine"];
+			const sent = file("later", {
+				orgs: [org("l")],
+				users: exts.map((ext) => person(ext, { password: hash })),
+			});
+			const first = await imported(sent);
+			const ids = exts.map((ext) => idOf(first, ext));
+			const sessions = [];
+			for (const id of ids) {
+				sessions.push(await cookie(id));
+				await owner`
+				INSERT INTO "oauthRefreshToken"(id, token, "clientId", "sessionId", "userId", "expiresAt", "createdAt", scopes)
+				VALUES (${crypto.randomUUID()}, ${crypto.randomUUID()}, ${gateway.client_id}, ${(await who(id)).sid}, ${id}, now() + interval '30 days', now(), '["openid"]')`;
+			}
+			// One changed hers here.
+			const hers = await hashPassword("changed by herself");
+			await owner`UPDATE account SET password=${hers} WHERE "userId"=${ids[5]}`;
+			sent.users[0].had_mfa = true;
+			sent.users[1].must_change = true;
+			sent.users[2].password =
+				"$2b$10$abcdefghijklmnopqrstuuK1Zc7rYjq0Pj1Pj1Pj1Pj1Pj1Pj1Pj1";
+			sent.users[3].password = undefined;
+			const from = await newest();
+			const second = await imported(sent);
+			assert.deepEqual(did(second), {
+				passwords_cleared: 4,
+				without_password: 4,
+			});
+			assert.deepEqual(warningsOf(second), [
+				["password_dropped", "users[0]"],
+				["password_dropped", "users[1]"],
+				["password_dropped", "users[2]"],
+				["password_gone", "users[3]"],
+				// Hers was changed here: the file's is not written over it.
+				["password_kept", "users[5]"],
+			]);
+			// Gone, with the sessions and the renewals; the other two keep theirs.
+			assert.deepEqual(await Promise.all(ids.map((id) => hashOf(id))), [
+				null,
+				null,
+				null,
+				null,
+				hash,
+				hers,
+			]);
+			assert.deepEqual(await Promise.all(sessions.map(signedIn)), [
+				false,
+				false,
+				false,
+				false,
+				true,
+				true,
+			]);
+			assert.deepEqual(
+				(
+					await owner`SELECT "userId" AS id FROM "oauthRefreshToken" WHERE "userId" = ANY(${ids}::text[]) ORDER BY 1`
+				).map(({ id }) => id),
+				[ids[4], ids[5]].sort(),
+			);
+			assert.deepEqual(
+				(await after(from))
+					.filter(({ kind }) => kind === "session.end")
+					.map(({ subject }) => subject)
+					.sort(),
+				ids
+					.slice(0, 4)
+					.map((id) => `user:${id}`)
+					.sort(),
+			);
+			// The old password signs none of them in.
+			const answers = [];
+			for (const ext of exts.slice(0, 4))
+				answers.push((await enter(mail(ext), words)).status);
+			assert.deepEqual(answers, [401, 401, 401, 401]);
+			// A file that brings one again.
+			sent.users[3].password = await hashPassword("brought by a later file");
+			assert.deepEqual(did(await imported(sent)), {
+				passwords_replaced: 1,
+				without_password: 3,
+			});
+			assert.equal(
+				(await enter(mail("gone"), "brought by a later file")).status,
+				303,
+			);
+		},
+		30_000,
+	);
+	await scenario("a-role-taken-away-here-does-not-come-back", async () => {
+		const sent = file("taken-roles", {
+			orgs: [org("r")],
+			users: [person("rita", { password: hash })],
+			members: [member("r", "rita", "crew")],
+		});
+		const first = await imported(sent);
+		const [rita, inOrg] = ["rita", "r"].map((ext) => idOf(first, ext));
+		// Given here, and a file that agrees: from now on that is what the file wrote.
+		await owner`UPDATE member SET role='admin,crew' WHERE "userId"=${rita} AND "organizationId"=${inOrg}`;
+		sent.members[0].roles = ["admin", "crew"];
+		assert.deepEqual(did(await imported(sent)), {});
+		// Taken away here: it stays away, and the file is told.
+		await owner`UPDATE member SET role='crew' WHERE "userId"=${rita} AND "organizationId"=${inOrg}`;
+		const kept = await imported(sent);
+		assert.deepEqual(did(kept), {});
+		assert.deepEqual(warningsOf(kept), [["roles_kept", "members[0]"]]);
+		assert.equal(await roleOf(rita, inOrg), "crew");
+	});
+	await scenario("closing-the-runner-is-said", async () => {
+		const sent = file("boss", { users: [person("boss", { password: hash })] });
+		const first = await imported(sent);
+		const boss = idOf(first, "boss");
+		await owner`
+			INSERT INTO member(id, "organizationId", "userId", role, "createdAt")
+			VALUES ('m-boss', 'platform-org', ${boss}, 'owner', now())`;
+		try {
+			sent.users[0].disabled = true;
+			const reply = await run(sent, { as: mail("boss") });
+			assert.deepEqual(
+				[errorsOf(reply), did(reply), warningsOf(reply)],
+				[[], { users_banned: 1 }, [["closes_runner", undefined, undefined]]],
+			);
+			// After it, they can't run one.
+			await refuses(sent, [["platform_owner_required", undefined]], {
+				as: mail("boss"),
+			});
+		} finally {
+			await owner`DELETE FROM member WHERE id='m-boss'`;
+			await owner`UPDATE "user" SET banned=false WHERE id=${boss}`;
+		}
+	});
 	await scenario("what-was-deleted-here-does-not-come-back", async () => {
 		const sent = file("gone", {
 			orgs: [org("g")],
@@ -897,6 +1085,21 @@ await check(async () => {
 		await refuses(sent, errors);
 		await owner`DELETE FROM organization WHERE id=${idOf(first, "g")}`;
 		await refuses(sent, [["link_dangling", "orgs[0]"], errors[0]]);
+		// Another source may not have their ids either: a file made them here. With
+		// nothing else left of the org, only the link row keeps its id.
+		const gone = idOf(first, "g");
+		for (const table of ["auth_role", "auth_org_ceiling", "auth_agent"])
+			await owner.unsafe(`DELETE FROM ${table} WHERE org_id='${gone}'`);
+		await refuses(
+			file("elsewhere", {
+				orgs: [org("n", { id: idOf(first, "g") })],
+				users: [person("n", { id: idOf(first, "tess") })],
+			}),
+			[
+				["id_taken", "orgs[0]"],
+				["id_taken", "users[0]"],
+			],
+		);
 		// Without them the rest goes on.
 		const rest = file("gone", { users: [person("ugo")] });
 		const settled = await whole();
@@ -979,9 +1182,11 @@ await check(async () => {
 					await owner`SELECT banned, "banExpires" AS until FROM "user" WHERE id=${ids[1]}`;
 				assert.deepEqual([banned, until], [true, null]);
 			}
-			// It can't open an account again.
+			// It can't open an account again, and the file is told that it stays closed.
 			sent.users[1].disabled = false;
-			assert.deepEqual(did(await imported(sent)), {});
+			const lifted = await imported(sent);
+			assert.deepEqual(did(lifted), {});
+			assert.deepEqual(warningsOf(lifted), [["still_closed", "users[1]"]]);
 			assert.equal(
 				(await owner`SELECT banned FROM "user" WHERE id=${ids[1]}`)[0].banned,
 				true,

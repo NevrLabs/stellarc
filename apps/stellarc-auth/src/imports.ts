@@ -114,6 +114,7 @@ const nothing = () => ({
 	users_made: 0,
 	users_linked: 0,
 	passwords_replaced: 0,
+	passwords_cleared: 0,
 	users_banned: 0,
 	members_made: 0,
 	members_linked: 0,
@@ -149,10 +150,12 @@ const passes = (check: () => unknown) => {
 const OWN_HASH = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
 /** What another one calls itself. Anything else may be a password that somebody left
  * as it is, so it is not said. */
+/** Of a hash in another format: its name, where a real one has it after a `$`. Never
+ * a letter or two of what may be somebody's password. */
 const formatOf = (hash: string) =>
-	/^\$?(2[abxy]?|argon2(?:id|i|d)|(?:django_)?pbkdf2(?:[-_]sha(?:1|256|512))?|bcrypt(?:_sha256)?|scrypt|md5|[156]|P|H|S)\$/.exec(
-		hash,
-	)?.[1] ?? "unknown";
+	/^\$([A-Za-z0-9]+)\$/.exec(hash)?.[1] ??
+	/^(?:django_)?pbkdf2[-_]sha(?:1|256|512)\$/.exec(hash)?.[0].slice(0, -1) ??
+	"unknown";
 
 type Placed<T> = T & { at: string };
 type Org = Placed<z.infer<typeof RECORDS.orgs>>;
@@ -245,6 +248,9 @@ function read(bytes: Uint8Array) {
 			RECORDS.users,
 			(person, fail) => {
 				nameUser(person, fail);
+				// A live agent's id is nobody's.
+				if ([person.id, person.link].some((one) => one?.startsWith("agent_")))
+					fail("bad_id");
 				const email = signInEmail(person.email);
 				if (!email) fail("bad_email");
 				else if (emailTwice(email)) fail("duplicate_email");
@@ -319,6 +325,8 @@ const importAll = Effect.fnUntraced(function* (
 		sql,
 		held.delete(platform.org_id) ? platform.org_id : undefined,
 	);
+	// ponytail: one advisory lock for every org of the file, so thousands of orgs can use
+	// up PostgreSQL's lock table (53200); such a file comes in parts (README, *Import*).
 	for (const org of [...held].sort()) yield* lockOrg(sql, org);
 	const owner = (yield* platformOwner(sql, by)) ?? undo(strangers);
 
@@ -359,7 +367,8 @@ const importAll = Effect.fnUntraced(function* (
 			UNION SELECT slug FROM organization WHERE slug = ANY(${orgIds})
 			UNION SELECT org_id FROM auth_role WHERE org_id = ANY(${orgIds})
 			UNION SELECT org_id FROM auth_org_ceiling WHERE org_id = ANY(${orgIds})
-			UNION SELECT org_id FROM auth_agent WHERE org_id = ANY(${orgIds})`).map(
+			UNION SELECT org_id FROM auth_agent WHERE org_id = ANY(${orgIds})
+			UNION SELECT local_id FROM auth_import_link WHERE kind = 'org' AND local_id = ANY(${orgIds})`).map(
 			({ id }) => id,
 		),
 	);
@@ -379,6 +388,13 @@ const importAll = Effect.fnUntraced(function* (
 		FROM "user" u LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential'
 		WHERE u.id = ANY(${idsOf("user", file.users)}) OR lower(u.email) = ANY(${file.users.map(emailOf)}::text[])`;
 	const userHere = new Map(usersHere.map((user) => [user.id, user]));
+	// Deleted since, by any file made: its id stays taken too.
+	const goneUsers = new Set(
+		(yield* sql<{ id: string }>`
+			SELECT local_id AS id FROM auth_import_link WHERE kind = 'user' AND local_id = ANY(${idsOf("user", file.users)})`).map(
+			({ id }) => id,
+		),
+	);
 	const emailsHere = new Set(usersHere.map(({ email }) => email));
 	const membersHere = new Map(
 		(yield* sql<{ id: string; org: string; user: string; role: string }>`
@@ -432,7 +448,14 @@ const importAll = Effect.fnUntraced(function* (
 			warnings.push({ warning: `${field}_differs`, at, ext });
 	};
 
-	type Settled = { id: string; made: boolean; at: string; isNew: boolean };
+	type Settled = {
+		id: string;
+		made: boolean;
+		at: string;
+		isNew: boolean;
+		/** Closed here, or by this file. */
+		closed?: boolean;
+	};
 	const orgs = new Map<string, Settled>();
 	for (const org of file.orgs) {
 		const is = settle(
@@ -461,6 +484,8 @@ const importAll = Effect.fnUntraced(function* (
 	const users = new Map<string, Settled>();
 	const newPeople: { person: Person; id: string; hash?: string }[] = [];
 	const newPasswords: { link: Link; hash: string; at: string }[] = [];
+	/** The password an earlier file brought, that this one drops or no longer has. */
+	const cleared: { link: Link; at: string }[] = [];
 	const bans = new Set<string>();
 	for (const person of file.users) {
 		const { at, ext, password, disabled, had_mfa, must_change } = person;
@@ -469,8 +494,8 @@ const importAll = Effect.fnUntraced(function* (
 		const is = settle(
 			"user",
 			person,
-			(id) => userHere.has(id),
-			(id) => userHere.has(id),
+			(id) => userHere.has(id) || goneUsers.has(id),
+			(id) => userHere.has(id) || goneUsers.has(id),
 		);
 		const isNew = is?.made === true && !is.before;
 		// Said of its own, whether the id is here or not.
@@ -485,8 +510,14 @@ const importAll = Effect.fnUntraced(function* (
 			continue;
 		}
 		const { id, made, before } = is;
-		users.set(ext, { id, made, at, isNew });
 		const here = userHere.get(id);
+		users.set(ext, {
+			id,
+			made,
+			at,
+			isNew,
+			closed: here?.closed === true || (made && disabled === true),
+		});
 		if (!isNew) {
 			differs(person, "email", here?.email, emailOf(person));
 			differs(person, "name", here?.name, person.name);
@@ -528,10 +559,20 @@ const importAll = Effect.fnUntraced(function* (
 			const now = here?.hash ? digest(here.hash) : null;
 			if (now === before.written) newPasswords.push({ link, hash, at });
 			else warn("password_kept");
+		} else if (hash === undefined && here?.hash) {
+			// The source drops it or no longer has it: while it is the import's, it goes.
+			if (digest(here.hash) === before.written) {
+				cleared.push({ link, at });
+				if (password === undefined) warn("password_gone");
+			}
 		}
 		// One that ends is made one that does not: the source has closed the account.
 		if (disabled && !here?.closed) bans.add(id);
+		// Closed here, and the file no longer says so: it stays closed.
+		if (!disabled && here?.closed) warn("still_closed");
 	}
+
+	if (bans.has(owner)) warnings.push({ warning: "closes_runner" });
 
 	type Change = {
 		org: string;
@@ -578,11 +619,19 @@ const importAll = Effect.fnUntraced(function* (
 				fail("link_dangling", person.id);
 				continue;
 			}
-			if (here.role === role) continue;
+			if (here.role === role) {
+				// The file agrees with what is here now: from now on, that is what it wrote.
+				if (before.made && before.written !== role)
+					written.push(link(here.id, true));
+				continue;
+			}
 			if (here.role !== before.written) {
 				kept();
 				continue;
 			}
+			// As the members route does: a closed person is given no `admin`.
+			if (person.closed && held.includes("admin"))
+				fail("banned_admin", person.id);
 			memberships.push({ ...change, previous: namesOf(here.role) });
 			written.push(link(here.id, true));
 		} else if (here) {
@@ -591,6 +640,8 @@ const importAll = Effect.fnUntraced(function* (
 			written.push(link(here.id, false));
 			continue;
 		} else {
+			if (person.closed && held.includes("admin"))
+				fail("banned_admin", person.id);
 			memberships.push(change);
 			// Its row's id is known once it is there.
 			written.push(link("", true));
@@ -692,6 +743,20 @@ const importAll = Effect.fnUntraced(function* (
 		out.add(id);
 		note(id, "password");
 		counts.passwords_replaced++;
+	}
+	for (const { link, at } of cleared) {
+		const here = userHere.get(link.local_id);
+		const [set] = yield* sql`
+			UPDATE account SET password = NULL, "updatedAt" = now()
+			WHERE id = ${here?.account} AND password IS NOT DISTINCT FROM ${here?.hash} RETURNING 1`;
+		if (!set) {
+			warnings.push({ warning: "password_kept", at, ext: link.ext });
+			continue;
+		}
+		written.push(link);
+		out.add(link.local_id);
+		note(link.local_id, "password");
+		counts.passwords_cleared++;
 	}
 	for (const id of bans) note(id, "banned");
 	counts.users_banned = bans.size;
