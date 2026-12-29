@@ -87,11 +87,22 @@ ${main}
 	);
 /** The sign-in page. `query` is the signed authorize request it resumes;
  * `stay` is how long "Stay signed in" lasts, null for no box. */
-const signInPage = (query: string, stay: number | null, status = 200) =>
+const signInPage = (
+	query: string,
+	stay: number | null,
+	status = 200,
+	alert = "",
+) =>
 	htmlPage(
 		"Sign in",
 		`<h1>Sign in to Stellarc</h1>
-${status === 401 ? '<p role="alert">Email or password is incorrect.</p>\n' : ""}<form method="post" action="/v1/sign-in">
+${
+	status === 401
+		? '<p role="alert">Email or password is incorrect.</p>\n'
+		: alert
+			? `<p role="alert">${escapeHtml(alert)}</p>\n`
+			: ""
+}<form method="post" action="/v1/sign-in">
 <input type="hidden" name="oauth_query" value="${escapeHtml(query)}">
 <p><label>Email <input type="email" name="email" autocomplete="username" required></label></p>
 <p><label>Password <input type="password" name="password" autocomplete="current-password" required></label></p>
@@ -394,8 +405,22 @@ export const area: Area = {
 			);
 			return response;
 		}
-		const page = async (query: string, status = 200) =>
-			signInPage(query, (await apps.settings()).stay_signed_in_seconds, status);
+		const page = async (query: string, status = 200, alert = "") =>
+			signInPage(
+				query,
+				(await apps.settings()).stay_signed_in_seconds,
+				status,
+				alert,
+			);
+		/** What a person reads of a 429 or a 409, as a page. A browser asks for one;
+		 * anything else, the checks included, gets the JSON. */
+		const said = (error: Refused) =>
+			String(
+				(error as { detail?: { message?: unknown } }).detail?.message ?? "",
+			) ||
+			(error.status === 409
+				? "The password changed meanwhile. Sign in again with the new one."
+				: "Too many tries at once. Wait a moment and try again.");
 		return [
 			{
 				method: "GET",
@@ -418,7 +443,11 @@ export const area: Area = {
 					context.page = (error) =>
 						error.reason === "invalid_credentials"
 							? page(query, 401)
-							: undefined;
+							: error.status === 429 || error.status === 409
+								? request.headers.get("accept")?.includes("text/html")
+									? page(query, error.status, said(error))
+									: undefined
+								: undefined;
 					await signedQuery(query);
 					// Never a reason to refuse: what is not plain text is replaced.
 					const device = (request.headers.get("user-agent") ?? "")

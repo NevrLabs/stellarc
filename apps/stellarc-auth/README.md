@@ -794,7 +794,7 @@ limit (*App sessions*).
 
 ## Passwords
 
-**A new password** has at least 15 characters, whoever chooses it and wherever: a first owner by their link, the
+**A new password** has at least 15 characters by default (12 at the least, as `password_min_length` is set), whoever chooses it and wherever: a first owner by their link, the
 platform's first owner, or somebody who changes theirs. Length is all that is asked: no digits or signs, and none expires. It is refused when
 
 - it has fewer characters than the setting, as people count them, or more than 128 (`password_too_short`, `password_too_long`),

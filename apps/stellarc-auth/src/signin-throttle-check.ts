@@ -119,6 +119,16 @@ await check(async () => {
 				{ device: "", failures: 10, streak: 10 },
 			]);
 			await refused(await enter("mira", right), "sign_in_rate_limited");
+			// A browser gets the page again, with the reason; anything else the JSON.
+			const again = await signIn(
+				{ email: mail("mira"), password: right, oauth_query },
+				{ origin, accept: "text/html" },
+			);
+			assert.equal(again.status, 429);
+			assert.match(
+				await again.text(),
+				/<form method="post" action="\/v1\/sign-in">/,
+			);
 			// It opens nothing, and has a limit of its own. Never a lock.
 			await set({ signin_max_streak: 10 });
 			for (let i = 0; i < 10; i++)
