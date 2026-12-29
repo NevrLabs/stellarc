@@ -324,7 +324,11 @@ if (import.meta.main) {
 			}).catch((error: unknown) => {
 				const { code } = (error ?? {}) as { code?: unknown };
 				if (typeof code !== "string") throw error;
-				console.error(`Database error ${code}`);
+				console.error(
+					/^ECONN|^ENOTFOUND|^08|^57P01/.test(code)
+						? `Could not reach the database (${code})`
+						: `Database error ${code}`,
+				);
 				process.exitCode = 1;
 			});
 			if (!process.exitCode)

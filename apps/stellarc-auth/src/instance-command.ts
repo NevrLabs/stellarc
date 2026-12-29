@@ -138,11 +138,8 @@ export async function restored({
 			// restored database before this one would say that nothing was lost.
 			const [last] = yield* sql<{ id: string; at: Date }>`
 				SELECT id::text, at FROM auth_audit
-				WHERE actor <> 'system:owner-command' ORDER BY auth_audit.id DESC LIMIT 1`;
-			if (!last)
-				throw new Error(
-					"This database has no audit row: not a backup of Stellarc Auth's",
-				);
+				WHERE actor <> 'system:owner-command' AND kind NOT LIKE '%.deny' ORDER BY auth_audit.id DESC LIMIT 1`;
+			// A new installation, or right after an import: no row to name.
 
 			const count = Effect.fnUntraced(function* (names: string[]) {
 				const found: Record<string, number> = {};
@@ -180,13 +177,18 @@ export async function restored({
 					by: who,
 					instance: id,
 					restores: restores + 1,
-					last_id: Number(last.id),
-					last_at: last.at.toISOString(),
+					last_id: last ? Number(last.id) : null,
+					last_at: last ? last.at.toISOString() : null,
 					differs,
 					ended,
 				},
 			);
-			return { lost_after: last.at, last_id: Number(last.id), ended, kept };
+			return {
+				lost_after: last?.at ?? null,
+				last_id: last ? Number(last.id) : null,
+				ended,
+				kept,
+			};
 		}),
 	);
 }
@@ -284,7 +286,7 @@ if (import.meta.main)
 				secret: setting("STELLARC_AUTH_SECRET"),
 			});
 			return [
-				`The newest row in the trail, not counting owner commands: ${lost_after.toISOString()} (audit row ${last_id}).`,
+				`The newest row in the trail, not counting owner commands and refusals: ${lost_after ? `${lost_after.toISOString()} (audit row ${last_id})` : "no row of the service; the backup is of a new installation, or of an import"}.`,
 				"Everything done after the backup is lost. The backup's own moment is the truth (pg_restore -l shows it),",
 				"and anything run on this database since the restore, a migration included, makes the loss start earlier.",
 				"Ended, by table and rows:",

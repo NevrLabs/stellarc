@@ -16,6 +16,7 @@ import {
 import { audit } from "./audit";
 import { known, page } from "./conventions";
 import { assertIndex, managed, SNAPSHOT, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 import { hasOwner, mayChangeRoles, nameList } from "./members";
 import { ownerOrAdmin, ownersLocks } from "./orgs";
 import { undefinedRoles } from "./roles";
@@ -313,6 +314,8 @@ const idOf = (token: string) =>
 
 /** The open invitation that a link is for, if whoever made it may still make it. */
 const invited = Effect.fnUntraced(function* (sql: Sql, id: string) {
+	// A restored database is closed to the invitation page too.
+	yield* instanceId(sql);
 	const [row] = yield* sql<{
 		id: string;
 		org: string;
