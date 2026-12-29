@@ -1,0 +1,202 @@
+import { Effect } from "effect";
+import {
+	type Area,
+	json,
+	Refused,
+	requirePlatformOwner,
+	typedReason,
+	type Who,
+} from "./area";
+import { audit } from "./audit";
+import { known, page } from "./conventions";
+import { managed, SNAPSHOT, type Sql } from "./db";
+import { ownerWithLocks } from "./orgs";
+
+/** Why sessions end, in the audit row as `why`. Never renamed or reused:
+ * - `platform_owner`: a platform owner ended them, at the routes below. */
+type Why = "platform_owner";
+
+/** Where a person is signed in, and ending that. */
+export const area: Area = {
+	// The table is Better Auth's (`issuer.ts`), and `app-sessions.ts` declares
+	// `session.end`.
+	restore: {},
+	// No route says in `about` which person: whoever is refused must not write what
+	// they typed in a path into the trail.
+	routes({ sql }) {
+		const sessions = sessionStore(sql);
+		return [
+			{
+				method: "GET",
+				path: "/v1/users/:user/sessions",
+				deny: "manage.deny",
+				caller: "person",
+				answer: async ({ who, params, query }) =>
+					json(await sessions.list(who, params.user, query)),
+			},
+			{
+				method: "POST",
+				path: "/v1/users/:user/sessions/:session/end",
+				deny: "manage.deny",
+				caller: "person",
+				answer: async ({ who, params, body }) =>
+					json(
+						await sessions.end(who, params.user, await body(), params.session),
+					),
+			},
+			{
+				method: "POST",
+				path: "/v1/users/:user/sessions/end",
+				deny: "manage.deny",
+				caller: "person",
+				answer: async ({ who, params, body }) =>
+					json(await sessions.end(who, params.user, await body())),
+			},
+		];
+	},
+};
+
+/** One page of the sessions a person has now, by id. Never the `token`: whoever has
+ * that is signed in as them. */
+export const listSessions = Effect.fnUntraced(function* (
+	sql: Sql,
+	userId: string,
+	{ after, rows, cut }: ReturnType<typeof page>,
+) {
+	const found = yield* sql<{
+		id: string;
+		created_at: Date;
+		until: Date;
+		device: string | null;
+		apps: string[];
+	}>`
+		SELECT s.id, s."createdAt" AS created_at, s."expiresAt" AS until, nullif(s."userAgent", '') AS device,
+			ARRAY(
+				SELECT DISTINCT a.app FROM auth_app_session h JOIN auth_app a USING (client_id)
+				WHERE h.session_id = s.id ORDER BY a.app
+			) AS apps
+		FROM session s
+		WHERE s."userId" = ${userId} AND s."expiresAt" > clock_timestamp() AND s.id COLLATE "C" > ${after}
+		ORDER BY s.id COLLATE "C" LIMIT ${rows}`;
+	const { shown, next } = cut(found, ({ id }) => id);
+	return {
+		sessions: shown.map(({ until, ...session }) => ({
+			...session,
+			expires_at: Math.floor(until.getTime() / 1000),
+		})),
+		next,
+	};
+});
+
+/** Ends sessions of one person, in the caller's transaction: all of them, all but
+ * the ones to `keep`, or `only` one. **The one way to do it**, but for an app's own
+ * sign-out and its limit (`app-sessions.ts`). The caller has asked whether they may.
+ *
+ * It writes the audit row, so it comes last. Nothing ended is no row, and
+ * `sessions: 0`: with `only`, that one is not there or is somebody else's.
+ *
+ * What hangs on a session goes with it (`ON DELETE CASCADE`). `renewals` takes the
+ * refresh tokens of outside apps too. They outlive an ordinary sign-out (ADR 0021
+ * §6), so only these pass it: ending all of somebody's sessions by a platform owner,
+ * "sign out everywhere else", deactivating or deleting a person, and a password or
+ * second factor that somebody else resets. Never the end of one session. */
+export const endSessions = Effect.fnUntraced(function* (
+	sql: Sql,
+	userId: string,
+	{
+		actor,
+		by,
+		why,
+		only,
+		keep = [],
+		renewals,
+		reason,
+	}: {
+		/** As `audit()` takes it. */
+		actor: string;
+		by: "self" | "admin" | "app" | "system";
+		why: Why;
+		/** What somebody typed. The database keeps it apart from the audit row. */
+		reason?: string;
+	} & (
+		| { only: string; keep?: undefined; renewals: false }
+		| { only?: undefined; keep?: readonly string[]; renewals: boolean }
+	),
+) {
+	// The lock that opening an app session takes too, so none is opened on a session
+	// that is going away. In one order, or two ends could wait for each other.
+	const held = (yield* sql<{ id: string }>`
+		SELECT id FROM session
+		WHERE "userId" = ${userId} AND "expiresAt" > clock_timestamp()
+			AND id <> ALL(${keep}::text[]) AND id = coalesce(${only ?? null}::text, id)
+		ORDER BY id FOR UPDATE`).map(({ id }) => id);
+	// After the wait: one may have been opened meanwhile.
+	const apps = (yield* sql<{ app: string }>`
+		SELECT DISTINCT a.app FROM auth_app_session s JOIN auth_app a USING (client_id)
+		WHERE s.session_id = ANY(${held}::text[]) ORDER BY a.app`).map(
+		({ app }) => app,
+	);
+	yield* sql`DELETE FROM session WHERE id = ANY(${held}::text[])`;
+	// By person: one whose session went away before no longer names any.
+	const renewed = renewals
+		? yield* sql`
+			DELETE FROM "oauthRefreshToken"
+			WHERE "userId" = ${userId} AND ("sessionId" IS NULL OR "sessionId" <> ALL(${keep}::text[]))
+			RETURNING 1`
+		: [];
+	const ended = { sessions: held.length, renewals: renewed.length, apps };
+	if (ended.sessions || ended.renewals)
+		yield* audit(sql, actor, "session.end", `user:${userId}`, {
+			by,
+			why,
+			...ended,
+			...(reason !== undefined && { reason }),
+		});
+	return ended;
+});
+
+const existingUser = Effect.fnUntraced(function* (sql: Sql, user: string) {
+	const [row] = yield* sql`SELECT 1 FROM "user" WHERE id = ${user}`;
+	if (!row) throw new Refused(404, "unknown_user");
+	return user;
+});
+
+/** For platform owners alone: one sign-in is for all of a person's orgs, so an org's
+ * admins remove the member instead. */
+const sessionStore = (sql: Sql) => ({
+	list: (who: Who, user: string, query: URLSearchParams) =>
+		managed(
+			sql,
+			Effect.gen(function* () {
+				yield* requirePlatformOwner(sql, who);
+				const asked = page(query);
+				return yield* listSessions(sql, yield* existingUser(sql, user), asked);
+			}),
+			SNAPSHOT,
+		),
+
+	/** All of them, or the one that is named. */
+	end: (who: Who, user: string, body: Record<string, unknown>, only?: string) =>
+		managed(
+			sql,
+			Effect.gen(function* () {
+				const owner = yield* ownerWithLocks(sql, who);
+				const reason = typedReason(known(body, ["reason"]).reason);
+				// Their own sign-out is another thing, on a page of their own.
+				if (user === owner) throw new Refused(409, "use_account");
+				const userId = yield* existingUser(sql, user);
+				const { sessions, renewals } = yield* endSessions(sql, userId, {
+					actor: `user:${owner}`,
+					by: "admin",
+					why: "platform_owner",
+					reason,
+					...(only === undefined
+						? { renewals: true }
+						: { only, renewals: false }),
+				});
+				if (only !== undefined && !sessions)
+					throw new Refused(404, "unknown_session");
+				return { sessions, renewals };
+			}),
+		),
+});

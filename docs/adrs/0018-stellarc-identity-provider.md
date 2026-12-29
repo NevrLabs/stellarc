@@ -114,7 +114,7 @@ Auth organizations). A token may name one of them and carries no permissions
 **Two kinds of table.** Better Auth owns its tables (`user`, `session`,
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
-`auth_role`, `auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`), written as plain SQL DDL and
+`auth_role`, `auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`, `auth_audit_private`), written as plain SQL DDL and
 plain SQL queries through Effect's client ([platform.ts][platform],
 [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles]).
 
@@ -137,8 +137,8 @@ connection. It refuses a role that:
   (`current_schemas(false)`);
 - can update, delete, truncate or trigger `auth_audit`, or update any column
   of it. It may insert who, what kind, about what and the details; the database
-  chooses the number and the time, from `auth_audit_head`, on which the role
-  has no right at all;
+  chooses the number and the time, from `auth_audit_head`, and keeps a typed
+  reason apart, in `auth_audit_private`. The role has no right at all on either;
 - can write `auth_migration`, the record of the steps, or any column of it;
 - can do anything but read `auth_platform` or `jwks`, on a column or through
   `PUBLIC` too.
@@ -168,6 +168,7 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
 | Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
+| End somebody's sign-ins | A platform owner, never their own: `POST /v1/users/:user/sessions/end`, or `/v1/users/:user/sessions/:session/end` for one | The sessions and all that hangs on them are deleted, with an audit row and, apart from it, the reason they typed ([ADR 0021](0021-browser-sign-in.md) §4). |
 
 Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
 [roles.ts][roles], [members.ts][members], [README][auth-readme]):
@@ -263,8 +264,9 @@ stays usable while the issuer is down, within the same bound; the proposed
 issuer pin (*Open*) adds a second cap on that reuse. The Gateway's
 admission lock makes its own write atomic; it does not make a decision atomic
 with later changes at the issuer. An App signs a person out with
-`POST /v1/sessions/end` ([ADR 0021](0021-browser-sign-in.md) §4); there is no
-sign-out route for a browser at the issuer.
+`POST /v1/sessions/end`, and a platform owner ends somebody else's sign-ins
+([ADR 0021](0021-browser-sign-in.md) §4); there is no sign-out route for a browser at
+the issuer.
 
 These are analogues of ADR 0015's frame and backend tokens (§6), not an
 implementation. A frame token names one org and is logged as the App acting for

@@ -17,7 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/refusals.ts` | The one place that records a 401 or 403: writes the first of a kind and counts the same ones after it (*Audit trail*) |
@@ -151,13 +151,16 @@ the second question and the commit still gets that one change: it counts as made
    each other, but do for whoever changes the platform org itself,
 2. the org that is changed (`lockOrg`). For the platform org that is the lock of 1, taken
    once and alone: two that shared it first would wait for each other,
-3. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
+3. a person's sessions, by id: whoever ends some (`endSessions`), and an app that opens or
+   ends an app session on one. A reason that is kept about a person also looks at their
+   `"user"` row, after 8: whoever deletes a person ends their sessions first,
+4. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
    permissions. Opening an app session does not wait for that,
-4. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
+5. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
    deletes one,
-5. an agent's row,
-6. the address of a new account: whoever makes one for the same address waits,
-7. the audit row.
+6. an agent's row,
+7. the address of a new account: whoever makes one for the same address waits,
+8. the audit row.
 
 A turn of `managed` comes before all of them, and whoever holds a lock never waits for
 one. Leave out what you do not need, and never go back. Whoever waits for one longer
@@ -201,7 +204,8 @@ that both add a step conflict on that line, which is wanted: the second goes las
    index. A `SECURITY DEFINER` function sets its `search_path`. A trigger has the name
    of its function, which begins with the table's (`auth_agent_final` on `auth_agent`),
    and no `WHEN`, and no other trigger uses that function: any other is refused as a
-   stranger's.
+   stranger's. Two for the same event run in the order of their names:
+   `auth_audit_withhold` needs the number that `auth_audit_stamp` gave the row.
 6. No `COMMIT`, and nothing that cannot run in a transaction: PostgreSQL refuses it
    and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`. A table that no area names
@@ -264,6 +268,7 @@ put the rows in, `migrate()`, look at them.
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
+| `auth_audit_private` | What was typed or brought along about a person, beside its audit row: `reason`, `address`, `device`. Gone with the person. The runtime role has no right on it (*Audit trail*) |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The roles an agent holds in its org (never `owner`) |
 
@@ -382,6 +387,16 @@ the step `audit-sign-ins` have none.
   repeatable-read transaction that writes one fails with 40001 whenever another audit
   row was committed since it began: take a lock and stay in the usual isolation, or
   begin again.
+- **What can't stay for ever is beside the row.** Whoever records a change may put a
+  `reason` that somebody typed, an `address` and a `device` in the details. A trigger takes
+  the three out of every new row, whoever writes it, and keeps them in `auth_audit_private`,
+  with the row's number and the person it is about when the subject is one. Both are
+  committed or neither. When a person is deleted, however that is done, what is kept about
+  them goes and nobody else's, and every audit row stays. In a `.deny`, `reason` is a code
+  of this service and stays in the row. No route reads the table yet, and the runtime role
+  can neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
+  A restored backup brings back what was deleted since it was made. Only `session.end` has a
+  `reason` so far, and nothing has an `address` or a `device`.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. One id is a hash: an
   invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
@@ -543,6 +558,9 @@ admin routes.
 | `PATCH /v1/orgs/:org/members/:user/roles` | owner or admin of the org: `{ add?: [], remove?: [] }` → `{ org, user, roles, previous }` (*Members*) |
 | `DELETE /v1/orgs/:org/members/:user` | owner or admin of the org → `{ removed }` |
 | `POST /v1/orgs/:org/leave` | any member, for themselves → `{ left }` |
+| `GET /v1/users/:user/sessions?limit=&after=` | platform owner → `{ sessions: [{ id, created_at, expires_at, device, apps }], next }`, by id, in pages as `GET /v1/apps` (*Sessions*) |
+| `POST /v1/users/:user/sessions/:session/end` | platform owner: `{ reason }` → `{ sessions: 1, renewals: 0 }` |
+| `POST /v1/users/:user/sessions/end` | platform owner: `{ reason }` → `{ sessions, renewals }` |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at, instance }` |
 | `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at, instance }` |
 | `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out, instance }` |
@@ -564,8 +582,8 @@ require a matching `Origin` header; `null` or none is refused. Responses send
 `referrer-policy: same-origin`: under `no-referrer` a browser posts a
 same-origin form with `Origin: null`.
 
-Sign-in passes only `email`, `password` and the signed `oauth_query` to
-Better Auth, and `stay` decides between the two set lengths; the session row
+Sign-in passes only `email`, `password`, the signed `oauth_query` and the browser's
+`User-Agent` to Better Auth, and `stay` decides between the two set lengths; the session row
 and the cookie get the same one. Success answers 303
 to where the authorize request resumes (the app's callback with a code;
 provisioned apps skip consent) and sets the session cookie; Better Auth's
@@ -657,6 +675,40 @@ need:
 - Each of Better Auth's queries, the shared read of the keys included, ends after 4
   seconds without an answer. A connection that died silently is replaced within about a
   minute. The issuer's own queries have no such limit when the network is gone.
+
+## Sessions
+
+A session is a person signed in here with one browser. A platform owner sees somebody's
+sessions and ends one or all of them. An org's owners and admins can't: one sign-in is for
+all of a person's orgs, so they remove the member instead (*Members*). `endSessions` in
+`src/sessions.ts` is the one way to end a session, but for an app's own sign-out and its
+limit (*App sessions*).
+
+- **The list** has the sessions that are not over: when each was made and ends, the apps that
+  hold an app session on it, and the `device`: what the browser calls itself, as it was at
+  sign-in, up to 512 bytes, and `null` for sessions from before it was stored. Anybody can
+  send any name, so it proves nothing. The address is not stored, and no answer has the
+  session's token.
+- **Ending one** ends its app sessions with it, as signing out of the browser does. Tokens of
+  outside apps that renew themselves stay ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §6).
+- **Ending all** also takes those, whatever session they come from (`renewals`). What the
+  person agreed to for an app stays. Nothing left to end is 200 with zeros, and no audit row.
+- **It counts at the next decision,** and an app reuses an answer for up to a minute. A code
+  that was not exchanged yet is worth nothing. A token from before still passes a check of its
+  signature alone until it expires, 5 minutes unless set otherwise.
+- **It keeps nobody out.** Whoever knows the password signs in again, and a sign-in that
+  completes while all are being ended stays: look at the list again. Only a ban keeps
+  somebody out, and that has no route yet.
+- **The reason** is 1 to 200 characters without a line break. It is about that person, and is
+  kept beside the audit row, `session.end`, until the person is deleted (*Audit trail*). The row
+  has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
+
+| Answer | When |
+|---|---|
+| 403 `platform_owner_required` | Before anything else is looked at |
+| 400 `invalid_reason` | None, only spaces, more than 200 characters, or some that can't be seen |
+| 409 `use_account` | It is their own account. There is no page to sign out on yet |
+| 404 `unknown_user`, `unknown_session` | There is nobody with that id, or the person has no such session now. One of somebody else's gets the same answer |
 
 ## App sessions
 
@@ -1157,7 +1209,7 @@ A database made before there was a record of steps is refused
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
-suspending or deleting an org, sign-out without an app, refresh tokens and standard sign-out for outside
+suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
 apps, an account for a new person who is no org's first owner, account recovery, MFA and
 passkeys. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection

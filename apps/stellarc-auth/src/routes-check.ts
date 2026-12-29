@@ -100,6 +100,10 @@ const changes: Record<
 	},
 	"DELETE /v1/orgs/:org/invitations/:hash": {},
 	"POST /v1/orgs/:org/leave": {},
+	"POST /v1/users/:user/sessions/:session/end": {
+		body: { reason: "a lost laptop" },
+	},
+	"POST /v1/users/:user/sessions/end": { body: { reason: "a lost laptop" } },
 };
 /** Where a platform owner asks for it, when not in acme: they give a first owner
  * only to an org that has none. */
@@ -120,6 +124,7 @@ const wrongFields = [
 	"app_sessions",
 	"add",
 	"email",
+	"reason",
 ];
 const wrongQueries = ["?limit=0", "?after=!", "?audience=x"];
 
@@ -136,6 +141,7 @@ const madeUp: Record<string, string> = {
 	agent: `agent_${"0".repeat(32)}`,
 	role: "no-such-role",
 	user: "no-such-user",
+	session: "no-such-session",
 	domain: "no-such.example",
 	hash: "0".repeat(64),
 };
@@ -173,6 +179,7 @@ await check(async () => {
 	};
 	there.hash = await invitation(1);
 	madeUp.hash = "f".repeat(64);
+	there.session = (await who("alice")).sid;
 	const bobCookie = await cookie("bob");
 	// She runs acme. A platform owner has no part in it.
 	await create(bootstrap, "user", {
@@ -496,11 +503,16 @@ await check(async () => {
 		const hash = route.path.includes("/:hash")
 			? await invitation(100 + spare++)
 			: "";
+		// Ended by the change before.
+		const session = route.path.startsWith("/v1/users/:user/sessions")
+			? (await who(there.user)).sid
+			: "";
 		const path = route.path.replace(
 			/:([a-z]+)/g,
 			(_, name) =>
 				(name === "agent" && made) ||
 				(name === "hash" && hash) ||
+				(name === "session" && session) ||
 				(name === "org" && org) ||
 				(names[name] ?? there[name]),
 		);
