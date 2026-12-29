@@ -105,7 +105,8 @@ type Kept =
 	| "token"
 	| "cookie"
 	| "key"
-	| "code";
+	| "code"
+	| "reason";
 export const handedOut = new Map<string, Kept>();
 /** Shorter ones are nobody's credential, and are found in anything. */
 const handOut = (kind: Kept, value: unknown) => {
@@ -125,6 +126,8 @@ const FIELDS: Record<string, Kept> = {
 	session: "key",
 	code: "code",
 	code_verifier: "code",
+	// What somebody typed; an answer has no such field.
+	reason: "reason",
 };
 const handOutFields = (fields: Iterable<[string, unknown]>) => {
 	for (const [field, value] of fields) {
@@ -311,10 +314,11 @@ export async function auditFaults(db = owner) {
 	// statements, and a row keeps the number of the one that wrote it. A step may
 	// rewrite old audit rows before it is itself written down, and before the
 	// installation gets its id. So an id written after that migration's own row is
-	// not seen here; nothing else runs beside it.
+	// not seen here; nothing else runs beside it. `auth_audit_private` is written by the
+	// audit row's own trigger.
 	for (const { name } of await db`
 		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
-			AND relname NOT IN ('auth_audit', 'auth_audit_head', 'auth_migration') ORDER BY 1`)
+			AND relname NOT IN ('auth_audit', 'auth_audit_head', 'auth_audit_private', 'auth_migration') ORDER BY 1`)
 		for (const { kind } of await db`
 			SELECT DISTINCT a.kind FROM auth_audit a JOIN ${db.unsafe(name)} t ON t.xmin = a.xmin
 			WHERE t.cmin::text::bigint > a.cmin::text::bigint

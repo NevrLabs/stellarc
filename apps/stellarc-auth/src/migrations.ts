@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
+import auditPrivate from "../migrations/audit-private.sql" with {
+	type: "text",
+};
 import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import signIns from "../migrations/audit-sign-ins.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
@@ -47,6 +50,8 @@ export const steps: readonly Step[] = [
 	{ id: "catalog", old_code_ok: false, sql: catalog },
 	// An older build signs people in as before, and the database writes it down.
 	{ id: "audit-sign-ins", old_code_ok: true, sql: signIns },
+	// An older build writes no such field but the code of a refusal, which stays.
+	{ id: "audit-private", old_code_ok: true, sql: auditPrivate },
 ];
 
 const checksum = (step: Step) =>

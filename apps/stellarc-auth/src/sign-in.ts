@@ -18,6 +18,8 @@ const MAX_SIGNIN_ACTIVE = 4;
 /** Better Auth's own limit. */
 const MAX_PASSWORD = 128;
 const MIN_PASSWORD = 12;
+/** What is kept of a browser's name for itself, in bytes. */
+const MAX_DEVICE = 512;
 /** What is wrong with a password that somebody chooses, or nothing. One rule for
  * the owner CLI and an invitation's page. */
 export function badPassword(password: string) {
@@ -237,11 +239,13 @@ export const area: Area = {
 		 * never forwarded: the browser gets the session cookie and a redirect to
 		 * the authorize result. Malformed input never reaches it; the concurrency
 		 * cap and the per-email window are checked before the password hash,
-		 * which runs here, in the request, outside any transaction. */
+		 * which runs here, in the request, outside any transaction. `device` is
+		 * kept with the session, for the list of where somebody is signed in. */
 		async function signIn(
 			form: URLSearchParams,
 			query: string,
 			context: Context,
+			device: string,
 		) {
 			const email = signInEmail(form.get("email") ?? "");
 			const password = form.get("password") ?? "";
@@ -255,7 +259,10 @@ export const area: Area = {
 					.run(chosen, () =>
 						issuer.auth.api.signInEmail({
 							body,
-							headers: new Headers({ accept: "application/json" }),
+							headers: new Headers({
+								accept: "application/json",
+								"user-agent": device,
+							}),
 							asResponse: true,
 						}),
 					)
@@ -310,7 +317,7 @@ export const area: Area = {
 				path: "/v1/sign-in",
 				deny: "signin.deny",
 				caller: "browser",
-				async answer({ context, form }) {
+				async answer({ context, form, request }) {
 					const fields = await form();
 					const query = fields.get("oauth_query") ?? "";
 					if (!query) throw new Refused(400, "oauth_query_required");
@@ -320,7 +327,11 @@ export const area: Area = {
 							? page(query, 401)
 							: undefined;
 					await signedQuery(query);
-					return await signIn(fields, query, context).catch(
+					// Never a reason to refuse: what is not plain text is replaced.
+					const device = (request.headers.get("user-agent") ?? "")
+						.replace(/[^\x20-\x7e]/g, "?")
+						.slice(0, MAX_DEVICE);
+					return await signIn(fields, query, context, device).catch(
 						async (error: unknown) => {
 							// Only what is recorded is worth a question.
 							if (error instanceof Refused && error.status !== 429)

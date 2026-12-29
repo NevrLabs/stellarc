@@ -24,7 +24,10 @@ export const area: Area = {
 	},
 	events: {
 		"session.open": { says: "An app opened a session", to: "platform" },
-		"session.end": { says: "Someone signed out of an app", to: "platform" },
+		"session.end": {
+			says: "Someone was signed out: of an app by the app, or of some or all browsers",
+			to: "platform",
+		},
 		"session.limit": {
 			says: "An app had too many sessions, so the oldest or all of them ended",
 			to: "platform",
@@ -172,6 +175,7 @@ function appSessions(sql: Sql) {
 							throw new Refused(403, "session_limit");
 						ended = dropped ? "app" : "all";
 					}
+					// Its own limit. Whoever else ends a session: `endSessions` (`sessions.ts`).
 					yield* ended === "all"
 						? sql`DELETE FROM session WHERE id = ${token.sid}`
 						: sql`
@@ -211,6 +215,8 @@ function appSessions(sql: Sql) {
 						throw new Refused(403, "session_client_mismatch");
 					// As open does, so it never counts a key that is going away.
 					yield* sql`SELECT 1 FROM session WHERE id = ${row.session_id} FOR UPDATE`;
+					// An app's own sign-out. Whoever else ends a session: `endSessions`
+					// (`sessions.ts`).
 					const gone =
 						row.sign_out === "app"
 							? yield* sql`DELETE FROM auth_app_session WHERE key_hash = ${keyHash} RETURNING 1`

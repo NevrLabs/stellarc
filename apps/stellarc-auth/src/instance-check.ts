@@ -240,7 +240,7 @@ await check(async () => {
 			}
 			assert.deepEqual(
 				[...after.keys()].filter((table) => !rows.has(table)).sort(),
-				["auth_instance", "auth_role"],
+				["auth_audit_private", "auth_instance", "auth_role"],
 			);
 			assert.deepEqual(await created(), [
 				{

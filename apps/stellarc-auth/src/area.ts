@@ -206,14 +206,25 @@ export const roles = (value: unknown) =>
  * nothing that Unicode says is not shown (DI; what turns the text around is in
  * it), no half of a character, and no space at either end. Two joiners and the mark that
  * makes an emoji one stay: some scripts and emoji are not written without. */
-const NAME =
-	/^(?=.*[\p{L}\p{N}\p{P}\p{S}])(?!\s)(?:[^\p{Cc}\p{Cs}\p{DI}\p{Zl}\p{Zp}]|\u200C|\u200D|\uFE0F){1,64}(?<!\s)$/u;
+const SHOWN =
+	/^(?=.*[\p{L}\p{N}\p{P}\p{S}])(?!\s)(?:[^\p{Cc}\p{Cs}\p{DI}\p{Zl}\p{Zp}]|\u200C|\u200D|\uFE0F)+(?<!\s)$/u;
+const isShown = (value: string, most: number) =>
+	[...value].length <= most && SHOWN.test(value);
 /** The name of an org or a role, or a refusal. It is for people: names need not
  * differ, and nothing is decided by one. */
 export function displayName(value: unknown): string {
-	if (typeof value !== "string" || !NAME.test(value))
+	if (typeof value !== "string" || !isShown(value, 64))
 		throw new Refused(400, "invalid_name");
 	return value;
+}
+const MAX_REASON = 200;
+/** Why somebody did something to somebody else, as they typed it, or a refusal. It
+ * goes in an audit row under `private`, and from there to `auth_audit_private`. */
+export function typedReason(value: unknown): string {
+	const reason = typeof value === "string" ? value.trim() : "";
+	if (!isShown(reason, MAX_REASON))
+		throw new Refused(400, "invalid_reason", { max: MAX_REASON });
+	return reason;
 }
 
 export function permissions(value: unknown): string[] {
