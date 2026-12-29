@@ -671,6 +671,19 @@ try {
 					await copy.restored();
 					await copy.migrate();
 					await starts(copy);
+					// A migration's own row is not the backup's last one (README: a backup
+					// from before the seal step is migrated first, then opened).
+					const [{ id: newest }] = await copy.db`
+						SELECT id::int FROM auth_audit WHERE actor <> 'system:owner-command' ORDER BY id DESC LIMIT 1`;
+					const [{ id: latest }] =
+						await copy.db`SELECT max(id)::int AS id FROM auth_audit`;
+					assert.ok(
+						latest > newest,
+						"a migration wrote after the backup's last row",
+					);
+					await copy.db`UPDATE auth_instance SET sealed_table=0`;
+					// The receipt names the backup's last row, not the migration's.
+					assert.equal((await copy.restored()).last_id, newest);
 					// What an area says in SQL is done, and its rows stay.
 					await copy.db`INSERT INTO later VALUES (1), (2)`;
 					await copy.db`UPDATE auth_instance SET sealed_table=0`;
@@ -729,7 +742,7 @@ try {
 						scope: "apps:register",
 					}).toString(),
 				});
-				assert.ok(answer.status >= 500, String(answer.status));
+				assert.equal(answer.status, 503, "as a decision's, not a bare 500");
 				await refused(real, real.restored, /service_running/);
 				await live().dispose();
 				await isClosed(real);

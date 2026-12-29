@@ -923,8 +923,11 @@ async function journey() {
 		tool("pg_restore", ...args, "-d", dsn("owner", "auth"), dump);
 
 		const closed = runAuth("auth-closed");
+		// Bounded: a build that starts after all would run until the job's end.
+		const ended = await Promise.race([closed.exited, Bun.sleep(20_000).then(() => 0)]);
+		if (ended === 0) closed.kill();
 		assert.equal(
-			await closed.exited,
+			ended,
 			1,
 			"it does not start on a restored backup",
 		);
