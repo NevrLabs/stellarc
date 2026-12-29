@@ -395,8 +395,8 @@ the step `audit-sign-ins` have none.
   so is a `private` that is not an object. Both are committed or neither. When a person's
   `"user"` row is deleted, what is kept about them goes and nobody else's, and every audit
   row stays. A deletion that blanks the row instead leaves them: it has to erase them itself.
-  The start is refused with a rule on the table, with a table that is not logged, or without
-  its key. Beside `private`, a `reason` is a code of this service, of a refusal or a
+  The start is refused with a rule or a trigger on the table, with a third trigger on
+  `auth_audit`, with a table that is not logged, or without its key. Beside `private`, a `reason` is a code of this service, of a refusal or a
   diagnosis, and stays in the row. No route reads the table yet, and the runtime role can
   neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
   A restored backup brings back what was deleted since it was made. Only `session.end` by a

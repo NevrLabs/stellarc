@@ -62,8 +62,11 @@ export const area: Area = {
 						AND c.conname = 'auth_audit_actor' AND c.convalidated AND c.contype = 'c'
 						AND pg_get_expr(c.conbin, c.conrelid) = $expr$(actor ~ '^(anonymous|(user|client|agent|service|directory|system):.+)$'::text)$expr$
 				)
+				-- And no third one, whatever it did: nobody would see it.
+				AND (SELECT count(*) FROM pg_trigger WHERE tgrelid = to_regclass('auth_audit') AND NOT tgisinternal) = 2
 				-- Nobody may throw a private row away on the way in, and it must survive a crash.
 				AND NOT EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = to_regclass('auth_audit_private'))
+				AND NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('auth_audit_private') AND NOT tgisinternal)
 				AND (SELECT relpersistence FROM pg_class WHERE oid = to_regclass('auth_audit_private')) = 'p'
 			AS ready`);
 		if (!audit?.ready) throw unready("audit");

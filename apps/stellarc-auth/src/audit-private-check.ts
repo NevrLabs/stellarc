@@ -304,6 +304,22 @@ await check(async () => {
 					"ALTER TABLE auth_audit_private SET UNLOGGED",
 					"ALTER TABLE auth_audit_private SET LOGGED",
 				],
+				[
+					`CREATE FUNCTION auth_audit_private_thrown() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN RETURN NULL; END $$;
+						REVOKE EXECUTE ON FUNCTION auth_audit_private_thrown() FROM PUBLIC;
+						CREATE TRIGGER auth_audit_private_thrown BEFORE INSERT ON auth_audit_private FOR EACH ROW EXECUTE FUNCTION auth_audit_private_thrown();
+						ALTER TABLE auth_audit_private ENABLE ALWAYS TRIGGER auth_audit_private_thrown`,
+					"DROP TRIGGER auth_audit_private_thrown ON auth_audit_private; DROP FUNCTION auth_audit_private_thrown()",
+				],
+				[
+					`CREATE FUNCTION auth_audit_thrown() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN RETURN NULL; END $$;
+						REVOKE EXECUTE ON FUNCTION auth_audit_thrown() FROM PUBLIC;
+						CREATE TRIGGER auth_audit_thrown BEFORE INSERT ON auth_audit FOR EACH ROW EXECUTE FUNCTION auth_audit_thrown();
+						ALTER TABLE auth_audit ENABLE ALWAYS TRIGGER auth_audit_thrown`,
+					"DROP TRIGGER auth_audit_thrown ON auth_audit; DROP FUNCTION auth_audit_thrown()",
+				],
 				...constraints,
 			] as [string, string, RegExp?][]) {
 				await owner.unsafe(change);
