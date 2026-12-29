@@ -100,10 +100,17 @@ export const managed = <A, E>(
 					duration: TURN_WAIT,
 					orElse: () => Effect.fail(full()),
 				}),
-				// The seal, before any work: a restored database is closed to every
-				// route that changes something, whoever asks, a platform owner too.
-				Effect.andThen(instanceId(sql)),
-				Effect.andThen(whole(sql, work, begin)),
+				// The seal as the transaction's first statement, before any work: a
+				// restored database is closed to every route that changes something,
+				// whoever asks, a platform owner too, and a restore cannot slip in
+				// between the read and the write.
+				Effect.andThen(
+					whole(
+						sql,
+						Effect.andThen(instanceId(sql), () => work),
+						begin,
+					),
+				),
 			),
 		),
 	);
