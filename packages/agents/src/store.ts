@@ -231,6 +231,142 @@ const newId = (prefix: string) =>
 export const hashToken = (token: string) =>
 	createHash("sha256").update(token).digest("hex");
 
+// ── bounded listing (NEVR-1386) ─────────────────────────────────────────────
+
+/** THE BOUNDED-LISTING LAW (NEVR-1386; precedent: Paseo's one-day
+ * bounded-agent-queries trilogy #15535/#15544/#15554, merged 2026-12-29):
+ * an org-wide read behind a list route never maps a whole org into one
+ * response. Every org-wide list read here returns a bounded page — page
+ * default and max both 200, matching listTasks' LIMIT 200 — with a keyset
+ * cursor over the stable (created_at, id) sort key and the org's live
+ * count beside the page; the only other org-wide reads on these tables are
+ * the count aggregates, which return one row by construction.
+ * tests/bun/bounded-listing-gate.test.ts keeps the law (the Paseo 3/3
+ * pattern: the guardrail is permanent, not a one-off cleanup). */
+export const LIST_PAGE_SIZE = 200;
+
+/** Pagination request for the three org-wide operator list reads
+ * (NEVR-1386): `limit` absent = LIST_PAGE_SIZE, above it clamps to it,
+ * below 1 (or non-integer) rejects; `cursor` is the opaque `nextCursor`
+ * from a prior page. */
+export interface ListQuery {
+	readonly limit?: number;
+	readonly cursor?: string;
+}
+
+/** A bounded page as the three operator list routes serve it (NEVR-1386):
+ * at most `limit` rows in the stable (created_at, id) order, the org's
+ * total live `count` beside the page, and `hasMore`/`nextCursor` a client
+ * can follow to exhaustion — `nextCursor` is null on the last page. */
+export interface ListPage<T> {
+	readonly rows: readonly T[];
+	readonly count: number;
+	readonly hasMore: boolean;
+	readonly nextCursor: string | null;
+}
+
+/** Keyset cursor codec over the stable (created_at, id) sort key: opaque
+ * on the wire (base64url of [pg-text, id]), decoded only here. created_at
+ * travels as Postgres' own text rendering — full microsecond precision: a
+ * Date is millisecond-truncated, and a lossy cursor would re-emit the
+ * boundary row on the next page (a duplicate). Keyset never needs the
+ * cursor row to still exist — a stale cursor just pages on. */
+const CURSOR_AT =
+	/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}(:?\d{2})?)$/;
+
+const encodeCursor = (createdAt: string, id: string): string =>
+	Buffer.from(JSON.stringify([createdAt, id]), "utf8").toString("base64url");
+
+const decodeCursor = (
+	cursor: string,
+): { createdAt: string; id: string } | undefined => {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+	} catch {
+		return undefined;
+	}
+	if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+	const [createdAt, id] = parsed;
+	if (
+		typeof createdAt !== "string" ||
+		typeof id !== "string" ||
+		!CURSOR_AT.test(createdAt) ||
+		id.length === 0 ||
+		id.length > 128
+	)
+		return undefined;
+	return { createdAt, id };
+};
+
+/** Resolve a ListQuery into the SQL page arguments (NEVR-1386): limit
+ * clamped to [1, LIST_PAGE_SIZE] — absent or above the max becomes the
+ * max, below 1 or non-integer rejects — and the cursor decoded, a
+ * malformed one rejecting (a cursor is a plane-issued token, not free
+ * text). */
+const pageArgs = (
+	query: ListQuery,
+): Effect.Effect<
+	{ limit: number; cursor?: { createdAt: string; id: string } },
+	BadRequest
+> =>
+	Effect.gen(function* () {
+		const limit =
+			query.limit === undefined || query.limit > LIST_PAGE_SIZE
+				? LIST_PAGE_SIZE
+				: query.limit;
+		if (!Number.isInteger(limit) || limit < 1)
+			return yield* Effect.fail(
+				new BadRequest({
+					message: `limit must be an integer between 1 and ${LIST_PAGE_SIZE}`,
+				}),
+			);
+		const cursor =
+			query.cursor === undefined ? undefined : decodeCursor(query.cursor);
+		if (query.cursor !== undefined && cursor === undefined)
+			return yield* Effect.fail(new BadRequest({ message: "Invalid cursor" }));
+		return { limit, cursor };
+	});
+
+/** The keyset predicate appended to a page fetch: rows strictly after the
+ * cursor on the (created_at, id) sort key — the same order the page is
+ * served in, so following the cursor to exhaustion yields exactly the
+ * full set: no duplicates, no gaps. Absent cursor → empty fragment (the
+ * first page). */
+const afterCursor = (
+	sql: Sql,
+	cursor: { createdAt: string; id: string } | undefined,
+) =>
+	cursor === undefined
+		? sql``
+		: sql` AND (created_at, id) > (${cursor.createdAt}::timestamptz, ${cursor.id}::text)`;
+
+/** Fold one page fetch into the page envelope: the fetch reads `limit` + 1
+ * rows — the extra row is dropped, it only signals `hasMore` — and
+ * `nextCursor` is the keyset position of the last kept row (__keyset_at,
+ * the created_at's exact Postgres text, selected by the page queries). */
+const pageOf = <T>(
+	rows: readonly Row[],
+	limit: number,
+	count: number,
+	map: (r: Row) => T,
+): ListPage<T> => {
+	const kept = rows.slice(0, limit);
+	const hasMore = rows.length > limit;
+	const last = kept[kept.length - 1] as
+		| { __keyset_at?: unknown; id: string }
+		| undefined;
+	return {
+		rows: kept.map(map),
+		count,
+		hasMore,
+		nextCursor:
+			hasMore && last !== undefined && typeof last.__keyset_at === "string"
+				? encodeCursor(last.__keyset_at, last.id)
+				: null,
+	};
+};
+
 /** Append events to the org log inside the caller's transaction (D10). An
  * event may carry its own `actor` when the attributed principal differs from
  * the authenticated reporter (D12: the agent acts, the node reports).
@@ -950,15 +1086,23 @@ export class AgentStore {
 		});
 	}
 
-	listNodes(org: string) {
-		return Effect.tryPromise(
-			() =>
-				this
-					.sql`SELECT * FROM agent_node WHERE org=${org} AND revoked_at IS NULL ORDER BY created_at`,
-		).pipe(
-			Effect.map((rows) => rows.map(node)),
-			Effect.withSpan("Agents.listNodes"),
-		);
+	/** Bounded page of this org's live nodes (NEVR-1386): keyset cursor over
+	 * (created_at, id), the live count beside the page. */
+	listNodes(org: string, query: ListQuery = {}) {
+		const sql = this.sql;
+		return Effect.gen(function* () {
+			const args = yield* pageArgs(query);
+			return yield* Effect.tryPromise(async () => {
+				const [totals, rows] = await Promise.all([
+					sql`SELECT count(*)::int AS count FROM agent_node WHERE org=${org} AND revoked_at IS NULL`,
+					sql`SELECT *, created_at::text AS __keyset_at FROM agent_node
+							WHERE org=${org} AND revoked_at IS NULL${afterCursor(sql, args.cursor)}
+							ORDER BY created_at, id
+							LIMIT ${args.limit + 1}`,
+				]);
+				return pageOf(rows, args.limit, totals[0]?.count ?? 0, node);
+			});
+		}).pipe(Effect.withSpan("Agents.listNodes"));
 	}
 
 	authenticateNode(token: string | undefined) {
@@ -1089,15 +1233,23 @@ export class AgentStore {
 		});
 	}
 
-	listAgents(org: string) {
-		return Effect.tryPromise(
-			() =>
-				this
-					.sql`SELECT * FROM agent WHERE org=${org} AND archived_at IS NULL ORDER BY created_at`,
-		).pipe(
-			Effect.map((rows) => rows.map(agent)),
-			Effect.withSpan("Agents.listAgents"),
-		);
+	/** Bounded page of this org's live agents (NEVR-1386): keyset cursor over
+	 * (created_at, id), the live count beside the page. */
+	listAgents(org: string, query: ListQuery = {}) {
+		const sql = this.sql;
+		return Effect.gen(function* () {
+			const args = yield* pageArgs(query);
+			return yield* Effect.tryPromise(async () => {
+				const [totals, rows] = await Promise.all([
+					sql`SELECT count(*)::int AS count FROM agent WHERE org=${org} AND archived_at IS NULL`,
+					sql`SELECT *, created_at::text AS __keyset_at FROM agent
+							WHERE org=${org} AND archived_at IS NULL${afterCursor(sql, args.cursor)}
+							ORDER BY created_at, id
+							LIMIT ${args.limit + 1}`,
+				]);
+				return pageOf(rows, args.limit, totals[0]?.count ?? 0, agent);
+			});
+		}).pipe(Effect.withSpan("Agents.listAgents"));
 	}
 
 	// ── budgets (operator side) ──────────────────────────────────────────────
@@ -1154,15 +1306,23 @@ export class AgentStore {
 		});
 	}
 
-	listBudgets(org: string) {
-		return Effect.tryPromise(
-			() =>
-				this
-					.sql`SELECT * FROM agent_budget WHERE org=${org} AND archived_at IS NULL ORDER BY created_at`,
-		).pipe(
-			Effect.map((rows) => rows.map(budget)),
-			Effect.withSpan("Agents.listBudgets"),
-		);
+	/** Bounded page of this org's live budgets (NEVR-1386): keyset cursor
+	 * over (created_at, id), the live count beside the page. */
+	listBudgets(org: string, query: ListQuery = {}) {
+		const sql = this.sql;
+		return Effect.gen(function* () {
+			const args = yield* pageArgs(query);
+			return yield* Effect.tryPromise(async () => {
+				const [totals, rows] = await Promise.all([
+					sql`SELECT count(*)::int AS count FROM agent_budget WHERE org=${org} AND archived_at IS NULL`,
+					sql`SELECT *, created_at::text AS __keyset_at FROM agent_budget
+							WHERE org=${org} AND archived_at IS NULL${afterCursor(sql, args.cursor)}
+							ORDER BY created_at, id
+							LIMIT ${args.limit + 1}`,
+				]);
+				return pageOf(rows, args.limit, totals[0]?.count ?? 0, budget);
+			});
+		}).pipe(Effect.withSpan("Agents.listBudgets"));
 	}
 
 	getBudget(org: string, id: string) {

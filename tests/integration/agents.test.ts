@@ -18,6 +18,8 @@ import {
 import {
 	AgentStore,
 	agentsHttp,
+	type ListPage,
+	type ListQuery,
 	staticOperatorAuth,
 } from "../../packages/agents/src/index";
 import type { TaskDescriptor } from "../../packages/agents/src/protocol";
@@ -2573,4 +2575,221 @@ test("NEVR-565 E4 the allocation law is pinned in store.ts, naming the second al
 		"must heal on collision, or one drift becomes a permanent write outage",
 	);
 	expect(src).toContain("packages/domain/src/index.ts:128");
+});
+
+// ── bounded listing (NEVR-1386) ──────────────────────────────────────────────
+// The bounded-listing law: GET /orgs/:org/v1/{nodes,agents,budgets} are the
+// service's only unbounded org-wide reads (listTasks already carries LIMIT
+// 200); each becomes a bounded keyset-paginated page — server-side page size
+// (default and max 200), cursor over the stable (created_at, id) sort key,
+// count beside the page, hasMore/nextCursor a client can follow to
+// exhaustion. P1a pins the routes, P1b the store; the static guardrail is
+// tests/bun/bounded-listing-gate.test.ts.
+
+/** Seed one list surface past the page size (205 live rows) straight into
+ * the tables — the law covers the read path, and creation has its own
+ * tests. One INSERT…SELECT per surface gives every bulk row the same
+ * statement timestamp, so the (created_at, id) tiebreak carries the whole
+ * order — the hardest case for a keyset cursor. Two older rows with an
+ * explicit timestamp pin that the stable sort really is created_at-first. */
+async function seedList(
+	p: Awaited<ReturnType<typeof plane>>,
+	kind: "nodes" | "agents" | "budgets",
+	n = 205,
+) {
+	const sql = p.db.sql;
+	if (kind === "nodes") {
+		await sql`INSERT INTO agent_node(id,org,name,token_hash,created_by,created_at)
+			SELECT 'node_seed_' || g, 'acme', 'seed-' || g, 'th_seed_' || g, 'seeder', now() - interval '1 hour'
+			FROM generate_series(1, 2) g`;
+		await sql`INSERT INTO agent_node(id,org,name,token_hash,created_by)
+			SELECT 'node_seed_' || g, 'acme', 'seed-' || g, 'th_seed_' || g, 'seeder'
+			FROM generate_series(3, ${n}) g`;
+	}
+	if (kind === "agents") {
+		// host node: node_seed_1 from seedList("nodes") — seed nodes first
+		await sql`INSERT INTO agent(id,org,name,node_id,harness,instructions,created_by,created_at)
+			SELECT 'agt_seed_' || g, 'acme', 'seed-' || g, 'node_seed_1', 'fake', '', 'seeder', now() - interval '1 hour'
+			FROM generate_series(1, 2) g`;
+		await sql`INSERT INTO agent(id,org,name,node_id,harness,instructions,created_by)
+			SELECT 'agt_seed_' || g, 'acme', 'seed-' || g, 'node_seed_1', 'fake', '', 'seeder'
+			FROM generate_series(3, ${n}) g`;
+	}
+	if (kind === "budgets") {
+		await sql`INSERT INTO agent_budget(id,org,scope,"window",ceiling_tokens,created_by,created_at)
+			SELECT 'bud_seed_' || g, 'acme', 'org', 'daily', 1000, 'seeder', now() - interval '1 hour'
+			FROM generate_series(1, 2) g`;
+		await sql`INSERT INTO agent_budget(id,org,scope,"window",ceiling_tokens,created_by)
+			SELECT 'bud_seed_' || g, 'acme', 'org', 'daily', 1000, 'seeder'
+			FROM generate_series(3, ${n}) g`;
+	}
+}
+
+/** The store's stable sort, straight from the database, as a walk must
+ * reproduce it: (created_at, id) over the org's live rows. */
+async function liveIds(
+	p: Awaited<ReturnType<typeof plane>>,
+	kind: "nodes" | "agents" | "budgets",
+): Promise<string[]> {
+	const sql = p.db.sql;
+	const rows =
+		kind === "nodes"
+			? await sql<
+					{ id: string }[]
+				>`SELECT id FROM agent_node WHERE org='acme' AND revoked_at IS NULL ORDER BY created_at, id`
+			: kind === "agents"
+				? await sql<
+						{ id: string }[]
+					>`SELECT id FROM agent WHERE org='acme' AND archived_at IS NULL ORDER BY created_at, id`
+				: await sql<
+						{ id: string }[]
+					>`SELECT id FROM agent_budget WHERE org='acme' AND archived_at IS NULL ORDER BY created_at, id`;
+	return rows.map((r) => r.id);
+}
+
+/** Walk one org-wide list route to exhaustion following nextCursor. Every
+ * non-final page must be a full `limit`-row page — a short middle page is
+ * a gap — and the collected ids must land in the store's stable sort, so
+ * duplicates or gaps fail the final toEqual. */
+async function exhaustRoute(
+	p: Awaited<ReturnType<typeof plane>>,
+	kind: "nodes" | "agents" | "budgets",
+	limit?: number,
+) {
+	const seen: string[] = [];
+	let pages = 0;
+	let count = -1;
+	let cursor: string | undefined;
+	for (;;) {
+		const q = new URLSearchParams();
+		if (limit !== undefined) q.set("limit", String(limit));
+		if (cursor !== undefined) q.set("cursor", cursor);
+		const res = await p.op(
+			"GET",
+			`${kind}${q.toString() ? `?${q.toString()}` : ""}`,
+		);
+		expect(res.status, `${kind} page ${pages + 1}`).toBe(200);
+		const body = res.body;
+		const rows: Array<{ id: string }> = body[kind];
+		pages++;
+		count = body.count;
+		if (!body.hasMore) {
+			expect(body.nextCursor, `${kind} last page has no cursor`).toBeNull();
+			seen.push(...rows.map((r) => r.id));
+			break;
+		}
+		expect(
+			body.nextCursor,
+			`${kind} hasMore without a cursor to follow`,
+		).toBeTypeOf("string");
+		expect(rows, `${kind} a middle page is always full — no gaps`).toHaveLength(
+			limit ?? 200,
+		);
+		seen.push(...rows.map((r) => r.id));
+		cursor = body.nextCursor;
+	}
+	return { seen, pages, count };
+}
+
+test("NEVR-1386 P1a the three org-wide list routes page bounded and cursor-to-exhaustion yields exactly the full set", async () => {
+	const p = await plane();
+	for (const kind of ["nodes", "agents", "budgets"] as const) {
+		await seedList(p, kind);
+	}
+	for (const kind of ["nodes", "agents", "budgets"] as const) {
+		const expectIds = await liveIds(p, kind);
+		expect(expectIds).toHaveLength(205);
+		// First page: the default page size, the count beside it, a cursor.
+		const first = await p.op("GET", kind);
+		expect(first.status).toBe(200);
+		expect(first.body[kind]).toHaveLength(200);
+		expect(first.body.count).toBe(205);
+		expect(first.body.hasMore).toBe(true);
+		expect(first.body.nextCursor).toBeTypeOf("string");
+		// Default walk: two pages (200 + 5), the exact full set — the
+		// collected order equals the store's stable sort, so no duplicates
+		// and no gaps fail here, not just a length check.
+		const walk = await exhaustRoute(p, kind);
+		expect(walk.pages).toBe(2);
+		expect(walk.seen).toEqual(expectIds);
+		expect(walk.count).toBe(205);
+		// A small explicit limit forces 30 cursor hops: the same full set.
+		const hops = await exhaustRoute(p, kind, 7);
+		expect(hops.pages).toBe(30);
+		expect(hops.seen).toEqual(expectIds);
+	}
+});
+
+test("NEVR-1386 P1a params: limit validates and clamps, cursor rejects garbage, other orgs and dead rows never leak", async () => {
+	const p = await plane();
+	await seedList(p, "nodes");
+	// below 1 and non-numeric reject with the BadRequest shape
+	expect((await p.op("GET", "nodes?limit=0")).status).toBe(400);
+	expect((await p.op("GET", "nodes?limit=-3")).status).toBe(400);
+	expect((await p.op("GET", "nodes?limit=abc")).status).toBe(400);
+	expect((await p.op("GET", "nodes?limit=1.5")).status).toBe(400);
+	expect((await p.op("GET", "nodes?cursor=not-a-cursor")).status).toBe(400);
+	// above the max clamps to the max — the route never maps the whole org
+	const big = await p.op("GET", "nodes?limit=50000");
+	expect(big.status).toBe(200);
+	expect(big.body.nodes).toHaveLength(200);
+	expect(big.body.count).toBe(205);
+	// another org's rows never appear
+	await p.db.sql`INSERT INTO agent_node(id,org,name,token_hash,created_by)
+		VALUES ('node_other','other','foreign','th_other','seeder')`;
+	const foreign = await exhaustRoute(p, "nodes");
+	expect(foreign.seen).not.toContain("node_other");
+	expect(foreign.count).toBe(205);
+	// a revoked node drops out of the live page and the live count
+	await p.db.sql`UPDATE agent_node SET revoked_at=now() WHERE id='node_seed_1'`;
+	const after = await exhaustRoute(p, "nodes");
+	expect(after.seen).toHaveLength(204);
+	expect(after.seen).not.toContain("node_seed_1");
+	expect(after.count).toBe(204);
+});
+
+test("NEVR-1386 P1b store: the three reads take limit + cursor, return page and count, clamp above the max, reject below 1", async () => {
+	const p = await plane();
+	for (const kind of ["nodes", "agents", "budgets"] as const) {
+		await seedList(p, kind);
+	}
+	const store = p.store;
+	const pageFor =
+		(kind: "nodes" | "agents" | "budgets") =>
+		(q: ListQuery): Effect.Effect<ListPage<{ readonly id: string }>, unknown> =>
+			kind === "nodes"
+				? store.listNodes("acme", q)
+				: kind === "agents"
+					? store.listAgents("acme", q)
+					: store.listBudgets("acme", q);
+	for (const kind of ["nodes", "agents", "budgets"] as const) {
+		const list = pageFor(kind);
+		// page + count
+		const page = await Effect.runPromise(list({ limit: 10 }));
+		expect(page.rows, kind).toHaveLength(10);
+		expect(page.count, kind).toBe(205);
+		expect(page.hasMore, kind).toBe(true);
+		expect(page.nextCursor, kind).toBeTypeOf("string");
+		// the cursor continues without overlap
+		const next = await Effect.runPromise(
+			list({ limit: 10, cursor: page.nextCursor as string }),
+		);
+		expect(
+			next.rows.map((r) => r.id),
+			kind,
+		).not.toEqual(page.rows.map((r) => r.id));
+		// above the max clamps to the max
+		const clamped = await Effect.runPromise(list({ limit: 50000 }));
+		expect(clamped.rows, kind).toHaveLength(200);
+		// below 1 and non-integer reject as a typed BadRequest
+		for (const bad of [0, -1, 2.5]) {
+			await expect(
+				Effect.runPromise(list({ limit: bad })),
+			).rejects.toMatchObject({ _tag: "BadRequest" });
+		}
+		// a malformed cursor rejects — it is a plane-issued token, not free text
+		await expect(
+			Effect.runPromise(list({ cursor: "garbage" })),
+		).rejects.toMatchObject({ _tag: "BadRequest" });
+	}
 });
