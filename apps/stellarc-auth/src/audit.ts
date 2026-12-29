@@ -140,3 +140,18 @@ export function audit(
 				: sql`${sql.json(detail)}::jsonb`
 		}`;
 }
+
+/** Many rows of one change, in their order: `audit()` for each would hold that lock
+ * for as many answers of the database. No refusals. */
+export const auditAll = (
+	sql: Sql,
+	actor: string,
+	rows: readonly {
+		kind: string;
+		subject: string;
+		detail: Record<string, unknown>;
+	}[],
+) => sql`
+	INSERT INTO auth_audit(actor, kind, subject, detail)
+	SELECT ${actor}, row->>'kind', row->>'subject', row->'detail'
+	FROM jsonb_array_elements(${sql.json(rows)}::jsonb) WITH ORDINALITY AS sent(row, n) ORDER BY n`;

@@ -349,22 +349,32 @@ const accountOf = Effect.fnUntraced(function* (sql: Sql, email: string) {
 });
 type Found = Effect.Success<ReturnType<typeof invited>>;
 
-/** A new account with a password. Its id, or nothing when the address has one
- * already, also one that somebody else is making just now: that is waited for. */
+/** The password of somebody who has none. */
+export const addPassword = (sql: Sql, user: string, hash: string) => sql`
+	INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+	VALUES (${crypto.randomUUID()}, ${user}, 'credential', ${user}, ${hash}, now(), now())`;
+/** A new account, with a password if there is a `hash`. Its id, or nothing when the
+ * address has one already, also one that somebody else is making just now: that is
+ * waited for. */
 export const addPerson = Effect.fnUntraced(function* (
 	sql: Sql,
-	person: { name: string; email: string; verified: boolean; hash: string },
+	person: {
+		/** One that is free. Without it a new one is made. */
+		id?: string;
+		name: string;
+		email: string;
+		verified: boolean;
+		hash?: string;
+	},
 ) {
-	const { name, email, verified, hash } = person;
+	const { id = crypto.randomUUID(), name, email, verified, hash } = person;
 	const [made] = yield* sql<{ id: string }>`
 		INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
-		SELECT ${crypto.randomUUID()}, ${name}, ${email}, ${verified}::boolean, now(), now()
+		SELECT ${id}, ${name}, ${email}, ${verified}::boolean, now(), now()
 		WHERE NOT EXISTS (SELECT 1 FROM "user" WHERE lower(email) = ${email})
 		ON CONFLICT (email) DO NOTHING RETURNING id`;
 	if (!made) return undefined;
-	yield* sql`
-		INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-		VALUES (${crypto.randomUUID()}, ${made.id}, 'credential', ${made.id}, ${hash}, now(), now())`;
+	if (hash !== undefined) yield* addPassword(sql, made.id, hash);
 	return made.id;
 });
 /** Whoever is no member of the org yet. */

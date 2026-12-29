@@ -114,7 +114,7 @@ Auth organizations). A token may name one of them and carries no permissions
 **Two kinds of table.** Better Auth owns its tables (`user`, `session`,
 `member`, `organization`, `jwks`) and reaches them through `pg`. Stellarc owns
 the registry (`auth_app`, `auth_permission`, `auth_org_ceiling`,
-`auth_role`, `auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`, `auth_audit_private`), written as plain SQL DDL and
+`auth_role`, `auth_role_grant`, `auth_platform`, `auth_audit`, `auth_audit_head`, `auth_audit_private`, `auth_import_link`), written as plain SQL DDL and
 plain SQL queries through Effect's client ([platform.ts][platform],
 [apps.ts][apps], [orgs.ts][orgs], [roles.ts][roles]).
 
@@ -163,6 +163,7 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
 | Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member. It can be made for any address, and accepted only once that address has an account: this link makes none. |
+| Bring people in from another provider | Whoever has the owner's database login, naming a platform owner: `bun src/import.ts <file> --by <email> [--apply]` | Orgs, accounts and memberships, under new ids or the ones they had, with new role names that grant nothing. All of a file or none of it, and a later file adds to it ([README][auth-readme], *Import*). |
 | Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted, only what an App has registered. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
@@ -517,11 +518,12 @@ Each item ends with what it blocks or gates.
   registration.
 
   Everybody else comes in by an invitation ([invitations.ts][invitations],
-  [README][auth-readme], *Invitations*). An invitation is no authority: whether whoever
+  [README][auth-readme], *Invitations*), or from a file that the owner imports
+  ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and still change or delete none. Open: an account for anybody
-  else waits for mail, because a link that its maker hands on proves no address. And one
+  who has no account, and still change or delete none. An account for anybody else comes
+  from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
   comes from the fixture and store calls; the client secret must go to the
   server-side client directly, never to a terminal or a browser.
@@ -644,9 +646,12 @@ Each item ends with what it blocks or gates.
   when an existing console session loses access. **Blocks step 6.**
 - **Static credentials and the Zitadel-client login** stay, and are retired
   under separate gates (*Sequence*, step 6). **Blocks nothing by itself.**
-- **Migration of existing users and sessions** ([#15][t1]) and of the
+- **Migration of existing users** ([#15][t1]) and of the
   Gateway's Zitadel binding, including what happens to existing `local`
-  principals. **Blocks step 6.**
+  principals. Built: an import of people, orgs, role names and Better Auth's own
+  password hashes from a file ([README][auth-readme], *Import*). Open: writing that
+  file from the server's own data, and passwords of another format. Sessions are never
+  carried over: everybody signs in again. **Blocks step 6.**
 - **Federated sign-in.** Upstream identity providers as connections at the
   issuer; `accountLinking` is off today. Needs a reviewed linking contract: a
   verified upstream issuer and subject bind to one existing Stellarc user;
@@ -916,6 +921,7 @@ claim; whether it is closed is the reviewer's to judge.
 [orgs]: ../../apps/stellarc-auth/src/orgs.ts
 [roles]: ../../apps/stellarc-auth/src/roles.ts
 [members]: ../../apps/stellarc-auth/src/members.ts
+[imports]: ../../apps/stellarc-auth/src/imports.ts
 [invitations]: ../../apps/stellarc-auth/src/invitations.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts

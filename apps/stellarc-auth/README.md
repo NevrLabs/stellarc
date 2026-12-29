@@ -6,7 +6,7 @@ permission catalog; an access token says who somebody is, and a decisions
 endpoint answers what they may do, live.
 
 **Fixture-only.** The sign-in slice adds the sign-in page (email and password) and the
-owner bootstrap, and people come in by invitation; there is still no consent page and nothing is deployed. The
+owner bootstrap, and people come in by invitation or from a file; there is still no consent page and nothing is deployed. The
 gateway's existing Zitadel-client login (`packages/core-auth`) is unchanged,
 and issuing a token never activates an app in the kernel registry
 (`packages/apps`).
@@ -18,7 +18,9 @@ and issuing a token never activates an app in the kernel registry
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
 | `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
-| `src/audit.ts` | An area without routes: the audit trail, and `audit()`, the one place that writes in it (*Audit trail*) |
+| `src/audit.ts` | An area without routes: the audit trail, and `audit()` and `auditAll()`, the one place that writes in it (*Audit trail*) |
+| `src/imports.ts` | An area without routes: people, organizations and memberships from a file (*Import*) |
+| `src/import.ts` | Owner-only: the command for that. It reads the file and prints the answer |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/refusals.ts` | The one place that records a 401 or 403: writes the first of a kind and counts the same ones after it (*Audit trail*) |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
@@ -162,6 +164,10 @@ the second question and the commit still gets that one change: it counts as made
 7. the address of a new account: whoever makes one for the same address waits,
 8. the audit row.
 
+An import takes 1 and 2, for every org in its file, and 7 before 3: nobody who holds a
+person's sessions waits for an address. It locks the sessions of everybody it signs out
+before its first audit row.
+
 A turn of `managed` comes before all of them, and whoever holds a lock never waits for
 one. Leave out what you do not need, and never go back. Whoever waits for one longer
 than 2 seconds gets 503 `unavailable`, and nothing has changed.
@@ -265,6 +271,7 @@ put the rows in, `migrate()`, look at them.
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
 | `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account, and changes none (*Invitations*) |
+| `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. The runtime role has no right on it (*Import*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
@@ -359,7 +366,8 @@ membership and those permissions in one snapshot too.
 A change and its audit row are one transaction. A 401 or 403 of a route under `/v1/`, and a
 400, 401 or 403 of the token route, is recorded before it is answered (*Refusals* below); not one
 for want of a place (*Limits*), nor what Better Auth refuses elsewhere under `/api/auth/`.
-`audit()` in `src/audit.ts` writes all of them, but for `signin.ok`.
+`audit()` in `src/audit.ts` writes all of them, but for `signin.ok`; `auditAll()` beside it writes the
+many of an import at once.
 
 **Every session that is made is a `signin.ok`**, with the session's id and its end (`expires_at`, in
 seconds), however somebody signed in. A trigger on `session` writes it at the commit, so there is
@@ -709,6 +717,8 @@ limit (*App sessions*).
 - **The reason** is 1 to 200 characters after trimming, without a line break. It is about that
   person and is kept beside the audit row, `session.end`, until their `"user"` row is deleted (*Audit trail*). The row
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
+- **An import ends all of somebody's too**, when it brings a new password or closes the account
+  (*Import*): `by` is `system` and `why` is `import`, without a reason.
 
 | Answer | When |
 |---|---|
@@ -786,7 +796,8 @@ at the mail provider too: it rewrites links.
 ## Organizations
 
 A platform owner makes an org, and only its name is asked for. Its id is 32 lowercase hex
-digits, chosen here. It never changes, and every other store accepts it as an org's id.
+digits, chosen here. It never changes, and every other store accepts it as an org's id. Only an
+import can give an org the id that it had somewhere else (*Import*).
 
 - **Nobody is in a new org**, whoever made it neither, and nothing says who should be: a body
   with an `owner` is 400 `unknown_field`. A platform owner then invites its first owner
@@ -846,11 +857,12 @@ go. A platform owner sees the list of every org and changes it only where they a
 or admin. In the platform org the same rules hold: its owners are the platform's, so only
 they make another one, and its `admin` is no platform owner.
 
-Whoever comes in does so by an invitation (*Invitations*).
+Whoever comes in does so by an invitation (*Invitations*), or by an import, which is the
+owner's command (*Import*).
 
 One function, `mayChangeRoles` in `src/members.ts`, says who may change what of whom.
 Whatever writes `member.role` calls it, under the org's lock; an invitation too, when it is
-made and when it is accepted. Two things don't: the owner CLI, and a platform owner's
+made and when it is accepted. Three things don't: the owner CLI, an import, and a platform owner's
 invitation of a first owner, which has its own rule (*Invitations*). In this order:
 
 | Rule | Else |
@@ -904,7 +916,8 @@ member. There is no mail yet: whoever makes the link passes it on.
 
 **A first owner's link also makes the account**, when the address has none: the page asks for a
 name and a new password of 12 to 128 characters. Until invitations are mailed, that is the only
-way in for a new person. Anybody else needs an account already, and the page says so.
+invitation that can make an account; the owner's import is the other way in (*Import*). Anybody
+else needs an account already, and the page says so.
 
 Nobody proved the address of such an account, so it is not verified: UserInfo says
 `email_verified: false`. `/v1/decisions/orgs` and the list of members give the address without
@@ -957,6 +970,124 @@ asks for an icon, so leave the `Referer` from there out of the log as well.
 
 `invitation.create`, `invitation.revoke`, `invitation.accept` and `user.create` hold the
 invitation's id, ids of people, the org and role keys.
+
+## Import
+
+Brings people, organizations and memberships in from another provider, with their own ids if
+they need them. Who has the owner's database login runs it, and names a platform owner:
+
+```
+STELLARC_AUTH_OWNER_DATABASE_URL=... bun src/import.ts people.json --by owner@example.com          # a dry run
+STELLARC_AUTH_OWNER_DATABASE_URL=... bun src/import.ts people.json --by owner@example.com --apply
+```
+
+Without `--apply` it does all of it and then takes it back: the answer is the one that `--apply`
+gives on the same database, but for `apply`, new ids included. It is one transaction, and one
+import at a time. Either all of the file is written or nothing.
+
+**The file** is JSON of at most 8 MiB and 5,000 records. More is several files of one source, each
+with the orgs and people that its memberships name; `not_in_file` then lists those of the others. Only its owner may read it (`chmod 600`). A field
+that is not here is refused.
+
+Every organization of the file takes one of PostgreSQL's locks. A file of more than about a thousand
+organizations may use them all (`53200`) and trouble other requests meanwhile: bring such a file in parts.
+
+```json
+{
+  "source": "old-provider",
+  "orgs": [{ "ext": "17", "name": "Lantern Works" }],
+  "users": [{ "ext": "u-1", "email": "mira@example.com", "email_verified": true, "name": "Mira" }],
+  "members": [{ "org": "17", "user": "u-1", "roles": ["crew"] }]
+}
+```
+
+| Field | Means |
+|---|---|
+| `source` | The name you give the provider, `[a-z0-9][a-z0-9_-]{0,63}`. Always the same one: a second run knows by it what the first one did |
+| `ext` | The id that the org or person has there, `[A-Za-z0-9._:\|-]{1,128}`. It is in the answer, so it can't be an email address. `members` names both by it, and both have to be in the file |
+| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org. A person's never starts with `agent_`: that is a live agent's |
+| `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
+| `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
+| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
+| `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep. So on a later run: while the password here is still what an import wrote, it is taken away (`passwords_cleared`), the person is signed out, and a file must bring one |
+| `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
+| `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
+| `roles` | Role keys, at most 50. One that the org does not have is made, and **grants nothing** until a platform owner says so. `owner` only in an org that this source made, never the platform's |
+
+**The answer**, on stdout, has the file's `sha256`, `apply`, what was done (`counts`), `errors`,
+`warnings`, and `map`: every org and person of the file, by `ext`, with the `id` here, so that an app
+that knows people by their old id can be told the new one. It names a record by its place
+(`users[12]`) and its ids, never by an address, a name, a hash or a wrong value. With errors nothing
+is written and the exit code is 1.
+
+| Error | When |
+|---|---|
+| `file_readable_by_others`, `file_too_large` | Somebody but its owner may read, write or run it. More than 8 MiB, counted again once read: a pipe or `/dev/stdin` is no way round |
+| `invalid_file` | No JSON, a field that is missing, unknown or of the wrong kind, an `ext` or a membership twice, `id` and `link` together |
+| `bad_email`, `bad_name`, `bad_id`, `bad_role` | Not of the form above |
+| `duplicate_email`, `email_taken` | The same address twice, in any case, or that of an account that is here. **Nobody is merged by an address:** if it is the same person, say so with `link`. Also when it is the old address of somebody in this file whose address changed at the source: they keep it here (`email_differs`), so `link` them or take the new record out |
+| `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id |
+| `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here |
+| `owner_refused` | `owner` in the platform's org, or in one that the source did not make |
+| `banned_admin` | A banned person, for good or for now, is given `admin` or `owner`, here or by this file: the members route refuses that too. What they hold already is not given |
+| `role_limit` | The org would have more than 128 roles of its own |
+| `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
+| `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now, or the file now says `link` where an earlier run made it: a link changes nothing, so that is refused |
+| `platform_owner_required` | `--by` is no platform owner, or one who is banned |
+| `import_running` | Another import is under way |
+
+`Nothing was imported: database error 55P03` or `40P01` on stderr means that somebody held a lock for more
+than 2 seconds, or that two waits met. Nothing was written. Run it again.
+
+**Running it again** with a later file of the same source is what it is made for.
+
+- What was brought before is never made again. What is new is added. Nothing changed is no write and
+  no audit row. When a file agrees with what is here but not with what an import wrote, the import lets
+  that membership go (`members_released`, and `released` on its audit row): from then on no file changes its
+  roles.
+- A password or a member's roles are replaced only while they are what an import wrote. Whatever was
+  changed here stays, with the warning `password_kept` or `roles_kept`.
+- A password that the file drops (`password_dropped`) or no longer has (`password_gone`) is taken away
+  while it is what an import wrote (`passwords_cleared`): the person is signed out and can't sign in until
+  a file brings one.
+- An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
+  file that closes the person named with `--by`, or takes their password, says `closes_runner`. Closed, they
+  can't sign in, and if they are the last platform owner who is not banned, no import can run after it. Without
+  a password they can't sign in either, but they can still run the command, and a later file brings one.
+- Another name or address than here is only a warning (`name_differs`, `email_differs`), and so is what the
+  file does not have any more (`not_in_file`). **Whoever has left the old provider stays here** until
+  the file says `disabled`.
+- It closes accounts and never opens one. An account that was opened again here, and is still
+  `disabled` in the file, is closed again.
+- Whoever gets another password, or is closed, is signed out everywhere, and nobody else is. A
+  sign-in that completes at that moment can stay (*Sessions*).
+- This is so for everybody the source made, also when they have become a platform owner since.
+
+`import.run`, `import.org`, `import.user` and `import.member` hold ids and role keys, `by`, and the `run`
+that they belong to. The first has the source, the counts and the SHA-256 of the file.
+
+**Beside a running issuer.** This is so for a dry run too. Changes to the orgs in the file wait until it is done, and whoever waits
+longer than 2 seconds gets 503. Sign-ins of other people and live decisions wait only while the
+audit rows are written, at the very end: about half a second for 5,000 rows, and up to 2 to 3 seconds when 5,000
+people are also signed out: then some get 503. An app that opens a session for somebody who is being signed out
+waits from the moment their sessions are locked until the run ends, a dry run too. The run itself takes 4 to 10
+seconds for 5,000 records with the database on the same machine, and half a minute or more when it is 3 ms away.
+
+### Moving from another provider
+
+1. Make a backup, and restore it somewhere once.
+2. Dry run and `--apply` on that copy. Read the warnings and `without_password`: that count is who can't sign
+   in here yet, by no way at all, because the file's password was dropped (`password_dropped`) or there was
+   none. Don't move before there is a way.
+3. `--apply` on the real one, early, **before anybody of the file is invited**: an invited person gets
+   another id, and `link` can't change it. Grant what the new roles may do.
+4. Run a new export again whenever you like.
+5. At the cutover: stop all changes at the old provider, export, run it a last time, give the apps
+   this service's address and the `map`. Everybody signs in again: no session comes along.
+6. Delete every copy of the files: they hold the hashes of people's passwords.
+
+**The way back** is to give the apps the old provider's address again. The import never touched it, so keep it
+as it is for some weeks. What was changed here since, accounts and passwords, is not there.
 
 ## Agents
 
@@ -1060,6 +1191,9 @@ STELLARC_AUTH_OWNER_EMAIL=owner@example.com bun src/migrate.ts < password-file
 STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
 STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
 ```
+
+`bun src/import.ts` brings people in from another provider (*Import*). It needs the owner's database URL
+and none of the other settings, and the issuer may go on meanwhile.
 
 Both database URLs must say everything: host, user, password and database. The
 issuer's own client does not read the `PG*` variables or `sslrootcert`, and with
@@ -1217,8 +1351,10 @@ A database made before there was a record of steps is refused
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
 suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
-apps, an account for a new person who is no org's first owner, account recovery, MFA and
-passkeys. Also signing-key rotation, token revocation and introspection
+apps, a link that makes an account for a new person who is no org's first owner, account recovery, MFA and
+passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
+outside sign-ins, passwords of another format than Better Auth's, and a program that writes the file from Kaneo's or
+another provider's data. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
 behind a proxy.
 

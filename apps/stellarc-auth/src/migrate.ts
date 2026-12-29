@@ -13,7 +13,7 @@ import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { badPassword, signInEmail } from "./sign-in";
 
 /** What every store that files something under an org's id accepts. Every org that
- * is made from now on has such an id. */
+ * is made from now on has such an id, but for one that an import gives its old id. */
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type Database = { origin: string; secret: string; database: Pool };

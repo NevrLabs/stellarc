@@ -11,6 +11,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -61,7 +62,7 @@ const SHORTCUTS = {
 	"second-factor": [2, "there is no second factor"],
 	invitation: [
 		4,
-		"people's accounts are created with SQL, password included: a link makes one for an organization's first owner only, until invitations are mailed, so no mail catcher either",
+		"a link makes an account for an organization's first owner only, until invitations are mailed, so no mail catcher either",
 	],
 	"web-app": [
 		6,
@@ -700,14 +701,31 @@ async function journey() {
 	const [mira, theo, nadia, omar, ines] = people;
 	await step(4, async () => {
 		shortcut("invitation");
-		for (const { id, password } of people) {
-			await auth`
-				INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt")
-				VALUES (${id}, ${id}, ${email(id)}, true, now(), now())`;
-			await auth`
-				INSERT INTO account(id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-				VALUES (${id}, ${id}, 'credential', ${id}, ${await hashPassword(password)}, now(), now())`;
-		}
+		const file = join(root, "people.json");
+		const users = await Promise.all(
+			people.map(async ({ id, password }) => ({
+				ext: id,
+				id,
+				email: email(id),
+				email_verified: true,
+				name: id,
+				password: await hashPassword(password),
+			})),
+		);
+		writeFileSync(
+			file,
+			JSON.stringify({ source: "journey", orgs: [], users, members: [] }),
+			{ mode: 0o600 },
+		);
+		await finished(
+			"the import",
+			run(
+				"auth-import",
+				"apps/stellarc-auth",
+				["src/import.ts", file, "--by", email("owner"), "--apply"],
+				{ STELLARC_AUTH_OWNER_DATABASE_URL: dsn("owner", "auth") },
+			),
+		);
 		for (const someone of people) await invite(vera, someone, "member");
 	});
 

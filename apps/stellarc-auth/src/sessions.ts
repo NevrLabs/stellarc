@@ -13,8 +13,9 @@ import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 
 /** Why sessions end, in the audit row as `why`. Never renamed or reused:
- * - `platform_owner`: a platform owner ended them, at the routes below. */
-type Why = "platform_owner";
+ * - `platform_owner`: a platform owner ended them, at the routes below.
+ * - `import`: a file brought a new password, or closed the account (`imports.ts`). */
+type Why = "platform_owner" | "import";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {
@@ -160,6 +161,62 @@ export const endSessions = Effect.fnUntraced(function* (
 			...(reason !== undefined && { private: { reason } }),
 		});
 	return ended;
+});
+
+/** For many people at once, as an import needs it. The rows `endSessions` would write,
+ * **returned and not written**: the caller writes them last, with its own and in one
+ * statement, so the audit head is not held while hundreds are signed out. The renewals
+ * go too: whoever ends the sessions of many people at once means them. Nothing ended is
+ * no row. */
+export const endSessionsOf = Effect.fnUntraced(function* (
+	sql: Sql,
+	users: readonly string[],
+	{ by, why }: { by: "system"; why: Why },
+) {
+	// In one order, as above.
+	const held = yield* sql<{ id: string; user: string }>`
+		SELECT s.id, s."userId" AS "user" FROM session s
+			WHERE s."userId" = ANY(${[...users]}::text[]) AND s."expiresAt" > clock_timestamp()
+			ORDER BY s.id FOR UPDATE`;
+	// Per person, in one go: at the cap this is thousands of sessions, and their rows
+	// are locked meanwhile.
+	const apps = new Map(
+		(yield* sql<{ user: string; apps: string[] }>`
+			SELECT s."userId" AS "user", array_agg(DISTINCT a.app ORDER BY a.app) AS apps
+				FROM session s JOIN auth_app_session x ON x.session_id = s.id JOIN auth_app a USING (client_id)
+				WHERE s.id = ANY(${held.map(({ id }) => id)}::text[]) GROUP BY s."userId"`).map(
+			({ user, apps }) => [user, apps],
+		),
+	);
+	yield* sql`DELETE FROM session WHERE id = ANY(${held.map(({ id }) => id)}::text[])`;
+	// By person: one whose session went away before no longer names any.
+	const renewed = yield* sql<{ user: string }>`
+		DELETE FROM "oauthRefreshToken" WHERE "userId" = ANY(${[...users]}::text[]) RETURNING "userId" AS "user"`;
+	const ended = new Map<
+		string,
+		{ sessions: number; renewals: number; apps: Set<string> }
+	>();
+	const one = (user: string) => {
+		const found = ended.get(user);
+		if (found) return found;
+		const made = { sessions: 0, renewals: 0, apps: new Set<string>() };
+		ended.set(user, made);
+		return made;
+	};
+	for (const { user } of held) one(user).sessions++;
+	for (const { user } of renewed) one(user).renewals++;
+	for (const [user, list] of apps) one(user).apps = new Set(list);
+	return [...ended].flatMap(([user, { sessions, renewals, apps }]) =>
+		sessions || renewals
+			? [
+					{
+						kind: "session.end",
+						subject: `user:${user}`,
+						detail: { by, why, sessions, renewals, apps: [...apps] },
+					},
+				]
+			: [],
+	);
 });
 
 const existingUser = Effect.fnUntraced(function* (sql: Sql, user: string) {
