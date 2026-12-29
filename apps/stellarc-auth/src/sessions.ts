@@ -178,10 +178,15 @@ export const endSessionsOf = Effect.fnUntraced(function* (
 		SELECT s.id, s."userId" AS "user" FROM session s
 			WHERE s."userId" = ANY(${[...users]}::text[]) AND s."expiresAt" > clock_timestamp()
 			ORDER BY s.id FOR UPDATE`;
-	const apps = (yield* sql<{ session: string; app: string }>`
-		SELECT s.session_id AS session, a.app FROM auth_app_session s JOIN auth_app a USING (client_id)
-			WHERE s.session_id = ANY(${held.map(({ id }) => id)}::text[]) ORDER BY a.app`).map(
-		({ session, app }) => [session, app] as const,
+	// Per person, in one go: at the cap this is thousands of sessions, and their rows
+	// are locked meanwhile.
+	const apps = new Map(
+		(yield* sql<{ user: string; apps: string[] }>`
+			SELECT s."userId" AS "user", array_agg(DISTINCT a.app ORDER BY a.app) AS apps
+				FROM session s JOIN auth_app_session x ON x.session_id = s.id JOIN auth_app a USING (client_id)
+				WHERE s.id = ANY(${held.map(({ id }) => id)}::text[]) GROUP BY s."userId"`).map(
+			({ user, apps }) => [user, apps],
+		),
 	);
 	yield* sql`DELETE FROM session WHERE id = ANY(${held.map(({ id }) => id)}::text[])`;
 	// By person: one whose session went away before no longer names any.
@@ -198,12 +203,9 @@ export const endSessionsOf = Effect.fnUntraced(function* (
 		ended.set(user, made);
 		return made;
 	};
-	for (const { id, user } of held) {
-		const mine = one(user);
-		mine.sessions++;
-		for (const [session, app] of apps) if (session === id) mine.apps.add(app);
-	}
+	for (const { user } of held) one(user).sessions++;
 	for (const { user } of renewed) one(user).renewals++;
+	for (const [user, list] of apps) one(user).apps = new Set(list);
 	return [...ended].flatMap(([user, { sessions, renewals, apps }]) =>
 		sessions || renewals
 			? [

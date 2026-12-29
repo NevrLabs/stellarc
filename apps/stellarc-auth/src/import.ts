@@ -13,9 +13,23 @@ async function bytesOf(path: string) {
 		// It holds the hashes of people's passwords.
 		if (mode & 0o077) return "file_readable_by_others";
 		if (size > MAX_BYTES) return "file_too_large";
-		// A pipe or /dev/stdin says 0: what was read is counted too.
-		const bytes = await file.readFile();
-		return bytes.length > MAX_BYTES ? "file_too_large" : bytes;
+		// A pipe or /dev/stdin says 0, and a file may grow: no more than the limit is
+		// read, and what is, is counted.
+		const buffer = Buffer.alloc(MAX_BYTES + 1);
+		let read = 0;
+		// A pipe gives what it has: asked again until the end.
+		for (;;) {
+			const { bytesRead } = await file.read(
+				buffer,
+				read,
+				MAX_BYTES + 1 - read,
+				null,
+			);
+			if (!bytesRead) break;
+			read += bytesRead;
+			if (read > MAX_BYTES) return "file_too_large";
+		}
+		return buffer.subarray(0, read);
 	} finally {
 		await file.close();
 	}
@@ -23,7 +37,14 @@ async function bytesOf(path: string) {
 
 /** The owner's command: `bun src/import.ts <file> --by <email> [--apply]`. */
 async function main(): Promise<Reply> {
+	// An address may start with `-`: `--by -owner@example.com` is one operand.
+	const argv: string[] = [];
+	for (const arg of process.argv.slice(2))
+		if (argv.at(-1) === "--by" && arg.startsWith("-"))
+			argv.splice(-1, 1, `--by=${arg}`);
+		else argv.push(arg);
 	const { values, positionals } = parseArgs({
+		args: argv,
 		options: { by: { type: "string" }, apply: { type: "boolean" } },
 		allowPositionals: true,
 	});

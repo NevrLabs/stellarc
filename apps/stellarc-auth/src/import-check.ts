@@ -21,6 +21,7 @@ import {
 	decision,
 	handedOut,
 	json,
+	machine,
 	orgLock,
 	origin,
 	owner,
@@ -249,6 +250,12 @@ await check(async () => {
 					);
 				}
 				await chmod(path, 0o600);
+				// An address that starts with `-` is one operand.
+				const odd = await command([path, "--by", "-owner@example.com"]);
+				assert.deepEqual(
+					[odd.code, odd.reply?.errors ?? null],
+					[1, [{ error: "platform_owner_required" }]],
+				);
 				// A pipe says 0 to `stat`: what was read is counted too.
 				const fifo = join(dir, "people.fifo");
 				Bun.spawnSync(["mkfifo", "-m", "600", fifo]);
@@ -738,6 +745,7 @@ await check(async () => {
 			["1$ecret-pass", "unknown"],
 			["S$ummer2024", "unknown"],
 			["scrypt$hunter2", "unknown"],
+			["$PrivatePassword123$", "unknown"],
 			[`${hash}0`, "unknown"],
 			[hash, "scrypt", { had_mfa: true }],
 			[hash, "scrypt", { must_change: true }],
@@ -949,6 +957,11 @@ await check(async () => {
 				INSERT INTO "oauthRefreshToken"(id, token, "clientId", "sessionId", "userId", "expiresAt", "createdAt", scopes)
 				VALUES (${crypto.randomUUID()}, ${crypto.randomUUID()}, ${gateway.client_id}, ${(await who(id)).sid}, ${id}, now() + interval '30 days', now(), '["openid"]')`;
 			}
+			// An app has a session on the first of them, through the real route.
+			await call("POST", "/v1/sessions", {
+				headers: { authorization: `Bearer ${await machine(kernel)}` },
+				body: { token: await userToken(kernel, sessions[0]) },
+			});
 			// One changed hers here.
 			const hers = await hashPassword("changed by herself");
 			await owner`UPDATE account SET password=${hers} WHERE "userId"=${ids[5]}`;
@@ -994,15 +1007,28 @@ await check(async () => {
 				).map(({ id }) => id),
 				[ids[4], ids[5]].sort(),
 			);
+			const ends = (await after(from)).filter(
+				({ kind }) => kind === "session.end",
+			);
 			assert.deepEqual(
-				(await after(from))
-					.filter(({ kind }) => kind === "session.end")
-					.map(({ subject }) => subject)
-					.sort(),
+				ends.map(({ subject }) => subject).sort(),
 				ids
 					.slice(0, 4)
 					.map((id) => `user:${id}`)
 					.sort(),
+			);
+			// Her app is named on her row, and on nobody else's.
+			assert.deepEqual(
+				ends.map(({ subject, detail }) => [subject, detail.apps]).sort(),
+				[
+					[`user:${ids[0]}`, [kernel.app]],
+					...ids.slice(1, 4).map((id) => [`user:${id}`, []]),
+				].sort(),
+			);
+			assert.equal(
+				await rows(owner`SELECT count(*)::int AS n FROM auth_app_session`),
+				0,
+				"what hangs on a session goes with it",
 			);
 			// The old password signs none of them in.
 			const answers = [];
@@ -1099,6 +1125,13 @@ await check(async () => {
 				["id_taken", "orgs[0]"],
 				["id_taken", "users[0]"],
 			],
+		);
+		// A link names somebody who is here: not somebody a file made and is gone since.
+		await refuses(
+			file("elsewhere", {
+				users: [person("n2", { link: idOf(first, "tess") })],
+			}),
+			[["unknown_user", "users[0]"]],
 		);
 		// Without them the rest goes on.
 		const rest = file("gone", { users: [person("ugo")] });

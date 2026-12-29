@@ -150,10 +150,12 @@ const passes = (check: () => unknown) => {
 const OWN_HASH = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
 /** What another one calls itself. Anything else may be a password that somebody left
  * as it is, so it is not said. */
-/** Of a hash in another format: its name, where a real one has it after a `$`. Never
- * a letter or two of what may be somebody's password. */
+/** Of a hash in another format: a name we know, and nothing else. What stands between
+ * two `$` may be somebody's password. */
 const formatOf = (hash: string) =>
-	/^\$([A-Za-z0-9]+)\$/.exec(hash)?.[1] ??
+	/^\$(2[abxy]?|argon2(?:id|i|d)|bcrypt(?:_sha256)?|scrypt|md5|[156]|P|H|S)\$/.exec(
+		hash,
+	)?.[1] ??
 	/^(?:django_)?pbkdf2[-_]sha(?:1|256|512)\$/.exec(hash)?.[0].slice(0, -1) ??
 	"unknown";
 
@@ -494,7 +496,8 @@ const importAll = Effect.fnUntraced(function* (
 		const is = settle(
 			"user",
 			person,
-			(id) => userHere.has(id) || goneUsers.has(id),
+			// A link names somebody here: not somebody a file made and is gone since.
+			(id) => userHere.has(id),
 			(id) => userHere.has(id) || goneUsers.has(id),
 		);
 		const isNew = is?.made === true && !is.before;

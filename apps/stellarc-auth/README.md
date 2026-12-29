@@ -1064,9 +1064,10 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
 that they belong to. The first has the source, the counts and the SHA-256 of the file.
 
 **Beside a running issuer.** This is so for a dry run too. Changes to the orgs in the file wait until it is done, and whoever waits
-longer than 2 seconds gets 503. Sign-ins, app sign-ins and live decisions wait only while the audit
-rows are written, at the very end: about half a second for 5,000 records, however many are signed out, with the
-database on the same machine. The run itself takes longer: a few seconds for thousands of people who all get another
+longer than 2 seconds gets 503. Sign-ins of other people and live decisions wait only while the
+audit rows are written, at the very end: about half a second for 5,000 records, however many are signed out, with
+the database on the same machine. An app that opens a session for somebody who is being signed out waits from the
+moment their sessions are locked until the run ends, a dry run too: a few seconds at most. The run itself takes longer: a few seconds for thousands of people who all get another
 password, and a dry run as long.
 
 ### Moving from another provider
