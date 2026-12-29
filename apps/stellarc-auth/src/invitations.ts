@@ -161,20 +161,33 @@ export const area: Area = {
 						displayName(name);
 						await checkNewPassword(password, email, set);
 					}
-					// Counted with the tries of the sign-in page, and one hash whether there is
-					// an account or not. Before the transaction, which holds locks.
-					const bucket = {
-						subject: `email:${emailTag(secret, email)}`,
-						device: deviceOf(request, secret, email),
-					};
-					const hash = await passwords.tried(bucket, context, async (right) => {
-						const { password: hasher } = await issuer.auth.$context;
-						if (!account?.hash) return hasher.hash(password);
-						if (!(await hasher.verify({ hash: account.hash, password })))
-							return undefined;
-						right();
-						return account.hash;
-					});
+					// Choosing a first password is no guess at one: it is hashed, not counted, or a
+					// stranger would shut an invited person out before they have an account to unlock.
+					// Somebody with an account is counted, as at the sign-in page. Before the transaction,
+					// which holds locks.
+					const hash = await (making
+						? passwords.hashed(async () =>
+								(await issuer.auth.$context).password.hash(password),
+							)
+						: passwords.tried(
+								{
+									subject: `email:${emailTag(secret, email)}`,
+									device: deviceOf(request, secret, email, account?.changed_at),
+								},
+								context,
+								async (right) => {
+									const { password: hasher } = await issuer.auth.$context;
+									// Hashed all the same, so that the answer is as slow without an account.
+									if (!account?.hash) {
+										await hasher.hash(password);
+										return undefined;
+									}
+									if (!(await hasher.verify({ hash: account.hash, password })))
+										return undefined;
+									right();
+									return account?.hash;
+								},
+							));
 					// Here, and not only below: a stranger never waits for an org.
 					if (!hash || !(making || account?.hash))
 						throw new Refused(401, "invalid_credentials");

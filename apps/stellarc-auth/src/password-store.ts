@@ -51,6 +51,8 @@ export type Credential = {
 	must_change: boolean;
 	/** A temporary one whose time is over: as good as a wrong one. */
 	over: boolean;
+	/** When the password last changed: the device cookie is signed for it. */
+	changed_at: Date | null;
 };
 /** Who that is and their password's hash, by whichever of the three is known. */
 export const credentialOf = Effect.fnUntraced(function* (
@@ -60,7 +62,8 @@ export const credentialOf = Effect.fnUntraced(function* (
 	const [found] = yield* sql<Credential>`
 		SELECT u.id, lower(u.email) AS email, u.banned IS TRUE AS banned, a.password AS hash,
 			s.must_change IS TRUE AS must_change,
-			coalesce(s.must_change AND s.temporary_until <= clock_timestamp(), false) AS over
+			coalesce(s.must_change AND s.temporary_until <= clock_timestamp(), false) AS over,
+			s.changed_at
 		FROM "user" u
 			LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential' AND a."accountId" = u.id
 			LEFT JOIN auth_password_state s ON s.user_id = u.id

@@ -276,7 +276,12 @@ await check(async () => {
 			const from = await newest();
 			const page = await expect(await change(here.session), 200);
 			assert.match(await page.text(), /Signed out elsewhere: 1/);
-			assert.deepEqual(page.headers.getSetCookie(), []);
+			// A fresh device cookie, signed for the change: this browser is known again.
+			const [known] = page.headers.getSetCookie();
+			assert.match(
+				known ?? "",
+				/^__Host-stellarc-auth\.device=[0-9a-f]{32}\.[A-Za-z0-9_-]{43};/,
+			);
 			assert.deepEqual(await after(from), [
 				{
 					actor: "user:omar",

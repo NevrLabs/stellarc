@@ -1,6 +1,5 @@
-import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { verifyPassword } from "better-auth/crypto";
-import { isPasswordCompromised } from "better-auth/plugins";
 import { Refused } from "./area";
 
 /** Better Auth's own limit, at sign-in too. */
@@ -24,11 +23,30 @@ export const typed = (password: string) => password.normalize("NFKC");
 
 /** Whether it is on the public list of passwords that were stolen somewhere. Only five
  * characters of its SHA-1 leave this server. When it does not answer, nothing is set. */
+/** The list's own answer, by its lines: something on the path that answers for the host
+ * with anything else is not the list, and nothing is set then. Padding always gives lines. */
+async function listed(password: string) {
+	const sha = createHash("sha1").update(password).digest("hex").toUpperCase();
+	const answer = await fetch(
+		`https://api.pwnedpasswords.com/range/${sha.slice(0, 5)}`,
+		{
+			headers: {
+				"Add-Padding": "true",
+				"User-Agent": "Stellarc Auth password check",
+			},
+		},
+	);
+	const lines = (await answer.text()).match(/^[0-9A-F]{35}:\d+/gm) ?? [];
+	if (!answer.ok || !lines.length) throw new Error("Not the list");
+	return lines.some(
+		(line) => line.startsWith(sha.slice(5)) && Number(line.slice(36)) > 0,
+	);
+}
 async function isBreached(password: string) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
-			isPasswordCompromised(password),
+			listed(password),
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(() => reject(new Error("late")), BREACH_MILLIS);
 			}),

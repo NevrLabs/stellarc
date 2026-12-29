@@ -131,6 +131,17 @@ await check(async () => {
 			await set(plain);
 			await later("mira", 900);
 			await expect(await enter("mira", right, next.cookie), 303);
+			// Signed for the moment the password changed: after a change it is a
+			// stranger's, whose tries are the shared count.
+			const fresh = deviceIn(await expect(await enter("mira", right), 303));
+			await owner`
+				INSERT INTO auth_password_state(user_id, must_change, changed_at) VALUES ('mira', false, now())
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now() + interval '1 second'`;
+			await expect(await enter("mira", wrong, fresh.cookie), 401);
+			assert.deepEqual(
+				(await buckets("mira")).map((row) => row.device),
+				[""],
+			);
 		},
 		30_000,
 	);

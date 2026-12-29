@@ -314,13 +314,14 @@ export const area: Area = {
 			};
 			// `oauth_query` is read by the provider's hook, not typed on the route.
 			const body = { email, password, oauth_query: query };
+			// Before Better Auth looks it up, so that a change since then shows. It says
+			// too when the password last changed, which the browser's cookie is signed for.
+			const before = await run(credentialOf(sql, { email }));
 			const bucket = {
 				subject: `email:${emailTag(secret, email)}`,
-				device: deviceOf(request, secret, email),
+				device: deviceOf(request, secret, email, before?.changed_at),
 			};
 			const result = await passwords.tried(bucket, context, async (right) => {
-				// Before Better Auth looks it up, so that a change since then shows.
-				const before = await run(credentialOf(sql, { email }));
 				const answer = await signingInAs
 					.run(chosen, () =>
 						issuer.auth.api.signInEmail({
@@ -387,7 +388,10 @@ export const area: Area = {
 				response.headers.append("set-cookie", line);
 			}
 			if (!dated) throw new Error("Sign-in set no session cookie to date");
-			response.headers.append("set-cookie", deviceCookie(secret, email));
+			response.headers.append(
+				"set-cookie",
+				deviceCookie(secret, email, before?.changed_at),
+			);
 			return response;
 		}
 		const page = async (query: string, status = 200) =>

@@ -19,6 +19,7 @@ import {
 	newPasswordFields,
 	newPasswordPage,
 } from "./sign-in";
+import { deviceCookie } from "./signin-throttle";
 
 /** Somebody's own password: another one while they are signed in, or in the place of a
  * temporary one. */
@@ -114,12 +115,22 @@ export const area: Area = {
 						return { sessions };
 					}),
 				);
-				return htmlPage(
+				// This browser is known again at once: every cookie from before is worth
+				// nothing now.
+				const [{ changed_at }] = await run(
+					sql`SELECT changed_at FROM auth_password_state WHERE user_id = ${who.sub}`,
+				);
+				const answer = htmlPage(
 					"Password changed",
 					`<h1>Your password is changed</h1>
 <p>You are still signed in here. ${sessions === 0 ? "You were signed in nowhere else." : `Signed out elsewhere: ${sessions}.`}</p>`,
 					200,
 				);
+				answer.headers.append(
+					"set-cookie",
+					deviceCookie(secret, person.email, changed_at as Date),
+				);
+				return answer;
 			},
 		},
 		{

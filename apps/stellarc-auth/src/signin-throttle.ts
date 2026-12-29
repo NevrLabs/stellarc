@@ -48,21 +48,35 @@ export type Bucket = {
 
 const DEVICE_COOKIE = `${COOKIES}.device`;
 const YEAR = 365 * 24 * 60 * 60;
+/** The moment the password last changed, as the cookie is signed for it: one from before a
+ * change is worth nothing after it, so whoever had the old password collects none that last. */
+export const stamp = (changed?: Date | null) =>
+	changed ? String(changed.getTime()) : "";
 /** `keys.ts` has the signing keys alone, so this one comes from the issuer's `secret`, which
  * is handed in, as `hashClientSecret` (`issuer.ts`) gets it. It is made for this alone, and
  * here alone. */
-const deviceMac = (secret: string, email: string, id: string) =>
+const deviceMac = (
+	secret: string,
+	email: string,
+	id: string,
+	changed?: Date | null,
+) =>
 	createHmac(
 		"sha256",
 		Buffer.from(
 			hkdfSync("sha256", secret, "", "stellarc-auth device cookie", 32),
 		),
 	)
-		.update(`${id}.${email}`)
+		.update(`${id}.${email}.${stamp(changed)}`)
 		.digest();
 /** The browser that asks, if somebody signed in with it as this address. It chooses whose
  * tries are counted and nothing else: it is no factor and opens nothing. */
-export function deviceOf(request: Request, secret: string, email: string) {
+export function deviceOf(
+	request: Request,
+	secret: string,
+	email: string,
+	changed?: Date | null,
+) {
 	const [, id, mac] =
 		/^([0-9a-f]{32})\.([A-Za-z0-9_-]{43})$/.exec(
 			request.headers
@@ -72,15 +86,22 @@ export function deviceOf(request: Request, secret: string, email: string) {
 				?.slice(DEVICE_COOKIE.length + 1) ?? "",
 		) ?? [];
 	return id &&
-		timingSafeEqual(Buffer.from(mac, "base64url"), deviceMac(secret, email, id))
+		timingSafeEqual(
+			Buffer.from(mac, "base64url"),
+			deviceMac(secret, email, id, changed),
+		)
 		? id
 		: "";
 }
-/** Another one at each sign-in: whoever copied the last one has no part in the tries of
- * the next. */
-export function deviceCookie(secret: string, email: string) {
+/** Another one at each sign-in and at each change of the password: whoever copied the
+ * last one has no part in the tries of the next. */
+export function deviceCookie(
+	secret: string,
+	email: string,
+	changed?: Date | null,
+) {
 	const id = randomBytes(16).toString("hex");
-	const mac = deviceMac(secret, email, id).toString("base64url");
+	const mac = deviceMac(secret, email, id, changed).toString("base64url");
 	return `${DEVICE_COOKIE}=${id}.${mac}; Max-Age=${YEAR}; Path=/; HttpOnly; Secure; SameSite=Lax`;
 }
 

@@ -723,11 +723,20 @@ Whoever knows an address must not be able to keep its owner out, nor guess for e
   browsers together are one more count: without that cookie, with another address's, or with a made-up one. So a
   stranger's tries are never those of a browser that its owner uses.
 - **It opens nothing.** It is no second factor and no sign-in, only whose tries are counted. Who steals it has
-  ten more tries in 15 minutes for that one address, until the next sign-in with it: that leaves the owner's browser another cookie,
-  whose tries are its own. One browser keeps one: it is known for whoever signed in with it last. Whoever deletes their cookies, or comes
-  with a new browser, is a stranger.
+  ten more tries in 15 minutes for that one address, until the password changes: the cookie is signed for that
+  moment too, so after a change every browser is new again, and the owner's browser gets a fresh cookie at the
+  change or at the next sign-in. One browser keeps one: it is known for whoever signed in with it last.
+  Whoever deletes their cookies, or comes with a new browser, is a stranger.
 - **Ten tries in 15 minutes** for each, counted before the hash, right ones too, in one statement: of twenty at once
   ten are hashed. A right one forgets the count of its browser. Beyond it: 429 `sign_in_rate_limited`.
+- **Choosing a first password on an invitation page counts nowhere.** Nobody is guessing a password there, and
+  the invited person has no account to unlock yet: a stranger must not be able to shut them out first.
+- **A lower `signin_max_streak` locks at once** a count that is already over it, with no `signin.lock` row: the
+  row is written when the next try is refused.
+- **A person's own change can get a 409 `password_changed`** when a sign-in of theirs upgrades an old hash at that
+  moment. Nothing changed; the page again works.
+- **Many strangers with made-up addresses can fill the three hashing places** for a moment: there are no limits
+  per client yet. They use up the shared count of each address they name, never a known browser's.
 - **After 100 wrong ones in a row** all unknown browsers are shut out for a day, 429 `sign_in_locked`, however right the
   password is. A known browser is never shut out so: it only waits for its window. What is refused does not make the day longer. It
   is recorded once, as `signin.lock`. Only a platform owner ends it sooner (*Passwords*).
