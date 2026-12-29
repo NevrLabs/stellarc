@@ -1051,8 +1051,9 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
   while it is what an import wrote (`passwords_cleared`): the person is signed out and can't sign in until
   a file brings one.
 - An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
-  file that closes the person named with `--by`, or takes their password, says `closes_runner`: they can't
-  sign in after it, and if they are the last platform owner who is not banned, no import can run after it.
+  file that closes the person named with `--by`, or takes their password, says `closes_runner`. Closed, they
+  can't sign in, and if they are the last platform owner who is not banned, no import can run after it. Without
+  a password they can't sign in either, but they can still run the command, and a later file brings one.
 - Another name or address than here is only a warning (`name_differs`, `email_differs`), and so is what the
   file does not have any more (`not_in_file`). **Whoever has left the old provider stays here** until
   the file says `disabled`.

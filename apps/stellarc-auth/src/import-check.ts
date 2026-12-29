@@ -1148,6 +1148,22 @@ await check(async () => {
 		assert.equal(await roleOf(gary, inOrg), "member");
 		// And the file that agreed lets go of nothing twice.
 		assert.deepEqual(did(await imported(agreed)), {});
+		// No roles at all is a value an import wrote too.
+		const bare = file("bare", {
+			orgs: [org("b")],
+			users: [person("bob", { password: hash })],
+			members: [member("b", "bob")],
+		});
+		const firstBare = await imported(bare);
+		const [bob, bOrg] = ["bob", "b"].map((ext) => idOf(firstBare, ext));
+		await owner`UPDATE member SET role='admin' WHERE "userId"=${bob} AND "organizationId"=${bOrg}`;
+		bare.members[0].roles = ["admin"];
+		assert.deepEqual(did(await imported(bare)), { members_released: 1 });
+		await owner`UPDATE member SET role='' WHERE "userId"=${bob} AND "organizationId"=${bOrg}`;
+		assert.deepEqual(warningsOf(await imported(bare)), [
+			["roles_kept", "members[0]"],
+		]);
+		assert.equal(await roleOf(bob, bOrg), "");
 	});
 	await scenario("a-record-an-import-made-does-not-become-a-link", async () => {
 		const sent = file("madelink", {

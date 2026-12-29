@@ -582,8 +582,7 @@ const importAll = Effect.fnUntraced(function* (
 		if (!disabled && here?.closed) warn("still_closed");
 	}
 
-	if (bans.has(owner) || cleared.some(({ link }) => link.local_id === owner))
-		warnings.push({ warning: "closes_runner" });
+	if (bans.has(owner)) warnings.push({ warning: "closes_runner" });
 
 	type Change = {
 		org: string;
@@ -649,7 +648,8 @@ const importAll = Effect.fnUntraced(function* (
 				// The file agrees with what is here, but an import wrote something else:
 				// what is here was changed here. The import lets the membership go, and
 				// no file changes its roles again.
-				if (before.made && before.written && before.written !== role) {
+				// No roles at all is a value an import wrote too: only a released membership is null.
+				if (before.made && before.written !== null && before.written !== role) {
 					written.push({ ...link(here.id, true), written: null });
 					released.push({ org: inOrg.id, user: person.id });
 				}
@@ -786,6 +786,8 @@ const importAll = Effect.fnUntraced(function* (
 		note(link.local_id, "password");
 		counts.passwords_cleared++;
 		if (gone) warnings.push({ warning: "password_gone", at, ext: link.ext });
+		// Said here, once the password is really gone: kept, it would be untrue.
+		if (link.local_id === owner) warnings.push({ warning: "closes_runner" });
 	}
 	for (const id of bans) note(id, "banned");
 	counts.users_banned = bans.size;
