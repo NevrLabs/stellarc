@@ -74,9 +74,11 @@ type Read = NonNullable<NonNullable<JwtOptions["adapter"]>["getJwks"]>;
  * Because this is here, Better Auth keeps no keys for userinfo either. Without it a
  * replaced one would be good there for five more minutes. */
 export const getJwks: Read = async (ctx) => {
+	// All of them, said so: a page of the set may not hold the key that signs,
+	// and after a hundred turns the service would stop, and make a key of its own.
 	const keys = await ctx.context.adapter.findMany<
 		NonNullable<Awaited<ReturnType<Read>>>[number]
-	>({ model: "jwks" });
+	>({ model: "jwks", limit: 1_000_000 });
 	const now = Date.now();
 	const signs = signer(keys, now);
 	return keys.map((key) =>

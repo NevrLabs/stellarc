@@ -161,7 +161,8 @@ export const createSecret = Effect.fnUntraced(function* (
 	if (rows.length) return yield* Effect.promise(() => unwrap(rows, outer));
 	const keys = yield* sql<{
 		privateKey: string;
-	}>`SELECT "privateKey" FROM jwks`;
+	}>`
+		SELECT "privateKey" FROM jwks ORDER BY "createdAt" DESC, id DESC`;
 	const [client] = yield* sql`SELECT 1 FROM "oauthClient" LIMIT 1`;
 	// Written down now, a wrong one would lock the right one out.
 	const key = {
@@ -169,17 +170,28 @@ export const createSecret = Effect.fnUntraced(function* (
 		currentVersion: 1,
 		legacySecret: outer,
 	};
+	// The key that signs is the newest: it has to open. An older one opening says
+	// nothing, as a key made under another secret would. A damaged one is told
+	// apart from a wrong secret only by the operator: both are said.
 	const opens = yield* Effect.promise(async () => {
-		for (const { privateKey } of keys)
+		for (const [index, { privateKey }] of keys.entries())
 			try {
 				await symmetricDecrypt({ key, data: JSON.parse(privateKey) });
-				return true;
+				return index === 0 ? true : "older";
 			} catch {}
-		return !keys.length;
+		return keys.length ? false : undefined;
 	});
-	if (!opens)
+	if (opens === false)
 		throw new Error(
-			`${NAME} is not the one that the signing key was made with`,
+			`${NAME} does not open the signing key: it is not the one that the signing key was made with, or that key is damaged`,
+		);
+	if (opens === "older")
+		throw new Error(
+			`${NAME} opens an older key but not the one that signs: two secrets made these keys, so which is right cannot be said here`,
+		);
+	if (opens === undefined && client)
+		throw new Error(
+			`${NAME} cannot be checked: this database has a client but no signing key. Run it with the secret this installation had; if that is lost, so is the instance: restore a backup from before, or start anew`,
 		);
 	const first = {
 		version: 1,
@@ -210,6 +222,9 @@ export const addSecret = Effect.fnUntraced(function* (
 	].sort();
 	if (beside.includes(slot))
 		throw new Refused(409, next === outer ? "same_secret" : "already_added");
+	// Two during a change, the old one and the new: a third would make `drop`
+	// take away more than one secret.
+	if (beside.length >= 2) throw new Refused(409, "two_already", { beside });
 	for (const one of versions) {
 		const wrapped = yield* Effect.promise(() => wrap(next, one));
 		yield* sql`INSERT INTO auth_secret(version, slot, wrapped) VALUES (${one.version}, ${slot}, ${wrapped})`;

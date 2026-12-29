@@ -10,7 +10,6 @@ import { assertNoOverrides } from "./issuer";
 import { assertSigns, newKey, replace } from "./keys";
 import { ownerIssuer } from "./migrate";
 import { assertNotNewer, execute, lockMigrations } from "./migrations";
-import { loadSecrets, outerSecret, type Secrets } from "./secrets";
 import {
 	asOwner,
 	assertOwnerLogin,
@@ -18,7 +17,7 @@ import {
 	operator,
 	setting,
 } from "./owner-command";
-
+import { loadSecrets, outerSecret, type Secrets } from "./secrets";
 
 /** Nobody may be served from a database while it is opened again: whoever holds a
  * connection keeps the old keys for a while. The role as the migration takes it, and

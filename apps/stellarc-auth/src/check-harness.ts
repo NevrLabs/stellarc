@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { memoryAdapter } from "better-auth/adapters/memory";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { Effect } from "effect";
@@ -13,10 +14,11 @@ import { areas } from "./areas";
 import { managed, openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
 import { stellarcIssuer } from "./issuer";
+import { newKey } from "./keys";
 import { stellarcAuthApp } from "./main";
-import { migrateAuth } from "./migrate";
+import { migrateAuth, ownerIssuer } from "./migrate";
 import { applySteps } from "./migrations";
-import { loadSecrets } from "./secrets";
+import { loadSecrets, secretsOf } from "./secrets";
 
 // What every `*-check.ts` here shares: the issuer, its people and clients, and
 // the PASS/FAIL list. Each check runs alone, on its own empty cluster.
@@ -940,6 +942,23 @@ export const migrate = () =>
  * can go in before a later step, which `migrate()` then runs. */
 export const migrateTo = (step: string) =>
 	transaction(ownerSql, applySteps(ownerSql, step));
+
+/** A signing key as the service made it before the step `instance-secret`: with the
+ * outer secret, which is that step's first inner one. A database with a client and
+ * no key cannot be checked at an update, and is refused. */
+export const aKeyFromBefore = async () => {
+	const key = await newKey(
+		ownerIssuer({
+			origin,
+			secrets: secretsOf([{ version: 1, value: secret }]),
+			database: memoryAdapter({ jwks: [] }),
+		}),
+	);
+	await owner`
+		INSERT INTO jwks(id, "publicKey", "privateKey", alg, crv, "createdAt")
+		VALUES (${key.id}, ${key.publicKey}, ${key.privateKey}, ${key.alg ?? null}, ${key.crv ?? null}, now() - interval '1 day')`;
+	return key;
+};
 
 /** On a migrated database: people, orgs, the platform pin and a running
  * issuer. `bob` belongs to the platform org without owning it; `alice` is an

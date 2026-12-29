@@ -64,8 +64,9 @@ export const steps: readonly Step[] = [
 	// An older build never asks where the database is, so it starts on a restored one.
 	{ id: "instance-seal", old_code_ok: true, sql: instanceSeal },
 	// An older build goes on with the secret it had, which is the first version of the
-	// inner one now, also after the outer one was changed. Once this build made a key it
-	// can't read that, and does not start.
+	// inner one now, also after the outer one was changed. `old_code_ok` holds until this
+	// build makes a key (`rotate`, `replace`, a restore): it can't read that one, and
+	// does not start.
 	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 ];
 

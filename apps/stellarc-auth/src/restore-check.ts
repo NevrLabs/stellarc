@@ -1,4 +1,3 @@
-import { loadSecrets, secretsOf } from "./secrets";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -51,6 +50,7 @@ import { accept, restored, status } from "./instance-command";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
 import { type Step, steps } from "./migrations";
+import { loadSecrets, secretsOf } from "./secrets";
 
 // A real dump, taken before each change and restored after, with the programs of the
 // server that the check runs on.
@@ -367,7 +367,7 @@ try {
 				const having = async (area: Area, reason: RegExp) => {
 					(areas as Area[]).push(area);
 					try {
-await refused(copy, copy.restored, reason);
+						await refused(copy, copy.restored, reason);
 					} finally {
 						(areas as Area[]).pop();
 					}
@@ -397,7 +397,8 @@ await refused(copy, copy.restored, reason);
 				});
 				const before = await rowsOf(copy.db);
 				try {
-					await assert.rejects(ends.restored());				} finally {
+					await assert.rejects(ends.restored());
+				} finally {
 					(areas as Area[]).pop();
 					await ends.end();
 				}
@@ -407,7 +408,8 @@ await refused(copy, copy.restored, reason);
 				// Nor beside a migration.
 				await copy.db.begin(async (tx) => {
 					await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
-					await assert.rejects(copy.restored(), /lock timeout/);				});
+					await assert.rejects(copy.restored(), /lock timeout/);
+				});
 			},
 			30_000,
 		);

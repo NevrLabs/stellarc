@@ -21,7 +21,7 @@ const USAGE = `Usage: bun src/keys-command.ts <command>
 /** What throwing away a leaked key does, and what it leaves. In the README too. */
 const REACHES = [
 	"People stay signed in, and so do apps with a session key: neither uses a signing key.",
-	"This service refuses tokens of the old keys within 5 seconds, and so does an app that asks for a live decision, unless it still holds an answer: up to 60 seconds.",
+	"This service refuses tokens of the old keys within 5 seconds of a key read, 6 if the database was slow to answer, and so does an app that asks for a live decision, unless it still holds an answer: up to 60 seconds.",
 	"An app that only checks signatures takes a forged token until it reads the keys again: up to 10 minutes with the library `jose`.",
 	"The Gateway and the server get new tokens of their own. For up to 30 seconds they may refuse people's new tokens.",
 	"Whoever has the key may have the database and STELLARC_AUTH_SECRET too. This does not help against that.",
@@ -29,7 +29,10 @@ const REACHES = [
 
 /** A change with who made it, asked in its transaction: the operator's name, a
  * claim, as `by` always is: whoever is here can write anything. */
-const asOperator = <A, E>(by: string, work: (by: string) => Effect.Effect<A, E>) =>
+const asOperator = <A, E>(
+	by: string,
+	work: (by: string) => Effect.Effect<A, E>,
+) =>
 	Effect.gen(function* () {
 		return yield* work(operator(by));
 	});
@@ -112,6 +115,7 @@ export async function keysCommand(
 		} catch (error) {
 			// PostgreSQL's own words can have a row in them.
 			const code = (error as { code?: unknown } | null)?.code;
+			// A connection lost at the commit is not a code: that error passes as it is.
 			throw typeof code === "string"
 				? new Error(`Nothing was changed: database error ${code}`)
 				: error;

@@ -366,6 +366,50 @@ await check(async () => {
 	});
 
 	await scenario(
+		"after-a-hundred-turns-the-key-that-signs-is-still-read",
+		async () => {
+			const [signs] = await owner`
+				SELECT id, "publicKey", "privateKey", alg, crv FROM jwks ORDER BY "createdAt" DESC LIMIT 1`;
+			await owner`
+				INSERT INTO jwks(id, "publicKey", "privateKey", alg, crv, "createdAt", "expiresAt")
+				SELECT 'old-' || g, ${signs.publicKey}, ${signs.privateKey}, ${signs.alg}, ${signs.crv},
+					now() - interval '2 days', now() + interval '20 days'
+				FROM generate_series(1, 101) AS g`;
+			try {
+				const shown = await published();
+				assert.equal(
+					shown.length,
+					(await owner`SELECT count(*)::int AS n FROM jwks`)[0].n,
+					"all of them are published",
+				);
+				assert.ok(
+					shown.includes(signs.id),
+					"and the one that signs among them",
+				);
+				const keys = await owner`SELECT count(*)::int AS n FROM jwks`;
+				const rows =
+					await owner`SELECT count(*)::int AS n FROM auth_audit WHERE kind = 'key.rotate'`;
+				const turned = await command("rotate", ...BY);
+				assert.ok(turned.id, "it turns");
+				assert.equal(
+					(await owner`SELECT count(*)::int AS n FROM jwks`)[0].n,
+					keys[0].n + 1,
+					"one key more, not one the library made on its own",
+				);
+				assert.equal(
+					(
+						await owner`SELECT count(*)::int AS n FROM auth_audit WHERE kind = 'key.rotate'`
+					)[0].n,
+					rows[0].n + 1,
+					"with its row",
+				);
+			} finally {
+				await owner`DELETE FROM jwks WHERE id LIKE 'old-%'`;
+			}
+		},
+	);
+
+	await scenario(
 		"a-replaced-key-is-worth-nothing-within-5-seconds",
 		async () => {
 			// Whoever stole the key signs what they like with it.
@@ -402,9 +446,29 @@ await check(async () => {
 
 			const old = (await owner`SELECT id FROM jwks`).map((row) => row.id);
 			assert.ok(old.length > 1, "a waiting or a retired one too");
-			const at = Date.now();
-			const done = await command("replace", "--yes", ...BY);
+			// A read of the keys that the database holds for a while is thrown away,
+			// not published: jose would count its five seconds from when it came
+			// back. A decision that waited for it gets a 503, never a verdict on a token.
+			const caller = await machine(gateway);
+			const held = owner.begin(async (tx) => {
+				await tx`LOCK TABLE jwks IN ACCESS EXCLUSIVE MODE`;
+				// Under the owner command's own wait for a lock, over the read's budget.
+				await Bun.sleep(1_500);
+			});
+			await Bun.sleep(300);
+			const unknown = await new SignJWT({ ...(await claims(person)) })
+				.setProtectedHeader({ alg: "EdDSA", kid: "nobody" })
+				.sign(await importJWK(jwk, "EdDSA"));
+			// Through the decision, which reads the keys as an app does, for a kid
+			// it does not know: that reads again at once.
+			const [slow, done] = await Promise.all([
+				decision(caller, unknown, "acme").then((answer) => answer.status),
+				command("replace", "--yes", ...BY),
+			]);
+			await held;
+			assert.equal(slow, 503, "the held read is not published");
 			assert.deepEqual(done.deleted, old.sort());
+			const at = Date.now();
 			assert.ok(String(done.reaches).includes("up to 10 minutes"));
 			assert.deepEqual(await published(), [done.created]);
 			// Nobody shows a new token, which would make the issuer look sooner.

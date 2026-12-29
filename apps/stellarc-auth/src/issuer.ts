@@ -93,6 +93,9 @@ export function stellarcIssuer(config: {
 	/** Audiences from the App registry; rows already in the database win. */
 	resources: readonly string[];
 	isPlatformOwner: (userId: string) => Promise<boolean>;
+	/** An owner's issuer makes no key: when none signs, that is the answer. The
+	 * migration, which provisions, and the service allow the library its last resort. */
+	noNewKeys?: boolean;
 	effectivePermissions: (
 		userId: string,
 		audience: string,
@@ -177,7 +180,14 @@ export function stellarcIssuer(config: {
 				disableSettingJwtHeader: true,
 				jwt: { issuer: origin },
 				jwks: JWKS,
-				adapter: { getJwks },
+				adapter: {
+					getJwks,
+					...(config.noNewKeys && {
+						createJwk: async () => {
+							throw new Error("This issuer makes no key");
+						},
+					}),
+				},
 			}),
 			organization({ allowUserToCreateOrganization: false }),
 			oauthProvider({
@@ -304,10 +314,20 @@ export function stellarcIssuer(config: {
 	// what a resource server sees, without a network hop. Read again after 5
 	// seconds, so that a replaced key ends, and for a key that it does not know, so
 	// that a new one is good at once. Whoever asks meanwhile shares that read.
+	// Freshness counts from the start of the read, not its end: jose stamps the
+	// latter, so a read the database held for a while would be good for longer
+	// than five seconds after a replacement. One that took more than a second is
+	// thrown away, not published; the next read starts over.
 	const published = createRemoteJWKSet(new URL(`${BASE}/jwks`, origin), {
 		cacheMaxAge: 5_000,
 		cooldownDuration: 0,
-		[customFetch]: (input, init) => handler(new Request(input, init)),
+		[customFetch]: async (input, init) => {
+			const began = Date.now();
+			const answer = await handler(new Request(input, init));
+			if (Date.now() - began > 1_000)
+				throw new Error("The keys took too long to read: not published");
+			return answer;
+		},
 	});
 	/** The key a token names. When the keys can't be read, nobody can say that the
 	 * token is bad: a 503, or an app would throw a good one away. */

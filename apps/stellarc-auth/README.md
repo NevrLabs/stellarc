@@ -579,8 +579,8 @@ service running:
 ```
 export STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_SECRET=...
 bun src/keys-command.ts list
-bun src/keys-command.ts rotate --by owner@example.com [--after <hours>]
-bun src/keys-command.ts replace --by owner@example.com --yes
+bun src/keys-command.ts rotate --by "Rowan of operations" [--after <hours>]
+bun src/keys-command.ts replace --by "Rowan of operations" --yes
 ```
 
 `--by` is the address of a platform owner, for the audit row. `list` needs neither that nor the
@@ -597,7 +597,7 @@ secret. A refusal changes nothing.
 | After `replace` | |
 |---|---|
 | People and apps with a session key | Stay signed in: neither uses a signing key |
-| This service | Refuses tokens of the old keys within 5 seconds, and so does an app that asks for a live decision, unless it still holds an answer: up to 60 seconds |
+| This service | Refuses tokens of the old keys within 5 seconds of a key read, 6 if the database took a while to answer one (such a read is thrown away, not published), and so does an app that asks for a live decision, unless it still holds an answer: up to 60 seconds |
 | An app that only checks signatures | Takes a forged token until it reads the keys again: up to 10 minutes with the library `jose` |
 | The Gateway and the server | Get new tokens of their own. For up to 30 seconds they may refuse people's new tokens |
 | Whoever has the key | May have the database and `STELLARC_AUTH_SECRET` too. This does not help against that (*The instance secret*) |
@@ -624,10 +624,10 @@ So the outer one can be changed, and nobody is signed out, no app needs a new se
 encrypted again:
 
 1. With the present one as `STELLARC_AUTH_SECRET`, and the new one, 32 or more random characters, as
-   `STELLARC_AUTH_SECRET_NEW`: `bun src/keys-command.ts secret add --by owner@example.com`. From now on both start the service.
+   `STELLARC_AUTH_SECRET_NEW`: `bun src/keys-command.ts secret add --by "Rowan of operations"`. From now on both start the service.
 2. Restart every issuer with the new one as `STELLARC_AUTH_SECRET`, one by one. They work side by side.
 3. With the new one as `STELLARC_AUTH_SECRET`:
-   `bun src/keys-command.ts secret drop --by owner@example.com`. From now on nothing else starts the service. One that still runs
+   `bun src/keys-command.ts secret drop --by "Rowan of operations"`. From now on nothing else starts the service. One that still runs
    with another goes on until it is restarted.
 
 **Going back** before step 3 is the old one again, and `secret drop` with that. After it, `secret add` the old one.
@@ -639,7 +639,10 @@ The owner migration and the key commands need the present one too.
 | 409 `same_secret`, `already_added` | The new one is the present one, or opens the database already |
 | 409 `nothing_to_drop` | Only the present one opens it. Was `secret add` run, and here? |
 | `The instance secret in auth_secret is damaged` | Restore that table from a backup |
-| `... is not the one that the signing key was made with` | At the update that adds this. The right one is what the service ran with |
+| `... does not open the key that signs: ... or that key is damaged` | At the update that adds this. The right secret is what the service ran with. If that is the one given, the key is damaged: put back `jwks` from a backup from before; with no app yet, empty it as the owner and run the migration, which makes a key |
+| `... opens an older key but not the one that signs` | Two secrets made these keys. Take the one the service ran with last, and run it again; if that is the one given, the newest key is damaged, as above |
+| `... cannot be checked: this database has a client but no signing key` | Run the migration with the secret this installation had. If that is lost, so is the instance: restore a backup from before, or start anew |
+| 409 `two_already` | Two secrets open it already. Drop one before adding a third |
 
 **When it helps:** the outer one was seen, and the database was not. Whoever has had both, or an old
 backup and the secret of that time, has the inner one, and a new outer one does not take it away. There is no command for that yet (*Not built*).
@@ -1447,7 +1450,7 @@ during the proof ends it within about 15 seconds.
 | `BETTER_AUTH_... must not be set` | Take it out of the environment. The issuer has its own secrets and never uses `BETTER_AUTH_SECRETS`, so whoever set it is mistaken; the other one adds an origin |
 | `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | `replace` the key (*Keys*) |
 | `wrong_rights: ...`, `foreign_tables: ...` and the like | As the table above says |
-| `No signing key` | Run the owner migration: only it makes one |
+| `No signing key` | Run the owner migration, or `replace --yes`: only they make one |
 
 **After every deployment**, make one Gateway call with a real user's token and
 see it succeed. The service proves its own half; only that call proves that the

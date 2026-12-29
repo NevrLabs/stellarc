@@ -34,14 +34,18 @@ export const ownerIssuer = ({
 	origin,
 	secrets,
 	database,
+	keys,
 }: Omit<Database, "database"> & {
 	secrets: Secrets;
 	database: BetterAuthOptions["database"];
+	/** Only where a key is meant to be made: the migration's provisioning. */
+	keys?: boolean;
 }) =>
 	stellarcIssuer({
 		origin,
 		secrets,
 		database,
+		noNewKeys: !keys,
 		resources: [],
 		isPlatformOwner: async () => false,
 		effectivePermissions: async () => [],
@@ -102,7 +106,9 @@ export async function migrateAuth(config: {
 	// none yet: any will do, as for a plan.
 	const forHash = ownerIssuer({
 		...config,
-		secrets: secretsOf([{ version: 1, value: randomBytes(32).toString("hex") }]),
+		secrets: secretsOf([
+			{ version: 1, value: randomBytes(32).toString("hex") },
+		]),
 	});
 	const owner = config.owner && (await ownerLogin(forHash, config.owner));
 	// A refused upgrade leaves no part of it.
@@ -179,6 +185,7 @@ export async function migrateAuth(config: {
 	);
 	const issuer = ownerIssuer({
 		...config,
+		keys: true,
 		secrets: await loadSecrets(sql, config.secret),
 	});
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
