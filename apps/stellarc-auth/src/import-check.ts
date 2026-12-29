@@ -714,6 +714,38 @@ await check(async () => {
 			}),
 			[["banned_admin", "members[0]"]],
 		);
+		// Nor an owner, nor one banned for a day an admin.
+		await refuses(
+			file("shut2", {
+				orgs: [org("s2")],
+				users: [person("shut2", { disabled: true })],
+				members: [member("s2", "shut2", "owner")],
+			}),
+			[["banned_admin", "members[0]"]],
+		);
+		const day = file("day", {
+			orgs: [org("d")],
+			users: [person("day", { password: hash })],
+			members: [member("d", "day", "crew")],
+		});
+		const firstDay = await imported(day);
+		await owner`UPDATE "user" SET banned=true, "banExpires"=now() + interval '1 day' WHERE id=${idOf(firstDay, "day")}`;
+		day.members[0].roles = ["admin"];
+		await refuses(day, [["banned_admin", "members[0]"]]);
+		// What a closed person holds already is theirs to lose: that change is made.
+		const held = file("held", {
+			orgs: [org("h")],
+			users: [person("held", { password: hash })],
+			members: [member("h", "held", "admin", "crew")],
+		});
+		const firstHeld = await imported(held);
+		await owner`UPDATE "user" SET banned=true, "banReason"='here' WHERE id=${idOf(firstHeld, "held")}`;
+		held.members[0].roles = ["admin"];
+		assert.deepEqual(did(await imported(held)), { members_changed: 1 });
+		assert.equal(
+			await roleOf(idOf(firstHeld, "held"), idOf(firstHeld, "h")),
+			"admin",
+		);
 	});
 	await scenario("an-org-has-at-most-128-roles-of-its-own", async () => {
 		const names = (from: number, n: number) =>
@@ -746,6 +778,8 @@ await check(async () => {
 			["S$ummer2024", "unknown"],
 			["scrypt$hunter2", "unknown"],
 			["$PrivatePassword123$", "unknown"],
+			["$Summer2024$rain", "unknown"],
+			["$hunter2222$$$$", "unknown"],
 			[`${hash}0`, "unknown"],
 			[hash, "scrypt", { had_mfa: true }],
 			[hash, "scrypt", { must_change: true }],
@@ -1085,6 +1119,22 @@ await check(async () => {
 			await refuses(sent, [["platform_owner_required", undefined]], {
 				as: mail("boss"),
 			});
+			// Opened again here, and the file only takes their password: said too.
+			await owner`UPDATE "user" SET banned=false WHERE id=${boss}`;
+			sent.users[0].disabled = false;
+			sent.users[0].had_mfa = true;
+			const poorer = await run(sent, { as: mail("boss") });
+			assert.deepEqual(
+				[errorsOf(poorer), did(poorer), warningsOf(poorer)],
+				[
+					[],
+					{ passwords_cleared: 1, without_password: 1 },
+					[
+						["password_dropped", "users[0]"],
+						["closes_runner", undefined, undefined],
+					],
+				],
+			);
 		} finally {
 			await owner`DELETE FROM member WHERE id='m-boss'`;
 			await owner`UPDATE "user" SET banned=false WHERE id=${boss}`;

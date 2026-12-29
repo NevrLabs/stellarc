@@ -148,8 +148,6 @@ const passes = (check: () => unknown) => {
 
 /** The only hash that a sign-in can check yet: Better Auth's own scrypt. */
 const OWN_HASH = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
-/** What another one calls itself. Anything else may be a password that somebody left
- * as it is, so it is not said. */
 /** Of a hash in another format: a name we know, and nothing else. What stands between
  * two `$` may be somebody's password. */
 const formatOf = (hash: string) =>
@@ -381,11 +379,13 @@ const importAll = Effect.fnUntraced(function* (
 		email: string;
 		/** Closed, without an end. */
 		closed: boolean;
+		banned: boolean;
 		/** Their row in `account`, with a hash or without. */
 		account: string | null;
 		hash: string | null;
 	}>`
-		SELECT u.id, u.name, lower(u.email) AS email, u.banned IS TRUE AND u."banExpires" IS NULL AS closed,
+		SELECT u.id, u.name, lower(u.email) AS email, u.banned IS TRUE AS banned,
+			u.banned IS TRUE AND u."banExpires" IS NULL AS closed,
 			a.id AS account, a.password AS hash
 		FROM "user" u LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential'
 		WHERE u.id = ANY(${idsOf("user", file.users)}) OR lower(u.email) = ANY(${file.users.map(emailOf)}::text[])`;
@@ -457,6 +457,8 @@ const importAll = Effect.fnUntraced(function* (
 		isNew: boolean;
 		/** Closed here, or by this file. */
 		closed?: boolean;
+		/** Banned here for good or for now, or closed by this file. */
+		banned?: boolean;
 	};
 	const orgs = new Map<string, Settled>();
 	for (const org of file.orgs) {
@@ -520,6 +522,7 @@ const importAll = Effect.fnUntraced(function* (
 			at,
 			isNew,
 			closed: here?.closed === true || (made && disabled === true),
+			banned: here?.banned === true || (made && disabled === true),
 		});
 		if (!isNew) {
 			differs(person, "email", here?.email, emailOf(person));
@@ -575,7 +578,8 @@ const importAll = Effect.fnUntraced(function* (
 		if (!disabled && here?.closed) warn("still_closed");
 	}
 
-	if (bans.has(owner)) warnings.push({ warning: "closes_runner" });
+	if (bans.has(owner) || cleared.some(({ link }) => link.local_id === owner))
+		warnings.push({ warning: "closes_runner" });
 
 	type Change = {
 		org: string;
@@ -588,6 +592,19 @@ const importAll = Effect.fnUntraced(function* (
 	const linkedMembers: Change[] = [];
 	const given = new Map<string, Set<string>>();
 	const namesOf = (role: string) => roles(role).filter((name) => name !== "");
+	/** As the members route does: a banned person is given no `admin` and no `owner`.
+	 * What they hold already is not given. */
+	const givesPower = (
+		person: Settled | undefined,
+		held: readonly string[],
+		heldHere = "",
+	) =>
+		person?.banned &&
+		held.some(
+			(role) =>
+				(role === "admin" || role === "owner") &&
+				!namesOf(heldHere).includes(role),
+		);
 	for (const { at, org, user, roles: list } of file.members) {
 		const fail = (error: string, id?: string) =>
 			void errors.push({ error, at, ...(id && { id }) });
@@ -633,8 +650,7 @@ const importAll = Effect.fnUntraced(function* (
 				continue;
 			}
 			// As the members route does: a closed person is given no `admin`.
-			if (person.closed && held.includes("admin"))
-				fail("banned_admin", person.id);
+			if (givesPower(person, held, here.role)) fail("banned_admin", person.id);
 			memberships.push({ ...change, previous: namesOf(here.role) });
 			written.push(link(here.id, true));
 		} else if (here) {
@@ -643,8 +659,7 @@ const importAll = Effect.fnUntraced(function* (
 			written.push(link(here.id, false));
 			continue;
 		} else {
-			if (person.closed && held.includes("admin"))
-				fail("banned_admin", person.id);
+			if (givesPower(person, held)) fail("banned_admin", person.id);
 			memberships.push(change);
 			// Its row's id is known once it is there.
 			written.push(link("", true));

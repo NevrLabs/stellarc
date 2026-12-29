@@ -1029,7 +1029,7 @@ is written and the exit code is 1.
 | `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id |
 | `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here |
 | `owner_refused` | `owner` in the platform's org, or in one that the source did not make |
-| `banned_admin` | A closed person, closed here or by this file, gets `admin`: the members route refuses that too |
+| `banned_admin` | A banned person, for good or for now, is given `admin` or `owner`, here or by this file: the members route refuses that too. What they hold already is not given |
 | `role_limit` | The org would have more than 128 roles of its own |
 | `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
 | `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now |
@@ -1042,15 +1042,15 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
 **Running it again** with a later file of the same source is what it is made for.
 
 - What was brought before is never made again. What is new is added. Nothing changed is no write and
-  no audit row.
+  no audit row, except the link's note of the run when a file agrees with what is here.
 - A password or a member's roles are replaced only while they are what an import wrote. Whatever was
   changed here stays, with the warning `password_kept` or `roles_kept`.
 - A password that the file drops (`password_dropped`) or no longer has (`password_gone`) is taken away
   while it is what an import wrote (`passwords_cleared`): the person is signed out and can't sign in until
   a file brings one.
 - An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
-  file that closes the person named with `--by` says `closes_runner`: if they are the last platform owner
-  who can sign in, no import can run after it.
+  file that closes the person named with `--by`, or takes their password, says `closes_runner`: they can't
+  sign in after it, and if they are the last platform owner who can sign in, no import can run after it.
 - Another name or address than here is only a warning (`name_differs`, `email_differs`), and so is what the
   file does not have any more (`not_in_file`). **Whoever has left the old provider stays here** until
   the file says `disabled`.
@@ -1065,10 +1065,10 @@ that they belong to. The first has the source, the counts and the SHA-256 of the
 
 **Beside a running issuer.** This is so for a dry run too. Changes to the orgs in the file wait until it is done, and whoever waits
 longer than 2 seconds gets 503. Sign-ins of other people and live decisions wait only while the
-audit rows are written, at the very end: about half a second for 5,000 records, however many are signed out, with
-the database on the same machine. An app that opens a session for somebody who is being signed out waits from the
-moment their sessions are locked until the run ends, a dry run too: a few seconds at most. The run itself takes longer: a few seconds for thousands of people who all get another
-password, and a dry run as long.
+audit rows are written, at the very end: about half a second for 5,000 rows, and up to 2 to 3 seconds when 5,000
+people are also signed out: then some get 503. An app that opens a session for somebody who is being signed out
+waits from the moment their sessions are locked until the run ends, a dry run too. The run itself takes 4 to 10
+seconds for 5,000 records with the database on the same machine, and half a minute or more when it is 3 ms away.
 
 ### Moving from another provider
 
