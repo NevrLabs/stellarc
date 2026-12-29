@@ -659,6 +659,41 @@ try {
 		});
 
 		await scenario(
+			"a-backup-from-before-the-secret-step",
+			async () => {
+				// What the previous build makes: the seal step, no `auth_secret`, and a
+				// plain key that any secret opens. Nothing can prove the one given, so
+				// it is refused by name, with the way round, and nothing changes.
+				const kept =
+					await copy.db`SELECT version, slot, wrapped FROM auth_secret`;
+				await copy.db`DROP TABLE auth_secret`;
+				await copy.db`UPDATE auth_instance SET sealed_table=0`;
+				const before = await copy.db`SELECT count(*)::int AS n FROM jwks`;
+				await refused(
+					copy,
+					() => copy.restored(),
+					/before the step instance-secret/,
+				);
+				assert.deepEqual(
+					await copy.db`SELECT count(*)::int AS n FROM jwks`,
+					before,
+					"no key was made",
+				);
+				// Nor the service nor the migration: the previous build opens it first.
+				await refused(copy, copy.start, /before the step instance-secret/);
+				await refused(copy, copy.migrate, /before the step instance-secret/);
+				// The table comes back as the migration makes it, for what follows.
+				await copy.db.unsafe(
+					(steps as Step[]).find((step) => step.id === "instance-secret")
+						?.sql ?? "",
+				);
+				for (const { version, slot, wrapped } of kept)
+					await copy.db`INSERT INTO auth_secret(version, slot, wrapped) VALUES (${version}, ${slot}, ${wrapped})`;
+			},
+			30_000,
+		);
+
+		await scenario(
 			"a-backup-older-than-the-build",
 			async () => {
 				const later: Step = {

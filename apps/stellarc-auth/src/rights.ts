@@ -105,8 +105,18 @@ const isListed = (one: Held, rights: Set<string>) =>
 function refuse(reason: string, lines: readonly string[]) {
 	const all = [...new Set(lines)];
 	const more = all.length > 12 ? `; and ${all.length - 12} more` : "";
-	if (all.length)
-		throw new Error(`${reason}: ${all.slice(0, 12).join("; ")}${more}`);
+	if (!all.length) return;
+	// A backup from before the step `instance-secret`, which the previous build
+	// makes: its key is plain, so no secret could be proven against it here.
+	if (
+		reason === "missing_tables" &&
+		all.length === 1 &&
+		all[0] === "auth_secret"
+	)
+		throw new Error(
+			"missing_tables: auth_secret. This database is from before the step instance-secret: open it with the build that made the backup (restored), then run the owner migration with this one (README, Backup and restore)",
+		);
+	throw new Error(`${reason}: ${all.slice(0, 12).join("; ")}${more}`);
 }
 
 /** Before anything else is asked of the database, by whoever is connected.

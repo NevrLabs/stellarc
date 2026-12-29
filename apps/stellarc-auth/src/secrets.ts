@@ -137,6 +137,16 @@ async function unwrap(rows: readonly Row[], outer: string): Promise<Version[]> {
 	);
 }
 const unwrapped = Effect.fnUntraced(function* (sql: Sql, outer: string) {
+	// A database from before the step `instance-secret`, which the previous build
+	// makes, has no table yet, and its key is plain: any secret would open it, so
+	// nothing here could prove the one given. It is refused by name, with the way
+	// round (README, Backup and restore).
+	const [{ there }] = yield* sql<{ there: boolean }>`
+		SELECT to_regclass('public.auth_secret') IS NOT NULL AS there`;
+	if (!there)
+		throw new Error(
+			"This database is from before the step instance-secret: open it with the build that made the backup, then run the owner migration with this one (README, Backup and restore)",
+		);
 	const rows = yield* stored(sql);
 	if (!rows.length)
 		throw new Error(
@@ -191,7 +201,7 @@ export const createSecret = Effect.fnUntraced(function* (
 		);
 	if (opens === undefined && client)
 		throw new Error(
-			`${NAME} cannot be checked: this database has a client but no signing key. Run it with the secret this installation had; if that is lost, so is the instance: restore a backup from before, or start anew`,
+			`${NAME} cannot be checked: this database has a client but no signing key. Put jwks back from a backup from before, then run the owner migration; with no such backup the instance is lost: restore one from before, or start anew`,
 		);
 	const first = {
 		version: 1,

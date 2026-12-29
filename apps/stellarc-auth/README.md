@@ -585,7 +585,7 @@ bun src/keys-command.ts rotate --by "Rowan of operations" [--after <hours>]
 bun src/keys-command.ts replace --by "Rowan of operations" --yes
 ```
 
-`--by` is the address of a platform owner, for the audit row. `list` needs neither that nor the
+`--by` is the operator's name, for the audit row (an address is refused: it would stay in the trail for good). `list` needs neither that nor the
 secret. A refusal changes nothing.
 
 - **`rotate`** makes a key that is published now and signs in 24 hours, or in 1 to 168. The
@@ -641,7 +641,7 @@ The owner migration and the key commands need the present one too.
 | 409 `same_secret`, `already_added` | The new one is the present one, or opens the database already |
 | 409 `nothing_to_drop` | Only the present one opens it. Was `secret add` run, and here? |
 | `The instance secret in auth_secret is damaged` | Restore that table from a backup |
-| `... does not open the key that signs: ... or that key is damaged` | At the update that adds this. The right secret is what the service ran with. If that is the one given, the key is damaged: put back `jwks` from a backup from before; with no app yet, empty it as the owner and run the migration, which makes a key |
+| `... does not open the signing key: ... or that key is damaged` | At the update that adds this. The right secret is what the service ran with. If that is the one given, the key is damaged: put back `jwks` from a backup from before; with no app yet, empty it as the owner and run the migration, which makes a key |
 | `... opens an older key but not the one that signs` | Two secrets made these keys. Take the one the service ran with last, and run it again; if that is the one given, the newest key is damaged, as above |
 | `... cannot be checked: this database has a client but no signing key` | Run the migration with the secret this installation had. If that is lost, so is the instance: restore a backup from before, or start anew |
 | 409 `two_already` | Two secrets open it already. Drop one before adding a third |
@@ -1422,7 +1422,7 @@ answer their links, and they work again after the next upgrade, until their 7 da
 Nor does it take any back when it deletes a role or removes a member: an open link would then
 give a new role with the same key, or let that person in again. A build from before the step `instance-secret`
 starts with the `STELLARC_AUTH_SECRET` from before that step, whatever it was changed to since, and
-only until `rotate` or `replace` made a key: it can't read that one, and does not start (`Cannot sign`). Nor does it on an installation
+only until `rotate`, `replace` or `restored` made a key: it can't read that one, and does not start (`Cannot sign`). Nor does it on an installation
 that is newer than the step. So don't turn a key over before the update has proven itself. And take back every open
 invitation before you go back, unless neither will happen there.
 
@@ -1585,6 +1585,9 @@ It is one transaction. If it fails, the database is as closed as before: run it 
 have happened: `status` and the newest `instance.restored` row in the trail say which. A second run on a database that was
 opened again is refused (`not_restored`), so it cannot do harm. Use the same build as
 before the restore or a newer one, then run the owner migration if there are new steps. An older one than the backup is refused (`database_newer`).
+A backup from the build before the step `instance-secret` (which has the seal step but no `auth_secret`) is refused by this build,
+by name: its key is plain, so no secret could be proven against it. Open it with the build that made the backup (`restored`),
+then run the owner migration with this one, which writes the secret's first version; after that this build opens it.
 
 **Moved, with nothing lost.** After a planned move (service stopped, then dumped, then restored), an upgrade with
 `pg_upgrade` or a failover to a replica that had every commit, nothing has to end:
