@@ -924,13 +924,12 @@ async function journey() {
 
 		const closed = runAuth("auth-closed");
 		// Bounded: a build that starts after all would run until the job's end.
-		const ended = await Promise.race([closed.exited, Bun.sleep(20_000).then(() => 0)]);
+		const ended = await Promise.race([
+			closed.exited,
+			Bun.sleep(20_000).then(() => 0),
+		]);
 		if (ended === 0) closed.kill();
-		assert.equal(
-			ended,
-			1,
-			"it does not start on a restored backup",
-		);
+		assert.equal(ended, 1, "it does not start on a restored backup");
 		assert.match(
 			readFileSync(join(root, "auth-closed.err"), "utf8"),
 			/database_restored/,
