@@ -1458,7 +1458,7 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
   or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
   as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
   were deleted are there.
-- **It prints the newest row in the trail, not counting owner commands.** Everything done after the backup is lost.
+- **It prints the newest row in the trail, not counting owner commands and refusals.** Everything done after the backup is lost. A trail with no row of the service (a new installation, or right after an import) names none, and the backup's own moment is the truth (`pg_restore -l` shows it).
   The backup's own moment is the truth: `pg_restore -l auth.dump` says when it was made. Anything run on this
   database since the restore, a migration included, makes the loss start earlier.
 - If something leaked since the backup was made, replace that app's client too.
