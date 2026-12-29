@@ -1480,7 +1480,7 @@ Everybody stays signed in. That nothing was lost is your word: the database can'
 | Answer | When |
 |---|---|
 | `not_restored` | The database is where it was sealed. There is nothing to do. A command that ended without an answer (the connection was lost at the commit) may have committed all the same: look at `status` (the seal and `restores`) and at the last row of the trail before you run it again |
-| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself. One that was missed does not come back: it answers 503 until it is restarted, with its old keys |
+| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself. One that was missed does not come back: it answers 503 until it is restarted, with its old keys | A service that started after one restore of a backup and then missed a second restore of the same one is not noticed: restart the service after every restore, as the receipt says. |
 | `confirmation_required` | `accept` without `--nothing-lost` |
 | `Cannot sign: ...` | `STELLARC_AUTH_SECRET` is not the one of the backup. If it is, the key in the backup is damaged: `DELETE FROM jwks` as the tables' owner, and run it again |
 | `unclassified_tables` | There is a table that no area names. Find out whose it is |
