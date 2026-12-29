@@ -271,6 +271,9 @@ export async function stellarcAuthApp(
 			plugins,
 		});
 		await assertSigns(issuer, origin);
+		// Once before any token: a service that signed nothing yet would learn of a
+		// restore at its first signing, which is too late for a person.
+		await signingInstance(pool);
 		routes = routesOf({
 			origin,
 			secrets,

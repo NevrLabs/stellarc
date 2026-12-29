@@ -174,6 +174,9 @@ export const catalogStore = (sql: Sql) => ({
 		transaction(
 			sql,
 			Effect.gen(function* () {
+				// Inside the transaction: a restore between the route's read and this
+				// write must not land the list on the restored database.
+				yield* instanceId(sql);
 				const next = permissions(known(body, ["permissions"]).permissions);
 				// One list of an app at a time. Not `FOR UPDATE`: whoever opens a session
 				// for the app would wait.

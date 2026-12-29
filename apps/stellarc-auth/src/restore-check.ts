@@ -420,7 +420,7 @@ try {
 				const kept = await rowsOf(copy.db);
 				// The backup's own newest row that no owner command wrote.
 				const [{ id: lastId, at: lastAt }] = await copy.db`
-					SELECT id::int, at FROM auth_audit WHERE actor <> 'system:owner-command' ORDER BY id DESC LIMIT 1`;
+					SELECT id::int, at FROM auth_audit WHERE actor <> 'system:owner-command' AND kind NOT LIKE '%.deny' ORDER BY id DESC LIMIT 1`;
 				// A migration run on the restored copy before the command, as the
 				// README's way for a backup from before the seal step has it.
 				const [{ id: later }] = await copy.db`
@@ -441,7 +441,7 @@ try {
 				assert.match(
 					said.out,
 					new RegExp(
-						`^The newest row in the trail, not counting owner commands: ${lastAt.toISOString()} \\(audit row ${lastId}\\).\n`,
+						`^The newest row in the trail, not counting owner commands and refusals: ${lastAt.toISOString()} \\(audit row ${lastId}\\).\n`,
 					),
 				);
 				assert.match(
@@ -683,6 +683,19 @@ try {
 					await copy.restored();
 					await copy.migrate();
 					await starts(copy);
+					// A migration's own row is not the backup's last one (README: a backup
+					// from before the seal step is migrated first, then opened).
+					const [{ id: newest }] = await copy.db`
+						SELECT id::int FROM auth_audit WHERE actor <> 'system:owner-command' AND kind NOT LIKE '%.deny' ORDER BY id DESC LIMIT 1`;
+					const [{ id: latest }] =
+						await copy.db`SELECT max(id)::int AS id FROM auth_audit`;
+					assert.ok(
+						latest > newest,
+						"a migration wrote after the backup's last row",
+					);
+					await copy.db`UPDATE auth_instance SET sealed_table=0`;
+					// The receipt names the backup's last row, not the migration's.
+					assert.equal((await copy.restored()).last_id, newest);
 					// What an area says in SQL is done, and its rows stay.
 					await copy.db`INSERT INTO later VALUES (1), (2)`;
 					await copy.db`UPDATE auth_instance SET sealed_table=0`;
@@ -730,6 +743,22 @@ try {
 					passwordCookie(gateway, "alice@identity.invalid", password),
 					/503/,
 				);
+				// A platform owner skips the member check, so a gate there is
+				// bypassed for one. The turn itself reads the seal.
+				await expect(
+					await call("PATCH", "/v1/orgs/acme", {
+						headers: as({ cookie: ownerCookie }),
+						body: { name: "Renamed on a restored database" },
+					}),
+					503,
+				);
+				await expect(
+					await call("POST", "/v1/orgs/platform-org/invitations", {
+						headers: as({ cookie: ownerCookie }),
+						body: { email: "late@identity.invalid", role: "owner" },
+					}),
+					503,
+				);
 				const answer = await call("POST", "/api/auth/oauth2/token", {
 					headers: {
 						authorization: `Basic ${Buffer.from(`${gateway.client_id}:${gateway.client_secret}`).toString("base64")}`,
@@ -741,7 +770,7 @@ try {
 						scope: "apps:register",
 					}).toString(),
 				});
-				assert.ok(answer.status >= 500, String(answer.status));
+				assert.equal(answer.status, 503, "as a decision's, not a bare 500");
 				await refused(real, real.restored, /service_running/);
 				await live().dispose();
 				await isClosed(real);

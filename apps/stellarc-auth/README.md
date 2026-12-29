@@ -234,9 +234,11 @@ that both add a step conflict on that line, which is wanted: the second goes las
 or program gets back by itself or with one click: sessions, tokens, consents, open
 invitations. `keep` the rest: people, roles, clients, settings. A table that is
 cleared may not take kept rows with it. The check fails on a table that no area
-names. `instance-command.ts restored` does it (*Backup and restore*): all tables to `clear` in
-one statement, which PostgreSQL refuses while a kept table hangs on one of them, and the
-SQL of an area, any number of statements but no `COMMIT`. That SQL must also work on a backup from before a later step.
+names. `instance-command.ts restored` does it (*Backup and restore*): first the
+SQL of an area, any number of statements but no `COMMIT`; then all tables to `clear` in one
+statement, which PostgreSQL refuses while a kept table hangs on one of them. Should that
+happen, stay stopped: a corrected area (or a step that ends the reference) is the way, never
+a cascade by hand. That SQL must also work on a backup from before a later step.
 
 `auth_secret` is kept. So a backup opens with a `STELLARC_AUTH_SECRET` that opened the database
 when it was made, and with no later one.
@@ -447,7 +449,7 @@ the step `audit-sign-ins` have none.
 - **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
   `password`, `owner`), how many sessions and renewals ended, how many `other_owners` there
   are and the roles held before (`roles_before`); never the password. A `session.end` with
-  `why: "owner_recover"` stands before it. `instance.restored`: the number and time of the
+  `why: "owner_recover"` stands before it when anything ended. `instance.restored`: the number and time of the
   newest row in the trail that no owner command wrote (`last_id`, `last_at`: a migration or
   a command run on the restored database first would make the loss look small), what the
   seal differed in, and how many rows went, by table (`ended`). `instance.accepted`: what
@@ -1574,12 +1576,14 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
   or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
   as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
   were deleted are there.
-- **It prints the newest row in the trail, not counting owner commands.** Everything done after the backup is lost.
+- **It prints the newest row in the trail, not counting owner commands and refusals.** Everything done after the backup is lost. A trail with no row of the service (a new installation, or right after an import) names none, and the backup's own moment is the truth (`pg_restore -l` shows it).
   The backup's own moment is the truth: `pg_restore -l auth.dump` says when it was made. Anything run on this
   database since the restore, a migration included, makes the loss start earlier.
 - If something leaked since the backup was made, replace that app's client too.
 
-It is one transaction. If it fails or is cut off, the database is as closed as before: run it again. Use the same build as
+It is one transaction. If it fails, the database is as closed as before: run it again. If it is cut off, the commit may
+have happened: `status` and the newest `instance.restored` row in the trail say which. A second run on a database that was
+opened again is refused (`not_restored`), so it cannot do harm. Use the same build as
 before the restore or a newer one, then run the owner migration if there are new steps. An older one than the backup is refused (`database_newer`).
 
 **Moved, with nothing lost.** After a planned move (service stopped, then dumped, then restored), an upgrade with
@@ -1595,8 +1599,8 @@ Everybody stays signed in. That nothing was lost is your word: the database can'
 
 | Answer | When |
 |---|---|
-| `not_restored` | The database is where it was sealed. There is nothing to do |
-| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself. One that was missed does not come back: it answers 503 until it is restarted, with its old keys |
+| `not_restored` | The database is where it was sealed. There is nothing to do. A command that ended without an answer (the connection was lost at the commit) may have committed all the same: look at `status` (the seal and `restores`) and at the last row of the trail before you run it again |
+| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself. One that was missed does not come back: it answers 503 until it is restarted, with its old keys | A service that started after one restore of a backup and then missed a second restore of the same one is not noticed: restart the service after every restore, as the receipt says. |
 | `confirmation_required` | `accept` without `--nothing-lost` |
 | `Cannot sign: ...` | `STELLARC_AUTH_SECRET` is not the one of the backup. If it is, the key in the backup is damaged: `DELETE FROM jwks` as the tables' owner, and run it again |
 | `unclassified_tables` | There is a table that no area names. Find out whose it is |
@@ -1604,7 +1608,7 @@ Everybody stays signed in. That nothing was lost is your word: the database can'
 | `owner_login_required`, `Usage: ...`, `--by: ...`, `Database error ...` | As for *A locked-out owner* |
 
 **What it does not notice:** a snapshot of the disk or the volume that is put back, because nothing about the place
-changes; a copy of the data directory likewise; rows restored alone over the same database (`--data-only`), for the same reason; a backup from before the step `instance-seal`, which the next migration seals as if it had always
+changes; a copy of the data directory likewise (`pg_basebackup` too); rows restored alone over the same database (`--data-only`), for the same reason; a backup from before the step `instance-seal`, which the next migration seals as if it had always
 been there; and an older build, which starts on any restored database that has the step, and looks at nothing. In these cases say it yourself, as
 the tables' owner and with the service stopped (after the migration, if there was no seal), and then run `restored`:
 
