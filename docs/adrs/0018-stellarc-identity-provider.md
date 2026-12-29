@@ -552,7 +552,9 @@ Each item ends with what it blocks or gates.
     published in its metadata, signed into every access token and named in the
     replies an App relies on. A restore from the issuer's own backup keeps the id; a
     replacement of the identity data gets a new one. Its database belongs to one
-    origin and is refused at any other ([README][auth-readme], *Registry*).
+    origin and is refused at any other ([README][auth-readme], *Registry*). A restored
+    dump is noticed and refused until its owner has ended what must not come back
+    ([README][auth-readme], *Backup and restore*); a disk snapshot is not noticed.
   - Each App's database is bound to one issuer origin, audience and instance id
     ([issuer-binding.ts][issuer-binding]), and a start with others is refused. The
     Gateway's is made by its owner and read-only for its runtime role. The server's
@@ -660,7 +662,8 @@ Each item ends with what it blocks or gates.
   retirement.**
 - **Signing keys and client secrets.** One Ed25519 key, its private half
   stored encrypted at rest by Better Auth; client secrets stored HMAC-keyed
-  with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either.
+  with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either, but that
+  opening a restored backup makes a new signing key.
   **Gate: public rollout.**
 - **Abuse controls.** Strangers cannot use up the places of Apps and of people who
   are signed in ([README][auth-readme], *Limits*). The client address behind the ingress is not
@@ -673,7 +676,11 @@ Each item ends with what it blocks or gates.
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
   it. **Gate: running Stellarc Auth on Workers.**
-- **Account recovery.** **Gate: public rollout.** MFA and passkeys are
+- **Account recovery.** Built for a platform owner: whoever has the database
+  owner's login makes one named person an owner who can sign in
+  ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*).
+  There is no way over the network, on purpose, and the migration makes the first
+  owner only. Open: everybody else's forgotten password. **Gate: public rollout.** MFA and passkeys are
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and
@@ -922,6 +929,7 @@ claim; whether it is closed is the reviewer's to judge.
 [roles]: ../../apps/stellarc-auth/src/roles.ts
 [members]: ../../apps/stellarc-auth/src/members.ts
 [imports]: ../../apps/stellarc-auth/src/imports.ts
+[recover-owner]: ../../apps/stellarc-auth/src/recover-owner.ts
 [invitations]: ../../apps/stellarc-auth/src/invitations.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts

@@ -1,7 +1,8 @@
 import { open } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { openDatabase, transaction } from "./db";
+import { openDatabase, run, transaction } from "./db";
 import { importFile, MAX_BYTES, type Reply, refusal } from "./imports";
+import { assertSealed } from "./instance";
 import { assertMigrated } from "./migrations";
 import { assertNoStrangers } from "./rights";
 
@@ -71,6 +72,7 @@ async function main(): Promise<Reply> {
 		// As at a start: first what somebody else left there, then every step.
 		await transaction(sql, assertNoStrangers(sql, true));
 		await assertMigrated(sql);
+		await run(assertSealed(sql));
 		return await importFile(sql, bytes, { by, apply });
 	} catch (error) {
 		// PostgreSQL's own words can have a person's address or hash in them.

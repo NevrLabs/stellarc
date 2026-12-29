@@ -9,6 +9,9 @@ import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
 import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
+import instanceSeal from "../migrations/instance-seal.sql" with {
+	type: "text",
+};
 import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
 };
@@ -55,6 +58,8 @@ export const steps: readonly Step[] = [
 	{ id: "audit-private", old_code_ok: true, sql: auditPrivate },
 	// An older build has no right on the new table and never asks for it.
 	{ id: "import-links", old_code_ok: true, sql: importLinks },
+	// An older build never asks where the database is, so it starts on a restored one.
+	{ id: "instance-seal", old_code_ok: true, sql: instanceSeal },
 ];
 
 const checksum = (step: Step) =>
@@ -90,6 +95,34 @@ function compare(rows: readonly Applied[]) {
 	});
 }
 
+/** Held by whoever migrates this database, or opens a restored one again. Neither it
+ * nor a table is waited for longer than this: requests queue behind a waiting
+ * migration. */
+export const lockMigrations = Effect.fnUntraced(function* (sql: Sql) {
+	yield* sql`SET LOCAL lock_timeout = '2s'`;
+	yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
+});
+
+/** Refuses a database with a step that this build does not have. One it lacks is fine:
+ * a backup may be older than the build. */
+export const assertNotNewer = Effect.fnUntraced(function* (sql: Sql) {
+	const rows = yield* applied(sql);
+	compare(rows);
+	const newer = rows[steps.length];
+	if (newer) throw new Error(`database_newer: ${newer.id}`);
+	return rows;
+});
+
+/** SQL from a file or an area, any number of statements, in the caller's transaction.
+ * Inside EXECUTE, PostgreSQL refuses COMMIT and its like, in any spelling. Sent as it
+ * is, it could commit half of what the caller does. */
+export const execute = Effect.fnUntraced(function* (sql: Sql, text: string) {
+	yield* sql`SELECT set_config('stellarc.step', ${text}, true)`;
+	yield* sql.unsafe(
+		"DO $$ BEGIN EXECUTE current_setting('stellarc.step'); END $$",
+	);
+});
+
 /** The owner's half, in the caller's transaction: runs the steps that are
  * missing, up to and including `last`. Returns the last step before and after. */
 export const applySteps = Effect.fnUntraced(function* (
@@ -101,14 +134,8 @@ export const applySteps = Effect.fnUntraced(function* (
 		: Number.POSITIVE_INFINITY;
 	if (!end) throw new Error(`No such step: ${last}`);
 	yield* assertNoStrangers(sql, true);
-	// Neither a table nor another migration is waited for longer than this:
-	// requests queue behind a waiting migration.
-	yield* sql`SET LOCAL lock_timeout = '2s'`;
-	yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
-	const rows = yield* applied(sql);
-	compare(rows);
-	const newer = rows[steps.length];
-	if (newer) throw new Error(`database_newer: ${newer.id}`);
+	yield* lockMigrations(sql);
+	const rows = yield* assertNotNewer(sql);
 	if (!rows.length) {
 		const names = areas.flatMap((area) => Object.keys(area.restore));
 		const found = yield* sql<{ name: string }>`
@@ -121,12 +148,7 @@ export const applySteps = Effect.fnUntraced(function* (
 	}
 	const missing = steps.slice(rows.length, end);
 	for (const [i, step] of missing.entries()) {
-		// Inside EXECUTE, PostgreSQL refuses COMMIT and its like, in any spelling.
-		// Sent as it is, a step could commit half an upgrade.
-		yield* sql`SELECT set_config('stellarc.step', ${step.sql}, true)`;
-		yield* sql.unsafe(
-			"DO $$ BEGIN EXECUTE current_setting('stellarc.step'); END $$",
-		);
+		yield* execute(sql, step.sql);
 		yield* sql`
 			INSERT INTO auth_migration(position, id, checksum, old_code_ok)
 			VALUES (${rows.length + i + 1}, ${step.id}, ${checksum(step)}, ${step.old_code_ok})`;

@@ -1,15 +1,17 @@
 import { getMigrations } from "better-auth/db/migration";
+import type { BetterAuthOptions } from "better-auth/types";
 import { Effect } from "effect";
 import { Pool } from "pg";
 import { ORG, Refused, roles } from "./area";
 import { audit } from "./audit";
 import { openDatabase, type Sql, transaction } from "./db";
 import { checkOrigin, createInstance } from "./instance";
-import { addMember, addPerson } from "./invitations";
+import { addMember, addPassword, addPerson } from "./invitations";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
+import { OWNER } from "./roles";
 import { badPassword, signInEmail } from "./sign-in";
 
 /** What every store that files something under an org's id accepts. Every org that
@@ -17,7 +19,14 @@ import { badPassword, signInEmail } from "./sign-in";
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type Database = { origin: string; secret: string; database: Pool };
-const ownerIssuer = ({ origin, secret, database }: Database) =>
+/** The issuer for the owner's commands: it makes keys and hashes, and no token. */
+export const ownerIssuer = ({
+	origin,
+	secret,
+	database,
+}: Omit<Database, "database"> & {
+	database: BetterAuthOptions["database"];
+}) =>
 	stellarcIssuer({
 		origin,
 		secret,
@@ -70,20 +79,10 @@ export async function migrateAuth(config: {
 	const role = config.runtimeRole;
 	if (role && (!/^[a-z_][a-z0-9_]{0,62}$/.test(role) || role.startsWith("pg_")))
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
-	let owner: { email: string; password: string } | undefined;
-	if (config.owner) {
-		if (!org)
-			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
-		const email = signInEmail(config.owner.email);
-		if (!email)
-			throw new Error(
-				"STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts",
-			);
-		const { password } = config.owner;
-		const wrong = badPassword(password);
-		if (wrong) throw new Error(`The owner password ${wrong}`);
-		owner = { email, password };
-	}
+	if (config.owner && !org)
+		throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
+	const issuer = ownerIssuer(config);
+	const owner = config.owner && (await ownerLogin(issuer, config.owner));
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
@@ -93,7 +92,7 @@ export async function migrateAuth(config: {
 			yield* assertNoStrangers(sql, true);
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
-			const instance = yield* createInstance(sql, origin);
+			const instance = yield* createInstance(sql, origin, role);
 			if (org) {
 				// Here too, so that the wrong org leaves the rights as they are.
 				const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
@@ -155,7 +154,6 @@ export async function migrateAuth(config: {
 				);
 		}),
 	);
-	const issuer = ownerIssuer(config);
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })
@@ -164,29 +162,82 @@ export async function migrateAuth(config: {
 	// With an owner, the pin is taken inside the bootstrap's transaction.
 	if (org)
 		await (owner
-			? bootstrapOwner(issuer, sql, org, owner)
+			? bootstrapOwner(sql, org, owner)
 			: platformStore(sql).pinPlatformOrg(org));
 }
+
+/** Who an owner's command makes a platform owner: the address in the form it is stored
+ * in, and the password's hash. Or why not. The one rule and the one hash for the
+ * bootstrap and `recover-owner.ts`. Before their transaction: a hash takes a while. */
+export async function ownerLogin(
+	issuer: ReturnType<typeof stellarcIssuer>,
+	owner: { email: string; password: string },
+) {
+	const email = signInEmail(owner.email);
+	if (!email)
+		throw new Error("STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts");
+	const wrong = badPassword(owner.password);
+	if (wrong) throw new Error(`The owner password ${wrong}`);
+	const { password } = await issuer.auth.$context;
+	return { email, hash: await password.hash(owner.password) };
+}
+
+/** Held by whoever makes a platform owner from outside: one at a time. */
+export const lockOwners = (sql: Sql) =>
+	sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+
+/** Makes somebody a platform owner who can sign in, in the caller's transaction and
+ * under `lockOwners`: a new person, or the one who is `here`, who gets the password,
+ * keeps the roles they hold and is banned no more. Their id. The caller has asked
+ * whether it may be, and writes it down. */
+export const makeOwner = Effect.fnUntraced(function* (
+	sql: Sql,
+	org: string,
+	{ email, hash }: { email: string; hash: string },
+	here?: { id: string; held?: readonly string[] },
+) {
+	yield* sql`
+		INSERT INTO organization(id, name, slug, "createdAt")
+		VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
+	const user =
+		here?.id ??
+		(yield* addPerson(sql, { email, name: email, verified: true, hash }));
+	// Also when somebody else makes one just now.
+	if (!user) throw new Refused(409, "user_exists");
+	if (here) {
+		const [set] = yield* sql`
+			UPDATE account SET password = ${hash}, "updatedAt" = now()
+			WHERE "userId" = ${user} AND "providerId" = 'credential' RETURNING 1`;
+		if (!set) yield* addPassword(sql, user, hash);
+		yield* sql`
+			UPDATE "user" SET banned = false, "banReason" = NULL, "banExpires" = NULL, "updatedAt" = now()
+			WHERE id = ${user} AND banned`;
+	}
+	if (!here?.held) yield* addMember(sql, org, user, [OWNER]);
+	else if (!here.held.includes(OWNER))
+		yield* sql`
+			UPDATE member SET role = ${[...here.held, OWNER].filter(Boolean).join(",")}
+			WHERE "organizationId" = ${org} AND "userId" = ${user}`;
+	return user;
+});
 
 /** The first platform owner, and only the first: the platform org and its
  * pin, a new user with a password credential hashed by Better Auth, and its
  * `owner` membership, in one transaction under a bootstrap lock. Refused
  * (409) when another org is pinned, when the org already has an owner with
- * another email, or when the email is an existing user; the same owner's
- * email again changes nothing. The hash runs before the transaction. */
+ * another email, when it had one and has none any more (`recover-owner.ts` is for
+ * that), or when the email is an existing user; the same owner's email again changes
+ * nothing. */
 async function bootstrapOwner(
-	issuer: ReturnType<typeof stellarcIssuer>,
 	sql: Sql,
 	org: string,
-	/** Already checked: a sign-in email, lowercased, and a valid password. */
-	owner: { email: string; password: string },
+	owner: { email: string; hash: string },
 ) {
 	const { email } = owner;
-	const hash = await (await issuer.auth.$context).password.hash(owner.password);
 	await transaction(
 		sql,
 		Effect.gen(function* () {
-			yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+			yield* lockOwners(sql);
 			// The pin first: taken here if free (the key serializes a concurrent
 			// pin), so a refusal below rolls it back with everything else.
 			const [pinned] = yield* sql`
@@ -197,7 +248,7 @@ async function bootstrapOwner(
 			const owners = (yield* sql<{ email: string; role: string }>`
 					SELECT lower(u.email) AS email, m.role FROM member m JOIN "user" u ON u.id = m."userId"
 					WHERE m."organizationId" = ${org}`).filter((row) =>
-				roles(row.role).includes("owner"),
+				roles(row.role).includes(OWNER),
 			);
 			const record = (kind: string, subject: string) =>
 				audit(sql, "system:owner-command", kind, subject, { org });
@@ -206,20 +257,15 @@ async function bootstrapOwner(
 				: Effect.void;
 			if (owners.some((row) => row.email === email)) return yield* recordPin;
 			if (owners.length) throw new Refused(409, "platform_owner_exists");
+			// It had one. A migration is run as a matter of course, and must not make
+			// another by the way.
+			const [had] = yield* sql`
+				SELECT 1 FROM auth_audit WHERE kind IN ('owner.bootstrap', 'owner.recover') LIMIT 1`;
+			if (had) throw new Refused(409, "owner_recovery_required");
 			const [taken] =
 				yield* sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
 			if (taken) throw new Refused(409, "user_exists");
-			yield* sql`
-				INSERT INTO organization(id, name, slug, "createdAt")
-				VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
-			const userId = yield* addPerson(sql, {
-				email,
-				name: email,
-				verified: true,
-				hash,
-			});
-			if (!userId) throw new Refused(409, "user_exists");
-			yield* addMember(sql, org, userId, ["owner"]);
+			const userId = yield* makeOwner(sql, org, owner);
 			yield* recordPin;
 			yield* record("owner.bootstrap", `user:${userId}`);
 		}),

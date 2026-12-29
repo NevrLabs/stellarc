@@ -21,6 +21,9 @@ and issuing a token never activates an app in the kernel registry
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()` and `auditAll()`, the one place that writes in it (*Audit trail*) |
 | `src/imports.ts` | An area without routes: people, organizations and memberships from a file (*Import*) |
 | `src/import.ts` | Owner-only: the command for that. It reads the file and prints the answer |
+| `src/recover-owner.ts` | Owner-only: makes one person a platform owner who can sign in (*A locked-out owner*) |
+| `src/instance-command.ts` | Owner-only: opens a restored backup again, or a database that was moved (*Backup and restore*) |
+| `src/owner-command.ts` | What those two share: the owner's connection, who runs it, what an error may say |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
 | `src/refusals.ts` | The one place that records a 401 or 403: writes the first of a kind and counts the same ones after it (*Audit trail*) |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
@@ -166,7 +169,9 @@ the second question and the commit still gets that one change: it counts as made
 
 An import takes 1 and 2, for every org in its file, and 7 before 3: nobody who holds a
 person's sessions waits for an address. It locks the sessions of everybody it signs out
-before its first audit row.
+before its first audit row. `recover-owner.ts` does the same for the platform org, after a lock
+of its own that only it and the migration's first owner take. `instance-command.ts` takes the
+migration's lock, with every issuer stopped.
 
 A turn of `managed` comes before all of them, and whoever holds a lock never waits for
 one. Leave out what you do not need, and never go back. Whoever waits for one longer
@@ -216,18 +221,21 @@ that both add a step conflict on that line, which is wanted: the second goes las
    and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`. A table that no area names
    is refused as a stranger's.
+8. Never make `auth_instance` anew. Its seal is the number that PostgreSQL gave the table, so
+   the database would count as a restored one (*Backup and restore*).
 
 `restore` says what a restored backup must not bring back. `clear` what a person
 or program gets back by itself or with one click: sessions, tokens, consents, open
 invitations. `keep` the rest: people, roles, clients, settings. A table that is
 cleared may not take kept rows with it. The check fails on a table that no area
-names. Nothing uses the field yet: there is no restore command.
+names. `instance-command.ts restored` does it (*Backup and restore*): all tables to `clear` in
+one statement, which PostgreSQL refuses while a kept table hangs on one of them, and the
+SQL of an area, any number of statements but no `COMMIT`. That SQL must also work on a backup from before a later step.
 
 **A kept table comes back as it was when the backup was made.** Whoever was banned,
 removed, demoted or given a new password since is as before, and an agent disabled
 since is active again. The database cannot list them: its audit rows since then are
-gone too. After a restore, the operator does those changes again by hand, before
-the issuer starts.
+gone too. The command prints which tables those are, and since when changes are lost.
 
 **Upgrading Better Auth, or adding one of its plugins:** it never changes the
 database by itself. `bun src/migrate.ts --plan`, with the owner's settings below,
@@ -258,7 +266,7 @@ put the rows in, `migrate()`, look at them.
 | Table | Holds |
 |---|---|
 | `auth_migration` | One row per step this database has: its place, id, checksum, whether older builds still work with it |
-| `auth_instance` | One row: the installation's id, `inst_<32 hex>`, and the origin that this database belongs to |
+| `auth_instance` | One row: the installation's id, `inst_<32 hex>`, the origin that this database belongs to, where the database is (`sealed_*`) and how often a backup of it was restored (`restores`). The runtime role only reads it (*Backup and restore*) |
 | `auth_app` | One row per app: id, audience, OAuth client id, the version of its list of permissions, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
@@ -287,7 +295,7 @@ A copy has the same id, keys and secrets: at the same address, apps cannot tell 
 the original.
 Should the row ever be lost, put it back before you run a migration, with the id from
 the backup or from `instance.create`: a migration would make a new id, and so another
-installation.
+installation. With the id alone in the row, the migration writes the rest of it.
 It is in every access token and in the answers an app relies on, as `instance`, and in
 both discovery documents, as `stellarc_instance`.
 
@@ -321,7 +329,9 @@ for a typing mistake only, not for moving an installation or starting a copy.
 Tokens and answers say the id that the database has at that moment. Tokens are compared,
 and the documents written, with the id from the start, because anyone can ask for
 that. So when a database is replaced under a running issuer, its answers say so at
-once, and it refuses every new token until it is restarted. Only userinfo does not look
+once, and it refuses every new token until it is restarted. When it is a restored dump there is
+no id to say, and decisions, new app sessions and tokens are 503 until the backup is opened
+again (*Backup and restore*). Only userinfo does not look
 at the id: Better Auth checks that token itself. It says who somebody is, never what they
 may do, and only while the token's session is in the database.
 
@@ -408,7 +418,7 @@ the step `audit-sign-ins` have none.
   diagnosis, and stays in the row. No route reads the table yet, and the runtime role can
   neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
   A restored backup brings back what was deleted since it was made. Only `session.end` by a
-  platform owner has a typed `reason` so far, and nothing has an `address` or a `device`.
+  platform owner and `owner.recover` have a typed `reason` so far, and nothing has an `address` or a `device`.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. One id is a hash: an
   invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
@@ -418,7 +428,15 @@ the step `audit-sign-ins` have none.
   guess and see whether the tag is the same. Another secret means other tags. What is no
   address is `email:invalid`. Nothing that somebody typed in a path is kept: not the path,
   not an organization that does not exist, not what does not have the form of an
-  agent's id.
+  agent's id. One thing is typed: `by` in `owner.recover`, `instance.restored` and
+  `instance.accepted` is what whoever ran the command calls themselves. An address is refused
+  there, and it proves nothing: with that login anybody can write any name.
+- **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
+  `password`, `owner`), how many sessions and renewals ended, and how many `other_owners` there
+  are; never the password. A `session.end` with `why: "owner_recover"` stands before it.
+  `instance.restored`: the number and time of the last row that the backup had (`last_id`,
+  `last_at`), what the seal differed in, and how many rows went, by table (`ended`).
+  `instance.accepted`: what it differed in.
 - **Nobody writes in the log of an organization that is not theirs.** A refused caller
   can ask for any. In a `.deny`, `audit()` leaves `org` only when the actor is a member or
   an agent of it at that moment, or when an app asked and the subject is. Otherwise it is
@@ -474,7 +492,10 @@ asked for `asked_org`, and a path with a name in it only its beginning (`/v1/org
 **After a restore** of tables and rows together (`pg_restore` of a whole dump),
 numbers and times are as they were, and counting goes on from the newest in the
 backup. So numbers that were given after it are given again, to other events: whoever
-keeps a copy elsewhere must start again from there. **Do not restore the rows alone**
+keeps a copy elsewhere must start again from there. A number alone is no place in the trail:
+use it together with `restores` of `auth_instance`, and take both from the same read. `restores`
+comes from the backup too, plus one: after the same backup is restored twice it is the same number twice,
+so also compare the time of the row you stopped at. **Do not restore the rows alone**
 (`--data-only`). In tables that a migration made, the trigger counts them as new, so
 every row gets another number and the time of the restore. In empty tables from a dump
 of the schema there is no head yet, so the first row fails and the table stays empty,
@@ -718,7 +739,9 @@ limit (*App sessions*).
   person and is kept beside the audit row, `session.end`, until their `"user"` row is deleted (*Audit trail*). The row
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
 - **An import ends all of somebody's too**, when it brings a new password or closes the account
-  (*Import*): `by` is `system` and `why` is `import`, without a reason.
+  (*Import*): `by` is `system` and `why` is `import`, without a reason. So does making them an owner
+  again (*A locked-out owner*), as `owner_recover`. After a restore everybody's go with their tables, and
+  `instance.restored` is the only row (*Backup and restore*).
 
 | Answer | When |
 |---|---|
@@ -1075,7 +1098,7 @@ seconds for 5,000 records with the database on the same machine, and half a minu
 
 ### Moving from another provider
 
-1. Make a backup, and restore it somewhere once.
+1. Make a backup, and restore it somewhere once (*Backup and restore*, the rehearsal).
 2. Dry run and `--apply` on that copy. Read the warnings and `without_password`: that count is who can't sign
    in here yet, by no way at all, because the file's password was dropped (`password_dropped`) or there was
    none. Don't move before there is a way.
@@ -1192,8 +1215,10 @@ STELLARC_AUTH_ORIGIN=https://auth.example STELLARC_AUTH_SECRET=... \
 STELLARC_AUTH_DATABASE_URL=postgres://stellarc_auth_runtime:...@db/stellarc bun src/main.ts
 ```
 
-`bun src/import.ts` brings people in from another provider (*Import*). It needs the owner's database URL
-and none of the other settings, and the issuer may go on meanwhile.
+Three more commands need the owner's database login. `bun src/import.ts` brings people in from another
+provider (*Import*); it needs none of the other settings. `bun src/recover-owner.ts` lets a locked-out owner
+in (*A locked-out owner*). The issuer may go on during both. `bun src/instance-command.ts` is for a
+database that was restored or moved (*Backup and restore*), with the issuer stopped.
 
 Both database URLs must say everything: host, user, password and database. The
 issuer's own client does not read the `PG*` variables or `sslrootcert`, and with
@@ -1226,6 +1251,9 @@ safe to repeat. It refuses, naming the step or the tables:
 | Refusal | Means |
 |---|---|
 | `This database belongs to ...` | `STELLARC_AUTH_ORIGIN` is not the address this database was made for. At a startup too |
+| `database_restored` | the database is not where it was sealed: it was restored from a backup, or moved. At a startup too, and for the import and `recover-owner.ts`. *Backup and restore* says what to do; no migration helps |
+| `This database has no seal` | at a startup only: the owner migration writes it |
+| `owner_recovery_required` | the platform's organization had an owner and has none any more. Only with `STELLARC_AUTH_OWNER_EMAIL`, and after the steps were made. `recover-owner.ts` makes one again (*A locked-out owner*) |
 | `migration_changed` | a step was edited after this database had it |
 | `migration_out_of_order` | the database and this build have different steps in one place |
 | `STELLARC_AUTH_RUNTIME_ROLE required` | there are new steps for a database in use: the rights go with them |
@@ -1267,7 +1295,7 @@ it when it sends its list.
 
 **Going back.** A failed upgrade undoes itself. After a bad release, run the build
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
-before the upgrade. There are no steps back. When there was no new step but the
+before the upgrade, which then has to be opened again by that older build (*Backup and restore*). There are no steps back. When there was no new step but the
 rights changed, the build before it says `wrong_rights`: run its own migration first.
 Open invitations stay in the database meanwhile. A build that doesn't know them doesn't
 answer their links, and they work again after the next upgrade, until their 7 days are over.
@@ -1322,7 +1350,8 @@ credential hashed by Better Auth (read from stdin, 12 to 128 characters,
 never from the environment) and an `owner` membership recorded as
 `owner.bootstrap`. When another org is pinned (`platform_org_pinned`) the whole
 migration is refused with nothing written. When the org already has an owner with
-another email (`platform_owner_exists`) or the email is an existing user
+another email (`platform_owner_exists`), had one and has none any more (`owner_recovery_required`),
+or the email is an existing user
 (`user_exists`), nothing of the bootstrap is written, but the migration's steps and
 rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role adds people and passwords, for first owners who accept an
@@ -1346,13 +1375,147 @@ too, and may get a 429.
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.
 
+## A locked-out owner
+
+When no platform owner can sign in any more, whoever has the owner's database login makes one named person an
+owner who can. Stellarc Auth goes on meanwhile. There is no page or route for it, and never will be: no way in
+over the network, and nothing to steal beside the login that could do all of it anyway.
+
+```
+export STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_ORIGIN=... STELLARC_AUTH_SECRET=... \
+  STELLARC_AUTH_PLATFORM_ORG=... STELLARC_AUTH_OWNER_EMAIL=owner@example.com
+bun src/recover-owner.ts --instance inst_... --show
+bun src/recover-owner.ts --instance inst_... --by "Your name" --reason "Lost phone" < password-file
+```
+
+`--instance` is the id that `bun src/instance-command.ts status` or an app's settings say. It is there so that the
+command can't hit the wrong database. The password, 12 to 128 characters, comes on stdin and is printed nowhere.
+`--show` says what would change, asks for no password, and changes nothing.
+
+All in one transaction, for the person with that address, or a new one:
+
+- they are banned no more, also when the ban had an end,
+- they have this password, and the one before is worth nothing,
+- all their sessions end, with the app sessions and the renewals of outside apps,
+- they are an `owner` of the platform's organization, and keep the other roles they hold there.
+
+It prints how many other owners there are and leaves them alone. It is recorded as `owner.recover`, with your name
+as you gave it, and the reason beside the row (*Audit trail*). A sign-in with the old password that completes in the
+same moment can stay (*Sessions*): look at the list once more if somebody else knew it.
+
+**What it does not undo yet**, because it is not built: lost second factors (slice 10), a throttled sign-in (09-1; it
+is in memory, a restart ends it), a forced change of this password (09-4), password sign-in that was switched off
+(08-6), the record of a second owner's consent (25-2) and a mail to the other owners (25-4). Nothing erases a person yet
+(02-4); once something does, this command must not bring an erased one back.
+
+| Answer | When |
+|---|---|
+| `wrong_instance` | Another database than you meant. Nothing else of it was read |
+| `owner_login_required` | The login does not own the tables, as the service's own |
+| `This database belongs to ...`, `database_restored` | As for a migration (*Running*) |
+| `platform_org_pinned` | `STELLARC_AUTH_PLATFORM_ORG` is not the platform's organization |
+| `Usage: ...`, `--by: ...`, `invalid_reason` | One is missing. Your name may not be an address: it stays in the trail for good |
+| `STELLARC_AUTH_OWNER_EMAIL: ...`, `The owner password ...` | As for the first owner |
+| `user_exists` | Somebody made that account at the same moment. Run it again |
+| `Database error 55P03` | Somebody held a lock for more than 2 seconds. Nothing changed. Run it again |
+
+A migration makes the first owner, and only the first. When the last owner's membership is gone, it says
+`owner_recovery_required` instead of making another by the way.
+
+## Backup and restore
+
+**What to save.** One dump of the whole database, structure and rows together (`pg_dump -Fc`); the logins
+(`pg_dumpall --roles-only`); and `STELLARC_AUTH_SECRET`, **somewhere else**: the signing key and the apps' secrets are
+worth nothing without it. Keep an old secret for as long as a backup from its time may be needed. Encrypt the
+dump: it holds everybody's address, the hashes of their passwords, and tokens that are still good.
+
+**What a backup brings back.** All that was undone since it was made: sessions that ended, tokens that were used,
+consent that was withdrawn, a signing key that was replaced after a leak. So Stellarc Auth writes down where its database is (the seal: the
+table's number, the database's, the server's id and its timeline), and compares at every start and every migration. A
+dump that is restored, into a new database or over the old one, is somewhere else. Then neither starts:
+`database_restored`. Under a service that is still running, decisions, new app sessions and tokens are 503 at once. Its
+other pages do not look, so stop it first. `bun src/instance-command.ts status` shows the seal and what differs.
+
+**After a restore**, with every issuer on this database stopped:
+
+```
+STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_ORIGIN=... STELLARC_AUTH_SECRET=... \
+STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts restored --by "Your name"
+```
+
+- **It ends** everybody's sessions, app sessions, open sign-ins, renewals, consents and invitations, and makes a new
+  signing key, so every token from before is refused. Everybody signs in again; apps get new tokens by themselves with the secret they have.
+- **It keeps** the rest, as it was then, and lists it with the number of rows. That is **for you to check**, by what you know
+  or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
+  as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
+  were deleted are there.
+- **It prints the last moment that the backup knows.** Everything done after that is lost.
+- If something leaked since the backup was made, replace that app's client too.
+
+It is one transaction. If it fails or is cut off, the database is as closed as before: run it again. Use the same build as
+before the restore or a newer one, then run the owner migration if there are new steps. An older one than the backup is refused (`database_newer`).
+
+**Moved, with nothing lost.** After a planned move (service stopped, then dumped, then restored), an upgrade with
+`pg_upgrade` or a failover to a replica that had every commit, nothing has to end:
+
+```
+STELLARC_AUTH_OWNER_DATABASE_URL=... STELLARC_AUTH_ORIGIN=... STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime \
+bun src/instance-command.ts accept --nothing-lost --by "Your name"
+```
+
+Everybody stays signed in. That nothing was lost is your word: the database can't know. If you are not sure, use
+`restored`. A promoted replica goes on serving: only its *next* start is refused, maybe days later. So put `accept` in the plan for a failover.
+
+| Answer | When |
+|---|---|
+| `not_restored` | The database is where it was sealed. There is nothing to do |
+| `service_running` | The service's login, or another that may write sessions, is connected to this database. Stop it. **It can miss one** that is idle and has closed its connections, after 10 seconds: so look yourself |
+| `confirmation_required` | `accept` without `--nothing-lost` |
+| `Cannot sign: ...` | `STELLARC_AUTH_SECRET` is not the one of the backup. If it is, the key in the backup is damaged: `DELETE FROM jwks` as the tables' owner, and run it again |
+| `unclassified_tables` | There is a table that no area names. Find out whose it is |
+| `This database has no seal` | The backup is from before the step `instance-seal`. See below |
+| `owner_login_required`, `Usage: ...`, `--by: ...`, `Database error ...` | As for *A locked-out owner* |
+
+**What it does not notice:** a snapshot of the disk or the volume that is put back, because nothing about the place
+changes; a copy of the data directory likewise; a backup from before the step `instance-seal`, which the next migration seals as if it had always
+been there; and an older build, which starts on any restored database that has the step, and looks at nothing. In these cases say it yourself, as
+the tables' owner and with the service stopped (after the migration, if there was no seal), and then run `restored`:
+
+```
+UPDATE auth_instance SET sealed_table = 0
+```
+
+On a server that keeps its id or its timeline from ordinary logins, those two are left out, and `status` says so.
+
+### The rehearsal
+
+Do this before you need it, and before any upgrade that can't be undone. It uses a second database beside the real one,
+which goes on meanwhile. The copy holds everything the real one does: nobody else may reach it, and it goes at the end.
+`$OWNER` and `$RUNTIME` are the two database URLs without the name of the database at the end, `$DB` is the real one's name.
+
+1. Make the backup: `pg_dump -Fc -f auth.dump $OWNER/$DB`. Note the time.
+2. Change something that you will know again: sign yourself out in one browser, end somebody's sessions, take a role away. If
+   the real one is not in use yet, also ban somebody and replace the key (`DELETE FROM jwks` as the tables' owner, then the owner migration).
+3. Restore it beside the real one: `createdb` a database `auth_rehearsal` that belongs to the same owner, then
+   `pg_restore --exit-on-error --single-transaction -d $OWNER/auth_rehearsal auth.dump`. In an emergency this is the
+   step before which every issuer has to be stopped.
+4. Start the service on it, with `STELLARC_AUTH_DATABASE_URL=$RUNTIME/auth_rehearsal`, the same origin and secret, and a free
+   `STELLARC_AUTH_PORT`. **It must refuse:** `database_restored`. So must the owner migration.
+5. `STELLARC_AUTH_OWNER_DATABASE_URL=$OWNER/auth_rehearsal bun src/instance-command.ts restored --by "Your name"`, with the
+   settings above. Compare the time that it prints with yours, and go through the list.
+6. Start the service again. It starts.
+7. See that a cookie and an app's token from before the backup are refused there, that you can sign in with your password, and
+   that an app gets a token with the secret it has. The front must not send anybody there: ask with
+   `curl -H "Host: <the real host>" http://127.0.0.1:<port>/...`.
+8. Stop it, drop `auth_rehearsal`, delete `auth.dump`. Write down how long it took.
+
 ## Not built
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
 suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
-apps, a link that makes an account for a new person who is no org's first owner, account recovery, MFA and
-passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
+apps, a link that makes an account for a new person who is no org's first owner, a forgotten password without
+the owner's login, MFA and passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
 outside sign-ins, passwords of another format than Better Auth's, and a program that writes the file from Kaneo's or
 another provider's data. Also signing-key rotation, token revocation and introspection
 endpoints, per-IP and cross-process limits on sign-in, and client-IP detection

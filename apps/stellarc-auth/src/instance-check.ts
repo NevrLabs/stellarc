@@ -50,6 +50,7 @@ import {
 	withGateway,
 } from "./check-harness";
 import { openDatabase, run } from "./db";
+import { seal } from "./instance";
 import { stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
@@ -816,6 +817,9 @@ await check(async () => {
 				await why(await decision(renewed, bearer, "acme"), 401),
 				"client_credentials_token_required",
 			);
+			// It is a copy in another place, and nobody has said so.
+			await assert.rejects(build(), /database_restored: .*\(database\)/);
+			await run(seal(ownerSql, roleName));
 			const restarted = await build();
 			try {
 				const ask = (bearer: string) =>
