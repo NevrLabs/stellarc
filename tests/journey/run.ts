@@ -62,7 +62,7 @@ const SHORTCUTS = {
 	"second-factor": [2, "there is no second factor"],
 	invitation: [
 		4,
-		"people's accounts are imported from a file before they are invited: a link makes one for an organization's first owner only, until invitations are mailed, so no mail catcher either",
+		"a link makes an account for an organization's first owner only, until invitations are mailed, so no mail catcher either",
 	],
 	"web-app": [
 		6,

@@ -3,13 +3,13 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { type Area, displayName, ORG, ROLE, roles } from "./area";
 import { auditAll } from "./audit";
-import { type Sql, transaction } from "./db";
+import { assertConstraint, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
 import { addMember, addPassword, addPerson } from "./invitations";
 import { nameList } from "./members";
 import { lockOrg, ownersLocks } from "./orgs";
 import { BUILTIN, MAX_ROLES, undefinedRoles } from "./roles";
-import { endSessions } from "./sessions";
+import { endSessionsOf } from "./sessions";
 import { signInEmail } from "./sign-in";
 
 /** People, organizations and memberships from a file, by the owner's command
@@ -25,6 +25,28 @@ export const area: Area = {
 			to: "platform",
 		},
 		"import.member": { says: "An import gave somebody roles" },
+	},
+	/** The import's `ON CONFLICT` needs the key, and one thing of a source with two ids
+	 * here would be two answers. */
+	async assertReady(sql) {
+		for (const [name, made] of [
+			["auth_import_link_pkey", "PRIMARY KEY (source, kind, ext)"],
+			[
+				"auth_import_link_source_kind_local_id_key",
+				"UNIQUE (source, kind, local_id)",
+			],
+			[
+				"auth_import_link_kind_check",
+				"CHECK ((kind = ANY (ARRAY['org'::text, 'user'::text, 'member'::text])))",
+			],
+		])
+			await assertConstraint(
+				sql,
+				"import-links",
+				"auth_import_link",
+				name,
+				made,
+			);
 	},
 };
 
@@ -96,6 +118,7 @@ const nothing = () => ({
 	members_made: 0,
 	members_linked: 0,
 	members_changed: 0,
+	without_password: 0,
 });
 /** Takes the transaction back, and has the answer. */
 class Undone extends Error {
@@ -267,6 +290,7 @@ const importAll = Effect.fnUntraced(function* (
 	{ file, sha256, by, apply }: Ask & { file: File },
 	/** What was wrong with the file already. */
 	errors: Note[],
+	seams: Seams = {},
 ) {
 	const { source, broken } = file;
 	const warnings: Note[] = [];
@@ -449,7 +473,12 @@ const importAll = Effect.fnUntraced(function* (
 			(id) => userHere.has(id),
 		);
 		const isNew = is?.made === true && !is.before;
-		if (isNew && emailsHere.has(emailOf(person)))
+		// Said of its own, whether the id is here or not.
+		if (
+			person.link === undefined &&
+			!links.has(`user ${ext}`) &&
+			emailsHere.has(emailOf(person))
+		)
 			errors.push({ error: "email_taken", at, ext });
 		if (!is) {
 			broken.users.add(ext);
@@ -704,29 +733,25 @@ const importAll = Effect.fnUntraced(function* (
 			LEFT JOIN member m ON m."organizationId" = l.org AND m."userId" = l."user"
 		ON CONFLICT (source, kind, ext) DO UPDATE SET written = excluded.written, run = excluded.run`;
 
-	// 4. Whoever has another password, or is closed, is signed out. Each `endSessions`
-	// writes an audit row, so the sessions of all of them are locked before the first:
-	// whoever opens an app session holds its browser session and then waits for that row.
-	const signedIn = yield* sql<{ user: string }>`
-		SELECT "userId" AS "user" FROM session
-		WHERE "userId" = ANY(${[...out]}::text[]) AND "expiresAt" > clock_timestamp() ORDER BY id FOR UPDATE`;
-	const renewing = yield* sql<{ user: string }>`
-		SELECT DISTINCT "userId" AS "user" FROM "oauthRefreshToken" WHERE "userId" = ANY(${[...out]}::text[])`;
+	// Who ends without a usable password here: the operator's list of who can't sign in yet.
+	counts.without_password = (yield* sql<{ without: number }>`
+			SELECT count(*)::int AS without FROM "user" u
+				LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential' AND a.password IS NOT NULL
+				WHERE u.id = ANY(${[...users.values()].map(({ id }) => id)}::text[]) AND a.id IS NULL`)[0].without;
+	// 4. Whoever has another password, or is closed, is signed out, all in one go and
+	// before the first audit row: the rows come back and are written with ours. So the
+	// audit head is not held while hundreds are signed out.
 	const actor = "system:owner-command";
-	for (const user of new Set(
-		[...signedIn, ...renewing].map(({ user }) => user),
-	))
-		yield* endSessions(sql, user, {
-			actor,
-			by: "system",
-			why: "import",
-			renewals: true,
-		});
+	const ended = out.size
+		? yield* endSessionsOf(sql, [...out], { by: "system", why: "import" })
+		: [];
+	if (seams.signedOut) yield* Effect.promise(seams.signedOut);
 
 	// 5. The audit trail, last. Nothing changed is no row.
 	const who = { by: `user:${owner}`, run };
 	if (trail.length)
 		yield* auditAll(sql, actor, [
+			...ended,
 			{
 				kind: "import.run",
 				subject: "platform",
@@ -752,20 +777,29 @@ type Ask = {
 	apply: boolean;
 };
 
+/** For a check: what is between two steps of a run. */
+export type Seams = {
+	/** After everybody is signed out and before the first audit row. */
+	signedOut?: () => Promise<void>;
+};
+
 /** Owner-only. Imports a file, all of it or nothing. The answer has no errors, or
  * nothing was written. */
 export async function importFile(
 	sql: Sql,
 	bytes: Uint8Array,
 	{ by, apply }: Omit<Ask, "sha256">,
+	seams: Seams = {},
 ): Promise<Reply> {
 	const sha256 = digest(bytes);
 	const { file, errors } = read(bytes);
 	if (!file) return refusal(sha256, apply, errors);
+	// The import's `ON CONFLICT` needs the key: said plainly, not as a database error.
+	await area.assertReady?.(sql);
 	try {
 		return await transaction(
 			sql,
-			importAll(sql, { file, sha256, by, apply }, errors),
+			importAll(sql, { file, sha256, by, apply }, errors, seams),
 		);
 	} catch (error) {
 		if (error instanceof Undone) return error.reply;

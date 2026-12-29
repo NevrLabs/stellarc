@@ -916,7 +916,8 @@ member. There is no mail yet: whoever makes the link passes it on.
 
 **A first owner's link also makes the account**, when the address has none: the page asks for a
 name and a new password of 12 to 128 characters. Until invitations are mailed, that is the only
-way in for a new person. Anybody else needs an account already, and the page says so.
+invitation that can make an account; the owner's import is the other way in (*Import*). Anybody
+else needs an account already, and the page says so.
 
 Nobody proved the address of such an account, so it is not verified: UserInfo says
 `email_verified: false`. `/v1/decisions/orgs` and the list of members give the address without
@@ -1001,10 +1002,10 @@ that is not here is refused.
 |---|---|
 | `source` | The name you give the provider, `[a-z0-9][a-z0-9_-]{0,63}`. Always the same one: a second run knows by it what the first one did |
 | `ext` | The id that the org or person has there, `[A-Za-z0-9._:\|-]{1,128}`. It is in the answer, so it can't be an email address. `members` names both by it, and both have to be in the file |
-| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's should be `a-z`, `0-9` and `-` only: the Gateway accepts no other |
+| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org |
 | `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
-| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped` |
+| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no usable password here after the run is counted, as `without_password` |
 | `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep |
 | `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
 | `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
@@ -1028,7 +1029,7 @@ is written and the exit code is 1.
 | `role_limit` | The org would have more than 128 roles of its own |
 | `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
 | `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now |
-| `platform_owner_required` | `--by` is no platform owner who can sign in |
+| `platform_owner_required` | `--by` is no platform owner, or one who is banned |
 | `import_running` | Another import is under way |
 
 `Nothing was imported: database error 55P03` on stderr means that somebody held a lock for more than 2
@@ -1053,14 +1054,16 @@ seconds. Run it again.
 that they belong to. The first has the source, the counts and the SHA-256 of the file.
 
 **Beside a running issuer.** This is so for a dry run too. Changes to the orgs in the file wait until it is done, and whoever waits
-longer than 2 seconds gets 503. Sign-ins wait only from the first audit row on: about half a second
-for 5,000 new records, and about 2 ms more for each person who is signed out.
+longer than 2 seconds gets 503. Sign-ins wait only while the audit rows are written, at the very end: about half a
+second for 5,000 records, however many are signed out. The run itself takes longer: a few seconds for thousands of
+people who all get another password, and a dry run as long.
 
 ### Moving from another provider
 
 1. Make a backup, and restore it somewhere once.
-2. Dry run and `--apply` on that copy. Read the warnings: who has `password_dropped` can't sign in here
-   yet, by no way at all. Don't move before there is one.
+2. Dry run and `--apply` on that copy. Read the warnings and `without_password`: that count is who can't sign
+   in here yet, by no way at all, because the file's password was dropped (`password_dropped`) or there was
+   none. Don't move before there is a way.
 3. `--apply` on the real one, early, **before anybody of the file is invited**: an invited person gets
    another id, and `link` can't change it. Grant what the new roles may do.
 4. Run a new export again whenever you like.

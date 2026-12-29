@@ -7,6 +7,7 @@ import { hashPassword } from "better-auth/crypto";
 import type postgres from "postgres";
 import {
 	authorize,
+	build,
 	call,
 	check,
 	cookie,
@@ -32,7 +33,7 @@ import {
 	withGateway,
 	withKernel,
 } from "./check-harness";
-import { importFile, type Reply } from "./imports";
+import { importFile, type Reply, type Seams } from "./imports";
 
 const by = "owner@identity.invalid";
 type Fields = Record<string, unknown>;
@@ -102,13 +103,22 @@ await check(async () => {
 	};
 	const run = async (
 		sent: Partial<Sent> | string,
-		{ apply = true, as = by } = {},
+		{
+			apply = true,
+			as = by,
+			...seams
+		}: { apply?: boolean; as?: string } & Seams = {},
 	) => {
 		const text = typeof sent === "string" ? sent : JSON.stringify(sent);
-		const reply = await importFile(ownerSql, Buffer.from(text), {
-			by: as,
-			apply,
-		});
+		const reply = await importFile(
+			ownerSql,
+			Buffer.from(text),
+			{
+				by: as,
+				apply,
+			},
+			seams,
+		);
 		const said = JSON.stringify(reply);
 		for (const value of typeof sent === "string" ? [] : typed(sent))
 			assert.ok(!said.includes(value), "the answer holds what was typed");
@@ -259,6 +269,7 @@ await check(async () => {
 					users_made: 3,
 					users_banned: 1,
 					members_made: 3,
+					without_password: 1,
 				});
 				assert.deepEqual(
 					[done.reply.sha256, done.reply.errors, done.reply.warnings],
@@ -399,7 +410,7 @@ await check(async () => {
 					err: "",
 					reply: { ...done.reply, counts: again.reply.counts },
 				});
-				assert.deepEqual(did(again.reply), {});
+				assert.deepEqual(did(again.reply), { without_password: 1 });
 				assert.deepEqual(await whole(), settled, "a second run writes nothing");
 
 				await truncate(path, 8 * 1024 * 1024 + 1);
@@ -455,6 +466,7 @@ await check(async () => {
 	});
 
 	await scenario("every-error-is-listed-and-nothing-written", async () => {
+		const kim = (await owner`SELECT email FROM "user" WHERE id='kim'`)[0].email;
 		await refuses(
 			file("wrong", {
 				orgs: [
@@ -479,6 +491,8 @@ await check(async () => {
 					person("who@import.invalid"),
 					// No record at all.
 					null as unknown as Fields,
+					// Its id and its address are both here: both are said.
+					person("twin", { id: "kim", email: kim }),
 				],
 				members: [
 					member("good", "fine", "crew"),
@@ -509,6 +523,8 @@ await check(async () => {
 				["email_taken", "users[5]"],
 				["id_taken", "users[6]"],
 				["unknown_user", "users[7]"],
+				["id_taken", "users[11]"],
+				["email_taken", "users[11]"],
 				["unknown_org", "members[2]"],
 				["unknown_user", "members[3]"],
 			],
@@ -736,6 +752,7 @@ await check(async () => {
 			users_linked: 2,
 			members_made: 1,
 			members_linked: 1,
+			without_password: 1,
 		});
 		assert.deepEqual(warningsOf(reply), [
 			["name_differs", "orgs[0]"],
@@ -758,11 +775,11 @@ await check(async () => {
 			"import.member user:kim",
 			"import.member user:sam",
 		]);
-		assert.deepEqual(did(await imported(sent)), {});
+		assert.deepEqual(did(await imported(sent)), { without_password: 1 });
 		// Sam was a member already, so no file ever changes what they hold.
 		sent.members[1] = member("h", "s", "admin");
 		const kept = await imported(sent);
-		assert.deepEqual(did(kept), {});
+		assert.deepEqual(did(kept), { without_password: 1 });
 		assert.deepEqual(warningsOf(kept).at(-1), ["roles_kept", "members[1]"]);
 		assert.equal(await roleOf("sam", "harbor"), "crew");
 		// It is them for good: a file can't say that they are somebody else.
@@ -794,7 +811,8 @@ await check(async () => {
 		await owner`UPDATE member SET role='crew,writer' WHERE "userId"=${quin}`;
 		const same = await whole();
 		const again = await imported(sent);
-		assert.deepEqual(did(again), {});
+		// Rosa has no password, here or in the file.
+		assert.deepEqual(did(again), { without_password: 1 });
 		assert.deepEqual(warningsOf(again), [
 			["password_kept", "users[1]"],
 			["roles_kept", "members[1]"],
@@ -971,6 +989,81 @@ await check(async () => {
 		},
 	);
 
+	await scenario("the-trail-is-free-while-many-are-signed-out", async () => {
+		const sent = file("free", {
+			users: ["other", ...Array.from({ length: 12 }, (_, i) => `p${i}`)].map(
+				(ext) => person(ext, { password: hash }),
+			),
+		});
+		const first = await imported(sent);
+		const ids = Array.from({ length: 12 }, (_, i) => idOf(first, `p${i}`));
+		for (const id of ids) await cookie(id);
+		const second = await hashPassword("changed while they were out");
+		for (const one of sent.users.slice(1)) one.password = second;
+		// Signed out, and no audit row yet: a sign-in meanwhile is answered at once.
+		// Were the rows of the ends written one by one, the head would be held here
+		// and this would be a 503.
+		let seen: Response | undefined;
+		const reply = await run(sent, {
+			signedOut: async () => {
+				seen = await enter(mail("other"), words);
+			},
+		});
+		assert.deepEqual(did(reply), { passwords_replaced: 12 });
+		assert.equal(seen?.status, 303);
+		assert.equal(
+			(
+				await owner`SELECT count(*)::int AS n FROM session WHERE "userId" = ANY(${ids}::text[])`
+			)[0].n,
+			0,
+		);
+	});
+	await scenario("the-start-refuses-a-link-table-not-as-made", async () => {
+		for (const [drop, again, name] of [
+			[
+				"ALTER TABLE auth_import_link DROP CONSTRAINT auth_import_link_pkey",
+				"ALTER TABLE auth_import_link ADD CONSTRAINT auth_import_link_pkey PRIMARY KEY (source, kind, ext)",
+				"auth_import_link_pkey",
+			],
+			[
+				"ALTER TABLE auth_import_link DROP CONSTRAINT auth_import_link_source_kind_local_id_key",
+				"ALTER TABLE auth_import_link ADD CONSTRAINT auth_import_link_source_kind_local_id_key UNIQUE (source, kind, local_id)",
+				"auth_import_link_source_kind_local_id_key",
+			],
+			[
+				"ALTER TABLE auth_import_link DROP CONSTRAINT auth_import_link_kind_check",
+				"ALTER TABLE auth_import_link ADD CONSTRAINT auth_import_link_kind_check CHECK (kind IN ('org', 'user', 'member'))",
+				"auth_import_link_kind_check",
+			],
+		]) {
+			await owner.unsafe(drop);
+			try {
+				const missing = new RegExp(`${name} is missing on "auth_import_link"`);
+				await assert.rejects(build(), missing);
+				// The command alone, with no server started, says it too.
+				await assert.rejects(run(file("broken")), missing);
+			} finally {
+				await owner.unsafe(again);
+			}
+		}
+		await (await build()).dispose();
+	});
+	await scenario("who-ends-without-a-password-is-counted", async () => {
+		const sent = file("none", {
+			users: [
+				person("with", { password: hash }),
+				person("without"),
+				person("dropped", {
+					password:
+						"$2b$10$abcdefghijklmnopqrstuuK1Zc7rYjq0Pj1Pj1Pj1Pj1Pj1Pj1Pj1",
+				}),
+			],
+		});
+		const reply = await imported(sent);
+		assert.deepEqual(did(reply), { users_made: 3, without_password: 2 });
+		const dry = await run(sent, { apply: false });
+		assert.deepEqual([dry.apply, dry.counts.without_password], [false, 2]);
+	});
 	await scenario("only-a-granted-role-counts-in-a-decision", async () => {
 		const first = await imported(
 			file("live", {
@@ -1130,7 +1223,7 @@ await check(async () => {
 				(tx) => tx`UPDATE account SET password=${mine} WHERE "userId"=${cleo}`,
 				async () => {},
 			);
-			assert.deepEqual(did(raced), {});
+			assert.deepEqual(did(raced), { without_password: 1 });
 			assert.deepEqual(warningsOf(raced).at(-1), ["password_kept", "users[0]"]);
 			assert.equal(await hashOf(cleo), mine);
 
@@ -1153,7 +1246,7 @@ await check(async () => {
 				INSERT INTO auth_audit(actor, kind, subject, detail)
 				VALUES (${`client:${kernel.client_id}`}, 'session.open', ${`user:${dirk}`}, '{}')`,
 			);
-			assert.deepEqual(did(ended), { users_banned: 2 });
+			assert.deepEqual(did(ended), { users_banned: 2, without_password: 1 });
 			assert.deepEqual(
 				(await after(from)).map(({ kind }) => kind),
 				[

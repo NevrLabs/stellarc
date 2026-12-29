@@ -163,7 +163,7 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
 | Invite a person | An owner or admin of that org: the same route | The same, with the roles they could give a member. It can be made for any address, and accepted only once that address has an account: this link makes none. |
-| Bring people in from another provider | Whoever has the owner's database login, naming a platform owner: `bun src/import.ts <file>` | Orgs, accounts and memberships, under new ids or the ones they had, with role names that grant nothing. All of a file or none of it, and a later file adds to it ([README][auth-readme], *Import*). |
+| Bring people in from another provider | Whoever has the owner's database login, naming a platform owner: `bun src/import.ts <file> --by <email> [--apply]` | Orgs, accounts and memberships, under new ids or the ones they had, with new role names that grant nothing. All of a file or none of it, and a later file adds to it ([README][auth-readme], *Import*). |
 | Rename an org | A platform owner, or an owner or admin of that org: `PATCH /v1/orgs/:org` | Its name. The id never changes. |
 | Set a ceiling | A platform owner: `PUT /v1/orgs/:org/ceiling` | What the org may ever be granted, only what an App has registered. |
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
@@ -522,8 +522,8 @@ Each item ends with what it blocks or gates.
   ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and still change or delete none. Open: an account for anybody
-  else waits for mail, because a link that its maker hands on proves no address. And one
+  who has no account, and still change or delete none. An account for anybody else comes
+  from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
   comes from the fixture and store calls; the client secret must go to the
   server-side client directly, never to a terminal or a browser.

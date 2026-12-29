@@ -163,6 +163,60 @@ export const endSessions = Effect.fnUntraced(function* (
 	return ended;
 });
 
+/** For many people at once, as an import needs it. The rows `endSessions` would write,
+ * **returned and not written**: the caller writes them last, with its own and in one
+ * statement, so the audit head is not held while hundreds are signed out. The renewals
+ * go too: whoever ends the sessions of many people at once means them. Nothing ended is
+ * no row. */
+export const endSessionsOf = Effect.fnUntraced(function* (
+	sql: Sql,
+	users: readonly string[],
+	{ by, why }: { by: "system"; why: Why },
+) {
+	// In one order, as above.
+	const held = yield* sql<{ id: string; user: string }>`
+		SELECT s.id, s."userId" AS "user" FROM session s
+			WHERE s."userId" = ANY(${[...users]}::text[]) AND s."expiresAt" > clock_timestamp()
+			ORDER BY s.id FOR UPDATE`;
+	const apps = (yield* sql<{ session: string; app: string }>`
+		SELECT s.session_id AS session, a.app FROM auth_app_session s JOIN auth_app a USING (client_id)
+			WHERE s.session_id = ANY(${held.map(({ id }) => id)}::text[]) ORDER BY a.app`).map(
+		({ session, app }) => [session, app] as const,
+	);
+	yield* sql`DELETE FROM session WHERE id = ANY(${held.map(({ id }) => id)}::text[])`;
+	// By person: one whose session went away before no longer names any.
+	const renewed = yield* sql<{ user: string }>`
+		DELETE FROM "oauthRefreshToken" WHERE "userId" = ANY(${[...users]}::text[]) RETURNING "userId" AS "user"`;
+	const ended = new Map<
+		string,
+		{ sessions: number; renewals: number; apps: Set<string> }
+	>();
+	const one = (user: string) => {
+		const found = ended.get(user);
+		if (found) return found;
+		const made = { sessions: 0, renewals: 0, apps: new Set<string>() };
+		ended.set(user, made);
+		return made;
+	};
+	for (const { id, user } of held) {
+		const mine = one(user);
+		mine.sessions++;
+		for (const [session, app] of apps) if (session === id) mine.apps.add(app);
+	}
+	for (const { user } of renewed) one(user).renewals++;
+	return [...ended].flatMap(([user, { sessions, renewals, apps }]) =>
+		sessions || renewals
+			? [
+					{
+						kind: "session.end",
+						subject: `user:${user}`,
+						detail: { by, why, sessions, renewals, apps: [...apps] },
+					},
+				]
+			: [],
+	);
+});
+
 const existingUser = Effect.fnUntraced(function* (sql: Sql, user: string) {
 	const [row] = yield* sql`SELECT 1 FROM "user" WHERE id = ${user}`;
 	if (!row) throw new Refused(404, "unknown_user");
