@@ -99,7 +99,13 @@ export const listSessions = Effect.fnUntraced(function* (
  * refresh tokens of outside apps too. They outlive an ordinary sign-out (ADR 0021
  * §6), so only these pass it: ending all of somebody's sessions by a platform owner,
  * "sign out everywhere else", deactivating or deleting a person, and a password or
- * second factor that somebody else resets. Never the end of one session. */
+ * second factor that somebody else resets. Never the end of one session.
+ *
+ * **Not closed yet.** The provider renews a refresh token in statements of its own, and a
+ * renewal that is under way for a session that is gone or expired can leave its new row
+ * after all were ended. Nothing issues a refresh token today; 07-5 closes it before
+ * anything does. A replayed, already used token beside an end can deadlock: one of the two
+ * is undone, and may answer 503. A retry works. */
 export const endSessions = Effect.fnUntraced(function* (
 	sql: Sql,
 	userId: string,
@@ -116,7 +122,8 @@ export const endSessions = Effect.fnUntraced(function* (
 		actor: string;
 		by: "self" | "admin" | "app" | "system";
 		why: Why;
-		/** What somebody typed. The database keeps it apart from the audit row. */
+		/** What somebody typed: under `private`. The database keeps it apart from the
+		 * audit row. */
 		reason?: string;
 	} & (
 		| { only: string; keep?: undefined; renewals: false }
@@ -150,7 +157,7 @@ export const endSessions = Effect.fnUntraced(function* (
 			by,
 			why,
 			...ended,
-			...(reason !== undefined && { reason }),
+			...(reason !== undefined && { private: { reason } }),
 		});
 	return ended;
 });

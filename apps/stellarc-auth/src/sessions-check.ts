@@ -138,7 +138,7 @@ await check(async () => {
 	];
 
 	await scenario("only-a-platform-owner", async () => {
-		const { id } = await browser("sam");
+		const { id, session: own } = await browser("sam");
 		const before = await state();
 		const from = await newest();
 		const caller = {
@@ -158,7 +158,7 @@ await check(async () => {
 			// The owner of an org, a member of the platform's, and sam themselves.
 			[as({ cookie: await cookie("carol") }), 403, "platform_owner_required"],
 			[as({ cookie: await cookie("bob") }), 403, "platform_owner_required"],
-			[as({ cookie: await cookie("alice") }), 403, "platform_owner_required"],
+			[as({ cookie: own }), 403, "platform_owner_required"],
 			[caller, 401, "sign_in_required"],
 			[as({}), 401, "sign_in_required"],
 		];
@@ -177,7 +177,7 @@ await check(async () => {
 					[["manage.deny", error, null]],
 				);
 			}
-		assert.equal(signIns, 3);
+		assert.equal(signIns, 2);
 		assert.equal(await sessionsOf("sam"), 1);
 		assert.deepEqual((await state())[0], before[0], "nothing changed");
 	});
@@ -592,5 +592,28 @@ await check(async () => {
 			await owner`ALTER TABLE auth_audit_private DROP CONSTRAINT not_now`;
 		}
 		await expect(await end("sam"), 200);
+	});
+
+	await scenario("an-expired-session-is-nothing-to-end", async () => {
+		await owner`INSERT INTO session(id, "expiresAt", token, "userId", "updatedAt")
+			VALUES ('expired-one', now() - interval '1 day', 'expired-one', 'sam', now())`;
+		const live = await sessionsOf("sam");
+		const from = await newest();
+		// Only the sessions that are not over are chosen, so this one is not there.
+		assert.equal(
+			await why(await end("sam", "expired-one"), 404),
+			"unknown_session",
+		);
+		assert.deepEqual(await json(await expect(await end("sam"), 200)), {
+			sessions: live,
+			renewals: 0,
+		});
+		assert.equal((await after(from)).length, live ? 1 : 0);
+		// Removing what is over is 19-2's.
+		assert.equal(
+			(await owner`SELECT 1 FROM session WHERE id = 'expired-one'`).length,
+			1,
+		);
+		await owner`DELETE FROM session WHERE id = 'expired-one'`;
 	});
 });

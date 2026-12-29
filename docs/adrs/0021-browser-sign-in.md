@@ -187,8 +187,9 @@ the same when the signed-in person changes. To switch account, sign out first.
 A person who is removed or banned loses access within about a minute, as today.
 
 A platform owner can end one sign-in of somebody else, or all of them, at Stellarc Auth. One
-ends as above. All of them also ends the renewals (§6) that outside apps hold for that person:
-whoever says "everywhere" means those too. The person can sign in again at once; only a ban
+ends that whole browser session, whatever an app's own sign-out would end. All of them also ends the renewals (§6) that outside apps hold for that person:
+whoever says "everywhere" means those too. A renewal that is under way for a session that is
+gone can outlive it, until 07-5 closes that. The person can sign in again at once; only a ban
 keeps them out.
 
 ### 5. Limits before a browser uses it
@@ -261,7 +262,8 @@ per app; Zitadel sets token lifetimes for the whole installation.
   loses live decisions within about a minute. A longer sign-in does mean that a copied
   cookie works for longer.
 - **Refresh tokens outlive sign-out**, as in Authentik, so the setting says so. Ending all
-  of a person's sign-ins ends them too (§4). The
+  of a person's sign-ins ends them too, a renewal under way for a session that is gone
+  except (§4). The
   library checks at a renewal only that the person exists, so Stellarc Auth must
   check ban, open list, owner org and the app's own switch each time. Live decisions
   need a session, so platform Apps do not get refresh tokens.

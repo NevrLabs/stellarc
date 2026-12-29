@@ -12,14 +12,23 @@ BEGIN
 END `;
 const withholdBody = `
 DECLARE
-	fields text[] := CASE WHEN NEW.kind LIKE '%.deny' THEN ARRAY['address', 'device'] ELSE ARRAY['reason', 'address', 'device'] END;
+	held jsonb := NEW.detail->'private';
+	one text;
 BEGIN
-	IF NEW.detail ?| fields THEN
-		INSERT INTO public.auth_audit_private(audit_id, field, user_id, value)
-		SELECT NEW.id, field, (SELECT id FROM public."user" WHERE id = substr(NEW.subject, 6) AND NEW.subject LIKE 'user:%'), NEW.detail->>field
-		FROM unnest(fields) AS field WHERE NEW.detail->>field IS NOT NULL;
-		NEW.detail := NEW.detail - fields;
+	IF held IS NULL THEN
+		RETURN NEW;
+	ELSIF jsonb_typeof(held) <> 'object' THEN
+		RAISE EXCEPTION 'audit_private: not an object';
 	END IF;
+	FOREACH one IN ARRAY ARRAY(SELECT jsonb_object_keys(held)) LOOP
+		IF one <> ALL(ARRAY['reason', 'address', 'device']) THEN
+			RAISE EXCEPTION 'audit_private: no field %', one;
+		END IF;
+	END LOOP;
+	INSERT INTO public.auth_audit_private(audit_id, field, user_id, value)
+		SELECT NEW.id, field, (SELECT id FROM public."user" WHERE id = substr(NEW.subject, 6) AND NEW.subject LIKE 'user:%'), held->>field
+		FROM unnest(ARRAY['reason', 'address', 'device']) AS field WHERE held->>field IS NOT NULL;
+	NEW.detail := NEW.detail - 'private';
 	RETURN NEW;
 END `;
 
@@ -53,6 +62,9 @@ export const area: Area = {
 						AND c.conname = 'auth_audit_actor' AND c.convalidated AND c.contype = 'c'
 						AND pg_get_expr(c.conbin, c.conrelid) = $expr$(actor ~ '^(anonymous|(user|client|agent|service|directory|system):.+)$'::text)$expr$
 				)
+				-- Nobody may throw a private row away on the way in, and it must survive a crash.
+				AND NOT EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = to_regclass('auth_audit_private'))
+				AND (SELECT relpersistence FROM pg_class WHERE oid = to_regclass('auth_audit_private')) = 'p'
 			AS ready`);
 		if (!audit?.ready) throw unready("audit");
 		// No value without its audit row, and none of a person who is deleted.
@@ -69,6 +81,7 @@ export const area: Area = {
 				"auth_audit_private_field",
 				"CHECK ((field = ANY (ARRAY['reason'::text, 'address'::text, 'device'::text])))",
 			],
+			["auth_audit_private_pkey", "PRIMARY KEY (audit_id, field)"],
 		])
 			await assertConstraint(
 				sql,
@@ -85,10 +98,10 @@ export const area: Area = {
  * another lock after it can deadlock. Not in a repeatable-read transaction: one
  * that began before another audit row was committed fails with 40001.
  *
- * Ids only, never an address, a name, a secret or typed text. But `reason` (what
- * somebody typed), `address` and `device` may be in `detail`: the database keeps them
- * in `auth_audit_private` and not in the row. In a refusal `reason` is a code of ours
- * and stays. `actor` and
+ * Ids only, never an address, a name, a secret or typed text. What is not for the row
+ * goes under `private` in `detail`: `{ reason }` what somebody typed, `address`,
+ * `device`. The database keeps them in `auth_audit_private` and not in the row, and
+ * refuses any other key there. A `reason` beside it is a code of ours, and stays. `actor` and
  * `subject` are `user:<id>`, `client:<id>`, `org:<id>` and the like; the
  * organization goes in `detail.org`. In a refusal (`.deny`) that is what the
  * caller asked for, whoever it is. So it stays there only if the actor is a

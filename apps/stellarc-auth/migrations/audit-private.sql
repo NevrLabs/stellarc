@@ -14,20 +14,29 @@ CREATE TABLE auth_audit_private(
 );
 CREATE INDEX auth_audit_private_user ON auth_audit_private(user_id);
 
--- Takes those fields out of the details of every row that is written, so that no
--- caller can forget to. The `reason` of a refusal stays: it is one of our own codes.
--- As its owner, because the runtime role has no right on the table. It runs after
--- `auth_audit_stamp`, by their names, and needs the number from there.
+-- Takes what is not for the row out of every row that has it: whatever the caller put
+-- under `private`, whatever the kind, so that no caller can forget to. A `reason` beside
+-- it is a code of ours and stays. As its owner, because the runtime role has no right on
+-- the table. It runs after `auth_audit_stamp`, by their names, and needs its number.
 CREATE FUNCTION auth_audit_withhold() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
-	fields text[] := CASE WHEN NEW.kind LIKE '%.deny' THEN ARRAY['address', 'device'] ELSE ARRAY['reason', 'address', 'device'] END;
+	held jsonb := NEW.detail->'private';
+	one text;
 BEGIN
-	IF NEW.detail ?| fields THEN
-		INSERT INTO public.auth_audit_private(audit_id, field, user_id, value)
-		SELECT NEW.id, field, (SELECT id FROM public."user" WHERE id = substr(NEW.subject, 6) AND NEW.subject LIKE 'user:%'), NEW.detail->>field
-		FROM unnest(fields) AS field WHERE NEW.detail->>field IS NOT NULL;
-		NEW.detail := NEW.detail - fields;
+	IF held IS NULL THEN
+		RETURN NEW;
+	ELSIF jsonb_typeof(held) <> 'object' THEN
+		RAISE EXCEPTION 'audit_private: not an object';
 	END IF;
+	FOREACH one IN ARRAY ARRAY(SELECT jsonb_object_keys(held)) LOOP
+		IF one <> ALL(ARRAY['reason', 'address', 'device']) THEN
+			RAISE EXCEPTION 'audit_private: no field %', one;
+		END IF;
+	END LOOP;
+	INSERT INTO public.auth_audit_private(audit_id, field, user_id, value)
+		SELECT NEW.id, field, (SELECT id FROM public."user" WHERE id = substr(NEW.subject, 6) AND NEW.subject LIKE 'user:%'), held->>field
+		FROM unnest(ARRAY['reason', 'address', 'device']) AS field WHERE held->>field IS NOT NULL;
+	NEW.detail := NEW.detail - 'private';
 	RETURN NEW;
 END $$;
 CREATE TRIGGER auth_audit_withhold BEFORE INSERT ON auth_audit FOR EACH ROW EXECUTE FUNCTION auth_audit_withhold();

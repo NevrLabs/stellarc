@@ -58,9 +58,7 @@ await check(async () => {
 	await scenario("what-was-typed-is-beside-the-row-not-in-it", async () => {
 		const reason = "Left on Friday";
 		await write(runtime, "user:alice", {
-			reason,
-			address: "192.0.2.7",
-			device: "Firefox",
+			private: { reason, address: "192.0.2.7", device: "Firefox" },
 			org: "acme",
 		});
 		const row = await newest();
@@ -81,10 +79,12 @@ await check(async () => {
 			"user:nobody",
 			"role:alice",
 		])
-			await write(runtime, subject, { reason }).then(async () =>
+			await write(runtime, subject, { private: { reason } }).then(async () =>
 				assert.deepEqual((await newest()).kept, [["reason", null, reason]]),
 			);
-		await write(runtime, "user:alice", { reason: null, address: 7 });
+		await write(runtime, "user:alice", {
+			private: { reason: null, address: 7 },
+		});
 		const odd = await newest();
 		assert.deepEqual([odd.detail, odd.kept], [{}, [["address", "alice", "7"]]]);
 		await write(runtime, "user:alice", { sent: true });
@@ -93,22 +93,65 @@ await check(async () => {
 		// Whoever writes it, and as a copy that is restored.
 		await owner.begin(async (tx) => {
 			await tx`SET LOCAL session_replication_role = replica`;
-			await write(tx, "user:alice", { reason });
+			await write(tx, "user:alice", { private: { reason } });
 		});
 		const copied = await newest();
 		assert.deepEqual([copied.detail, copied.kept.length], [{}, 1]);
 	});
 
-	await scenario("the-code-of-a-refusal-stays", async () => {
-		await write(
-			runtime,
-			"user:alice",
-			{ reason: "not_a_member", address: "192.0.2.8" },
-			"fixture.deny",
+	await scenario(
+		"a-code-stays-and-what-is-private-goes-on-any-row",
+		async () => {
+			// A diagnosis of ours, on a row that is no refusal.
+			const diagnosis = await write(runtime, "user:alice", {
+				reason: "upstream_timeout",
+			}).then(newest);
+			assert.deepEqual(
+				[diagnosis.detail, diagnosis.kept],
+				[{ reason: "upstream_timeout" }, []],
+			);
+			// An address that is nobody's: where something was sent.
+			const sent = await write(runtime, "user:alice", {
+				address: "https://sp.example/sso",
+				device: "hw-1",
+			}).then(newest);
+			assert.deepEqual(
+				[sent.detail, sent.kept],
+				[{ address: "https://sp.example/sso", device: "hw-1" }, []],
+			);
+			const refused = await write(
+				runtime,
+				"user:alice",
+				{ reason: "not_a_member", private: { address: "192.0.2.8" } },
+				"fixture.deny",
+			).then(newest);
+			assert.deepEqual(
+				[refused.detail, refused.kept],
+				[{ reason: "not_a_member" }, [["address", "alice", "192.0.2.8"]]],
+			);
+		},
+	);
+
+	await scenario("what-private-may-hold", async () => {
+		const before = await count();
+		const last = await newest();
+		for (const held of [
+			"x",
+			7,
+			["reason"],
+			{ note: "x" },
+			{ reason: "kept", note: "x" },
+		])
+			assert.equal(
+				await sqlState(() => write(runtime, "user:alice", { private: held })),
+				"P0001",
+				JSON.stringify(held),
+			);
+		assert.deepEqual([await newest(), await count()], [last, before]);
+		const empty = await write(runtime, "user:alice", { private: {} }).then(
+			newest,
 		);
-		const { detail, kept } = await newest();
-		assert.deepEqual(detail, { reason: "not_a_member" });
-		assert.deepEqual(kept, [["address", "alice", "192.0.2.8"]]);
+		assert.deepEqual([empty.detail, empty.kept], [{}, []]);
 	});
 
 	await scenario("neither-is-there-without-the-other", async () => {
@@ -129,7 +172,9 @@ await check(async () => {
 			"23503",
 		);
 		assert.equal(await count(), before);
-		await write(runtime, "user:alice", { reason: "one", device: "two" });
+		await write(runtime, "user:alice", {
+			private: { reason: "one", device: "two" },
+		});
 		assert.equal(await count(), before + 2);
 		const { id } = await newest();
 		assert.equal(
@@ -147,7 +192,9 @@ await check(async () => {
 		await owner`DELETE FROM auth_audit_private`;
 		await owner`INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ('leaver', 'Leaver', 'leaver@identity.invalid', true, now(), now())`;
 		for (const subject of ["user:leaver", "user:alice", "platform"])
-			await write(runtime, subject, { reason: "Asked for it", device: "x" });
+			await write(runtime, subject, {
+				private: { reason: "Asked for it", device: "x" },
+			});
 		const trail = () => owner`SELECT * FROM auth_audit ORDER BY id`;
 		const before = await trail();
 		await owner`DELETE FROM "user" WHERE id = 'leaver'`;
@@ -196,8 +243,8 @@ await check(async () => {
 			};
 			const keys = await owner`
 				SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
-				WHERE conrelid = 'auth_audit_private'::regclass AND contype IN ('f', 'c') ORDER BY conname`;
-			assert.equal(keys.length, 3);
+				WHERE conrelid = 'auth_audit_private'::regclass AND contype IN ('f', 'c', 'p') ORDER BY conname`;
+			assert.equal(keys.length, 4);
 			const constraints = keys.flatMap(({ conname, def }) => {
 				const gone = `ALTER TABLE auth_audit_private DROP CONSTRAINT ${conname}`;
 				const back = `ALTER TABLE auth_audit_private ADD CONSTRAINT ${conname}`;
@@ -218,7 +265,7 @@ await check(async () => {
 					new RegExp(`${conname} is missing on "auth_audit_private"`),
 				]);
 			}) as [string, string, RegExp][];
-			assert.equal(constraints.length, 7);
+			assert.equal(constraints.length, 8);
 			const second = `CREATE TRIGGER ${name} BEFORE INSERT ON auth_audit_head FOR EACH ROW EXECUTE FUNCTION ${name}()`;
 			const role = `"${roleName}"`;
 			for (const [change, undo, reason = /stellarc-auth audit privileges/] of [
@@ -230,7 +277,7 @@ await check(async () => {
 					`${drop}; ${String(made.trigger).replace("BEFORE INSERT", "BEFORE INSERT OR UPDATE")}; ${always}`,
 					`${drop}; ${again}`,
 				],
-				[changed(", 'device'] END", "] END"), made.function],
+				[changed("- 'private'", "- 'elsewhere'"), made.function],
 				[changed("SECURITY DEFINER", "SECURITY INVOKER"), made.function],
 				[changed("'pg_catalog'", "'pg_catalog', 'public'"), made.function],
 				[
@@ -248,6 +295,14 @@ await check(async () => {
 					`GRANT INSERT (value) ON auth_audit_private TO ${role}`,
 					`REVOKE INSERT (value) ON auth_audit_private FROM ${role}`,
 					/wrong_rights: auth_audit_private\(value\) INSERT is held/,
+				],
+				[
+					"CREATE RULE thrown_away AS ON INSERT TO auth_audit_private DO INSTEAD NOTHING",
+					"DROP RULE thrown_away ON auth_audit_private",
+				],
+				[
+					"ALTER TABLE auth_audit_private SET UNLOGGED",
+					"ALTER TABLE auth_audit_private SET LOGGED",
 				],
 				...constraints,
 			] as [string, string, RegExp?][]) {

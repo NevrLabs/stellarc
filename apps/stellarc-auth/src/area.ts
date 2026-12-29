@@ -219,7 +219,7 @@ export function displayName(value: unknown): string {
 }
 const MAX_REASON = 200;
 /** Why somebody did something to somebody else, as they typed it, or a refusal. It
- * goes in an audit row as `reason`, and from there to `auth_audit_private`. */
+ * goes in an audit row under `private`, and from there to `auth_audit_private`. */
 export function typedReason(value: unknown): string {
 	const reason = typeof value === "string" ? value.trim() : "";
 	if (!isShown(reason, MAX_REASON))

@@ -387,16 +387,20 @@ the step `audit-sign-ins` have none.
   repeatable-read transaction that writes one fails with 40001 whenever another audit
   row was committed since it began: take a lock and stay in the usual isolation, or
   begin again.
-- **What can't stay for ever is beside the row.** Whoever records a change may put a
-  `reason` that somebody typed, an `address` and a `device` in the details. A trigger takes
-  the three out of every new row, whoever writes it, and keeps them in `auth_audit_private`,
-  with the row's number and the person it is about when the subject is one. Both are
-  committed or neither. When a person is deleted, however that is done, what is kept about
-  them goes and nobody else's, and every audit row stays. In a `.deny`, `reason` is a code
-  of this service and stays in the row. No route reads the table yet, and the runtime role
-  can neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
-  A restored backup brings back what was deleted since it was made. Only `session.end` has a
-  `reason` so far, and nothing has an `address` or a `device`.
+- **What can't stay for ever is beside the row.** Whoever records a change may put under
+  `private` in the details a `reason` that somebody typed, an `address` and a `device`. A
+  trigger takes the object out of every new row that has one, whoever writes it and whatever
+  the kind, and keeps what it holds in `auth_audit_private`, with the row's number and the
+  person it is about when the subject is one. Any other key under `private` is refused, and
+  so is a `private` that is not an object. Both are committed or neither. When a person's
+  `"user"` row is deleted, what is kept about them goes and nobody else's, and every audit
+  row stays. A deletion that blanks the row instead leaves them: it has to erase them itself.
+  The start is refused with a rule on the table, with a table that is not logged, or without
+  its key. Beside `private`, a `reason` is a code of this service, of a refusal or a
+  diagnosis, and stays in the row. No route reads the table yet, and the runtime role can
+  neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
+  A restored backup brings back what was deleted since it was made. Only `session.end` by a
+  platform owner has a typed `reason` so far, and nothing has an `address` or a `device`.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. One id is a hash: an
   invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
@@ -686,28 +690,31 @@ limit (*App sessions*).
 
 - **The list** has the sessions that are not over: when each was made and ends, the apps that
   hold an app session on it, and the `device`: what the browser calls itself, as it was at
-  sign-in, up to 512 bytes, and `null` for sessions from before it was stored. Anybody can
+  sign-in, plain printable characters only (any other becomes `?`), up to 512 bytes; `null`
+  when none was sent and for sessions from before it was stored. Anybody can
   send any name, so it proves nothing. The address is not stored, and no answer has the
   session's token.
 - **Ending one** ends its app sessions with it, as signing out of the browser does. Tokens of
   outside apps that renew themselves stay ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §6).
 - **Ending all** also takes those, whatever session they come from (`renewals`). What the
   person agreed to for an app stays. Nothing left to end is 200 with zeros, and no audit row.
+  A renewal that is under way at that moment, for a session that is gone or expired, can
+  survive: none is issued today, and 07-5 closes it before any is.
 - **It counts at the next decision,** and an app reuses an answer for up to a minute. A code
   that was not exchanged yet is worth nothing. A token from before still passes a check of its
   signature alone until it expires, 5 minutes unless set otherwise.
-- **It keeps nobody out.** Whoever knows the password signs in again, and a sign-in that
-  completes while all are being ended stays: look at the list again. Only a ban keeps
+- **It keeps nobody out.** Whoever knows the password signs in again, and a sign-in
+  committed after the sessions to end were chosen stays: look at the list again. Only a ban keeps
   somebody out, and that has no route yet.
-- **The reason** is 1 to 200 characters without a line break. It is about that person, and is
-  kept beside the audit row, `session.end`, until the person is deleted (*Audit trail*). The row
+- **The reason** is 1 to 200 characters after trimming, without a line break. It is about that
+  person and is kept beside the audit row, `session.end`, until their `"user"` row is deleted (*Audit trail*). The row
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
 
 | Answer | When |
 |---|---|
-| 403 `platform_owner_required` | Before anything else is looked at |
+| 403 `platform_owner_required` | Before anything they ask for is looked at. A body that is not JSON is 400 first, as everywhere |
 | 400 `invalid_reason` | None, only spaces, more than 200 characters, or some that can't be seen |
-| 409 `use_account` | It is their own account. There is no page to sign out on yet |
+| 409 `use_account` | They end their own account's sessions; a platform owner may list their own. There is no page to sign out on yet |
 | 404 `unknown_user`, `unknown_session` | There is nobody with that id, or the person has no such session now. One of somebody else's gets the same answer |
 
 ## App sessions
