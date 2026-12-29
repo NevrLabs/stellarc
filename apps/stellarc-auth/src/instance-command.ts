@@ -1,5 +1,4 @@
 import { parseArgs } from "node:util";
-import { memoryAdapter } from "better-auth/adapters/memory";
 import { Effect } from "effect";
 import type { Pool } from "pg";
 import { Refused } from "./area";
@@ -8,9 +7,10 @@ import { audit } from "./audit";
 import { type Sql, transaction } from "./db";
 import { assertSealed, seal, sealOf } from "./instance";
 import { assertNoOverrides } from "./issuer";
-import { assertSigns } from "./keys";
+import { assertSigns, newKey, replace } from "./keys";
 import { ownerIssuer } from "./migrate";
 import { assertNotNewer, execute, lockMigrations } from "./migrations";
+import { loadSecrets, outerSecret, type Secrets } from "./secrets";
 import {
 	asOwner,
 	assertOwnerLogin,
@@ -19,20 +19,6 @@ import {
 	setting,
 } from "./owner-command";
 
-/** A signing key, made by the same library with the same settings as a migration's,
- * and not stored: the library can't write in a transaction of ours. */
-async function newKey(origin: string, secret: string) {
-	const made: Record<string, Record<string, unknown>[]> = { jwks: [] };
-	const { handler } = ownerIssuer({
-		origin,
-		secret,
-		database: memoryAdapter(made),
-	});
-	await handler(new Request(`${origin}/api/auth/jwks`));
-	const [key] = made.jwks;
-	if (!key) throw new Error("No signing key was made");
-	return key;
-}
 
 /** Nobody may be served from a database while it is opened again: whoever holds a
  * connection keeps the old keys for a while. The role as the migration takes it, and
@@ -107,16 +93,18 @@ const notWhereItWas = Effect.fnUntraced(function* (
  * seal. One transaction: before it is committed nothing starts. */
 export async function restored({
 	origin,
-	secret,
+	secrets,
 	sql,
 	database,
 	runtimeRole,
 	by,
-}: Owner & { secret: string; database: Pool }) {
+}: Owner & { secrets: Secrets; database: Pool }) {
 	const who = operator(by);
 	assertNoOverrides();
 	await assertOwnerLogin(sql);
-	const key = await newKey(origin, secret);
+	// Made before the transaction, with the newest version: the one the service signs
+	// and encrypts with.
+	const key = await newKey(ownerIssuer({ origin, secrets, database }));
 	return transaction(
 		sql,
 		Effect.gen(function* () {
@@ -128,11 +116,12 @@ export async function restored({
 			yield* assertStopped(sql, runtimeRole);
 			const tables = yield* classified(sql);
 			// With another secret the new key would be one that the service can't use, and
-			// nothing would say so until the start. The old one proves it.
+			// nothing would say so until the start. The old one proves it. The secrets
+			// opened the database, or `loadSecrets` had refused before this.
 			const [old] = yield* sql`SELECT 1 FROM jwks LIMIT 1`;
 			if (old)
 				yield* Effect.promise(() =>
-					assertSigns(ownerIssuer({ origin, secret, database }), origin),
+					assertSigns(ownerIssuer({ origin, secrets, database }), origin),
 				);
 			// Not a row of an owner command: a migration or a command run on the
 			// restored database before this one would say that nothing was lost.
@@ -154,19 +143,19 @@ export async function restored({
 				}
 				return found;
 			});
+			// The keys go their own way (`replace`): it makes the new one and writes
+			// its row, so that one replaced after a leak stays dead.
 			const cleared = tables
 				.filter(({ rule }) => rule === "clear")
-				.map(({ name }) => name);
+				.map(({ name }) => name)
+				.filter((name) => name !== "jwks");
 			for (const { rule } of tables)
 				if (typeof rule === "object") yield* execute(sql, rule.sql);
 			const ended = yield* count(cleared);
 			// All in one go, whatever hangs on what. PostgreSQL refuses it when a table
 			// that is kept hangs on one of these.
 			yield* sql.unsafe(`TRUNCATE ${cleared.join(", ")}`);
-			yield* sql`
-				INSERT INTO jwks(id, "publicKey", "privateKey", "createdAt", "expiresAt", alg, crv)
-				SELECT id, "publicKey", "privateKey", "createdAt", "expiresAt", alg, crv
-				FROM jsonb_populate_record(NULL::jwks, ${sql.json(key)}::jsonb)`;
+			yield* replace(sql, key, who);
 			const kept = yield* count(
 				tables.filter(({ rule }) => rule !== "clear").map(({ name }) => name),
 			);
@@ -281,7 +270,7 @@ if (import.meta.main)
 			const { lost_after, last_id, ended, kept } = await restored({
 				...owner,
 				database,
-				secret: setting("STELLARC_AUTH_SECRET"),
+				secrets: await loadSecrets(sql, outerSecret(process.env)),
 			});
 			return [
 				`The newest row in the trail, not counting owner commands: ${lost_after.toISOString()} (audit row ${last_id}).`,

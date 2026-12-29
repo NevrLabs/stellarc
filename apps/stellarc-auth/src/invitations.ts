@@ -70,7 +70,7 @@ export const area: Area = {
 			"invitations-one-password",
 			`CREATE UNIQUE INDEX account_one_password ON public.account USING btree ("userId") WHERE ("providerId" = 'credential'::text)`,
 		),
-	routes({ issuer, origin, passwords, secret, sql }) {
+	routes({ issuer, origin, passwords, secrets, sql }) {
 		const store = invitationStore(sql, origin);
 		return [
 			{
@@ -130,7 +130,7 @@ export const area: Area = {
 					context.org = org;
 					context.subject = account
 						? `user:${account.id}`
-						: `email:${emailTag(secret, email)}`;
+						: `email:${emailTag(secrets, email)}`;
 					context.page = (error) => {
 						// Always the page that asks for the password of an account: the same
 						// with one and without, or whoever made the link learns which.

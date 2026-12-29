@@ -8,8 +8,9 @@ import { assertNoStrangers } from "./rights";
 // network: whoever has the owner's database login can do all of it with SQL as well.
 
 /** A setting that must be there. */
-export function setting(name: string) {
-	const value = process.env[name];
+/** A setting that must be there, as a command has it: a process's own, or the one a check hands in. */
+export function setting(name: string, env: NodeJS.ProcessEnv = process.env) {
+	const value = env[name];
 	if (!value) throw new Error(`${name} required`);
 	return value;
 }
@@ -48,8 +49,9 @@ export async function assertOwnerLogin(sql: Sql) {
 /** Runs `work` on the owner's connections and closes them. */
 export async function asOwner<T>(
 	work: (to: { sql: Sql; database: Pool }) => Promise<T>,
+	env: NodeJS.ProcessEnv = process.env,
 ): Promise<T> {
-	const url = setting("STELLARC_AUTH_OWNER_DATABASE_URL");
+	const url = setting("STELLARC_AUTH_OWNER_DATABASE_URL", env);
 	const { sql, close } = await openDatabase(url, {
 		maxConnections: 1,
 		connectTimeout: "30 seconds",

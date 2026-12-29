@@ -1,3 +1,4 @@
+import { loadSecrets, secretsOf } from "./secrets";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -99,7 +100,8 @@ async function at(name: string) {
 				platformOrg: "platform-org",
 				owner: { email: "owner@identity.invalid", password: "x".repeat(12) },
 			}),
-		restored: (more: object = {}) => restored({ ...owns, ...more }),
+		restored: async (more: object = {}) =>
+			restored({ ...owns, secrets: await loadSecrets(sql, secret), ...more }),
 		accept: (nothingLost = true) => accept({ ...owns, nothingLost }),
 		async end() {
 			await db.end();
@@ -242,11 +244,11 @@ try {
 		await owner.unsafe("CREATE DATABASE copy");
 		await pg("pg_restore", "-d", inDatabase(ownerDsn, "copy"), file);
 		const copy = await at("copy");
+		// The keys are `replace`'s: it writes its own row.
 		const ended = {
 			auth_app_session: 1,
 			auth_app_session_token: 1,
 			invitation: 1,
-			jwks: 1,
 			oauthAccessToken: 0,
 			oauthConsent: 1,
 			oauthRefreshToken: 1,
@@ -354,7 +356,10 @@ try {
 				// Another secret would leave a key that the service can't use.
 				await refused(
 					copy,
-					() => copy.restored({ secret: `${secret}-another` }),
+					() =>
+						copy.restored({
+							secrets: secretsOf([{ version: 1, value: `${secret}-another` }]),
+						}),
 					/^Error: Cannot sign: /,
 				);
 				await copy.db`CREATE TABLE newcomer(i integer)`;
@@ -362,7 +367,7 @@ try {
 				const having = async (area: Area, reason: RegExp) => {
 					(areas as Area[]).push(area);
 					try {
-						await refused(copy, copy.restored, reason);
+await refused(copy, copy.restored, reason);
 					} finally {
 						(areas as Area[]).pop();
 					}
@@ -392,8 +397,7 @@ try {
 				});
 				const before = await rowsOf(copy.db);
 				try {
-					await assert.rejects(ends.restored());
-				} finally {
+					await assert.rejects(ends.restored());				} finally {
 					(areas as Area[]).pop();
 					await ends.end();
 				}
@@ -403,8 +407,7 @@ try {
 				// Nor beside a migration.
 				await copy.db.begin(async (tx) => {
 					await tx`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:migrate'))`;
-					await assert.rejects(copy.restored(), /lock timeout/);
-				});
+					await assert.rejects(copy.restored(), /lock timeout/);				});
 			},
 			30_000,
 		);
@@ -458,8 +461,15 @@ try {
 						!["auth_audit", "auth_audit_head", "auth_instance"].includes(name)
 					)
 						assert.deepEqual(now[name], kept[name], name);
+				// The keys went by `replace`, which writes its own row first.
 				const [{ actor, subject, detail }] = await copy.db`
-					SELECT actor, subject, detail FROM auth_audit WHERE id = ${later + 1}`;
+					SELECT actor, subject, detail FROM auth_audit WHERE kind = 'instance.restored'`;
+				const [replaced] = await copy.db`
+					SELECT actor, detail FROM auth_audit WHERE kind = 'key.replace'`;
+				assert.equal(replaced.actor, "system:owner-command");
+				assert.equal(replaced.detail.by, BY);
+				assert.equal(replaced.detail.deleted.length, 1, "the backup's key");
+				assert.equal(typeof replaced.detail.created, "string", "a new one");
 				const { session, verification, ...counted } = detail.ended;
 				assert.ok(session > 0 && verification > 0);
 				assert.deepEqual(

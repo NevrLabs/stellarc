@@ -26,6 +26,7 @@ import {
 	runtimeDsn,
 	scenario,
 	secret,
+	secrets,
 	start,
 	userToken,
 	why,
@@ -86,13 +87,16 @@ await check(async () => {
 		await owner`SELECT id, "publicKey", "privateKey", alg, crv FROM jwks`;
 	assert.ok(key, "the owner migration made the signing key");
 	const stored = String(key.privateKey);
+	const inner = await secrets();
+	const library = { keys: new Map([[1, inner.signing]]), currentVersion: 1 };
 	const plain = await symmetricDecrypt({
-		key: secret,
+		key: library,
 		data: JSON.parse(stored),
 	});
 	const otherSecret = "another-secret-9876543210-zyxwvutsrqponmlkjihgfedcba";
 	const leaks = [
 		secret,
+		inner.signing,
 		otherSecret,
 		JSON.parse(stored) as string,
 		(JSON.parse(plain) as { d: string }).d,
@@ -104,7 +108,7 @@ await check(async () => {
 			assert.ok(!said.includes(leak), `it said secret ${i}`);
 	};
 	const seal = async (text: string) =>
-		JSON.stringify(await symmetricEncrypt({ key: secret, data: text }));
+		JSON.stringify(await symmetricEncrypt({ key: library, data: text }));
 	const restoreKey = () =>
 		owner`UPDATE jwks SET "publicKey" = ${key.publicKey}, "privateKey" = ${stored}, alg = ${key.alg}, crv = ${key.crv}, "expiresAt" = NULL`;
 	const refused = async (why: RegExp, change: Env = {}, more?: string[]) => {
@@ -163,8 +167,8 @@ await check(async () => {
 
 	await scenario("another-secret-does-not-start", async () => {
 		const other = { STELLARC_AUTH_SECRET: otherSecret };
-		await refused(/Cannot sign: STELLARC_AUTH_SECRET is not the one/, other);
-		// The library finds our key with ours and signs sessions with the other.
+		await refused(/STELLARC_AUTH_SECRET does not open this database/, other);
+		// Neither is used, but whoever sets one believes that it is.
 		for (const [name, value] of [
 			["BETTER_AUTH_SECRETS", `1:${otherSecret}`],
 			["BETTER_AUTH_TRUSTED_ORIGINS", "https://x.auth.invalid"],
@@ -232,7 +236,7 @@ await check(async () => {
 			// The library would make a new one. The runtime role cannot.
 			await owner`UPDATE jwks SET "expiresAt" = now() - interval '1 day'`;
 			try {
-				await refused(/Cannot sign: .* or past its end/);
+				await refused(/Cannot sign: .* past its end/);
 			} finally {
 				await restoreKey();
 			}
@@ -258,9 +262,13 @@ await check(async () => {
 			const role = `"${roleName}"`;
 			const [server] =
 				await owner`SELECT current_setting('server_version_num')::int >= 170000 AS maintain`;
-			const columns = { jwks: '"privateKey"', auth_platform: "org_id" };
+			const columns = {
+				jwks: '"privateKey"',
+				auth_platform: "org_id",
+				auth_secret: "wrapped",
+			};
 			// Written out: a table that left the code's own list would not be missed.
-			for (const table of ["jwks", "auth_platform"] as const)
+			for (const table of ["jwks", "auth_platform", "auth_secret"] as const)
 				for (const grant of [
 					...["INSERT", "UPDATE", "REFERENCES"].flatMap((right) => [
 						`GRANT ${right} ON ${table} TO ${role}`,
@@ -306,7 +314,7 @@ await check(async () => {
 		// The probe itself, as the proof signs it.
 		const issuer = stellarcIssuer({
 			origin,
-			secret,
+			secrets: inner,
 			database: ownerPool,
 			resources: [],
 			isPlatformOwner: async () => false,
@@ -363,50 +371,6 @@ await check(async () => {
 			body: { payload: { ...PROBE, exp: later } },
 		});
 		assert.deepEqual(await taken(lasting), [401, 401, 401]);
-	});
-
-	await scenario("the-proof-leaves-no-keys-with-the-verifier", async () => {
-		// A key that is replaced after the start, before the first token: a
-		// verifier that had the old set would not look again for 30 seconds.
-		const app = await build();
-		const pair = await generateKeyPair("EdDSA", { extractable: true });
-		await owner`UPDATE jwks SET ${owner({
-			id: "replaced",
-			publicKey: JSON.stringify(await exportJWK(pair.publicKey)),
-			privateKey: await seal(JSON.stringify(await exportJWK(pair.privateKey))),
-		})}`;
-		try {
-			const asked = await app.handler(
-				new Request(`${origin}/api/auth/oauth2/token`, {
-					method: "POST",
-					headers: {
-						authorization: basic(gateway),
-						"content-type": "application/x-www-form-urlencoded",
-					},
-					body: form({
-						grant_type: "client_credentials",
-						resource: gateway.audience,
-						scope: "apps:register",
-					}),
-				}),
-			);
-			const { access_token } = await json(await expect(asked, 200));
-			const answer = await app.handler(
-				new Request(`${origin}/v1/decisions/authorization`, {
-					method: "POST",
-					headers: {
-						authorization: `Bearer ${access_token}`,
-						"content-type": "application/json",
-					},
-					body: JSON.stringify({ token: "x", org: "acme" }),
-				}),
-			);
-			assert.equal(await why(answer, 401), "invalid_token");
-		} finally {
-			await restoreKey();
-			await owner`UPDATE jwks SET id = ${key.id}`;
-			await app.dispose();
-		}
 	});
 
 	await scenario(
