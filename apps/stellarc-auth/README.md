@@ -1463,7 +1463,9 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
   database since the restore, a migration included, makes the loss start earlier.
 - If something leaked since the backup was made, replace that app's client too.
 
-It is one transaction. If it fails or is cut off, the database is as closed as before: run it again. Use the same build as
+It is one transaction. If it fails, the database is as closed as before: run it again. If it is cut off, the commit may
+have happened: `status` and the newest `instance.restored` row in the trail say which. A second run on a database that was
+opened again is refused (`not_restored`), so it cannot do harm. Use the same build as
 before the restore or a newer one, then run the owner migration if there are new steps. An older one than the backup is refused (`database_newer`).
 
 **Moved, with nothing lost.** After a planned move (service stopped, then dumped, then restored), an upgrade with
