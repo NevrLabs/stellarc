@@ -13,8 +13,9 @@ import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 
 /** Why sessions end, in the audit row as `why`. Never renamed or reused:
- * - `platform_owner`: a platform owner ended them, at the routes below. */
-type Why = "platform_owner";
+ * - `platform_owner`: a platform owner ended them, at the routes below.
+ * - `import`: a file brought a new password, or closed the account (`imports.ts`). */
+type Why = "platform_owner" | "import";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {

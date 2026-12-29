@@ -7,6 +7,7 @@ import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import signIns from "../migrations/audit-sign-ins.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
+import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
 import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
@@ -52,6 +53,8 @@ export const steps: readonly Step[] = [
 	{ id: "audit-sign-ins", old_code_ok: true, sql: signIns },
 	// An older build writes no such field but the code of a refusal, which stays.
 	{ id: "audit-private", old_code_ok: true, sql: auditPrivate },
+	// An older build has no right on the new table and never asks for it.
+	{ id: "import-links", old_code_ok: true, sql: importLinks },
 ];
 
 const checksum = (step: Step) =>

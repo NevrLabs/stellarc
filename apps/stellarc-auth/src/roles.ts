@@ -26,9 +26,14 @@ import { ownerWithLocks } from "./orgs";
 
 /** Every organization has these, with a row or without. Their name is fixed, and
  * they grant nothing until somebody says so. */
-const BUILTIN: readonly string[] = ["admin", "auditor", "member", "owner"];
+export const BUILTIN: readonly string[] = [
+	"admin",
+	"auditor",
+	"member",
+	"owner",
+];
 /** The most roles of its own that an organization may have. */
-const MAX_ROLES = 128;
+export const MAX_ROLES = 128;
 
 /** Which roles an organization has, and what each one grants there. */
 export const area: Area = {
