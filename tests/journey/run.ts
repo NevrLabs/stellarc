@@ -78,7 +78,6 @@ const SHORTCUTS = {
 		"the Gateway answers from its built-in fixture: no model provider is set",
 	],
 	deactivate: [8, "someone is deactivated with SQL"],
-	backup: [9, "there is no backup or restore command"],
 } as const satisfies Record<string, readonly [number, string]>;
 const taken = new Set<string>();
 const shortcut = (name: keyof typeof SHORTCUTS) => void taken.add(name);
@@ -263,6 +262,19 @@ async function submitPassword({ id, page, password }: Person) {
 		page.getByRole("button", { name: "Sign in" }).click(),
 	]);
 	return answer.status();
+}
+/** Keeps the server's cookie that their browser has now, as a thief would. */
+async function keepCookie(someone: Person) {
+	const cookie = (await someone.context.cookies(APP)).find(
+		({ name }) => name === "__Host-stellarc",
+	);
+	assert(cookie, "a session cookie");
+	// The session key inside it, which the server sends to Stellarc Auth.
+	const body = Buffer.from(cookie.value.split(".")[0], "base64url");
+	const [, , key] = JSON.parse(body.toString());
+	assert(key.length >= 20, "a session key in the cookie");
+	secrets.add(key);
+	someone.cookie = `${cookie.name}=${cookie.value}`;
 }
 /** Asks the server for the org's data, with the cookie they had. */
 async function readData({ cookie }: Person) {
@@ -510,6 +522,13 @@ async function journey() {
 		await page.getByRole("heading", { name: "You are in" }).waitFor();
 	};
 	let auth!: postgres.Sql;
+	/** Starts Stellarc Auth: twice in step 9, and refused in between. */
+	const runAuth = (name: string) =>
+		run(name, "apps/stellarc-auth", ["src/main.ts"], {
+			...authEnv,
+			STELLARC_AUTH_DATABASE_URL: dsn("stellarc_auth_runtime", "auth"),
+		});
+	let authService!: Bun.Subprocess;
 	let ownerId = "";
 	let gatewayApp!: App;
 
@@ -617,14 +636,8 @@ async function journey() {
 		await auth`DELETE FROM session WHERE id = 'first-app'`;
 		secrets.add(kernel.client_secret);
 
-		await up(
-			"Stellarc Auth",
-			run("auth", "apps/stellarc-auth", ["src/main.ts"], {
-				...authEnv,
-				STELLARC_AUTH_DATABASE_URL: dsn("stellarc_auth_runtime", "auth"),
-			}),
-			AUTH,
-		);
+		authService = runAuth("auth");
+		await up("Stellarc Auth", authService, AUTH);
 		shortcut("kaneo");
 		await up(
 			"the server",
@@ -762,7 +775,7 @@ async function journey() {
 		shortcut("gateway-token");
 		shortcut("model");
 		for (const someone of people) {
-			const { id, page, context } = someone;
+			const { id, page } = someone;
 			assert.equal(await submitPassword(someone), 303);
 			await page.waitForURL(`${APP}/health`);
 			const seen = await page.evaluate(
@@ -777,16 +790,7 @@ async function journey() {
 				"who they are, and their one organization",
 			);
 			assert(seen[1].includes(row), "their page shows the data");
-			const cookie = (await context.cookies(APP)).find(
-				({ name }) => name === "__Host-stellarc",
-			);
-			assert(cookie, "a session cookie");
-			// The session key inside it, which the server sends to Stellarc Auth.
-			const body = Buffer.from(cookie.value.split(".")[0], "base64url");
-			const [, , key] = JSON.parse(body.toString());
-			assert(key.length >= 20, "a session key in the cookie");
-			secrets.add(key);
-			someone.cookie = `${cookie.name}=${cookie.value}`;
+			await keepCookie(someone);
 
 			const verifier = secret();
 			const state = secret();
@@ -903,7 +907,57 @@ async function journey() {
 	assert.equal(await readData(ines), 200, "ines still reads the data");
 	assert.equal(await callGateway(ines), 200, "ines still calls the Gateway");
 
-	shortcut("backup");
+	await step(9, async () => {
+		const dump = join(root, "auth.dump");
+		const tool = (program: string, ...args: string[]) =>
+			execFileSync(`${PG}/${program}`, args, { stdio: "ignore" });
+		tool("pg_dump", "-Fc", "-f", dump, dsn("owner", "auth"));
+		// After the backup, which does not know that: ines is signed out.
+		await manage("POST", "/v1/users/ines/sessions/end", {
+			reason: "Left a browser open",
+		});
+		await auth.end();
+		authService.kill("SIGTERM");
+		assert.equal(await authService.exited, 0, "Stellarc Auth stops");
+		const args = ["--clean", "--if-exists", "--exit-on-error"];
+		tool("pg_restore", ...args, "-d", dsn("owner", "auth"), dump);
+
+		const closed = runAuth("auth-closed");
+		// Bounded: a build that starts after all would run until the job's end.
+		const ended = await Promise.race([
+			closed.exited,
+			Bun.sleep(20_000).then(() => 0),
+		]);
+		if (ended === 0) closed.kill();
+		assert.equal(ended, 1, "it does not start on a restored backup");
+		assert.match(
+			readFileSync(join(root, "auth-closed.err"), "utf8"),
+			/database_restored/,
+		);
+		await finished(
+			"opening the backup again",
+			run(
+				"auth-restored",
+				"apps/stellarc-auth",
+				["src/instance-command.ts", "restored", "--by", "The journey"],
+				{
+					...authEnv,
+					STELLARC_AUTH_OWNER_DATABASE_URL: dsn("owner", "auth"),
+					STELLARC_AUTH_RUNTIME_ROLE: "stellarc_auth_runtime",
+				},
+			),
+		);
+		const since = Date.now();
+		await up("Stellarc Auth, restored", runAuth("auth-again"), AUTH);
+		// The backup had her sessions. They are gone all the same. The Gateway still knows
+		// the key that signed her token, and is told that it is no good.
+		await cutOff(ines, since, 401, 403);
+		// She signs in again, and the services go on with the credentials they have.
+		assert.equal(await submitPassword(ines), 303, "ines signs in again");
+		await ines.page.waitForURL(`${APP}/health`);
+		await keepCookie(ines);
+		assert.equal(await readData(ines), 200, "ines reads the data again");
+	});
 
 	const written = readdirSync(root)
 		.filter((name) => /\.(log|err)$/.test(name))

@@ -11,6 +11,7 @@ import {
 	unready,
 } from "./area";
 import { run } from "./db";
+import { instanceId } from "./instance";
 import { SESSION_COOKIE } from "./issuer";
 
 /** Sign-ins hashing a password at once: scrypt must not starve the rest. */
@@ -251,6 +252,10 @@ export const area: Area = {
 			const password = form.get("password") ?? "";
 			if (!email || password.length > MAX_PASSWORD)
 				throw new Refused(401, "invalid_credentials");
+			// Not on a database that was restored under this service.
+			await run(instanceId(sql)).catch(() => {
+				throw new Refused(503, "unavailable");
+			});
 			const chosen = { stay: form.get("stay") === "1", seconds: 0 };
 			// `oauth_query` is read by the provider's hook, not typed on the route.
 			const body = { email, password, oauth_query: query };

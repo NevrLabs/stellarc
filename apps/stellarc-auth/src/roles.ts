@@ -24,14 +24,11 @@ import {
 import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 
+/** Whoever holds it in the platform's organization owns the platform. */
+export const OWNER = "owner";
 /** Every organization has these, with a row or without. Their name is fixed, and
  * they grant nothing until somebody says so. */
-export const BUILTIN: readonly string[] = [
-	"admin",
-	"auditor",
-	"member",
-	"owner",
-];
+export const BUILTIN: readonly string[] = ["admin", "auditor", "member", OWNER];
 /** The most roles of its own that an organization may have. */
 export const MAX_ROLES = 128;
 

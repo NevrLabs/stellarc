@@ -60,6 +60,13 @@ export const live = () => {
 	if (!started) throw new Error("issuer not started");
 	return started;
 };
+/** Asks another issuer from now on; the one before, which the caller puts back or
+ * stops. */
+export const askInstead = (app: App) => {
+	const before = live();
+	started = app;
+	return before;
+};
 
 // Test-only session creation through the Better Auth internal adapter, as a
 // server-only endpoint: it is never registered on the HTTP router.
@@ -594,6 +601,50 @@ export const signIn = (
 		},
 		body: form(fields),
 	});
+/** The session's cookie of somebody who signs in for `client` with their password. */
+export async function passwordCookie(
+	client: Client,
+	email: string,
+	password: string,
+) {
+	const { target } = await authorize(client, "");
+	const answer = await expect(
+		await signIn({
+			email,
+			password,
+			oauth_query: target.search.slice(1),
+		}),
+		303,
+	);
+	return answer.headers
+		.getSetCookie()
+		.map((line) => line.split(";")[0])
+		.join("; ");
+}
+/** Another database of this cluster, as a connection string. */
+export const inDatabase = (dsn: string, name: string) => {
+	const url = new URL(dsn);
+	url.pathname = `/${name}`;
+	return url.toString();
+};
+/** Runs one of the owner's commands as it is run by hand, with these settings alone. */
+export async function ownerCommand(
+	file: string,
+	args: string[],
+	env: Record<string, string>,
+	stdin = "",
+) {
+	const child = Bun.spawn(
+		[process.execPath, "--no-env-file", `${import.meta.dir}/${file}`, ...args],
+		{ env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" },
+	);
+	const [code, out, err] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	return { code, out, err };
+}
 export const why = async (r: Response, status: number) =>
 	(await json(await expect(r, status))).error;
 export const userToken = async (client: Client, session: string) =>

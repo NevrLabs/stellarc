@@ -12,10 +12,12 @@ import { known, parameters, precondition } from "./conventions";
 import {
 	assertConstraint,
 	assertIndex,
+	run,
 	SNAPSHOT,
 	type Sql,
 	transaction,
 } from "./db";
+import { instanceId } from "./instance";
 
 /** What each app has registered. The app adds to it and says what it no longer
  * uses; it never takes a permission away. */
@@ -57,13 +59,16 @@ export const area: Area = {
 		])
 			await assertConstraint(sql, "catalog", table, name, made);
 	},
-	routes: ({ apps }) => [
+	routes: ({ apps, sql }) => [
 		{
 			method: "GET",
 			path: "/v1/apps/:app/manifest",
 			deny: "manage.deny",
 			caller: "app",
 			async answer({ client, params, query }) {
+				// Not on a database that was restored under this service, as the
+				// decisions read it.
+				await run(instanceId(sql));
 				ownList(client, params.app);
 				return json(await apps.readManifest(client.clientId, query));
 			},
@@ -74,6 +79,7 @@ export const area: Area = {
 			deny: "manage.deny",
 			caller: "app",
 			async answer({ client, params, body, request }) {
+				await run(instanceId(sql));
 				ownList(client, params.app);
 				return json(
 					await apps.registerManifest(
@@ -168,6 +174,9 @@ export const catalogStore = (sql: Sql) => ({
 		transaction(
 			sql,
 			Effect.gen(function* () {
+				// Inside the transaction: a restore between the route's read and this
+				// write must not land the list on the restored database.
+				yield* instanceId(sql);
 				const next = permissions(known(body, ["permissions"]).permissions);
 				// One list of an app at a time. Not `FOR UPDATE`: whoever opens a session
 				// for the app would wait.

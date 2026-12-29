@@ -271,6 +271,9 @@ export async function stellarcAuthApp(
 			plugins,
 		});
 		await assertSigns(issuer, origin);
+		// Once before any token: a service that signed nothing yet would learn of a
+		// restore at its first signing, which is too late for a person.
+		await signingInstance(pool);
 		routes = routesOf({
 			origin,
 			secret,
@@ -668,7 +671,11 @@ export async function stellarcAuthApp(
 				);
 				if (body && [400, 401, 403].includes(answer.status))
 					await tokenRefused(answer, client, request, body.toString("utf8"));
-				return answer;
+				// The library answers its own failures: keys that cannot be read are
+				// a 503 here as a decision's are, and its words are not the caller's.
+				return answer.status >= 500
+					? refuse(new Refused(503, "unavailable"))
+					: answer;
 			} finally {
 				release();
 			}

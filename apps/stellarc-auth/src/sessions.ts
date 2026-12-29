@@ -14,8 +14,9 @@ import { ownerWithLocks } from "./orgs";
 
 /** Why sessions end, in the audit row as `why`. Never renamed or reused:
  * - `platform_owner`: a platform owner ended them, at the routes below.
- * - `import`: a file brought a new password, or closed the account (`imports.ts`). */
-type Why = "platform_owner" | "import";
+ * - `import`: a file brought a new password, or closed the account (`imports.ts`).
+ * - `owner_recover`: they were made a platform owner again (`recover-owner.ts`). */
+type Why = "platform_owner" | "import" | "owner_recover";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {
@@ -91,7 +92,8 @@ export const listSessions = Effect.fnUntraced(function* (
 
 /** Ends sessions of one person, in the caller's transaction: all of them, all but
  * the ones to `keep`, or `only` one. **The one way to do it**, but for an app's own
- * sign-out and its limit (`app-sessions.ts`). The caller has asked whether they may.
+ * sign-out and its limit (`app-sessions.ts`), and for a restored backup, where everybody's
+ * go with the whole table (`instance-command.ts`). The caller has asked whether they may.
  *
  * It writes the audit row, so it comes last. Nothing ended is no row, and
  * `sessions: 0`: with `only`, that one is not there or is somebody else's.

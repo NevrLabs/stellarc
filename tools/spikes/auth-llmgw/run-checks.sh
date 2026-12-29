@@ -7,7 +7,7 @@
 # The id auth-issuer runs all of the auth-issuer-* ones.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
-PG_BIN=${PG_BIN:-/usr/lib/postgresql/16/bin}
+export PG_BIN=${PG_BIN:-/usr/lib/postgresql/16/bin}
 PORT=${PG_PORT:-54329}
 LIMIT=$(command -v timeout || command -v gtimeout || true)
 root=
