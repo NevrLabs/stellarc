@@ -144,6 +144,41 @@ await check(async () => {
 		},
 	);
 
+	await scenario("two-secrets-made-these-keys-changes-nothing", async () => {
+		// The newest key under the right secret, an older one under another:
+		// the newest opening says nothing about the rest, and an app's secret
+		// may have been made with the one that made the older key. Nothing is
+		// written, with either secret.
+		const other = await generateKeyPair("EdDSA", { extractable: true });
+		await owner`INSERT INTO jwks ${owner({
+			id: "older",
+			publicKey: JSON.stringify(await exportJWK(other.publicKey)),
+			privateKey: JSON.stringify(
+				await symmetricEncrypt({
+					key: second,
+					data: JSON.stringify(await exportJWK(other.privateKey)),
+				}),
+			),
+			alg: "EdDSA",
+			crv: "Ed25519",
+			createdAt: new Date(Date.now() - 60_000),
+		})}`;
+		const before = await everything();
+		for (const outer of [secret, second])
+			await assert.rejects(
+				migrateAuth({
+					origin,
+					secret: outer,
+					database: ownerPool,
+					sql: ownerSql,
+					runtimeRole: roleName,
+				}),
+				/signing key|not an older one/,
+			);
+		assert.deepEqual(await everything(), before);
+		await owner`DELETE FROM jwks WHERE id = 'older'`;
+	});
+
 	await migrate();
 	await scenario(
 		"a-database-in-use-keeps-its-secret-as-the-first",

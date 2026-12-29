@@ -180,16 +180,22 @@ export const createSecret = Effect.fnUntraced(function* (
 		currentVersion: 1,
 		legacySecret: outer,
 	};
-	// The key that signs is the newest: it has to open. An older one opening says
-	// nothing, as a key made under another secret would. A damaged one is told
-	// apart from a wrong secret only by the operator: both are said.
+	// Every key has to open, the one that signs (the newest) first of all. One
+	// that opens while an older one does not was made with another secret, and
+	// an app's secret may have been made with that one: which is right cannot be
+	// said here, so nothing is written. A damaged key is told apart from a wrong
+	// secret only by the operator: both are said.
 	const opens = yield* Effect.promise(async () => {
+		const closed: number[] = [];
 		for (const [index, { privateKey }] of keys.entries())
 			try {
 				await symmetricDecrypt({ key, data: JSON.parse(privateKey) });
-				return index === 0 ? true : "older";
-			} catch {}
-		return keys.length ? false : undefined;
+			} catch {
+				closed.push(index);
+			}
+		if (!keys.length) return undefined;
+		if (!closed.length) return true;
+		return closed.includes(0) ? false : "older";
 	});
 	if (opens === false)
 		throw new Error(
@@ -197,7 +203,7 @@ export const createSecret = Effect.fnUntraced(function* (
 		);
 	if (opens === "older")
 		throw new Error(
-			`${NAME} opens an older key but not the one that signs: two secrets made these keys, so which is right cannot be said here`,
+			`${NAME} opens the key that signs but not an older one: two secrets made these keys, so which is right cannot be said here`,
 		);
 	if (opens === undefined && client)
 		throw new Error(
