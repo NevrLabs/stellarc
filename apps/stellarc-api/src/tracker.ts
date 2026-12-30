@@ -93,12 +93,20 @@ const access = (authorize: Authorize) =>
 			Effect.catchCause((cause) => {
 				const error = Cause.squash(cause);
 				const response = errorResponse(reason(error));
-				return response.status === 500
-					? Effect.as(
-							Effect.logError("tracker request failed", String(error)),
-							response,
-						)
-					: Effect.succeed(response);
+				if (response.status !== 500) return Effect.succeed(response);
+				// Not its message: a driver's may quote what somebody wrote.
+				const { name, code } = (error ?? {}) as {
+					name?: string;
+					code?: string;
+				};
+				return Effect.as(
+					Effect.logError("tracker request failed", {
+						endpoint: endpoint.name,
+						name,
+						code,
+					}),
+					response,
+				);
 			}),
 		),
 	);
@@ -294,8 +302,14 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			)
 			.handle("update", ({ params: { org, board: id }, payload }) =>
 				change(org, "board-updated", async (tx) => {
-					await find(tx, "board", org, id);
-					const { name, description, archived, position } = payload;
+					const before = await find(tx, "board", org, id);
+					const { name, description, archived } = payload;
+					// Back from the archive, others may have its place by now.
+					const position =
+						payload.position ??
+						(before.archived_at && archived === false
+							? Number(before.position)
+							: undefined);
 					await update(tx, "board", id, { name, description });
 					if (archived !== undefined)
 						await tx`
@@ -381,8 +395,9 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			)
 			.handle("get", ({ params: { org, ticket: id } }) =>
 				read(async () => {
-					await find(sql, "ticket", org, id);
-					return ticket(sql, id);
+					const [row] = await tickets(sql, sql`org_id = ${org} AND id = ${id}`);
+					if (!row) throw new NotFound({ message: "Not found" });
+					return { ticket: row };
 				}),
 			)
 			.handle("create", ({ params: { org, board: of }, payload }) =>
@@ -461,6 +476,12 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			.handle("delete", ({ params: { org, ticket: id } }) =>
 				change(org, "ticket-deleted", async (tx) => {
 					await find(tx, "ticket", org, id);
+					// An import does not count its numbers, so this may be the highest.
+					await tx`
+						INSERT INTO ticket_number AS n (org_id, key, last)
+						SELECT org_id, key, number FROM ticket WHERE id = ${id}
+						ON CONFLICT (org_id, key)
+							DO UPDATE SET last = greatest(n.last, excluded.last)`;
 					await tx`DELETE FROM ticket WHERE id = ${id}`;
 					return { id };
 				}),

@@ -89,14 +89,17 @@ export class TrackerAccess extends HttpApiMiddleware.Service<
 export const Id = Schema.String.pipe(
 	Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/)),
 );
-/** PostgreSQL holds no NUL in a text. */
+/** PostgreSQL holds no NUL in a text, and half of a surrogate pair would be
+ * stored as another character. */
 const text = (max: number) =>
 	Schema.String.pipe(
 		Schema.check(
 			Schema.isMaxLength(max),
-			Schema.makeFilter((value: string) => !value.includes("\0"), {
-				message: "Expected no NUL character",
-			}),
+			Schema.makeFilter(
+				(value: string) =>
+					!value.includes("\0") && !/\p{Surrogate}/u.test(value),
+				{ message: "Expected no NUL character and no broken one" },
+			),
 		),
 	);
 const filled = (max: number) =>

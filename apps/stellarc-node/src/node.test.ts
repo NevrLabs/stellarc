@@ -321,22 +321,21 @@ describe("which request an answer belongs to", () => {
 	test("a request that gets no answer is sent again as the same one", async () => {
 		const ids: unknown[] = [];
 		const { told } = await askTwice({
-			onPermissionRequest: async ({ requestId }) => {
-				if (ids.push(requestId) === 1) throw new PlaneError(502, "");
+			onPermissionRequest: async ({ requestNo }) => {
+				if (ids.push(requestNo) === 1) throw new PlaneError(502, "");
 				if (ids.length === 2) throw new DOMException("", "TimeoutError");
 			},
 			heartbeat: async (waiting) => (waiting ? granted : nothing),
 		});
 		expect(told).toEqual(["yes", "yes"]);
-		expect(ids).toEqual([ids[0], ids[0], ids[0], ids[3]]);
-		expect(ids[3]).not.toBe(ids[0]);
+		expect(ids).toEqual([1, 1, 1, 2]);
 	});
 
 	test("a request that is refused is not sent again", async () => {
 		const ids: unknown[] = [];
 		const { told } = await askTwice({
-			onPermissionRequest: async ({ requestId }) => {
-				ids.push(requestId);
+			onPermissionRequest: async ({ requestNo }) => {
+				ids.push(requestNo);
 				throw new PlaneError(409, "");
 			},
 			heartbeat: async () => nothing,
@@ -349,13 +348,14 @@ describe("which request an answer belongs to", () => {
 	test("a request that the plane can never take ends in an error", async () => {
 		const ids: unknown[] = [];
 		const { told } = await askTwice({
-			onPermissionRequest: async ({ requestId }) => {
-				ids.push(requestId);
+			onPermissionRequest: async ({ requestNo }) => {
+				ids.push(requestNo);
 				throw new PlaneError(500, "");
 			},
 			heartbeat: async () => nothing,
 		});
 		expect(told).not.toContain("yes");
+		expect(ids.length).toBeGreaterThan(0);
 		expect(ids.length).toBe(5 * new Set(ids).size);
 	});
 

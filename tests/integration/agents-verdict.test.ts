@@ -88,8 +88,9 @@ async function plane() {
 		const claim = await client.call<{ task: TaskDescriptor }>("claim", {});
 		if (!claim || claim.task.id !== id)
 			throw new Error("expected the new task");
+		let attempt = 1;
 		const send = (path: string, body: object) =>
-			call(`/v1/node/tasks/${id}/${path}`, token, { attempt: 1, ...body });
+			call(`/v1/node/tasks/${id}/${path}`, token, { attempt, ...body });
 		const row = async () => (await op(`tasks/${id}`)).body;
 		/** The operator's decision about one request; its status. */
 		const answer = async (requestId: unknown, decision: "grant" | "deny") =>
@@ -107,7 +108,11 @@ async function plane() {
 				});
 			},
 			/** The machine writes an approval into the transcript. */
-			note: async (seq: number, requestId: string, status: string) =>
+			note: async (
+				seq: number,
+				requestNo: number | undefined,
+				status: string,
+			) =>
 				expect(
 					(
 						await send("items", {
@@ -115,7 +120,7 @@ async function plane() {
 								{
 									seq,
 									kind: "approval",
-									body: { request: { requestId }, status },
+									body: { request: { requestNo }, status },
 									occurredAt: "2026-01-01T00:00:00.000Z",
 								},
 							],
@@ -129,13 +134,28 @@ async function plane() {
 						ORDER BY seq`
 				).map((e) => e.id as string),
 			cancel: () => op(`tasks/${id}/cancel`, {}),
-			/** `requestId` left out: a node from before that field. */
-			ask: async (requestId?: string) =>
+			finish: async () =>
+				expect((await send("finish", { outcome: "completed" })).status).toBe(
+					200,
+				),
+			/** The machine lost its agent, and claims the task again. */
+			retry: async () => {
+				const outcome = {
+					outcome: "failed",
+					failureCode: "platform.harness_exited",
+				};
+				expect((await send("finish", outcome)).body.status).toBe("queued");
+				const next = await client.call<{ task: TaskDescriptor }>("claim", {});
+				expect(next?.task).toMatchObject({ id, attempt: 2 });
+				attempt = 2;
+			},
+			/** `requestNo` left out: a node from before that field. */
+			ask: async (requestNo?: number, status = 200) =>
 				expect(
 					(
 						await send("permission", {
 							request: {
-								requestId,
+								requestNo,
 								sessionId: "s",
 								toolCallId: "c",
 								toolName: "deploy",
@@ -144,7 +164,7 @@ async function plane() {
 							},
 						})
 					).status,
-				).toBe(200),
+				).toBe(status),
 			/** `waiting` left out: a node from before that field. */
 			beat: async (waiting?: boolean) => {
 				const { status, body } = await send("heartbeat", { waiting });
@@ -312,12 +332,12 @@ test("G7 a decision counts only for the request it names", async () => {
 	const t = await p.claimed();
 	// The second time from a node that does not name its requests.
 	for (const [first, second] of [
-		["one", "two"],
+		[1, 2],
 		[undefined, undefined],
 	]) {
 		await t.ask(first);
 		const seen = (await t.row()).task.permissionRequestId;
-		expect(seen).toEqual(first ?? expect.any(String));
+		expect(seen).toBe(`1.${first ?? 3}`);
 		expect(await t.answer(seen, "grant")).toBe(200);
 		expect(await t.beat(true)).toEqual(GRANTED);
 		await t.ask(second);
@@ -333,68 +353,70 @@ test("G7 a decision counts only for the request it names", async () => {
 		await t.decide("grant");
 		expect(await t.beat(true)).toEqual(GRANTED);
 	}
-	expect(new Set(await t.requests()).size).toBe(4);
+	expect(await t.requests()).toEqual(["1.1", "1.2", "1.3", "1.4"]);
 });
 
 test("G8 a request that is sent again is the same request, also once answered", async () => {
 	const p = await plane();
 	const t = await p.claimed();
-	await t.ask("one");
-	await t.ask("one");
+	await t.ask(1);
+	await t.ask(1);
 	await t.decide("grant");
-	await t.ask("one");
+	await t.ask(1);
 	expect(await t.beat(true)).toEqual(GRANTED);
-	await t.ask("one");
+	await t.ask(1);
 	expect(await t.beat(true)).toEqual(GRANTED);
-	await t.ask("two");
+	await t.ask(2);
 	await t.decide("deny");
-	await t.ask("two");
+	await t.ask(2);
 	expect(await t.beat(true)).toEqual(DENIED);
-	expect(await t.requests()).toEqual(["one", "two"]);
+	expect(await t.requests()).toEqual(["1.1", "1.2"]);
 });
 
 test("G10 a copy of an old request that arrives late changes nothing", async () => {
 	const p = await plane();
 	const t = await p.claimed();
-	await t.ask("one");
+	await t.ask(1);
 	await t.decide("grant");
 	expect(await t.beat(true)).toEqual(GRANTED);
-	await t.ask("two");
-	await t.ask("one");
-	expect((await t.row()).task.permissionRequestId).toBe("two");
+	await t.ask(2);
+	await t.ask(1);
+	expect((await t.row()).task.permissionRequestId).toBe("1.2");
 	await t.decide("grant");
 	// The reply to this heartbeat is lost; the task runs again.
 	expect(await t.beat(true)).toEqual(GRANTED);
-	await t.ask("one");
+	await t.ask(1);
 	expect((await t.row()).task.status).toBe("running");
 	expect(await t.beat(true)).toEqual(GRANTED);
-	expect(await t.requests()).toEqual(["one", "two"]);
+	expect(await t.requests()).toEqual(["1.1", "1.2"]);
 });
 
 test("G11 a decision is final, also before the node has fetched it", async () => {
 	const p = await plane();
 	const t = await p.claimed();
-	await t.ask("one");
+	await t.ask(1);
 	await t.decide("grant");
 	for (const again of ["deny", "grant"] as const)
-		expect(await t.answer("one", again)).toBe(409);
+		expect(await t.answer("1.1", again)).toBe(409);
 	expect(await t.beat(true)).toEqual(GRANTED);
 });
 
 test("G12 ending one request leaves the answers before it as they were", async () => {
 	const p = await plane();
-	for (const [end, status] of [
-		["deny", "denied"],
-		["cancel", "cancelled"],
+	// The last one from a node that does not name its requests.
+	for (const [end, status, one, two] of [
+		["deny", "denied", 1, 2],
+		["cancel", "cancelled", 1, 2],
+		["deny", "denied", undefined, undefined],
 	] as const) {
 		const t = await p.claimed();
-		await t.note(0, "one", "pending");
-		await t.ask("one");
+		await t.note(0, one, "pending");
+		await t.ask(one);
 		await t.decide("grant");
 		await t.beat(true);
-		await t.note(1, "one", "granted");
-		await t.note(2, "two", "pending");
-		await t.ask("two");
+		await t.note(1, one, "granted");
+		await t.note(2, two, "pending");
+		await t.ask(two);
 		if (end === "deny") await t.decide("deny");
 		else await t.cancel();
 		expect(
@@ -403,6 +425,95 @@ test("G12 ending one request leaves the answers before it as they were", async (
 			),
 		).toEqual(["pending", "granted", status]);
 	}
+});
+
+test("G13 a transcript with gaps never gets a wrong answer", async () => {
+	const p = await plane();
+	const statuses = async (t: Awaited<ReturnType<typeof p.claimed>>) =>
+		(await t.row()).items.map(
+			(i: { body: { status: string } }) => i.body.status,
+		);
+	// The upload of the first answer was lost, and that of the second request.
+	const t = await p.claimed();
+	await t.note(0, 1, "pending");
+	await t.ask(1);
+	await t.decide("grant");
+	await t.beat(true);
+	await t.ask(2);
+	await t.decide("deny");
+	expect(await statuses(t)).toEqual(["pending"]);
+	// The same, and the task is cancelled while the agent works.
+	const u = await p.claimed();
+	await u.note(0, 1, "pending");
+	await u.ask(1);
+	await u.decide("grant");
+	await u.beat(true);
+	await u.cancel();
+	expect(await statuses(u)).toEqual(["pending"]);
+	// Cancelled between the item and the request itself.
+	const v = await p.claimed();
+	await v.note(0, 1, "pending");
+	await v.cancel();
+	expect(await statuses(v)).toEqual(["cancelled"]);
+	// The agent ended although nobody had answered.
+	const w = await p.claimed();
+	await w.note(0, 1, "pending");
+	await w.ask(1);
+	await w.finish();
+	expect(await statuses(w)).toEqual(["cancelled"]);
+	// The lost answer again, from a node that does not number its requests.
+	const x = await p.claimed();
+	await x.note(0, undefined, "pending");
+	await x.ask();
+	await x.decide("grant");
+	await x.beat(true);
+	await x.finish();
+	expect(await statuses(x)).toEqual(["pending"]);
+});
+
+test("G14 a request that the machine gave up on does not block the next one", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	for (const [decided, one, two] of [
+		[false, 1, 2],
+		[true, 3, 4],
+	] as const) {
+		await t.ask(one);
+		if (decided) await t.decide("grant");
+		await t.ask(two);
+		expect(await t.answer(`1.${one}`, "grant")).toBe(409);
+		expect(await t.beat(true)).toEqual(NOTHING);
+		await t.decide("grant");
+		expect(await t.beat(true)).toEqual(GRANTED);
+	}
+	// Without numbers nobody knows which of two is the newer one.
+	await t.ask();
+	await t.ask(undefined, 409);
+	expect((await t.row()).task.permissionRequestId).toBe("1.5");
+});
+
+test("G15 a request that first arrives after a newer one changes nothing", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask(2);
+	await t.ask(1);
+	expect((await t.row()).task.permissionRequestId).toBe("1.2");
+	expect(await t.answer("1.1", "grant")).toBe(409);
+	expect(await t.beat(true)).toEqual(NOTHING);
+	expect(await t.requests()).toEqual(["1.2"]);
+});
+
+test("G16 a decision about a failed attempt does not count for the next one", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask(1);
+	await t.retry();
+	expect((await t.row()).task.permissionRequestId).toBeNull();
+	await t.ask(1);
+	expect(await t.answer("1.1", "grant")).toBe(409);
+	expect(await t.beat(true)).toEqual(NOTHING);
+	expect(await t.answer("2.1", "grant")).toBe(200);
+	expect(await t.beat(true)).toEqual(GRANTED);
 });
 
 test("G9 the agent gets its answer although the reply to its request was lost", async () => {

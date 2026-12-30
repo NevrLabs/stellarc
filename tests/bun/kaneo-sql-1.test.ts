@@ -1132,8 +1132,9 @@ test("D1 agents: made whole or not at all, listed and removed by the org's admin
 		permissions: '{"task":["read","update"]}',
 		same: true,
 	});
-	expect(`${key.expires.replace(" ", "T")}`.padEnd(23, "0").slice(0, 20)).toBe(
-		expiresAt.slice(0, 20).padEnd(20, "."),
+	// To the second: PostgreSQL prints no fraction when it is zero.
+	expect(key.expires.replace(" ", "T").slice(0, 19)).toBe(
+		expiresAt.slice(0, 19),
 	);
 	expect(await age("apikey", "created_at", agent.id)).toBeLessThan(60);
 	const robot = key.reference_id;

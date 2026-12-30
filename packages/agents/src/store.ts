@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Effect, Metric } from "effect";
 import type { ISql, Sql, TransactionSql } from "postgres";
 import {
@@ -193,6 +193,9 @@ const agent = (r: Row): AgentRow => ({
 			: null,
 	createdAt: iso(r.created_at) as string,
 });
+/** What the operator's decision names. Each attempt counts from 1. */
+const permissionRequestId = (r: Row): string | null =>
+	r.permission_request_no ? `${r.attempt}.${r.permission_request_no}` : null;
 const task = (r: Row): TaskRow => ({
 	id: r.id,
 	org: r.org,
@@ -210,7 +213,7 @@ const task = (r: Row): TaskRow => ({
 	nativeSessionId: r.native_session_id ?? null,
 	resumedFromAttempt: r.resumed_from_attempt ?? null,
 	permissionDecision: r.permission_decision ?? null,
-	permissionRequestId: r.permission_request_ids?.at(-1) ?? null,
+	permissionRequestId: permissionRequestId(r),
 	createdAt: iso(r.created_at) as string,
 	updatedAt: iso(r.updated_at) as string,
 });
@@ -876,20 +879,27 @@ async function unparkPassing(
 
 /** Write the end of the open permission request into the transcript, for a task
  * whose machine can no longer do so. The machine asks one at a time, so only
- * the last approval item can be open: a pending one before it was answered, by
- * the item after it. */
+ * the attempt's last approval item can be open. It is not if its request was
+ * answered: then an upload was lost. An older machine's items have no number:
+ * they are open if a request is, or if none was made yet, because the machine
+ * writes the item first. `row` is the task as it was before it ended. */
 const settleApproval = (
 	tx: TransactionSql,
-	org: string,
-	id: string,
+	row: Row,
 	status: "denied" | "cancelled",
 	actor: string,
-) => tx`UPDATE agent_task_item
-	SET body = body || jsonb_build_object('status', ${status}::text,
-		'decidedAt', now()::text, 'decidedBy', ${actor}::text)
-	WHERE org=${org} AND task_id=${id} AND kind='approval' AND body->>'status'='pending'
-	AND (attempt, seq) = (SELECT attempt, seq FROM agent_task_item
-		WHERE task_id=${id} AND kind='approval' ORDER BY attempt DESC, seq DESC LIMIT 1)`;
+) => {
+	const open = row.status === "needs_permission";
+	const answered = row.permission_request_no - (open ? 1 : 0);
+	return tx`UPDATE agent_task_item
+		SET body = body || jsonb_build_object('status', ${status}::text,
+			'decidedAt', now()::text, 'decidedBy', ${actor}::text)
+		WHERE task_id=${row.id} AND attempt=${row.attempt}
+		AND seq = (SELECT max(seq) FROM agent_task_item
+			WHERE task_id=${row.id} AND attempt=${row.attempt} AND kind='approval')
+		AND body->>'status'='pending'
+		AND coalesce(body->'request'->'requestNo' > to_jsonb(${answered}::int), ${open || row.permission_request_no === 0}::boolean)`;
+};
 
 /** Take a held attempt away from its machine: back to the queue, or failed if
  * it was the last one. The caller holds the task's row. */
@@ -909,7 +919,7 @@ async function releaseTask(
 	// audit trail never shows a request still awaiting an answer (the new
 	// attempt, if the harness re-requests, creates its own item). Whatever the
 	// status: a machine writes the item before it parks the task.
-	await settleApproval(tx, r.org, r.id, "cancelled", actor);
+	await settleApproval(tx, r, "cancelled", actor);
 	await appendEvents(tx, r.org, actor, [
 		{
 			type: retry ? "task-requeued" : "task-finished",
@@ -1373,7 +1383,7 @@ export class AgentStore {
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
 			// so the plane records the cancellation itself — the operator sees
 			// the request was cancelled, not left dangling as pending.
-			await settleApproval(tx, org, id, "cancelled", actor);
+			await settleApproval(tx, row, "cancelled", actor);
 			await appendEvents(tx, org, actor, [
 				{ type: "task-cancelled", payload: { id, attempt: row.attempt } },
 			]);
@@ -1460,7 +1470,7 @@ export class AgentStore {
 				const [claimed] =
 					await tx`UPDATE agent_task SET status='claimed', attempt=attempt+1, node_id=${n.id},
 					lease_until=now() + ${`${leaseMs} milliseconds`}::interval, failure_code=NULL, failure_message=NULL,
-					permission_decision=NULL, permission_request_ids='{}', resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
+					permission_decision=NULL, permission_request_no=0, resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
@@ -1680,17 +1690,24 @@ export class AgentStore {
 	permissionRequest(n: NodeRow, id: string, input: PermissionPark) {
 		return this.byNode(n, "permissionRequest", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
-			const requestId = input.request.requestId ?? randomUUID();
+			const { requestNo } = input.request;
 			// The node did not get our reply and sent it again. It may be answered
-			// by now, which the heartbeat says, or this copy was slow and the
-			// agent is already past it.
-			if (row.permission_request_ids.includes(requestId)) return task(row);
-			if (row.status !== "running" && row.status !== "claimed")
+			// by now, which the heartbeat says, or this one was slow and the agent
+			// is already past it.
+			if (requestNo && requestNo <= row.permission_request_no) return task(row);
+			// It asks one at a time: a newer request while one is open means that
+			// it got no reply to that one and gave up on it. Without a number
+			// nobody knows which is newer.
+			if (
+				row.status !== "running" &&
+				row.status !== "claimed" &&
+				!(requestNo && row.status === "needs_permission")
+			)
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const leaseMs = this.leaseMs;
 			const [u] =
 				await tx`UPDATE agent_task SET status='needs_permission', permission_decision=NULL,
-        permission_request_ids=array_append(permission_request_ids, ${requestId}::text),
+        permission_request_no=${requestNo ?? row.permission_request_no + 1},
         lease_until=now() + ${`${leaseMs} milliseconds`}::interval, updated_at=now() WHERE id=${id} RETURNING *`;
 			await appendEvents(tx, n.org, `node:${n.id}`, [
 				{
@@ -1698,7 +1715,7 @@ export class AgentStore {
 					payload: {
 						id,
 						attempt: input.attempt,
-						request: { ...input.request, requestId },
+						request: { ...input.request, requestId: permissionRequestId(u) },
 					},
 				},
 			]);
@@ -1725,7 +1742,7 @@ export class AgentStore {
 				throw new Conflict({ message: `Task is ${row.status}` });
 			// Somebody else answered the request this operator saw, and the agent
 			// has asked its next one since.
-			if (row.permission_request_ids.at(-1) !== input.requestId)
+			if (permissionRequestId(row) !== input.requestId)
 				throw new Conflict({
 					message: "Another permission request is open by now",
 				});
@@ -1750,7 +1767,7 @@ export class AgentStore {
 			// Settle the pending approval item in the same transaction, exactly
 			// like cancelTask: the row is now terminal so the node's flush of the
 			// decided item would 409 — record the denial here, with who decided.
-			await settleApproval(tx, org, id, "denied", actor);
+			await settleApproval(tx, row, "denied", actor);
 			await appendEvents(tx, org, actor, [
 				{
 					type: "task_permission_denied",
@@ -1872,6 +1889,7 @@ export class AgentStore {
 				isRetryable(input.failureCode) &&
 				row.attempt < row.max_attempts;
 			const status = retry ? "queued" : input.outcome;
+			await settleApproval(tx, row, "cancelled", `node:${n.id}`);
 			const [u] =
 				await tx`UPDATE agent_task SET status=${status}, lease_until=NULL,
         stop_reason=${input.stopReason ?? null}, failure_code=${input.failureCode ?? null},

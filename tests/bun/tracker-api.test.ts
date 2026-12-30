@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -450,9 +450,28 @@ test("a browser's write counts only from this very origin", async () => {
 	expect(ticket.title).toBe("Script");
 });
 
+const EVENTS: Record<string, string> = {
+	"boards.create": "board-created",
+	"boards.update": "board-updated",
+	"statuses.create": "status-created",
+	"statuses.update": "status-updated",
+	"statuses.delete": "status-deleted",
+	"tickets.create": "ticket-created",
+	"tickets.update": "ticket-updated",
+	"tickets.move": "ticket-moved",
+	"tickets.delete": "ticket-deleted",
+	"tickets.addLabel": "ticket-label-added",
+	"tickets.removeLabel": "ticket-label-removed",
+	"labels.create": "label-created",
+	"labels.update": "label-updated",
+	"labels.delete": "label-deleted",
+	"comments.create": "comment-created",
+	"comments.update": "comment-updated",
+	"comments.delete": "comment-deleted",
+};
+
 test("every write answers with its txid, and its event is in the same transaction", async () => {
 	const own = await seed("ann", "acme");
-	const seen = new Set<string>();
 	for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
 		const [{ seq }] =
 			await db.sql`SELECT seq FROM org_event_counter WHERE org = 'acme'`;
@@ -474,7 +493,7 @@ test("every write answers with its txid, and its event is in the same transactio
 			WHERE org = 'acme' AND seq > ${seq} ORDER BY seq DESC`;
 		const { txid, ...what } = answer;
 		expect(events[0], endpoint.name).toEqual({
-			plugin_type: events[0].plugin_type,
+			plugin_type: `tracker:${EVENTS[endpoint.name]}`,
 			actor: "ann",
 			payload: what,
 			txid,
@@ -483,41 +502,33 @@ test("every write answers with its txid, and its event is in the same transactio
 		const [written] = await db.sql`
 			SELECT count(*)::int AS rows FROM board WHERE xmin::text = ${String(txid)}`;
 		if (endpoint.name.startsWith("boards.")) expect(written.rows).toBe(1);
-		seen.add(events[0].plugin_type);
 	}
-	expect([...seen].sort()).toEqual([
-		"tracker:board-created",
-		"tracker:board-updated",
-		"tracker:comment-created",
-		"tracker:comment-deleted",
-		"tracker:comment-updated",
-		"tracker:label-created",
-		"tracker:label-deleted",
-		"tracker:label-updated",
-		"tracker:status-created",
-		"tracker:status-deleted",
-		"tracker:status-updated",
-		"tracker:ticket-created",
-		"tracker:ticket-deleted",
-		"tracker:ticket-label-added",
-		"tracker:ticket-label-removed",
-		"tracker:ticket-moved",
-		"tracker:ticket-updated",
-	]);
 });
 
 test("a failed write leaves neither row nor event, and does not say why", async () => {
 	const own = await seed("ann", "acme");
+	const { status: empty } = await ok(
+		"ann",
+		"POST",
+		`acme/v1/boards/${own.board}/statuses`,
+		{ name: "Empty" },
+	);
 	const before = await held("acme");
+	const logs = (["log", "error", "group"] as const).map((to) =>
+		spyOn(console, to),
+	);
 	// The event cannot be written, after the row was.
 	await db.sql`ALTER TABLE event ADD CONSTRAINT no_event CHECK (plugin_type NOT LIKE 'tracker:%') NOT VALID`;
 	try {
 		for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
-			if (endpoint.name === "statuses.delete") continue;
+			const ids =
+				endpoint.name === "statuses.delete"
+					? { ...own, status: empty.id }
+					: own;
 			const failed = await call(
 				"ann",
 				endpoint.method,
-				at(endpoint, own),
+				at(endpoint, ids),
 				bodies(own)[endpoint.name],
 			);
 			expect(failed.status, endpoint.name).toBe(500);
@@ -529,6 +540,11 @@ test("a failed write leaves neither row nor event, and does not say why", async 
 	} finally {
 		await db.sql`ALTER TABLE event DROP CONSTRAINT no_event`;
 	}
+	// The log says which kind of error, and nothing the driver said.
+	const logged = JSON.stringify(logs.map(({ mock }) => mock.calls));
+	for (const log of logs) log.mockRestore();
+	expect(logged).toContain("23514");
+	expect(logged).not.toContain("no_event");
 	// Refused, once the work was under way.
 	const [{ name }] =
 		await db.sql`SELECT name FROM board WHERE id = ${own.board}`;
@@ -620,11 +636,40 @@ test("numbers are the server's: one each under load, none twice, and past an imp
 		VALUES ('imported', 'acme', ${boards[0].board.id}, ${status}, 'NUM', 500, 'Imported', 'kaneo:1', 'ann')`;
 	const after = await newTicket("ann", "acme", status);
 	expect([after.prefix, after.number]).toEqual(["NUM", 501]);
+	// Also when the import's last one is deleted before a new one is made.
+	await db.sql`
+		INSERT INTO ticket(id, org_id, board_id, status_id, key, number, title, import_source, created_by)
+		VALUES ('imported2', 'acme', ${boards[0].board.id}, ${status}, 'NUM', 600, 'Imported', 'kaneo:2', 'ann')`;
+	await ok("ann", "DELETE", "acme/v1/tickets/imported2");
+	expect((await newTicket("ann", "acme", status)).number).toBe(601);
 	// Another org counts for itself.
 	const theirs = await newBoard("bob", "globex", "NUM");
 	expect((await newTicket("bob", "globex", theirs.statuses[0].id)).number).toBe(
 		1,
 	);
+});
+
+test("a status that is deleted while a ticket comes in: one of the two is refused", async () => {
+	const { board } = await newBoard("ann", "acme");
+	for (let i = 0; i < 10; i++) {
+		const { status } = await ok(
+			"ann",
+			"POST",
+			`acme/v1/boards/${board.id}/statuses`,
+			{ name: `Going ${i}` },
+		);
+		const [made, gone] = await Promise.all([
+			call("ann", "POST", `acme/v1/boards/${board.id}/tickets`, {
+				statusId: status.id,
+				title: "In time?",
+			}),
+			call("ben", "DELETE", `acme/v1/statuses/${status.id}`),
+		]);
+		expect([
+			[200, 409],
+			[404, 200],
+		]).toContainEqual([made.status, gone.status]);
+	}
 });
 
 test("a request is checked and bounded, and a refusal has the shared shape", async () => {
@@ -644,6 +689,8 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 		["PATCH", `acme/v1/statuses/${own.status}`, { color: "red" }],
 		["POST", tickets, { ...fresh, title: "x".repeat(501) }],
 		["POST", tickets, { ...fresh, title: "a\0b" }],
+		["POST", tickets, { ...fresh, title: "half \ud83d" }],
+		["POST", tickets, { ...fresh, title: "\ude00 half" }],
 		["POST", tickets, { ...fresh, description: "x".repeat(50_001) }],
 		["POST", tickets, { ...fresh, priority: "asap" }],
 		["POST", tickets, { ...fresh, startDate: "2026-02-30" }],
@@ -696,7 +743,7 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 	const moved = await call("ann", "POST", `${ticket}/move`, elsewhere);
 	expect(moved.status).toBe(400);
 	// The longest there may be, in the widest script.
-	const long = "漢".repeat(50_000);
+	const long = `${"漢".repeat(49_998)}😀`;
 	const { ticket: wide } = await ok("ann", "PATCH", ticket, {
 		description: long,
 	});
@@ -731,8 +778,12 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 	const again = await ok("ann", "PATCH", path, { archived: true });
 	expect(again.board.archivedAt).toBe(gone.archivedAt);
 	expect((await shown())[0].id).not.toBe(second.board.id);
+	// Meanwhile another board gets its place.
+	await ok("ann", "PATCH", `acme/v1/boards/${board.id}`, { position: 0 });
 	await ok("ann", "PATCH", path, { archived: false });
 	expect((await shown())[0].id).toBe(second.board.id);
+	const places = (await shown()).map((b: typeof Board.Type) => b.position);
+	expect(new Set(places).size).toBe(places.length);
 
 	const of = `acme/v1/boards/${board.id}/statuses`;
 	const { status } = await ok("ann", "POST", of, { name: "Blocked" });
