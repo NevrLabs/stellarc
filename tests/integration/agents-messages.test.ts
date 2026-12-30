@@ -375,10 +375,61 @@ test("a session that a fault cut off is not loaded later either", async () => {
 
 test("a task that an older server made during the upgrade still says its prompt", async () => {
 	const p = await plane();
+	for (const more of [false, true]) {
+		const t = await p.start("echo one");
+		await p.db.sql`DELETE FROM agent_task_message WHERE task_id=${t.id}`;
+		if (more) await t.say("echo two");
+		expect((await p.box.next()).prompt).toBe(
+			more ? "echo one\n\necho two" : "echo one",
+		);
+		expect(await t.status()).toBe("completed");
+	}
+});
+
+test("a cancel ends a run whose harness never answers the load", async () => {
+	const p = await plane({ load: true });
 	const t = await p.start("echo one");
-	await p.db.sql`DELETE FROM agent_task_message WHERE task_id=${t.id}`;
-	expect((await p.box.next()).prompt).toBe("echo one");
-	expect(await t.status()).toBe("completed");
+	await p.box.next();
+	await p.db
+		.sql`UPDATE agent_task SET native_session_id='stuck' WHERE id=${t.id}`;
+	await t.say("echo two");
+	const second = await p.box.claim();
+	if (!second) throw new Error("nothing to claim");
+	const running = p.box.run(second);
+	await t.act("cancel");
+	expect((await running).outcome).toBe("cancelled");
+	await t.say("echo three");
+	expect((await p.box.claim())?.prompt).toBe("echo two\n\necho three");
+});
+
+test("a fault during a later message keeps the conversation before it", async () => {
+	const p = await plane();
+	const t = await p.start("echo blue");
+	await p.box.next();
+	await t.say("echo two");
+	const occurredAt = new Date().toISOString();
+	// The harness broke the protocol; then one died after it only said hello.
+	for (const [attempt, failureCode] of [
+		[2, "platform.protocol_error"],
+		[3, "platform.harness_exited"],
+	] as const) {
+		expect((await p.box.claim())?.attempt).toBe(attempt);
+		await p.box.client.call(`tasks/${t.id}/items`, {
+			attempt,
+			items: [{ seq: 0, kind: "harness_meta", body: {}, occurredAt }],
+		});
+		await p.box.client.call(`tasks/${t.id}/finish`, {
+			attempt,
+			outcome: "failed",
+			failureCode,
+		});
+	}
+	const last = await p.box.claim();
+	expect(last).toMatchObject({
+		prompt: "echo two",
+		resume: { fromAttempt: 1 },
+	});
+	expect(JSON.stringify(last?.resume?.items)).toContain("Hello, blue");
 });
 
 test("a message to a task that waits for its budget goes out when that allows it", async () => {
@@ -508,6 +559,9 @@ test("0016 gives the tasks that were there their first message", async () => {
 	const p = await plane();
 	const [ran, waits] = [await p.start("echo one"), await p.start("echo two")];
 	await p.box.next();
+	const stopped = await p.start("echo three");
+	await p.db
+		.sql`UPDATE agent_task SET status='cancelled', attempt=1 WHERE id=${stopped.id}`;
 	await p.db.sql.unsafe(`
 		DELETE FROM stellarc_migration WHERE version='0016_task_messages';
 		DROP TABLE agent_task_message;
@@ -517,6 +571,8 @@ test("0016 gives the tasks that were there their first message", async () => {
 	const first = async (t: typeof ran) => (await t.read()).messages[0];
 	expect(await first(ran)).toMatchObject({ text: "echo one", attempt: 1 });
 	expect(await first(waits)).toMatchObject({ text: "echo two", attempt: null });
+	// Nothing shows that the agent got this one.
+	expect((await first(stopped)).attempt).toBe(null);
 	await p.box.next();
 	expect(await waits.status()).toBe("completed");
 });

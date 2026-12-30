@@ -123,7 +123,8 @@ writes to its agent again, whatever ended the last attempt.
 - The next attempt loads the harness's own session (ACP `session/load`). If the
   harness cannot, or no longer has it, or the last attempt was cut off by a
   platform fault, it gets the transcript as a digest, as a retry does. A machine
-  never gets what a revoked one wrote.
+  never gets what a revoked one wrote. A fault that a retry must not go on from
+  (`protocol_error`) leaves out that attempt, not the conversation before it.
 - Every message has its own `max_attempts`.
 - Tokens are counted per prompt (checked with Hermes). Cost is a running total of
   the session in ACP: a harness that reports it and loads its session counts the

@@ -1,6 +1,7 @@
 -- A task is a conversation: what people wrote to the agent, in order. `prompt`
 -- stays the first message. `attempt` is the latest attempt that was given the
--- message; without one it still waits.
+-- message; without one it still waits. So does the prompt of a task that was
+-- cancelled before its transcript shows that the agent got it.
 CREATE TABLE agent_task_message (
   org text NOT NULL CHECK (length(org) > 0),
   task_id text NOT NULL REFERENCES agent_task(id),
@@ -12,7 +13,10 @@ CREATE TABLE agent_task_message (
   PRIMARY KEY (task_id, seq)
 );
 INSERT INTO agent_task_message(org, task_id, seq, text, attempt, created_by, created_at)
-SELECT org, id, 1, prompt, NULLIF(attempt, 0), created_by, created_at FROM agent_task;
+SELECT org, id, 1, prompt, CASE WHEN status = 'cancelled' AND NOT EXISTS (
+  SELECT 1 FROM agent_task_item i WHERE i.task_id = t.id AND i.attempt = t.attempt
+  AND i.kind = 'message' AND i.body->>'role' = 'user'
+) THEN NULL ELSE NULLIF(attempt, 0) END, created_by, created_at FROM agent_task t;
 
 -- `max_attempts` counts from here: every message gets its own tries.
 ALTER TABLE agent_task ADD COLUMN tries_from integer NOT NULL DEFAULT 0;

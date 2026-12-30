@@ -922,6 +922,17 @@ const ENDED: ReadonlySet<string> = new Set([
 	"cancelled",
 ]);
 
+/** A server from before messages may have made the task during the upgrade. Its
+ * prompt becomes the first message here, by the rule of migration 0016. */
+const firstMessage = (tx: TransactionSql, row: Row) =>
+	tx`INSERT INTO agent_task_message(org,task_id,seq,text,attempt,created_by,created_at)
+		SELECT t.org, t.id, 1, t.prompt, CASE WHEN t.status='cancelled' AND NOT EXISTS (
+			SELECT 1 FROM agent_task_item i WHERE i.task_id=t.id AND i.attempt=t.attempt
+			AND i.kind='message' AND i.body->>'role'='user') THEN NULL ELSE NULLIF(t.attempt,0) END,
+			t.created_by, t.created_at
+		FROM agent_task t WHERE t.id=${row.id}
+		AND NOT EXISTS (SELECT 1 FROM agent_task_message m WHERE m.task_id=t.id)`;
+
 /** What follows an attempt that ended by itself: another try of the same
  * message, the message that was written meanwhile, or nothing. */
 async function nextUp(
@@ -1351,6 +1362,7 @@ export class AgentStore {
 			const [a] =
 				await tx`SELECT 1 FROM agent WHERE id=${row.agent_id} AND archived_at IS NULL`;
 			if (!a) throw new Conflict({ message: "The agent is archived" });
+			await firstMessage(tx, row);
 			const [{ seq }] =
 				await tx`INSERT INTO agent_task_message(org,task_id,seq,text,created_by)
 				SELECT ${org},${id},COALESCE(MAX(seq),0)+1,${text},${actor} FROM agent_task_message WHERE task_id=${id}
@@ -1610,6 +1622,7 @@ export class AgentStore {
 				// What to say: every message that waits. A retry says the last
 				// attempt's again, and so does the attempt after a platform fault,
 				// because nobody knows whether the agent ever saw them.
+				await firstMessage(tx, row);
 				const said = await tx`SELECT seq,text,attempt FROM agent_task_message
 					WHERE task_id=${row.id} AND (attempt IS NULL OR attempt=${row.attempt}) ORDER BY seq`;
 				const written = said.some((m) => m.attempt === null);
@@ -1619,20 +1632,22 @@ export class AgentStore {
 				);
 				// Resume gate (NEVR-415): a retry whose QUEUED row still carries a
 				// resumable failure code, or a message to an agent that has run:
-				// whatever ended that run, a person goes on from it.
+				// whatever ended that run, a person goes on from it. After any other
+				// fault only the attempt itself is left out, not what came before.
 				// And only what this machine wrote itself: an agent moves only off
 				// a revoked machine, whose transcript may be an attacker's text.
 				let resumingFrom: number | null =
-					row.node_id === n.id &&
-					row.attempt >= 1 &&
-					(written || RESUMABLE_FAILURE_CODES.has(row.failure_code))
-						? row.attempt
-						: null;
+					row.node_id !== n.id || row.attempt < 1
+						? null
+						: written || RESUMABLE_FAILURE_CODES.has(row.failure_code)
+							? row.attempt
+							: row.resumed_from_attempt;
 				if (resumingFrom !== null && row.resumed_from_attempt !== null) {
-					// An attempt that died before it wrote anything also left no
-					// marker: go on from the one it was to continue.
+					// An attempt that died before it wrote anything to go on from also
+					// left no marker: go on from the one it was to continue.
 					const [any] =
-						await tx`SELECT 1 FROM agent_task_item WHERE task_id=${row.id} AND attempt=${row.attempt} LIMIT 1`;
+						await tx`SELECT 1 FROM agent_task_item WHERE task_id=${row.id} AND attempt=${row.attempt}
+							AND kind IN ${tx([...REPLAYABLE_KINDS])} LIMIT 1`;
 					if (!any) resumingFrom = row.resumed_from_attempt;
 				}
 				const [claimed] =
@@ -1641,9 +1656,8 @@ export class AgentStore {
 					permission_decision=NULL, permission_request_no=0, resumed_from_attempt=${resumingFrom}, stopping_until=NULL,
 					stop_reason=NULL, tries_from=${written ? row.attempt : row.tries_from},
 					native_session_id=${resumingFrom === null || fault ? null : row.native_session_id}, updated_at=now() WHERE id=${row.id} RETURNING *`;
-				if (messages.length > 0)
-					await tx`UPDATE agent_task_message SET attempt=${claimed.attempt}
-						WHERE task_id=${row.id} AND seq IN ${tx(messages.map((m) => m.seq))}`;
+				await tx`UPDATE agent_task_message SET attempt=${claimed.attempt}
+					WHERE task_id=${row.id} AND seq IN ${tx(messages.map((m) => m.seq))}`;
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
@@ -1700,7 +1714,7 @@ export class AgentStore {
 					const capped = capReplayItems(chain);
 					const own = claimed.native_session_id;
 					// Without either, that attempt never got to work.
-					if (fault || own || chain.length > 0)
+					if (fault || own || capped.items.length > 0)
 						resume = {
 							fromAttempt: resumingFrom,
 							failureCode: fault ? row.failure_code : null,
@@ -1736,9 +1750,7 @@ export class AgentStore {
 					id: claimed.id,
 					org: claimed.org,
 					attempt: claimed.attempt,
-					// None: a server from before messages made the task during the
-					// upgrade.
-					prompt: messages.map((m) => m.text).join("\n\n") || claimed.prompt,
+					prompt: messages.map((m) => m.text).join("\n\n"),
 					subjectRef: claimed.subject_ref ?? null,
 					leaseMs,
 					...(resume ? { resume } : {}),

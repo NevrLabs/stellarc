@@ -626,6 +626,8 @@ export async function runTask(
 	};
 	let sessionId: string | undefined;
 	let cancelled = false;
+	const { promise: stopped, resolve: stop } =
+		Promise.withResolvers<RunOutcome>();
 	// Set when a deny verdict was delivered: the task is terminal, so any
 	// request still queued on parkGuard answers reject locally instead of
 	// parking against a failed row (which would 409).
@@ -670,6 +672,8 @@ export async function runTask(
 					await agent.notify(acp.AGENT_METHODS.session_cancel, {
 						sessionId,
 					});
+				// Nothing to tell the harness yet, and it may never answer.
+				else stop({ outcome: "cancelled", stopReason: "cancelled" });
 			}
 		} catch (error) {
 			hooks.log?.(`heartbeat failed: ${error}`);
@@ -834,7 +838,7 @@ export async function runTask(
 		}
 	})();
 
-	let outcome = await Promise.race([drive, exited]);
+	let outcome = await Promise.race([drive, exited, stopped]);
 	// A crashing harness closes stdout before 'exit' fires, so the ACP call
 	// rejects first: give the exit a moment to win the attribution.
 	if (outcome.failureCode === "platform.protocol_error") {

@@ -73,6 +73,7 @@ app.onRequest(acp.AGENT_METHODS.initialize, async () => ({
 const kept = (id: string) => `${id}.session`;
 app.onRequest(acp.AGENT_METHODS.session_load, async (ctx) => {
 	const { sessionId } = ctx.params;
+	if (sessionId === "stuck") await new Promise(() => {});
 	if (!existsSync(kept(sessionId))) return null as never;
 	await ctx.client.notify(acp.CLIENT_METHODS.session_update, {
 		sessionId,
