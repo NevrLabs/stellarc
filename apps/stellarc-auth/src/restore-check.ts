@@ -248,6 +248,8 @@ try {
 		const ended = {
 			auth_app_session: 1,
 			auth_app_session_token: 1,
+			auth_password_token: 0,
+			auth_signin_throttle: 0,
 			invitation: 1,
 			oauthAccessToken: 0,
 			oauthConsent: 1,

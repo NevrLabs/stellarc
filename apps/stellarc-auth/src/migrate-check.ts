@@ -6,6 +6,7 @@ import postgres from "postgres";
 import { authApps } from "./apps";
 import { Refused } from "./area";
 import { areas } from "./areas";
+import { breach, standInArgs, standInEnv } from "./breach-fixture";
 import {
 	auditFaults,
 	build,
@@ -224,6 +225,8 @@ await check(async () => {
 	pass("startup-refuses-a-privileged-runtime-role");
 
 	const ownerEmail = "Root.Owner@Identity.Invalid";
+	const stolen = "a stolen password";
+	breach.stolen.add(stolen);
 	const bootstrapCli = async (
 		email: string,
 		password: string,
@@ -232,9 +235,15 @@ await check(async () => {
 		role = roleName,
 	) => {
 		const child = Bun.spawn(
-			[process.execPath, "--no-env-file", `${import.meta.dir}/migrate.ts`],
+			[
+				process.execPath,
+				"--no-env-file",
+				...standInArgs,
+				`${import.meta.dir}/migrate.ts`,
+			],
 			{
 				env: {
+					...standInEnv,
 					STELLARC_AUTH_OWNER_DATABASE_URL: dsn,
 					STELLARC_AUTH_ORIGIN: origin,
 					STELLARC_AUTH_SECRET: secret,
@@ -403,17 +412,31 @@ await check(async () => {
 					],
 					[
 						rootEmail,
-						"too-short",
+						"fourteen chars",
 						"platform-org",
 						roleName,
-						/between 12 and 128 characters/,
+						/at least 15 characters/,
 					],
 					[
 						rootEmail,
 						"x".repeat(129),
 						"platform-org",
 						roleName,
-						/between 12 and 128 characters/,
+						/longer than 128 characters/,
+					],
+					[
+						rootEmail,
+						rootEmail,
+						"platform-org",
+						roleName,
+						/must not be the email address/,
+					],
+					[
+						rootEmail,
+						stolen,
+						"platform-org",
+						roleName,
+						/list of stolen passwords/,
 					],
 					// A browser password field strips line breaks: never typeable.
 					[

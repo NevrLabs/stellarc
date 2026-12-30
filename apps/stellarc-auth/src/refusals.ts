@@ -49,7 +49,7 @@ const STRANGER = "anonymous";
  * afterwards how many there were: whoever is refused again and again must not be
  * able to fill the table.
  *
- * ponytail: in memory, per process, as the window for passwords. A crash loses
+ * ponytail: in memory, per process. A crash loses
  * the counts that are not written yet, never a first refusal: about a minute of
  * them, or more when writing them is slow or had failed. Two processes write twice
  * as many rows. What stands for all of a kind is not among the `MOST`: there is one
@@ -122,7 +122,7 @@ export function refusals(sql: Sql) {
 	};
 
 	async function record(refusal: Refusal) {
-		// The window for passwords holds these back. Any other that names a person
+		// The count of tries holds these back. Any other that names a person
 		// may have the name from the path.
 		if (refusal.tried && refusal.subject.startsWith("user:")) {
 			await tried(refusal, () => true);

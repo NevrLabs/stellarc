@@ -20,6 +20,7 @@ import {
 	origin,
 	owner,
 	pass,
+	passwordCookie,
 	rootEmail,
 	rootPassword,
 	rows,
@@ -33,7 +34,7 @@ import {
 	withKernel,
 } from "./check-harness";
 import { secretsOf } from "./secrets";
-import { emailTag } from "./sign-in";
+import { emailTag, setBeforeSettle } from "./sign-in";
 
 /** The statements that the runtime role sends while this runs, without their
  * values, as PostgreSQL itself writes them down. */
@@ -316,7 +317,7 @@ await check(async () => {
 	await scenario(
 		"sign-in-rate-limited-per-email-and-concurrency-capped",
 		async () => {
-			// At most four sign-ins hash a password at once; the rest are 429.
+			// At most three sign-ins hash a password at once; the rest are 429.
 			const burst = await Promise.all(
 				Array.from({ length: 8 }, (_, i) =>
 					signIn({
@@ -328,7 +329,7 @@ await check(async () => {
 			);
 			assert.deepEqual(
 				burst.map((r) => r.status).sort(),
-				[401, 401, 401, 401, 429, 429, 429, 429],
+				[401, 401, 401, 429, 429, 429, 429, 429],
 			);
 			for (const r of burst.filter((r) => r.status === 429))
 				assert.equal(r.headers.get("retry-after"), "1");
@@ -569,6 +570,42 @@ await check(async () => {
 						}),
 						403,
 					);
+		},
+	);
+	await scenario(
+		"a-sign-in-whose-session-is-written-over-a-restore-ends-at-once",
+		async () => {
+			// The seal is read again after the session was written and before the
+			// cookie goes out: a restore in between ends that session as one made on
+			// the backup, and is said as 503.
+			const [{ sealed_table }] =
+				await owner`SELECT sealed_table FROM auth_instance`;
+			const sessions = await owner`SELECT count(*)::int AS n FROM session`;
+			let once = true;
+			setBeforeSettle(async () => {
+				if (!once) return;
+				once = false;
+				await owner`UPDATE auth_instance SET sealed_table = 0`;
+			});
+			try {
+				await assert.rejects(
+					passwordCookie(gateway, rootEmail, rootPassword),
+					/503/,
+				);
+				assert.deepEqual(
+					await owner`SELECT count(*)::int AS n FROM session`,
+					sessions,
+				);
+				const ended =
+					await owner`SELECT detail->>'why' AS why FROM auth_audit WHERE kind = 'session.end'`;
+				assert.deepEqual(
+					ended.map((row) => row.why),
+					["restored"],
+				);
+			} finally {
+				setBeforeSettle(undefined);
+				await owner`UPDATE auth_instance SET sealed_table = ${sealed_table}`;
+			}
 		},
 	);
 	assert.deepEqual(failures, [], "browser sign-in cases");

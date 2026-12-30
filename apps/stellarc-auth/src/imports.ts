@@ -8,6 +8,7 @@ import { instanceId } from "./instance";
 import { addMember, addPassword, addPerson } from "./invitations";
 import { nameList } from "./members";
 import { lockOrg, ownersLocks } from "./orgs";
+import { isOwnHash } from "./password-rule";
 import { BUILTIN, MAX_ROLES, undefinedRoles } from "./roles";
 import { endSessionsOf } from "./sessions";
 import { signInEmail } from "./sign-in";
@@ -147,8 +148,6 @@ const passes = (check: () => unknown) => {
 	}
 };
 
-/** The only hash that a sign-in can check yet: Better Auth's own scrypt. */
-const OWN_HASH = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
 /** Of a hash in another format: a name we know, and nothing else. What stands between
  * two `$` may be somebody's password. */
 const formatOf = (hash: string) =>
@@ -387,11 +386,14 @@ const importAll = Effect.fnUntraced(function* (
 		/** Their row in `account`, with a hash or without. */
 		account: string | null;
 		hash: string | null;
+		/** What a sign-in has stored the same password anew from (`password-store.ts`). */
+		upgraded_from: string | null;
 	}>`
 		SELECT u.id, u.name, lower(u.email) AS email, u.banned IS TRUE AS banned,
 			u.banned IS TRUE AND u."banExpires" IS NULL AS closed,
-			a.id AS account, a.password AS hash
+			a.id AS account, a.password AS hash, s.upgraded_from
 		FROM "user" u LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential'
+			LEFT JOIN auth_password_state s ON s.user_id = u.id
 		WHERE u.id = ANY(${idsOf("user", file.users)}) OR lower(u.email) = ANY(${file.users.map(emailOf)}::text[])`;
 	const userHere = new Map(usersHere.map((user) => [user.id, user]));
 	// Deleted since, by any file made: its id stays taken too.
@@ -549,7 +551,7 @@ const importAll = Effect.fnUntraced(function* (
 			continue;
 		}
 
-		const own = password !== undefined && OWN_HASH.test(password);
+		const own = password !== undefined && isOwnHash(password);
 		const hash = own && !had_mfa && !must_change ? password : undefined;
 		if (password !== undefined && hash === undefined)
 			warn("password_dropped", {
@@ -564,17 +566,22 @@ const importAll = Effect.fnUntraced(function* (
 			made,
 			written: hash === undefined ? null : digest(hash),
 		};
+		// As it was written: a sign-in may have stored the same password anew.
+		const now = here?.hash ? (here.upgraded_from ?? digest(here.hash)) : null;
 		if (!before) {
 			newPeople.push({ person, id, hash });
 			written.push(link);
-		} else if (hash !== undefined && hash !== here?.hash) {
+		} else if (
+			hash !== undefined &&
+			hash !== here?.hash &&
+			digest(hash) !== here?.upgraded_from
+		) {
 			// Only what an import wrote is an import's to replace.
-			const now = here?.hash ? digest(here.hash) : null;
 			if (now === before.written) newPasswords.push({ link, hash, at });
 			else warn("password_kept");
 		} else if (hash === undefined && here?.hash) {
 			// The source drops it or no longer has it: while it is the import's, it goes.
-			if (digest(here.hash) === before.written)
+			if (now === before.written)
 				cleared.push({ link, at, gone: password === undefined });
 			// Changed here since: not the import's to take away.
 			else warn("password_kept");
@@ -757,6 +764,8 @@ const importAll = Effect.fnUntraced(function* (
 			counts.users_linked++;
 		}
 	const out = new Set(bans);
+	/** Whose password is another one now, or gone. */
+	const replaced: string[] = [];
 	for (const { link, hash, at } of newPasswords) {
 		const id = link.local_id;
 		const here = userHere.get(id);
@@ -769,9 +778,15 @@ const importAll = Effect.fnUntraced(function* (
 				warnings.push({ warning: "password_kept", at, ext: link.ext });
 				continue;
 			}
+			// As the one setter does: a browser known under the old password is
+			// not known under this one (*Passwords*).
+			yield* sql`
+				INSERT INTO auth_password_state(user_id, changed_at) VALUES (${id}, now())
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now(), upgraded_from = NULL`;
 		} else yield* addPassword(sql, id, hash);
 		written.push(link);
 		out.add(id);
+		replaced.push(id);
 		note(id, "password");
 		counts.passwords_replaced++;
 	}
@@ -784,14 +799,23 @@ const importAll = Effect.fnUntraced(function* (
 			warnings.push({ warning: "password_kept", at, ext: link.ext });
 			continue;
 		}
+		// A browser known under the old password is not known under none.
+		yield* sql`
+				INSERT INTO auth_password_state(user_id, changed_at) VALUES (${link.local_id}, now())
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now(), upgraded_from = NULL`;
 		written.push(link);
 		out.add(link.local_id);
+		replaced.push(link.local_id);
 		note(link.local_id, "password");
 		counts.passwords_cleared++;
 		if (gone) warnings.push({ warning: "password_gone", at, ext: link.ext });
 		// Said here, once the password is really gone: kept, it would be untrue.
 		if (link.local_id === owner) warnings.push({ warning: "closes_runner" });
 	}
+	// That was about the one before.
+	yield* sql`
+		UPDATE auth_password_state SET upgraded_from = NULL
+		WHERE upgraded_from IS NOT NULL AND user_id = ANY(${replaced}::text[])`;
 	for (const id of bans) note(id, "banned");
 	counts.users_banned = bans.size;
 	yield* sql`

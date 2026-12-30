@@ -617,6 +617,12 @@ await check(async () => {
 					decision(bad[0], aliceToken, "acme"),
 				);
 				assert.equal(await lockWaiters(1), 1);
+				// Who gets no place is answered at once. Until then some may not have
+				// asked for one yet: their token is looked at first.
+				let answered = 0;
+				for (const one of forged) void one.then(() => answered++);
+				for (let i = 0; i < 100 && answered < 16; i++) await Bun.sleep(10);
+				assert.equal(answered, 16);
 				assert.equal(await stranger(), 429);
 				await expect(
 					await askToken(asGateway.authorization, forMachine(gateway)),

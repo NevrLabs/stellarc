@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { hashPassword, verifyPassword } from "better-auth/crypto";
+import { hashPassword } from "better-auth/crypto";
+import { breach } from "./breach-fixture";
 import {
 	authorize,
 	build,
@@ -36,6 +37,7 @@ import {
 	withGateway,
 	withoutTurns,
 } from "./check-harness";
+import { verifyHash } from "./password-rule";
 import { emailTag } from "./sign-in";
 
 const stream = "gateway:llm:stream";
@@ -280,15 +282,30 @@ await check(async () => {
 				);
 			}
 			assert.deepEqual(await everything(), before, "opening changes nothing");
+			const stolen = "a stolen password";
+			breach.stolen.add(stolen);
 			for (const [fields, words] of [
-				[{ password: "too short", name: "Nora" }, "between 12 and 128"],
-				[{ password: "x".repeat(129), name: "Nora" }, "between 12 and 128"],
+				[{ password: "x".repeat(14), name: "Nora" }, "at least 15 characters"],
+				[{ password: "x".repeat(129), name: "Nora" }, "longer than 128"],
 				[{ password: "line\nbreak password", name: "Nora" }, "line breaks"],
+				[{ password: email.toUpperCase(), name: "Nora" }, "the email address"],
+				[{ password: stolen, name: "Nora" }, "stolen passwords"],
 				[{}, "Your name has"],
 				[{ name: " Nora" }, "Your name has"],
 				[{ name: "\u202eNora" }, "Your name has"],
 			] as const)
 				await refuses(() => accept(token, fields), 400, words);
+
+			breach.how = "broken";
+			try {
+				await refuses(
+					() => accept(token, { name: "Nora" }),
+					503,
+					"could not be compared",
+				);
+			} finally {
+				breach.how = "well";
+			}
 
 			const welcome = await expect(await accept(token, { name: "Nora" }), 200);
 			assert.match(await welcome.text(), /You are in Lantern/);
@@ -305,7 +322,7 @@ await check(async () => {
 				[accounts[0].providerId, accounts[0].accountId],
 				["credential", user.id],
 			);
-			assert.ok(await verifyPassword({ hash: accounts[0].password, password }));
+			assert.ok(await verifyHash({ hash: accounts[0].password, password }));
 			assert.equal(await roleOf(email, org), "owner");
 			assert.equal(
 				await rows(
@@ -1195,7 +1212,7 @@ await check(async () => {
 				assert.equal(await why(got, 429), "sign_in_rate_limited");
 			}
 			assert.equal(await roleOf(email, "acme"), undefined);
-			// For the issuer that was started, and not for every one in the process.
+			// Nor for another process: the count is the database's.
 			const second = await build();
 			try {
 				const got = await second.handler(
@@ -1208,11 +1225,11 @@ await check(async () => {
 						body: form({ token, password: wrong }),
 					}),
 				);
-				assert.equal(got.status, 401);
+				assert.equal(got.status, 429);
 			} finally {
 				await second.dispose();
 			}
-			// The four places are the same ones too.
+			// The three places are the same ones too.
 			const oauth = oauth_query;
 			const burst = await Promise.all([
 				...["b1", "b2", "b3", "b4"].map((id) =>
@@ -1385,7 +1402,8 @@ await check(async () => {
 			`${people}, banned) ${values}, false)`,
 			`${people}, "banReason") ${values}, 'x')`,
 			`${people}, "banExpires") ${values}, now())`,
-			`UPDATE account SET password='x'`,
+			`UPDATE account SET "userId"='x'`,
+			`UPDATE account SET "accountId"='x', password='x'`,
 			"DELETE FROM account",
 			`INSERT INTO account(id, "accountId", "providerId", "userId", "accessToken", "updatedAt") VALUES ('x', 'x', 'x', 'dana', 'x', now())`,
 			`UPDATE invitation SET email='x'`,

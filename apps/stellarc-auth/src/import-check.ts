@@ -42,6 +42,7 @@ import {
 	withKernel,
 } from "./check-harness";
 import { importFile, type Reply, type Seams } from "./imports";
+import { hashPassword as newHash } from "./password-rule";
 
 const by = "owner@identity.invalid";
 type Fields = Record<string, unknown>;
@@ -972,6 +973,65 @@ await check(async () => {
 		]);
 		assert.deepEqual(await whole(), settled);
 	});
+
+	await scenario(
+		"a-password-that-a-sign-in-stored-anew-is-still-the-imports",
+		async () => {
+			const own = await newHash(words);
+			const exts = ["nora", "ned", "nat", "neo", "new"];
+			const sent = file("anew", {
+				orgs: [org("n")],
+				users: exts.map((ext) =>
+					person(ext, { password: ext === "new" ? own : hash }),
+				),
+			});
+			const first = await imported(sent);
+			assert.deepEqual(first.warnings, [], "both formats are kept");
+			const ids = exts.map((ext) => idOf(first, ext));
+			for (const ext of exts)
+				await responds(await enter(mail(ext), words), 303);
+			const [nora, ned, nat, , made] = await Promise.all(ids.map(hashOf));
+			for (const now of [nora, ned, nat])
+				assert.match(now, /^scrypt\$15\$8\$3\$/);
+			assert.equal(made, own);
+			// The same file has nothing to change, and signs nobody out.
+			const before = await whole();
+			assert.deepEqual(did(await imported(sent)), {});
+			assert.deepEqual(await whole(), before);
+			// Neo changes it here, as `password-store.ts` writes that.
+			const mine = await newHash("chosen by himself");
+			await owner`UPDATE account SET password=${mine} WHERE "userId"=${ids[3]}`;
+			await owner`UPDATE auth_password_state SET upgraded_from=NULL WHERE user_id=${ids[3]}`;
+			const second = await hashPassword("another long one");
+			for (const at of [0, 3, 4]) sent.users[at].password = second;
+			sent.users[1].must_change = true;
+			const next = await imported(sent);
+			assert.deepEqual(did(next), {
+				passwords_replaced: 2,
+				passwords_cleared: 1,
+				without_password: 1,
+			});
+			// Their browser's cookie from before is worth nothing now.
+			const [stamped] =
+				await owner`SELECT changed_at FROM auth_password_state WHERE user_id = ${ids[0]}`;
+			assert.ok(stamped?.changed_at instanceof Date);
+			assert.deepEqual(await Promise.all(ids.map(hashOf)), [
+				second,
+				null,
+				nat,
+				mine,
+				second,
+			]);
+			// And back again: what was stored anew before is not taken for this one.
+			sent.users[0].password = hash;
+			assert.deepEqual(did(await imported(sent)), {
+				passwords_replaced: 1,
+				without_password: 1,
+			});
+			assert.equal(await hashOf(ids[0]), hash);
+		},
+		20_000,
+	);
 
 	await scenario(
 		"a-later-file-drops-a-password-it-wrote",

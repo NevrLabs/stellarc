@@ -17,8 +17,11 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `passwords.ts`, `password-admin.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()` and `auditAll()`, the one place that writes in it (*Audit trail*) |
+| `src/signin-throttle.ts` | An area without routes: how often a password may be tried, and from which browser (*Limits*) |
+| `src/password-store.ts` | An area without routes: what is kept of a password, and the ways to change it (*Passwords*) |
+| `src/password-rule.ts` | What a new password is held to, and its hash (*Passwords*) |
 | `src/imports.ts` | An area without routes: people, organizations and memberships from a file (*Import*) |
 | `src/import.ts` | Owner-only: the command for that. It reads the file and prints the answer |
 | `src/recover-owner.ts` | Owner-only: makes one person a platform owner who can sign in (*A locked-out owner*) |
@@ -38,6 +41,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/places.ts` | How many requests are answered at once, by who asks (*Limits*) |
 | `src/*-check.ts` | The fixture checks, one per area, each on its own disposable PostgreSQL cluster |
 | `src/check-harness.ts` | What the checks share |
+| `src/breach-fixture.ts` | Stands in for the public list of stolen passwords. No check asks the real one |
 
 ## Adding a feature
 
@@ -162,7 +166,8 @@ the second question and the commit still gets that one change: it counts as made
    each other, but do for whoever changes the platform org itself,
 2. the org that is changed (`lockOrg`). For the platform org that is the lock of 1, taken
    once and alone: two that shared it first would wait for each other,
-3. a person's sessions, by id: whoever ends some (`endSessions`), and an app that opens or
+3. a person's password, their row in `account`: whoever changes it, and a sign-in with one
+   before it answers. Then their sessions, by id: whoever ends some (`endSessions`), and an app that opens or
    ends an app session on one. A reason that is kept about a person also looks at their
    `"user"` row, after 8: whoever deletes a person ends their sessions first,
 4. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
@@ -172,6 +177,9 @@ the second question and the commit still gets that one change: it counts as made
 6. an agent's row,
 7. the address of a new account: whoever makes one for the same address waits,
 8. the audit row.
+
+The count of a try of a password is a transaction of its own, before the hash, and holds
+nothing else. Whoever forgets such counts does it after the password of 3 and before the sessions.
 
 An import takes 1 and 2, for every org in its file, and 7 before 3: nobody who holds a
 person's sessions waits for an address. It locks the sessions of everybody it signs out
@@ -232,7 +240,7 @@ that both add a step conflict on that line, which is wanted: the second goes las
 
 `restore` says what a restored backup must not bring back. `clear` what a person
 or program gets back by itself or with one click: sessions, tokens, consents, open
-invitations. `keep` the rest: people, roles, clients, settings. A table that is
+invitations. And what must not keep anybody out: the counts of wrong passwords. `keep` the rest: people, roles, clients, settings. A table that is
 cleared may not take kept rows with it. The check fails on a table that no area
 names. `instance-command.ts restored` does it (*Backup and restore*): first the
 SQL of an area, any number of statements but no `COMMIT`; then all tables to `clear` in one
@@ -244,7 +252,7 @@ a cascade by hand. That SQL must also work on a backup from before a later step.
 when it was made, and with no later one.
 
 **A kept table comes back as it was when the backup was made.** Whoever was banned,
-removed, demoted or given a new password since is as before, and an agent disabled
+removed, demoted or given a new password since is as before, a temporary password from then too, and an agent disabled
 since is active again. The database cannot list them: its audit rows since then are
 gone too. The command prints which tables those are, and since when changes are lost.
 
@@ -283,7 +291,10 @@ put the rows in, `migrate()`, look at them.
 | `auth_app` | One row per app: id, audience, OAuth client id, the version of its list of permissions, whether it may hold app sessions, what signing out ends |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
-| `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one |
+| `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one; how often a password may be tried, and what a new one is held to (*Passwords*) |
+| `auth_signin_throttle` | The wrong passwords since the last right one, for an address or a person, and for each browser that is known there. The address is a keyed hash, whether it has an account or not (*Limits*) |
+| `auth_password_state` | Of a person's password: whether it is a temporary one and until when, when it was changed, and the SHA-256 of the hash that a sign-in stored anew, for the import |
+| `auth_password_token` | The pages that ask for another password, by the SHA-256 of their token. Gone when one is used |
 | `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row, and since when the app no longer lists it (`unlisted_since`, empty while it does). Never deleted by the runtime role (*An app's list*) |
 | `auth_org_ceiling` | What an org may ever be granted, each a row of `auth_permission`. No rows means nothing |
 | `auth_role` | The roles of each org: key, the name that people read, who made it. `admin`, `auditor`, `member` and `owner` are in every org, also without a row (*Roles*) |
@@ -291,7 +302,7 @@ put the rows in, `migrate()`, look at them.
 | `organization` | Better Auth's: the orgs. Id, name and when it was made; `slug` is the id again, because Better Auth wants one. The runtime role adds rows and changes `name`, nothing else (*Organizations*) |
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
-| `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account, and changes none (*Invitations*) |
+| `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account (*Invitations*) and a first password (*Passwords*). Of a row that is there it changes the password alone |
 | `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. The runtime role has no right on it (*Import*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
@@ -446,6 +457,8 @@ the step `audit-sign-ins` have none.
   `instance.accepted`, `key.rotate`, `key.replace`, `secret.add` and `secret.drop` is what
   whoever ran the command calls themselves. An address is refused there, and it proves
   nothing: with that login anybody can write any name.
+- **Of passwords** there are `password.change`, `password.new`, `password.temporary`, `password.unlock`, `password.deny` and
+  `signin.lock`, for platform owners alone. Who each is by and about, and what it holds, is under *Passwords*.
 - **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
   `password`, `owner`), how many sessions and renewals ended, how many `other_owners` there
   are and the roles held before (`roles_before`); never the password. A `session.end` with
@@ -480,8 +493,9 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   accounts, however much one of them asks. So one person or app writes about 200 rows a minute at most, whatever ids they name, and
   can't make what others are refused vague. Ten of them together can: when all 1,000 are taken, whoever
   comes next is counted that way too, until some are written.
-- **A wrong password for an account is always a row.** The ten tries in 15 minutes bound that, and the four
-  hashes at once when somebody pushes an address out of the 10,000 that are remembered. One for an
+- **A wrong password for an account is always a row.** The ten tries in 15 minutes of one browser that is known
+  there, and of all others together, bound that (*Limits*). So is a wrong current password when somebody changes
+  theirs. One for an
   address without an account is counted as a stranger's: there is no end of addresses. The same work is done for it, and
   taken back, or the time of the answer would say which addresses have an account. It never waits for another
   one's row, so of several at the same moment more than one may be a row. **Not quite the same:** a row that
@@ -489,6 +503,11 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   account took about 2 ms longer (median, 0.4 ms before this was recorded so). One at a time shows nothing.
 - **Whose log a count is in** is decided when it is written, by the rule above. Who joins or leaves an
   org within that minute can have the first row in its log and the count not, or the other way round.
+- **Passwords.** At `/v1/password` and `/v1/password/new` the kind is `password.deny`: `sign_in_required`,
+  `origin_denied`, `cross_site_refused`, `user_banned`, `wrong_current_password`, and `sign_in_refused` for a
+  banned person who has a page. When a platform owner gives a temporary password or unlocks somebody it is
+  `manage.deny`, as at every management route, `protected_user` among the reasons. That unknown browsers are
+  shut out of an address is no refusal but a row of its own, `signin.lock`, once.
 - **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
   client if it is registered, or `client:unknown`. A new one is known as either only once this process
@@ -677,7 +696,10 @@ admin routes.
 | `GET /api/auth/get-session` | browser session, `Sec-Fetch-Site: same-origin` only |
 | `GET /api/auth/oauth2/authorize` | browser session (redirects to `/v1/sign-in` without one). Only as a page load: 403 `page_load_required` for a picture, a frame, a script's request or a page loaded ahead, by `Sec-Fetch-Dest`, `Sec-Fetch-Mode` and `Sec-Purpose` when the browser sends them |
 | `GET /v1/sign-in` | browser, not signed in yet: the sign-in page for the signed authorize request in its query (400 unless the signature verifies) |
-| `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie |
+| `POST /v1/sign-in` | browser: form `email`, `password`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the authorize result with the session cookie and the browser's own (*Limits*), or the page that asks for another password (*Passwords*) |
+| `GET /v1/password` | anyone, from any site: the form to change a password. The same for everybody |
+| `POST /v1/password` | browser session: form `current`, `password`, `confirm`, at most 16 KiB → a page (*Passwords*) |
+| `POST /v1/password/new` | browser: form `token`, `password`, `confirm`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the sign-in page. It signs nobody in |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB. A refusal is recorded as `token.deny` |
 | `GET /api/auth/oauth2/userinfo` | user access token |
 | `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret, instance }` once |
@@ -685,7 +707,7 @@ admin routes.
 | `GET /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register` → `{ app, version, permissions: [{ permission, unlisted_since }], etag }`, with `"<version>"` as `etag` (*An app's list*) |
 | `PUT /v1/apps/:app/manifest` | the same token; body `{ permissions }`, header `If-Match: "<version>"`, or `*` for the first list → `{ app, version, etag, permissions, added, relisted, unlisted }` |
 | `GET /v1/keys` | platform owner → `{ keys: [{ id, algorithm, state, signs_from, signs_until, published_until }] }`, the newest first (*Keys*) |
-| `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds }`; 5 minutes to 30 days, and up to 90 days or `null` for no box |
+| `GET /v1/settings`, `PATCH /v1/settings` | platform owner: `{ session_seconds, stay_signed_in_seconds, ... }`; 5 minutes to 30 days, and up to 90 days or `null` for no box. The ones for passwords are under *Passwords* |
 | `POST /v1/mail/test` | platform owner: `{}` → `{ sent: true }`: one mail to their own address (*Mail*) |
 | `PATCH /v1/apps/:app/settings` | platform owner: `{ app_sessions, sign_out: "all" \| "app", access_token_seconds }`; the last 60 to 3600 |
 | `POST /v1/orgs` | platform owner: `{ name }` → 201 `{ id, name, created_at, etag }` (*Organizations*) |
@@ -709,6 +731,8 @@ admin routes.
 | `GET /v1/users/:user/sessions?limit=&after=` | platform owner → `{ sessions: [{ id, created_at, expires_at, device, apps }], next }`, by id, in pages as `GET /v1/apps` (*Sessions*) |
 | `POST /v1/users/:user/sessions/:session/end` | platform owner: `{ reason }` → `{ sessions: 1, renewals: 0 }` |
 | `POST /v1/users/:user/sessions/end` | platform owner: `{ reason }` → `{ sessions, renewals }` |
+| `POST /v1/users/:user/temporary-password` | platform owner → 201 `{ password, expires_at }`, once (*Passwords*) |
+| `POST /v1/users/:user/unlock` | platform owner → `{ unlocked }`: whether there was anything to let go of |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at, instance }` |
 | `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at, instance }` |
 | `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out, instance }` |
@@ -742,11 +766,10 @@ signature does not verify is 400; a banned user is 403 `sign_in_refused`,
 also when the ban has expired (lifting it is a write to `user`, which the
 runtime role cannot make). A 401 or 403 is recorded as `signin.deny`
 against the account, or a tag (*Audit trail*). Whether there is an account or not, the answer
-and the number of queries are the same. Before the password hash, at most 4 sign-ins
-run at once and each email gets 10 attempts per sliding 15 minutes (at most
-10,000 emails remembered, per process); beyond either the answer is 429 with
-`Retry-After`. An invitation's page counts in the same four and the same ten. Password hashing (scrypt) runs in the request, outside any
-transaction. The sign-in page's CSP omits `form-action`: the redirect after
+and the number of queries are the same. Before the password hash, at most 3 passwords
+are hashed at once, and the tries of an address are counted (*Limits*, *Tries of a password*); beyond either the answer is 429 with
+`Retry-After`. An invitation's page counts in the same three and the same tries. Password hashing (scrypt) runs in the request, outside any
+transaction. A sign-in during which the password was changed is 409 `password_changed`, and has no session. The sign-in page's CSP omits `form-action`: the redirect after
 the post goes to the App's callback on another origin.
 
 The decisions endpoint accepts a session key of the calling app (*App sessions*)
@@ -805,12 +828,15 @@ need:
   nowhere else.
 - **What is recorded has a bound too** (*Audit trail*, *Refusals*): a flood of one refusal is usually two rows a
   minute, and a few more when the first ones overlap. Wrong passwords for an account have their own bound. The counts are written one at a time, on one connection. A new address with a wrong password still costs the
-  database a row that it takes back, which its autovacuum clears away; the four hashes at once bound that.
+  database a row that it takes back, which its autovacuum clears away; the three hashes at once bound that.
+- **Three passwords are hashed at once,** on all pages together, and whoever comes then gets 429 `sign_in_busy`. A hash holds a thread that
+  signatures are checked in as well, of which there are four: with four hashes a live decision waited a quarter of a second for
+  one, with three not even a millisecond (medians on one test machine).
 - A sign-in, a change and a first refusal wait for each other at the newest number of the audit trail, for 2 seconds
   at most. Whoever holds it asks for no other connection or lock, so they can't wait in a ring. Sign-ins that wait
-  hold up to all four connections of Better Auth, so tokens and the look at who is signed in can wait as long. So can
-  a decision: every 5 seconds the next token is checked with keys that are read again there. When they can't be
-  read the answer is 503, not a 401 for a good token.
+  hold up to three of the four connections of Better Auth for password hashes, so tokens and the look at who is
+  signed in share the last one. A decision: every 5 seconds the next token is checked with keys that are read
+  again there. When they can't be read the answer is 503, not a 401 for a good token.
 - A bad token on an app's route is a 401 even when there is no place, because that
   is what makes an app get a new one. It is recorded only when there is a place.
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
@@ -825,6 +851,42 @@ need:
 - Each of Better Auth's queries, the shared read of the keys included, ends after 4
   seconds without an answer. A connection that died silently is replaced within about a
   minute. The issuer's own queries have no such limit when the network is gone.
+
+### Tries of a password
+
+Whoever knows an address must not be able to keep its owner out, nor guess for ever.
+
+- **A browser that has signed in as somebody before counts by itself.** Each sign-in with a password leaves it a
+  cookie, `__Host-stellarc-auth.device`, for a year: a random id, signed for that address. All other
+  browsers together are one more count: without that cookie, with another address's, or with a made-up one. So a
+  stranger's tries are never those of a browser that its owner uses.
+- **It opens nothing.** It is no second factor and no sign-in, only whose tries are counted. Who steals it has
+  ten more tries in 15 minutes for that one address, until the password changes: the cookie is signed for that
+  moment too, so after a change every browser is new again, and the owner's browser gets a fresh cookie at the
+  change or at the next sign-in. One browser keeps one: it is known for whoever signed in with it last.
+  Whoever deletes their cookies, or comes with a new browser, is a stranger.
+- **Ten tries in 15 minutes** for each, counted before the hash, right ones too, in one statement: of twenty at once
+  ten are hashed. A right one forgets the count of its browser. Beyond it: 429 `sign_in_rate_limited`.
+- **Choosing a first password on an invitation page counts nowhere.** Nobody is guessing a password there, and
+  the invited person has no account to unlock yet: a stranger must not be able to shut them out first.
+- **A lower `signin_max_streak` locks at once** a count that is already over it, and writes no `signin.lock` row:
+  that row is written when a try is what takes the count over.
+- **A person's own change can get a 409 `password_changed`** when a sign-in of theirs upgrades an old hash at that
+  moment. Nothing changed; the page again works.
+- **Many strangers with made-up addresses can fill the three hashing places** for a moment: there are no limits
+  per client yet. They use up the shared count of each address they name, never a known browser's.
+- **After 100 wrong ones in a row** all unknown browsers are shut out for a day, 429 `sign_in_locked`, however right the
+  password is. A known browser is never shut out so: it only waits for its window. What is refused does not make the day longer. It
+  is recorded once, as `signin.lock`. Only a platform owner ends it sooner (*Passwords*).
+- **The same for an address without an account,** `Retry-After` included. The answer has a `message` for a person: to use a
+  browser they have signed in with before, or to wait.
+- **It is in the database,** so a restart forgets nothing, every process sees it, and other addresses push nobody's
+  count out. A count that nobody touched for 30 days goes when a new one is made. Without the database there is no
+  sign-in: 503. After a restored backup nobody is shut out.
+- Somebody's tries of their current password, when they change it, are a third count, under their own id: neither uses up
+  the other's.
+
+How many, and how long, are settings (*Passwords*).
 
 ## Sessions
 
@@ -857,8 +919,12 @@ limit (*App sessions*).
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
 - **An import ends all of somebody's too**, when it brings a new password or closes the account
   (*Import*): `by` is `system` and `why` is `import`, without a reason. So does making them an owner
-  again (*A locked-out owner*), as `owner_recover`. After a restore everybody's go with their tables, and
-  `instance.restored` is the only row (*Backup and restore*).
+  again (*A locked-out owner*), as `owner_recover`; a sign-in that completed on a database restored meanwhile, as
+  `restored`. After a restore everybody's go with their tables, and `instance.restored` is the only row (*Backup
+  and restore*).
+- **So does another password** (*Passwords*), without a reason: `why` is `password_change`, where the browser that asks is kept,
+  `password_temporary` or `password_new`. A sign-in with the old one that completes at that moment does not stay.
+  Then `by` is `system`.
 
 | Answer | When |
 |---|---|
@@ -866,6 +932,71 @@ limit (*App sessions*).
 | 400 `invalid_reason` | None, only spaces, more than 200 characters, or some that can't be seen |
 | 409 `use_account` | They end their own account's sessions; a platform owner may list their own. There is no page to sign out on yet |
 | 404 `unknown_user`, `unknown_session` | There is nobody with that id, or the person has no such session now. One of somebody else's gets the same answer |
+
+## Passwords
+
+**A new password** has at least 15 characters by default (12 at the least, as `password_min_length` is set), whoever chooses it and wherever: a first owner by their link, the
+platform's first owner, or somebody who changes theirs. Length is all that is asked: no digits or signs, and none expires. It is refused when
+
+- it has fewer characters than the setting, as people count them, or more than 128 (`password_too_short`, `password_too_long`),
+- it has a line break, which no browser's password field can type (`password_line_break`),
+- it is the address or what stands before its `@`, in any case (`password_is_email`),
+- it is on the public list of stolen passwords, [Have I Been Pwned](https://haveibeenpwned.com/Passwords) (`password_compromised`). The first five characters of its
+  SHA-1 are sent there, nothing else, and nothing of who asks. Without an answer in 3 seconds nothing is set: 503
+  `breach_check_unavailable`. A sign-in never asks.
+
+**Two formats of hash.** New ones are `scrypt$15$8$3$<salt>$<key>`: scrypt with N = 2^15, r = 8 and p = 3, which says how it
+was made. The ones from before are Better Auth's `<salt>:<key>`, a third of the work. Both are checked, in the same time. The next
+sign-in with the right password stores an old one anew; whoever never signs in keeps theirs. An older build
+can't check the new format, so it does not start on this database.
+
+**To change it,** `/v1/password`: the current one, and the new one twice. That browser stays signed in, with its apps and
+its end; every other browser and app is signed out, and the renewals of outside apps go. The app, or a bookmark, leads there: there
+is no account page yet. A wrong current password is 403 `wrong_current_password`, and counts (*Limits*).
+
+**A way back in for somebody else** is a platform owner's to give, and nobody else's: a password is for all of a person's orgs.
+
+- `POST /v1/users/:user/temporary-password` makes one of 20 random characters. It is in that answer and nowhere else: pass it on by a way
+  that you trust. It works for 3 days. All their sessions and renewals end, and their tries are
+  forgotten. **It opens one thing:** at a sign-in, the page that asks for another password. There is no session before that, and
+  at an invitation it is a wrong one. The new-password rule is not asked of it: nobody chose it, and nobody keeps it.
+- The page works once, for 15 minutes; another sign-in gives another. Then they sign in with what they chose. If the request that led
+  them to the sign-in is over by then (10 minutes), they start again at the app.
+- Once its time is over it is a wrong password, and whoever has it is no owner who can sign in (*Members*). Give another.
+- Somebody without a password gets their first that way, from an import for example (`first` in the audit row).
+- `POST /v1/users/:user/unlock` forgets their tries and changes nothing else.
+
+| Answer | When |
+|---|---|
+| 403 `platform_owner_required` | Before anything else, for an org's owner or admin too |
+| 400 `use_change_password` | For themselves |
+| 404 `unknown_user` | There is nobody with that id |
+| 403 `protected_user` | They are a platform owner: else any one of them could become any other. The way back for one is the owner's command `recover-owner` (*A locked-out owner*) |
+| 409 `user_banned` | Also when the ban has ended, as at sign-in |
+| 409 `external_sign_in` | The account only signs in elsewhere |
+
+What a page refuses, it says, and asks again. 409 `password_changed`: another change came first. 410: the page for a new one was used, is too
+old, or another temporary password was given since.
+
+**Settings,** at `/v1/settings`, for the next try or the next password:
+
+| Setting | Without one set | From, to |
+|---|---|---|
+| `password_min_length` | 15 | 12, 64 |
+| `password_breach_check` | `true` | `false` only for an installation that can't ask outside |
+| `temporary_password_seconds` | 3 days | 10 minutes, 7 days |
+| `signin_max_failures` | 10 | 3, 100 |
+| `signin_window_seconds` | 15 minutes | 1 minute, 1 day |
+| `signin_max_streak` | 100 | 10, 100 |
+| `signin_lock_seconds` | 1 day | 15 minutes, 7 days |
+
+An installation that can't ask outside makes its database first, without `STELLARC_AUTH_OWNER_EMAIL`. Then, as the tables' owner,
+`UPDATE auth_settings SET password_breach_check = false`, which no audit row says, and the migration again, with the owner.
+
+**What is recorded:** `password.change` and `password.new`, by the person about themselves, with how many `sessions` and `renewals` ended;
+`password.temporary`, by the platform owner, with those, `expires_at` and `first`; `password.unlock`, by them too; and
+`signin.lock`, by `anonymous` about `email:<tag>`, with the `failures` in a row and `until` when. None holds a password, a hash, a token or an
+address. The `session.end` comes before them. Second factors, and what a Gateway holds of its own, are untouched by all of this.
 
 ## App sessions
 
@@ -1055,7 +1186,7 @@ member. There is no mail yet: whoever makes the link passes it on.
 | A platform owner | The first owner of an org that has no owner who can sign in, never themselves. The roles are exactly `owner`. If they run the org as well, also what the line above says |
 
 **A first owner's link also makes the account**, when the address has none: the page asks for a
-name and a new password of 12 to 128 characters. Until invitations are mailed, that is the only
+name and a new password (*Passwords*; at least 15 characters unless set otherwise). Until invitations are mailed, that is the only
 invitation that can make an account; the owner's import is the other way in (*Import*). Anybody
 else needs an account already, and the page says so.
 
@@ -1099,7 +1230,7 @@ can sign in; elsewhere they need one made for them.
 | 409 `already_member` | Whoever has the address is a member. When accepting too |
 | 404 `unknown_invitation` | There is no such open one in that org |
 | 410, a page | The link was used, taken back or replaced, is over or none, or whoever made it may no longer. It says the same for all of these, and is not recorded |
-| 401, the page again | Another password than the account's, or no account. Recorded as `invitation.deny`, with the account or the tag, as at sign-in |
+| 401, the page again | Another password than the account's, a temporary one, or no account. Recorded as `invitation.deny`, with the account or the tag, as at sign-in |
 | 403 `sign_in_refused` | The account is banned, or was and nobody lifted it |
 | 429 | As at sign-in, and `capacity` for want of a turn (*Limits*) |
 
@@ -1148,7 +1279,7 @@ organizations may use them all (`53200`) and trouble other requests meanwhile: b
 | `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org. A person's never starts with `agent_`: that is a live agent's |
 | `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
-| `password` | Better Auth's own hash (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
+| `password` | A hash of this service's own (`scrypt$15$8$3$salt$key`), or Better Auth's (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
 | `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep. So on a later run: while the password here is still what an import wrote, it is taken away (`passwords_cleared`), the person is signed out, and a file must bring one |
 | `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
 | `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
@@ -1185,11 +1316,12 @@ than 2 seconds, or that two waits met. Nothing was written. Run it again.
   no audit row. When a file agrees with what is here but not with what an import wrote, the import lets
   that membership go (`members_released`, and `released` on its audit row): from then on no file changes its
   roles.
-- A password or a member's roles are replaced only while they are what an import wrote. Whatever was
+- A password or a member's roles are replaced only while they are what an import wrote. A sign-in that stored the
+  same password in the newer format (*Passwords*) has not changed it. Whatever was
   changed here stays, with the warning `password_kept` or `roles_kept`.
 - A password that the file drops (`password_dropped`) or no longer has (`password_gone`) is taken away
   while it is what an import wrote (`passwords_cleared`): the person is signed out and can't sign in until
-  a file brings one.
+  a file brings one, or a platform owner gives them a temporary one.
 - An account closed here that the file no longer calls `disabled` stays closed, with `still_closed`. A
   file that closes the person named with `--by`, or takes their password, says `closes_runner`. Closed, they
   can't sign in, and if they are the last platform owner who is not banned, no import can run after it. Without
@@ -1217,8 +1349,8 @@ seconds for 5,000 records with the database on the same machine, and half a minu
 
 1. Make a backup, and restore it somewhere once (*Backup and restore*, the rehearsal).
 2. Dry run and `--apply` on that copy. Read the warnings and `without_password`: that count is who can't sign
-   in here yet, by no way at all, because the file's password was dropped (`password_dropped`) or there was
-   none. Don't move before there is a way.
+   in here yet, because the file's password was dropped (`password_dropped`) or there was
+   none. Their way in is a temporary password, one person at a time (*Passwords*).
 3. `--apply` on the real one, early, **before anybody of the file is invited**: an invited person gets
    another id, and `link` can't change it. Grant what the new roles may do.
 4. Run a new export again whenever you like.
@@ -1417,6 +1549,8 @@ it when it sends its list.
 before it, if every new step is `old_code_ok`; otherwise restore the backup made
 before the upgrade. A build from before *Backup and restore* starts on it without opening it: whoever was signed out, banned or removed since is back, so check by hand what that section lists, or open it first with a build that has the command. There are no steps back. When there was no new step but the
 rights changed, the build before it says `wrong_rights`: run its own migration first.
+**The step `passwords` has no way back but the backup:** a build from before it can't check a hash in the new format, and
+everybody who has signed in since has one. Such a build refuses to start (`database_newer: passwords`).
 Open invitations stay in the database meanwhile. A build that doesn't know them doesn't
 answer their links, and they work again after the next upgrade, until their 7 days are over.
 Nor does it take any back when it deletes a role or removes a member: an open link would then
@@ -1469,8 +1603,8 @@ or REPLICATION. With `STELLARC_AUTH_OWNER_EMAIL` set, an email
 sign-in accepts (same rule, stored lowercased), the migrate bootstraps the
 first platform owner, and only the first: in one transaction under a bootstrap
 lock, the platform pin, the platform org if missing, a new user, a password
-credential hashed by Better Auth (read from stdin, 12 to 128 characters,
-never from the environment) and an `owner` membership recorded as
+credential (read from stdin, never from the environment, and held to the same rule as any
+new one, *Passwords*; when the address has an account already, it is not looked at) and an `owner` membership recorded as
 `owner.bootstrap`. When another org is pinned (`platform_org_pinned`) the whole
 migration is refused with nothing written. When the org already has an owner with
 another email (`platform_owner_exists`), had one and has none any more (`owner_recovery_required`),
@@ -1478,11 +1612,12 @@ or the email is an existing user
 (`user_exists`), nothing of the bootstrap is written, but the migration's steps and
 rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role adds people and passwords, for first owners who accept an
-invitation, and cannot change or delete any: not `role`, `banned` or a password that is there. So
+invitation, and changes passwords (`password` and `updatedAt` of `account`, no other column). It cannot change
+`role` or `banned`, nor whose a password is, nor delete either. So
 whoever takes over this service or its database login can make an account and make it an owner,
-or give a password to somebody who has none. They can't replace a password, nor add a second one
-beside it: the index `account_one_password` allows one per person, and nothing starts without it.
-That is the price of letting a new person in without the owner's login.
+or give anybody another password: the SQL role is no protection against that, the audit trail
+is. They can't add a second password beside one: the index `account_one_password` allows one per person, and nothing starts without it.
+That is the price of letting people in, and change their passwords, without the owner's login.
 
 Stop every issuer for every owner migration: it locks tables that requests read, and
 in another order than some of them do, so either could be aborted. Then start the new
@@ -1512,7 +1647,7 @@ bun src/recover-owner.ts --instance inst_... --by "Your name" --reason "Lost pho
 ```
 
 `--instance` is the id that `bun src/instance-command.ts status` or an app's settings say. It is there so that the
-command can't hit the wrong database. The password, 12 to 128 characters, comes on stdin and is printed nowhere.
+command can't hit the wrong database. The password, under the rule of *Passwords* (15 to 128 characters by default), comes on stdin and is printed nowhere.
 `--show` says what would change, asks for no password, and changes nothing.
 
 All in one transaction, for the person with that address, or a new one:
@@ -1523,17 +1658,16 @@ All in one transaction, for the person with that address, or a new one:
 - they are an `owner` of the platform's organization, and keep the other roles they hold there.
 
 It prints how many other owners there are and leaves them alone. It is recorded as `owner.recover`, with your name
-as you gave it, and the reason beside the row (*Audit trail*). A sign-in with the old password that completes in the
-same moment can stay (*Sessions*): look at the list once more if somebody else knew it.
+as you gave it, and the reason beside the row (*Audit trail*). A sign-in with the old password that was in flight
+at that moment is refused (409): the hash is read again before its cookie goes out (*Passwords*).
 
-**What it does not undo yet**, because it is not built: lost second factors (slice 10), a throttled sign-in (09-1; it
-is in memory, a restart ends it), a forced change of this password (09-4), password sign-in that was switched off
+**What it does not undo yet**, because it is not built: lost second factors (slice 10), password sign-in that was switched off
 (08-6), the record of a second owner's consent (25-2) and a mail to the other owners (25-4). Nothing erases a person yet
 (02-4); once something does, this command must not bring an erased one back.
 
 | Answer | When |
 |---|---|
-| `wrong_instance` | Another database than you meant. Nothing else of it was read |
+| `wrong_instance` | Another database than you meant. Of its settings nothing was read before this, and nothing written |
 | `owner_login_required` | The login does not own the tables, as the service's own |
 | `This database belongs to ...`, `database_restored` | As for a migration (*Running*) |
 | `platform_org_pinned` | `STELLARC_AUTH_PLATFORM_ORG` is not the platform's organization |
@@ -1648,12 +1782,11 @@ which goes on meanwhile. The copy holds everything the real one does: nobody els
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
 suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
-apps, a link that makes an account for a new person who is no org's first owner, a forgotten password without
-the owner's login, MFA and passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
-outside sign-ins, passwords of another format than Better Auth's, and a program that writes the file from Kaneo's or
+apps, a link that makes an account for a new person who is no org's first owner, a mail for a forgotten password, MFA and
+passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
+outside sign-ins, passwords of another format than the two of *Passwords*, and a program that writes the file from Kaneo's or
 another provider's data. Also making a stolen copy of the database and its secret useless (a new version of the
-inner secret), a signing key that turns over by itself, token revocation and introspection
-endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
+inner secret), token revocation and introspection endpoints, per-IP limits on sign-in, and client-IP detection
 behind a proxy.
 
 ## What the gateway needs (S2)

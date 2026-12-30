@@ -15,8 +15,21 @@ import { ownerWithLocks } from "./orgs";
 /** Why sessions end, in the audit row as `why`. Never renamed or reused:
  * - `platform_owner`: a platform owner ended them, at the routes below.
  * - `import`: a file brought a new password, or closed the account (`imports.ts`).
- * - `owner_recover`: they were made a platform owner again (`recover-owner.ts`). */
-type Why = "platform_owner" | "import" | "owner_recover";
+ * - `owner_recover`: they were made a platform owner again (`recover-owner.ts`).
+ * - `restored`: their sign-in completed on a database that was restored meanwhile
+ *   (`sign-in.ts`).
+ * - `password_change`: they changed their own password (`passwords.ts`), or it was changed
+ *   while somebody signed in with the one before (`sign-in.ts`).
+ * - `password_temporary`: a platform owner gave them a temporary one (`password-admin.ts`).
+ * - `password_new`: they chose another one in its place (`passwords.ts`). */
+type Why =
+	| "platform_owner"
+	| "import"
+	| "owner_recover"
+	| "restored"
+	| "password_change"
+	| "password_temporary"
+	| "password_new";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {
@@ -101,8 +114,8 @@ export const listSessions = Effect.fnUntraced(function* (
  * What hangs on a session goes with it (`ON DELETE CASCADE`). `renewals` takes the
  * refresh tokens of outside apps too. They outlive an ordinary sign-out (ADR 0021
  * §6), so only these pass it: ending all of somebody's sessions by a platform owner,
- * "sign out everywhere else", deactivating or deleting a person, and a password or
- * second factor that somebody else resets. Never the end of one session.
+ * another password, whoever sets it, "sign out everywhere else", deactivating or deleting
+ * a person, and a second factor that somebody else resets. Never the end of one session.
  *
  * **Not closed yet.** The provider renews a refresh token in statements of its own, and a
  * renewal that is under way for a session that is gone or expired can leave its new row

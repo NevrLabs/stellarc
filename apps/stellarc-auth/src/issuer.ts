@@ -8,6 +8,7 @@ import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
 import { type Area, Refused } from "./area";
 import { getJwks, JWKS } from "./keys";
 import type { OrgPermissions } from "./orgs";
+import { hashPassword, verifyHash } from "./password-rule";
 import type { Secrets } from "./secrets";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
@@ -48,7 +49,7 @@ export const area: Area = {
 
 /** User-delegated scopes first, then the one machine scope. */
 export const SCOPES = ["openid", "profile", "email", "apps:register"] as const;
-const COOKIES = "__Host-stellarc-auth";
+export const COOKIES = "__Host-stellarc-auth";
 export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
 /** No longer access token is issued. Who reads a person's refuses a longer one:
@@ -100,8 +101,14 @@ export function stellarcIssuer(config: {
 		userId: string,
 		audience: string,
 	) => Promise<OrgPermissions[]>;
-	/** How long the session being created lasts. Using it never extends it. */
-	sessionSeconds?: () => Promise<number>;
+	/** How long the session being created lasts, or null when there is to be none. Using it
+	 * never extends it. */
+	/** Test seam: runs where Better Auth writes the session of a sign-in. */
+	sessionCreating?: () => Promise<void>;
+	newSession?: (session: {
+		userId: string;
+		token: string;
+	}) => Promise<number | null>;
 	/** Which installation this is: `id` as it was at the start, `current` as the
 	 * database has it now. Without it no access token is made or accepted: the
 	 * owner's commands need none. */
@@ -130,7 +137,11 @@ export function stellarcIssuer(config: {
 		database: config.database,
 		// Sign-in only, through `/v1/sign-in`. Users come from the owner
 		// bootstrap and from invitations; sign-up is refused here as well as by the allowlist.
-		emailAndPassword: { enabled: true, disableSignUp: true },
+		emailAndPassword: {
+			enabled: true,
+			disableSignUp: true,
+			password: { hash: hashPassword, verify: verifyHash },
+		},
 		account: { accountLinking: { enabled: false } },
 		session: {
 			expiresIn: DEFAULTS.session,
@@ -141,8 +152,15 @@ export function stellarcIssuer(config: {
 			session: {
 				create: {
 					before: async (session) => {
-						const seconds =
-							(await config.sessionSeconds?.()) ?? DEFAULTS.session;
+						await config.sessionCreating?.();
+						const seconds = config.newSession
+							? await config.newSession({
+									userId: session.userId,
+									token: session.token,
+								})
+							: DEFAULTS.session;
+						// Better Auth then makes none, and answers 401.
+						if (seconds === null) return false;
 						return {
 							data: {
 								...session,

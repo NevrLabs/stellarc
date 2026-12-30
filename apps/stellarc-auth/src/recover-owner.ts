@@ -5,7 +5,13 @@ import { Refused, roles, typedReason } from "./area";
 import { audit } from "./audit";
 import { type Sql, transaction } from "./db";
 import { assertInstance } from "./instance";
-import { lockOwners, makeOwner, ownerIssuer, ownerLogin } from "./migrate";
+import {
+	lockOwners,
+	makeOwner,
+	ownerIssuer,
+	ownerLogin,
+	ownerPasswordRule,
+} from "./migrate";
 import { assertMigrated } from "./migrations";
 import { lockOrg } from "./orgs";
 import {
@@ -18,7 +24,7 @@ import {
 import { OWNER } from "./roles";
 import { loadSecrets } from "./secrets";
 import { endSessions } from "./sessions";
-import { signInEmail } from "./sign-in";
+import { emailTag, signInEmail } from "./sign-in";
 
 /** Refuses another database than the one that is meant, before anything else is read. */
 const assertMeant = Effect.fnUntraced(function* (
@@ -135,6 +141,16 @@ export async function recoverOwner({
 	});
 	await assertOwnerLogin(sql);
 	await assertMigrated(sql);
+	// Right database first, then the rule: a wrong one is said as that, not as
+	// a password the list refuses.
+	await transaction(
+		sql,
+		Effect.gen(function* () {
+			yield* assertMeant(sql, instance, origin);
+		}),
+	);
+	// The password typed here is a new one, whoever it is for: the rule holds.
+	await ownerPasswordRule(sql, owner.email, password);
 	return transaction(
 		sql,
 		Effect.gen(function* () {
@@ -151,7 +167,11 @@ export async function recoverOwner({
 				sql,
 				org,
 				owner,
-				person && { ...person, held },
+				person && {
+					...person,
+					held,
+					tag: `email:${emailTag(secrets, owner.email)}`,
+				},
 			);
 			// A check holds the recovery here, between the password and the end of
 			// the sessions, to see a sign-in wait.

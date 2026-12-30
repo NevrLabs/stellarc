@@ -5,11 +5,13 @@ import { Effect } from "effect";
 import { Pool } from "pg";
 import { ORG, Refused, roles } from "./area";
 import { audit } from "./audit";
-import { openDatabase, type Sql, transaction } from "./db";
+import { openDatabase, run, type Sql, transaction } from "./db";
 import { checkOrigin, createInstance } from "./instance";
-import { addMember, addPassword, addPerson } from "./invitations";
+import { addMember, addPerson } from "./invitations";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
+import { checkNewPassword, DEFAULT_RULE, passwordAlert } from "./password-rule";
+import { setPassword } from "./password-store";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { OWNER } from "./roles";
@@ -21,12 +23,13 @@ import {
 	type Secrets,
 	secretsOf,
 } from "./secrets";
-import { badPassword, signInEmail } from "./sign-in";
+import { settings } from "./settings";
+import { signInEmail } from "./sign-in";
+import { forgetTries } from "./signin-throttle";
 
 /** What every store that files something under an org's id accepts. Every org that
  * is made from now on has such an id, but for one that an import gives its old id. */
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
 type Database = { origin: string; database: Pool };
 /** The issuer for the owner's commands: it makes keys and hashes, and no token.
  * Any secrets will do for a hash: none is in it. For a key, the database's. */
@@ -71,6 +74,20 @@ export async function libraryPlan(config: Database) {
 	};
 }
 
+/** What a table or a column that a step has yet to make would say. */
+const orElse =
+	<T>(fallback: T) =>
+	(error: { code?: string }) => {
+		if (error?.code === "42P01" || error?.code === "42703") return fallback;
+		throw error;
+	};
+const isHere = (sql: Sql, email: string) =>
+	run(sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`).then(
+		(found) => found.length > 0,
+		orElse(false),
+	);
+const ruleOf = (sql: Sql) => run(settings(sql)).catch(orElse(DEFAULT_RULE));
+
 /** Owner-only. In one transaction: runs the missing steps, gives the database
  * its id, address and secret or refuses others than it has, leaves the runtime
  * role the rights that the areas list and nobody else any, and records it. Then
@@ -111,6 +128,9 @@ export async function migrateAuth(config: {
 		]),
 	});
 	const owner = config.owner && (await ownerLogin(forHash, config.owner));
+	// Not of somebody who is here: their password stays as it is, whatever is typed.
+	if (owner && !(await isHere(sql, owner.email)))
+		await ownerPasswordRule(sql, owner.email, config.owner?.password ?? "");
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
@@ -210,10 +230,25 @@ export async function ownerLogin(
 	const email = signInEmail(owner.email);
 	if (!email)
 		throw new Error("STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts");
-	const wrong = badPassword(owner.password);
-	if (wrong) throw new Error(`The owner password ${wrong}`);
 	const { password } = await issuer.auth.$context;
 	return { email, hash: await password.hash(owner.password) };
+}
+
+/** The rule for a password typed by whoever runs the command. Nothing is read
+ * after the caller knows it has the right database. The bootstrap looks the person up
+ * before its locks, to leave whoever is here their password; its transaction then
+ * refuses an existing person rather than replacing them. */
+export async function ownerPasswordRule(
+	sql: Sql,
+	email: string,
+	password: string,
+) {
+	await checkNewPassword(password, email, await ruleOf(sql)).catch(
+		(error: unknown) => {
+			const said = error instanceof Refused && passwordAlert(error);
+			throw said ? new Error(`The owner's password: ${said}`) : error;
+		},
+	);
 }
 
 /** Held by whoever makes a platform owner from outside: one at a time. */
@@ -228,7 +263,7 @@ export const makeOwner = Effect.fnUntraced(function* (
 	sql: Sql,
 	org: string,
 	{ email, hash }: { email: string; hash: string },
-	here?: { id: string; held?: readonly string[] },
+	here?: { id: string; held?: readonly string[]; tag: string },
 ) {
 	yield* sql`
 		INSERT INTO organization(id, name, slug, "createdAt")
@@ -239,15 +274,19 @@ export const makeOwner = Effect.fnUntraced(function* (
 	// Also when somebody else makes one just now.
 	if (!user) throw new Refused(409, "user_exists");
 	if (here) {
+		// The password's row first, as whoever signs in or changes a password takes
+		// them (lock rule 3): the other way round deadlocked with a sign-in of
+		// theirs that came in between. Through the one setter: a temporary
+		// password, a page token and a forced change from before are no more, and
+		// the next import takes this for what was changed here. Their tries are
+		// gone too: the lock they may have been under is not carried over.
+		yield* setPassword(sql, user, hash);
+		yield* forgetTries(sql, [`user:${user}`, here.tag]);
 		// Held to the end: a sign-in that read the old password waits here for
 		// the key its session row needs, so that `endSessions` after this sees
 		// that session, or the re-read of the hash after the sign-in (09-3) the
 		// new one. Without it one sign-in in four got through.
 		yield* sql`SELECT 1 FROM "user" WHERE id = ${user} FOR UPDATE`;
-		const [set] = yield* sql`
-			UPDATE account SET password = ${hash}, "updatedAt" = now()
-			WHERE "userId" = ${user} AND "providerId" = 'credential' RETURNING 1`;
-		if (!set) yield* addPassword(sql, user, hash);
 		// The address as sign-in looks for it: one stored with capitals could be
 		// made an owner, and never sign in.
 		yield* sql`

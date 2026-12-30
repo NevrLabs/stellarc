@@ -42,6 +42,12 @@ const different: Record<string, string> = {
 		"whoever has the link opens it, from a mail or a chat, and it changes nothing",
 	"POST /v1/invitation":
 		"whoever has the link need not be signed in; as POST /v1/sign-in",
+	"GET /v1/password":
+		"a form with nothing about anybody in it, so a link from anywhere may lead there",
+	"POST /v1/password":
+		"a person's own, and a form: `passwords-check.ts` says who may and in what order",
+	"POST /v1/password/new":
+		"whoever has the page need not be signed in; as POST /v1/sign-in",
 };
 /** Routes that are not a platform owner's alone, and what someone who has no part
  * in the org is told. */
@@ -71,6 +77,8 @@ const withoutBody = [
 	"DELETE /v1/orgs/:org/members/:user",
 	"DELETE /v1/orgs/:org/invitations/:hash",
 	"POST /v1/orgs/:org/leave",
+	"POST /v1/users/:user/temporary-password",
+	"POST /v1/users/:user/unlock",
 ];
 /** A request to each route by which a person changes something, that does change
  * it. A new one is missing here, and that fails the check. */
@@ -104,6 +112,8 @@ const changes: Record<
 		body: { reason: "a lost laptop" },
 	},
 	"POST /v1/users/:user/sessions/end": { body: { reason: "a lost laptop" } },
+	"POST /v1/users/:user/temporary-password": {},
+	"POST /v1/users/:user/unlock": {},
 };
 /** Where a platform owner asks for it, when not in acme: they give a first owner
  * only to an org that has none. */
@@ -382,7 +392,8 @@ await check(async () => {
 	await scenario("every-route-refuses-a-name-it-does-not-know", async () => {
 		const before = await newest();
 		for (const route of [...people, ...machines]) {
-			if (withoutBody.includes(nameOf(route))) continue;
+			if (withoutBody.includes(nameOf(route)) || nameOf(route) in different)
+				continue;
 			const reads = route.method === "GET";
 			const person = route.caller === "person";
 			// Only who runs an org may ask for these, and nobody runs one that is not
@@ -490,6 +501,12 @@ await check(async () => {
 	// again, by the lock that a demotion takes too.
 	await setRoleGrants("owner-user", "acme", "spare", []);
 	let spare = 0;
+	const manages = people.filter((route) => !(nameOf(route) in different));
+	/** The tries that were counted too: one of the changes lets go of them. */
+	const state = async () => [
+		await everything(),
+		await owner`SELECT subject, device FROM auth_signin_throttle`,
+	];
 	const change = async (route: Route, org = there.org) => {
 		const { names = {}, body = route.method === "GET" ? undefined : {} } =
 			changes[nameOf(route)] ?? {};
@@ -507,6 +524,9 @@ await check(async () => {
 		const session = route.path.startsWith("/v1/users/:user/sessions")
 			? (await who(there.user)).sid
 			: "";
+		if (route.path === "/v1/users/:user/unlock")
+			await owner`
+				INSERT INTO auth_signin_throttle VALUES (${`user:${there.user}`}, 'signed-in', 1, now(), 1, now())`;
 		const path = route.path.replace(
 			/:([a-z]+)/g,
 			(_, name) =>
@@ -526,7 +546,7 @@ await check(async () => {
 	// connections comes before that.
 	await scenario("every-persons-route-waits-for-its-turn", async () => {
 		const asks = await Promise.all(
-			people.map(async (route) => ({
+			manages.map(async (route) => ({
 				name: nameOf(route),
 				ask: await change(route),
 				by: nameOf(route) in orgsOwn ? carolCookie : ownerCookie,
@@ -579,7 +599,7 @@ await check(async () => {
 	await scenario(
 		"who-may-no-more-while-they-wait-changes-nothing",
 		async () => {
-			const changing = people.filter(
+			const changing = manages.filter(
 				(route) =>
 					route.method !== "GET" && !changesNothing.includes(nameOf(route)),
 			);
@@ -617,7 +637,7 @@ await check(async () => {
 					// Any member may leave.
 					...(reason === "not_a_member" ? {} : { demoted: removed }),
 				};
-				const before = await everything();
+				const before = await state();
 				// Whoever changes an org waits for its own lock too.
 				const locks = new Set([
 					org,
@@ -634,11 +654,11 @@ await check(async () => {
 							`${how} while waiting for ${held}`,
 						);
 					});
-				assert.deepEqual(await everything(), before, nameOf(route));
+				assert.deepEqual(await state(), before, nameOf(route));
 				// The control: asked by someone who still may, it does change things.
 				const answer = await ask(await cookie(person));
 				assert.ok(answer.ok, `${nameOf(route)}: ${await answer.text()}`);
-				assert.notDeepEqual(await everything(), before, nameOf(route));
+				assert.notDeepEqual(await state(), before, nameOf(route));
 			}
 		},
 		60_000,

@@ -312,12 +312,14 @@ password is 401 with the page again, a missing or unverifiable signed request
 `auth_audit` as `signin.deny`, with the account or a keyed hash of the
 address, never the address: one row for each wrong password for an account, and for the rest a
 repeat within a minute is counted in a later row. Every session that is made has its `signin.ok`
-in the same transaction. Before the password hash, at most 4
-sign-ins run at once and each email has 10 attempts per sliding 15 minutes
-(10,000 emails remembered, per process): 429 with `Retry-After` beyond
-either. Password hashing runs in the request, outside any transaction.
-Better Auth's rate limits are switched off; per-IP and
-cross-process limits stay open (*Open*: abuse controls).
+in the same transaction. Before the password hash, at most 3
+passwords are hashed at once in each issuer process (a fourth would take the last thread that signatures are checked in), and the try is counted in the database: 10 in 15 minutes for
+each browser that has signed in as that address before, and 10 for all others together: a new browser shares
+that second allowance, so it is the owner's own that a stranger can't use up. They are shut
+out for a day after 100 wrong ones in a row. So a stranger can't keep the owner of an address
+out, and a restart or a second process forgets nothing: 429 with `Retry-After` beyond
+either. A browser is known by a signed cookie, which opens nothing. The numbers are settings. Password hashing runs in the request, outside any transaction.
+Better Auth's rate limits are switched off; per-IP limits stay open (*Open*: abuse controls).
 
 ### 11. The Gateway as the first relying party
 
@@ -506,8 +508,8 @@ Each item ends with what it blocks or gates.
   is still the operator's to approve. Passkeys later. **Blocks nothing yet.**
 - **Bootstrap, the rest.** Built: the owner migrate CLI creates the first
   owner only, in one locked transaction: the pin, the platform org if
-  missing, a new user with a password credential through Better Auth's
-  hashing path (password on stdin), and its `owner` membership, audited as
+  missing, a new user with a password credential, held to the rule for any new
+  password (password on stdin), and its `owner` membership, audited as
   `owner.bootstrap`. All configuration is validated before any table is
   created: the runtime role must exist, not be `public` or a `pg_` role, and
   be privileged neither itself nor through nested membership (superuser,
@@ -522,7 +524,8 @@ Each item ends with what it blocks or gates.
   ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and still change or delete none. An account for anybody else comes
+  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column, and still delete
+  none. An account for anybody else comes
   from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
   comes from the fixture and store calls; the client secret must go to the
@@ -651,7 +654,8 @@ Each item ends with what it blocks or gates.
 - **Migration of existing users** ([#15][t1]) and of the
   Gateway's Zitadel binding, including what happens to existing `local`
   principals. Built: an import of people, orgs, role names and Better Auth's own
-  password hashes from a file ([README][auth-readme], *Import*). Open: writing that
+  password hashes from a file ([README][auth-readme], *Import*); who has none that can be checked gets a
+  temporary one from a platform owner. Open: writing that
   file from the server's own data, and passwords of another format. Sessions are never
   carried over: everybody signs in again. **Blocks step 6.**
 - **Federated sign-in.** Upstream identity providers as connections at the
@@ -681,9 +685,11 @@ Each item ends with what it blocks or gates.
   it. **Gate: running Stellarc Auth on Workers.**
 - **Account recovery.** Built for a platform owner: whoever has the database
   owner's login makes one named person an owner who can sign in
-  ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*).
-  There is no way over the network, on purpose, and the migration makes the first
-  owner only. Open: everybody else's forgotten password. **Gate: public rollout.** MFA and passkeys are
+  ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);
+  and a platform owner gives somebody a temporary password, which only opens the page
+  that asks for another ([README][auth-readme], *Passwords*). There is no way over the
+  network for the first, on purpose, and the migration makes the first owner only.
+  Open: everybody else's forgotten password. **Gate: public rollout.** MFA and passkeys are
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and

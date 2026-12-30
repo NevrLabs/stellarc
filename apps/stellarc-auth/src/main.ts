@@ -24,7 +24,8 @@ import { places } from "./places";
 import { refusals } from "./refusals";
 import { assertNoStrangers, assertRights } from "./rights";
 import { loadSecrets, outerSecret } from "./secrets";
-import { passwordTries, sessionSeconds } from "./sign-in";
+import { newSession } from "./sign-in";
+import { passwordTries } from "./signin-throttle";
 
 const BODY_LIMIT = 64 * 1024;
 const BODY_MILLIS = 10_000;
@@ -196,6 +197,7 @@ export async function stellarcAuthApp(
 		afterEligibilityRead,
 	}: {
 		plugins?: BetterAuthPlugin[];
+		/** Test seam: runs where Better Auth writes the session of a sign-in. */
 		/** Test seam: runs in decide() between eligibility and permissions. */
 		afterEligibilityRead?: () => Promise<void>;
 	} = {},
@@ -266,7 +268,7 @@ export async function stellarcAuthApp(
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
-			sessionSeconds: () => sessionSeconds(apps),
+			newSession: (session) => newSession(sql, apps, session),
 			instance: { id: instance, current: () => signingInstance(pool) },
 			plugins,
 		});
@@ -280,7 +282,7 @@ export async function stellarcAuthApp(
 			sql,
 			issuer,
 			apps,
-			passwords: passwordTries(),
+			passwords: passwordTries(sql),
 			send,
 			userToken,
 			afterEligibilityRead,

@@ -202,10 +202,12 @@ export const hasOwner = Effect.fnUntraced(function* (
 		SELECT DISTINCT m.role, u.banned FROM member m JOIN "user" u ON u.id = m."userId"
 		WHERE m."organizationId" = ${org} AND m."userId" <> ${beside} AND m.role LIKE '%owner%'
 			AND EXISTS (SELECT 1 FROM account a WHERE a."userId" = u.id AND a."providerId" = 'credential'
-				AND a."accountId" = u.id AND a.password IS NOT NULL)`;
+				AND a."accountId" = u.id AND a.password IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM auth_password_state s WHERE s.user_id = u.id AND s.must_change
+				AND s.temporary_until <= clock_timestamp())`;
 	return owners.some(
-		// Nor one without a password, or whose ban has ended: they can't sign in until it is lifted
-		// (`sign-in.ts`).
+		// Nor one without a password, whose temporary one ran out, or whose ban has ended: they
+		// can't sign in until it is lifted (`sign-in.ts`).
 		({ role, banned }) => roles(role).includes("owner") && !banned,
 	);
 });

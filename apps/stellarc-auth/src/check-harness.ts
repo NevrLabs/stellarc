@@ -11,6 +11,7 @@ import { z } from "zod";
 import { authApps } from "./apps";
 import { Refused, type Who } from "./area";
 import { areas } from "./areas";
+import { standInArgs, standInEnv } from "./breach-fixture";
 import { managed, openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
 import { stellarcIssuer } from "./issuer";
@@ -131,6 +132,8 @@ const handOut = (kind: Kept, value: unknown) => {
 const FIELDS: Record<string, Kept> = {
 	email: "email",
 	password: "password",
+	confirm: "password",
+	current: "password",
 	client_secret: "secret",
 	access_token: "token",
 	id_token: "token",
@@ -298,6 +301,8 @@ export async function auditFaults(db = owner) {
 		handOut("password", row.hash);
 	for (const row of await db`SELECT token FROM session`)
 		handOut("cookie", row.token);
+	for (const row of await db`SELECT token_hash AS hash FROM auth_password_token`)
+		handOut("token", row.hash);
 	for (const row of await db`SELECT "clientSecret" AS hash FROM "oauthClient"`)
 		handOut("secret", row.hash);
 	for (const row of await db`SELECT key_hash AS hash FROM auth_app_session`)
@@ -648,8 +653,20 @@ export async function ownerCommand(
 	stdin = "",
 ) {
 	const child = Bun.spawn(
-		[process.execPath, "--no-env-file", `${import.meta.dir}/${file}`, ...args],
-		{ env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" },
+		// Nobody here asks the real list of stolen passwords.
+		[
+			process.execPath,
+			"--no-env-file",
+			...standInArgs,
+			`${import.meta.dir}/${file}`,
+			...args,
+		],
+		{
+			env: { ...standInEnv, ...env },
+			stdin: new Blob([stdin]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
 	);
 	const [code, out, err] = await Promise.all([
 		child.exited,
@@ -816,13 +833,13 @@ export const orgLock =
 	(org: string): Hold =>
 	(tx) =>
 		tx`SELECT pg_advisory_xact_lock(hashtextextended(${`stellarc-auth:org:${org}`}, 0))`;
-/** All that is in the database, but for who is signed in and the audit trail: to
- * say that nothing was changed. */
+/** All that is in the database, but for who is signed in, the tries of a password and the
+ * audit trail: to say that nothing was changed. */
 export async function everything() {
 	const found: Record<string, unknown> = {};
 	for (const { name } of await owner`
 		SELECT oid::regclass::text AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
-			AND relname NOT IN ('session', 'auth_audit', 'auth_audit_head') ORDER BY 1`)
+			AND relname NOT IN ('session', 'auth_signin_throttle', 'auth_audit', 'auth_audit_head') ORDER BY 1`)
 		found[name] = (
 			await owner`SELECT to_jsonb(t) AS row FROM ${owner.unsafe(name)} t ORDER BY 1`
 		).map(({ row }) => row);

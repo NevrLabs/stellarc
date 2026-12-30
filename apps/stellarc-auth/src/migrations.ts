@@ -19,6 +19,7 @@ import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
 };
 import members from "../migrations/members.sql" with { type: "text" };
+import passwords from "../migrations/passwords.sql" with { type: "text" };
 import roles from "../migrations/roles.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
@@ -68,6 +69,8 @@ export const steps: readonly Step[] = [
 	// build makes a key (`rotate`, `replace`, a restore): it can't read that one, and
 	// does not start.
 	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
+	// An older build can't check a hash in the new format, which whoever signs in gets.
+	{ id: "passwords", old_code_ok: false, sql: passwords },
 ];
 
 const checksum = (step: Step) =>
