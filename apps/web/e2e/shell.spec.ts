@@ -713,6 +713,25 @@ test("sessions: settle, snooze, wake, and a message brings one back", async ({
 	await expect(bar.getByRole("button", { name: "Settle" })).toHaveCount(0);
 });
 
+test("sessions: a tap on the end of a row opens it, and settles nothing", async ({
+	browser,
+}) => {
+	const context = await browser.newContext({ hasTouch: true, isMobile: true });
+	const page = await context.newPage();
+	await page.goto("/");
+	await hydrated(page);
+	const row = page.locator('.srow[data-item="s-419"]');
+	const box = await row.boundingBox();
+	if (!box) throw new Error("no row");
+	// Where the Settle button is for a mouse.
+	await page.touchscreen.tap(box.x + box.width - 14, box.y + 14);
+	await expect(page).toHaveURL(/item=s-419/);
+	await expect(
+		page.locator("main .toolbar").getByRole("button", { name: "Settle" }),
+	).toBeVisible();
+	await context.close();
+});
+
 test("session views: switch, customize by keyboard and by dragging, keep", async ({
 	page,
 }) => {

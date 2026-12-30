@@ -38,8 +38,9 @@ the package it lands in. No CLA beyond that.
 
 ## Provenance
 
-The new app and server are our own. Two older parts still contain code from Kaneo
-(MIT) until they are deleted: `packages/kaneo-legacy` and `apps/stellarc-ui`. The
-workbench takes code from T3 Code (MIT). Copied code keeps its original copyright
+The new app and server are our own. The older parts still contain code from Kaneo
+(MIT) until they are deleted: `packages/kaneo-legacy`, `packages/kaneo-email`,
+`packages/contracts/src/legacy`, `apps/stellarc-ui` and `i18n`. The workbench takes
+code from T3 Code (MIT). Copied code keeps its original copyright
 and license notice, whatever license the package around it has.
 [`CREDITS.md`](./CREDITS.md) lists what came from where and holds the notices.

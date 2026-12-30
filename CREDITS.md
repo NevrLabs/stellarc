@@ -52,8 +52,9 @@ SOFTWARE.
 
 ### Kaneo
 
-`packages/kaneo-legacy` and `apps/stellarc-ui` still contain Kaneo code until
-they are deleted. This notice goes with them.
+`packages/kaneo-legacy`, `packages/kaneo-email`, `packages/contracts/src/legacy`,
+`apps/stellarc-ui` and `i18n` still contain Kaneo code until they are deleted. This
+notice goes with them.
 
 MIT License
 
