@@ -130,7 +130,10 @@ const ownersOrg: Record<string, string> = {
 /** What each route of an app takes, so that nothing but the app itself can be wrong. */
 const asked: Record<string, (held: Held) => unknown> = {
 	"GET /v1/apps/:app/manifest": () => undefined,
-	"PUT /v1/apps/:app/manifest": () => ({ permissions: ["gateway:llm:stream"] }),
+	// The list that it has, so that this changes nothing.
+	"PUT /v1/apps/:app/manifest": () => ({
+		permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+	}),
 	"POST /v1/decisions/authorization": ({ token }) => ({ token, org: "acme" }),
 	"POST /v1/decisions/orgs": ({ session }) => ({ session }),
 	"POST /v1/sessions": ({ token }) => ({ token }),

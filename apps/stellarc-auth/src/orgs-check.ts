@@ -171,7 +171,7 @@ await check(async () => {
 	);
 	await refused(
 		apps.registerManifest("not-a-client", { permissions: [] }, "*"),
-		403,
+		401,
 	);
 	await refused(
 		setCeiling("owner-user", "no-such-org", { permissions: [] }),

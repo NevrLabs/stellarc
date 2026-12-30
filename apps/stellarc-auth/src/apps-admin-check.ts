@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {
 	aKeyFromBefore,
-	as,
 	authorize,
 	badNames,
 	basic,
@@ -787,7 +786,7 @@ await check(async () => {
 		"no https": "http://kernel.test/cb",
 		"another scheme": "com.example.app:/cb",
 		"a user": "https://user@kernel.test/cb",
-		"a password": "https://user:pw@kernel.test/cb",
+		"a password alone": "https://:pw@kernel.test/cb",
 		"a fragment": "https://kernel.test/cb#x",
 		"an empty fragment": "https://kernel.test/cb#",
 		"a space before": " https://kernel.test/cb",
@@ -901,6 +900,8 @@ await check(async () => {
 			const named = await add({
 				app: "named",
 				audience: "https://named.test",
+				// As without any.
+				redirects: null,
 				name: "A named one",
 			});
 			assert.equal((named as Client & { name: string }).name, "A named one");

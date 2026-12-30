@@ -298,7 +298,7 @@ const appStore = (
 			app,
 			audience: asked,
 			name,
-			redirects: list = [],
+			redirects: list,
 		} = known(body, ["app", "audience", "name", "redirects"]);
 		if (typeof app !== "string" || !APP_ID.test(app))
 			throw new Refused(400, "invalid_app_id");
@@ -313,7 +313,7 @@ const appStore = (
 			app,
 			target,
 			name: name === undefined ? null : displayName(name),
-			redirectUris: redirects(list, issuerHost),
+			redirectUris: redirects(list ?? [], issuerHost),
 		};
 	}
 	/** Each app's stored secret hash, by client id, as last read. */

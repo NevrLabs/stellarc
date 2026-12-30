@@ -98,7 +98,7 @@ What has to be secret in the database, or compared with something secret, goes t
 | Versions | What is replaced whole is read with an `etag`, an opaque string, and changed with `If-Match: "<etag>"`, or `*` for whatever is there. What a `PUT` makes is made with `If-None-Match: *` (201). Neither is 428 `precondition_required`, both or anything else in the second 400 `invalid_precondition`, another version or making what is there 412 `precondition_failed`. `precondition()` reads them with the input; `compare` the tag with what is read after the lock. An app's list of permissions has a number as its version and looks at `If-Match` only (*An app's list*). A change that changes nothing is 200 and writes no audit row |
 | Give and take | What several people change bit by bit, as a member's roles, takes `{ add?, remove? }` and no `If-Match`: two who change different ones at once both get what they asked, and neither undoes the other. The answer has what there was (`previous`) and is now |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
-| An app's route | The app, that the path is its own, and its scope come before the body |
+| An app's route | The app, that the path is its own, and its scope come before the body. The transaction of its answer asks `callingApp` first: the app may be off by then, or have another client |
 
 `src/routes-check.ts` walks over every route in `areas`, so a new one is in it
 without a line: `Origin`, `Sec-Fetch-Site`, no credential, someone who owns nothing,
