@@ -10,7 +10,7 @@ const NAME = "BREACH_STAND_IN";
 export const breach = {
 	stolen: new Set<string>(),
 	/** Takes the question and never answers, or answers that it can't. */
-	how: "well" as "well" | "silent" | "broken",
+	how: "well" as "well" | "silent" | "broken" | "garbled",
 	asked: [] as string[],
 };
 
@@ -30,7 +30,9 @@ if (!url) {
 					createHash("sha1").update(word).digest("hex").toUpperCase(),
 				)
 				.filter((sha) => sha.startsWith(prefix))
-				.map((sha) => `${sha.slice(5)}:7`);
+				.map((sha) =>
+					breach.how === "garbled" ? `${sha.slice(5)}:` : `${sha.slice(5)}:7`,
+				);
 			// Padding, as the real one adds: a count of 0 is no match.
 			return new Response([...lines, `${"0".repeat(35)}:0`].join("\r\n"), {
 				headers: { "content-type": "text/plain" },

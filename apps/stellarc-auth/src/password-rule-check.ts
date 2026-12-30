@@ -119,6 +119,21 @@ await check(async () => {
 		}
 	});
 
+	await scenario("a-list-whose-lines-are-cut-is-a-no", async () => {
+		// Under the old reading a stolen password went through as unknown.
+		breach.stolen.add("a stolen password");
+		breach.how = "garbled";
+		try {
+			assert.equal(
+				await said("a stolen password", address),
+				"503 breach_check_unavailable",
+			);
+		} finally {
+			breach.how = "well";
+			breach.stolen.clear();
+		}
+	});
+
 	const old = await oldHash(right);
 	await scenario("both-formats-are-checked-and-take-as-long", async () => {
 		const made = await hashPassword(right);

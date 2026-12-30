@@ -1011,6 +1011,10 @@ await check(async () => {
 				passwords_cleared: 1,
 				without_password: 1,
 			});
+			// Their browser's cookie from before is worth nothing now.
+			const [stamped] =
+				await owner`SELECT changed_at FROM auth_password_state WHERE user_id = ${ids[0]}`;
+			assert.ok(stamped?.changed_at instanceof Date);
 			assert.deepEqual(await Promise.all(ids.map(hashOf)), [
 				second,
 				null,

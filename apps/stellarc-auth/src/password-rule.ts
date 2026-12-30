@@ -34,27 +34,28 @@ async function listed(password: string) {
 				"Add-Padding": "true",
 				"User-Agent": "Stellarc Auth password check",
 			},
+			signal: AbortSignal.timeout(BREACH_MILLIS),
 		},
 	);
-	const lines = (await answer.text()).match(/^[0-9A-F]{35}:\d+/gm) ?? [];
-	if (!answer.ok || !lines.length) throw new Error("Not the list");
-	return lines.some(
-		(line) => line.startsWith(sha.slice(5)) && Number(line.slice(36)) > 0,
-	);
+	const text = await answer.text();
+	if (!answer.ok || !text.trim()) throw new Error("Not the list");
+	const suffix = sha.slice(5);
+	let found = false;
+	for (const sent of text.split("\r\n")) {
+		// A whole record or nothing: a cut or garbled line could pass a stolen
+		// password as unknown.
+		// Padding is a record too, with a count of 0: no match.
+		const record = /^([0-9A-F]{35}):(\d+)$/.exec(sent);
+		if (!record) throw new Error("Not the list");
+		if (record[1] === suffix && Number(record[2]) > 0) found = true;
+	}
+	return found;
 }
 async function isBreached(password: string) {
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		return await Promise.race([
-			listed(password),
-			new Promise<never>((_, reject) => {
-				timer = setTimeout(() => reject(new Error("late")), BREACH_MILLIS);
-			}),
-		]);
+		return await listed(password);
 	} catch {
 		throw new Refused(503, "breach_check_unavailable");
-	} finally {
-		clearTimeout(timer);
 	}
 }
 

@@ -387,6 +387,10 @@ export const area: Area = {
 				// Nobody who is banned gets here: Better Auth asks that first.
 				if (chosen.mustChange && before?.hash) {
 					const { id, hash } = before;
+					// Not on a database restored since the password was checked.
+					await run(instanceId(sql)).catch(() => {
+						throw new Refused(503, "unavailable");
+					});
 					const token = await transaction(sql, newToken(sql, id, hash));
 					right();
 					const { password_min_length } = await apps.settings();
@@ -455,6 +459,19 @@ export const area: Area = {
 			(error.status === 409
 				? "The password changed meanwhile. Sign in again with the new one."
 				: "Too many tries at once. Wait a moment and try again.");
+		/** The page keeps what the JSON answer would have said about waiting. */
+		const withRetryAfter = async (
+			answer: Response | Promise<Response>,
+			error: Refused,
+		) => {
+			answer = await answer;
+			const seconds = (error as { detail?: { retry_after?: unknown } }).detail
+				?.retry_after;
+			if (typeof seconds !== "number") return answer;
+			const headers = new Headers(answer.headers);
+			headers.set("retry-after", String(seconds));
+			return new Response(answer.body, { status: answer.status, headers });
+		};
 		return [
 			{
 				method: "GET",
@@ -479,7 +496,10 @@ export const area: Area = {
 							? page(query, 401)
 							: error.status === 429 || error.status === 409
 								? request.headers.get("accept")?.includes("text/html")
-									? page(query, error.status, said(error))
+									? withRetryAfter(
+											page(query, error.status, said(error)),
+											error,
+										)
 									: undefined
 								: undefined;
 					await signedQuery(query);

@@ -94,7 +94,7 @@ export const area: Area = {
 					throw new Refused(400, "password_unchanged");
 				await checkNewPassword(password, person.email, set);
 				const hash = await passwords.hashed(() => hashPassword(password));
-				const { sessions } = await managed(
+				const { sessions, changed_at } = await managed(
 					sql,
 					Effect.gen(function* () {
 						// Whether they are signed in still. No org has an id of none.
@@ -112,14 +112,13 @@ export const area: Area = {
 							sessions,
 							renewals,
 						});
-						return { sessions };
+						const [stamped] = yield* sql<{ changed_at: Date }>`
+							SELECT changed_at FROM auth_password_state WHERE user_id = ${who.sub}`;
+						return { sessions, changed_at: stamped.changed_at };
 					}),
 				);
 				// This browser is known again at once: every cookie from before is worth
 				// nothing now.
-				const [{ changed_at }] = await run(
-					sql`SELECT changed_at FROM auth_password_state WHERE user_id = ${who.sub}`,
-				);
 				const answer = htmlPage(
 					"Password changed",
 					`<h1>Your password is changed</h1>

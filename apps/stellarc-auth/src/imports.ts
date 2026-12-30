@@ -778,6 +778,11 @@ const importAll = Effect.fnUntraced(function* (
 				warnings.push({ warning: "password_kept", at, ext: link.ext });
 				continue;
 			}
+			// As the one setter does: a browser known under the old password is
+			// not known under this one (*Passwords*).
+			yield* sql`
+				INSERT INTO auth_password_state(user_id, changed_at) VALUES (${id}, now())
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now()`;
 		} else yield* addPassword(sql, id, hash);
 		written.push(link);
 		out.add(id);
