@@ -381,8 +381,9 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			)
 			.handle("get", ({ params: { org, ticket: id } }) =>
 				read(async () => {
-					await find(sql, "ticket", org, id);
-					return ticket(sql, id);
+					const [row] = await tickets(sql, sql`org_id = ${org} AND id = ${id}`);
+					if (!row) throw new NotFound({ message: "Not found" });
+					return { ticket: row };
 				}),
 			)
 			.handle("create", ({ params: { org, board: of }, payload }) =>
