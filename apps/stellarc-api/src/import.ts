@@ -64,7 +64,8 @@ async function main() {
 		});
 		process.stdout.write(`${printed(report)}\n`);
 		const failed = report.orgs.some(({ error }) => error);
-		if (failed || (values.org && report.missing.length)) process.exitCode = 1;
+		if (failed || (values.org !== undefined && report.missing.length))
+			process.exitCode = 1;
 	} catch (error) {
 		throw new Error(said(error));
 	} finally {

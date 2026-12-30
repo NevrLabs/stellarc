@@ -39,7 +39,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      imported. A person who is not on it keeps their tickets and comments under
      `kaneo:<their Kaneo id>`, and `kaneo:unknown` stands where Kaneo itself does
      not say who it was.
-   - **Kaneo is only read**, in one read-only transaction at one snapshot.
+   - **Kaneo is only read**, in one read-only transaction at one snapshot. A table
+     that the login may not read stops the run: it is not an empty one.
    - **A run is all or nothing**: one transaction for all orgs of the run. If one of
      them may not be replaced, or fails, nothing is written. `--org` imports one alone.
    - **Idempotent: replaced until somebody works in the org.** A later run takes out
@@ -64,7 +65,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      column without a place.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
-     Kaneo's last. Two boards that would have one key and one number stop the run. Keys are in capitals, as Kaneo shows and compares them. Old keys
+     Kaneo's last. Two boards that would have one key and one number stop the run.
+     Statuses and tickets keep their order, counted from 0. Keys are in capitals, as Kaneo shows and compares them. Old keys
      and slugs (`board_key_alias`, `project_slug_alias`, `organization_slug_alias`)
      have no table here yet: redirecting old addresses needs one, filled from Kaneo
      before it is switched off.

@@ -383,7 +383,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		// Midnight in Jakarta, on the day that was picked there.
 		start_date: "2026-11-02",
 		due_date: "2026-11-06",
-		position: 1,
+		position: 0,
 		import_source: "a1-1",
 		created_by: "person-1",
 		created_at: "2026-03-01T00:00:00+00:00",
@@ -896,6 +896,46 @@ test("a ticket that moved to another org in Kaneo is here once", async () => {
 		"was moved here in Kaneo, and is still in org-b here, which this run does not import: run without --org and with that org on the map, or, if people work there, move it by hand":
 			["ENG-41"],
 	});
+
+	// The other way round: it leaves, for an org that is not in the run.
+	await move(source, "a1-9", "b1", 42);
+	const left = await run({ org: "ka" });
+	expect(await where("a1-9")).toEqual([]);
+	expect(lineTo(left, "task").notes).toMatchObject({
+		"was here, and was moved in Kaneo to Beta, which this run does not import: it is in no org here until a run brings that one":
+			["a1-9"],
+	});
+}, 60_000);
+
+test("a table that the login may not read is not taken for an empty one", async () => {
+	const { n, source, target, run } = await databases();
+	await run();
+	const before = await dump(target);
+	await source.unsafe(`CREATE ROLE half LOGIN;
+		GRANT SELECT ON ALL TABLES IN SCHEMA public TO half;
+		REVOKE SELECT ON activity, project_board FROM half`);
+	const half = postgres({
+		host: socket,
+		username: "half",
+		database: `kaneo_${n}`,
+		max: 1,
+	});
+	open.push(half);
+	await expect(importKaneo({ source: half, target, map: MAP })).rejects.toThrow(
+		"Kaneo's activity, project_board cannot be read",
+	);
+	expect(await dump(target)).toEqual(before);
+
+	// Some Kaneos never had this one.
+	await source`DROP TABLE project_board`;
+	const report = await run();
+	expect(report.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
+	expect(report.tables).toContainEqual({
+		table: "project_board",
+		rows: 0,
+		reason: "this Kaneo does not have it",
+	});
+	expect((await dump(target)).activity).toHaveLength(before.activity.length);
 }, 60_000);
 
 test("a run that waits for another reads the later Kaneo", async () => {
@@ -1147,6 +1187,10 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 		assignee_id = 'u3', due_date = '20226-05-01' WHERE id = 'a2-1'`;
 	await source`UPDATE task SET title = '  ' WHERE id = 'a2-2'`;
 	await source`UPDATE task SET id = 'a:2 3' WHERE id = 'a2-3'`;
+	// The last position there is, and one below the first.
+	await source`UPDATE task SET position = 2147483647 WHERE id = 'a1-10'`;
+	await source`UPDATE task SET position = -3 WHERE id = 'a1-11'`;
+	await source`UPDATE "column" SET position = 2147483647 WHERE id = 'a1-blank'`;
 	await source`UPDATE activity SET content = ${"c".repeat(60_000)} WHERE id = 'a-c2'`;
 	await source`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
 		('a-l8', ${"l".repeat(300)}, 'red', 'a2-1', 'ka')`;
@@ -1227,6 +1271,14 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 			["NIL", 4],
 		]);
 
+		const order = await target`SELECT id, title FROM ticket
+			WHERE status_id = 'a1-to-do' AND archived_at IS NULL ORDER BY position, id`;
+		expect(order[0].id).toBe("a1-11");
+		expect(order.slice(-2).map(({ id, title }) => title || id)).toEqual([
+			"ENG ticket 10",
+			"Made here",
+		]);
+
 		// A status that Kaneo had in no table can be moved to.
 		const planned = (await statusesOf("a1")).statuses.at(-1);
 		expect(planned?.name).toBe("Planned");
@@ -1236,6 +1288,13 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 				payload: { statusId: planned?.id ?? "", position: 0 },
 			}),
 		);
+		const { status } = await ask((client) =>
+			client.statuses.create({
+				params: { ...params, board: "a1" },
+				payload: { name: "After all" },
+			}),
+		);
+		expect((await statusesOf("a1")).statuses.at(-1)?.id).toBe(status.id);
 	} finally {
 		await web.dispose();
 	}
@@ -1256,7 +1315,9 @@ test("the import waits for a write of the tracker's API, and not in a ring", asy
 				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
 		expect(done).toBe(false);
 		// It holds nothing yet that this write may still need.
-		await tx`SELECT 1 FROM ticket WHERE id = 'a1-1' FOR UPDATE NOWAIT`;
+		expect(
+			await tx`SELECT 1 FROM ticket WHERE id = 'a1-1' FOR UPDATE NOWAIT`,
+		).toHaveLength(1);
 	});
 	expect((await going)?.orgs[0].error).toBeUndefined();
 }, 60_000);
@@ -1310,6 +1371,10 @@ test("the command takes its databases from the environment", async () => {
 		expect(other.err).toBe("error: DATABASE_URL is not a PostgreSQL URL\n");
 		const none = await command(ANSWER, ["--org", "nobody"]);
 		expect(none.err).toBe("error: Kaneo has no organization nobody\n");
+		// An empty variable of the shell's does not mean all of them.
+		const blank = await command(ANSWER, ["--org", ""]);
+		expect(blank).toMatchObject({ code: 1, out: "" });
+		expect(await target`SELECT id FROM board`).toHaveLength(0);
 
 		const one = await command(ANSWER, ["--org", "acme"]);
 		expect(one).toMatchObject({ code: 0, err: "" });

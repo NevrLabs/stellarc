@@ -578,6 +578,41 @@ test("no way to write an address, a method or a header gets around the check", a
 	expect(next.text).not.toContain(late.board.id);
 });
 
+test("a list shows nothing of an org that got the same id meanwhile", async () => {
+	const own = await seed("ann", "acme");
+	let asked: Promise<{ status: number; text: string }[]> | undefined;
+	await db.sql.begin(async (tx) => {
+		// Each list has found its board or ticket, and waits for the rows.
+		await tx`LOCK TABLE status, ticket_label, comment`;
+		asked = Promise.all(
+			[
+				`boards/${own.board}/statuses`,
+				`boards/${own.board}/tickets`,
+				`tickets/${own.ticket}/comments`,
+			].map((path) => call("ann", "GET", `acme/v1/${path}`)),
+		);
+		for (let waits = 0; waits < 3; await Bun.sleep(20))
+			[{ waits }] =
+				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
+		// As an import does for a board that moved to another org.
+		await tx`DELETE FROM ticket WHERE id = ${own.ticket}`;
+		await tx`DELETE FROM board WHERE id = ${own.board}`;
+		await tx`INSERT INTO board (id, org_id, name, ticket_key, created_by)
+			VALUES (${own.board}, 'globex', 'Theirs', 'THEIRS', 'bob')`;
+		await tx`INSERT INTO status (id, org_id, board_id, name)
+			VALUES (${own.status}, 'globex', ${own.board}, 'Theirs')`;
+		await tx`INSERT INTO ticket (id, org_id, board_id, status_id, key, number, title, created_by)
+			VALUES (${own.ticket}, 'globex', ${own.board}, ${own.status}, 'THEIRS', 1, 'Theirs', 'bob')`;
+		await tx`INSERT INTO comment (id, org_id, ticket_id, body, created_by)
+			VALUES (${own.comment}, 'globex', ${own.ticket}, 'Theirs', 'bob')`;
+	});
+	for (const { status, text } of (await asked) ?? []) {
+		expect(status, text).toBe(200);
+		expect(text).not.toContain("Theirs");
+	}
+	expect(await asked).toHaveLength(3);
+}, 20_000);
+
 test("who is refused costs no query, and the body is not read", async () => {
 	const own = await seed("ann", "acme");
 	const none = new Proxy(() => {}, {

@@ -248,7 +248,7 @@ async function read(
 	org: string,
 ): Promise<{ rows: Row[]; noHome: Record<string, number> }> {
 	const known = catalog.get(table);
-	// Kaneo's own release line left the migration of project_board out.
+	// Only project_board may be missing: `importKaneo` has looked.
 	if (!known) return { rows: [], noHome: {} };
 	const columns = SOURCES[table].columns.split(" ");
 	const rows = await from.unsafe(
@@ -301,6 +301,20 @@ function fitNames(line: Line, rows: Row[]) {
 			);
 		row.name = name;
 		taken.add(place(name));
+	}
+}
+
+/** Behind every position that Kaneo can hold. */
+const LAST = 2 ** 31;
+/** Counts siblings from 0, in their order. In Kaneo a position may be below 0, or
+ * so high that the API could put nothing behind it. */
+function countUp(rows: Row[], parent: string) {
+	const next = new Map<string, number>();
+	for (const row of [...rows].sort(
+		(a, b) => (a.position ?? LAST) - (b.position ?? LAST),
+	)) {
+		row.position = next.get(row[parent]) ?? 0;
+		next.set(row[parent], row.position + 1);
 	}
 }
 
@@ -563,7 +577,7 @@ async function importOrg(
 			name: words.charAt(0).toUpperCase() + words.slice(1),
 			color: null,
 			// Behind the columns.
-			position: 1000 + NO_COLUMN.indexOf(ticket.status),
+			position: LAST + NO_COLUMN.indexOf(ticket.status),
 			created_at: allBoards.find((row) => row.id === ticket.board_id)
 				?.created_at,
 		});
@@ -576,23 +590,21 @@ async function importOrg(
 		"board_id",
 		NO_BOARD,
 	);
-	const statusRow = (line: Line) => (row: Row) => {
-		if (row.position < 0) note(line, "its position was below 0", row.id);
-		return {
-			id: row.id,
-			...same(row),
-			board_id: boards.get(row.board_id),
-			name: row.name,
-			color: color(line, row),
-			position: Math.max(0, row.position),
-		};
-	};
+	const statusRow = (line: Line) => (row: Row) => ({
+		id: row.id,
+		...same(row),
+		board_id: boards.get(row.board_id),
+		name: row.name,
+		color: color(line, row),
+		position: row.position,
+	});
 	const columnRows = columns.map(statusRow(columnLine));
 	const extraRows = extras.map((row) => ({
 		...statusRow(extraLine)(row),
 		id: randomUUID(),
 	}));
 	fitNames(columnLine, [...columnRows, ...extraRows]);
+	countUp([...columnRows, ...extraRows], "board_id");
 	const statuses = new Map([
 		...(await bring(to, columnLine, columnRows)),
 		...(await bring(to, extraLine, extraRows)),
@@ -693,7 +705,6 @@ async function importOrg(
 		if (!row.title) note(taskLine, NO_NAME, ref);
 		if (row.priority && !PRIORITY.has(row.priority))
 			note(taskLine, "had a priority that is not known: it has none", ref);
-		if (row.position < 0) note(taskLine, "its position was below 0", ref);
 		if (!makers.get(row.id)) note(taskLine, NO_MAKER, ref);
 		if (row.milestone_id && !milestones.has(row.milestone_id))
 			note(taskLine, "its milestone did not come across", ref);
@@ -711,7 +722,7 @@ async function importOrg(
 			milestone_id: milestones.get(row.milestone_id) ?? null,
 			start_date: wrongWay ? null : begin,
 			due_date: due,
-			position: Math.max(0, row.position ?? 0),
+			position: row.position,
 			created_by: person(makers.get(row.id) ?? null),
 			updated_at: row.updated_at,
 			archived_at: row.archived_at,
@@ -726,6 +737,7 @@ async function importOrg(
 				)
 				.join("; "),
 		);
+	countUp(ticketRows, "status_id");
 	const tickets = await bring(to, taskLine, ticketRows);
 	// Kaneo gives no number twice, also not that of a deleted ticket. Its counter
 	// may be behind the numbers there are (its `claim-task-numbers.ts`).
@@ -1067,13 +1079,30 @@ export async function importKaneo(input: {
 				standard: row.column_default ?? "NULL",
 			});
 		}
+		// One that this login may not read is not in the catalog, and is not empty.
+		// Kaneo's own release line left the migration of project_board out.
+		const [{ without }] =
+			await from`SELECT to_regclass('project_board') IS NULL AS without`;
+		const unread = Object.keys(SOURCES).filter(
+			(table) => !catalog.has(table) && !(without && table === "project_board"),
+		);
+		if (unread.length)
+			throw new Error(
+				`Kaneo's ${unread.join(", ")} cannot be read: is it Kaneo's database, and may the login read every table?`,
+			);
+		if (without)
+			report.tables.push({
+				table: "project_board",
+				rows: 0,
+				reason: "this Kaneo does not have it",
+			});
 		const orgs = await from`SELECT o.id, o.name, o.slug,
 			(SELECT count(*)::int FROM board WHERE organization_id = o.id) AS boards,
 			(SELECT count(*)::int FROM task JOIN board ON board.id = task.board_id
 				WHERE organization_id = o.id) AS tickets
 			FROM organization o
-			${input.org ? from`WHERE ${input.org} IN (o.id, o.slug)` : from``} ORDER BY o.id`;
-		if (input.org && orgs.length !== 1)
+			${input.org !== undefined ? from`WHERE ${input.org} IN (o.id, o.slug)` : from``} ORDER BY o.id`;
+		if (input.org !== undefined && orgs.length !== 1)
 			throw new Error(
 				orgs.length
 					? `--org ${input.org} fits two organizations: ${orgs.map((one) => `${one.name} (${one.slug}, ${one.id})`).join(" and ")}`
@@ -1107,7 +1136,16 @@ export async function importKaneo(input: {
 		}
 		if (report.orgs.some(({ error }) => error)) throw new Undone();
 		// All of them first: a ticket may have moved from one to another.
-		for (const { ext, id } of report.orgs) await clear(to, ext, id);
+		const had = new Map<string, string[]>();
+		for (const { ext, id } of report.orgs) {
+			const old =
+				await to`SELECT import_source FROM ticket WHERE org_id = ${id}`;
+			had.set(
+				id,
+				old.map((row) => row.import_source),
+			);
+			await clear(to, ext, id);
+		}
 		for (const org of report.orgs)
 			try {
 				// PostgreSQL keeps its plan for checking a reference. The one from a
@@ -1117,6 +1155,17 @@ export async function importKaneo(input: {
 					org,
 					await importOrg(from, to, catalog, org.ext, org.id, map.users),
 				);
+				const gone = await from`SELECT t.id, o.name FROM task t
+					JOIN board b ON b.id = t.board_id
+					JOIN organization o ON o.id = b.organization_id
+					WHERE t.id = ANY(${had.get(org.id) ?? []}) AND t.deleted_at IS NULL
+						AND o.id <> ALL(${report.orgs.map(({ ext }) => ext)}) ORDER BY t.id`;
+				for (const { id, name } of gone)
+					note(
+						org.lines.find((line) => line.from === "task") as Line,
+						`was here, and was moved in Kaneo to ${name}, which this run does not import: it is in no org here until a run brings that one`,
+						id,
+					);
 			} catch (error) {
 				org.error = said(error);
 				throw new Undone();

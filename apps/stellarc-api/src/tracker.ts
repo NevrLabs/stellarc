@@ -115,7 +115,8 @@ type Db = postgres.ISql;
 type Row = Record<string, string | null>;
 
 /** The one look at an id that somebody sent: it counts only in the org that the
- * request was admitted to, and any other is not found. */
+ * request was admitted to, and any other is not found. A read that goes on from
+ * there asks for the org again: an import may move the id to another meanwhile. */
 const find = async (
 	db: Db,
 	table: "board" | "status" | "ticket" | "label" | "comment",
@@ -334,7 +335,12 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			.handle("list", ({ params: { org, board: of } }) =>
 				read(async () => {
 					await find(sql, "board", org, of);
-					return { statuses: await statuses(sql, sql`board_id = ${of}`) };
+					return {
+						statuses: await statuses(
+							sql,
+							sql`org_id = ${org} AND board_id = ${of}`,
+						),
+					};
 				}),
 			)
 			.handle("create", ({ params: { org, board: of }, payload }) =>
@@ -392,7 +398,7 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 					const { page, next } = paged(
 						await tickets(
 							sql,
-							sql`board_id = ${of} AND archived_at IS NULL AND id > ${query.cursor ?? ""}`,
+							sql`org_id = ${org} AND board_id = ${of} AND archived_at IS NULL AND id > ${query.cursor ?? ""}`,
 							PAGE + 1,
 						),
 					);
@@ -564,7 +570,7 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 					const { page, next } = paged(
 						await comments(
 							sql,
-							sql`ticket_id = ${of} AND id > ${query.cursor ?? ""}`,
+							sql`org_id = ${org} AND ticket_id = ${of} AND id > ${query.cursor ?? ""}`,
 							PAGE + 1,
 						),
 					);
