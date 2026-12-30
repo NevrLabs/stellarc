@@ -73,6 +73,17 @@
 # 3.1198.0; the sigv4/xml codec perf work (#8511) and the bowser 2.15.0
 # floor (#8518) are lock-neutral — the lock already resolves bowser
 # 2.15.1)),
+# NEVR-1400 (the 12-31 (design) set: apps/web lucide-react 1.95.0→1.97.0
+# (the window's one unvehicled drift — the registry woke after two
+# fully-static windows and left the design lane exactly one row; the
+# from side is main's 1.95.0 — the rider's own staged 1.96.0 superseded
+# by this move; the 1.97.0 release is census-clean by construction:
+# three additive icons (users-plus + users-round-plus #3732,
+# trash-rotate-ccw #5215), a metadata/search-terms burst, the
+# subscript/superscript alignment fix #5483, and the @lucide/angular
+# class-binding fix #5504 (not our framework) — zero removed or renamed
+# icons, and Check/Search/X — the only icons apps/web renders through
+# TSX imports — untouched)),
 # Rotation-lane ownership (NEVR-1373): the patch lane's vehicle is #587
 # (this fold chain); the majors lane's vehicle is #562; there is no
 # third "rotate everything" branch.
@@ -110,6 +121,13 @@
 # vehicle and are removed — the names are re-admitted by NEVR-1394's own
 # base-diff triples (3.1196.0→3.1199.0), exactly the re-derivation
 # NEVR-1374 performed on NEVR-1296's pair triples at the 12-30 refresh.
+# Re-derived at the NEVR-1400 refresh (in flight — the same move the
+# landings make): NEVR-1296's lucide triple (1.95.0→1.96.0) is
+# superseded by the 12-31 (design) set moving the same name on the
+# unmerged vehicle and is removed — the name is re-admitted by
+# NEVR-1400's own base-diff triple (1.95.0→1.97.0), exactly the
+# re-derivation NEVR-1394 performed on NEVR-1374's pair triples at the
+# 12-31 refresh.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -185,7 +203,6 @@ manifest	NEVR-1296	package.json	@better-auth/oauth-provider	1.7.31	1.7.32
 manifest	NEVR-1296	package.json	@better-auth/core	1.7.31	1.7.32
 manifest	NEVR-1296	apps/web/package.json	@tanstack/react-router	1.171.0	1.172.1
 manifest	NEVR-1296	apps/web/package.json	@tanstack/react-start	1.170.1	1.170.3
-manifest	NEVR-1296	apps/web/package.json	lucide-react	1.95.0	1.96.0
 lock	NEVR-1296	"effect
 lock	NEVR-1296	"@effect/
 lock	NEVR-1296	"better-auth
@@ -242,3 +259,6 @@ lock	NEVR-1394	"@aws-sdk/client-s3"
 lock	NEVR-1394	"@aws-sdk/s3-request-presigner"
 lock	NEVR-1394	"@aws-sdk/
 lock	NEVR-1394	"@smithy/
+manifest	NEVR-1400	apps/web/package.json	lucide-react	1.95.0	1.97.0
+lock	NEVR-1400	"lucide-react"
+lock	NEVR-1400	"@stellarc/web/lucide-react"
