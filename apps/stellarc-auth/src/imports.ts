@@ -782,7 +782,7 @@ const importAll = Effect.fnUntraced(function* (
 			// not known under this one (*Passwords*).
 			yield* sql`
 				INSERT INTO auth_password_state(user_id, changed_at) VALUES (${id}, now())
-				ON CONFLICT (user_id) DO UPDATE SET changed_at = now()`;
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now(), upgraded_from = NULL`;
 		} else yield* addPassword(sql, id, hash);
 		written.push(link);
 		out.add(id);
@@ -799,6 +799,10 @@ const importAll = Effect.fnUntraced(function* (
 			warnings.push({ warning: "password_kept", at, ext: link.ext });
 			continue;
 		}
+		// A browser known under the old password is not known under none.
+		yield* sql`
+				INSERT INTO auth_password_state(user_id, changed_at) VALUES (${link.local_id}, now())
+				ON CONFLICT (user_id) DO UPDATE SET changed_at = now(), upgraded_from = NULL`;
 		written.push(link);
 		out.add(link.local_id);
 		replaced.push(link.local_id);
