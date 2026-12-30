@@ -103,7 +103,7 @@
 		"zod": "^4.4.3",
 		"zustand": "^5.0.14",
 		"mermaid": "11.17.2",
-		"dompurify": "3.4.15"
+		"dompurify": "3.5.1"
 	},
 	"devDependencies": {
 		"@stellarc/contracts": "workspace:*",
