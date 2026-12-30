@@ -4,5 +4,9 @@
 -- that arrives late, for the first time or again, never replaces a newer one.
 ALTER TABLE agent_task ADD COLUMN permission_request_no integer NOT NULL DEFAULT 0;
 
--- Requests that are open right now came from nodes that did not number them.
-UPDATE agent_task SET permission_request_no = 1 WHERE status = 'needs_permission';
+-- Attempts that are under way have asked already: each request is an event.
+UPDATE agent_task t SET permission_request_no = (
+  SELECT count(*) FROM event e
+  WHERE e.org = t.org AND e.plugin_type = 'agents:task_permission_requested'
+    AND e.payload->>'id' = t.id AND (e.payload->>'attempt')::int = t.attempt
+) WHERE status IN ('claimed', 'running', 'needs_permission');
