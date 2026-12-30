@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
@@ -488,7 +488,7 @@ export async function runTask(
 			// tell the plane, and hold the session open until a verdict
 			// arrives on the heartbeat.
 			const report: PermissionRequestReport = {
-				requestId: randomUUID(),
+				requestNo: ++requests,
 				sessionId: p.sessionId,
 				toolCallId: p.toolCall.toolCallId,
 				toolName,
@@ -537,7 +537,7 @@ export async function runTask(
 					hooks.log?.(`approval flush failed: ${e}`),
 				);
 				// Any reply can be lost: ask until the plane has confirmed or refused
-				// it. By its id the plane knows that it is the same request. A cancel,
+				// it. By its number the plane knows that it is the same request. A cancel,
 				// a denial or the end of the agent stops this at once. After five
 				// tries it is no lost reply: the plane cannot take this request, and
 				// the agent gets the error.
@@ -625,6 +625,8 @@ export async function runTask(
 	 * needs_permission, so the queued request parks against a resumable row
 	 * instead of wedging or requeueing. */
 	let parkGate: Promise<void> = Promise.resolve();
+	/** How many this attempt has asked; they go out in this order. */
+	let requests = 0;
 	const settleParked = (v: Verdict) => {
 		const question = parked;
 		parked = null;
