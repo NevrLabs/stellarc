@@ -41,17 +41,19 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      not say who it was.
    - **Kaneo is only read**, in one read-only transaction at one snapshot.
    - **One org is one transaction**: all of it or nothing.
-   - **Idempotent.** `import_source` holds the Kaneo row's id (of a label its name:
-     Kaneo has a row for every ticket with it), and `identity_import` a digest of
-     what the import wrote. A row that is still as it was written is updated. One
-     that was changed or deleted in Stellarc since is left alone and reported, and
-     nothing that is gone from Kaneo is deleted here. The order of boards, statuses
-     and tickets comes across once and is Stellarc's from then on.
+   - **Idempotent: replaced until somebody works in the org.** An org is imported
+     whole, or not at all. A later run takes out what the earlier one brought and
+     imports afresh, in the same transaction. Once the org has an event of the
+     tracker's API it is refused, with the date of the first one; there is no
+     merging. It is refused as well if it has a row that no import brought
+     (`import_source` holds the Kaneo row's id, of a label its name), or if
+     `identity_import`, which holds the Kaneo org of each org here, names another.
    - **Nobody sees more than in Kaneo.** A board or project that the organization
      does not see there (`org_privilege` is `none`, or empty while the
      organization's default is `none`) is left out with all that hangs on it, until
-     Stellarc has permissions per board. One that was hidden after it came across
-     stays, is named, and gets nothing new.
+     Stellarc has permissions per board. Followers and grants are only those of the
+     org's members. Projects also need `project:read` in Kaneo, which a custom role
+     may lack: whoever builds the API for projects must settle this.
    - **One write of an org at a time**: it waits for the tracker's API and the API for
      it, by the same lock. It writes no events, so open windows need a reload.
    - **Lossless for what we model**, explicit about the rest: a summary counts
@@ -59,7 +61,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      column without a place.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
-     Kaneo's last. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
+     Kaneo's last. Keys are in capitals, as Kaneo shows and compares them. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
      `organization_slug_alias`) have no table here yet: redirecting old addresses
      needs one, filled from Kaneo before it is switched off.
    - **Proved** by `tests/bun/import-kaneo.test.ts` on a database made with Kaneo's
@@ -72,7 +74,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    |---|---|
    | user, account, session, apikey, organization, organization_member, organization_role, team, team_member, invitation | not this import: Stellarc Auth's |
    | board, column | board, status. A board's key is its `ticket_key` and that of all its tickets, its last number is in `ticket_number` |
-   | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it |
+   | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it, also if the ticket still has a column |
    | task, task_relation, task_follower, label, milestone | ticket, ticket_relation (`subtask` is `parent_of`, migration `0015`), subscriber, label and ticket_label, milestone. A due date is the day that was picked, not its moment in UTC |
    | an archived task | a ticket with `archived_at` (migration `0015`): in no list and no order of the API, still there by its id |
    | task: assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
@@ -80,7 +82,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | project (outcome tracking), project_board | project (the summary goes before the description), project_board |
    | activity | comment (its type `comment`), activity (all others) |
    | comment | left out: Kaneo moved its comments to activity and shows none of these |
-   | resource_grant | grant, of one person on a board or a project. Those of teams, and on repos and tables, are left out |
+   | resource_grant | grant, of one person on a board or a project. Those of teams, of people who are not in the organization, and on repos and tables, are left out |
    | board, project: what everybody in the organization may do (`org_privilege`) | `none`: left out. `view`, `edit`, `manage`: **no place yet**, named with the value |
    | board: `is_public` | **no place yet**, counted |
    | flag_type, task_flag, notification, project_milestone, project_ticket, project_update, project_repo, project_table_link, repo, repo_issue, repo_pull_request, task_repo_item_link, the alias tables | **no table yet**: counted |

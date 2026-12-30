@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import postgres, { type Options } from "postgres";
-import { importKaneo, printed, readMap } from "./import-kaneo";
+import { importKaneo, printed, readMap, said } from "./import-kaneo";
 
 const USAGE =
-	"Usage: bun apps/stellarc-api/src/import.ts kaneo --map <file> [--org <id or slug>] [--dry-run]";
+	"Usage: bun apps/stellarc-api/src/import.ts kaneo --map <file> [--org <id or slug>] [--dry-run]\n" +
+	"An org is imported whole. Running again replaces it, until somebody works in it: from then on it is refused.";
 
 /** By a variable's name, so that no password is in the process list or in an
  * error. A socket's directory is in `?host=`, as for the server (`main.ts`). */
@@ -39,6 +40,13 @@ async function main() {
 		connection: { search_path: process.env.STELLARC_DB_SCHEMA ?? "stellarc" },
 	});
 	try {
+		for (const [name, sql] of Object.entries({
+			KANEO_DATABASE_URL: source,
+			DATABASE_URL: target,
+		}))
+			await sql`SELECT 1`.catch(({ code }) => {
+				throw new Error(`${name}: no connection (${code})`);
+			});
 		const [{ ready }] =
 			await target`SELECT to_regclass('identity_import') IS NOT NULL AND EXISTS (
 				SELECT FROM pg_constraint WHERE conrelid = to_regclass('ticket_relation')
@@ -57,6 +65,8 @@ async function main() {
 		process.stdout.write(`${printed(report)}\n`);
 		const failed = report.orgs.some(({ error }) => error);
 		if (failed || (values.org && report.missing.length)) process.exitCode = 1;
+	} catch (error) {
+		throw new Error(said(error));
 	} finally {
 		await Promise.all([source.end(), target.end()]);
 	}
