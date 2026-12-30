@@ -16,6 +16,7 @@ import {
 	setting,
 } from "./owner-command";
 import { OWNER } from "./roles";
+import { loadSecrets } from "./secrets";
 import { endSessions } from "./sessions";
 import { signInEmail } from "./sign-in";
 
@@ -127,7 +128,8 @@ export async function recoverOwner({
 	const { sql, origin, instance, org } = meant;
 	const who = operator(by);
 	const why = typedReason(reason);
-	const owner = await ownerLogin(ownerIssuer({ origin, secret, database }), {
+	const secrets = await loadSecrets(sql, secret);
+	const owner = await ownerLogin(ownerIssuer({ origin, secrets, database }), {
 		email: meant.email,
 		password,
 	});

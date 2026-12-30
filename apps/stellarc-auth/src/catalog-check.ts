@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	aKeyFromBefore,
 	as,
 	build,
 	type Client,
@@ -75,6 +76,7 @@ await check(async () => {
 		"an-update-drops-what-names-no-permission-and-no-decision-changes",
 		async () => {
 			await migrateTo("invitations-one-password");
+			await aKeyFromBefore();
 			for (const org of ["one", "two"])
 				await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES (${org}, ${org}, ${org}, now())`;
 			for (const app of ["early", "never"]) {

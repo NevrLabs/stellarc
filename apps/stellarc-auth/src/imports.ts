@@ -282,7 +282,10 @@ type Link = {
 };
 
 /** The platform owner with this address, who is not banned. */
-const platformOwner = Effect.fnUntraced(function* (sql: Sql, by: string) {
+export const platformOwner = Effect.fnUntraced(function* (
+	sql: Sql,
+	by: string,
+) {
 	const found = yield* sql<{ id: string; role: string }>`
 		SELECT u.id, m.role FROM auth_platform p
 			JOIN member m ON m."organizationId" = p.org_id JOIN "user" u ON u.id = m."userId"

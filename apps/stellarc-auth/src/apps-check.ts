@@ -19,12 +19,11 @@ import {
 	roleName,
 	rows,
 	runtimeSql,
-	secret,
+	secrets,
 	start,
 	token,
 	who,
 } from "./check-harness";
-import { hashClientSecret } from "./issuer";
 
 await check(async () => {
 	await start();
@@ -72,7 +71,7 @@ await check(async () => {
 	assert.notEqual(client?.clientSecret, gateway.client_secret);
 	assert.equal(
 		client?.clientSecret,
-		hashClientSecret(secret, gateway.client_secret),
+		(await secrets()).hashClientSecret(gateway.client_secret),
 	);
 	const links = await owner`
 		SELECT l."resourceId" AS audience, r.id IS NOT NULL AS registered
@@ -303,7 +302,7 @@ await check(async () => {
 					WHERE usename=${roleName} AND state LIKE 'idle in transaction%'`),
 				0,
 			);
-			return hashClientSecret(secret, value);
+			return (await secrets()).hashClientSecret(value);
 		},
 	});
 	await slow.provisionApp(await who("owner-user"), {

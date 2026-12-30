@@ -20,7 +20,7 @@ import { hashPassword } from "better-auth/crypto";
 import postgres from "postgres";
 import { authApps } from "../../apps/stellarc-auth/src/apps";
 import { openDatabase } from "../../apps/stellarc-auth/src/db";
-import { hashClientSecret } from "../../apps/stellarc-auth/src/issuer";
+import { loadSecrets } from "../../apps/stellarc-auth/src/secrets";
 
 /** The whole journey. Each step is walked, or a shortcut says why not. */
 const PLAN = [
@@ -616,9 +616,10 @@ async function journey() {
 			applicationName: "journey",
 			maxConnections: 2,
 		});
+		const { hashClientSecret } = await loadSecrets(sql, authSecret);
 		const store = authApps(sql, {
 			issuerOrigin: AUTH,
-			hashSecret: async (value) => hashClientSecret(authSecret, value),
+			hashSecret: async (value) => hashClientSecret(value),
 		});
 		shortcut("first-app");
 		// The store takes nobody's word for who asks, so they get a session.

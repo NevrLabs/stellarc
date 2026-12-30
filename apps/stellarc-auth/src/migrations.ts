@@ -12,6 +12,9 @@ import instance from "../migrations/instance.sql" with { type: "text" };
 import instanceSeal from "../migrations/instance-seal.sql" with {
 	type: "text",
 };
+import instanceSecret from "../migrations/instance-secret.sql" with {
+	type: "text",
+};
 import onePassword from "../migrations/invitations-one-password.sql" with {
 	type: "text",
 };
@@ -60,6 +63,11 @@ export const steps: readonly Step[] = [
 	{ id: "import-links", old_code_ok: true, sql: importLinks },
 	// An older build never asks where the database is, so it starts on a restored one.
 	{ id: "instance-seal", old_code_ok: true, sql: instanceSeal },
+	// An older build goes on with the secret it had, which is the first version of the
+	// inner one now, also after the outer one was changed. `old_code_ok` holds until this
+	// build makes a key (`rotate`, `replace`, a restore): it can't read that one, and
+	// does not start.
+	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 ];
 
 const checksum = (step: Step) =>

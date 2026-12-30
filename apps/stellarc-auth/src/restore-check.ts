@@ -50,6 +50,7 @@ import { accept, restored, status } from "./instance-command";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
 import { type Step, steps } from "./migrations";
+import { loadSecrets, secretsOf } from "./secrets";
 
 // A real dump, taken before each change and restored after, with the programs of the
 // server that the check runs on.
@@ -99,7 +100,8 @@ async function at(name: string) {
 				platformOrg: "platform-org",
 				owner: { email: "owner@identity.invalid", password: "x".repeat(12) },
 			}),
-		restored: (more: object = {}) => restored({ ...owns, ...more }),
+		restored: async (more: object = {}) =>
+			restored({ ...owns, secrets: await loadSecrets(sql, secret), ...more }),
 		accept: (nothingLost = true) => accept({ ...owns, nothingLost }),
 		async end() {
 			await db.end();
@@ -242,11 +244,11 @@ try {
 		await owner.unsafe("CREATE DATABASE copy");
 		await pg("pg_restore", "-d", inDatabase(ownerDsn, "copy"), file);
 		const copy = await at("copy");
+		// The keys are `replace`'s: it writes its own row.
 		const ended = {
 			auth_app_session: 1,
 			auth_app_session_token: 1,
 			invitation: 1,
-			jwks: 1,
 			oauthAccessToken: 0,
 			oauthConsent: 1,
 			oauthRefreshToken: 1,
@@ -354,7 +356,10 @@ try {
 				// Another secret would leave a key that the service can't use.
 				await refused(
 					copy,
-					() => copy.restored({ secret: `${secret}-another` }),
+					() =>
+						copy.restored({
+							secrets: secretsOf([{ version: 1, value: `${secret}-another` }]),
+						}),
 					/^Error: Cannot sign: /,
 				);
 				await copy.db`CREATE TABLE newcomer(i integer)`;
@@ -458,8 +463,15 @@ try {
 						!["auth_audit", "auth_audit_head", "auth_instance"].includes(name)
 					)
 						assert.deepEqual(now[name], kept[name], name);
+				// The keys went by `replace`, which writes its own row first.
 				const [{ actor, subject, detail }] = await copy.db`
-					SELECT actor, subject, detail FROM auth_audit WHERE id = ${later + 1}`;
+					SELECT actor, subject, detail FROM auth_audit WHERE kind = 'instance.restored'`;
+				const [replaced] = await copy.db`
+					SELECT actor, detail FROM auth_audit WHERE kind = 'key.replace'`;
+				assert.equal(replaced.actor, "system:owner-command");
+				assert.equal(replaced.detail.by, BY);
+				assert.equal(replaced.detail.deleted.length, 1, "the backup's key");
+				assert.equal(typeof replaced.detail.created, "string", "a new one");
 				const { session, verification, ...counted } = detail.ended;
 				assert.ok(session > 0 && verification > 0);
 				assert.deepEqual(
@@ -645,6 +657,41 @@ try {
 				);
 			}
 		});
+
+		await scenario(
+			"a-backup-from-before-the-secret-step",
+			async () => {
+				// What the previous build makes: the seal step, no `auth_secret`, and a
+				// plain key that any secret opens. Nothing can prove the one given, so
+				// it is refused by name, with the way round, and nothing changes.
+				const kept =
+					await copy.db`SELECT version, slot, wrapped FROM auth_secret`;
+				await copy.db`DROP TABLE auth_secret`;
+				await copy.db`UPDATE auth_instance SET sealed_table=0`;
+				const before = await copy.db`SELECT count(*)::int AS n FROM jwks`;
+				await refused(
+					copy,
+					() => copy.restored(),
+					/before the step instance-secret/,
+				);
+				assert.deepEqual(
+					await copy.db`SELECT count(*)::int AS n FROM jwks`,
+					before,
+					"no key was made",
+				);
+				// Nor the service nor the migration: the previous build opens it first.
+				await refused(copy, copy.start, /before the step instance-secret/);
+				await refused(copy, copy.migrate, /before the step instance-secret/);
+				// The table comes back as the migration makes it, for what follows.
+				await copy.db.unsafe(
+					(steps as Step[]).find((step) => step.id === "instance-secret")
+						?.sql ?? "",
+				);
+				for (const { version, slot, wrapped } of kept)
+					await copy.db`INSERT INTO auth_secret(version, slot, wrapped) VALUES (${version}, ${slot}, ${wrapped})`;
+			},
+			30_000,
+		);
 
 		await scenario(
 			"a-backup-older-than-the-build",

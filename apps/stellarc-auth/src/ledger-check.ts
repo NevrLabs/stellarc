@@ -175,7 +175,7 @@ await check(async () => {
 
 	const pair = '"oauthClientResource_clientId_resourceId_uidx"';
 	await scenario("better-auth-wants-nothing-after-the-last-step", async () => {
-		const plan = () => libraryPlan({ origin, secret, database: ownerPool });
+		const plan = () => libraryPlan({ origin, database: ownerPool });
 		const nothing = { sql: "", problems: [] };
 		assert.deepEqual(await plan(), nothing);
 		// What the plan prints is what a new step needs.
@@ -216,9 +216,7 @@ await check(async () => {
 		const theirs = postgres(url.toString(), { max: 1, onnotice: () => {} });
 		const pool = new Pool({ connectionString: url.toString(), max: 1 });
 		try {
-			await theirs.unsafe(
-				(await libraryPlan({ origin, secret, database: pool })).sql,
-			);
+			await theirs.unsafe((await libraryPlan({ origin, database: pool })).sql);
 			const wanted = await facts(theirs);
 			assert.ok(wanted.length > 200, `${wanted.length} facts`);
 			const missing = async () => {

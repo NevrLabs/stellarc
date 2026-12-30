@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { getMigrations } from "better-auth/db/migration";
 import type { BetterAuthOptions } from "better-auth/types";
 import { Effect } from "effect";
@@ -12,25 +13,39 @@ import { applySteps } from "./migrations";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
 import { OWNER } from "./roles";
+import {
+	checkSecret,
+	createSecret,
+	loadSecrets,
+	outerSecret,
+	type Secrets,
+	secretsOf,
+} from "./secrets";
 import { badPassword, signInEmail } from "./sign-in";
 
 /** What every store that files something under an org's id accepts. Every org that
  * is made from now on has such an id, but for one that an import gives its old id. */
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-type Database = { origin: string; secret: string; database: Pool };
-/** The issuer for the owner's commands: it makes keys and hashes, and no token. */
+type Database = { origin: string; database: Pool };
+/** The issuer for the owner's commands: it makes keys and hashes, and no token.
+ * Any secrets will do for a hash: none is in it. For a key, the database's. */
 export const ownerIssuer = ({
 	origin,
-	secret,
+	secrets,
 	database,
+	keys,
 }: Omit<Database, "database"> & {
+	secrets: Secrets;
 	database: BetterAuthOptions["database"];
+	/** Only where a key is meant to be made: the migration's provisioning. */
+	keys?: boolean;
 }) =>
 	stellarcIssuer({
 		origin,
-		secret,
+		secrets,
 		database,
+		noNewKeys: !keys,
 		resources: [],
 		isPlatformOwner: async () => false,
 		effectivePermissions: async () => [],
@@ -40,7 +55,12 @@ export const ownerIssuer = ({
  * to copy into a new step, and what it would refuse to. Nothing is changed:
  * only the steps in `migrations/` ever run. */
 export async function libraryPlan(config: Database) {
-	const plan = await getMigrations(ownerIssuer(config).auth.options, {
+	// Any will do: it plans tables, and the database may have none yet.
+	const secrets = secretsOf([
+		{ version: 1, value: randomBytes(32).toString("hex") },
+	]);
+	const { auth } = ownerIssuer({ ...config, secrets });
+	const plan = await getMigrations(auth.options, {
 		throwOnUnsafe: false,
 	});
 	const sql = await plan.compileMigrations();
@@ -52,7 +72,7 @@ export async function libraryPlan(config: Database) {
 }
 
 /** Owner-only. In one transaction: runs the missing steps, gives the database
- * its id and address or refuses another address than it has, leaves the runtime
+ * its id, address and secret or refuses others than it has, leaves the runtime
  * role the rights that the areas list and nobody else any, and records it. Then
  * provisions the first signing key (the runtime role cannot), bootstraps the
  * first platform owner and pins the platform org. Safe to re-run. */
@@ -70,6 +90,7 @@ export async function migrateAuth(config: {
 	// Every input is checked before anything is kept.
 	assertNoOverrides();
 	checkOrigin(origin);
+	checkSecret(config.secret);
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
@@ -81,8 +102,15 @@ export async function migrateAuth(config: {
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
 	if (config.owner && !org)
 		throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
-	const issuer = ownerIssuer(config);
-	const owner = config.owner && (await ownerLogin(issuer, config.owner));
+	// The hash of the owner's password has no secret in it, and the database has
+	// none yet: any will do, as for a plan.
+	const forHash = ownerIssuer({
+		...config,
+		secrets: secretsOf([
+			{ version: 1, value: randomBytes(32).toString("hex") },
+		]),
+	});
+	const owner = config.owner && (await ownerLogin(forHash, config.owner));
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
@@ -93,6 +121,7 @@ export async function migrateAuth(config: {
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
 			const instance = yield* createInstance(sql, origin, role);
+			yield* createSecret(sql, config.secret);
 			if (org) {
 				// Here too, so that the wrong org leaves the rights as they are.
 				const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
@@ -154,6 +183,11 @@ export async function migrateAuth(config: {
 				);
 		}),
 	);
+	const issuer = ownerIssuer({
+		...config,
+		keys: true,
+		secrets: await loadSecrets(sql, config.secret),
+	});
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })
@@ -296,7 +330,7 @@ if (import.meta.main) {
 	const pool = new Pool({ connectionString: url, max: 2 });
 	const database = {
 		origin: env("STELLARC_AUTH_ORIGIN"),
-		secret: env("STELLARC_AUTH_SECRET"),
+		secret: outerSecret(process.env),
 		database: pool,
 	};
 	try {

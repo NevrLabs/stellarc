@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac, hkdfSync } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import {
@@ -13,6 +13,7 @@ import {
 import { run } from "./db";
 import { instanceId } from "./instance";
 import { SESSION_COOKIE } from "./issuer";
+import type { Secrets } from "./secrets";
 
 /** Sign-ins hashing a password at once: scrypt must not starve the rest. */
 const MAX_SIGNIN_ACTIVE = 4;
@@ -174,11 +175,8 @@ export async function sessionSeconds(apps: Server["apps"]) {
  * each time, and nothing that a reader can turn back or guess at without the
  * issuer's secret. Its key is made for this alone, so it equals nothing else
  * that comes from the secret. */
-export const emailTag = (secret: string, email: string) =>
-	createHmac(
-		"sha256",
-		Buffer.from(hkdfSync("sha256", secret, "", "stellarc-auth email tag", 32)),
-	)
+export const emailTag = (secrets: Pick<Secrets, "stableKey">, email: string) =>
+	createHmac("sha256", secrets.stableKey("email tag"))
 		.update(email)
 		.digest("hex")
 		.slice(0, 32);
@@ -213,14 +211,14 @@ export const area: Area = {
 			) AS ready`);
 		if (!sessions?.ready) throw unready("sign-in");
 	},
-	routes({ apps, issuer, passwords, secret, sql }) {
+	routes({ apps, issuer, passwords, secrets, sql }) {
 		/** Who a refused sign-in is about, never by address. It works out and asks
 		 * as much whether there is an account or not: Better Auth has looked for the
 		 * password of a user it found, so this looks when there is none. After a
 		 * password that Better Auth never saw, nobody looks for the account. */
 		async function attempted(email: string | null, password: string) {
 			if (!email) return "email:invalid";
-			const tag = emailTag(secret, email);
+			const tag = emailTag(secrets, email);
 			if (password.length > MAX_PASSWORD) return `email:${tag}`;
 			const [user] = await run(
 				sql<{ id: string }>`SELECT id FROM "user" WHERE email = ${email}`,
@@ -231,7 +229,7 @@ export const area: Area = {
 		}
 		/** The signed authorize request the sign-in page resumes, or 400. */
 		async function signedQuery(query: string) {
-			if (!(await verifyOAuthQueryParams(query, secret)))
+			if (!(await verifyOAuthQueryParams(query, secrets.signing)))
 				throw new Refused(400, "invalid_request");
 			return query;
 		}
