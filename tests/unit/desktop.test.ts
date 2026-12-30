@@ -92,7 +92,7 @@ test("T01b desktop:build pre-bakes the tauri config before the CLI parses -c (re
 	expect(script).toContain("-c target/tauri.conf.build.json");
 });
 
-test("T02 desktop slice leaves the frozen UI tree untouched", () => {
+test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pins-only security fold", () => {
 	// Judge the frozen tree against the PR's BASE branch head, not the
 	// dev fork point (NEVR-247): GitHub sets GITHUB_BASE_REF on
 	// pull_request runs (the foundation CI job), push runs target dev,
@@ -155,7 +155,94 @@ test("T02 desktop slice leaves the frozen UI tree untouched", () => {
 	const changed = result.stdout
 		.split("\n")
 		.filter((line) => line.trim().length > 0);
-	expect(changed, "frozen UI tree modified by the desktop slice").toEqual([]);
+	if (changed.length === 0) return; // freeze fully intact — the standing rule.
+
+	// NEVR-832 standing exception (first trigger: NEVR-955). The freeze
+	// admits EXACTLY one shape: a pins-only targeted security fold — a
+	// single exact-pinned dependency row in apps/stellarc-ui/package.json
+	// moved to a GHSA-verified advisory fix, plus the matching bun.lock
+	// refresh. The freeze holds for everything else: any other file under
+	// the tree, a second row, a widened range instead of an exact pin, or
+	// any code change stays red.
+	const baseCommit = mb.stdout.trim();
+	expect(
+		changed,
+		"frozen UI tree modified beyond a pins-only security fold",
+	).toEqual(["apps/stellarc-ui/package.json"]);
+
+	const basePkgShow = spawnSync(
+		"git",
+		["show", `${baseCommit}:apps/stellarc-ui/package.json`],
+		{ cwd: ROOT, encoding: "utf8" },
+	);
+	expect(basePkgShow.status, basePkgShow.stderr).toBe(0);
+	const basePkg: Record<string, unknown> = JSON.parse(basePkgShow.stdout);
+	const headPkg: Record<string, unknown> = JSON.parse(
+		readFileSync(join(ROOT, "apps/stellarc-ui/package.json"), "utf8"),
+	);
+	const moved: Array<{
+		section: string;
+		name: string;
+		from: unknown;
+		to: unknown;
+	}> = [];
+	for (const section of [
+		"dependencies",
+		"devDependencies",
+		"optionalDependencies",
+		"peerDependencies",
+		"overrides",
+		"resolutions",
+	]) {
+		const baseRows = (basePkg[section] ?? {}) as Record<string, unknown>;
+		const headRows = (headPkg[section] ?? {}) as Record<string, unknown>;
+		for (const name of new Set([
+			...Object.keys(baseRows),
+			...Object.keys(headRows),
+		])) {
+			if (baseRows[name] !== headRows[name]) {
+				moved.push({ section, name, from: baseRows[name], to: headRows[name] });
+			}
+		}
+	}
+	expect(
+		moved,
+		"security fold must move exactly one dependency row",
+	).toHaveLength(1);
+	const row = moved[0];
+	// Exact pin on both sides: a fold may not widen a pin into a range.
+	const isExactPin = (spec: unknown): spec is string =>
+		typeof spec === "string" && /^\d+\.\d+\.\d+(-[0-9A-Za-z.+-]+)?$/.test(spec);
+	expect(
+		isExactPin(row.from),
+		`${row.name} was not exact-pinned before the fold: ${String(row.from)}`,
+	).toBe(true);
+	expect(
+		isExactPin(row.to),
+		`${row.name} must stay an exact pin after the fold: ${String(row.to)}`,
+	).toBe(true);
+	expect(row.from, "security fold must move the pin").not.toBe(row.to);
+
+	// The lock refresh rides the fold and nothing else (no riders: the
+	// one-pass refresh law belongs to PR #391, not this fold).
+	const lockDiff = spawnSync("git", ["diff", baseCommit, "--", "bun.lock"], {
+		cwd: ROOT,
+		encoding: "utf8",
+	});
+	expect(lockDiff.status, lockDiff.stderr).toBe(0);
+	const lockLines = lockDiff.stdout
+		.split("\n")
+		.filter((line) => /^[-+][^-+]/.test(line));
+	expect(
+		lockLines.length,
+		"security fold must refresh bun.lock",
+	).toBeGreaterThan(0);
+	for (const line of lockLines) {
+		expect(
+			line.includes(`"${row.name}"`),
+			`bun.lock moved a row outside the ${row.name} fold: ${line.trim()}`,
+		).toBe(true);
+	}
 });
 
 function makeDesktopSandbox(): string {
