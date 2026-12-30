@@ -38,6 +38,10 @@ const MIGRATIONS = [
 		version: "0013_domain_issuer_ids",
 		file: "../migrations/0013_domain_issuer_ids.sql",
 	},
+	{
+		version: "0014_ticket_numbers",
+		file: "../migrations/0014_ticket_numbers.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */

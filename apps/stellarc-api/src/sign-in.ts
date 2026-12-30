@@ -183,15 +183,17 @@ export function browserSignIn(
 
 	/** The session in a request's cookie: none, or a refusal, or whose it is.
 	 * A cookie counts only from this origin's own pages, and never beside a
-	 * bearer token (§3). */
+	 * bearer token; for what changes something, only with this `Origin` (§3). */
 	const held = (
 		headers: Headers_,
+		changes: boolean,
 	): (BrowserSession & { signOut: string }) | AuthzRefusal | undefined => {
 		const found = cookies(headers.cookie).filter(([name]) => name === SESSION);
 		if (!found.length) return undefined;
 		if (
 			headers.host !== host ||
 			headers["sec-fetch-site"] !== "same-origin" ||
+			(changes && headers.origin !== origin) ||
 			headers.authorization !== undefined
 		)
 			return "forbidden";
@@ -290,7 +292,7 @@ export function browserSignIn(
 	}
 
 	async function who(request: Request) {
-		const session = held(Object.fromEntries(request.headers));
+		const session = held(Object.fromEntries(request.headers), false);
 		if (session === "forbidden") return refuse(403, "same_origin_required");
 		if (!session || typeof session === "string")
 			return refuse(401, "sign_in_required");
@@ -309,7 +311,7 @@ export function browserSignIn(
 			request.headers.get("sec-fetch-site") !== "same-origin"
 		)
 			return refuse(403, "same_origin_required");
-		const session = held(Object.fromEntries(request.headers));
+		const session = held(Object.fromEntries(request.headers), true);
 		if (session === undefined) return json(200, { ended: "already" });
 		if (session === "forbidden") return refuse(403, "same_origin_required");
 		// A cookie this server cannot read may still have a session behind it.
