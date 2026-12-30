@@ -406,7 +406,7 @@ All of this is for platform owners alone, from their browser.
 | `POST /v1/apps/:app/on` | No body → the app, as it was before |
 
 **A leaked secret: replace the client.** A new secret is a new client id too. The old client ends in the same
-commit: its secret, its machine tokens, the user tokens and codes that it was given. No restart is needed.
+commit: its secret, its machine tokens, the user tokens and codes that it was given. Stellarc Auth needs no restart.
 
 - **The app is down until it has both new values.** Give it `client_id` and `client_secret`, and restart it.
 - **Replacing the server's client signs everybody out of the server:** its cookies are signed with a key made
