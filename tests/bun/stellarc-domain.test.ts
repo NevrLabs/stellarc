@@ -190,15 +190,7 @@ beforeAll(async () => {
 	const db = await disposablePostgres();
 	sql = db.sql;
 	await runMigration(sql);
-	// Minimal identity fixture: two humans (principals) in one organization.
-	await sql`INSERT INTO "user" (id, name, email) VALUES
-		('user_alice', 'Alice', 'alice@nevr.dev'),
-		('user_bob', 'Bob', 'bob@nevr.dev')`;
-	await sql`INSERT INTO organization (id, name, slug, created_at)
-		VALUES (${ORG}, 'Nevr Labs', 'nevr-430', now())`;
-	await sql`INSERT INTO principal (id, kind, user_id) VALUES
-		(${P1}, 'human', 'user_alice'),
-		(${P2}, 'human', 'user_bob')`;
+	// No org and no person is stored first: both are Stellarc Auth's (0013).
 }, 60000);
 
 afterAll(async () => {
@@ -282,7 +274,7 @@ function comparable(value: unknown): unknown {
 	return value;
 }
 
-test("migrates a disposable PostgreSQL from zero through 0011", async () => {
+test("migrates a disposable PostgreSQL from zero", async () => {
 	const versions = await sql<{ version: string; checksum: string }[]>`
 		SELECT version, checksum FROM stellarc_migration ORDER BY version`;
 	expect(versions.map((v) => v.version)).toEqual([
@@ -298,6 +290,7 @@ test("migrates a disposable PostgreSQL from zero through 0011", async () => {
 		"0010_app_registry",
 		"0011_issuer_binding",
 		"0012_permission_request_id",
+		"0013_domain_issuer_ids",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -336,22 +329,12 @@ test("every domain table is org-scoped and carries import_source", async () => {
 			import_source: "present",
 		});
 
-	// org-scoped means enforced: every domain table foreign-keys org_id to
-	// organization(id), not just carries the column.
-	const fkTables = await sql<{ table_name: string }[]>`
-		SELECT DISTINCT rel.relname AS table_name
-		FROM pg_constraint con
-		JOIN pg_class rel ON rel.oid = con.conrelid
-		JOIN pg_class ref ON ref.oid = con.confrelid
-		WHERE con.contype = 'f'
-			AND ref.relname = 'organization'
-			AND con.connamespace = 'public'::regnamespace`;
-	const fkSet = new Set(fkTables.map((r) => r.table_name));
-	for (const table of STELLARC_DOMAIN_TABLES)
-		expect(
-			fkSet.has(table),
-			`${table} must FK org_id to organization(id)`,
-		).toBe(true);
+	// Orgs and people are Stellarc Auth's: no key leads to a local copy.
+	const local = await sql`
+		SELECT conrelid::regclass::text AS table_name FROM pg_constraint
+		WHERE contype = 'f' AND conrelid::regclass::text = ANY(${STELLARC_DOMAIN_TABLES.map((t) => (t === "grant" ? '"grant"' : t))})
+			AND confrelid IN ('organization'::regclass, 'principal'::regclass)`;
+	expect(local).toHaveLength(0);
 });
 
 test("round-trips one row per table through the Effect Schema", async () => {
@@ -506,4 +489,18 @@ test("rejects a duplicate (org_id, key, number) ticket", async () => {
 	await expect(
 		insert("ticket", { ...ticket, id: "ticket_dup", title: "duplicate key" }),
 	).rejects.toThrow(/ticket_org_key_number_unique/);
+}, 30000);
+
+test("no row can point at another org's row", async () => {
+	await ensureTicketFixture();
+	for (const [table, row] of [
+		["status", { ...status, id: "status_x", name: "x" }],
+		["ticket", { ...ticket, id: "ticket_x", number: 9001 }],
+		["comment", { ...comment, id: "comment_x" }],
+		["milestone", { ...milestone, id: "milestone_x", name: "x" }],
+	] as const)
+		await expect(
+			insert(table, { ...row, org_id: "org_other" }),
+			table,
+		).rejects.toThrow(/foreign key/);
 }, 30000);

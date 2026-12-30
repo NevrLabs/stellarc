@@ -10,8 +10,9 @@ import { Schema } from "effect";
  * because the postgres driver returns `Date`; calendar dates stay
  * 'yyyy-mm-dd' strings; enums mirror the CHECK constraints exactly.
  *
- * Every table is org-scoped (`org_id` NOT NULL referencing organization(id))
- * and carries `import_source` (NULL for rows born in Stellarc, the Kaneo row
+ * Every table is org-scoped (`org_id` NOT NULL). Orgs and people are Stellarc
+ * Auth's: `org_id` is its org id, and `created_by` and the principal columns
+ * hold a person's `sub`. Every table carries `import_source` (NULL for rows born in Stellarc, the Kaneo row
  * id for imported rows — the one-shot import's idempotency key).
  */
 
