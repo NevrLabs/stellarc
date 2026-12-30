@@ -30,6 +30,10 @@ const MIGRATIONS = [
 		version: "0011_issuer_binding",
 		file: "../migrations/0011_issuer_binding.sql",
 	},
+	{
+		version: "0012_permission_request_id",
+		file: "../migrations/0012_permission_request_id.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */
