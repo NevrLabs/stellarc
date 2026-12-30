@@ -85,8 +85,8 @@ export class TrackerAccess extends HttpApiMiddleware.Service<
 
 // --- what a request may hold ----------------------------------------------------
 
-/** Ours are UUIDs; imported rows keep the id they had. */
-const Id = Schema.String.pipe(
+/** Ours are UUIDs; imported rows keep the id they had, if it fits this. */
+export const Id = Schema.String.pipe(
 	Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/)),
 );
 /** PostgreSQL holds no NUL in a text. */

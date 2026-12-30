@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { Schema } from "effect";
 import type { Row, Sql, TransactionSql } from "postgres";
+import { Id } from "../../../packages/contracts/src/tracker";
 
 /**
  * The one-time import of a Kaneo database (ADR 0014, section 2): boards, tickets
@@ -172,6 +174,7 @@ const COLOR = new Map(
 		cocoa: "#92400e",
 	}),
 );
+const fitsAddress = Schema.is(Id);
 /** Tables whose rows have no id of their own. */
 const LINKS = ["ticket_label", "project_board", "subscriber", "grant"];
 
@@ -269,9 +272,15 @@ async function read(
 	};
 }
 
+/** An order is only given to a new row. Whoever moves one ticket here numbers its
+ * whole column again, which must not count as a change of all of them. */
+const kept = (columns: string[]) =>
+	columns.filter((name) => name !== "position");
 /** The same row gives the same digest: the session is in UTC. */
 const digest = (row: string, columns: string[]) =>
-	`md5(ROW(${columns.map((name) => `${row}."${name}"`).join(", ")})::text)`;
+	`md5(ROW(${kept(columns)
+		.map((name) => `${row}."${name}"`)
+		.join(", ")})::text)`;
 const WANT = (table: string) =>
 	`WITH want AS (SELECT * FROM jsonb_populate_recordset(NULL::"${table}", $1::text::jsonb))`;
 const ledger = (org: string) => `kaneo:${org}`;
@@ -347,7 +356,7 @@ async function put(to: Tx, org: string, line: Line, rows: Row[]) {
 		const ids = new Set(taken.map((row) => row.id));
 		for (const row of rows) {
 			const known = here.get(row.import_source);
-			if (!known && ids.has(row.id)) moved.add(row);
+			if (!known && (ids.has(row.id) || !fitsAddress(row.id))) moved.add(row);
 			row.id = known ?? (moved.has(row) ? randomUUID() : row.id);
 		}
 	}
@@ -402,7 +411,9 @@ async function put(to: Tx, org: string, line: Line, rows: Row[]) {
 	for (const part of chunks(update)) {
 		await to.unsafe(
 			`${WANT(table)} UPDATE "${table}" t
-			SET (${list}) = ROW(${columns.map((name) => `w."${name}"`).join(", ")})
+			SET ${kept(columns)
+				.map((name) => `"${name}" = w."${name}"`)
+				.join(", ")}
 			FROM want w WHERE t.org_id = w.org_id AND t.import_source = w.import_source`,
 			[JSON.stringify(part)],
 		);
@@ -420,7 +431,11 @@ async function put(to: Tx, org: string, line: Line, rows: Row[]) {
 			if (!ids.has(row.import_source))
 				leave(line, "another row here has its place already", ref(row));
 			else if (moved.has(row))
-				note(line, "its id was taken here: it has a new one", ref(row));
+				note(
+					line,
+					"its id is taken here, or cannot be in an address: it has a new one",
+					ref(row),
+				);
 		line.created += ids.size;
 		written.push(...ids);
 	}
@@ -441,6 +456,10 @@ async function put(to: Tx, org: string, line: Line, rows: Row[]) {
 function dayOf(line: Line, ref: string, at: string | null) {
 	if (!at) return null;
 	const ms = Date.parse(`${at.slice(0, 23)}Z`);
+	if (Number.isNaN(ms)) {
+		note(line, "a date is in no year up to 9999: it is left out", ref);
+		return null;
+	}
 	const exact = ms % (15 * 60_000) === 0;
 	if (!exact) note(line, "a date had a time of day: only the day is kept", ref);
 	return new Date(exact ? ms + 12 * 3_600_000 : ms).toISOString().slice(0, 10);
@@ -504,36 +523,28 @@ async function importOrg(
 		return put(to, org, line, rows);
 	};
 
-	// A ticket names its maker only in its activity, and a board its last number.
+	// A ticket names its maker only in its activity.
 	const task = await read(from, catalog, "task", ext);
 	const activity = await read(from, catalog, "activity", ext);
 
 	const { rows: allBoards, line: boardLine } = await load("board", "board");
-	const boardRows = allBoards.map((row) => {
-		const numbers = task.rows
-			.filter((ticket) => ticket.board_id === row.id && !ticket.deleted_at)
-			.map((ticket) => ticket.number);
+	// All tickets of a board have the key that it has now: Kaneo keeps no other.
+	const keyOf = (row: Row): string => row.slug || "NONE";
+	const boardRows = allBoards.map((row, position) => {
 		note(boardLine, NO_MAKER, row.id);
-		if (!numbers.length)
-			note(boardLine, "has no ticket to keep its key", row.slug);
-		// Kaneo gives no number twice, also not that of a deleted ticket.
-		if (row.last_task_number > Math.max(0, ...numbers))
-			note(
-				boardLine,
-				"its last number was given to a ticket that is not here",
-				`${row.slug}-${row.last_task_number}`,
-			);
+		if (!row.slug) note(boardLine, "had no key: it is NONE", row.id);
 		return {
 			id: row.id,
 			org_id: org,
 			name: row.name,
 			description: text(row.description),
-			position: 0,
+			position,
 			import_source: row.id,
 			created_by: UNKNOWN,
 			created_at: row.created_at,
 			updated_at: row.created_at,
 			archived_at: row.archived_at,
+			ticket_key: keyOf(row),
 		};
 	});
 	await fitNames(to, org, boardLine, boardRows);
@@ -611,7 +622,10 @@ async function importOrg(
 		};
 	};
 	const columnRows = columns.map(statusRow(columnLine));
-	const extraRows = extras.map(statusRow(extraLine));
+	const extraRows = extras.map((row) => ({
+		...statusRow(extraLine)(row),
+		id: randomUUID(),
+	}));
 	await fitNames(to, org, columnLine, [...columnRows, ...extraRows]);
 	await bring(columnLine, columnRows);
 	const statuses = await bring(extraLine, extraRows);
@@ -653,7 +667,7 @@ async function importOrg(
 	const taskLine = start("task", "ticket", task.rows, task.noHome);
 	const ticketRows: Row[] = [];
 	for (const row of task.rows) {
-		const key = allBoards.find((one) => one.id === row.board_id)?.slug;
+		const key = keyOf(allBoards.find((one) => one.id === row.board_id) as Row);
 		const ref = `${key}-${row.number}`;
 		if (row.deleted_at) {
 			leave(taskLine, "is in Kaneo's trash", ref);
@@ -718,6 +732,13 @@ async function importOrg(
 		});
 	}
 	const tickets = await bring(taskLine, ticketRows);
+	// Kaneo gives no number twice, also not that of a deleted ticket.
+	for (const row of allBoards)
+		if (boards.has(row.id) && row.last_task_number > 0)
+			await to`INSERT INTO ticket_number AS n (org_id, key, last)
+				VALUES (${org}, ${keyOf(row)}, ${row.last_task_number})
+				ON CONFLICT (org_id, key) DO UPDATE SET last = excluded.last
+				WHERE n.last < excluded.last`;
 
 	const { rows: allRelations, line: relationLine } = await load(
 		"task_relation",
@@ -804,14 +825,14 @@ async function importOrg(
 		"project",
 		"project",
 	);
-	const projectRows = allProjects.map((row) => ({
+	const projectRows = allProjects.map((row, position) => ({
 		id: row.id,
 		org_id: org,
 		name: row.name,
 		description: text(
 			[row.summary, row.description].filter(Boolean).join("\n\n"),
 		),
-		position: 0,
+		position,
 		import_source: row.id,
 		created_by: person(row.created_by),
 		created_at: row.created_at,
@@ -1047,7 +1068,9 @@ export async function importKaneo(input: {
 				}
 				const answer = await target
 					.begin(async (to) => {
-						await to`SELECT pg_advisory_xact_lock(7414030915)`;
+						// What every write of the tracker's API takes first.
+						await to`INSERT INTO org_event_counter (org) VALUES (${id}) ON CONFLICT DO NOTHING`;
+						await to`SELECT 1 FROM org_event_counter WHERE org = ${id} FOR UPDATE`;
 						await to`SET LOCAL TimeZone = 'UTC'`;
 						const done = await importOrg(from, to, catalog, ext, id, map.users);
 						if (dryRun) throw new Undone(done);

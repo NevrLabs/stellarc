@@ -2,8 +2,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { HttpApiClient } from "effect/http-api";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
+import { foundationHandler } from "../../apps/stellarc-api/src/http";
 import {
 	importKaneo,
 	type Line,
@@ -11,9 +15,11 @@ import {
 	type Report,
 	readMap,
 } from "../../apps/stellarc-api/src/import-kaneo";
+import { TrackerApi } from "../../packages/contracts/src/tracker";
 import { runMigration } from "../../packages/db/src/migrate";
 import { STELLARC_DOMAIN_TABLES } from "../../packages/domain/src/stellarc";
 import { migrate } from "../../packages/kaneo-legacy/src/database/migrate";
+import { ShapeEngine } from "../../packages/sync/src/index";
 import { disposablePostgres } from "../helpers/postgres";
 
 /**
@@ -48,7 +54,7 @@ INSERT INTO board (id, organization_id, slug, name, description, created_at, arc
 	('a1', 'ka', 'ENG', 'Engineering', 'What we build', '2026-01-01 08:00:00.123456', NULL, 25, 'none'),
 	('a2', 'ka', 'OPS', 'Engineering', NULL, '2026-01-02', NULL, 8, NULL),
 	('a3', 'ka', 'OLD', 'Old', NULL, '2026-01-03', '2026-02-01 10:00', 4, NULL),
-	('a4', 'ka', 'NIL', 'Empty', NULL, '2026-01-04', NULL, 0, NULL),
+	('a4', 'ka', 'NIL', 'Empty', NULL, '2026-01-04', NULL, 3, NULL),
 	('b1', 'kb', 'BET', 'Engineering', NULL, '2026-01-01', NULL, 8, NULL),
 	('c1', 'kc', 'LOS', 'Lost', NULL, '2026-01-01', NULL, 1, NULL);
 INSERT INTO "column" (id, board_id, name, slug, position, color, is_final, created_at)
@@ -170,7 +176,11 @@ afterAll(async () => {
 /** Every row of every table the import writes, with the transaction that wrote it. */
 async function dump(target: Sql) {
 	const all: Record<string, Record<string, unknown>[]> = {};
-	for (const table of [...STELLARC_DOMAIN_TABLES, "identity_import"])
+	for (const table of [
+		...STELLARC_DOMAIN_TABLES,
+		"identity_import",
+		"ticket_number",
+	])
 		all[table] = (
 			await target.unsafe(
 				`SELECT to_jsonb(t) AS row, xmin::text FROM "${table}" t ORDER BY to_jsonb(t)::text`,
@@ -238,6 +248,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		subscriber: 2,
 		grant: 2,
 		identity_import: 88,
+		ticket_number: 5,
 	});
 
 	// One row of every table, field by field.
@@ -258,6 +269,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		created_at: "2026-01-01T08:00:00.123456+00:00",
 		updated_at: "2026-01-01T08:00:00.123456+00:00",
 		archived_at: null,
+		ticket_key: "ENG",
 	});
 	expect(one("board", "a3").archived_at).toBe("2026-02-01T10:00:00+00:00");
 	expect(one("status", "a1-progress")).toEqual({
@@ -407,7 +419,14 @@ test("what has a place here comes across, and the rest is counted and named", as
 		start_date: null,
 		due_date: "2026-05-01",
 	});
-	expect(one("ticket", "a1-5").status_id).toBe("a1:planned");
+	expect(one("ticket", "a1-5").status_id).toBe(one("status", "a1:planned").id);
+	expect(rows.board.map(({ id, position }) => [id, position]).sort()).toEqual([
+		["a1", 0],
+		["a2", 1],
+		["a3", 2],
+		["a4", 3],
+		["b1", 0],
+	]);
 	expect(one("ticket", "a1-6")).toMatchObject({
 		assignee_principal_id: "kaneo:u3",
 		created_by: "kaneo:u3",
@@ -443,10 +462,6 @@ test("what has a place here comes across, and the rest is counted and named", as
 		archived_at: 1,
 	});
 	expect(lineTo(report, "board").noHome).toEqual({ org_privilege: 1 });
-	expect(lineTo(report, "board").notes).toMatchObject({
-		"has no ticket to keep its key": ["NIL"],
-		"its last number was given to a ticket that is not here": ["ENG-25"],
-	});
 	expect(lineTo(report, "resource_grant").why).toEqual({
 		"is a team's: grants here are a person's": ["a-g2"],
 		"is on a repo: no table for it here yet": ["a-g3"],
@@ -491,6 +506,8 @@ test("Kaneo's later work comes across, and nobody's work here is lost", async ()
 	await source`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
 		('a-l7', 'made here', 'red', 'a1-1', 'ka')`;
 	await source`UPDATE "column" SET name = 'Doing' WHERE id = 'a1-to-do'`;
+	await source`INSERT INTO board (id, organization_id, slug, name) VALUES ('a5', 'ka', '', 'No key')`;
+	await source`INSERT INTO task (id, board_id, number, title) VALUES ('a5-1', 'a5', 1, 'No key')`;
 
 	await target`UPDATE ticket SET title = 'New here' WHERE id IN ('a1-9', 'a1-13')`;
 	await target`DELETE FROM ticket WHERE id = 'a1-11'`;
@@ -518,7 +535,10 @@ test("Kaneo's later work comes across, and nobody's work here is lost", async ()
 	expect(titles).not.toHaveProperty("a1-11");
 	expect(titles).not.toHaveProperty("a1-27");
 	const task = lineTo(report, "task");
-	expect(counts(task)).toEqual([34, 1, 2, 25, 6]);
+	expect(counts(task)).toEqual([35, 2, 2, 25, 6]);
+	expect(lineTo(report, "board").notes).toMatchObject({
+		"had no key: it is NONE": ["a5"],
+	});
 	expect(task.why).toEqual({
 		"is in Kaneo's trash": ["ENG-12", "ENG-4"],
 		"changed here and in Kaneo: kept as it is here, without Kaneo's change": [
@@ -563,7 +583,7 @@ test("a person who is on a later map gets what was kept for them", async () => {
 
 test("an id that is taken gets a new one, and what points at it follows", async () => {
 	const { target, run } = await databases();
-	await target`INSERT INTO board (id, org_id, name, created_by) VALUES ('a1', 'org-x', 'Taken', 'x')`;
+	await target`INSERT INTO board (id, org_id, name, created_by, ticket_key) VALUES ('a1', 'org-x', 'Taken', 'x', 'X')`;
 	const report = await run();
 	expect(report.orgs[0].error).toBeUndefined();
 	const made = await target`SELECT id FROM board WHERE import_source = 'a1'`;
@@ -573,7 +593,9 @@ test("an id that is taken gets a new one, and what points at it follows", async 
 	const [ticket] = await target`SELECT board_id FROM ticket WHERE id = 'a1-1'`;
 	expect(ticket.board_id).toBe(board.id);
 	expect(lineTo(report, "board").notes).toMatchObject({
-		"its id was taken here: it has a new one": ["a1"],
+		"its id is taken here, or cannot be in an address: it has a new one": [
+			"a1",
+		],
 	});
 }, 60_000);
 
@@ -682,6 +704,161 @@ test("no row of one org ends up in another", async () => {
 	expect(rows.ticket_label.map((row) => row.import_source)).not.toContain(
 		"a-l5",
 	);
+}, 60_000);
+
+test("the tracker's API lists an imported org and goes on from it", async () => {
+	const { source, target, run } = await databases();
+	// Longer than a request may be, a key that no request may give, a year that no
+	// day here has, and an id that is in no address.
+	await source`UPDATE board SET slug = 'my-ops', name = ${"n".repeat(300)} WHERE id = 'a2'`;
+	await source`UPDATE "column" SET name = ${"n".repeat(300)} WHERE id = 'a2-done'`;
+	await source`UPDATE task SET title = ${"t".repeat(900)}, description = ${"d".repeat(60_000)},
+		assignee_id = 'u3', due_date = '20226-05-01' WHERE id = 'a2-1'`;
+	await source`UPDATE task SET title = '  ' WHERE id = 'a2-2'`;
+	await source`UPDATE task SET id = 'a:2 3' WHERE id = 'a2-3'`;
+	await source`UPDATE activity SET content = ${"c".repeat(60_000)} WHERE id = 'a-c2'`;
+	await source`INSERT INTO label (id, name, color, task_id, organization_id) VALUES
+		('a-l8', ${"l".repeat(300)}, 'red', 'a2-1', 'ka')`;
+	await source`INSERT INTO task (id, board_id, number, title, status)
+		SELECT 'a3-' || n, 'a3', n, 'Many', 'done' FROM generate_series(5, 230) n`;
+	const report = await run();
+	expect(report.orgs[0].error).toBeUndefined();
+
+	const web = foundationHandler(target, new ShapeEngine(target), () => ({
+		principal: "person-1",
+		signIn: "one",
+	}));
+	const params = { org: "org-a" };
+	const ask = <A, E>(
+		work: (
+			client: HttpApiClient.ForApi<typeof TrackerApi>,
+		) => Effect.Effect<A, E>,
+	) =>
+		Effect.runPromise(
+			HttpApiClient.make(TrackerApi, { baseUrl: "https://kernel.test" }).pipe(
+				Effect.flatMap(work),
+				Effect.provide(FetchHttpClient.layer),
+				Effect.provideService(FetchHttpClient.Fetch, ((input, init) =>
+					web.handler(new Request(input, init))) as typeof fetch),
+			),
+		);
+	const statusesOf = (board: string) =>
+		ask((client) => client.statuses.list({ params: { ...params, board } }));
+	try {
+		const { boards } = await ask((client) => client.boards.list({ params }));
+		expect(boards.map(({ id, prefix }) => [id, prefix])).toEqual([
+			["a1", "ENG"],
+			["a2", "my-ops"],
+			["a3", "OLD"],
+			["a4", "NIL"],
+		]);
+		const seen: Record<string, number> = {};
+		for (const { id: board, prefix } of boards) {
+			const { statuses } = await statusesOf(board);
+			let next: string | null | undefined;
+			do {
+				const page = await ask((client) =>
+					client.tickets.list({
+						params: { ...params, board },
+						query: next ? { cursor: next } : {},
+					}),
+				);
+				for (const ticket of page.tickets) {
+					seen[board] = (seen[board] ?? 0) + 1;
+					expect(ticket.prefix).toBe(prefix);
+					expect(statuses.map(({ id }) => id)).toContain(ticket.statusId);
+					expect(ticket.id).toMatch(/^[\w-]+$/);
+				}
+				next = page.next;
+			} while (next);
+		}
+		expect(seen).toEqual({ a1: 19, a2: 8, a3: 230 });
+		const { comments } = await ask((client) =>
+			client.comments.list({
+				params: { ...params, ticket: "a1-1" },
+				query: {},
+			}),
+		);
+		expect(comments.map(({ body }) => body.length)).toContain(60_000);
+		const { labels } = await ask((client) => client.labels.list({ params }));
+		expect(labels).toHaveLength(4);
+		const { ticket: long } = await ask((client) =>
+			client.tickets.get({ params: { ...params, ticket: "a2-1" } }),
+		);
+		expect(long).toMatchObject({ assigneeId: "kaneo:u3", dueDate: null });
+		expect([long.title.length, long.description.length]).toEqual([900, 60_000]);
+
+		// Numbers go on after Kaneo's last, also where that ticket is gone.
+		const made: [string, number][] = [];
+		for (const { id: board } of boards) {
+			const { statuses } = await statusesOf(board);
+			const { ticket } = await ask((client) =>
+				client.tickets.create({
+					params: { ...params, board },
+					payload: { title: "Made here", statusId: statuses[0].id },
+				}),
+			);
+			made.push([ticket.prefix, ticket.number]);
+		}
+		expect(made).toEqual([
+			["ENG", 26],
+			["my-ops", 9],
+			["OLD", 231],
+			["NIL", 4],
+		]);
+
+		// One ticket goes to a status that Kaneo had in no table. That numbers its
+		// column again, and is a change of this ticket only.
+		const planned = (await statusesOf("a1")).statuses.at(-1);
+		expect(planned?.name).toBe("Planned");
+		await ask((client) =>
+			client.tickets.move({
+				params: { ...params, ticket: "a1-9" },
+				payload: { statusId: planned?.id ?? "", position: 0 },
+			}),
+		);
+		await ask((client) =>
+			client.tickets.move({
+				params: { ...params, ticket: "a1-10" },
+				payload: { statusId: "a1-to-do", position: 0 },
+			}),
+		);
+		const places =
+			await target`SELECT id, position FROM ticket WHERE board_id = 'a1' ORDER BY id`;
+		await source`UPDATE task SET title = 'New in Kaneo' WHERE id = 'a1-11'`;
+		const task = lineTo(await run(), "task");
+		expect([task.created, task.updated]).toEqual([0, 1]);
+		expect(task.why).toEqual({
+			"is in Kaneo's trash": ["ENG-4"],
+			"changed here since the last import: kept as it is here": [
+				"ENG-10",
+				"ENG-9",
+			],
+		});
+		expect([
+			...(await target`SELECT id, position FROM ticket WHERE board_id = 'a1' ORDER BY id`),
+		]).toEqual([...places]);
+	} finally {
+		await web.dispose();
+	}
+}, 60_000);
+
+test("the import waits for a write of the tracker's API, and not in a ring", async () => {
+	const { target, run } = await databases();
+	await target`INSERT INTO org_event_counter (org) VALUES ('org-a')`;
+	let going: Promise<Report> | undefined;
+	let done = false;
+	await target.begin(async (tx) => {
+		await tx`SELECT 1 FROM org_event_counter WHERE org = 'org-a' FOR UPDATE`;
+		going = run().finally(() => {
+			done = true;
+		});
+		for (let waits = 0; !waits && !done; await Bun.sleep(20))
+			[{ waits }] =
+				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
+		expect(done).toBe(false);
+	});
+	expect((await going)?.orgs[0].error).toBeUndefined();
 }, 60_000);
 
 test("the command takes its databases from the environment", async () => {

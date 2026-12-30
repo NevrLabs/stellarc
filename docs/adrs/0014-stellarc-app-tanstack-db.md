@@ -45,12 +45,16 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      Kaneo has a row for every ticket with it), and `identity_import` a digest of
      what the import wrote. A row that is still as it was written is updated. One
      that was changed or deleted in Stellarc since is left alone and reported, and
-     nothing that is gone from Kaneo is deleted here.
+     nothing that is gone from Kaneo is deleted here. The order of boards, statuses
+     and tickets comes across once and is Stellarc's from then on.
+   - **One write of an org at a time**: it waits for the tracker's API and the API for
+     it, by the same lock. It writes no events, so open windows need a reload.
    - **Lossless for what we model**, explicit about the rest: a summary counts
      every table and names every row that was left out or changed to fit, and every
      column without a place.
-   - **Stable links.** Ids stay unless they are taken, and every ticket keeps its
-     key and number. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
+   - **Stable links.** Ids stay unless they are taken or cannot be in an address of
+     the API, and every ticket keeps its key and number. New ones go on after
+     Kaneo's last. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
      `organization_slug_alias`) have no table here yet: redirecting old addresses
      needs one, filled from Kaneo before it is switched off.
    - **Proved** by `tests/bun/import-kaneo.test.ts` on a database made with Kaneo's
@@ -62,7 +66,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | Kaneo | Stellarc |
    |---|---|
    | user, account, session, apikey, organization, organization_member, organization_role, team, team_member, invitation | not this import: Stellarc Auth's |
-   | board, column | board, status. A board's key is only on its tickets |
+   | board, column | board, status. A board's key is its `ticket_key` and that of all its tickets, its last number is in `ticket_number` |
    | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it |
    | task, task_relation, task_follower, label, milestone | ticket, ticket_relation (`subtask` is `parent_of`, migration `0015`), subscriber, label and ticket_label, milestone. A due date is the day that was picked, not its moment in UTC |
    | task: archived, assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
