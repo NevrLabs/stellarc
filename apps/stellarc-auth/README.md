@@ -28,6 +28,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/instance-command.ts` | Owner-only: opens a restored backup again, or a database that was moved (*Backup and restore*) |
 | `src/owner-command.ts` | What those two share: the owner's connection, who runs it, what an error may say |
 | `src/db.ts` | The issuer's own database connections, through Effect's SQL client, and their limits; running a statement, a transaction or a snapshot, and how many transactions of management run at once (`managed`). Better Auth keeps a `pg` pool of its own |
+| `src/jobs.ts` | The one runner of what areas want done again and again, and the deleting of rows whose time is over (*Jobs*) |
 | `src/refusals.ts` | The one place that records a 401 or 403: writes the first of a kind and counts the same ones after it (*Audit trail*) |
 | `src/instance.ts` | An area without routes: which installation this is, and the one address its database belongs to (*Registry*) |
 | `src/keys.ts` | The signing keys: which one signs, turning one over, throwing them away, and the proof at startup that the service can sign (*Keys*) |
@@ -58,6 +59,9 @@ Add two files (three with a table), and edit the list and this README:
    - `assertReady`: throws `unready("<what>")` when a trigger or constraint that
      holds one of the area's rules is gone. Never for `grants`: those are compared
      without a line of yours.
+   - `expires`: what happens to the rows of a table with an expiry once it is over: the
+     columns that say when, and they go a day later, or `keep` (*Changing a table*).
+   - `jobs`: other work to be done again and again (*Jobs*).
    - `events`: every kind of audit row it writes, with one sentence that says what
      happened, and `to` when only the platform or only the organization may see it.
    - `routes`: method, path, the audit kind of a refusal, who calls, and the work.
@@ -235,7 +239,12 @@ that both add a step conflict on that line, which is wanted: the second goes las
    and the whole upgrade is undone.
 7. Name the table in its area's `restore` and `grants`. A table that no area names
    is refused as a stranger's.
-8. Never make `auth_instance` anew. Its seal is the number that PostgreSQL gave the table, so
+8. Say in an area's `expires` what happens to the rows once every column named like an expiry
+   (`expir`, in any case) is over. Without it nothing starts: `undeclared_expiry`. `["expires_at"]`: they go a day
+   later. With more columns, a row goes when the first is over and none of the others is still ahead. `keep` when
+   somebody still needs them, with the reason beside it. Rows that go need an index that begins with the first
+   column, a check looks for it, and the runtime role needs `DELETE` and an `UPDATE` of some column, to lock them.
+9. Never make `auth_instance` anew. Its seal is the number that PostgreSQL gave the table, so
    the database would count as a restored one (*Backup and restore*).
 
 `restore` says what a restored backup must not bring back. `clear` what a person
@@ -294,7 +303,7 @@ put the rows in, `migrate()`, look at them.
 | `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one; how often a password may be tried, and what a new one is held to (*Passwords*) |
 | `auth_signin_throttle` | The wrong passwords since the last right one, for an address or a person, and for each browser that is known there. The address is a keyed hash, whether it has an account or not (*Limits*) |
 | `auth_password_state` | Of a person's password: whether it is a temporary one and until when, when it was changed, and the SHA-256 of the hash that a sign-in stored anew, for the import |
-| `auth_password_token` | The pages that ask for another password, by the SHA-256 of their token. Gone when one is used |
+| `auth_password_token` | The pages that ask for another password, by the SHA-256 of their token. Gone when one is used, or a day after its time |
 | `auth_permission` | The app's registered catalog, one `<app>:<resource>:<action>` per row, and since when the app no longer lists it (`unlisted_since`, empty while it does). Never deleted by the runtime role (*An app's list*) |
 | `auth_org_ceiling` | What an org may ever be granted, each a row of `auth_permission`. No rows means nothing |
 | `auth_role` | The roles of each org: key, the name that people read, who made it. `admin`, `auditor`, `member` and `owner` are in every org, also without a row (*Roles*) |
@@ -902,6 +911,10 @@ limit (*App sessions*).
   when none was sent and for sessions from before it was stored. Anybody can
   send any name, so it proves nothing. The address is not stored, and no answer has the
   session's token.
+- **One that is over** is no session any more from that moment. Its row is deleted a day later, with its app sessions and
+  the ids of the tokens they were opened with, and no audit row says so: the end was in its `signin.ok`. The access
+  tokens that are stored go a day after their end too, and the renewals of outside apps. One that was renewed and is not over
+  yet stays, because it shows that somebody uses a copy.
 - **Ending one** ends its app sessions with it, as signing out of the browser does. Tokens of
   outside apps that renew themselves stay ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §6).
 - **Ending all** also takes those, whatever session they come from (`renewals`). What the
@@ -962,6 +975,7 @@ is no account page yet. A wrong current password is 403 `wrong_current_password`
   at an invitation it is a wrong one. The new-password rule is not asked of it: nobody chose it, and nobody keeps it.
 - The page works once, for 15 minutes; another sign-in gives another. Then they sign in with what they chose. If the request that led
   them to the sign-in is over by then (10 minutes), they start again at the app.
+- A page that nobody used is deleted a day after its time (*Jobs*).
 - Once its time is over it is a wrong password, and whoever has it is no owner who can sign in (*Members*). Give another.
 - Somebody without a password gets their first that way, from an import for example (`first` in the audit row).
 - `POST /v1/users/:user/unlock` forgets their tries and changes nothing else.
@@ -1522,6 +1536,7 @@ safe to repeat. It refuses, naming the step or the tables:
 | `foreign_tables` | it has tables that no area names, the Gateway's for example. At a startup too |
 | `missing_tables` | one of Auth's own is gone. At a startup too |
 | `wrong_owner` | a table, sequence or function belongs to another role than `auth_migration` does (at a startup too), or the migration runs as another role than that one. Before you give a table back, look for what its owner left on it, which nothing here sees: defaults, checks, rules, policies, indexes on expressions |
+| `undeclared_expiry`, `unknown_expiry`, `two_expiries`, `two_jobs` | only at a startup, and only a mistake in this build: an area does not say what happens to rows whose time is over, names a column that is not there, or two areas claim one table or one name (*Jobs*). Run the build before it |
 | `wrong_rights` | somebody holds a right that is not listed, or one is missing: it names the table, the column, the right and the role. At a startup, run the migration. When the migration says it, it could not take the right back: on `public` itself, its owner or an admin must. `... is a member of ...`: revoke that membership by hand |
 
 The issuer compares the same list at every startup. With a step missing it does
@@ -1585,7 +1600,7 @@ during the proof ends it within about 15 seconds.
 | `Cannot sign: ...` | Try again, in case the database was slow. Else the key is damaged or past its end: `replace` it (*Keys*) |
 | `BETTER_AUTH_... must not be set` | Take it out of the environment. The issuer has its own secrets and never uses `BETTER_AUTH_SECRETS`, so whoever set it is mistaken; the other one adds an origin |
 | `Signatures do not verify: ...`, or `Cannot publish the signing keys: ...` while the database answers | `replace` the key (*Keys*) |
-| `wrong_rights: ...`, `foreign_tables: ...` and the like | As the table above says |
+| `wrong_rights: ...`, `foreign_tables: ...`, `undeclared_expiry: ...` and the like | As the table above says |
 | `No signing key` | Run the owner migration, or `replace --yes`: only they make one |
 
 **After every deployment**, make one Gateway call with a real user's token and
@@ -1632,6 +1647,30 @@ too, and may get a 429.
 
 A database made before there was a record of steps is refused
 (`database_without_history`): make a new one.
+
+### Jobs
+
+One runner (`src/jobs.ts`) does what areas want done again and again: today, deleting the rows whose time was over a
+day ago. A row stays that day so that a late request is still told that it is over. The service looks every minute which
+jobs are due; these are due once an hour.
+
+- **One at a time.** A service does its jobs one after the other, on one connection. Of several services on one
+  database one does a job, and the others leave it alone meanwhile.
+- **In small pieces.** At most 1,000 rows in a transaction, repeated until fewer come back. A row that somebody holds is
+  left for the next time, not waited for. When a job and a request wait for each other, the job gives up.
+- **The log** has one line for a round that did something: `Jobs, rows done: expired:session 12`, the job's name and how
+  many rows, never an id.
+- **A failure** is `Job expired:session failed: 55P03`: PostgreSQL's code or the kind of error, never its words. The next
+  jobs go on, the service does too, and that job is tried again a minute later. The same line for hours is a fault
+  to look into: that table grows. Every job fails so on a database that was restored under a running service, and nothing in it is
+  touched (*Backup and restore*).
+- **Stopping** waits for the transaction under way, and begins no other.
+- **A host without long-lived processes** has no timer that lasts. It calls `app.jobs()` from a schedule, once an hour for
+  example: that does every job once, due or not.
+
+An area adds one with `jobs`: `{ "<name>": { every: <seconds>, run: (sql, most) => ... } }`. `run` is an `Effect` in a
+transaction of its own. It changes at most `most` rows and returns how many. While that is `most` it is asked again at
+once, so what it did must not come back. Nothing in it waits for the network: an open transaction is ended after 3 seconds.
 
 ## A locked-out owner
 
@@ -1779,7 +1818,7 @@ which goes on meanwhile. The copy holds everything the real one does: nobody els
 
 ## Not built
 
-Any mail but the test, a queue and retries for mail, a consent page, a settings
+Any mail but the test, a queue and retries for mail (11-2, which will use the runner of *Jobs*), a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
 suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
 apps, a link that makes an account for a new person who is no org's first owner, a mail for a forgotten password, MFA and

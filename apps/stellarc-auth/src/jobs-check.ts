@@ -241,12 +241,18 @@ await check(async () => {
 			INSERT INTO watch.gone SELECT count(*), pg_current_xact_id()::text FROM old;
 			RETURN NULL;
 		END $$`);
-	const watch = (on: boolean) =>
-		owner.unsafe(
-			on
-				? "TRUNCATE watch.gone; CREATE TRIGGER watching AFTER DELETE ON session REFERENCING OLD TABLE AS old FOR EACH STATEMENT EXECUTE FUNCTION watch.count()"
-				: "DROP TRIGGER watching ON session",
+	/** Counts the sessions that go meanwhile. Not longer: nothing starts with a stranger's
+	 * trigger. */
+	const watched = async <T>(work: () => Promise<T>) => {
+		await owner.unsafe(
+			"TRUNCATE watch.gone; CREATE TRIGGER watching AFTER DELETE ON session REFERENCING OLD TABLE AS old FOR EACH STATEMENT EXECUTE FUNCTION watch.count()",
 		);
+		try {
+			return await work();
+		} finally {
+			await owner`DROP TRIGGER watching ON session`;
+		}
+	};
 	/** As much hangs on each of these as on a busy one. */
 	const many = async (count: number) => {
 		await owner`
@@ -266,9 +272,8 @@ await check(async () => {
 		"a-thousand-at-a-time",
 		async () => {
 			await many(2500);
-			await watch(true);
 			const began = performance.now();
-			assert.deepEqual(await live().jobs(), { "expired:session": 2500 });
+			assert.deepEqual(await watched(live().jobs), { "expired:session": 2500 });
 			console.log(
 				`2500 sessions, 10,000 app sessions and 50,000 token ids in ${Math.round(performance.now() - began)} ms`,
 			);
@@ -279,7 +284,6 @@ await check(async () => {
 			);
 			assert.equal(new Set(all.map(({ tx }) => tx)).size, 3, "transactions");
 			assert.deepEqual(await left("auth_app_session_token", "jti"), []);
-			await watch(false);
 		},
 		30_000,
 	);
@@ -290,8 +294,9 @@ await check(async () => {
 			const second = await build();
 			try {
 				await many(2500);
-				await watch(true);
-				const done = await Promise.all([live().jobs(), second.jobs()]);
+				const done = await watched(() =>
+					Promise.all([live().jobs(), second.jobs()]),
+				);
 				const total = done.reduce(
 					(n, one) => n + (one["expired:session"] ?? 0),
 					0,
@@ -303,7 +308,6 @@ await check(async () => {
 					2500,
 				);
 				assert.deepEqual(await left("auth_app_session", "key_hash"), []);
-				await watch(false);
 				// While one is at it, the other leaves that job alone, and does the rest.
 				await session("s", "2 days");
 				await access("a", "2 days");
