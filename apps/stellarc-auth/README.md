@@ -869,8 +869,8 @@ Whoever knows an address must not be able to keep its owner out, nor guess for e
   ten are hashed. A right one forgets the count of its browser. Beyond it: 429 `sign_in_rate_limited`.
 - **Choosing a first password on an invitation page counts nowhere.** Nobody is guessing a password there, and
   the invited person has no account to unlock yet: a stranger must not be able to shut them out first.
-- **A lower `signin_max_streak` locks at once** a count that is already over it, with no `signin.lock` row: the
-  row is written when the next try is refused.
+- **A lower `signin_max_streak` locks at once** a count that is already over it, and writes no `signin.lock` row:
+  that row is written when a try is what takes the count over.
 - **A person's own change can get a 409 `password_changed`** when a sign-in of theirs upgrades an old hash at that
   moment. Nothing changed; the page again works.
 - **Many strangers with made-up addresses can fill the three hashing places** for a moment: there are no limits

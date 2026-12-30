@@ -313,8 +313,9 @@ password is 401 with the page again, a missing or unverifiable signed request
 address, never the address: one row for each wrong password for an account, and for the rest a
 repeat within a minute is counted in a later row. Every session that is made has its `signin.ok`
 in the same transaction. Before the password hash, at most 3
-passwords are hashed at once (a fourth would take the last thread that signatures are checked in), and the try is counted in the database: 10 in 15 minutes for
-each browser that has signed in as that address before, and 10 for all others together, who are shut
+passwords are hashed at once in each issuer process (a fourth would take the last thread that signatures are checked in), and the try is counted in the database: 10 in 15 minutes for
+each browser that has signed in as that address before, and 10 for all others together: a new browser shares
+that second allowance, so it is the owner's own that a stranger can't use up. They are shut
 out for a day after 100 wrong ones in a row. So a stranger can't keep the owner of an address
 out, and a restart or a second process forgets nothing: 429 with `Retry-After` beyond
 either. A browser is known by a signed cookie, which opens nothing. The numbers are settings. Password hashing runs in the request, outside any transaction.

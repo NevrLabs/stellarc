@@ -235,7 +235,9 @@ export async function ownerLogin(
 }
 
 /** The rule for a password typed by whoever runs the command. Nothing is read
- * before the caller's locks: this runs where the person is known to be meant. */
+ * after the caller knows it has the right database. The bootstrap looks the person up
+ * before its locks, to leave whoever is here their password; its transaction then
+ * refuses an existing person rather than replacing them. */
 export async function ownerPasswordRule(
 	sql: Sql,
 	email: string,
