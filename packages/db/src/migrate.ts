@@ -42,6 +42,10 @@ const MIGRATIONS = [
 		version: "0014_ticket_numbers",
 		file: "../migrations/0014_ticket_numbers.sql",
 	},
+	{
+		version: "0015_kaneo_import",
+		file: "../migrations/0015_kaneo_import.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */

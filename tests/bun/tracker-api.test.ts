@@ -578,6 +578,41 @@ test("no way to write an address, a method or a header gets around the check", a
 	expect(next.text).not.toContain(late.board.id);
 });
 
+test("a list shows nothing of an org that got the same id meanwhile", async () => {
+	const own = await seed("ann", "acme");
+	let asked: Promise<{ status: number; text: string }[]> | undefined;
+	await db.sql.begin(async (tx) => {
+		// Each list has found its board or ticket, and waits for the rows.
+		await tx`LOCK TABLE status, ticket_label, comment`;
+		asked = Promise.all(
+			[
+				`boards/${own.board}/statuses`,
+				`boards/${own.board}/tickets`,
+				`tickets/${own.ticket}/comments`,
+			].map((path) => call("ann", "GET", `acme/v1/${path}`)),
+		);
+		for (let waits = 0; waits < 3; await Bun.sleep(20))
+			[{ waits }] =
+				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
+		// As an import does for a board that moved to another org.
+		await tx`DELETE FROM ticket WHERE id = ${own.ticket}`;
+		await tx`DELETE FROM board WHERE id = ${own.board}`;
+		await tx`INSERT INTO board (id, org_id, name, ticket_key, created_by)
+			VALUES (${own.board}, 'globex', 'Theirs', 'THEIRS', 'bob')`;
+		await tx`INSERT INTO status (id, org_id, board_id, name)
+			VALUES (${own.status}, 'globex', ${own.board}, 'Theirs')`;
+		await tx`INSERT INTO ticket (id, org_id, board_id, status_id, key, number, title, created_by)
+			VALUES (${own.ticket}, 'globex', ${own.board}, ${own.status}, 'THEIRS', 1, 'Theirs', 'bob')`;
+		await tx`INSERT INTO comment (id, org_id, ticket_id, body, created_by)
+			VALUES (${own.comment}, 'globex', ${own.ticket}, 'Theirs', 'bob')`;
+	});
+	for (const { status, text } of (await asked) ?? []) {
+		expect(status, text).toBe(200);
+		expect(text).not.toContain("Theirs");
+	}
+	expect(await asked).toHaveLength(3);
+}, 20_000);
+
 test("who is refused costs no query, and the body is not read", async () => {
 	const own = await seed("ann", "acme");
 	const none = new Proxy(() => {}, {
@@ -1020,6 +1055,68 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 	expect(comments).toMatchObject([{ body: "Better", createdBy: "ann" }]);
 	await ok("ann", "DELETE", mine);
 	expect((await ok("rea", "GET", `${at}/comments`)).comments).toEqual([]);
+});
+
+test("an archived ticket is in no list and in no order, and still there by its id", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	const [{ id: first }, { id: second }] = statuses;
+	const [a, old, b, c] = [
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+	].map(({ id }) => id);
+	await db.sql`UPDATE ticket SET archived_at = now(), position = 50 WHERE id = ${old}`;
+	const of = `acme/v1/boards/${board.id}/tickets`;
+	const path = `acme/v1/tickets/${old}`;
+	const shown = async (status: string) =>
+		((await ok("ann", "GET", of)).tickets as (typeof Ticket.Type)[])
+			.filter(({ statusId }) => statusId === status)
+			.sort((one, other) => one.position - other.position)
+			.map(({ id, position }) => [id, position]);
+	const itself = async () =>
+		(await ok("ann", "GET", path)).ticket as typeof Ticket.Type;
+	expect(await shown(first)).toEqual([
+		[a, 0],
+		[b, 2],
+		[c, 3],
+	]);
+	expect((await itself()).archivedAt).toBeTruthy();
+
+	// An index counts what is shown, and a new ticket goes behind that.
+	await ok("ann", "POST", `acme/v1/tickets/${c}/move`, {
+		statusId: first,
+		position: 1,
+	});
+	const { id: d } = await newTicket("ann", "acme", first);
+	expect(await shown(first)).toEqual([
+		[a, 0],
+		[c, 1],
+		[b, 2],
+		[d, 3],
+	]);
+
+	// It is edited and talked about like any other, and stays archived.
+	await ok("ann", "PATCH", path, { title: "Still here" });
+	await ok("ann", "POST", `${path}/comments`, { body: "Still here" });
+	expect((await ok("ann", "GET", `${path}/comments`)).comments).toHaveLength(1);
+	const { id: other } = await newTicket("ann", "acme", second);
+	await ok("ann", "POST", `${path}/move`, { statusId: second, position: 0 });
+	expect(await itself()).toMatchObject({
+		title: "Still here",
+		statusId: second,
+		position: 50,
+		archivedAt: expect.any(String),
+	});
+	expect(await shown(second)).toEqual([[other, 0]]);
+
+	// Its status cannot go, and the refusal says why the column looks empty.
+	await ok("ann", "DELETE", `acme/v1/tickets/${other}`);
+	const refused = await call("ann", "DELETE", `acme/v1/statuses/${second}`);
+	expect(refused.status).toBe(409);
+	expect(refused.text).toContain("Archived tickets are in that status");
+	await ok("ann", "POST", `${path}/move`, { statusId: first, position: 0 });
+	await ok("ann", "DELETE", `acme/v1/statuses/${second}`);
 });
 
 test("a long list comes in bounded pages that a move in between does not upset", async () => {

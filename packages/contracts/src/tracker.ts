@@ -85,8 +85,8 @@ export class TrackerAccess extends HttpApiMiddleware.Service<
 
 // --- what a request may hold ----------------------------------------------------
 
-/** Ours are UUIDs; imported rows keep the id they had. */
-const Id = Schema.String.pipe(
+/** Ours are UUIDs; imported rows keep the id they had, if it fits this. */
+export const Id = Schema.String.pipe(
 	Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/)),
 );
 /** PostgreSQL holds no NUL in a text, and half of a surrogate pair would be
@@ -172,6 +172,8 @@ export const Ticket = Struct({
 	createdBy: Schema.String,
 	createdAt: Schema.Date,
 	updatedAt: Schema.Date,
+	/** An archived one is in no list, and is still there for whoever has its id. */
+	archivedAt: NullOr(Schema.Date),
 });
 export const Label = Struct({
 	id: Schema.String,

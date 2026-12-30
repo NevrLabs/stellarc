@@ -78,6 +78,7 @@ const ticket = {
 	created_by: P1,
 	created_at: TS("2026-11-02T10:02:00Z"),
 	updated_at: TS("2026-11-02T10:02:00Z"),
+	archived_at: null,
 };
 
 const ticketRelation = {
@@ -293,9 +294,42 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0012_permission_request_id",
 		"0013_domain_issuer_ids",
 		"0014_ticket_numbers",
+		"0015_kaneo_import",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
+
+test("0015 runs on a database that has tickets", async () => {
+	const old = await disposablePostgres();
+	try {
+		await runMigration(old.sql);
+		// As 0014 left it.
+		await old.sql.unsafe(`
+			DELETE FROM stellarc_migration WHERE version = '0015_kaneo_import';
+			ALTER TABLE ticket DROP COLUMN archived_at;
+			ALTER TABLE ticket_relation DROP CONSTRAINT ticket_relation_relation_check;
+			ALTER TABLE ticket_relation ADD CONSTRAINT ticket_relation_relation_check
+				CHECK (relation IN ('blocks', 'blocked_by', 'relates_to', 'duplicates'));
+			INSERT INTO board (id, org_id, name, created_by, ticket_key) VALUES ('b', 'o', 'B', 'x', 'B');
+			INSERT INTO status (id, org_id, board_id, name) VALUES ('s', 'o', 'b', 'S');
+			INSERT INTO ticket (id, org_id, board_id, status_id, key, number, title, created_by)
+				SELECT 't' || n, 'o', 'b', 's', 'B', n, 'T', 'x' FROM generate_series(1, 2) n;
+			INSERT INTO ticket_relation (id, org_id, ticket_id, related_ticket_id, relation, created_by)
+				VALUES ('r', 'o', 't1', 't2', 'blocks', 'x')`);
+		await runMigration(old.sql);
+		await old.sql`INSERT INTO ticket_relation (id, org_id, ticket_id, related_ticket_id, relation, created_by)
+			VALUES ('p', 'o', 't1', 't2', 'parent_of', 'x')`;
+		expect([
+			...(await old.sql`SELECT id, archived_at FROM ticket ORDER BY id`),
+		]).toEqual([
+			{ id: "t1", archived_at: null },
+			{ id: "t2", archived_at: null },
+		]);
+		expect(await old.sql`SELECT id FROM ticket_relation`).toHaveLength(2);
+	} finally {
+		await old.close();
+	}
+}, 30_000);
 
 test("every domain table is org-scoped and carries import_source", async () => {
 	const columns = await sql<
