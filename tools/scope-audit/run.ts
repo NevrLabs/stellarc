@@ -17,12 +17,14 @@ import {
 	identityScopeRoots,
 	REDIRECT_SAFE,
 	type RouteScope,
+	trackerScopeRoots,
 } from "../../packages/contracts/src/scope";
 import {
 	type AuditRoute,
 	auditRoutes,
 	staleRows,
 } from "../../packages/contracts/src/scope-audit";
+import { TrackerApi } from "../../packages/contracts/src/tracker";
 import { KaneoApi } from "../../packages/kaneo/src/api";
 import { mcpGuardsLive } from "../../packages/kaneo/src/mcp/guards";
 import { mcpTools } from "../../packages/kaneo/src/mcp/tools";
@@ -148,6 +150,14 @@ export function collectRoutes(): AuditRoute[] {
 			identityScopeRoots,
 		),
 	];
+	for (const [name, group] of Object.entries(TrackerApi.groups))
+		http.push(
+			...groupRoutes(
+				`tracker/${name}`,
+				group as unknown as { endpoints: Record<string, EndpointLike> },
+				(trackerScopeRoots as Record<string, Record<string, RouteScope>>)[name],
+			),
+		);
 	for (const [name, group] of Object.entries(KaneoApi.groups))
 		http.push(
 			...groupRoutes(
@@ -189,6 +199,8 @@ const declaredIds = (_routes: ReadonlyArray<AuditRoute>): string[] => {
 	};
 	walk("foundation", foundationScopeRoots as Record<string, RouteScope>);
 	walk("identity", identityScopeRoots as Record<string, RouteScope>);
+	for (const [name, table] of Object.entries(trackerScopeRoots))
+		walk(`tracker/${name}`, table);
 	for (const name of Object.keys(kaneoScopeRoots))
 		walk(
 			`kaneo/${name}`,

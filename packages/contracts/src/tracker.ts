@@ -1,0 +1,413 @@
+import { Context, Schema } from "effect";
+import {
+	HttpApi,
+	HttpApiEndpoint,
+	HttpApiGroup,
+	HttpApiMiddleware,
+} from "effect/http-api";
+import { CalendarDate, Color, Priority } from "../../domain/src/stellarc";
+
+/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels
+ * and comments of one org. The server and its clients (`HttpApiClient`) share
+ * this file, so it imports nothing that a browser cannot load.
+ *
+ * Every write answers with its `txid`, and one event with the same `txid` is in
+ * the org's event log. An id of another org answers as one that does not exist. */
+
+// --- errors ---------------------------------------------------------------------
+
+const message = { message: Schema.String };
+export class BadRequest extends Schema.TaggedError<BadRequest>()(
+	"BadRequest",
+	message,
+	{ httpApiStatus: 400 },
+) {}
+class Unauthenticated extends Schema.TaggedError<Unauthenticated>()(
+	"Unauthenticated",
+	message,
+	{ httpApiStatus: 401 },
+) {}
+export class Forbidden extends Schema.TaggedError<Forbidden>()(
+	"Forbidden",
+	message,
+	{ httpApiStatus: 403 },
+) {}
+export class NotFound extends Schema.TaggedError<NotFound>()(
+	"NotFound",
+	message,
+	{ httpApiStatus: 404 },
+) {}
+export class Conflict extends Schema.TaggedError<Conflict>()(
+	"Conflict",
+	message,
+	{ httpApiStatus: 409 },
+) {}
+export class TooLarge extends Schema.TaggedError<TooLarge>()(
+	"TooLarge",
+	message,
+	{ httpApiStatus: 413 },
+) {}
+class InternalError extends Schema.TaggedError<InternalError>()(
+	"InternalError",
+	message,
+	{ httpApiStatus: 500 },
+) {}
+class Unavailable extends Schema.TaggedError<Unavailable>()(
+	"Unavailable",
+	message,
+	{ httpApiStatus: 503 },
+) {}
+
+// --- who is asking --------------------------------------------------------------
+
+/** The person the request was admitted for: their `sub` at Stellarc Auth. */
+export class Person extends Context.Service<Person, string>()(
+	"stellarc/tracker/Person",
+) {}
+
+/** In front of every endpoint below, before anything of the request is read:
+ * `tickets:read` for a GET, `tickets:write` for the rest. */
+export class TrackerAccess extends HttpApiMiddleware.Service<
+	TrackerAccess,
+	{ provides: Person }
+>()("stellarc/tracker/Access", {
+	error: [
+		BadRequest,
+		Unauthenticated,
+		Forbidden,
+		NotFound,
+		Conflict,
+		TooLarge,
+		InternalError,
+		Unavailable,
+	],
+}) {}
+
+// --- what a request may hold ----------------------------------------------------
+
+/** Ours are UUIDs; imported rows keep the id they had. */
+const Id = Schema.String.pipe(
+	Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/)),
+);
+/** PostgreSQL holds no NUL in a text. */
+const text = (max: number) =>
+	Schema.String.pipe(
+		Schema.check(
+			Schema.isMaxLength(max),
+			Schema.makeFilter((value: string) => !value.includes("\0"), {
+				message: "Expected no NUL character",
+			}),
+		),
+	);
+const filled = (max: number) =>
+	text(max).pipe(Schema.check(Schema.isPattern(/\S/)));
+const Name = filled(100);
+const Title = filled(500);
+const LONG = 50_000;
+/** An index in the list as it is shown. Past the end is the end. */
+const Position = Schema.Int.pipe(
+	Schema.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 })),
+);
+/** A day that exists. */
+const Day = CalendarDate.pipe(
+	Schema.check(
+		Schema.makeFilter(
+			(value: string) => {
+				const day = new Date(`${value}T00:00:00Z`);
+				return (
+					!value.startsWith("0000") &&
+					!Number.isNaN(day.getTime()) &&
+					day.toISOString().startsWith(value)
+				);
+			},
+			{ message: "Expected a day that exists" },
+		),
+	),
+);
+const some = Schema.makeFilter(
+	(fields: object) => Object.keys(fields).length > 0,
+	{ message: "Expected something to change" },
+);
+const { optionalKey, NullOr, Struct } = Schema;
+
+// --- what an answer holds -------------------------------------------------------
+
+export const Board = Struct({
+	id: Schema.String,
+	name: Schema.String,
+	description: Schema.String,
+	/** In front of its tickets' numbers: `NEVR` in NEVR-421. */
+	prefix: Schema.String,
+	position: Schema.Int,
+	createdBy: Schema.String,
+	createdAt: Schema.Date,
+	updatedAt: Schema.Date,
+	archivedAt: NullOr(Schema.Date),
+});
+export const Status = Struct({
+	id: Schema.String,
+	boardId: Schema.String,
+	name: Schema.String,
+	color: NullOr(Schema.String),
+	position: Schema.Int,
+});
+export const Ticket = Struct({
+	id: Schema.String,
+	boardId: Schema.String,
+	statusId: Schema.String,
+	prefix: Schema.String,
+	number: Schema.Int,
+	title: Schema.String,
+	description: Schema.String,
+	priority: Priority,
+	assigneeId: NullOr(Schema.String),
+	startDate: NullOr(Schema.String),
+	dueDate: NullOr(Schema.String),
+	/** Orders the tickets of one status. May skip numbers. */
+	position: Schema.Int,
+	labelIds: Schema.Array(Schema.String),
+	createdBy: Schema.String,
+	createdAt: Schema.Date,
+	updatedAt: Schema.Date,
+});
+export const Label = Struct({
+	id: Schema.String,
+	name: Schema.String,
+	color: NullOr(Schema.String),
+	createdBy: Schema.String,
+	createdAt: Schema.Date,
+});
+export const Comment = Struct({
+	id: Schema.String,
+	ticketId: Schema.String,
+	body: Schema.String,
+	createdBy: Schema.String,
+	createdAt: Schema.Date,
+	updatedAt: Schema.Date,
+});
+
+const txid = Schema.Int;
+const Deleted = Struct({ txid, id: Schema.String });
+const TicketWritten = Struct({ txid, ticket: Ticket });
+
+/** Tickets and comments come a page at a time, in the order of their ids, so
+ * that moving one while the pages are read neither skips nor repeats any. The
+ * client sorts what it shows. Ask again with `next` as `cursor` until it is
+ * null. */
+export const PAGE = 100;
+const query = { cursor: optionalKey(Id) };
+const next = NullOr(Schema.String);
+
+// --- the endpoints --------------------------------------------------------------
+
+const org = { org: Id };
+const board = { org: Id, board: Id };
+const status = { org: Id, status: Id };
+const ticket = { org: Id, ticket: Id };
+const label = { org: Id, label: Id };
+const comment = { org: Id, comment: Id };
+
+const boards = HttpApiGroup.make("boards")
+	.add(
+		// Archived ones too: they still hold their name.
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/boards", {
+			params: org,
+			success: Struct({ boards: Schema.Array(Board) }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/boards", {
+			params: org,
+			payload: Struct({
+				name: Name,
+				prefix: Schema.String.pipe(
+					Schema.check(Schema.isPattern(/^[A-Z][A-Z0-9]{0,9}$/)),
+				),
+				description: optionalKey(text(LONG)),
+			}),
+			success: Struct({
+				txid,
+				board: Board,
+				statuses: Schema.Array(Status),
+			}),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/boards/:board", {
+			params: board,
+			payload: Struct({
+				name: optionalKey(Name),
+				description: optionalKey(text(LONG)),
+				/** Among the boards that are not archived. */
+				position: optionalKey(Position),
+				archived: optionalKey(Schema.Boolean),
+			}).pipe(Schema.check(some)),
+			success: Struct({ txid, board: Board }),
+		}),
+	);
+
+const statuses = HttpApiGroup.make("statuses")
+	.add(
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/boards/:board/statuses", {
+			params: board,
+			success: Struct({ statuses: Schema.Array(Status) }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/boards/:board/statuses", {
+			params: board,
+			payload: Struct({ name: Name, color: optionalKey(NullOr(Color)) }),
+			success: Struct({ txid, status: Status }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/statuses/:status", {
+			params: status,
+			payload: Struct({
+				name: optionalKey(Name),
+				color: optionalKey(NullOr(Color)),
+				position: optionalKey(Position),
+			}).pipe(Schema.check(some)),
+			success: Struct({ txid, status: Status }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("delete", "/orgs/:org/v1/statuses/:status", {
+			params: status,
+			success: Deleted,
+		}),
+	);
+
+const details = {
+	description: optionalKey(text(LONG)),
+	priority: optionalKey(Priority),
+	assigneeId: optionalKey(NullOr(Id)),
+	startDate: optionalKey(NullOr(Day)),
+	dueDate: optionalKey(NullOr(Day)),
+};
+const tickets = HttpApiGroup.make("tickets")
+	.add(
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/boards/:board/tickets", {
+			params: board,
+			query,
+			success: Struct({ tickets: Schema.Array(Ticket), next }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/boards/:board/tickets", {
+			params: board,
+			payload: Struct({ statusId: Id, title: Title, ...details }),
+			success: TicketWritten,
+		}),
+	)
+	.add(
+		HttpApiEndpoint.get("get", "/orgs/:org/v1/tickets/:ticket", {
+			params: ticket,
+			success: Struct({ ticket: Ticket }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/tickets/:ticket", {
+			params: ticket,
+			payload: Struct({ title: optionalKey(Title), ...details }).pipe(
+				Schema.check(some),
+			),
+			success: TicketWritten,
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("move", "/orgs/:org/v1/tickets/:ticket/move", {
+			params: ticket,
+			payload: Struct({ statusId: Id, position: Position }),
+			success: TicketWritten,
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("delete", "/orgs/:org/v1/tickets/:ticket", {
+			params: ticket,
+			success: Deleted,
+		}),
+	)
+	.add(
+		HttpApiEndpoint.put(
+			"addLabel",
+			"/orgs/:org/v1/tickets/:ticket/labels/:label",
+			{ params: { ...ticket, label: Id }, success: TicketWritten },
+		),
+	)
+	.add(
+		HttpApiEndpoint.delete(
+			"removeLabel",
+			"/orgs/:org/v1/tickets/:ticket/labels/:label",
+			{ params: { ...ticket, label: Id }, success: TicketWritten },
+		),
+	);
+
+const labels = HttpApiGroup.make("labels")
+	.add(
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/labels", {
+			params: org,
+			success: Struct({ labels: Schema.Array(Label) }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/labels", {
+			params: org,
+			payload: Struct({ name: Name, color: optionalKey(NullOr(Color)) }),
+			success: Struct({ txid, label: Label }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/labels/:label", {
+			params: label,
+			payload: Struct({
+				name: optionalKey(Name),
+				color: optionalKey(NullOr(Color)),
+			}).pipe(Schema.check(some)),
+			success: Struct({ txid, label: Label }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("delete", "/orgs/:org/v1/labels/:label", {
+			params: label,
+			success: Deleted,
+		}),
+	);
+
+const comments = HttpApiGroup.make("comments")
+	.add(
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/tickets/:ticket/comments", {
+			params: ticket,
+			query,
+			success: Struct({ comments: Schema.Array(Comment), next }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/tickets/:ticket/comments", {
+			params: ticket,
+			payload: Struct({ body: filled(LONG) }),
+			success: Struct({ txid, comment: Comment }),
+		}),
+	)
+	.add(
+		// This and the next one: only by who wrote it.
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/comments/:comment", {
+			params: comment,
+			payload: Struct({ body: filled(LONG) }),
+			success: Struct({ txid, comment: Comment }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("delete", "/orgs/:org/v1/comments/:comment", {
+			params: comment,
+			success: Deleted,
+		}),
+	);
+
+export class TrackerApi extends HttpApi.make("tracker")
+	.add(boards)
+	.add(statuses)
+	.add(tickets)
+	.add(labels)
+	.add(comments)
+	.middleware(TrackerAccess) {}

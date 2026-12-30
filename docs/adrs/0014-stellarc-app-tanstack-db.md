@@ -142,7 +142,10 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
 
 1. **Schema**: Stellarc domain migrations (0004+) and Effect `Schema` models.
 2. **Import**: `stellarc import kaneo`, fixture test, idempotency test, negative control.
-3. **API**: `HttpApi` groups for org, board, status, ticket, label, project, comment, activity; txid on every mutation.
+3. **API**: `HttpApi` groups for board, status, ticket, label, comment, project, activity; txid on every mutation.
+   Built for the first five (`packages/contracts/src/tracker.ts`). Orgs and people
+   are Stellarc Auth's ([ADR 0021](0021-browser-sign-in.md)), so there is no org group. Known limit: `tickets:read` and
+   `tickets:write` hold for every board of an org; the `grant` table is not asked yet.
 4. **apps/web scaffold**: TanStack Start (SPA mode) + shadcn base + tokens from the mockup; shell (header, tabs on desktop, rail, sidebar, Recent).
 5. **Collections (phase A)**: query-db-collection per resource; optimistic insert/update/delete; WS invalidation.
 6. **Board views**: board, list, timeline, backlog, calendar, custom views; ticket peek.
