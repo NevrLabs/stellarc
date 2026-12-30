@@ -61,10 +61,17 @@ and an agent is `(node, harness, model?, instructions, mcpServers)`.
   (by the plane for an older node) and shown on the task as
   `permissionRequestId`. The operator's decision must name it and is refused
   with `409` once another request is open, so a second person's late answer
-  never decides the next request. A node that gets no reply to its request
-  sends it again under the same id, and the plane does not ask twice. An older
-  plane answers that with `409` if it had recorded the first one, and the agent
-  gets an error, as before. Harness children run with an explicit env allowlist
+  never decides the next request. A decision is final: a second one is refused
+  too, and only cancelling the task still stops a grant that the node has not
+  fetched. A node that gets no reply to its request sends it again under the
+  same id. The plane keeps the ids of the whole attempt, so a repeat, however
+  late, neither asks again nor touches a newer request. All this needs both
+  sides: stop the old plane before the new one starts, because an old one
+  sharing the database records requests without an id, and a decision could then
+  meet the wrong one. A node from before `waiting` can still take a grant that
+  arrives late for its next request. An older plane does not know the ids: it
+  refuses a repeat with `409`, and the agent gets an error, or asks the operator
+  again if the first one was already answered. Harness children run with an explicit env allowlist
   (`PATH`, `HOME`, `TMPDIR`, `LANG`, plus the harness spec's own `env`) —
   the node's `STELLARC_*` credentials never reach the harness or its MCP
   descendants. Consequence for operators: a harness that needs credentials
