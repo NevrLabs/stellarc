@@ -44,6 +44,7 @@ const PEOPLE: Record<string, Record<string, string[]>> = {
 let db: Awaited<ReturnType<typeof disposablePostgres>>;
 let web: ReturnType<typeof foundationHandler>;
 let browser: ReturnType<typeof browserSignIn>;
+let issuer: ReturnType<typeof kernelIssuer>;
 let bearer: (person: string) => Promise<string>;
 const cookies = new Map<string, string>();
 
@@ -79,7 +80,7 @@ beforeAll(async () => {
 			client_id: "client",
 		})}`;
 	/** A code is its person's name, and so is a session key, filled up. */
-	const issuer = kernelIssuer(config, async (input, init) => {
+	issuer = kernelIssuer(config, async (input, init) => {
 		const path = new URL(String(input)).pathname;
 		if (path === "/api/auth/jwks") return Response.json({ keys: [jwk] });
 		if (path === "/api/auth/oauth2/token") {
@@ -448,6 +449,185 @@ test("a browser's write counts only from this very origin", async () => {
 		script,
 	);
 	expect(ticket.title).toBe("Script");
+});
+
+test("no way to write an address, a method or a header gets around the check", async () => {
+	const own = await seed("ann", "acme");
+	const other = await seed("bob", "globex");
+	const before = [await held("acme"), await held("globex")];
+	const theirs = Object.values(other).filter((id) => id !== "globex");
+	const silent = (text: string, what: string) => {
+		for (const id of theirs) expect(text, what).not.toContain(id);
+	};
+	for (const endpoint of ENDPOINTS) {
+		const rest = (ids: Ids) => at(endpoint, ids).replace(/^[^/]+/, "");
+		// Their org, spelled so that one part of the server may read it otherwise.
+		for (const org of [
+			"GLOBEX",
+			"%67lobex",
+			"globex%2F",
+			"globex%00",
+			"globex%20",
+			"%2567lobex",
+			"globex;acme",
+			"acme,globex",
+			"acme/../globex",
+			"acme%2F..%2Fglobex",
+			"acme%2Fv1%2F..%2F..%2Fglobex",
+			"acme//globex",
+			"/globex",
+			"%2E/globex",
+			"%",
+			"",
+		]) {
+			const answer = await call(
+				"ann",
+				endpoint.method,
+				`${org}${rest(other)}`,
+				bodies(other)[endpoint.name],
+			);
+			const what = `${endpoint.name} in "${org}": ${answer.status}`;
+			expect(answer.status, what).toBeGreaterThanOrEqual(400);
+			expect(answer.status, what).toBeLessThan(500);
+			silent(answer.text, what);
+		}
+		// Somebody who may only read, with every method there is.
+		for (const method of [
+			"HEAD",
+			"OPTIONS",
+			"POST",
+			"PUT",
+			"PATCH",
+			"DELETE",
+			"patch",
+			"PROPFIND",
+		]) {
+			const body = /HEAD|OPTIONS/.test(method)
+				? undefined
+				: bodies(own)[endpoint.name];
+			await call("rea", method, at(endpoint, own), body);
+			// And who may not even that learns nothing.
+			const { status, text } = await call("sam", method, at(endpoint, own));
+			const what = `${endpoint.name} ${method}: ${status}`;
+			if (method === "OPTIONS") expect(text, what).toBe("");
+			else expect(status, what).toBeGreaterThanOrEqual(400);
+		}
+		// A read that says it is something else.
+		if (endpoint.method === "GET")
+			for (const method of ["POST", "PATCH", "DELETE"])
+				await ok(
+					"rea",
+					"GET",
+					`${at(endpoint, own)}?_method=${method}`,
+					undefined,
+					{
+						"x-http-method-override": method,
+						"x-method-override": method,
+					},
+				);
+		// One's own address, and theirs in what a proxy might add.
+		const added = await call(
+			"rea",
+			endpoint.method,
+			at(endpoint, own),
+			bodies(own)[endpoint.name],
+			{
+				"x-original-url": `/orgs/${at(endpoint, other)}`,
+				"x-rewrite-url": `/orgs/${at(endpoint, other)}`,
+				"x-forwarded-host": "evil.test",
+				"x-stellarc-principal": "ann",
+			},
+		);
+		expect(added.status).toBe(endpoint.method === "GET" ? 200 : 403);
+		silent(added.text, endpoint.name);
+		const two = `${cookies.get("ann")}; ${cookies.get("bob")}`;
+		const both = await call(
+			"ann",
+			endpoint.method,
+			at(endpoint, own),
+			bodies(own)[endpoint.name],
+			{ cookie: two },
+		);
+		expect(both.status, endpoint.name).toBe(401);
+	}
+	expect((await held("acme")) === before[0], "acme changed").toBe(true);
+	expect((await held("globex")) === before[1], "globex changed").toBe(true);
+	// The same org in other letters is that org, for the check and for the row.
+	const { boards: mine } = await ok("ann", "GET", "%61cme/v1/boards");
+	expect(JSON.stringify(mine)).toContain(own.board);
+	silent(JSON.stringify(mine), "%61cme");
+	const { board } = await newBoard("ann", "%61cme");
+	const [row] = await db.sql`SELECT org_id FROM board WHERE id = ${board.id}`;
+	expect(row.org_id).toBe("acme");
+	// Who may only follow changes gets none of the tracker's.
+	const follow = async (query: string) => {
+		const path = `acme/v1/shape?table=sync_probe&${query}`;
+		const shape = await call("sam", "GET", path);
+		expect(shape.status, shape.text).toBe(200);
+		expect(shape.text).not.toContain("tracker:");
+		return shape;
+	};
+	const { headers } = await follow("offset=-1");
+	const late = await newBoard("ann", "acme");
+	const next = await follow(
+		`offset=${headers.get("electric-offset")}&handle=${headers.get("electric-handle")}`,
+	);
+	expect(next.headers.get("electric-offset")).not.toBe(
+		headers.get("electric-offset"),
+	);
+	expect(next.text).not.toContain(late.board.id);
+});
+
+test("who is refused costs no query, and the body is not read", async () => {
+	const own = await seed("ann", "acme");
+	const none = new Proxy(() => {}, {
+		apply: () => {
+			throw new Error("asked the database");
+		},
+		get: () => {
+			throw new Error("asked the database");
+		},
+	}) as unknown as typeof db.sql;
+	const { authorize } = Effect.runSync(
+		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
+	);
+	const dry = foundationHandler(none, new ShapeEngine(db.sql), authorize);
+	try {
+		for (const endpoint of ENDPOINTS)
+			for (const [person, status] of [
+				["sam", 403],
+				["nobody", 401],
+			] as const) {
+				const cookie = cookies.get(person);
+				const writes = endpoint.method !== "GET";
+				const request = new Request(`${ORIGIN}/orgs/${at(endpoint, own)}`, {
+					method: endpoint.method,
+					headers: {
+						host: "kernel.test",
+						"sec-fetch-site": "same-origin",
+						"content-type": "application/json",
+						...(writes ? { origin: ORIGIN } : {}),
+						...(cookie ? { cookie } : {}),
+					},
+					body: writes ? "{" : undefined,
+				});
+				const response = await dry.handler(request);
+				expect(response.status, endpoint.name).toBe(status);
+				expect(request.bodyUsed, endpoint.name).toBe(false);
+			}
+		// It would have been noticed.
+		const asked = await call(
+			"ann",
+			"GET",
+			"acme/v1/boards",
+			undefined,
+			{},
+			dry.handler,
+		);
+		expect(asked.status).toBe(500);
+	} finally {
+		await dry.dispose();
+	}
 });
 
 const EVENTS: Record<string, string> = {
