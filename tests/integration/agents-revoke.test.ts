@@ -473,6 +473,7 @@ test("V7 a last attempt fails, a parked one is settled, and finished work stays 
 	}
 	// Too late to decide: the machine that asked is gone.
 	const grant = await p.op("POST", `tasks/${parked}/permission`, {
+		requestId: (await p.task(parked)).task.permissionRequestId,
 		decision: "grant",
 	});
 	expect(grant.status).toBe(409);

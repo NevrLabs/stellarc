@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
@@ -47,7 +47,8 @@ export interface RunHooks {
 	readonly workdirExists?: boolean;
 	readonly log?: (msg: string) => void;
 	/** The node parked on a permission request: report it to the plane so a
-	 * human can decide (called with the approval transcript item flushed). */
+	 * human can decide (called with the approval transcript item flushed, and
+	 * again with the same request if it fails without an answer). */
 	readonly onPermissionRequest: (
 		request: PermissionRequestReport,
 	) => Promise<void>;
@@ -487,6 +488,7 @@ export async function runTask(
 			// tell the plane, and hold the session open until a verdict
 			// arrives on the heartbeat.
 			const report: PermissionRequestReport = {
+				requestId: randomUUID(),
 				sessionId: p.sessionId,
 				toolCallId: p.toolCall.toolCallId,
 				toolName,
@@ -534,8 +536,23 @@ export async function runTask(
 				await flush(true).catch((e) =>
 					hooks.log?.(`approval flush failed: ${e}`),
 				);
-				await hooks.onPermissionRequest(report);
-				question.asked = true;
+				// Any reply can be lost: ask until the plane has confirmed or refused
+				// it. By its id the plane knows that it is the same request. A cancel
+				// or a denial meanwhile has settled the verdict.
+				while (
+					parked === question &&
+					!question.asked &&
+					child.exitCode === null &&
+					child.signalCode === null
+				)
+					try {
+						await hooks.onPermissionRequest(report);
+						question.asked = true;
+					} catch (e) {
+						if (((e as { status?: number }).status ?? 500) < 500) throw e;
+						hooks.log?.(`permission request failed: ${e}`);
+						await new Promise((r) => setTimeout(r, hooks.heartbeatMs));
+					}
 				const v = await verdict;
 				folder.approval({
 					request: {

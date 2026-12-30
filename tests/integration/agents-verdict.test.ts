@@ -30,13 +30,18 @@ async function plane() {
 		leaseMs: 3000,
 	});
 	/** `lose`: how many replies that carry an answer still get lost on their
-	 * way. The others are in `told`; `beats` counts all heartbeats. */
-	const replies = { lose: 0, told: [] as string[], beats: 0 };
+	 * way. The others are in `told`; `beats` counts all heartbeats.
+	 * `loseAsked`: the same for the replies to a request. */
+	const replies = { lose: 0, told: [] as string[], beats: 0, loseAsked: 0 };
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
 		async fetch(request) {
 			const res = await agents.handler(request);
+			if (replies.loseAsked > 0 && /node.*permission$/.test(request.url)) {
+				replies.loseAsked--;
+				return new Response("proxy restarted", { status: 502 });
+			}
 			if (!request.url.endsWith("/heartbeat")) return res;
 			replies.beats++;
 			const { permission } = await res.clone().json();
@@ -85,19 +90,32 @@ async function plane() {
 			throw new Error("expected the new task");
 		const send = (path: string, body: object) =>
 			call(`/v1/node/tasks/${id}/${path}`, token, { attempt: 1, ...body });
+		const row = async () => (await op(`tasks/${id}`)).body;
+		/** The operator's decision about one request; its status. */
+		const answer = async (requestId: unknown, decision: "grant" | "deny") =>
+			(await op(`tasks/${id}/permission`, { requestId, decision })).status;
 		return {
 			task: claim.task,
-			row: async () => (await op(`tasks/${id}`)).body,
+			row,
+			answer,
 			decide: async (decision: "grant" | "deny") =>
-				expect((await op(`tasks/${id}/permission`, { decision })).status).toBe(
-					200,
-				),
+				expect(
+					await answer((await row()).task.permissionRequestId, decision),
+				).toBe(200),
+			requests: async () =>
+				(
+					await db.sql`SELECT payload->'request'->>'requestId' AS id FROM event
+						WHERE plugin_type='agents:task_permission_requested' AND payload->>'id'=${id}
+						ORDER BY seq`
+				).map((e) => e.id as string),
 			cancel: () => op(`tasks/${id}/cancel`, {}),
-			ask: async () =>
+			/** `requestId` left out: a node from before that field. */
+			ask: async (requestId?: string) =>
 				expect(
 					(
 						await send("permission", {
 							request: {
+								requestId,
 								sessionId: "s",
 								toolCallId: "c",
 								toolName: "deploy",
@@ -267,4 +285,63 @@ test("G6 a node from before `waiting` is told once, as it expects", async () => 
 	await t.decide("deny");
 	expect(await t.beat()).toEqual(DENIED);
 	expect(await t.beat()).toBe(409);
+});
+
+test("G7 a decision counts only for the request it names", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	// The second time from a node that does not name its requests.
+	for (const [first, second] of [
+		["one", "two"],
+		[undefined, undefined],
+	]) {
+		await t.ask(first);
+		const seen = (await t.row()).task.permissionRequestId;
+		expect(seen).toEqual(first ?? expect.any(String));
+		expect(await t.answer(seen, "grant")).toBe(200);
+		expect(await t.beat(true)).toEqual(GRANTED);
+		await t.ask(second);
+		// A second person answers what they still see on their screen.
+		for (const late of ["grant", "deny"] as const)
+			expect(await t.answer(seen, late)).toBe(409);
+		expect(await t.answer(undefined, "grant")).toBe(400);
+		expect(await t.beat(true)).toEqual(NOTHING);
+		expect((await t.row()).task).toMatchObject({
+			status: "needs_permission",
+			permissionDecision: null,
+		});
+		await t.decide("grant");
+		expect(await t.beat(true)).toEqual(GRANTED);
+	}
+	expect(new Set(await t.requests()).size).toBe(4);
+});
+
+test("G8 a request that is sent again is the same request, also once answered", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask("one");
+	await t.ask("one");
+	await t.decide("grant");
+	await t.ask("one");
+	expect(await t.beat(true)).toEqual(GRANTED);
+	await t.ask("one");
+	expect(await t.beat(true)).toEqual(GRANTED);
+	await t.ask("two");
+	await t.decide("deny");
+	await t.ask("two");
+	expect(await t.beat(true)).toEqual(DENIED);
+	expect(await t.requests()).toEqual(["one", "two"]);
+});
+
+test("G9 the agent gets its answer although the reply to its request was lost", async () => {
+	const p = await plane();
+	const t = await p.claimed("perm-park please");
+	p.replies.loseAsked = 2;
+	const running = p.run(t.task);
+	await until("the repeated request", async () => p.replies.loseAsked === 0);
+	await t.decide("grant");
+	const finish = await within("the run after the grant", running);
+	expect(finish.outcome).toBe("completed");
+	expect(JSON.stringify((await t.row()).items)).toContain("granted-and-ran");
+	expect(await t.requests()).toHaveLength(1);
 });

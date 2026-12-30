@@ -297,6 +297,7 @@ test("migrates a disposable PostgreSQL from zero through 0011", async () => {
 		"0009_context_receipt",
 		"0010_app_registry",
 		"0011_issuer_binding",
+		"0012_permission_request_id",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });

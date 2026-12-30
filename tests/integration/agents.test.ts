@@ -77,7 +77,15 @@ async function plane(leaseMs = 60_000) {
 			body: (await res.json().catch(() => null)) as any,
 		};
 	};
-	return { db, url, op, store: agents.store };
+	/** The operator answers the request that is open now. */
+	const decide = async (id: string, decision: "grant" | "deny") => {
+		const { permissionRequestId } = (await op("GET", `tasks/${id}`)).body.task;
+		return op("POST", `tasks/${id}/permission`, {
+			requestId: permissionRequestId,
+			decision,
+		});
+	};
+	return { db, url, op, decide, store: agents.store };
 }
 
 async function workRoot() {
@@ -1176,7 +1184,7 @@ test("P2 non-allowlisted request parks in needs_permission: approval item with r
 	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
 	// Deny: fails exactly once with agent_error.permission_denied.
 	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "deny" }))
+		(await p.decide(t.body.id, "deny"))
 			.status,
 	).toBe(200);
 	const f = await running;
@@ -1203,7 +1211,7 @@ test("P2 non-allowlisted request parks in needs_permission: approval item with r
 	expect(deniedBody.decidedBy).toBe("operator");
 	// Second decision attempt conflicts.
 	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "grant" }))
+		(await p.decide(t.body.id, "grant"))
 			.status,
 	).toBe(409);
 	// Events: requested (node actor) + denied (operator actor) on the org log.
@@ -1250,7 +1258,7 @@ test("P3 grant resumes the same attempt and native session", async () => {
 			: undefined,
 	);
 	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "grant" }))
+		(await p.decide(t.body.id, "grant"))
 			.status,
 	).toBe(200);
 	const f = await running;
@@ -1380,9 +1388,7 @@ test("P6 one grant approves exactly one request (NEVR-201 defect 1): the second 
 	);
 	expect(
 		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
+			await p.decide(t.body.id, "grant")
 		).status,
 	).toBe(200);
 	// The second request must park AGAIN — the grant must not leak. NOTE: a
@@ -1429,9 +1435,7 @@ test("P6 one grant approves exactly one request (NEVR-201 defect 1): the second 
 	// Grant the second too; the run completes with BOTH tools allowed.
 	expect(
 		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
+			await p.decide(t.body.id, "grant")
 		).status,
 	).toBe(200);
 	const f = await running;
@@ -1514,9 +1518,7 @@ test("P7 operator cancel while parked releases the run (NEVR-201 defect 2): no l
 	// No stray grant can resurrect it.
 	expect(
 		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
+			await p.decide(t.body.id, "grant")
 		).status,
 	).toBe(409);
 });
@@ -1570,9 +1572,7 @@ test("P8 two concurrent requests each park and are decided individually (NEVR-21
 	// attempt.
 	expect(
 		(
-			await p.op("POST", `tasks/${taskId}/permission`, {
-				decision: "grant",
-			})
+			await p.decide(taskId, "grant")
 		).status,
 	).toBe(200);
 	const second = await waitFor(async () => {
@@ -1593,9 +1593,7 @@ test("P8 two concurrent requests each park and are decided individually (NEVR-21
 	// Grant #2; the run completes with BOTH requests individually allowed.
 	expect(
 		(
-			await p.op("POST", `tasks/${taskId}/permission`, {
-				decision: "grant",
-			})
+			await p.decide(taskId, "grant")
 		).status,
 	).toBe(200);
 	const f = await Promise.race([

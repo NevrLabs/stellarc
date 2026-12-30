@@ -317,6 +317,47 @@ describe("which request an answer belongs to", () => {
 			});
 			expect(told).toEqual([answer, "no"]);
 		});
+
+	test("a request that gets no answer is sent again as the same one", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestId }) => {
+				if (ids.push(requestId) === 1) throw new PlaneError(502, "");
+				if (ids.length === 2) throw new DOMException("", "TimeoutError");
+			},
+			heartbeat: async (waiting) => (waiting ? granted : nothing),
+		});
+		expect(told).toEqual(["yes", "yes"]);
+		expect(ids).toEqual([ids[0], ids[0], ids[0], ids[3]]);
+		expect(ids[3]).not.toBe(ids[0]);
+	});
+
+	test("a request that is refused is not sent again", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestId }) => {
+				ids.push(requestId);
+				throw new PlaneError(409, "");
+			},
+			heartbeat: async () => nothing,
+		});
+		expect(told).not.toContain("yes");
+		expect(ids.length).toBeGreaterThan(0);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	test("a cancel ends the asking", async () => {
+		let asked = 0;
+		const { outcome, told } = await askTwice({
+			onPermissionRequest: async () => {
+				asked++;
+				throw new PlaneError(502, "");
+			},
+			heartbeat: async () => ({ cancelled: asked > 1 }),
+		});
+		expect(outcome).toBe("cancelled");
+		expect(told).toEqual(["no", "no"]);
+	});
 });
 
 describe("node ↔ plane protocol (fake plane)", () => {

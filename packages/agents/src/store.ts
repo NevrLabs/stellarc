@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Effect, Metric } from "effect";
 import type { ISql, Sql, TransactionSql } from "postgres";
 import {
@@ -94,6 +94,8 @@ export interface TaskRow {
 	 * heartbeat reply can be repeated; a node that does not say whether it is
 	 * waiting clears it by being told. */
 	readonly permissionDecision: "granted" | "denied" | null;
+	/** Names the latest permission request; a decision must name it too. */
+	readonly permissionRequestId: string | null;
 	readonly createdAt: string;
 	readonly updatedAt: string;
 	/** Present only while parked in budget_exhausted. */
@@ -208,6 +210,7 @@ const task = (r: Row): TaskRow => ({
 	nativeSessionId: r.native_session_id ?? null,
 	resumedFromAttempt: r.resumed_from_attempt ?? null,
 	permissionDecision: r.permission_decision ?? null,
+	permissionRequestId: r.permission_request_id ?? null,
 	createdAt: iso(r.created_at) as string,
 	updatedAt: iso(r.updated_at) as string,
 });
@@ -1668,11 +1671,16 @@ export class AgentStore {
 	permissionRequest(n: NodeRow, id: string, input: PermissionPark) {
 		return this.byNode(n, "permissionRequest", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
+			const requestId = input.request.requestId ?? randomUUID();
+			// The node did not get our reply and sends it again. It may even be
+			// answered by now; the heartbeat says how.
+			if (row.permission_request_id === requestId) return task(row);
 			if (row.status !== "running" && row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const leaseMs = this.leaseMs;
 			const [u] =
 				await tx`UPDATE agent_task SET status='needs_permission', permission_decision=NULL,
+        permission_request_id=${requestId},
         lease_until=now() + ${`${leaseMs} milliseconds`}::interval, updated_at=now() WHERE id=${id} RETURNING *`;
 			await appendEvents(tx, n.org, `node:${n.id}`, [
 				{
@@ -1680,7 +1688,7 @@ export class AgentStore {
 					payload: {
 						id,
 						attempt: input.attempt,
-						request: input.request,
+						request: { ...input.request, requestId },
 					},
 				},
 			]);
@@ -1705,6 +1713,12 @@ export class AgentStore {
 			if (!row) throw new NotFound({ message: "Task not found" });
 			if (row.status !== "needs_permission")
 				throw new Conflict({ message: `Task is ${row.status}` });
+			// Somebody else answered the request this operator saw, and the agent
+			// has asked its next one since.
+			if (row.permission_request_id !== input.requestId)
+				throw new Conflict({
+					message: "Another permission request is open by now",
+				});
 			if (input.decision === "grant") {
 				await tx`UPDATE agent_task SET permission_decision='granted', updated_at=now() WHERE id=${id}`;
 				await appendEvents(tx, org, actor, [
