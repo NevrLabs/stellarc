@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { memoryAdapter } from "better-auth/adapters/memory";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { Effect } from "effect";
@@ -13,10 +14,12 @@ import { areas } from "./areas";
 import "./breach-fixture";
 import { managed, openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { stellarcIssuer } from "./issuer";
+import { newKey } from "./keys";
 import { stellarcAuthApp } from "./main";
-import { migrateAuth } from "./migrate";
+import { migrateAuth, ownerIssuer } from "./migrate";
 import { applySteps } from "./migrations";
+import { loadSecrets, secretsOf } from "./secrets";
 
 // What every `*-check.ts` here shares: the issuer, its people and clients, and
 // the PASS/FAIL list. Each check runs alone, on its own empty cluster.
@@ -45,6 +48,8 @@ const ownerDb = await openDatabase(ownerDsn, { maxConnections: 2 });
 const runtimeDb = await openDatabase(runtimeDsn, { maxConnections: 2 });
 export const ownerSql = ownerDb.sql;
 export const runtimeSql = runtimeDb.sql;
+/** The instance secret of a migrated database, as the issuer has it. */
+export const secrets = () => loadSecrets(ownerSql, secret);
 export const ownerPool = new Pool({ connectionString: ownerDsn, max: 2 });
 
 export type Client = {
@@ -60,6 +65,13 @@ let started: App | undefined;
 export const live = () => {
 	if (!started) throw new Error("issuer not started");
 	return started;
+};
+/** Asks another issuer from now on; the one before, which the caller puts back or
+ * stops. */
+export const askInstead = (app: App) => {
+	const before = live();
+	started = app;
+	return before;
 };
 
 // Test-only session creation through the Better Auth internal adapter, as a
@@ -296,6 +308,13 @@ export async function auditFaults(db = owner) {
 	for (const row of await db`SELECT key_hash AS hash FROM auth_app_session`)
 		handOut("key", row.hash);
 	handOut("secret", secret);
+	for (const row of await db`SELECT wrapped, slot FROM auth_secret`)
+		handOut("secret", row.wrapped);
+	for (const row of await db`SELECT "privateKey" AS key FROM jwks`)
+		handOut("secret", row.key);
+	if (db === owner)
+		for (const { value } of (await secrets()).library.secrets)
+			handOut("secret", value);
 	for (const { id, kind, actor, subject, detail } of await db`
 		SELECT id, kind, actor, subject, detail FROM auth_audit ORDER BY id`) {
 		const row = `${kind} (${id})`;
@@ -318,7 +337,7 @@ export async function auditFaults(db = owner) {
 	// It comes last in its transaction. PostgreSQL numbers a transaction's
 	// statements, and a row keeps the number of the one that wrote it. A step may
 	// rewrite old audit rows before it is itself written down, and before the
-	// installation gets its id. So an id written after that migration's own row is
+	// installation gets its id and secret. So one of those written after that migration's own row is
 	// not seen here; nothing else runs beside it. `auth_audit_private` is written by the
 	// audit row's own trigger.
 	for (const { name } of await db`
@@ -327,7 +346,8 @@ export async function auditFaults(db = owner) {
 		for (const { kind } of await db`
 			SELECT DISTINCT a.kind FROM auth_audit a JOIN ${db.unsafe(name)} t ON t.xmin = a.xmin
 			WHERE t.cmin::text::bigint > a.cmin::text::bigint
-				AND (${name} <> 'auth_instance' OR a.kind LIKE 'instance.%')`)
+				AND (${name} <> 'auth_instance' OR a.kind LIKE 'instance.%')
+				AND (${name} <> 'auth_secret' OR a.kind LIKE 'secret.%')`)
 			faults.push(`${kind}: ${name} is written after it`);
 	return faults;
 }
@@ -599,6 +619,50 @@ export const signIn = (
 		},
 		body: form(fields),
 	});
+/** The session's cookie of somebody who signs in for `client` with their password. */
+export async function passwordCookie(
+	client: Client,
+	email: string,
+	password: string,
+) {
+	const { target } = await authorize(client, "");
+	const answer = await expect(
+		await signIn({
+			email,
+			password,
+			oauth_query: target.search.slice(1),
+		}),
+		303,
+	);
+	return answer.headers
+		.getSetCookie()
+		.map((line) => line.split(";")[0])
+		.join("; ");
+}
+/** Another database of this cluster, as a connection string. */
+export const inDatabase = (dsn: string, name: string) => {
+	const url = new URL(dsn);
+	url.pathname = `/${name}`;
+	return url.toString();
+};
+/** Runs one of the owner's commands as it is run by hand, with these settings alone. */
+export async function ownerCommand(
+	file: string,
+	args: string[],
+	env: Record<string, string>,
+	stdin = "",
+) {
+	const child = Bun.spawn(
+		[process.execPath, "--no-env-file", `${import.meta.dir}/${file}`, ...args],
+		{ env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" },
+	);
+	const [code, out, err] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	return { code, out, err };
+}
 export const why = async (r: Response, status: number) =>
 	(await json(await expect(r, status))).error;
 export const userToken = async (client: Client, session: string) =>
@@ -884,13 +948,30 @@ export const migrate = () =>
 export const migrateTo = (step: string) =>
 	transaction(ownerSql, applySteps(ownerSql, step));
 
+/** A signing key as the service made it before the step `instance-secret`: with the
+ * outer secret, which is that step's first inner one. A database with a client and
+ * no key cannot be checked at an update, and is refused. */
+export const aKeyFromBefore = async () => {
+	const key = await newKey(
+		ownerIssuer({
+			origin,
+			secrets: secretsOf([{ version: 1, value: secret }]),
+			database: memoryAdapter({ jwks: [] }),
+		}),
+	);
+	await owner`
+		INSERT INTO jwks(id, "publicKey", "privateKey", alg, crv, "createdAt")
+		VALUES (${key.id}, ${key.publicKey}, ${key.privateKey}, ${key.alg ?? null}, ${key.crv ?? null}, now() - interval '1 day')`;
+	return key;
+};
+
 /** On a migrated database: people, orgs, the platform pin and a running
  * issuer. `bob` belongs to the platform org without owning it; `alice` is an
  * engineer in `acme`. */
 export async function seed() {
 	const bootstrap: Issuer = stellarcIssuer({
 		origin,
-		secret,
+		secrets: await secrets(),
 		database: ownerPool,
 		resources: [],
 		isPlatformOwner: async () => false,
@@ -959,7 +1040,7 @@ export async function seed() {
 	});
 	const ownerApps = authApps(ownerSql, {
 		issuerOrigin: origin,
-		hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+		hashSecret: async (v) => (await secrets()).hashClientSecret(v),
 	});
 	await ownerApps.pinPlatformOrg("platform-org");
 	started = await build();

@@ -1,14 +1,15 @@
-import { createHmac } from "node:crypto";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { constantTimeEqual, makeSignature } from "better-auth/crypto";
 import { admin, jwt, organization } from "better-auth/plugins";
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth/types";
-import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
-import type { Area } from "./area";
+import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
+import { type Area, Refused } from "./area";
+import { getJwks, JWKS } from "./keys";
 import type { OrgPermissions } from "./orgs";
 import { hashPassword, verifyHash } from "./password-rule";
+import type { Secrets } from "./secrets";
 import { DEFAULTS, MAX_ACCESS_TOKEN_SECONDS } from "./settings";
 
 /** Better Auth's own tables, as `migrations/` creates them. Who may be added to
@@ -51,7 +52,6 @@ export const SCOPES = ["openid", "profile", "email", "apps:register"] as const;
 export const COOKIES = "__Host-stellarc-auth";
 export const SESSION_COOKIE = `${COOKIES}.session_token`;
 const BASE = "/api/auth";
-const SIGNING_ALG = "EdDSA" as const;
 /** No longer access token is issued. Who reads a person's refuses a longer one:
  * this service, the Gateway and the server (`packages/core-auth`). An app's own
  * is not measured when it comes back here. */
@@ -76,18 +76,9 @@ const AUTH_ROUTES: Record<string, readonly string[]> = {
 	[`${BASE}/get-session`]: ["GET"],
 };
 
-/** Client secrets are stored HMAC-keyed with the issuer secret, through the
- * provider's documented `storeClientSecret.hash` seam. */
-export const hashClientSecret = (secret: string, clientSecret: string) =>
-	createHmac("sha256", secret)
-		.update("stellarc-auth client secret: ")
-		.update(clientSecret)
-		.digest("base64url");
-
-/** Better Auth reads these from the environment past its options. With other
- * secrets it signs sessions that the rest of the issuer does not know, and still
- * finds the signing key with ours, so the service would start and refuse every
- * sign-in; other origins could send its requests. */
+/** Better Auth reads these from the environment. The issuer gives it its own
+ * `secrets`, so that the first changes nothing. Whoever sets it believes that it
+ * does, so it is refused. With the second, other origins could send its requests. */
 export function assertNoOverrides() {
 	for (const name of ["BETTER_AUTH_SECRETS", "BETTER_AUTH_TRUSTED_ORIGINS"])
 		if (process.env[name])
@@ -98,11 +89,14 @@ export function assertNoOverrides() {
 
 export function stellarcIssuer(config: {
 	origin: string;
-	secret: string;
+	secrets: Secrets;
 	database: BetterAuthOptions["database"];
 	/** Audiences from the App registry; rows already in the database win. */
 	resources: readonly string[];
 	isPlatformOwner: (userId: string) => Promise<boolean>;
+	/** An owner's issuer makes no key: when none signs, that is the answer. The
+	 * migration, which provisions, and the service allow the library its last resort. */
+	noNewKeys?: boolean;
 	effectivePermissions: (
 		userId: string,
 		audience: string,
@@ -137,7 +131,7 @@ export function stellarcIssuer(config: {
 	const auth = betterAuth({
 		baseURL: origin,
 		basePath: BASE,
-		secret: config.secret,
+		...config.secrets.library,
 		database: config.database,
 		// Sign-in only, through `/v1/sign-in`. Users come from the owner
 		// bootstrap and from invitations; sign-up is refused here as well as by the allowlist.
@@ -200,7 +194,15 @@ export function stellarcIssuer(config: {
 				// The only tokens are OAuth tokens; no session JWT on /get-session.
 				disableSettingJwtHeader: true,
 				jwt: { issuer: origin },
-				jwks: { keyPairConfig: { alg: SIGNING_ALG, crv: "Ed25519" } },
+				jwks: JWKS,
+				adapter: {
+					getJwks,
+					...(config.noNewKeys && {
+						createJwk: async () => {
+							throw new Error("This issuer makes no key");
+						},
+					}),
+				},
 			}),
 			organization({ allowUserToCreateOrganization: false }),
 			oauthProvider({
@@ -223,7 +225,7 @@ export function stellarcIssuer(config: {
 				resourcePrivileges: privileged,
 				storeClientSecret: {
 					hash: (clientSecret) =>
-						Promise.resolve(hashClientSecret(config.secret, clientSecret)),
+						Promise.resolve(config.secrets.hashClientSecret(clientSecret)),
 				},
 				// Which installation signs, in every access token, and the user's org
 				// for the token's single app audience, if there is exactly one. Never
@@ -324,18 +326,41 @@ export function stellarcIssuer(config: {
 	}
 
 	// Verified against the published JWKS, fetched through our own handler:
-	// what a resource server sees, without a network hop.
-	const keys = createRemoteJWKSet(new URL(`${BASE}/jwks`, origin), {
-		[customFetch]: (input, init) => handler(new Request(input, init)),
+	// what a resource server sees, without a network hop. Read again after 5
+	// seconds, so that a replaced key ends, and for a key that it does not know, so
+	// that a new one is good at once. Whoever asks meanwhile shares that read.
+	// Freshness counts from the start of the read, not its end: jose stamps the
+	// latter, so a read the database held for a while would be good for longer
+	// than five seconds after a replacement. One that took more than a second is
+	// thrown away, not published; the next read starts over.
+	const published = createRemoteJWKSet(new URL(`${BASE}/jwks`, origin), {
+		cacheMaxAge: 5_000,
+		cooldownDuration: 0,
+		[customFetch]: async (input, init) => {
+			const began = Date.now();
+			const answer = await handler(new Request(input, init));
+			if (Date.now() - began > 1_000)
+				throw new Error("The keys took too long to read: not published");
+			return answer;
+		},
 	});
+	/** The key a token names. When the keys can't be read, nobody can say that the
+	 * token is bad: a 503, or an app would throw a good one away. */
+	const keys = (...asked: Parameters<typeof published>) =>
+		published(...asked).catch((error: unknown) => {
+			throw error instanceof errors.JWKSNoMatchingKey ||
+				error instanceof errors.JWKSMultipleMatchingKeys
+				? error
+				: new Refused(503, "unavailable");
+		});
 	/** Signature, issuer, installation, expiry and algorithm only. `azp`,
 	 * audience, session and user state are the caller's to check. The
 	 * installation is the one from the start: anyone can make this run, so it
-	 * asks the database nothing but the keys. */
+	 * asks the database nothing but the keys. Throws a `Refused` when it cannot. */
 	async function verifyAccessToken(token: string) {
 		const { payload } = await jwtVerify(token, keys, {
 			issuer: origin,
-			algorithms: [SIGNING_ALG],
+			algorithms: [JWKS.keyPairConfig.alg],
 			clockTolerance: 0,
 			requiredClaims: [
 				"iss",
@@ -370,7 +395,7 @@ export function stellarcIssuer(config: {
 			const value = decodeURIComponent(sent);
 			const dot = value.lastIndexOf(".");
 			const token = value.slice(0, Math.max(dot, 0));
-			const signature = await makeSignature(token, config.secret);
+			const signature = await makeSignature(token, config.secrets.signing);
 			return /^[A-Za-z0-9]{32}$/.test(token) &&
 				constantTimeEqual(value.slice(dot + 1), signature)
 				? token

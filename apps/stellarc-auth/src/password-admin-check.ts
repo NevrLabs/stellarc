@@ -24,6 +24,7 @@ import {
 	rows,
 	scenario,
 	secret,
+	secrets,
 	signedIn,
 	signIn,
 	start,
@@ -33,6 +34,7 @@ import {
 	withKernel,
 } from "./check-harness";
 import { hashPassword, verifyHash } from "./password-rule";
+import { secretsOf } from "./secrets";
 import { emailTag } from "./sign-in";
 
 const right = "correct horse battery";
@@ -42,6 +44,8 @@ const mail = (id: string) => `${id}@identity.invalid`;
 
 await check(async () => {
 	const { bootstrap } = await start();
+	// As the server has them: the first version may not be the outer secret.
+	const SECRETS = await secrets();
 	const { gateway } = await withGateway();
 	const { owner1, kernel, appSettings } = await withKernel(bootstrap);
 	await appSettings("kernel");
@@ -212,7 +216,7 @@ await check(async () => {
 		// connections, and one for its session, on Better Auth's. Some of each are left.
 		await owner`
 			INSERT INTO auth_signin_throttle
-			SELECT * FROM unnest(${busy.slice(0, 2).map((id) => `email:${emailTag(secret, mail(id))}`)}::text[]), (VALUES ('', 1, now(), 1, now())) v`;
+			SELECT * FROM unnest(${busy.slice(0, 2).map((id) => `email:${emailTag(SECRETS, mail(id))}`)}::text[]), (VALUES ('', 1, now(), 1, now())) v`;
 		const hashing: Promise<Response>[] = [];
 		await owner.begin(async (tx) => {
 			await tx`LOCK TABLE session IN SHARE ROW EXCLUSIVE MODE`;
@@ -254,8 +258,8 @@ await check(async () => {
 			// Shut out everywhere.
 			await owner`
 				INSERT INTO auth_signin_throttle VALUES
-					(${`email:${emailTag(secret, mail("mira"))}`}, '', 10, now(), 100, now()),
-					(${`email:${emailTag(secret, mail("mira"))}`}, 'a-browser', 10, now(), 10, now()),
+					(${`email:${emailTag(SECRETS, mail("mira"))}`}, '', 10, now(), 100, now()),
+					(${`email:${emailTag(SECRETS, mail("mira"))}`}, 'a-browser', 10, now(), 10, now()),
 					('user:mira', 'signed-in', 10, now(), 10, now())`;
 			const others = await count("session", "owner-user");
 
@@ -436,7 +440,7 @@ await check(async () => {
 		// They count as tries.
 		assert.deepEqual(
 			(
-				await owner`SELECT failures FROM auth_signin_throttle WHERE subject=${`email:${emailTag(secret, mail("petra"))}`}`
+				await owner`SELECT failures FROM auth_signin_throttle WHERE subject=${`email:${emailTag(SECRETS, mail("petra"))}`}`
 			).map(({ failures }) => failures),
 			[2],
 		);
@@ -537,8 +541,8 @@ await check(async () => {
 	await scenario("unlock-lets-somebody-try-again", async () => {
 		await person("uma");
 		await owner`INSERT INTO auth_signin_throttle VALUES
-			(${`email:${emailTag(secret, mail("uma"))}`}, '', 10, now(), 100, now()),
-			(${`email:${emailTag(secret, mail("nobody"))}`}, '', 10, now(), 100, now())`;
+			(${`email:${emailTag(SECRETS, mail("uma"))}`}, '', 10, now(), 100, now()),
+			(${`email:${emailTag(SECRETS, mail("nobody"))}`}, '', 10, now(), 100, now())`;
 		assert.equal(await why(await enter("uma", right), 429), "sign_in_locked");
 		const from = await newest();
 		assert.deepEqual(await json(await expect(await unlock("uma"), 200)), {

@@ -36,6 +36,7 @@ import {
 	rootPassword,
 	rows,
 	scenario,
+	secrets,
 	signIn,
 	start,
 	userToken,
@@ -337,7 +338,7 @@ await check(async () => {
 				searchParams.delete("sig");
 				searchParams.sort();
 				assert.equal(
-					await makeSignature(`${searchParams}`, env.STELLARC_AUTH_SECRET),
+					await makeSignature(`${searchParams}`, (await secrets()).signing),
 					sig,
 				);
 				for (const forged of [

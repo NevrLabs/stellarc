@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { getMigrations } from "better-auth/db/migration";
+import type { BetterAuthOptions } from "better-auth/types";
 import { Effect } from "effect";
 import { Pool } from "pg";
 import { ORG, Refused, roles } from "./area";
@@ -9,21 +11,44 @@ import { addMember, addPerson } from "./invitations";
 import { assertNoOverrides, stellarcIssuer } from "./issuer";
 import { applySteps } from "./migrations";
 import { checkNewPassword, DEFAULT_RULE, passwordAlert } from "./password-rule";
+import { setPassword } from "./password-store";
 import { platformStore } from "./platform";
 import { assertNoStrangers, assertRights, setRights } from "./rights";
+import { OWNER } from "./roles";
+import {
+	checkSecret,
+	createSecret,
+	loadSecrets,
+	outerSecret,
+	type Secrets,
+	secretsOf,
+} from "./secrets";
 import { settings } from "./settings";
 import { signInEmail } from "./sign-in";
+import { forgetTries } from "./signin-throttle";
 
 /** What every store that files something under an org's id accepts. Every org that
  * is made from now on has such an id, but for one that an import gives its old id. */
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
-type Database = { origin: string; secret: string; database: Pool };
-const ownerIssuer = ({ origin, secret, database }: Database) =>
+type Database = { origin: string; database: Pool };
+/** The issuer for the owner's commands: it makes keys and hashes, and no token.
+ * Any secrets will do for a hash: none is in it. For a key, the database's. */
+export const ownerIssuer = ({
+	origin,
+	secrets,
+	database,
+	keys,
+}: Omit<Database, "database"> & {
+	secrets: Secrets;
+	database: BetterAuthOptions["database"];
+	/** Only where a key is meant to be made: the migration's provisioning. */
+	keys?: boolean;
+}) =>
 	stellarcIssuer({
 		origin,
-		secret,
+		secrets,
 		database,
+		noNewKeys: !keys,
 		resources: [],
 		isPlatformOwner: async () => false,
 		effectivePermissions: async () => [],
@@ -33,7 +58,12 @@ const ownerIssuer = ({ origin, secret, database }: Database) =>
  * to copy into a new step, and what it would refuse to. Nothing is changed:
  * only the steps in `migrations/` ever run. */
 export async function libraryPlan(config: Database) {
-	const plan = await getMigrations(ownerIssuer(config).auth.options, {
+	// Any will do: it plans tables, and the database may have none yet.
+	const secrets = secretsOf([
+		{ version: 1, value: randomBytes(32).toString("hex") },
+	]);
+	const { auth } = ownerIssuer({ ...config, secrets });
+	const plan = await getMigrations(auth.options, {
 		throwOnUnsafe: false,
 	});
 	const sql = await plan.compileMigrations();
@@ -59,7 +89,7 @@ const isHere = (sql: Sql, email: string) =>
 const ruleOf = (sql: Sql) => run(settings(sql)).catch(orElse(DEFAULT_RULE));
 
 /** Owner-only. In one transaction: runs the missing steps, gives the database
- * its id and address or refuses another address than it has, leaves the runtime
+ * its id, address and secret or refuses others than it has, leaves the runtime
  * role the rights that the areas list and nobody else any, and records it. Then
  * provisions the first signing key (the runtime role cannot), bootstraps the
  * first platform owner and pins the platform org. Safe to re-run. */
@@ -77,6 +107,7 @@ export async function migrateAuth(config: {
 	// Every input is checked before anything is kept.
 	assertNoOverrides();
 	checkOrigin(origin);
+	checkSecret(config.secret);
 	const org = config.platformOrg;
 	if (org && !ORG.test(org))
 		throw new Error("STELLARC_AUTH_PLATFORM_ORG: bad org id");
@@ -86,26 +117,20 @@ export async function migrateAuth(config: {
 	const role = config.runtimeRole;
 	if (role && (!/^[a-z_][a-z0-9_]{0,62}$/.test(role) || role.startsWith("pg_")))
 		throw new Error("STELLARC_AUTH_RUNTIME_ROLE: bad role name");
-	let owner: { email: string; password: string } | undefined;
-	if (config.owner) {
-		if (!org)
-			throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
-		const email = signInEmail(config.owner.email);
-		if (!email)
-			throw new Error(
-				"STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts",
-			);
-		const { password } = config.owner;
-		// Not of somebody who is here: their password stays as it is, whatever is typed.
-		if (!(await isHere(sql, email)))
-			await checkNewPassword(password, email, await ruleOf(sql)).catch(
-				(error: unknown) => {
-					const said = error instanceof Refused && passwordAlert(error);
-					throw said ? new Error(`The owner's password: ${said}`) : error;
-				},
-			);
-		owner = { email, password };
-	}
+	if (config.owner && !org)
+		throw new Error("The owner bootstrap needs STELLARC_AUTH_PLATFORM_ORG");
+	// The hash of the owner's password has no secret in it, and the database has
+	// none yet: any will do, as for a plan.
+	const forHash = ownerIssuer({
+		...config,
+		secrets: secretsOf([
+			{ version: 1, value: randomBytes(32).toString("hex") },
+		]),
+	});
+	const owner = config.owner && (await ownerLogin(forHash, config.owner));
+	// Not of somebody who is here: their password stays as it is, whatever is typed.
+	if (owner && !(await isHere(sql, owner.email)))
+		await ownerPasswordRule(sql, owner.email, config.owner?.password ?? "");
 	// A refused upgrade leaves no part of it.
 	await transaction(
 		sql,
@@ -115,7 +140,8 @@ export async function migrateAuth(config: {
 			yield* assertNoStrangers(sql, true);
 			// The tables alone. Not before the steps: one may drop a table.
 			yield* assertRights(sql);
-			const instance = yield* createInstance(sql, origin);
+			const instance = yield* createInstance(sql, origin, role);
+			yield* createSecret(sql, config.secret);
 			if (org) {
 				// Here too, so that the wrong org leaves the rights as they are.
 				const [pin] = yield* sql`SELECT org_id FROM auth_platform`;
@@ -177,7 +203,11 @@ export async function migrateAuth(config: {
 				);
 		}),
 	);
-	const issuer = ownerIssuer(config);
+	const issuer = ownerIssuer({
+		...config,
+		keys: true,
+		secrets: await loadSecrets(sql, config.secret),
+	});
 	const response = await issuer.handler(new Request(`${origin}/api/auth/jwks`));
 	const set = response.ok
 		? ((await response.json()) as { keys?: unknown[] })
@@ -186,29 +216,104 @@ export async function migrateAuth(config: {
 	// With an owner, the pin is taken inside the bootstrap's transaction.
 	if (org)
 		await (owner
-			? bootstrapOwner(issuer, sql, org, owner)
+			? bootstrapOwner(sql, org, owner)
 			: platformStore(sql).pinPlatformOrg(org));
 }
+
+/** Who an owner's command makes a platform owner: the address in the form it is stored
+ * in, and the password's hash. Or why not. The one rule and the one hash for the
+ * bootstrap and `recover-owner.ts`. Before their transaction: a hash takes a while. */
+export async function ownerLogin(
+	issuer: ReturnType<typeof stellarcIssuer>,
+	owner: { email: string; password: string },
+) {
+	const email = signInEmail(owner.email);
+	if (!email)
+		throw new Error("STELLARC_AUTH_OWNER_EMAIL: not an email sign-in accepts");
+	const { password } = await issuer.auth.$context;
+	return { email, hash: await password.hash(owner.password) };
+}
+
+/** The rule for a password typed by whoever runs the command. Nothing is read
+ * before the caller's locks: this runs where the person is known to be meant. */
+export async function ownerPasswordRule(
+	sql: Sql,
+	email: string,
+	password: string,
+) {
+	await checkNewPassword(password, email, await ruleOf(sql)).catch(
+		(error: unknown) => {
+			const said = error instanceof Refused && passwordAlert(error);
+			throw said ? new Error(`The owner's password: ${said}`) : error;
+		},
+	);
+}
+
+/** Held by whoever makes a platform owner from outside: one at a time. */
+export const lockOwners = (sql: Sql) =>
+	sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+
+/** Makes somebody a platform owner who can sign in, in the caller's transaction and
+ * under `lockOwners`: a new person, or the one who is `here`, who gets the password,
+ * keeps the roles they hold and is banned no more. Their id. The caller has asked
+ * whether it may be, and writes it down. */
+export const makeOwner = Effect.fnUntraced(function* (
+	sql: Sql,
+	org: string,
+	{ email, hash }: { email: string; hash: string },
+	here?: { id: string; held?: readonly string[]; tag: string },
+) {
+	yield* sql`
+		INSERT INTO organization(id, name, slug, "createdAt")
+		VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
+	const user =
+		here?.id ??
+		(yield* addPerson(sql, { email, name: email, verified: true, hash }));
+	// Also when somebody else makes one just now.
+	if (!user) throw new Refused(409, "user_exists");
+	if (here) {
+		// Held to the end: a sign-in that read the old password waits here for
+		// the key its session row needs, so that `endSessions` after this sees
+		// that session, or the re-read of the hash after the sign-in (09-3) the
+		// new one. Without it one sign-in in four got through.
+		yield* sql`SELECT 1 FROM "user" WHERE id = ${user} FOR UPDATE`;
+		// Through the one setter: a temporary password, a page token and a forced
+		// change from before are no more, and the next import takes this for what
+		// was changed here. Their tries are gone too: the lock they may have been
+		// under is not carried over to the new password.
+		yield* setPassword(sql, user, hash);
+		yield* forgetTries(sql, [`user:${user}`, here.tag]);
+		// The address as sign-in looks for it: one stored with capitals could be
+		// made an owner, and never sign in.
+		yield* sql`
+			UPDATE "user" SET banned = false, "banReason" = NULL, "banExpires" = NULL, email = ${email}, "updatedAt" = now()
+			WHERE id = ${user}`;
+	}
+	if (!here?.held) yield* addMember(sql, org, user, [OWNER]);
+	else if (!here.held.includes(OWNER))
+		yield* sql`
+			UPDATE member SET role = ${[...new Set([...here.held, OWNER])].filter(Boolean).join(",")}
+			WHERE "organizationId" = ${org} AND "userId" = ${user}`;
+	return user;
+});
 
 /** The first platform owner, and only the first: the platform org and its
  * pin, a new user with a password credential hashed by Better Auth, and its
  * `owner` membership, in one transaction under a bootstrap lock. Refused
  * (409) when another org is pinned, when the org already has an owner with
- * another email, or when the email is an existing user; the same owner's
- * email again changes nothing. The hash runs before the transaction. */
+ * another email, when it had one and has none any more (`recover-owner.ts` is for
+ * that), or when the email is an existing user; the same owner's email again changes
+ * nothing. */
 async function bootstrapOwner(
-	issuer: ReturnType<typeof stellarcIssuer>,
 	sql: Sql,
 	org: string,
-	/** Already checked: a sign-in email, lowercased, and a valid password. */
-	owner: { email: string; password: string },
+	owner: { email: string; hash: string },
 ) {
 	const { email } = owner;
-	const hash = await (await issuer.auth.$context).password.hash(owner.password);
 	await transaction(
 		sql,
 		Effect.gen(function* () {
-			yield* sql`SELECT pg_advisory_xact_lock(hashtext('stellarc-auth:owner-bootstrap'))`;
+			yield* lockOwners(sql);
 			// The pin first: taken here if free (the key serializes a concurrent
 			// pin), so a refusal below rolls it back with everything else.
 			const [pinned] = yield* sql`
@@ -219,7 +324,7 @@ async function bootstrapOwner(
 			const owners = (yield* sql<{ email: string; role: string }>`
 					SELECT lower(u.email) AS email, m.role FROM member m JOIN "user" u ON u.id = m."userId"
 					WHERE m."organizationId" = ${org}`).filter((row) =>
-				roles(row.role).includes("owner"),
+				roles(row.role).includes(OWNER),
 			);
 			const record = (kind: string, subject: string) =>
 				audit(sql, "system:owner-command", kind, subject, { org });
@@ -228,20 +333,15 @@ async function bootstrapOwner(
 				: Effect.void;
 			if (owners.some((row) => row.email === email)) return yield* recordPin;
 			if (owners.length) throw new Refused(409, "platform_owner_exists");
+			// It had one. A migration is run as a matter of course, and must not make
+			// another by the way.
+			const [had] = yield* sql`
+				SELECT 1 FROM auth_audit WHERE kind IN ('owner.bootstrap', 'owner.recover') LIMIT 1`;
+			if (had) throw new Refused(409, "owner_recovery_required");
 			const [taken] =
 				yield* sql`SELECT 1 FROM "user" WHERE lower(email) = ${email}`;
 			if (taken) throw new Refused(409, "user_exists");
-			yield* sql`
-				INSERT INTO organization(id, name, slug, "createdAt")
-				VALUES (${org}, ${org}, ${org}, now()) ON CONFLICT (id) DO NOTHING`;
-			const userId = yield* addPerson(sql, {
-				email,
-				name: email,
-				verified: true,
-				hash,
-			});
-			if (!userId) throw new Refused(409, "user_exists");
-			yield* addMember(sql, org, userId, ["owner"]);
+			const userId = yield* makeOwner(sql, org, owner);
 			yield* recordPin;
 			yield* record("owner.bootstrap", `user:${userId}`);
 		}),
@@ -265,7 +365,7 @@ if (import.meta.main) {
 	const pool = new Pool({ connectionString: url, max: 2 });
 	const database = {
 		origin: env("STELLARC_AUTH_ORIGIN"),
-		secret: env("STELLARC_AUTH_SECRET"),
+		secret: outerSecret(process.env),
 		database: pool,
 	};
 	try {
@@ -275,6 +375,9 @@ if (import.meta.main) {
 			for (const problem of plan.problems) console.log(`-- ${problem}`);
 			console.log(plan.sql || "-- Better Auth wants nothing more");
 		} else {
+			// PostgreSQL's own words are left out: its message carries a failing
+			// row, and that row can hold a password's hash. Any other refusal is
+			// printed as it is, with its name.
 			await migrateAuth({
 				...database,
 				sql,
@@ -287,8 +390,18 @@ if (import.meta.main) {
 							password: (await Bun.stdin.text()).replace(/\r?\n$/, ""),
 						}
 					: undefined,
+			}).catch((error: unknown) => {
+				const { code } = (error ?? {}) as { code?: unknown };
+				if (typeof code !== "string") throw error;
+				console.error(
+					/^ECONN|^ENOTFOUND|^08|^57P01/.test(code)
+						? `Could not reach the database (${code})`
+						: `Database error ${code}`,
+				);
+				process.exitCode = 1;
 			});
-			console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
+			if (!process.exitCode)
+				console.log("AUTH_MIGRATION_AND_RUNTIME_GRANTS_VERIFIED");
 		}
 	} finally {
 		await close();

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	aKeyFromBefore,
 	as,
 	badNames,
 	call,
@@ -49,6 +50,7 @@ await check(async () => {
 		"every-name-in-use-becomes-a-role-and-no-decision-changes",
 		async () => {
 			await migrateTo("instance");
+			await aKeyFromBefore();
 			await owner`INSERT INTO organization(id, name, slug, "createdAt") VALUES ('old', 'Old', 'old', now()), ('older', 'Older', 'older', now())`;
 			await owner`
 				INSERT INTO "oauthResource"(id, identifier, name, "accessTokenTtl", disabled) VALUES ('r1', 'https://early.test', 'early', 300, false)`;

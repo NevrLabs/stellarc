@@ -35,9 +35,9 @@ import {
 	seed,
 } from "./check-harness";
 import { openDatabase } from "./db";
-import { hashClientSecret } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
+import { loadSecrets } from "./secrets";
 
 await check(async () => {
 	// Owner migrate: registry tables, Better Auth tables, one signing key,
@@ -629,7 +629,8 @@ await check(async () => {
 				const asOwner = { sub: ownerId, sid: "first" };
 				const gatewayApp = await authApps(freshDb.sql, {
 					issuerOrigin: origin,
-					hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+					hashSecret: async (v) =>
+						(await loadSecrets(freshDb.sql, secret)).hashClientSecret(v),
 				}).provisionApp(asOwner, {
 					app: "gateway",
 					audience: "https://gateway.test",

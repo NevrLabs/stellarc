@@ -42,6 +42,7 @@ import {
 	runtimeDsn,
 	scenario,
 	secret,
+	secrets,
 	seed,
 	sqlState,
 	token,
@@ -50,10 +51,12 @@ import {
 	withGateway,
 } from "./check-harness";
 import { openDatabase, run } from "./db";
+import { seal } from "./instance";
 import { stellarcIssuer } from "./issuer";
 import { stellarcAuthApp } from "./main";
 import { migrateAuth } from "./migrate";
 import { type Step, steps } from "./migrations";
+import { secretsOf } from "./secrets";
 
 const ID = /^inst_[0-9a-f]{32}$/;
 const elsewhere = "https://copy.invalid";
@@ -162,7 +165,7 @@ await check(async () => {
 			// As the build before left it: a person, an app, a key and what was done.
 			const before = stellarcIssuer({
 				origin,
-				secret,
+				secrets: secretsOf([{ version: 1, value: secret }]),
 				database: ownerPool,
 				resources: [],
 				isPlatformOwner: async () => false,
@@ -254,6 +257,7 @@ await check(async () => {
 					"auth_password_state",
 					"auth_password_token",
 					"auth_role",
+					"auth_secret",
 					"auth_signin_throttle",
 				],
 			);
@@ -629,7 +633,7 @@ await check(async () => {
 		// that says none, and sign none.
 		const nobody = stellarcIssuer({
 			origin,
-			secret,
+			secrets: await secrets(),
 			database: ownerPool,
 			resources: [],
 			isPlatformOwner: async () => false,
@@ -826,6 +830,9 @@ await check(async () => {
 				await why(await decision(renewed, bearer, "acme"), 401),
 				"client_credentials_token_required",
 			);
+			// It is a copy in another place, and nobody has said so.
+			await assert.rejects(build(), /database_restored: .*\(database\)/);
+			await run(seal(ownerSql, roleName));
 			const restarted = await build();
 			try {
 				const ask = (bearer: string) =>

@@ -13,6 +13,7 @@ import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 import { hashPassword } from "./password-rule";
 import { credentialOf, setPassword } from "./password-store";
+import type { Secrets } from "./secrets";
 import { endSessions } from "./sessions";
 import { settings } from "./settings";
 import { emailTag } from "./sign-in";
@@ -32,8 +33,8 @@ export const area: Area = {
 		},
 	},
 	// No route says in `about` which person, as in `sessions.ts`.
-	routes({ passwords, secret, sql }) {
-		const admin = passwordAdmin(sql, secret, passwords);
+	routes({ passwords, secrets, sql }) {
+		const admin = passwordAdmin(sql, secrets, passwords);
 		return [
 			{
 				method: "POST",
@@ -69,12 +70,12 @@ const personOf = Effect.fnUntraced(function* (sql: Sql, user: string) {
 /** For platform owners alone: somebody's password is for all of their orgs. */
 const passwordAdmin = (
 	sql: Sql,
-	secret: string,
+	secrets: Pick<Secrets, "stableKey">,
 	passwords: ReturnType<typeof passwordTries>,
 ) => {
 	/** All that is counted of somebody's tries. */
 	const triesOf = ({ id, email }: { id: string; email: string }) => [
-		`email:${emailTag(secret, email)}`,
+		`email:${emailTag(secrets, email)}`,
 		`user:${id}`,
 	];
 	return {

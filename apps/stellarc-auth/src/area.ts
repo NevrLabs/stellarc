@@ -3,8 +3,10 @@ import { Effect } from "effect";
 import type { Statement } from "effect/sql";
 import type { authApps } from "./apps";
 import type { Sql } from "./db";
+import { instanceId } from "./instance";
 import type { stellarcIssuer } from "./issuer";
 import type { Send } from "./mail";
+import type { Secrets } from "./secrets";
 import type { passwordTries } from "./signin-throttle";
 
 /** A restored backup brings back what was taken away since it was made.
@@ -38,7 +40,9 @@ export type Area = {
 /** What the routes of an area are given. */
 export type Server = {
 	origin: string;
-	secret: string;
+	/** What takes the place of a secret: `seal` and `open` for what is stored,
+	 * `stableKey` for what is compared. */
+	secrets: Secrets;
 	sql: Sql;
 	issuer: ReturnType<typeof stellarcIssuer>;
 	apps: ReturnType<typeof authApps>;
@@ -312,6 +316,9 @@ export const requirePlatformOwner = Effect.fnUntraced(function* (
 	sql: Sql,
 	who: Who,
 ) {
+	// Not on a database that was restored under this service: its roles are
+	// the backup's. Read here, inside the route's turn.
+	yield* instanceId(sql);
 	if (!(yield* ownsPlatform(sql, who)))
 		throw new Refused(403, "platform_owner_required");
 	return who.sub;

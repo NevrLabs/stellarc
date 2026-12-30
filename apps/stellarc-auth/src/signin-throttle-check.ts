@@ -12,12 +12,14 @@ import {
 	runtimeSql,
 	scenario,
 	secret,
+	secrets,
 	signIn,
 	start,
 	why,
 	withGateway,
 } from "./check-harness";
 import { hashPassword } from "./password-rule";
+import { secretsOf } from "./secrets";
 import { emailTag } from "./sign-in";
 import { deviceCookie, passwordTries } from "./signin-throttle";
 
@@ -27,6 +29,8 @@ const wrong = "not the password";
 
 await check(async () => {
 	await start();
+	// As the server has them: the first version may not be the outer secret.
+	const SECRETS = await secrets();
 	const { gateway } = await withGateway();
 	const stored = await hashPassword(right);
 	const person = async (id: string, hash = stored) => {
@@ -51,7 +55,7 @@ await check(async () => {
 		assert.equal(lines.length, 1);
 		return { line: lines[0], cookie: lines[0].split(";")[0] };
 	};
-	const bucketOf = (id: string) => `email:${emailTag(secret, mail(id))}`;
+	const bucketOf = (id: string) => `email:${emailTag(SECRETS, mail(id))}`;
 	const buckets = async (id: string) =>
 		(
 			await owner`
@@ -158,12 +162,15 @@ await check(async () => {
 
 	await scenario("a-cookie-that-is-none-is-an-unknown-browser", async () => {
 		await person("theo");
-		const theirs = deviceCookie(secret, mail("theo")).split(";")[0];
+		const theirs = deviceCookie(SECRETS, mail("theo")).split(";")[0];
 		const [id, mac] = theirs.split("=")[1].split(".");
 		const name = theirs.split("=")[0];
 		for (const cookie of [
-			deviceCookie(secret, mail("mira")).split(";")[0],
-			deviceCookie(`${secret}.`, mail("theo")).split(";")[0],
+			deviceCookie(SECRETS, mail("mira")).split(";")[0],
+			deviceCookie(
+				secretsOf([{ version: 1, value: `${secret}.` }]),
+				mail("theo"),
+			).split(";")[0],
 			`${name}=${"0".repeat(32)}.${mac}`,
 			`${name}=${id}.${"A".repeat(43)}`,
 			`${name}=${id}`,

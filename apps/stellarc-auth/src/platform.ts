@@ -26,6 +26,10 @@ export const area: Area = {
 			says: "The first platform owner was made",
 			to: "platform",
 		},
+		"owner.recover": {
+			says: "Whoever runs the server made somebody a platform owner again",
+			to: "platform",
+		},
 		"manage.deny": { says: "A request to manage something was refused" },
 	},
 };

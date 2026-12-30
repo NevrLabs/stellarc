@@ -26,7 +26,7 @@ import {
 	rows,
 	runtime,
 	scenario,
-	secret,
+	secrets,
 	setCeiling,
 	setRoleGrants,
 	signIn,
@@ -1027,7 +1027,7 @@ await check(async () => {
 			await refuses(() => accept(token, { name: "Fresh" }), 401, WRONG);
 			assert.equal(
 				(await newest())[0].subject,
-				`email:${emailTag(secret, mail(`new-${by}`))}`,
+				`email:${emailTag(await secrets(), mail(`new-${by}`))}`,
 			);
 			await reset();
 		}

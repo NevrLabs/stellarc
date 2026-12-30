@@ -18,6 +18,7 @@ import { area as passwordStore } from "./password-store";
 import { area as passwords } from "./passwords";
 import { area as platform } from "./platform";
 import { area as roles } from "./roles";
+import { area as secrets } from "./secrets";
 import { area as sessions } from "./sessions";
 import { area as settings } from "./settings";
 import { area as signIn } from "./sign-in";
@@ -30,6 +31,7 @@ export const areas: readonly Area[] = [
 	platform,
 	instance,
 	audit,
+	secrets,
 	keys,
 	apps,
 	catalog,

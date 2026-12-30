@@ -11,7 +11,8 @@ import { Refused, roles } from "./area";
 import { audit } from "./audit";
 import { openDatabase, run, type Sql, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
-import { hashClientSecret, stellarcIssuer } from "./issuer";
+import { stellarcIssuer } from "./issuer";
+import { loadSecrets, outerSecret } from "./secrets";
 
 const jwt = z.string().min(1).max(4096);
 const command = z.discriminatedUnion("action", [
@@ -331,19 +332,20 @@ export function fixtureRunGrants(
 // A fresh process, verifier and connections: one command, from stdin, replayed
 // after a restart. Only the disposable database survives.
 if (import.meta.main) {
-	const [origin, secret, dsn] = ["ORIGIN", "SECRET", "DATABASE_URL"].map(
-		(name) => String(process.env[`STELLARC_AUTH_${name}`]),
+	const [origin, dsn] = ["ORIGIN", "DATABASE_URL"].map((name) =>
+		String(process.env[`STELLARC_AUTH_${name}`]),
 	);
 	const { sql, close } = await openDatabase(dsn, { maxConnections: 1 });
 	const pool = new Pool({ connectionString: dsn, max: 1 });
 	try {
+		const secrets = await loadSecrets(sql, outerSecret(process.env));
 		const apps = authApps(sql, {
 			issuerOrigin: origin,
-			hashSecret: async (v) => hashClientSecret(secret, v),
+			hashSecret: async (v) => secrets.hashClientSecret(v),
 		});
 		const issuer = stellarcIssuer({
 			origin,
-			secret,
+			secrets,
 			database: pool,
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,

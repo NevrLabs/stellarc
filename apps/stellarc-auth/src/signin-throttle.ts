@@ -9,6 +9,7 @@ import { type Area, type Context, Refused } from "./area";
 import { audit } from "./audit";
 import { assertConstraint, run, type Sql, transaction } from "./db";
 import { COOKIES } from "./issuer";
+import type { Secrets } from "./secrets";
 import { settings } from "./settings";
 
 /** Hashed at once, on every page that takes a password. A hash holds one of the four
@@ -52,28 +53,23 @@ const YEAR = 365 * 24 * 60 * 60;
  * change is worth nothing after it, so whoever had the old password collects none that last. */
 export const stamp = (changed?: Date | null) =>
 	changed ? String(changed.getTime()) : "";
-/** `keys.ts` has the signing keys alone, so this one comes from the issuer's `secret`, which
- * is handed in, as `hashClientSecret` (`issuer.ts`) gets it. It is made for this alone, and
- * here alone. */
+/** `keys.ts` has the signing keys alone, so this one comes from the issuer's secrets by a
+ * purpose of their own (`stableKey`), as `emailTag` does: it never changes while the
+ * installation's first secret stands, and it is made for this alone. */
 const deviceMac = (
-	secret: string,
+	secrets: Pick<Secrets, "stableKey">,
 	email: string,
 	id: string,
 	changed?: Date | null,
 ) =>
-	createHmac(
-		"sha256",
-		Buffer.from(
-			hkdfSync("sha256", secret, "", "stellarc-auth device cookie", 32),
-		),
-	)
+	createHmac("sha256", Buffer.from(secrets.stableKey("device cookie")))
 		.update(`${id}.${email}.${stamp(changed)}`)
 		.digest();
 /** The browser that asks, if somebody signed in with it as this address. It chooses whose
  * tries are counted and nothing else: it is no factor and opens nothing. */
 export function deviceOf(
 	request: Request,
-	secret: string,
+	secrets: Pick<Secrets, "stableKey">,
 	email: string,
 	changed?: Date | null,
 ) {
@@ -88,7 +84,7 @@ export function deviceOf(
 	return id &&
 		timingSafeEqual(
 			Buffer.from(mac, "base64url"),
-			deviceMac(secret, email, id, changed),
+			deviceMac(secrets, email, id, changed),
 		)
 		? id
 		: "";
@@ -96,12 +92,12 @@ export function deviceOf(
 /** Another one at each sign-in and at each change of the password: whoever copied the
  * last one has no part in the tries of the next. */
 export function deviceCookie(
-	secret: string,
+	secrets: Pick<Secrets, "stableKey">,
 	email: string,
 	changed?: Date | null,
 ) {
 	const id = randomBytes(16).toString("hex");
-	const mac = deviceMac(secret, email, id, changed).toString("base64url");
+	const mac = deviceMac(secrets, email, id, changed).toString("base64url");
 	return `${DEVICE_COOKIE}=${id}.${mac}; Max-Age=${YEAR}; Path=/; HttpOnly; Secure; SameSite=Lax`;
 }
 

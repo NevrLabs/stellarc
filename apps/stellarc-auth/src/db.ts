@@ -3,6 +3,7 @@ import { Effect, Exit, Redacted, Scope, Semaphore } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { SqlClient, SqlError } from "effect/sql";
 import { full } from "./area";
+import { instanceId } from "./instance";
 
 /** The issuer's own connections; Better Auth has a pool of its own. What a
  * transaction does, `Effect`s of this client that are part of it, runs on the
@@ -99,7 +100,17 @@ export const managed = <A, E>(
 					duration: TURN_WAIT,
 					orElse: () => Effect.fail(full()),
 				}),
-				Effect.andThen(whole(sql, work, begin)),
+				// The seal as the transaction's first statement, before any work: a
+				// restored database is closed to every route that changes something,
+				// whoever asks, a platform owner too, and a restore cannot slip in
+				// between the read and the write.
+				Effect.andThen(
+					whole(
+						sql,
+						Effect.andThen(instanceId(sql), () => work),
+						begin,
+					),
+				),
 			),
 		),
 	);

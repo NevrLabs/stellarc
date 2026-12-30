@@ -40,12 +40,10 @@ import {
 } from "../../stellarc-api/src/sign-in";
 import { authApps } from "../../stellarc-auth/src/apps";
 import { openDatabase } from "../../stellarc-auth/src/db";
-import {
-	hashClientSecret,
-	stellarcIssuer,
-} from "../../stellarc-auth/src/issuer";
+import { stellarcIssuer } from "../../stellarc-auth/src/issuer";
 import { stellarcAuthApp } from "../../stellarc-auth/src/main";
 import { migrateAuth } from "../../stellarc-auth/src/migrate";
+import { loadSecrets } from "../../stellarc-auth/src/secrets";
 import { configuredIntegration } from "../../toolgw/src/integrations";
 import { gatewayApp } from "./main";
 
@@ -138,9 +136,10 @@ await migrateAuth({
 	sql: ownerAuthDb.sql,
 	runtimeRole: roleName,
 });
+const authSecrets = await loadSecrets(ownerAuthDb.sql, authSecret);
 const bootstrap = stellarcIssuer({
 	origin: authOrigin,
-	secret: authSecret,
+	secrets: authSecrets,
 	database: ownerAuthPool,
 	resources: [],
 	isPlatformOwner: async () => false,
@@ -203,7 +202,7 @@ await create(bootstrap, "member", {
 });
 const ownerApps = authApps(ownerAuthDb.sql, {
 	issuerOrigin: authOrigin,
-	hashSecret: (v) => Promise.resolve(hashClientSecret(authSecret, v)),
+	hashSecret: (v) => Promise.resolve(authSecrets.hashClientSecret(v)),
 });
 await ownerApps.pinPlatformOrg("platform-org");
 await migrateAuth({

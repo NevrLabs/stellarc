@@ -40,7 +40,7 @@ export const area: Area = {
 			to: "platform",
 		},
 	},
-	routes: ({ apps, passwords, secret, sql }) => [
+	routes: ({ apps, passwords, secrets, sql }) => [
 		{
 			// Nothing in it is about whoever asks, so a link from anywhere may lead here.
 			method: "GET",
@@ -128,7 +128,7 @@ export const area: Area = {
 				);
 				answer.headers.append(
 					"set-cookie",
-					deviceCookie(secret, person.email, changed_at as Date),
+					deviceCookie(secrets, person.email, changed_at as Date),
 				);
 				return answer;
 			},
@@ -195,7 +195,7 @@ export const area: Area = {
 				);
 				// The request that led to the sign-in is good for ten minutes, the page for
 				// longer. Never a query that the issuer did not sign.
-				return (await verifyOAuthQueryParams(query, secret))
+				return (await verifyOAuthQueryParams(query, secrets.signing))
 					? new Response(null, {
 							status: 303,
 							headers: { ...SECURITY, location: `/v1/sign-in?${query}` },

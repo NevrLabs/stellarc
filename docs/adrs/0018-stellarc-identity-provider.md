@@ -140,8 +140,8 @@ connection. It refuses a role that:
   chooses the number and the time, from `auth_audit_head`, and keeps a typed
   reason apart, in `auth_audit_private`. The role has no right at all on either;
 - can write `auth_migration`, the record of the steps, or any column of it;
-- can do anything but read `auth_platform` or `jwks`, on a column or through
-  `PUBLIC` too.
+- can do anything but read `auth_platform`, `jwks` or `auth_secret`, on a column or
+  through `PUBLIC` too.
 
 Before that it compares that record with its own steps, and refuses a database
 with a missing, changed or reordered one, or with a later one that it cannot run
@@ -554,7 +554,9 @@ Each item ends with what it blocks or gates.
     published in its metadata, signed into every access token and named in the
     replies an App relies on. A restore from the issuer's own backup keeps the id; a
     replacement of the identity data gets a new one. Its database belongs to one
-    origin and is refused at any other ([README][auth-readme], *Registry*).
+    origin and is refused at any other ([README][auth-readme], *Registry*). A restored
+    dump is noticed and refused until its owner has ended what must not come back
+    ([README][auth-readme], *Backup and restore*); a disk snapshot is not noticed.
   - Each App's database is bound to one issuer origin, audience and instance id
     ([issuer-binding.ts][issuer-binding]), and a start with others is refused. The
     Gateway's is made by its owner and read-only for its runtime role. The server's
@@ -661,10 +663,14 @@ Each item ends with what it blocks or gates.
   unlinked or conflicting identities are refused; an upstream role claim
   grants nothing. **Blocks step 7 only. It does not wait for the Zitadel
   retirement.**
-- **Signing keys and client secrets.** One Ed25519 key, its private half
-  stored encrypted at rest by Better Auth; client secrets stored HMAC-keyed
-  with `STELLARC_AUTH_SECRET`. No rotation and no recovery path for either.
-  **Gate: public rollout.**
+- **Signing keys and client secrets.** Built: the owner's commands turn the Ed25519 key
+  over with a day's notice, or replace it at once after a leak, and change
+  `STELLARC_AUTH_SECRET` without signing anybody out. That secret now opens an inner one in the database, which encrypts the
+  private keys and keys the hashes of client secrets ([README][auth-readme], *Keys* and *The
+  instance secret*), and opening a restored backup makes a new signing key. So the gate that
+  asked for a rotation and a recovery is met. Open: a copy of the database together with its
+  secret keeps the inner one, and no command makes that copy useless yet. The Gateway's own
+  secrets (`packages/core-auth`) are not part of this.
 - **Abuse controls.** Strangers cannot use up the places of Apps and of people who
   are signed in ([README][auth-readme], *Limits*). The client address behind the ingress is not
   detected, so nothing is limited per address. Better Auth's own limiter is off:
@@ -676,9 +682,13 @@ Each item ends with what it blocks or gates.
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
   it. **Gate: running Stellarc Auth on Workers.**
-- **Account recovery.** Built: a platform owner gives somebody a temporary password, which only opens
-  the page that asks for another ([README][auth-readme], *Passwords*). Open: a mail for whoever forgot theirs, and
-  the way back for a platform owner. **Gate: public rollout.** MFA and passkeys are
+- **Account recovery.** Built for a platform owner: whoever has the database
+  owner's login makes one named person an owner who can sign in
+  ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);
+  and a platform owner gives somebody a temporary password, which only opens the page
+  that asks for another ([README][auth-readme], *Passwords*). There is no way over the
+  network for the first, on purpose, and the migration makes the first owner only.
+  Open: everybody else's forgotten password. **Gate: public rollout.** MFA and passkeys are
   deferred until a named rollout requires them.
 - **One schema for every org** in the issuer's database and in the Gateway's.
   Charter D9's schema-per-org default is written for SaaS tenant data, and
@@ -927,6 +937,7 @@ claim; whether it is closed is the reviewer's to judge.
 [roles]: ../../apps/stellarc-auth/src/roles.ts
 [members]: ../../apps/stellarc-auth/src/members.ts
 [imports]: ../../apps/stellarc-auth/src/imports.ts
+[recover-owner]: ../../apps/stellarc-auth/src/recover-owner.ts
 [invitations]: ../../apps/stellarc-auth/src/invitations.ts
 [platform]: ../../apps/stellarc-auth/src/platform.ts
 [decisions]: ../../apps/stellarc-auth/src/decisions.ts

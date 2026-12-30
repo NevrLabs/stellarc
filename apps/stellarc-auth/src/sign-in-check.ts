@@ -25,14 +25,14 @@ import {
 	rows,
 	runtimeDsn,
 	scenario,
-	secret,
+	secrets,
 	signedIn,
 	signIn,
 	start,
 	withGateway,
 	withKernel,
 } from "./check-harness";
-import { hashClientSecret } from "./issuer";
+import { secretsOf } from "./secrets";
 import { emailTag } from "./sign-in";
 
 /** The statements that the runtime role sends while this runs, without their
@@ -162,7 +162,7 @@ await check(async () => {
 			[
 				["user:root", "invalid_credentials"],
 				[
-					`email:${emailTag(secret, "nobody@identity.invalid")}`,
+					`email:${emailTag(await secrets(), "nobody@identity.invalid")}`,
 					"invalid_credentials",
 				],
 			],
@@ -251,14 +251,21 @@ await check(async () => {
 			assert.equal(new Set(tags).size, 1);
 			assert.match(tags[0], /^[0-9a-f]{32}$/);
 			const address = "stranger@identity.invalid";
+			const inner = await secrets();
 			for (const other of [
-				hashClientSecret(secret, address),
-				createHmac("sha256", secret).update(address).digest("base64url"),
+				inner.hashClientSecret(address),
+				createHmac("sha256", inner.signing).update(address).digest("base64url"),
 			])
 				assert.ok(
 					!Buffer.from(other, "base64url").toString("hex").includes(tags[0]),
 				);
-			assert.notEqual(emailTag(`${secret}.`, address), tags[0]);
+			assert.notEqual(
+				emailTag(
+					secretsOf([{ version: 1, value: `${inner.signing}.` }]),
+					address,
+				),
+				tags[0],
+			);
 			// Nor does one too long to be tried, which no limit holds back.
 			const long = "x".repeat(129);
 			const asks = async (email: string) => {

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac, hkdfSync } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import {
@@ -11,6 +11,7 @@ import {
 	unready,
 } from "./area";
 import { run, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 import { SESSION_COOKIE } from "./issuer";
 import {
 	hashPassword,
@@ -24,6 +25,7 @@ import {
 	keptPassword,
 	newToken,
 } from "./password-store";
+import type { Secrets } from "./secrets";
 import { endSessions } from "./sessions";
 import { deviceCookie, deviceOf } from "./signin-throttle";
 
@@ -206,6 +208,30 @@ async function settle(
 	password: string,
 	token: string,
 ) {
+	// The database was not restored meanwhile: the gate was read before the
+	// password was checked, and this session would be one made on the backup.
+	if (
+		!(await run(instanceId(sql)).then(
+			() => true,
+			() => false,
+		))
+	) {
+		const [session] = await run(
+			sql<{ id: string }>`SELECT id FROM session WHERE token = ${token}`,
+		);
+		if (session)
+			await transaction(
+				sql,
+				endSessions(sql, id, {
+					actor: `user:${id}`,
+					by: "system",
+					why: "restored",
+					only: session.id,
+					renewals: false,
+				}),
+			);
+		throw new Refused(503, "unavailable");
+	}
 	let kept = hash;
 	let upgrade = isOldHash(hash) ? await hashPassword(password) : undefined;
 	for (;;) {
@@ -237,11 +263,8 @@ async function settle(
  * each time, and nothing that a reader can turn back or guess at without the
  * issuer's secret. Its key is made for this alone, so it equals nothing else
  * that comes from the secret. */
-export const emailTag = (secret: string, email: string) =>
-	createHmac(
-		"sha256",
-		Buffer.from(hkdfSync("sha256", secret, "", "stellarc-auth email tag", 32)),
-	)
+export const emailTag = (secrets: Pick<Secrets, "stableKey">, email: string) =>
+	createHmac("sha256", secrets.stableKey("email tag"))
 		.update(email)
 		.digest("hex")
 		.slice(0, 32);
@@ -276,14 +299,14 @@ export const area: Area = {
 			) AS ready`);
 		if (!sessions?.ready) throw unready("sign-in");
 	},
-	routes({ apps, issuer, passwords, secret, sql }) {
+	routes({ apps, issuer, passwords, secrets, sql }) {
 		/** Who a refused sign-in is about, never by address. It works out and asks
 		 * as much whether there is an account or not: Better Auth has looked for the
 		 * password of a user it found, so this looks when there is none. After a
 		 * password that Better Auth never saw, nobody looks for the account. */
 		async function attempted(email: string | null, password: string) {
 			if (!email) return "email:invalid";
-			const tag = emailTag(secret, email);
+			const tag = emailTag(secrets, email);
 			if (password.length > MAX_PASSWORD) return `email:${tag}`;
 			const [user] = await run(
 				sql<{ id: string }>`SELECT id FROM "user" WHERE email = ${email}`,
@@ -294,7 +317,7 @@ export const area: Area = {
 		}
 		/** The signed authorize request the sign-in page resumes, or 400. */
 		async function signedQuery(query: string) {
-			if (!(await verifyOAuthQueryParams(query, secret)))
+			if (!(await verifyOAuthQueryParams(query, secrets.signing)))
 				throw new Refused(400, "invalid_request");
 			return query;
 		}
@@ -317,6 +340,10 @@ export const area: Area = {
 			const password = form.get("password") ?? "";
 			if (!email || password.length > MAX_PASSWORD)
 				throw new Refused(401, "invalid_credentials");
+			// Not on a database that was restored under this service.
+			await run(instanceId(sql)).catch(() => {
+				throw new Refused(503, "unavailable");
+			});
 			const chosen: SigningIn = {
 				stay: form.get("stay") === "1",
 				seconds: 0,
@@ -329,8 +356,8 @@ export const area: Area = {
 			// too when the password last changed, which the browser's cookie is signed for.
 			const before = await run(credentialOf(sql, { email }));
 			const bucket = {
-				subject: `email:${emailTag(secret, email)}`,
-				device: deviceOf(request, secret, email, before?.changed_at),
+				subject: `email:${emailTag(secrets, email)}`,
+				device: deviceOf(request, secrets, email, before?.changed_at),
 			};
 			const result = await passwords.tried(bucket, context, async (right) => {
 				const answer = await signingInAs
@@ -401,7 +428,7 @@ export const area: Area = {
 			if (!dated) throw new Error("Sign-in set no session cookie to date");
 			response.headers.append(
 				"set-cookie",
-				deviceCookie(secret, email, before?.changed_at),
+				deviceCookie(secrets, email, before?.changed_at),
 			);
 			return response;
 		}

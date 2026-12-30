@@ -28,7 +28,7 @@ import {
 	runtimeDsn,
 	runtimeSql,
 	scenario,
-	secret,
+	secrets,
 	setCeiling,
 	setRoleGrants,
 	sqlState,
@@ -37,7 +37,6 @@ import {
 	withGateway,
 } from "./check-harness";
 import { openDatabase, type Sql } from "./db";
-import { hashClientSecret } from "./issuer";
 import { assertAuthRuntimeDatabase } from "./main";
 
 await check(async () => {
@@ -925,7 +924,7 @@ await check(async () => {
 			let between = false;
 			const snapshotApps = authApps(runtimeSql, {
 				issuerOrigin: origin,
-				hashSecret: (v) => Promise.resolve(hashClientSecret(secret, v)),
+				hashSecret: async (v) => (await secrets()).hashClientSecret(v),
 				afterMembershipRead: async () => {
 					if (between) return;
 					between = true;

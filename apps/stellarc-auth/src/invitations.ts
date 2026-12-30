@@ -16,6 +16,7 @@ import {
 import { audit } from "./audit";
 import { known, page } from "./conventions";
 import { assertIndex, managed, SNAPSHOT, type Sql, transaction } from "./db";
+import { instanceId } from "./instance";
 import { hasOwner, mayChangeRoles, nameList } from "./members";
 import { ownerOrAdmin, ownersLocks } from "./orgs";
 import { checkNewPassword, MAX_PASSWORD, passwordAlert } from "./password-rule";
@@ -67,7 +68,7 @@ export const area: Area = {
 			"invitations-one-password",
 			`CREATE UNIQUE INDEX account_one_password ON public.account USING btree ("userId") WHERE ("providerId" = 'credential'::text)`,
 		),
-	routes({ apps, issuer, origin, passwords, secret, sql }) {
+	routes({ apps, issuer, origin, passwords, secrets, sql }) {
 		const store = invitationStore(sql, origin);
 		const shortest = async () => (await apps.settings()).password_min_length;
 		return [
@@ -132,7 +133,7 @@ export const area: Area = {
 					context.org = org;
 					context.subject = account
 						? `user:${account.id}`
-						: `email:${emailTag(secret, email)}`;
+						: `email:${emailTag(secrets, email)}`;
 					const set = await apps.settings();
 					context.page = (error) => {
 						// Always the page that asks for the password of an account: the same
@@ -171,8 +172,13 @@ export const area: Area = {
 							)
 						: passwords.tried(
 								{
-									subject: `email:${emailTag(secret, email)}`,
-									device: deviceOf(request, secret, email, account?.changed_at),
+									subject: `email:${emailTag(secrets, email)}`,
+									device: deviceOf(
+										request,
+										secrets,
+										email,
+										account?.changed_at,
+									),
 								},
 								context,
 								async (right) => {
@@ -337,6 +343,8 @@ const idOf = (token: string) =>
 
 /** The open invitation that a link is for, if whoever made it may still make it. */
 const invited = Effect.fnUntraced(function* (sql: Sql, id: string) {
+	// A restored database is closed to the invitation page too.
+	yield* instanceId(sql);
 	const [row] = yield* sql<{
 		id: string;
 		org: string;
