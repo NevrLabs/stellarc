@@ -19,6 +19,7 @@
 
 import type { FoundationApi } from "./api";
 import type { IdentityApiGroup } from "./identity/http";
+import type { TrackerApi } from "./tracker";
 
 // --- taxonomy (ours; not Plane's org/project/issue) -------------------------------------
 
@@ -98,6 +99,43 @@ export const foundationScopeRoots = {
 	keyof typeof FoundationApi.groups.foundation.endpoints,
 	RouteScope
 >;
+
+// --- tracker (23) -------------------------------------------------------------------------
+// All of them hang off the org in the path, by one of two permissions
+// (`TrackerAccess`): there is no grant per board. An id below the org, in the
+// path or in the body, is looked up in that org and is not found in any other
+// (`find` in apps/stellarc-api/src/tracker.ts).
+
+const inOrg: RouteScope = {
+	scope: "org",
+	parent: { resource: "org", from: "path", param: "org" },
+};
+export const trackerScopeRoots = {
+	boards: { list: inOrg, create: inOrg, update: inOrg },
+	statuses: { list: inOrg, create: inOrg, update: inOrg, delete: inOrg },
+	tickets: {
+		list: inOrg,
+		get: inOrg,
+		create: inOrg,
+		update: inOrg,
+		move: inOrg,
+		delete: inOrg,
+		addLabel: inOrg,
+		removeLabel: inOrg,
+	},
+	labels: { list: inOrg, create: inOrg, update: inOrg, delete: inOrg },
+	comments: {
+		list: inOrg,
+		create: inOrg,
+		update: { ...inOrg, note: "Only by who wrote it." },
+		delete: { ...inOrg, note: "Only by who wrote it." },
+	},
+} satisfies {
+	[G in keyof typeof TrackerApi.groups]: Record<
+		keyof (typeof TrackerApi.groups)[G]["endpoints"],
+		RouteScope
+	>;
+};
 
 // --- identity (26) ------------------------------------------------------------------------
 // Handlers do not exist yet (contract-only, NEVR-198); these declarations are
@@ -228,10 +266,10 @@ export const identityScopeRoots = {
 } satisfies Record<keyof typeof IdentityApiGroup.endpoints, RouteScope>;
 
 // --- discipline allowlists (lines e and h) ------------------------------------------------
-// Empty on purpose. The audit rejects any cursor-ish or redirect-ish request
-// field that is not registered here, so the FIRST paginated route / webhook
-// callback PR has to declare its bounds (line e) or its safe-redirect rule
-// (line h) instead of silently starting the next accumulation.
+// The audit rejects any cursor-ish or redirect-ish request field that is not
+// registered here, so a paginated route / webhook callback PR has to declare its
+// bounds (line e) or its safe-redirect rule (line h) instead of silently starting
+// the next accumulation.
 
 /** A registered pagination cursor (line e). Registration is not a name
  * allow-list: an entry must carry the hard bound the handler clamps to and
@@ -245,7 +283,9 @@ export interface BoundedCursor {
 }
 
 /** Field names accepted as pagination cursors (line e). */
-export const BOUNDED_CURSORS: Readonly<Record<string, BoundedCursor>> = {};
+export const BOUNDED_CURSORS: Readonly<Record<string, BoundedCursor>> = {
+	cursor: { max: 100, test: "tests/bun/tracker-api.test.ts" },
+};
 
 /** A registered redirect/callback target (line h). The entry must carry the
  * proof that the handler rejects authority-relative targets (`//host`,

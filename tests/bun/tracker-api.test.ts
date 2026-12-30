@@ -1,0 +1,897 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { HttpApiClient } from "effect/http-api";
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { foundationHandler } from "../../apps/stellarc-api/src/http";
+import { browserSignIn } from "../../apps/stellarc-api/src/sign-in";
+import {
+	type Board,
+	PAGE,
+	type Status,
+	type Ticket,
+	TrackerApi,
+} from "../../packages/contracts/src/tracker";
+import { migrate } from "../../packages/db/src/migrate";
+import {
+	Authz,
+	AuthzLive,
+	authzIssuer,
+	kernelIssuer,
+} from "../../packages/domain/src/authz";
+import { ShapeEngine } from "../../packages/sync/src/index";
+import { disposablePostgres } from "../helpers/postgres";
+
+/**
+ * NEVR-432: the tracker's data API, asked through the server's own handler, with
+ * its own authorization and sign-in. Only Stellarc Auth itself is a stand-in: it
+ * answers for the people below. The endpoints are taken from the contract, so
+ * that a new one is held to the same rules without being listed here.
+ */
+
+const ORIGIN = "https://kernel.test";
+const AUTH = "https://auth.test";
+const BOTH = ["tickets:read", "tickets:write"];
+/** What each may do, per org. */
+const PEOPLE: Record<string, Record<string, string[]>> = {
+	ann: { acme: BOTH },
+	ben: { acme: BOTH },
+	rea: { acme: ["tickets:read"] },
+	sam: { acme: ["shape:read"] },
+	bob: { globex: BOTH },
+};
+
+let db: Awaited<ReturnType<typeof disposablePostgres>>;
+let web: ReturnType<typeof foundationHandler>;
+let browser: ReturnType<typeof browserSignIn>;
+let bearer: (person: string) => Promise<string>;
+const cookies = new Map<string, string>();
+
+beforeAll(async () => {
+	db = await disposablePostgres();
+	await migrate(db.sql);
+	const instance = `inst_${"0a".repeat(16)}`;
+	const config = {
+		app: "kernel",
+		origin: AUTH,
+		audience: ORIGIN,
+		clientId: "client",
+		clientSecret: "secret",
+		instance,
+	};
+	const { publicKey, privateKey } = await generateKeyPair("EdDSA");
+	const jwk = { ...(await exportJWK(publicKey)), kid: "one", alg: "EdDSA" };
+	const sign = (claims: Record<string, unknown>) =>
+		new SignJWT({ instance, ...claims })
+			.setProtectedHeader({ alg: "EdDSA", kid: "one" })
+			.setIssuedAt()
+			.setExpirationTime("10m")
+			.sign(privateKey);
+	const machine = await sign({});
+	bearer = async (sub) =>
+		`Bearer ${await sign({
+			iss: AUTH,
+			aud: ORIGIN,
+			sub,
+			jti: crypto.randomUUID(),
+			sid: sub,
+			azp: "client",
+			client_id: "client",
+		})}`;
+	/** A code is its person's name, and so is a session key, filled up. */
+	const issuer = kernelIssuer(config, async (input, init) => {
+		const path = new URL(String(input)).pathname;
+		if (path === "/api/auth/jwks") return Response.json({ keys: [jwk] });
+		if (path === "/api/auth/oauth2/token") {
+			const code = new URLSearchParams(String(init?.body)).get("code");
+			return Response.json({ access_token: code ?? machine });
+		}
+		const { session, token, org } = JSON.parse(String(init?.body));
+		const expires_at = Math.floor(Date.now() / 1000) + 600;
+		if (path === "/v1/sessions")
+			return Response.json({
+				session: token.padEnd(43, "0"),
+				subject: token,
+				expires_at,
+				sign_out: "all",
+				instance,
+			});
+		const subject = session
+			? session.replace(/0+$/, "")
+			: String(decodeJwt(token).sub);
+		const permissions = PEOPLE[subject]?.[org];
+		return permissions
+			? Response.json({
+					subject,
+					org,
+					permissions: permissions.map((name) => `kernel:${name}`),
+					expires_at,
+					instance,
+				})
+			: Response.json({ error: "not_a_member" }, { status: 403 });
+	});
+	browser = browserSignIn(ORIGIN, config, issuer);
+	const authz = Effect.runSync(
+		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
+	);
+	web = foundationHandler(db.sql, new ShapeEngine(db.sql), authz.authorize);
+
+	const open = async (path: string, cookie = "") => {
+		const response = await browser.handle(
+			new Request(`${ORIGIN}${path}`, {
+				headers: {
+					host: "kernel.test",
+					"sec-fetch-site": "same-origin",
+					"sec-fetch-mode": "navigate",
+					"sec-fetch-dest": "document",
+					cookie,
+				},
+			}),
+		);
+		expect(response.status).toBe(303);
+		return {
+			to: new URL(response.headers.get("location") ?? "").searchParams,
+			cookie: response.headers.getSetCookie().at(-1)?.split(";")[0] ?? "",
+		};
+	};
+	for (const person of Object.keys(PEOPLE)) {
+		const { to, cookie } = await open("/auth/sign-in");
+		const { cookie: session } = await open(
+			`/auth/callback?code=${person}&state=${to.get("state")}`,
+			cookie,
+		);
+		cookies.set(person, session);
+	}
+}, 60_000);
+
+afterAll(async () => {
+	await web?.dispose();
+	await db?.close();
+});
+
+type Headers_ = Record<string, string | undefined>;
+
+/** As the web app asks: same origin, with the person's cookie. */
+const call = async (
+	person: string,
+	method: string,
+	path: string,
+	body?: unknown,
+	change: Headers_ = {},
+	handler = web.handler,
+) => {
+	const headers = Object.entries({
+		host: "kernel.test",
+		"sec-fetch-site": "same-origin",
+		origin: method === "GET" ? undefined : ORIGIN,
+		cookie: cookies.get(person),
+		"content-type": body === undefined ? undefined : "application/json",
+		...change,
+	}).filter((entry): entry is [string, string] => entry[1] !== undefined);
+	const response = await handler(
+		new Request(`${ORIGIN}/orgs/${path}`, {
+			method,
+			headers,
+			body: typeof body === "string" ? body : JSON.stringify(body),
+		}),
+	);
+	const text = await response.text();
+	return {
+		status: response.status,
+		headers: response.headers,
+		text,
+		// biome-ignore lint/suspicious/noExplicitAny: each test knows its answer
+		body: (text ? JSON.parse(text) : undefined) as any,
+	};
+};
+const ok = async (...args: Parameters<typeof call>) => {
+	const answer = await call(...args);
+	expect(answer.status, `${args[1]} ${args[2]}: ${answer.text}`).toBe(200);
+	return answer.body;
+};
+
+let boards = 0;
+const newBoard = (person: string, org: string, prefix = "T") =>
+	ok(person, "POST", `${org}/v1/boards`, {
+		name: `Board ${++boards}`,
+		prefix,
+	}) as Promise<{
+		board: typeof Board.Type;
+		statuses: (typeof Status.Type)[];
+	}>;
+const newTicket = async (person: string, org: string, status: string) => {
+	const [{ board_id: board }] =
+		await db.sql`SELECT board_id FROM status WHERE id = ${status}`;
+	const { ticket } = await ok(
+		person,
+		"POST",
+		`${org}/v1/boards/${board}/tickets`,
+		{ statusId: status, title: "A ticket" },
+	);
+	return ticket as typeof Ticket.Type;
+};
+
+/** One of everything, by its name in the paths. */
+const seed = async (person: string, org: string) => {
+	const { board, statuses } = await newBoard(person, org);
+	const ticket = await newTicket(person, org, statuses[0].id);
+	const { label } = await ok(person, "POST", `${org}/v1/labels`, {
+		name: `Label ${board.id}`,
+	});
+	const { comment } = await ok(
+		person,
+		"POST",
+		`${org}/v1/tickets/${ticket.id}/comments`,
+		{ body: `by ${person}` },
+	);
+	return {
+		org,
+		board: board.id,
+		status: statuses[0].id,
+		ticket: ticket.id,
+		label: label.id as string,
+		comment: comment.id as string,
+	};
+};
+type Ids = Awaited<ReturnType<typeof seed>>;
+
+const bodies = (ids: Ids): Record<string, unknown> => ({
+	"boards.create": { name: `Fresh ${crypto.randomUUID()}`, prefix: "F" },
+	"boards.update": { description: "changed" },
+	"statuses.create": { name: `Fresh ${crypto.randomUUID()}` },
+	"statuses.update": { color: "#ffffff" },
+	"tickets.create": { statusId: ids.status, title: "Fresh" },
+	"tickets.update": { title: "changed" },
+	"tickets.move": { statusId: ids.status, position: 0 },
+	"labels.create": { name: `Fresh ${crypto.randomUUID()}` },
+	"labels.update": { color: "#ffffff" },
+	"comments.create": { body: "Fresh" },
+	"comments.update": { body: "changed" },
+});
+/** Every endpoint of the contract, deletes last. */
+const ENDPOINTS = Object.entries(TrackerApi.groups)
+	.flatMap(([group, { endpoints }]) =>
+		Object.entries(endpoints).map(([name, { method, path }]) => ({
+			name: `${group}.${name}`,
+			method: method as string,
+			path: path.replace("/orgs/", ""),
+			ids: [...path.matchAll(/:(\w+)/g)].map(([, id]) => id as keyof Ids),
+		})),
+	)
+	.sort(
+		(a, b) => Number(a.method === "DELETE") - Number(b.method === "DELETE"),
+	);
+const at = ({ path }: { path: string }, ids: Ids) =>
+	path.replace(/:(\w+)/g, (_, id) => ids[id as keyof Ids]);
+
+const TABLES = [
+	"board",
+	"status",
+	"ticket",
+	"label",
+	"ticket_label",
+	"comment",
+	"ticket_number",
+];
+/** Everything an org holds here, its events included. */
+const held = async (org: string) => {
+	const all: unknown[] = [];
+	for (const table of TABLES)
+		all.push(
+			await db.sql`
+				SELECT to_jsonb(t) AS row FROM ${db.sql(table)} t
+				WHERE org_id = ${org} ORDER BY to_jsonb(t)::text`,
+		);
+	all.push(await db.sql`SELECT * FROM event WHERE org = ${org} ORDER BY seq`);
+	return JSON.stringify(all);
+};
+
+test("another org's things are neither read, listed, changed nor deleted, and look like nothing at all", async () => {
+	const own = await seed("ann", "acme");
+	const other = await seed("bob", "globex");
+	const nothing = Object.fromEntries(
+		Object.keys(own).map((id) => [id, crypto.randomUUID()]),
+	) as Ids;
+	const before = await held("globex");
+	let asked = 0;
+	for (const endpoint of ENDPOINTS) {
+		const body = bodies(own)[endpoint.name];
+		// In their org.
+		const inside = await call(
+			"ann",
+			endpoint.method,
+			at(endpoint, other),
+			bodies(other)[endpoint.name],
+		);
+		expect(inside.status, endpoint.name).toBe(403);
+		expect(inside.body).toEqual({
+			_tag: "Forbidden",
+			message: "Access denied",
+		});
+		// Their id in one's own org, one at a time.
+		for (const id of endpoint.ids.slice(1)) {
+			asked++;
+			const [theirs, none] = await Promise.all(
+				[other, nothing].map((from) =>
+					call(
+						"ann",
+						endpoint.method,
+						at(endpoint, { ...own, [id]: from[id] }),
+						body,
+					),
+				),
+			);
+			expect(theirs.status, `${endpoint.name} ${id}`).toBe(404);
+			expect(theirs.text).toBe(none.text);
+			expect(none.status).toBe(404);
+		}
+	}
+	expect(asked).toBe(21);
+	// Their status, named in the body.
+	const mine = `acme/v1/boards/${own.board}/tickets`;
+	for (const [path, rest] of [
+		[mine, { title: "Theirs?" }],
+		[`acme/v1/tickets/${own.ticket}/move`, { position: 0 }],
+	] as const) {
+		const theirs = await call("ann", "POST", path, {
+			...rest,
+			statusId: other.status,
+		});
+		const none = await call("ann", "POST", path, {
+			...rest,
+			statusId: nothing.status,
+		});
+		expect(theirs.status).toBe(404);
+		expect(theirs.text).toBe(none.text);
+	}
+	// Their ticket as the place to go on from.
+	const page = await ok("ann", "GET", `${mine}?cursor=${other.ticket}`);
+	expect(page.tickets.map((t: { id: string }) => t.id)).not.toContain(
+		other.ticket,
+	);
+	for (const kind of ["boards", "labels"]) {
+		const list = await ok("ann", "GET", `acme/v1/${kind}`);
+		expect(JSON.stringify(list)).toContain(own.board);
+		expect(JSON.stringify(list)).not.toContain(other.board);
+	}
+	expect((await held("globex")) === before, "globex changed").toBe(true);
+});
+
+test("who may read may not write, and who may do neither gets nothing", async () => {
+	const own = await seed("ann", "acme");
+	const before = await held("acme");
+	const closed = foundationHandler(
+		db.sql,
+		new ShapeEngine(db.sql),
+		Effect.runSync(Authz.pipe(Effect.provide(AuthzLive))).authorize,
+	);
+	try {
+		for (const endpoint of ENDPOINTS) {
+			const ask = async (person: string, headers?: Headers_, handler = web) =>
+				(
+					await call(
+						person,
+						endpoint.method,
+						at(endpoint, own),
+						bodies(own)[endpoint.name],
+						headers,
+						handler.handler,
+					)
+				).status;
+			const what = endpoint.name;
+			expect(await ask("rea"), what).toBe(
+				endpoint.method === "GET" ? 200 : 403,
+			);
+			expect(await ask("sam"), what).toBe(403);
+			expect(await ask("nobody"), what).toBe(401);
+			// With no issuer, whoever asks: a person, or the operator's token.
+			expect(await ask("ann", {}, closed), what).toBe(401);
+			const operator = { authorization: "Bearer operator" };
+			expect(await ask("nobody", operator, closed), what).toBe(403);
+			expect(await ask("nobody", operator), what).toBe(401);
+		}
+	} finally {
+		await closed.dispose();
+	}
+	expect((await held("acme")) === before, "acme changed").toBe(true);
+});
+
+test("a browser's write counts only from this very origin", async () => {
+	const own = await seed("ann", "acme");
+	const before = await held("acme");
+	const token = await bearer("ann");
+	for (const endpoint of ENDPOINTS) {
+		const ask = (headers: Headers_) =>
+			call(
+				"ann",
+				endpoint.method,
+				at(endpoint, own),
+				bodies(own)[endpoint.name],
+				headers,
+			);
+		const writes = endpoint.method !== "GET";
+		for (const origin of [
+			undefined,
+			"null",
+			AUTH,
+			"https://evil.kernel.test",
+			"http://kernel.test",
+			`${ORIGIN}:8443`,
+		])
+			expect((await ask({ origin })).status, `${endpoint.name} ${origin}`).toBe(
+				writes ? 403 : 200,
+			);
+		for (const from of [
+			{ "sec-fetch-site": undefined },
+			{ "sec-fetch-site": "same-site" },
+			{ "sec-fetch-site": "cross-site" },
+			{ "sec-fetch-site": "none" },
+			{ host: "evil.test" },
+			{ authorization: token },
+		])
+			expect((await ask(from)).status, endpoint.name).toBe(403);
+	}
+	expect((await held("acme")) === before, "acme changed").toBe(true);
+	// Without a cookie there is no browser to protect.
+	const script = {
+		authorization: token,
+		cookie: undefined,
+		origin: undefined,
+		"sec-fetch-site": undefined,
+	};
+	const path = `acme/v1/tickets/${own.ticket}`;
+	const { ticket } = await ok(
+		"ann",
+		"PATCH",
+		path,
+		{ title: "Script" },
+		script,
+	);
+	expect(ticket.title).toBe("Script");
+});
+
+test("every write answers with its txid, and its event is in the same transaction", async () => {
+	const own = await seed("ann", "acme");
+	const seen = new Set<string>();
+	for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
+		const [{ seq }] =
+			await db.sql`SELECT seq FROM org_event_counter WHERE org = 'acme'`;
+		// Its own, or the deletes before it would leave nothing to delete.
+		const ids =
+			endpoint.method === "DELETE" && endpoint.name !== "tickets.removeLabel"
+				? await seed("ann", "acme")
+				: own;
+		if (endpoint.name === "statuses.delete")
+			await ok("ann", "DELETE", `acme/v1/tickets/${ids.ticket}`);
+		const answer = await ok(
+			"ann",
+			endpoint.method,
+			at(endpoint, ids),
+			bodies(ids)[endpoint.name],
+		);
+		const events = await db.sql`
+			SELECT plugin_type, actor, payload, txid::int AS txid FROM event
+			WHERE org = 'acme' AND seq > ${seq} ORDER BY seq DESC`;
+		const { txid, ...what } = answer;
+		expect(events[0], endpoint.name).toEqual({
+			plugin_type: events[0].plugin_type,
+			actor: "ann",
+			payload: what,
+			txid,
+		});
+		expect(events.filter((event) => event.txid === txid)).toHaveLength(1);
+		const [written] = await db.sql`
+			SELECT count(*)::int AS rows FROM board WHERE xmin::text = ${String(txid)}`;
+		if (endpoint.name.startsWith("boards.")) expect(written.rows).toBe(1);
+		seen.add(events[0].plugin_type);
+	}
+	expect([...seen].sort()).toEqual([
+		"tracker:board-created",
+		"tracker:board-updated",
+		"tracker:comment-created",
+		"tracker:comment-deleted",
+		"tracker:comment-updated",
+		"tracker:label-created",
+		"tracker:label-deleted",
+		"tracker:label-updated",
+		"tracker:status-created",
+		"tracker:status-deleted",
+		"tracker:status-updated",
+		"tracker:ticket-created",
+		"tracker:ticket-deleted",
+		"tracker:ticket-label-added",
+		"tracker:ticket-label-removed",
+		"tracker:ticket-moved",
+		"tracker:ticket-updated",
+	]);
+});
+
+test("a failed write leaves neither row nor event, and does not say why", async () => {
+	const own = await seed("ann", "acme");
+	const before = await held("acme");
+	// The event cannot be written, after the row was.
+	await db.sql`ALTER TABLE event ADD CONSTRAINT no_event CHECK (plugin_type NOT LIKE 'tracker:%') NOT VALID`;
+	try {
+		for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
+			if (endpoint.name === "statuses.delete") continue;
+			const failed = await call(
+				"ann",
+				endpoint.method,
+				at(endpoint, own),
+				bodies(own)[endpoint.name],
+			);
+			expect(failed.status, endpoint.name).toBe(500);
+			expect(failed.body).toEqual({
+				_tag: "InternalError",
+				message: "Internal server error",
+			});
+		}
+	} finally {
+		await db.sql`ALTER TABLE event DROP CONSTRAINT no_event`;
+	}
+	// Refused, once the work was under way.
+	const [{ name }] =
+		await db.sql`SELECT name FROM board WHERE id = ${own.board}`;
+	const taken = await call("ann", "POST", "acme/v1/boards", {
+		name,
+		prefix: "T",
+	});
+	expect(taken.status).toBe(409);
+	expect(taken.body).toEqual({
+		_tag: "Conflict",
+		message: "That name is taken",
+	});
+	const full = await call("ann", "DELETE", `acme/v1/statuses/${own.status}`);
+	expect(full.body).toEqual({
+		_tag: "Conflict",
+		message: "Tickets are in that status",
+	});
+	expect((await held("acme")) === before, "acme changed").toBe(true);
+});
+
+test("two people moving tickets in one column at once leave one order, and no error", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	const [from, to] = statuses;
+	const ids: string[] = [];
+	for (let i = 0; i < 12; i++)
+		ids.push((await newTicket("ann", "acme", from.id)).id);
+	for (let round = 0; round < 5; round++) {
+		const moves = await Promise.all(
+			ids.flatMap((id, i) =>
+				["ann", "ben"].map((person, who) =>
+					call(person, "POST", `acme/v1/tickets/${id}/move`, {
+						statusId: (i + who + round) % 3 ? to.id : from.id,
+						position: (i * 7 + who * 5 + round) % 12,
+					}),
+				),
+			),
+		);
+		expect(moves.map(({ status }) => status)).toEqual(Array(24).fill(200));
+		const { tickets } = await ok(
+			"ann",
+			"GET",
+			`acme/v1/boards/${board.id}/tickets`,
+		);
+		expect(tickets).toHaveLength(12);
+		const places = tickets.map(
+			(t: typeof Ticket.Type) => `${t.statusId} ${t.position}`,
+		);
+		expect(new Set(places).size, "no two in one place").toBe(12);
+	}
+	// And one after the other it is exactly the order that was asked for.
+	const column = async () =>
+		(
+			await db.sql`SELECT id FROM ticket WHERE status_id = ${to.id} ORDER BY position`
+		).map(({ id }) => id);
+	for (const id of ids)
+		await ok("ann", "POST", `acme/v1/tickets/${id}/move`, {
+			statusId: to.id,
+			position: 1_000_000,
+		});
+	expect(await column()).toEqual(ids);
+	await ok("ben", "POST", `acme/v1/tickets/${ids[9]}/move`, {
+		statusId: to.id,
+		position: 2,
+	});
+	const order = ids.filter((_, i) => i !== 9);
+	order.splice(2, 0, ids[9]);
+	expect(await column()).toEqual(order);
+});
+
+test("numbers are the server's: one each under load, none twice, and past an import's", async () => {
+	const boards = [
+		await newBoard("ann", "acme", "NUM"),
+		await newBoard("ben", "acme", "NUM"),
+	];
+	const made = await Promise.all(
+		Array.from({ length: 40 }, (_, i) =>
+			newTicket(i % 2 ? "ann" : "ben", "acme", boards[i % 2].statuses[0].id),
+		),
+	);
+	expect(made.map(({ number }) => number).sort((a, b) => a - b)).toEqual(
+		Array.from({ length: 40 }, (_, i) => i + 1),
+	);
+	const last = made.find(({ number }) => number === 40);
+	await ok("ann", "DELETE", `acme/v1/tickets/${last?.id}`);
+	const status = boards[0].statuses[0].id;
+	expect((await newTicket("ann", "acme", status)).number).toBe(41);
+	await db.sql`
+		INSERT INTO ticket(id, org_id, board_id, status_id, key, number, title, import_source, created_by)
+		VALUES ('imported', 'acme', ${boards[0].board.id}, ${status}, 'NUM', 500, 'Imported', 'kaneo:1', 'ann')`;
+	const after = await newTicket("ann", "acme", status);
+	expect([after.prefix, after.number]).toEqual(["NUM", 501]);
+	// Another org counts for itself.
+	const theirs = await newBoard("bob", "globex", "NUM");
+	expect((await newTicket("bob", "globex", theirs.statuses[0].id)).number).toBe(
+		1,
+	);
+});
+
+test("a request is checked and bounded, and a refusal has the shared shape", async () => {
+	const own = await seed("ann", "acme");
+	const before = await held("acme");
+	const tickets = `acme/v1/boards/${own.board}/tickets`;
+	const ticket = `acme/v1/tickets/${own.ticket}`;
+	const fresh = { statusId: own.status, title: "Fresh" };
+	const bad: [string, string, unknown][] = [
+		["POST", "acme/v1/boards", {}],
+		["POST", "acme/v1/boards", { name: "  ", prefix: "T" }],
+		["POST", "acme/v1/boards", { name: "x".repeat(101), prefix: "T" }],
+		["POST", "acme/v1/boards", { name: "x", prefix: "t-1" }],
+		["PATCH", `acme/v1/boards/${own.board}`, {}],
+		["PATCH", `acme/v1/boards/${own.board}`, { owner: "ann" }],
+		["PATCH", `acme/v1/boards/${own.board}`, { position: -1 }],
+		["PATCH", `acme/v1/statuses/${own.status}`, { color: "red" }],
+		["POST", tickets, { ...fresh, title: "x".repeat(501) }],
+		["POST", tickets, { ...fresh, title: "a\0b" }],
+		["POST", tickets, { ...fresh, description: "x".repeat(50_001) }],
+		["POST", tickets, { ...fresh, priority: "asap" }],
+		["POST", tickets, { ...fresh, startDate: "2026-02-30" }],
+		["POST", tickets, { ...fresh, startDate: "0000-01-01" }],
+		["POST", tickets, { ...fresh, assigneeId: "ann@example.com" }],
+		[
+			"POST",
+			tickets,
+			{ ...fresh, startDate: "2026-02-02", dueDate: "2026-02-01" },
+		],
+		["POST", `${ticket}/move`, { statusId: own.status, position: 1.5 }],
+		["POST", `${ticket}/comments`, { body: "" }],
+		["POST", tickets, "{"],
+		["GET", `${tickets}?cursor=%27`, undefined],
+		["GET", "acme/v1/tickets/a%00b", undefined],
+	];
+	for (const [method, path, body] of bad) {
+		const {
+			status,
+			body: said,
+			headers,
+		} = await call("ann", method, path, body);
+		const what = `${path} ${JSON.stringify(body)?.slice(0, 80)}`;
+		expect(status, what).toBe(400);
+		expect(Object.keys(said), what).toEqual(["_tag", "message"]);
+		expect(said._tag).toBe("BadRequest");
+		expect(said.message.length).toBeLessThanOrEqual(500);
+		expect(headers.get("cache-control")).toBe("no-store");
+	}
+	const huge = await call("ann", "POST", tickets, {
+		...fresh,
+		description: "x".repeat(600_000),
+	});
+	expect([huge.status, huge.body._tag]).toEqual([413, "TooLarge"]);
+	const form = await call("ann", "POST", tickets, "title=x", {
+		"content-type": "text/plain",
+	});
+	expect([form.status, form.body._tag]).toEqual([400, "BadRequest"]);
+	expect((await held("acme")) === before, "a refusal wrote something").toBe(
+		true,
+	);
+	// Only one of the two dates is sent: it must fit the other.
+	await ok("ann", "PATCH", ticket, { startDate: "2026-02-02" });
+	const early = await call("ann", "PATCH", ticket, { dueDate: "2026-02-01" });
+	expect(early.status).toBe(400);
+	await ok("ann", "PATCH", ticket, { startDate: null });
+	// Another board's status, in one's own org.
+	const { statuses } = await newBoard("ann", "acme");
+	const elsewhere = { statusId: statuses[0].id, position: 0 };
+	const moved = await call("ann", "POST", `${ticket}/move`, elsewhere);
+	expect(moved.status).toBe(400);
+	// The longest there may be, in the widest script.
+	const long = "漢".repeat(50_000);
+	const { ticket: wide } = await ok("ann", "PATCH", ticket, {
+		description: long,
+	});
+	expect(wide.description).toBe(long);
+});
+
+test("boards, statuses, labels and comments do what they are for", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	expect(statuses.map(({ name, position }) => [name, position])).toEqual([
+		["Backlog", 0],
+		["To do", 1],
+		["In progress", 2],
+		["In review", 3],
+		["Done", 4],
+	]);
+	expect(board).toMatchObject({ createdBy: "ann", archivedAt: null });
+
+	const second = await newBoard("ann", "acme");
+	const path = `acme/v1/boards/${second.board.id}`;
+	await ok("ben", "PATCH", path, { position: 0, name: "First of all" });
+	const shown = async () =>
+		(await ok("rea", "GET", "acme/v1/boards")).boards.filter(
+			(b: typeof Board.Type) => !b.archivedAt,
+		);
+	expect((await shown())[0]).toMatchObject({
+		name: "First of all",
+		position: 0,
+		description: "",
+	});
+	const { board: gone } = await ok("ann", "PATCH", path, { archived: true });
+	expect(gone.archivedAt).toBeString();
+	const again = await ok("ann", "PATCH", path, { archived: true });
+	expect(again.board.archivedAt).toBe(gone.archivedAt);
+	expect((await shown())[0].id).not.toBe(second.board.id);
+	await ok("ann", "PATCH", path, { archived: false });
+	expect((await shown())[0].id).toBe(second.board.id);
+
+	const of = `acme/v1/boards/${board.id}/statuses`;
+	const { status } = await ok("ann", "POST", of, { name: "Blocked" });
+	expect(status).toMatchObject({ position: 5, color: null });
+	await ok("ann", "PATCH", `acme/v1/statuses/${status.id}`, { position: 1 });
+	await ok("ann", "DELETE", `acme/v1/statuses/${statuses[4].id}`);
+	const left = (await ok("rea", "GET", of)).statuses;
+	expect(left.map((s: typeof Status.Type) => s.name)).toEqual([
+		"Backlog",
+		"Blocked",
+		"To do",
+		"In progress",
+		"In review",
+	]);
+
+	const ticket = await newTicket("ann", "acme", statuses[1].id);
+	const at = `acme/v1/tickets/${ticket.id}`;
+	const { label } = await ok("ann", "POST", "acme/v1/labels", {
+		name: "Bug",
+		color: "#ff0000",
+	});
+	const put = `${at}/labels/${label.id}`;
+	await ok("ann", "PUT", put);
+	expect((await ok("ann", "PUT", put)).ticket.labelIds).toEqual([label.id]);
+	expect((await ok("ann", "DELETE", put)).ticket.labelIds).toEqual([]);
+	await ok("ann", "PUT", put);
+	await ok("ann", "DELETE", `acme/v1/labels/${label.id}`);
+	expect((await ok("rea", "GET", at)).ticket.labelIds).toEqual([]);
+
+	const changed = await ok("ben", "PATCH", at, {
+		assigneeId: "ann",
+		priority: "high",
+		startDate: "2026-02-01",
+		dueDate: "2026-02-28",
+	});
+	expect(changed.ticket).toMatchObject({
+		title: "A ticket",
+		assigneeId: "ann",
+		priority: "high",
+		startDate: "2026-02-01",
+		dueDate: "2026-02-28",
+		createdBy: "ann",
+	});
+	const cleared = await ok("ben", "PATCH", at, { assigneeId: null });
+	expect(cleared.ticket).toMatchObject({ assigneeId: null, priority: "high" });
+
+	const { comment } = await ok("ann", "POST", `${at}/comments`, { body: "Hm" });
+	const mine = `acme/v1/comments/${comment.id}`;
+	for (const [method, body] of [["PATCH", { body: "Ha" }], ["DELETE"]] as const)
+		expect((await call("ben", method, mine, body)).status).toBe(403);
+	await ok("ann", "PATCH", mine, { body: "Better" });
+	const { comments, next } = await ok("rea", "GET", `${at}/comments`);
+	expect(next).toBeNull();
+	expect(comments).toMatchObject([{ body: "Better", createdBy: "ann" }]);
+	await ok("ann", "DELETE", mine);
+	expect((await ok("rea", "GET", `${at}/comments`)).comments).toEqual([]);
+});
+
+test("a long list comes in bounded pages that a move in between does not upset", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	await db.sql`
+		INSERT INTO ticket(id, org_id, board_id, status_id, key, number, title, position, created_by)
+		SELECT gen_random_uuid()::text, 'acme', ${board.id}, ${statuses[0].id}, 'LONG', n, 'Many', n, 'ann'
+		FROM generate_series(1, 250) n`;
+	const seen: string[] = [];
+	const sizes: number[] = [];
+	let cursor: string | null = "";
+	while (cursor !== null) {
+		const page: { tickets: (typeof Ticket.Type)[]; next: string | null } =
+			await ok(
+				"rea",
+				"GET",
+				`acme/v1/boards/${board.id}/tickets${cursor && `?cursor=${cursor}`}`,
+			);
+		sizes.push(page.tickets.length);
+		seen.push(...page.tickets.map(({ id }) => id));
+		cursor = page.next;
+		await ok("ann", "POST", `acme/v1/tickets/${seen[0]}/move`, {
+			statusId: statuses[0].id,
+			position: 249,
+		});
+	}
+	expect(sizes).toEqual([PAGE, PAGE, 50]);
+	expect(new Set(seen).size).toBe(250);
+
+	const ticket = `acme/v1/tickets/${seen[0]}/comments`;
+	await db.sql`
+		INSERT INTO comment(id, org_id, ticket_id, body, created_by)
+		SELECT gen_random_uuid()::text, 'acme', ${seen[0]}, 'Many', 'ann'
+		FROM generate_series(1, ${PAGE + 1})`;
+	const first = await ok("rea", "GET", ticket);
+	expect(first.comments).toHaveLength(PAGE);
+	const rest = await ok("rea", "GET", `${ticket}?cursor=${first.next}`);
+	expect([rest.comments.length, rest.next]).toEqual([1, null]);
+});
+
+test("the client derived from the contract creates, moves and lists", async () => {
+	/** What a browser adds by itself. */
+	const fetchAs = (person: string) =>
+		(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const headers = new Headers(init?.headers);
+			headers.set("host", "kernel.test");
+			headers.set("sec-fetch-site", "same-origin");
+			headers.set("cookie", cookies.get(person) ?? "");
+			if (init?.method !== "GET") headers.set("origin", ORIGIN);
+			return web.handler(new Request(input, { ...init, headers }));
+		}) as typeof fetch;
+	const make = HttpApiClient.make(TrackerApi, { baseUrl: ORIGIN });
+	const params = { org: "acme" };
+	const made = await Effect.runPromise(
+		Effect.gen(function* () {
+			const client = yield* make;
+			const { board, statuses } = yield* client.boards.create({
+				params,
+				payload: { name: "By the client", prefix: "CLI" },
+			});
+			const at = { ...params, board: board.id };
+			for (const title of ["One", "Two"])
+				yield* client.tickets.create({
+					params: at,
+					payload: { title, statusId: statuses[0].id },
+				});
+			const before = yield* client.tickets.list({ params: at, query: {} });
+			const two = before.tickets.find(({ title }) => title === "Two");
+			const moved = yield* client.tickets.move({
+				params: { ...params, ticket: two?.id ?? "" },
+				payload: { statusId: statuses[2].id, position: 0 },
+			});
+			const after = yield* client.tickets.list({ params: at, query: {} });
+			const missing = yield* Effect.flip(
+				client.tickets.get({ params: { ...params, ticket: "none" } }),
+			);
+			return { statuses, moved, after, missing };
+		}).pipe(
+			Effect.provide(FetchHttpClient.layer),
+			Effect.provideService(FetchHttpClient.Fetch, fetchAs("ann")),
+		),
+	);
+	expect(made.moved.txid).toBeGreaterThan(0);
+	expect(made.moved.ticket.createdAt).toBeInstanceOf(Date);
+	expect(
+		made.after.tickets
+			.map((t) => [t.title, t.prefix, t.number, t.statusId])
+			.sort(),
+	).toEqual([
+		["One", "CLI", 1, made.statuses[0].id],
+		["Two", "CLI", 2, made.statuses[2].id],
+	]);
+	expect(made.missing).toMatchObject({ _tag: "NotFound" });
+	const refused = await Effect.runPromise(
+		Effect.flatMap(make, (client) =>
+			Effect.flip(
+				client.labels.create({ params, payload: { name: "Not by her" } }),
+			),
+		).pipe(
+			Effect.provide(FetchHttpClient.layer),
+			Effect.provideService(FetchHttpClient.Fetch, fetchAs("rea")),
+		),
+	);
+	expect(refused).toMatchObject({ _tag: "Forbidden" });
+	expect(Schema.isSchemaError(refused)).toBe(false);
+});
