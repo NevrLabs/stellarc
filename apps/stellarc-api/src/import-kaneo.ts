@@ -65,7 +65,7 @@ const SOURCES: Record<string, { of: string; columns: string }> = {
 	board: {
 		of: OF_ORG,
 		columns:
-			"id organization_id slug name description created_at archived_at last_task_number",
+			"id organization_id slug name description created_at archived_at last_task_number org_privilege",
 	},
 	column: {
 		of: OF_BOARD,
@@ -79,7 +79,7 @@ const SOURCES: Record<string, { of: string; columns: string }> = {
 	task: {
 		of: OF_BOARD,
 		columns:
-			"id board_id position number title description status priority due_date created_at assignee_id column_id start_date updated_at deleted_at milestone_id",
+			"id board_id position number title description status priority due_date created_at assignee_id column_id start_date updated_at deleted_at archived_at milestone_id",
 	},
 	task_relation: {
 		// Of either ticket's org, so that one between two orgs is told of.
@@ -100,7 +100,7 @@ const SOURCES: Record<string, { of: string; columns: string }> = {
 	project: {
 		of: OF_ORG,
 		columns:
-			"id organization_id name summary description created_by created_at updated_at archived_at",
+			"id organization_id name summary description created_by created_at updated_at archived_at org_privilege",
 	},
 	project_board: {
 		of: OF_ORG,
@@ -185,6 +185,10 @@ const ONE_LABEL = "one label here stands for all of its name";
 const NO_NAME = "had no name: it is called Untitled";
 const NO_TICKET = "its ticket did not come across";
 const NO_BOARD = "its board did not come across";
+const HIDDEN =
+	"hidden from the organization in Kaneo: open it there and run again, or wait until Stellarc has permissions per board";
+const STILL_OPEN =
+	"HIDDEN IN KANEO SINCE AN EARLIER RUN, AND STILL OPEN TO THE WHOLE ORGANIZATION HERE. Nothing new of it came across";
 
 /** Stellarc Auth's answer to its own import, as `apps/stellarc-auth/src/import.ts`
  * prints it. */
@@ -517,11 +521,39 @@ async function importOrg(
 		const { rows, noHome } = await read(from, catalog, table, ext);
 		return { rows, line: start(table, target, rows, noHome) };
 	};
-	const bring = (line: Line, rows: Row[]) => {
+	/** Answers which rows of this run are here. One that only an earlier run had is
+	 * not among them, so that nothing new gets under it. */
+	const bring = async (line: Line, rows: Row[]) => {
 		seen[line.to] ??= new Set();
 		for (const row of rows) seen[line.to].add(row.import_source);
-		return put(to, org, line, rows);
+		const here = await put(to, org, line, rows);
+		return new Map([...here].filter(([source]) => seen[line.to].has(source)));
 	};
+
+	const [{ standard }] =
+		await from`SELECT default_resource_privilege AS standard FROM organization WHERE id = ${ext}`;
+	/** The ids of boards and projects that only people with a grant see in Kaneo,
+	 * and of the tickets on such a board. */
+	const hidden = new Set<string>();
+	/** Those that everybody in the organization sees. Stellarc has no permissions
+	 * per board yet, so it would show them the others too. */
+	const open = (line: Line, rows: Row[]) =>
+		rows.filter((row) => {
+			// One without a value of its own follows the organization's.
+			const may = row.org_privilege ?? standard;
+			if (may === "none") {
+				hidden.add(row.id);
+				leave(line, HIDDEN, `${row.name} (${row.id})`);
+				return false;
+			}
+			if (row.org_privilege || may !== "manage")
+				note(
+					line,
+					`everybody in the organization had "${may}" in Kaneo, and has no such limit here`,
+					row.id,
+				);
+			return true;
+		});
 
 	// A ticket names its maker only in its activity.
 	const task = await read(from, catalog, "task", ext);
@@ -530,7 +562,7 @@ async function importOrg(
 	const { rows: allBoards, line: boardLine } = await load("board", "board");
 	// All tickets of a board have the key that it has now: Kaneo keeps no other.
 	const keyOf = (row: Row): string => row.slug || "NONE";
-	const boardRows = allBoards.map((row, position) => {
+	const boardRows = open(boardLine, allBoards).map((row, position) => {
 		note(boardLine, NO_MAKER, row.id);
 		if (!row.slug) note(boardLine, "had no key: it is NONE", row.id);
 		return {
@@ -549,6 +581,7 @@ async function importOrg(
 	});
 	await fitNames(to, org, boardLine, boardRows);
 	const boards = await bring(boardLine, boardRows);
+	for (const row of task.rows) if (hidden.has(row.board_id)) hidden.add(row.id);
 
 	/** Those whose parent is here. */
 	const under = (
@@ -729,6 +762,7 @@ async function importOrg(
 			created_by: person(makers.get(row.id) ?? null),
 			created_at: row.created_at,
 			updated_at: row.updated_at,
+			archived_at: row.archived_at,
 		});
 	}
 	const tickets = await bring(taskLine, ticketRows);
@@ -775,6 +809,11 @@ async function importOrg(
 	const { rows: allLabels, line: labelLine } = await load("label", "label");
 	const byName = new Map<string, Row>();
 	for (const row of allLabels) {
+		// A name that is only on tickets that nobody sees here is not shown either.
+		if (row.task_id && !tickets.has(row.task_id)) {
+			leave(labelLine, NO_TICKET, row.id);
+			continue;
+		}
 		if (!row.name) note(labelLine, NO_NAME, row.id);
 		row.name ||= "Untitled";
 		const one = byName.get(row.name);
@@ -825,7 +864,7 @@ async function importOrg(
 		"project",
 		"project",
 	);
-	const projectRows = allProjects.map((row, position) => ({
+	const projectRows = open(projectLine, allProjects).map((row, position) => ({
 		id: row.id,
 		org_id: org,
 		name: row.name,
@@ -907,6 +946,18 @@ async function importOrg(
 		const data = row.event_data ?? {};
 		const payload =
 			Array.isArray(data) || typeof data !== "object" ? { data } : { ...data };
+		// A ticket that moved names both boards, and the status it had on each.
+		const secret = [
+			["fromBoardId", "fromBoardName", "oldStatus"],
+			["toBoardId", "toBoardName", "newStatus"],
+		]
+			.filter(([id]) => hidden.has(payload[id]))
+			.flat();
+		for (const [name, value] of Object.entries(payload))
+			if (hidden.has(value as string)) secret.push(name);
+		for (const name of secret) delete payload[name];
+		if (secret.length)
+			note(activityLine, "named a hidden board: that is left out", row.id);
 		for (const name of ["newAssigneeId", "targetUserId", "resolvedBy"])
 			if (typeof payload[name] === "string")
 				payload[name] = person(payload[name]);
@@ -998,7 +1049,9 @@ async function importOrg(
 			if (!ids.has(id))
 				note(
 					line,
-					"came with an earlier run and not with this one: it stays here",
+					hidden.has(id)
+						? STILL_OPEN
+						: "came with an earlier run and not with this one: it stays here",
 					id,
 				);
 	}

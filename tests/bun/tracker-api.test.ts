@@ -842,6 +842,68 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 	expect((await ok("rea", "GET", `${at}/comments`)).comments).toEqual([]);
 });
 
+test("an archived ticket is in no list and in no order, and still there by its id", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	const [{ id: first }, { id: second }] = statuses;
+	const [a, old, b, c] = [
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+		await newTicket("ann", "acme", first),
+	].map(({ id }) => id);
+	await db.sql`UPDATE ticket SET archived_at = now(), position = 50 WHERE id = ${old}`;
+	const of = `acme/v1/boards/${board.id}/tickets`;
+	const path = `acme/v1/tickets/${old}`;
+	const shown = async (status: string) =>
+		((await ok("ann", "GET", of)).tickets as (typeof Ticket.Type)[])
+			.filter(({ statusId }) => statusId === status)
+			.sort((one, other) => one.position - other.position)
+			.map(({ id, position }) => [id, position]);
+	const itself = async () =>
+		(await ok("ann", "GET", path)).ticket as typeof Ticket.Type;
+	expect(await shown(first)).toEqual([
+		[a, 0],
+		[b, 2],
+		[c, 3],
+	]);
+	expect((await itself()).archivedAt).toBeTruthy();
+
+	// An index counts what is shown, and a new ticket goes behind that.
+	await ok("ann", "POST", `acme/v1/tickets/${c}/move`, {
+		statusId: first,
+		position: 1,
+	});
+	const { id: d } = await newTicket("ann", "acme", first);
+	expect(await shown(first)).toEqual([
+		[a, 0],
+		[c, 1],
+		[b, 2],
+		[d, 3],
+	]);
+
+	// It is edited and talked about like any other, and stays archived.
+	await ok("ann", "PATCH", path, { title: "Still here" });
+	await ok("ann", "POST", `${path}/comments`, { body: "Still here" });
+	expect((await ok("ann", "GET", `${path}/comments`)).comments).toHaveLength(1);
+	const { id: other } = await newTicket("ann", "acme", second);
+	await ok("ann", "POST", `${path}/move`, { statusId: second, position: 0 });
+	expect(await itself()).toMatchObject({
+		title: "Still here",
+		statusId: second,
+		position: 50,
+		archivedAt: expect.any(String),
+	});
+	expect(await shown(second)).toEqual([[other, 0]]);
+
+	// Its status cannot go, and the refusal says why the column looks empty.
+	await ok("ann", "DELETE", `acme/v1/tickets/${other}`);
+	const refused = await call("ann", "DELETE", `acme/v1/statuses/${second}`);
+	expect(refused.status).toBe(409);
+	expect(refused.text).toContain("Archived tickets are in that status");
+	await ok("ann", "POST", `${path}/move`, { statusId: first, position: 0 });
+	await ok("ann", "DELETE", `acme/v1/statuses/${second}`);
+});
+
 test("a long list comes in bounded pages that a move in between does not upset", async () => {
 	const { board, statuses } = await newBoard("ann", "acme");
 	await db.sql`

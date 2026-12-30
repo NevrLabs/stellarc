@@ -4,7 +4,7 @@ import { Schema } from "effect";
  * Stellarc working-domain row models (NEVR-430, ADR 0014 §Decision 1).
  *
  * One class per table in packages/db/migrations/0008_stellarc_domain.sql (and
- * board.ticket_key of 0014),
+ * board.ticket_key of 0014 and ticket.archived_at of 0015),
  * field-for-field and constraint-for-constraint: the property names ARE the
  * column names (these model database rows, not API DTOs — the HttpApi layer
  * maps them to its own camelCase contracts). Timestamps are `Schema.Date`
@@ -105,6 +105,7 @@ export class Ticket extends Schema.Class<Ticket>("Ticket")({
 	created_by: Schema.String,
 	created_at: Timestamp,
 	updated_at: Timestamp,
+	archived_at: Schema.NullOr(Timestamp),
 }) {}
 
 export class TicketRelation extends Schema.Class<TicketRelation>(

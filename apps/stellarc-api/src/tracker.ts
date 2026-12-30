@@ -147,7 +147,7 @@ const tickets = (db: Db, where: Fragment, limit = 1) => db<
 		ARRAY(SELECT label_id FROM ticket_label WHERE ticket_id = ticket.id
 			ORDER BY label_id) AS "labelIds",
 		created_by AS "createdBy", created_at AS "createdAt",
-		updated_at AS "updatedAt"
+		updated_at AS "updatedAt", archived_at AS "archivedAt"
 	FROM ticket WHERE ${where} ORDER BY id LIMIT ${limit}`;
 const labels = (db: Db, where: Fragment) => db<(typeof Label.Type)[]>`
 	SELECT id, name, color, created_by AS "createdBy", created_at AS "createdAt"
@@ -368,10 +368,16 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			.handle("delete", ({ params: { org, status: id } }) =>
 				change(org, "status-deleted", async (tx) => {
 					await find(tx, "status", org, id);
-					const [held] =
-						await tx`SELECT 1 FROM ticket WHERE status_id = ${id} LIMIT 1`;
-					if (held)
-						throw new Conflict({ message: "Tickets are in that status" });
+					// True when it has archived ones only, null when it has none.
+					const [{ archived }] = await tx`
+						SELECT bool_and(archived_at IS NOT NULL) AS archived
+						FROM ticket WHERE status_id = ${id}`;
+					if (archived !== null)
+						throw new Conflict({
+							message: archived
+								? "Archived tickets are in that status"
+								: "Tickets are in that status",
+						});
 					await tx`DELETE FROM status WHERE id = ${id}`;
 					return { id };
 				}),
@@ -386,7 +392,7 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 					const { page, next } = paged(
 						await tickets(
 							sql,
-							sql`board_id = ${of} AND id > ${query.cursor ?? ""}`,
+							sql`board_id = ${of} AND archived_at IS NULL AND id > ${query.cursor ?? ""}`,
 							PAGE + 1,
 						),
 					);
@@ -416,7 +422,8 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 						RETURNING last`;
 					const [{ position }] = await tx`
 						SELECT coalesce(max(position) + 1, 0) AS position
-						FROM ticket WHERE status_id = ${payload.statusId}`;
+						FROM ticket
+						WHERE status_id = ${payload.statusId} AND archived_at IS NULL`;
 					const id = crypto.randomUUID();
 					await tx`INSERT INTO ticket ${tx({
 						id,
@@ -457,18 +464,26 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			)
 			.handle("move", ({ params: { org, ticket: id }, payload }) =>
 				change(org, "ticket-moved", async (tx) => {
-					const { board_id: of } = await find(tx, "ticket", org, id);
-					await statusOf(tx, org, of ?? "", payload.statusId);
-					await update(tx, "ticket", id, { status_id: payload.statusId });
-					await place(
+					const { board_id: of, archived_at: archived } = await find(
 						tx,
 						"ticket",
-						await tx<{ id: string }[]>`
-							SELECT id FROM ticket WHERE status_id = ${payload.statusId}
-							ORDER BY position, id`,
+						org,
 						id,
-						payload.position,
 					);
+					await statusOf(tx, org, of ?? "", payload.statusId);
+					await update(tx, "ticket", id, { status_id: payload.statusId });
+					// An archived one gets the status, and has no place in its order.
+					if (!archived)
+						await place(
+							tx,
+							"ticket",
+							await tx<{ id: string }[]>`
+								SELECT id FROM ticket
+								WHERE status_id = ${payload.statusId} AND archived_at IS NULL
+								ORDER BY position, id`,
+							id,
+							payload.position,
+						);
 					await touch(tx, "ticket", id);
 					return ticket(tx, id);
 				}),

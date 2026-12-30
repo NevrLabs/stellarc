@@ -25,7 +25,8 @@ import { disposablePostgres } from "../helpers/postgres";
 /**
  * The one-time import of a Kaneo database (NEVR-431). The source is made with
  * Kaneo's own migrations. In it every id of org `ka` begins with `a` and every
- * id of `kb` with `b`, so that a row in the wrong org shows.
+ * id of `kb` with `b`, so that a row in the wrong org shows. Whatever belongs to
+ * the board and the project that are hidden from `ka` has `hush` in it.
  */
 
 const ROOT = join(import.meta.dir, "../..");
@@ -51,10 +52,11 @@ INSERT INTO organization (id, name, slug, created_at, ai_provider_api_key) VALUE
 INSERT INTO team (id, name, organization_id, created_at) VALUES ('a-team', 'T', 'ka', now());
 INSERT INTO board (id, organization_id, slug, name, description, created_at, archived_at,
 	last_task_number, org_privilege) VALUES
-	('a1', 'ka', 'ENG', 'Engineering', 'What we build', '2026-01-01 08:00:00.123456', NULL, 25, 'none'),
+	('a1', 'ka', 'ENG', 'Engineering', 'What we build', '2026-01-01 08:00:00.123456', NULL, 25, NULL),
 	('a2', 'ka', 'OPS', 'Engineering', NULL, '2026-01-02', NULL, 8, NULL),
 	('a3', 'ka', 'OLD', 'Old', NULL, '2026-01-03', '2026-02-01 10:00', 4, NULL),
 	('a4', 'ka', 'NIL', 'Empty', NULL, '2026-01-04', NULL, 3, NULL),
+	('a-hush', 'ka', 'HUSH', 'Hush board', 'Hush', '2026-01-05', NULL, 2, 'none'),
 	('b1', 'kb', 'BET', 'Engineering', NULL, '2026-01-01', NULL, 8, NULL),
 	('c1', 'kc', 'LOS', 'Lost', NULL, '2026-01-01', NULL, 1, NULL);
 INSERT INTO "column" (id, board_id, name, slug, position, color, is_final, created_at)
@@ -66,11 +68,12 @@ INSERT INTO "column" (id, board_id, name, slug, position, color, created_at) VAL
 	('a1-blank', 'a1', '', 'blank', 4, NULL, '2026-01-01 03:00');
 INSERT INTO milestone (id, board_id, name, description, due_date, completed_at, created_at, updated_at) VALUES
 	('a-m1', 'a1', 'First release', 'All of it', '2026-11-30', NULL, '2026-01-05', '2026-01-06'),
-	('a-m2', 'a1', '', NULL, NULL, '2026-02-01', '2026-01-05', '2026-01-05');
+	('a-m2', 'a1', '', NULL, NULL, '2026-02-01', '2026-01-05', '2026-01-05'),
+	('a-hush-m', 'a-hush', 'Hush release', NULL, NULL, NULL, '2026-01-05', '2026-01-05');
 INSERT INTO task (id, board_id, number, title, status, column_id, priority, position, created_at, updated_at)
 	SELECT b.id || '-' || n, b.id, n, b.slug || ' ticket ' || n, 'to-do', b.id || '-to-do',
 		'no-priority', n, '2026-03-01', '2026-03-02'
-	FROM board b JOIN (VALUES ('a1', 20), ('a2', 8), ('a3', 4), ('b1', 8), ('c1', 1)) c (id, most) USING (id),
+	FROM board b JOIN (VALUES ('a1', 20), ('a2', 8), ('a3', 4), ('b1', 8), ('c1', 1), ('a-hush', 2)) c (id, most) USING (id),
 		generate_series(1, c.most) n;
 UPDATE task SET description = 'Ask <kaneo-mention id="u1">One</kaneo-mention>', status = 'in-progress',
 	column_id = 'a1-progress', priority = 'urgent', start_date = '2026-11-01 17:00', due_date = '2026-11-05 17:00',
@@ -80,23 +83,32 @@ UPDATE task SET start_date = '2026-05-09', due_date = '2026-05-01' WHERE id = 'a
 UPDATE task SET deleted_at = now(), deleted_by = 'u1' WHERE id = 'a1-4';
 UPDATE task SET status = 'planned', column_id = NULL WHERE id = 'a1-5';
 UPDATE task SET assignee_id = 'u3' WHERE id = 'a1-6';
-UPDATE task SET archived_at = now(), due_date = '2026-05-01 10:07:03' WHERE id = 'a1-7';
+UPDATE task SET archived_at = '2026-04-01 12:00', due_date = '2026-05-01 10:07:03' WHERE id = 'a1-7';
 UPDATE task SET column_id = 'a1-done' WHERE id = 'a1-8';
 UPDATE task SET milestone_id = 'a-m1' WHERE id = 'b1-1';
+UPDATE task SET milestone_id = 'a-hush-m' WHERE id = 'a1-10';
+UPDATE task SET status = 'planned', column_id = NULL WHERE id = 'a-hush-2';
 INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type, created_at) VALUES
 	('a-r1', 'a1-1', 'a1-2', 'blocks', '2026-03-03'), ('a-r2', 'a1-5', 'a1-6', 'related', '2026-03-03'),
 	('a-r3', 'a1-1', 'a2-1', 'subtask', '2026-03-03'), ('a-r4', 'a1-1', 'a1-4', 'blocks', '2026-03-03'),
-	('x-r5', 'a1-1', 'b1-1', 'related', '2026-03-03'), ('b-r1', 'b1-1', 'b1-2', 'blocks', '2026-03-03');
+	('x-r5', 'a1-1', 'b1-1', 'related', '2026-03-03'), ('b-r1', 'b1-1', 'b1-2', 'blocks', '2026-03-03'),
+	('a-hush-r', 'a1-1', 'a-hush-1', 'blocks', '2026-03-03');
 INSERT INTO label (id, name, color, task_id, organization_id, created_at) VALUES
 	('a-l1', 'bug', 'gray', 'a1-1', 'ka', '2026-03-01'), ('a-l0', 'bug', 'red', NULL, 'ka', '2026-03-02'),
 	('a-l2', 'bug', 'red', 'a1-2', 'ka', '2026-03-03'), ('a-l3', 'ui', '#0969da', 'a1-1', 'ka', '2026-03-03'),
 	('a-l4', 'bug', 'red', 'a1-4', 'ka', '2026-03-03'), ('a-l5', 'stray', 'red', 'b1-1', 'ka', '2026-03-03'),
-	('b-l1', 'bug', 'teal', 'b1-1', 'kb', '2026-03-03');
+	('b-l1', 'bug', 'teal', 'b1-1', 'kb', '2026-03-03'),
+	('a-hush-l1', 'hush-hush', 'red', 'a-hush-1', 'ka', '2026-03-03'), ('a-hush-l2', 'bug', 'red', 'a-hush-1', 'ka', '2026-02-03');
 INSERT INTO activity (id, task_id, type, user_id, content, event_data, created_at, updated_at) VALUES
 	('a-e1', 'a1-1', 'created', 'u1', NULL, '{}', '2026-03-01', '2026-03-01'),
 	('a-e2', 'a1-1', 'assignee_changed', 'u1', NULL, '{"newAssigneeId": "u2", "newAssignee": "Two"}', '2026-03-02', '2026-03-02'),
 	('a-e3', 'a1-6', 'created', 'u3', NULL, '{}', '2026-03-01', '2026-03-01'),
 	('a-e4', 'a1-2', 'created', NULL, NULL, '{}', '2026-03-01', '2026-03-01'),
+	('a-e5', 'a1-10', 'moved', 'u1', NULL, '{"fromBoardId": "a-hush", "fromBoardName": "Hush board", "toBoardId": "a1",
+		"toBoardName": "Engineering", "oldStatus": "hush-hour", "newStatus": "to-do"}', '2026-03-02', '2026-03-02'),
+	('a-e6', 'a1-10', 'linked', 'u1', NULL, '{"ticket": "a-hush-1", "as": "blocks"}', '2026-03-02', '2026-03-02'),
+	('a-hush-e', 'a-hush-1', 'created', 'u1', NULL, '{}', '2026-03-01', '2026-03-01'),
+	('a-hush-c', 'a-hush-1', 'comment', 'u1', 'Hush', NULL, '2026-03-05', '2026-03-05'),
 	('a-c1', 'a1-1', 'comment', 'u1', 'Hello <kaneo-mention id="u3">T</kaneo-mention>', NULL, '2026-03-04 01:02:03.000004', '2026-03-05'),
 	('a-c2', 'a1-1', 'comment', 'u3', 'From somebody not on the map', NULL, '2026-03-05', '2026-03-05'),
 	('a-c3', 'a1-1', 'comment', NULL, 'From a deleted person', NULL, '2026-03-05', '2026-03-05'),
@@ -106,16 +118,22 @@ INSERT INTO activity (id, task_id, type, user_id, content, event_data, created_a
 INSERT INTO activity (id, task_id, type, content, external_user_name, external_source, external_url) VALUES
 	('a-c4', 'a1-1', 'comment', 'From GitHub', 'octocat', 'github', 'https://github.test/1');
 INSERT INTO task_follower (id, task_id, user_id, created_at) VALUES ('a-f1', 'a1-1', 'u2', '2026-03-06'),
-	('a-f2', 'a1-1', 'u3', '2026-03-06'), ('b-f1', 'b1-1', 'u1', '2026-03-06');
+	('a-f2', 'a1-1', 'u3', '2026-03-06'), ('b-f1', 'b1-1', 'u1', '2026-03-06'),
+	('a-hush-f', 'a-hush-1', 'u2', '2026-03-06');
 INSERT INTO project (id, organization_id, slug, name, summary, description, lead_user_id, created_by, created_at, updated_at, success_criteria) VALUES
 	('a-p1', 'ka', 'launch', 'Launch', 'In short', 'At length', 'u2', 'u1', '2026-03-07', '2026-03-08', 'It works'),
-	('b-p1', 'kb', 'launch', 'Launch', '', NULL, 'u2', 'u3', '2026-03-07', '2026-03-08', NULL);
+	('b-p1', 'kb', 'launch', 'Launch', '', NULL, 'u2', 'u3', '2026-03-07', '2026-03-08', NULL),
+	('a-hush-p', 'ka', 'hush', 'Hush project', 'Hush', NULL, 'u2', 'u1', '2026-03-07', '2026-03-08', NULL);
+UPDATE project SET org_privilege = 'none' WHERE id = 'a-hush-p';
 INSERT INTO project_board (id, organization_id, project_id, board_id, relationship, rank, created_by, created_at) VALUES
-	('a-pb1', 'ka', 'a-p1', 'a1', 'deliverable', 2, 'u1', '2026-03-08');
+	('a-pb1', 'ka', 'a-p1', 'a1', 'deliverable', 2, 'u1', '2026-03-08'),
+	('a-hush-pb1', 'ka', 'a-p1', 'a-hush', 'deliverable', 3, 'u1', '2026-03-08'),
+	('a-hush-pb2', 'ka', 'a-hush-p', 'a1', 'deliverable', 1, 'u1', '2026-03-08');
 INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, team_id, privilege, created_at) VALUES
 	('a-g1', 'ka', 'board', 'a1', 'u2', NULL, 'edit', '2026-03-09'), ('a-g2', 'ka', 'board', 'a1', NULL, 'a-team', 'view', '2026-03-09'),
 	('a-g3', 'ka', 'repo', 'a-repo', 'u2', NULL, 'view', '2026-03-09'), ('a-g4', 'ka', 'project', 'a-p1', 'u1', NULL, 'manage', '2026-03-09'),
-	('a-g5', 'ka', 'board', 'a1', 'u3', NULL, 'view', '2026-03-09'), ('a-g6', 'ka', 'board', 'b1', 'u1', NULL, 'manage', '2026-03-09');
+	('a-g5', 'ka', 'board', 'a1', 'u3', NULL, 'view', '2026-03-09'), ('a-g6', 'ka', 'board', 'b1', 'u1', NULL, 'manage', '2026-03-09'),
+	('a-hush-g1', 'ka', 'board', 'a-hush', 'u2', NULL, 'view', '2026-03-09'), ('a-hush-g2', 'ka', 'project', 'a-hush-p', 'u2', NULL, 'view', '2026-03-09');
 INSERT INTO integration (id, board_id, type, config) VALUES ('a-i1', 'a1', 'github', '{"token":"${SECRET}"}');
 INSERT INTO time_entry (id, task_id, start_time) VALUES ('a-t1', 'a1-1', now());
 `;
@@ -208,20 +226,20 @@ test("what has a place here comes across, and the rest is counted and named", as
 	expect(report.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
 	//                                 read, created, updated, unchanged, left out
 	expect(table(report)).toEqual({
-		board: [4, 4, 0, 0, 0],
-		column: [11, 11, 0, 0, 0],
-		"task.status": [1, 1, 0, 0, 0],
-		milestone: [2, 2, 0, 0, 0],
-		task: [32, 31, 0, 0, 1],
-		task_relation: [5, 3, 0, 0, 2],
-		label: [6, 3, 0, 0, 3],
-		"label (on a ticket)": [5, 3, 0, 0, 2],
-		project: [1, 1, 0, 0, 0],
-		project_board: [1, 1, 0, 0, 0],
-		"activity (comments)": [6, 4, 0, 0, 2],
-		activity: [4, 4, 0, 0, 0],
-		task_follower: [2, 1, 0, 0, 1],
-		resource_grant: [6, 2, 0, 0, 4],
+		board: [5, 4, 0, 0, 1],
+		column: [13, 11, 0, 0, 2],
+		"task.status": [2, 1, 0, 0, 1],
+		milestone: [3, 2, 0, 0, 1],
+		task: [34, 31, 0, 0, 3],
+		task_relation: [6, 3, 0, 0, 3],
+		label: [8, 2, 0, 0, 6],
+		"label (on a ticket)": [7, 3, 0, 0, 4],
+		project: [2, 1, 0, 0, 1],
+		project_board: [3, 1, 0, 0, 2],
+		"activity (comments)": [7, 4, 0, 0, 3],
+		activity: [7, 6, 0, 0, 1],
+		task_follower: [3, 1, 0, 0, 2],
+		resource_grant: [8, 2, 0, 0, 6],
 	});
 	expect(table(report, 1)).toMatchObject({
 		board: [1, 1, 0, 0, 0],
@@ -238,16 +256,16 @@ test("what has a place here comes across, and the rest is counted and named", as
 		status: 14,
 		ticket: 39,
 		ticket_relation: 4,
-		label: 4,
+		label: 3,
 		ticket_label: 4,
 		milestone: 2,
 		project: 2,
 		project_board: 1,
 		comment: 5,
-		activity: 4,
+		activity: 6,
 		subscriber: 2,
 		grant: 2,
-		identity_import: 88,
+		identity_import: 89,
 		ticket_number: 5,
 	});
 
@@ -315,6 +333,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		created_by: "person-1",
 		created_at: "2026-03-01T00:00:00+00:00",
 		updated_at: "2026-03-02T09:10:11.123456+00:00",
+		archived_at: null,
 	});
 	const relation = {
 		id: "a-r1",
@@ -431,7 +450,11 @@ test("what has a place here comes across, and the rest is counted and named", as
 		assignee_principal_id: "kaneo:u3",
 		created_by: "kaneo:u3",
 	});
-	expect(one("ticket", "a1-7").due_date).toBe("2026-05-01");
+	expect(one("ticket", "a1-7")).toMatchObject({
+		due_date: "2026-05-01",
+		status_id: "a1-to-do",
+		archived_at: "2026-04-01T12:00:00+00:00",
+	});
 	expect(one("ticket", "a1-8").status_id).toBe("a1-to-do");
 	expect(one("comment", "a-c2").created_by).toBe("kaneo:u3");
 	expect(one("comment", "a-c3").created_by).toBe("kaneo:unknown");
@@ -450,23 +473,26 @@ test("what has a place here comes across, and the rest is counted and named", as
 			);
 		}
 	const task = lineTo(report, "task");
-	expect(task.why).toEqual({ "is in Kaneo's trash": ["ENG-4"] });
+	expect(task.why).toEqual({
+		"is in Kaneo's trash": ["ENG-4"],
+		"its board did not come across": ["HUSH-1", "HUSH-2"],
+	});
 	expect(task.notes).toMatchObject({
 		"started after it was due: the start date is left out": [
 			"ENG-3 (2026-05-09)",
 		],
 		"a date had a time of day: only the day is kept": ["ENG-7"],
 	});
-	expect(task.noHome).toEqual({
-		deleted_by: 1,
-		archived_at: 1,
+	expect(task.noHome).toEqual({ deleted_by: 1 });
+	expect(lineTo(report, "project").noHome).toMatchObject({
+		success_criteria: 1,
 	});
-	expect(lineTo(report, "board").noHome).toEqual({ org_privilege: 1 });
 	expect(lineTo(report, "resource_grant").why).toEqual({
 		"is a team's: grants here are a person's": ["a-g2"],
 		"is on a repo: no table for it here yet": ["a-g3"],
 		"is of a person who is not on the map": ["a-g5"],
-		"its board did not come across": ["a-g6"],
+		"its board did not come across": ["a-g6", "a-hush-g1"],
+		"its project did not come across": ["a-hush-g2"],
 	});
 	expect(report.missing).toEqual([
 		{ ext: "kc", slug: "lost", boards: 1, tickets: 1 },
@@ -535,12 +561,13 @@ test("Kaneo's later work comes across, and nobody's work here is lost", async ()
 	expect(titles).not.toHaveProperty("a1-11");
 	expect(titles).not.toHaveProperty("a1-27");
 	const task = lineTo(report, "task");
-	expect(counts(task)).toEqual([35, 2, 2, 25, 6]);
+	expect(counts(task)).toEqual([37, 2, 2, 25, 8]);
 	expect(lineTo(report, "board").notes).toMatchObject({
 		"had no key: it is NONE": ["a5"],
 	});
 	expect(task.why).toEqual({
 		"is in Kaneo's trash": ["ENG-12", "ENG-4"],
+		"its board did not come across": ["HUSH-1", "HUSH-2"],
 		"changed here and in Kaneo: kept as it is here, without Kaneo's change": [
 			"ENG-9",
 		],
@@ -552,7 +579,7 @@ test("Kaneo's later work comes across, and nobody's work here is lost", async ()
 		"came with an earlier run and not with this one: it stays here": ["a1-12"],
 	});
 	expect(lineTo(report, "activity (comments)").why).toMatchObject({
-		"its ticket did not come across": ["a-c6", "a-c7"],
+		"its ticket did not come across": ["a-c6", "a-hush-c", "a-c7"],
 	});
 	const [name] = await target`SELECT name FROM status WHERE id = 'a1-to-do'`;
 	expect(name.name).toBe("Doing (2)");
@@ -577,7 +604,7 @@ test("a person who is on a later map gets what was kept for them", async () => {
 	expect(await who()).toEqual([{ who: "kaneo:u2" }]);
 	const report = await run();
 	expect(await who()).toEqual([{ who: "person-2" }, { who: "person-2" }]);
-	expect(counts(lineTo(report, "task"))).toEqual([32, 0, 1, 30, 1]);
+	expect(counts(lineTo(report, "task"))).toEqual([34, 0, 1, 30, 3]);
 	expect(report.orgs[0].strangers).toEqual({ u3: 7 });
 }, 60_000);
 
@@ -597,6 +624,112 @@ test("an id that is taken gets a new one, and what points at it follows", async 
 			"a1",
 		],
 	});
+}, 60_000);
+
+test("what the organization does not see in Kaneo stays out", async () => {
+	const { source, target, run } = await databases();
+	await source`UPDATE board SET org_privilege = 'view' WHERE id = 'a2'`;
+	// Here a board is hidden unless it says otherwise.
+	await source`UPDATE organization SET default_resource_privilege = 'none' WHERE id = 'kb'`;
+	await source`INSERT INTO board (id, organization_id, slug, name, org_privilege) VALUES ('b2', 'kb', 'SEE', 'Seen', 'edit')`;
+	const first = await run();
+	expect(first.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
+	const rows = await dump(target);
+	expect(JSON.stringify(rows)).not.toMatch(/hush/i);
+	const hidden =
+		"hidden from the organization in Kaneo: open it there and run again, or wait until Stellarc has permissions per board";
+	const limit = (may: string) =>
+		`everybody in the organization had "${may}" in Kaneo, and has no such limit here`;
+	expect(lineTo(first, "board").why).toEqual({
+		[hidden]: ["Hush board (a-hush)"],
+	});
+	expect(lineTo(first, "project").why).toEqual({
+		[hidden]: ["Hush project (a-hush-p)"],
+	});
+	expect(lineTo(first, "board").notes[limit("view")]).toEqual(["a2"]);
+	expect(lineTo(first, "board", 1).why).toEqual({
+		[hidden]: ["Engineering (b1)"],
+	});
+	expect(lineTo(first, "board", 1).notes[limit("edit")]).toEqual(["b2"]);
+	const ofBeta = Object.values(rows)
+		.flat()
+		.filter((row) => row.org_id === "org-b");
+	expect(ofBeta.map((row) => row.id)).toEqual(["b2"]);
+	const said = async () =>
+		(
+			await target`SELECT payload FROM activity WHERE id IN ('a-e5', 'a-e6') ORDER BY id`
+		).map(({ payload }) => payload);
+	const without = [
+		{ toBoardId: "a1", toBoardName: "Engineering", newStatus: "to-do" },
+		{ as: "blocks" },
+	];
+	expect(await said()).toEqual(without);
+	expect(lineTo(first, "activity").notes).toMatchObject({
+		"named a hidden board: that is left out": ["a-e5", "a-e6"],
+	});
+
+	// It is opened there, and all of it comes.
+	const set = async (may: string | null) => {
+		await source`UPDATE board SET org_privilege = ${may} WHERE id = 'a-hush'`;
+		await source`UPDATE project SET org_privilege = ${may} WHERE id = 'a-hush-p'`;
+	};
+	await set(null);
+	expect(counts(lineTo(await run(), "task"))).toEqual([34, 2, 1, 30, 1]);
+	expect((await said())[0].fromBoardName).toBe("Hush board");
+
+	// Hidden once more, and people go on there: nothing of that gets out.
+	await set("none");
+	await source.unsafe(`
+		UPDATE board SET name = 'Hush too', last_task_number = 9 WHERE id = 'a-hush';
+		UPDATE project SET name = 'Hush too' WHERE id = 'a-hush-p';
+		UPDATE task SET title = 'Hush too' WHERE id = 'a-hush-1';
+		UPDATE task SET board_id = 'a-hush', number = 4, title = 'Hush too', column_id = 'a-hush-to-do' WHERE id = 'a1-11';
+		INSERT INTO task (id, board_id, number, title, status) VALUES ('a-hush-3', 'a-hush', 3, 'Hush', 'triage');
+		INSERT INTO "column" (id, board_id, name, slug, position) VALUES ('a-hush-new', 'a-hush', 'Hush', 'new', 5);
+		INSERT INTO milestone (id, board_id, name) VALUES ('a-hush-m2', 'a-hush', 'Hush');
+		INSERT INTO task_relation (id, source_task_id, target_task_id, relation_type) VALUES ('a-hush-r2', 'a1-2', 'a-hush-1', 'blocks');
+		INSERT INTO label (id, name, color, task_id, organization_id) VALUES ('a-hush-l3', 'hush too', 'red', 'a-hush-1', 'ka'),
+			('a-hush-l4', 'ui', 'red', 'a-hush-1', 'ka');
+		INSERT INTO activity (id, task_id, type, user_id, content) VALUES ('a-hush-c2', 'a-hush-1', 'comment', 'u1', 'Hush'),
+			('a-hush-e2', 'a1-11', 'title_changed', 'u1', NULL);
+		INSERT INTO task_follower (id, task_id, user_id) VALUES ('a-hush-f2', 'a-hush-1', 'u1');
+		INSERT INTO project_board (id, organization_id, project_id, board_id, relationship, rank, created_by) VALUES
+			('a-hush-pb3', 'ka', 'a-hush-p', 'a2', 'deliverable', 4, 'u1');
+		INSERT INTO resource_grant (id, organization_id, resource_type, resource_id, user_id, privilege) VALUES
+			('a-hush-g3', 'ka', 'board', 'a-hush', 'u1', 'view');
+	`);
+	// All but what is said below of the open ticket that came from there.
+	const rest = async () => {
+		const {
+			activity,
+			identity_import: _,
+			ticket,
+			...others
+		} = await dump(target);
+		return {
+			...others,
+			ticket: ticket.filter(({ id }) => id !== "a1-10"),
+			activity: activity.filter(({ ticket_id }) => ticket_id !== "a1-10"),
+		};
+	};
+	const before = await rest();
+	const last = await run();
+	expect(last.orgs[0].error).toBeUndefined();
+	expect(await rest()).toEqual(before);
+	expect(await said()).toEqual(without);
+	const [{ milestone_id: milestone }] =
+		await target`SELECT milestone_id FROM ticket WHERE id = 'a1-10'`;
+	expect(milestone).toBeNull();
+	const still =
+		"HIDDEN IN KANEO SINCE AN EARLIER RUN, AND STILL OPEN TO THE WHOLE ORGANIZATION HERE. Nothing new of it came across";
+	expect(lineTo(last, "board").notes[still]).toEqual(["a-hush"]);
+	expect(lineTo(last, "project").notes[still]).toEqual(["a-hush-p"]);
+	expect(lineTo(last, "task").notes[still].sort()).toEqual([
+		"a-hush-1",
+		"a-hush-2",
+		"a1-11",
+	]);
+	expect(printed(last)).toContain(`${still}: a-hush\n`);
 }, 60_000);
 
 test("a failure in the middle of an org leaves nothing of it", async () => {
@@ -649,11 +782,11 @@ test("Kaneo refuses a write on the connection that the import reads with", async
 	});
 	open.push(reader);
 	// The role may write there: only the import's own transaction says no.
-	expect(await reader`SELECT id FROM resource_grant`).toHaveLength(6);
-	expect(await source`SELECT at FROM written`).toHaveLength(6);
+	expect(await reader`SELECT id FROM resource_grant`).toHaveLength(8);
+	expect(await source`SELECT at FROM written`).toHaveLength(8);
 	const report = await importKaneo({ source: reader, target, map: MAP });
 	expect(report.orgs[0].error).toMatch(/read-only transaction/);
-	expect(await source`SELECT at FROM written`).toHaveLength(6);
+	expect(await source`SELECT at FROM written`).toHaveLength(8);
 	expect((await run()).orgs[0].error).toBeUndefined();
 }, 60_000);
 
@@ -693,7 +826,7 @@ test("no row of one org ends up in another", async () => {
 		}
 	// A relation, a milestone and a label that lead into the other org.
 	expect(lineTo(report, "task_relation", 0).why).toEqual({
-		"one of its tickets did not come across": ["a-r4", "x-r5"],
+		"one of its tickets did not come across": ["a-hush-r", "a-r4", "x-r5"],
 	});
 	expect(lineTo(report, "task_relation", 1).why).toEqual({
 		"one of its tickets did not come across": ["x-r5"],
@@ -772,7 +905,12 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 				next = page.next;
 			} while (next);
 		}
-		expect(seen).toEqual({ a1: 19, a2: 8, a3: 230 });
+		// All but the archived one, which is still there by its id.
+		expect(seen).toEqual({ a1: 18, a2: 8, a3: 230 });
+		const { ticket: old } = await ask((client) =>
+			client.tickets.get({ params: { ...params, ticket: "a1-7" } }),
+		);
+		expect(old.archivedAt).toEqual(new Date("2026-04-01T12:00:00Z"));
 		const { comments } = await ask((client) =>
 			client.comments.list({
 				params: { ...params, ticket: "a1-1" },
@@ -781,7 +919,7 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 		);
 		expect(comments.map(({ body }) => body.length)).toContain(60_000);
 		const { labels } = await ask((client) => client.labels.list({ params }));
-		expect(labels).toHaveLength(4);
+		expect(labels).toHaveLength(3);
 		const { ticket: long } = await ask((client) =>
 			client.tickets.get({ params: { ...params, ticket: "a2-1" } }),
 		);
@@ -830,6 +968,7 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 		expect([task.created, task.updated]).toEqual([0, 1]);
 		expect(task.why).toEqual({
 			"is in Kaneo's trash": ["ENG-4"],
+			"its board did not come across": ["HUSH-1", "HUSH-2"],
 			"changed here since the last import: kept as it is here": [
 				"ENG-10",
 				"ENG-9",
@@ -913,7 +1052,7 @@ test("the command takes its databases from the environment", async () => {
 
 		const one = await command(ANSWER, ["--org", "acme"]);
 		expect(one).toMatchObject({ code: 0, err: "" });
-		expect(one.out).toMatch(/task -> ticket +32 +31 +0 +0 +1\n/);
+		expect(one.out).toMatch(/task -> ticket +34 +31 +0 +0 +3\n/);
 		const boards = await target`SELECT DISTINCT org_id FROM board`;
 		expect(boards.map((row) => row.org_id)).toEqual(["org-a"]);
 	} finally {

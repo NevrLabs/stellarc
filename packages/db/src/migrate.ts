@@ -43,8 +43,8 @@ const MIGRATIONS = [
 		file: "../migrations/0014_ticket_numbers.sql",
 	},
 	{
-		version: "0015_ticket_subtask",
-		file: "../migrations/0015_ticket_subtask.sql",
+		version: "0015_kaneo_import",
+		file: "../migrations/0015_kaneo_import.sql",
 	},
 ] as const;
 

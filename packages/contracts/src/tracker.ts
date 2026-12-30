@@ -172,6 +172,8 @@ export const Ticket = Struct({
 	createdBy: Schema.String,
 	createdAt: Schema.Date,
 	updatedAt: Schema.Date,
+	/** An archived one is in no list, and is still there for whoever has its id. */
+	archivedAt: NullOr(Schema.Date),
 });
 export const Label = Struct({
 	id: Schema.String,

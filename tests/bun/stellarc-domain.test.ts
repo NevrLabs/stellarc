@@ -78,6 +78,7 @@ const ticket = {
 	created_by: P1,
 	created_at: TS("2026-11-02T10:02:00Z"),
 	updated_at: TS("2026-11-02T10:02:00Z"),
+	archived_at: null,
 };
 
 const ticketRelation = {
@@ -293,7 +294,7 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0012_permission_request_id",
 		"0013_domain_issuer_ids",
 		"0014_ticket_numbers",
-		"0015_ticket_subtask",
+		"0015_kaneo_import",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });

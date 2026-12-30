@@ -47,6 +47,11 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      that was changed or deleted in Stellarc since is left alone and reported, and
      nothing that is gone from Kaneo is deleted here. The order of boards, statuses
      and tickets comes across once and is Stellarc's from then on.
+   - **Nobody sees more than in Kaneo.** A board or project that the organization
+     does not see there (`org_privilege` is `none`, or empty while the
+     organization's default is `none`) is left out with all that hangs on it, until
+     Stellarc has permissions per board. One that was hidden after it came across
+     stays, is named, and gets nothing new.
    - **One write of an org at a time**: it waits for the tracker's API and the API for
      it, by the same lock. It writes no events, so open windows need a reload.
    - **Lossless for what we model**, explicit about the rest: a summary counts
@@ -69,13 +74,15 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | board, column | board, status. A board's key is its `ticket_key` and that of all its tickets, its last number is in `ticket_number` |
    | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it |
    | task, task_relation, task_follower, label, milestone | ticket, ticket_relation (`subtask` is `parent_of`, migration `0015`), subscriber, label and ticket_label, milestone. A due date is the day that was picked, not its moment in UTC |
-   | task: archived, assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
+   | an archived task | a ticket with `archived_at` (migration `0015`): in no list and no order of the API, still there by its id |
+   | task: assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
    | task in the trash | left out, counted |
    | project (outcome tracking), project_board | project (the summary goes before the description), project_board |
    | activity | comment (its type `comment`), activity (all others) |
    | comment | left out: Kaneo moved its comments to activity and shows none of these |
    | resource_grant | grant, of one person on a board or a project. Those of teams, and on repos and tables, are left out |
-   | board, project: what everybody in the organization may do (`org_privilege`), `is_public` | **no place yet**, counted |
+   | board, project: what everybody in the organization may do (`org_privilege`) | `none`: left out. `view`, `edit`, `manage`: **no place yet**, named with the value |
+   | board: `is_public` | **no place yet**, counted |
    | flag_type, task_flag, notification, project_milestone, project_ticket, project_update, project_repo, project_table_link, repo, repo_issue, repo_pull_request, task_repo_item_link, the alias tables | **no table yet**: counted |
    | integration, github_integration, github_user_grant, github_delegation_state, organization_github_installation | never copied: they hold tokens. Connect them again |
    | time_entry, task_template, workflow_rule, data_table* , asset, external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
