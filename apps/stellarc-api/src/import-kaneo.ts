@@ -1125,6 +1125,9 @@ export async function importKaneo(input: {
 						await to`INSERT INTO org_event_counter (org) VALUES (${id}) ON CONFLICT DO NOTHING`;
 						await to`SELECT 1 FROM org_event_counter WHERE org = ${id} FOR UPDATE`;
 						await to`SET LOCAL TimeZone = 'UTC'`;
+						// PostgreSQL keeps its plan for checking a reference. The one from a
+						// small org reads all tickets for every activity of a large one.
+						await to`DISCARD PLANS`;
 						const done = await importOrg(from, to, catalog, ext, id, map.users);
 						if (dryRun) throw new Undone(done);
 						return done;
