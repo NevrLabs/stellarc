@@ -346,6 +346,19 @@ describe("which request an answer belongs to", () => {
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
+	test("a cancel does not wait for a request that hangs", async () => {
+		let asked = false;
+		const { outcome, told } = await askTwice({
+			onPermissionRequest: () => {
+				asked = true;
+				return new Promise(() => {});
+			},
+			heartbeat: async () => ({ cancelled: asked }),
+		});
+		expect(outcome).toBe("cancelled");
+		expect(told).toEqual(["no", "no"]);
+	});
+
 	test("a cancel ends the asking", async () => {
 		let asked = 0;
 		const { outcome, told } = await askTwice({

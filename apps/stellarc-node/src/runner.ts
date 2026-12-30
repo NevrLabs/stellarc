@@ -537,22 +537,28 @@ export async function runTask(
 					hooks.log?.(`approval flush failed: ${e}`),
 				);
 				// Any reply can be lost: ask until the plane has confirmed or refused
-				// it. By its id the plane knows that it is the same request. A cancel
-				// or a denial meanwhile has settled the verdict.
+				// it. By its id the plane knows that it is the same request. A cancel,
+				// a denial or the end of the agent stops this at once.
 				while (
 					parked === question &&
 					!question.asked &&
 					child.exitCode === null &&
 					child.signalCode === null
 				)
-					try {
-						await hooks.onPermissionRequest(report);
-						question.asked = true;
-					} catch (e) {
-						if (((e as { status?: number }).status ?? 500) < 500) throw e;
-						hooks.log?.(`permission request failed: ${e}`);
-						await new Promise((r) => setTimeout(r, hooks.heartbeatMs));
-					}
+					await Promise.race([
+						verdict,
+						exited,
+						hooks.onPermissionRequest(report).then(
+							() => {
+								question.asked = true;
+							},
+							async (e) => {
+								if (((e as { status?: number }).status ?? 500) < 500) throw e;
+								hooks.log?.(`permission request failed: ${e}`);
+								await new Promise((r) => setTimeout(r, hooks.heartbeatMs));
+							},
+						),
+					]);
 				const v = await verdict;
 				folder.approval({
 					request: {

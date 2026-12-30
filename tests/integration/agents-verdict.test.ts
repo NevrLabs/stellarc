@@ -333,6 +333,34 @@ test("G8 a request that is sent again is the same request, also once answered", 
 	expect(await t.requests()).toEqual(["one", "two"]);
 });
 
+test("G10 a copy of an old request that arrives late changes nothing", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask("one");
+	await t.decide("grant");
+	expect(await t.beat(true)).toEqual(GRANTED);
+	await t.ask("two");
+	await t.ask("one");
+	expect((await t.row()).task.permissionRequestId).toBe("two");
+	await t.decide("grant");
+	// The reply to this heartbeat is lost; the task runs again.
+	expect(await t.beat(true)).toEqual(GRANTED);
+	await t.ask("one");
+	expect((await t.row()).task.status).toBe("running");
+	expect(await t.beat(true)).toEqual(GRANTED);
+	expect(await t.requests()).toEqual(["one", "two"]);
+});
+
+test("G11 a decision is final, also before the node has fetched it", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask("one");
+	await t.decide("grant");
+	for (const again of ["deny", "grant"] as const)
+		expect(await t.answer("one", again)).toBe(409);
+	expect(await t.beat(true)).toEqual(GRANTED);
+});
+
 test("G9 the agent gets its answer although the reply to its request was lost", async () => {
 	const p = await plane();
 	const t = await p.claimed("perm-park please");

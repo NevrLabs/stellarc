@@ -210,7 +210,7 @@ const task = (r: Row): TaskRow => ({
 	nativeSessionId: r.native_session_id ?? null,
 	resumedFromAttempt: r.resumed_from_attempt ?? null,
 	permissionDecision: r.permission_decision ?? null,
-	permissionRequestId: r.permission_request_id ?? null,
+	permissionRequestId: r.permission_request_ids?.at(-1) ?? null,
 	createdAt: iso(r.created_at) as string,
 	updatedAt: iso(r.updated_at) as string,
 });
@@ -1451,7 +1451,7 @@ export class AgentStore {
 				const [claimed] =
 					await tx`UPDATE agent_task SET status='claimed', attempt=attempt+1, node_id=${n.id},
 					lease_until=now() + ${`${leaseMs} milliseconds`}::interval, failure_code=NULL, failure_message=NULL,
-					permission_decision=NULL, resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
+					permission_decision=NULL, permission_request_ids='{}', resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
@@ -1672,15 +1672,16 @@ export class AgentStore {
 		return this.byNode(n, "permissionRequest", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
 			const requestId = input.request.requestId ?? randomUUID();
-			// The node did not get our reply and sends it again. It may even be
-			// answered by now; the heartbeat says how.
-			if (row.permission_request_id === requestId) return task(row);
+			// The node did not get our reply and sent it again. It may be answered
+			// by now, which the heartbeat says, or this copy was slow and the
+			// agent is already past it.
+			if (row.permission_request_ids.includes(requestId)) return task(row);
 			if (row.status !== "running" && row.status !== "claimed")
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const leaseMs = this.leaseMs;
 			const [u] =
 				await tx`UPDATE agent_task SET status='needs_permission', permission_decision=NULL,
-        permission_request_id=${requestId},
+        permission_request_ids=array_append(permission_request_ids, ${requestId}::text),
         lease_until=now() + ${`${leaseMs} milliseconds`}::interval, updated_at=now() WHERE id=${id} RETURNING *`;
 			await appendEvents(tx, n.org, `node:${n.id}`, [
 				{
@@ -1715,10 +1716,13 @@ export class AgentStore {
 				throw new Conflict({ message: `Task is ${row.status}` });
 			// Somebody else answered the request this operator saw, and the agent
 			// has asked its next one since.
-			if (row.permission_request_id !== input.requestId)
+			if (row.permission_request_ids.at(-1) !== input.requestId)
 				throw new Conflict({
 					message: "Another permission request is open by now",
 				});
+			// Granted, and the node has not fetched it yet. Cancel can still stop it.
+			if (row.permission_decision)
+				throw new Conflict({ message: "Already granted" });
 			if (input.decision === "grant") {
 				await tx`UPDATE agent_task SET permission_decision='granted', updated_at=now() WHERE id=${id}`;
 				await appendEvents(tx, org, actor, [
