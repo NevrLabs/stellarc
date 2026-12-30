@@ -453,11 +453,22 @@ await check(async () => {
 		60_000,
 	);
 
-	await scenario("the-runtime-role-has-no-right-on-the-links", async () => {
-		const [{ any }] = await owner`
-			SELECT bool_or(has_any_column_privilege('gateway_runtime', 'auth_import_link', p)) AS any
-			FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p`;
-		assert.equal(any, false);
+	// Of a person who is deleted it empties one column (`users.ts`).
+	await scenario("the-runtime-role-changes-no-link", async () => {
+		const held = await owner`
+			SELECT p AS may, attname AS on FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p, pg_attribute
+			WHERE attrelid = 'auth_import_link'::regclass AND attnum > 0
+				AND has_column_privilege('gateway_runtime', attrelid, attnum, p) ORDER BY 1, 2`;
+		assert.deepEqual(
+			held.map(({ may, on }) => `${may} ${on}`),
+			["SELECT kind", "SELECT local_id", "UPDATE written"],
+		);
+		assert.equal(
+			(
+				await owner`SELECT has_table_privilege('gateway_runtime', 'auth_import_link', 'DELETE') AS any`
+			)[0].any,
+			false,
+		);
 	});
 
 	await scenario("a-file-that-is-none-is-refused", async () => {

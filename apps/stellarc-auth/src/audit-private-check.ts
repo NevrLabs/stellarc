@@ -289,7 +289,8 @@ await check(async () => {
 				],
 				[
 					`GRANT SELECT ON auth_audit_private TO ${role}`,
-					`REVOKE SELECT ON auth_audit_private FROM ${role}`,
+					// That takes its right on the one column too.
+					`REVOKE SELECT ON auth_audit_private FROM ${role}; GRANT SELECT (user_id) ON auth_audit_private TO ${role}`,
 					/wrong_rights: auth_audit_private SELECT is held/,
 				],
 				[

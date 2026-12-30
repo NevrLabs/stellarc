@@ -376,8 +376,9 @@ export const area: Area = {
 							asResponse: true,
 						}),
 					)
-					// An expired ban is lifted by a write to `user`, which the
-					// runtime role cannot make: refuse it like an active ban.
+					// An expired ban is lifted by a write of its end, which the runtime role
+					// cannot make: refuse it like an active ban. So is a ban that came after
+					// Better Auth asked for one: the database takes no session then (`users.ts`).
 					.catch(async (error: unknown) => {
 						const [banned] = await run(sql`
 							SELECT 1 FROM "user" WHERE email = ${email} AND banned`);

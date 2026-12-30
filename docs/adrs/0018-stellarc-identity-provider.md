@@ -169,6 +169,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
 | Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
+| Deactivate a person, or let them back | A platform owner, never about one: `POST /v1/users/:user/deactivate`, `.../reactivate` | The ban on their account, with the reason they typed, and an audit row. Their sessions end, and the database refuses a new one. Nothing that they held comes back. |
+| Delete a person | The same, once they are deactivated: `POST /v1/users/:user/delete` | Their name, address, password, memberships and everything else that says who they were go. The row with their id and the audit trail stay, for good ([README][auth-readme], *People*). |
 | End somebody's sign-ins | A platform owner, never their own: `POST /v1/users/:user/sessions/end`, or `/v1/users/:user/sessions/:session/end` for one | The sessions and all that hangs on them are deleted, with an audit row and, apart from it, the reason they typed ([ADR 0021](0021-browser-sign-in.md) §4). |
 
 Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],

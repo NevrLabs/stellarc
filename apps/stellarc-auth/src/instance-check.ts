@@ -239,8 +239,8 @@ await check(async () => {
 						now,
 						was.map((row) => row.replace('"manifest": null, ', "")),
 					);
-				else if (table === "auth_settings") {
-					// The step `passwords` adds columns.
+				else if (table === "auth_settings" || table === '"user"') {
+					// The steps `passwords` and `users` add columns.
 					const [[old], [row]] = [was, now ?? []].map((all) =>
 						all.map((one) => JSON.parse(one) as Record<string, unknown>),
 					);

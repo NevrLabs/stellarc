@@ -17,7 +17,7 @@ and issuing a token never activates an app in the kernel registry
 | `src/area.ts` | What an area may have, what its routes are given, and the helpers areas share |
 | `src/areas.ts` | The list of areas, in order |
 | `src/conventions.ts` | What every route does the same way: one page of a list, only names that are known, and which version a change is for (*Conventions*) |
-| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `passwords.ts`, `password-admin.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
+| `src/platform.ts`, `apps.ts`, `catalog.ts`, `orgs.ts`, `roles.ts`, `members.ts`, `invitations.ts`, `agents.ts`, `settings.ts`, `users.ts`, `sessions.ts`, `app-sessions.ts`, `decisions.ts`, `sign-in.ts`, `passwords.ts`, `password-admin.ts`, `mail.ts` | One area each: its tables, the runtime role's rights on them, its startup assertion, its store and its routes |
 | `src/audit.ts` | An area without routes: the audit trail, and `audit()` and `auditAll()`, the one place that writes in it (*Audit trail*) |
 | `src/signin-throttle.ts` | An area without routes: how often a password may be tried, and from which browser (*Limits*) |
 | `src/password-store.ts` | An area without routes: what is kept of a password, and the ways to change it (*Passwords*) |
@@ -169,7 +169,8 @@ the second question and the commit still gets that one change: it counts as made
 3. a person's password, their row in `account`: whoever changes it, and a sign-in with one
    before it answers. Then their sessions, by id: whoever ends some (`endSessions`), and an app that opens or
    ends an app session on one. A reason that is kept about a person also looks at their
-   `"user"` row, after 8: whoever deletes a person ends their sessions first,
+   `"user"` row, after 8. Whoever deletes a person, who needs that row alone, therefore holds the
+   lock of 1 alone: everybody who writes such a reason shares it,
 4. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
    permissions. Opening an app session does not wait for that,
 5. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
@@ -177,6 +178,12 @@ the second question and the commit still gets that one change: it counts as made
 6. an agent's row,
 7. the address of a new account: whoever makes one for the same address waits,
 8. the audit row.
+
+Whoever deactivates, reactivates or deletes a person (*People*) takes 1 alone, also when the
+person isn't in the platform org: nobody accepts a link, is imported, is made an owner or gets a password
+meanwhile. Then 2 for each of the person's orgs, and for those with a link for them or by them, by id. Then 3.
+A deactivation writes the `"user"` row before it takes the sessions: a sign-in under way shares that row
+from its session to its commit, so its session is there to be ended.
 
 The count of a try of a password is a transaction of its own, before the hash, and holds
 nothing else. Whoever forgets such counts does it after the password of 3 and before the sessions.
@@ -302,12 +309,12 @@ put the rows in, `migrate()`, look at them.
 | `organization` | Better Auth's: the orgs. Id, name and when it was made; `slug` is the id again, because Better Auth wants one. The runtime role adds rows and changes `name`, nothing else (*Organizations*) |
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
-| `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account (*Invitations*) and a first password (*Passwords*). Of a row that is there it changes the password alone |
-| `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. The runtime role has no right on it (*Import*) |
+| `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account (*Invitations*) and a first password (*Passwords*). Of a row that is there it changes the password, whether the person is `banned` and why, and blanks the rest when they are deleted: then `"deletedAt"` says when, and nothing changes the row again (*People*). It never writes `"banExpires"` |
+| `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. The runtime role only empties `written`, when somebody is deleted (*Import*, *People*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
-| `auth_audit_private` | What was typed or brought along about a person, beside its audit row: `reason`, `address`, `device`. Gone with the person. The runtime role has no right on it (*Audit trail*) |
+| `auth_audit_private` | What was typed or brought along about a person, beside its audit row: `reason`, `address`, `device`. Gone with the person. The runtime role can delete a person's and read none (*Audit trail*) |
 | `auth_agent` | Agent identities, one org each: id `agent_<32 hex>`, a name unique in its org, `active` or `disabled`, who created and who disabled it |
 | `auth_agent_role` | The roles an agent holds in its org (never `owner`) |
 
@@ -435,15 +442,15 @@ the step `audit-sign-ins` have none.
   trigger takes the object out of every new row that has one, whoever writes it and whatever
   the kind, and keeps what it holds in `auth_audit_private`, with the row's number and the
   person it is about when the subject is one. Any other key under `private` is refused, and
-  so is a `private` that is not an object. Both are committed or neither. When a person's
-  `"user"` row is deleted, what is kept about them goes and nobody else's, and every audit
-  row stays. A deletion that blanks the row instead leaves them: it has to erase them itself.
+  so is a `private` that is not an object. Both are committed or neither. When a person
+  is deleted (*People*), or their `"user"` row by hand, what is kept about them goes and nobody else's,
+  and every audit row stays.
   The start is refused with a rule or a trigger on the table, with a third trigger on
   `auth_audit`, with a table that is not logged, or without its key. Beside `private`, a `reason` is a code of this service, of a refusal or a
-  diagnosis, and stays in the row. No route reads the table yet, and the runtime role can
-  neither read nor write it: `SELECT * FROM auth_audit_private` as the tables' owner.
+  diagnosis, and stays in the row. No route reads the table yet, and the runtime role
+  sees no more of it than whose rows there are: `SELECT * FROM auth_audit_private` as the tables' owner.
   A restored backup brings back what was deleted since it was made. Only `session.end` by a
-  platform owner and `owner.recover` have a typed `reason` so far, and nothing has an `address` or a `device`.
+  platform owner, `user.deactivate` and `owner.recover` have a typed `reason` so far, and nothing has an `address` or a `device`.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. One id is a hash: an
   invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
@@ -459,6 +466,10 @@ the step `audit-sign-ins` have none.
   nothing: with that login anybody can write any name.
 - **Of passwords** there are `password.change`, `password.new`, `password.temporary`, `password.unlock`, `password.deny` and
   `signin.lock`, for platform owners alone. Who each is by and about, and what it holds, is under *Passwords*.
+- **Of people** there are `user.deactivate { sessions, renewals, orgs_without_owner }`, `user.reactivate { sessions, renewals }`
+  and `user.delete { orgs }`, by the platform owner who did it, for platform owners alone. `orgs` says where the person was a member
+  and with which `roles`: ids and role keys only, and a name that is no key is counted (`roles_unnamed`). A `session.end`
+  stands before each when anything ended.
 - **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
   `password`, `owner`), how many sessions and renewals ended, how many `other_owners` there
   are and the roles held before (`roles_before`); never the password. A `session.end` with
@@ -508,6 +519,9 @@ Anybody can be refused as often as they like, so not every refusal is a row.
   banned person who has a page. When a platform owner gives a temporary password or unlocks somebody it is
   `manage.deny`, as at every management route, `protected_user` among the reasons. That unknown browsers are
   shut out of an address is no refusal but a row of its own, `signin.lock`, once.
+- **People.** A platform owner who tries to deactivate, reactivate or delete one, themselves included, is
+  a `manage.deny` with `protected_user`. Whoever is deactivated and signs in is a `signin.deny` with `sign_in_refused`,
+  also when that came between the password and the session.
 - **At the token route** the kind is `token.deny`. The reason is the standard `error` of the answer
   (RFC 6749, RFC 8707), or `other`. The actor is the client if its secret was right. The subject is the
   client if it is registered, or `client:unknown`. A new one is known as either only once this process
@@ -724,10 +738,15 @@ admin routes.
 | `DELETE /v1/orgs/:org/invitations/:id` | owner or admin of the org, or platform owner → `{ revoked }` |
 | `GET /v1/invitation?token=` | whoever has the link, from any site: the page to accept on. It changes nothing |
 | `POST /v1/invitation` | browser: form `token`, `password`, and `name` for a new account, at most 16 KiB, exact `Origin` → a page. It signs nobody in |
-| `GET /v1/orgs/:org/members?limit=&after=` | owner or admin of the org, or platform owner → `{ members: [{ user, name, email, roles, banned, since }], next }`, by user id, in pages as `GET /v1/apps` |
+| `GET /v1/orgs/:org/members?q=&limit=&after=` | owner or admin of the org, or platform owner → `{ members: [{ user, name, email, roles, banned, state, since }], next }`, by user id, in pages as `GET /v1/apps`. `q` is part of a name or an address (*People*) |
 | `PATCH /v1/orgs/:org/members/:user/roles` | owner or admin of the org: `{ add?: [], remove?: [] }` → `{ org, user, roles, previous }` (*Members*) |
 | `DELETE /v1/orgs/:org/members/:user` | owner or admin of the org → `{ removed }` |
 | `POST /v1/orgs/:org/leave` | any member, for themselves → `{ left }` |
+| `GET /v1/users?q=&state=&limit=&after=` | platform owner → `{ users: [{ id, name, email, email_verified, state, created_at }], next }`, by address, in pages as `GET /v1/apps` (*People*) |
+| `GET /v1/users/:user` | platform owner → the same of one, and `orgs: [{ id, name, roles }]` |
+| `POST /v1/users/:user/deactivate` | platform owner: `{ reason }` → `{ id, state, sessions, renewals, orgs_without_owner }` |
+| `POST /v1/users/:user/reactivate` | platform owner → `{ id, state }` |
+| `POST /v1/users/:user/delete` | platform owner, of somebody who is deactivated → `{ id, state }` |
 | `GET /v1/users/:user/sessions?limit=&after=` | platform owner → `{ sessions: [{ id, created_at, expires_at, device, apps }], next }`, by id, in pages as `GET /v1/apps` (*Sessions*) |
 | `POST /v1/users/:user/sessions/:session/end` | platform owner: `{ reason }` → `{ sessions: 1, renewals: 0 }` |
 | `POST /v1/users/:user/sessions/end` | platform owner: `{ reason }` → `{ sessions, renewals }` |
@@ -763,7 +782,7 @@ JSON reply is never forwarded. A wrong password, or an email that is not a
 valid address of at most 254 bytes as typed (the HTML `type=email` grammar
 and Better Auth's own check; padding is refused, case is not), or a password over 128 characters, is 401 with the page again; a missing `oauth_query` or one whose
 signature does not verify is 400; a banned user is 403 `sign_in_refused`,
-also when the ban has expired (lifting it is a write to `user`, which the
+also when the ban has expired (lifting it takes a write of its end, which the
 runtime role cannot make). A 401 or 403 is recorded as `signin.deny`
 against the account, or a tag (*Audit trail*). Whether there is an account or not, the answer
 and the number of queries are the same. Before the password hash, at most 3 passwords
@@ -888,6 +907,69 @@ Whoever knows an address must not be able to keep its owner out, nor guess for e
 
 How many, and how long, are settings (*Passwords*).
 
+## People
+
+An account is for all of a person's orgs, so only a platform owner finds, stops or deletes one. An org's owners and
+admins remove the member instead (*Members*).
+
+**Finding somebody.** `GET /v1/users` has everybody but the deleted, by address. `q` is part of a name or an address, in any case,
+up to 100 characters. `state` is `active`, `deactivated` or `deleted`. The cursor is an id and never an address. If the person
+it names was deleted since, their place is gone: 400 `invalid_cursor`, begin again. `GET /v1/users/:user` adds the orgs
+they are in, with their roles.
+
+An org's owner or admin finds the people of their org at `GET /v1/orgs/:org/members`, with the same `q`. They see
+`state`, so that "can't sign in" has an explanation (a ban that has ended counts, which `banned` leaves out: it still keeps them out). They never see why, nor that the person is in another org, nor when the
+account was made or where it is signed in.
+
+**Deactivating** (`{ reason }`, as for *Sessions*) stops somebody at once and changes nothing else: they stay a member, and
+keep their password.
+
+- All their sessions, app sessions and renewals end. No sign-in, code, token or session key of theirs works, and
+  a sign-in that is between its password and its session makes none: the database refuses a session for
+  whoever is banned (`session_not_banned`). An app reuses an answer for up to a minute, as always.
+- It never waits for an org to have another owner. `orgs_without_owner` says which have none now who can sign in:
+  a platform owner can invite one there (*Invitations*).
+- Nobody gives them a role meanwhile (409 `user_banned`), an import gives them no `owner` or `admin`, their own invitations open nothing, and
+  `recover-owner` doesn't make them an owner (*A locked-out owner*).
+- It is the same as the ban that an import writes for `disabled`, with your reason in `"banReason"` instead of `import`. A
+  file that still says `disabled` closes the account again after a reactivation.
+- It has no end. A ban with one is written only by the tables' owner, who has to take it away: 409 `expiring_ban`.
+
+**Reactivating** lets them sign in again. No session, token or key from before comes back.
+
+**Deleting** is a second step, for somebody who is deactivated. **There is no way back,** so the time to think is while they are
+deactivated. Their id stays, because the audit trail and other services name it. Everything here that says who it was goes:
+
+| Table | What becomes of it |
+|---|---|
+| `"user"` | The row stays, banned: `name` is `Deleted user`, `email` is `deleted:<id>`, which is no address, `image` and `"banReason"` are empty, `"emailVerified"` is false. The database refuses any other blanks (`user_erased`) and every later change (`user_final`) |
+| `account`, `member`, `session`, `"oauthRefreshToken"`, `"oauthAccessToken"`, `"oauthConsent"`, `auth_password_state`, `auth_password_token`, `auth_audit_private` | Their rows go, sessions that were over too |
+| `auth_app_session`, `auth_app_session_token` | Gone with the session |
+| `verification` | Their codes that no app has exchanged go |
+| `invitation` | The ones for their address go, in every org, and the ones they made |
+| `auth_signin_throttle` | The tries of their address and their own go |
+| `auth_import_link` | The row stays, so that no file brings them back, and loses `written`, which was made from their password |
+| `auth_audit`, and `created_by` of roles and agents | Stay. They hold the id |
+
+Somebody with the same address can have an account again. It is another person, with another id and nothing from before.
+What an app or another service keeps for itself is not touched, nor are backups. A trail from before may hold `email:<tag>` of
+the address, which only the instance secret can work out (*Audit trail*).
+
+**A new table that keeps something of a person** needs a line in `erase` (`src/users.ts`). `src/users-check.ts` fails for one that
+refers to `"user"` until it is named there.
+
+| Answer | When |
+|---|---|
+| 403 `platform_owner_required` | Before anything else, for an org's owner or admin too |
+| 400 `invalid_search`, `invalid_state` | More than 100 characters, or a control character; another state than the three |
+| 400 `invalid_reason` | As for *Sessions* |
+| 404 `unknown_user` | There is nobody with that id |
+| 403 `protected_user` | They are a platform owner, you among them: take the role `owner` in the platform's org from them first |
+| 409 `already_deactivated`, `not_deactivated` | They are, or are not. To delete somebody, deactivate them first |
+| 409 `expiring_ban` | See above |
+| 409 `sole_org_owner`, with `orgs` | To delete them would leave these without an owner who can sign in. Invite one first |
+| 409 `already_deleted`, `user_deleted` | They are deleted. The first for deleting them again |
+
 ## Sessions
 
 A session is a person signed in here with one browser. A platform owner sees somebody's
@@ -912,10 +994,10 @@ limit (*App sessions*).
   that was not exchanged yet is worth nothing. A token from before still passes a check of its
   signature alone until it expires, 5 minutes unless set otherwise.
 - **It keeps nobody out.** Whoever knows the password signs in again, and a sign-in
-  committed after the sessions to end were chosen stays: look at the list again. Only a ban keeps
-  somebody out, and that has no route yet.
+  committed after the sessions to end were chosen stays: look at the list again. Only deactivating
+  somebody keeps them out (*People*).
 - **The reason** is 1 to 200 characters after trimming, without a line break. It is about that
-  person and is kept beside the audit row, `session.end`, until their `"user"` row is deleted (*Audit trail*). The row
+  person and is kept beside the audit row, `session.end`, until they are deleted (*Audit trail*). The row
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
 - **An import ends all of somebody's too**, when it brings a new password or closes the account
   (*Import*): `by` is `system` and `why` is `import`, without a reason. So does making them an owner
@@ -925,6 +1007,8 @@ limit (*App sessions*).
 - **So does another password** (*Passwords*), without a reason: `why` is `password_change`, where the browser that asks is kept,
   `password_temporary` or `password_new`. A sign-in with the old one that completes at that moment does not stay.
   Then `by` is `system`.
+- **So does whatever stops a person** (*People*): `why` is `user_deactivate`, `user_reactivate` or `user_delete`, and `by` is `admin`. The reason
+  is beside `user.deactivate`. The last two find a session only when somebody was banned by hand.
 
 | Answer | When |
 |---|---|
@@ -1163,8 +1247,8 @@ invitation of a first owner, which has its own rule (*Invitations*). In this ord
   admins may, and a platform owner can invite an owner again (*Invitations*). Not somebody who is a
   member already (409 `already_member`): they have to leave first.
 - The platform org is the exception: without a platform owner who can sign in, or still is, nobody
-  is left to invite one, and the owner CLI adds one only when the org lists none at all. Lift the
-  ban, or give the owner a password, in the database.
+  is left to invite one, and the owner CLI adds one only when the org lists none at all. The way back is
+  `recover-owner` (*A locked-out owner*).
 - Removing somebody also takes back an open invitation for their address in that org
   (`invitations` in the audit row), so that no older link brings them back.
 
@@ -1194,10 +1278,11 @@ Nobody proved the address of such an account, so it is not verified: UserInfo sa
 `email_verified: false`. `/v1/decisions/orgs` and the list of members give the address without
 saying so. An app may show it, and must know a person by `subject`, as the Gateway and the server
 do. Whoever uses the link first has the address here, also when it is somebody else's: the real
-owner can't sign in, and links for the address reach the wrong account. No route undoes that. The
-tables' owner can delete that `"user"` row. All its memberships go with it, so look at them first.
-In the same transaction delete the rows of `invitation` with that address, in every org: another
-first owner's link for it would make the account again for whoever has that link. The real owner then gets an account by a new first owner's link, into an org that has no owner who
+owner can't sign in, and links for the address reach the wrong account. The way out is to
+deactivate and delete that account (*People*): its memberships go with it, so look at them first, and so do the
+open links for the address. That is refused while it is the only owner of an org (`sole_org_owner`), as it is here most
+often. Then the tables' owner deletes that `"user"` row, and in the same transaction the rows of `invitation` with that address, in
+every org: another first owner's link for it would make the account again for whoever has that link. The real owner then gets an account by a new first owner's link, into an org that has no owner who
 can sign in; elsewhere they need one made for them.
 
 - **An invitation is no authority.** Whoever made it has to be allowed to make it when it is
@@ -1281,7 +1366,7 @@ organizations may use them all (`53200`) and trouble other requests meanwhile: b
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
 | `password` | A hash of this service's own (`scrypt$15$8$3$salt$key`), or Better Auth's (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
 | `had_mfa`, `must_change` | The password is dropped: alone it would be less than they had, or one they were not to keep. So on a later run: while the password here is still what an import wrote, it is taken away (`passwords_cleared`), the person is signed out, and a file must bring one |
-| `disabled` | Closes the account, for good (`banned`, `banReason` is `import`) |
+| `disabled` | Closes the account (`banned`, `banReason` is `import`): the person is `deactivated`, and a platform owner can reactivate them (*People*) |
 | `identities` | `[{ issuer, client_id, subject }]`: dropped, with `identity_dropped` |
 | `roles` | Role keys, at most 50. One that the org does not have is made, and **grants nothing** until a platform owner says so. `owner` only in an org that this source made, never the platform's |
 
@@ -1297,8 +1382,8 @@ is written and the exit code is 1.
 | `invalid_file` | No JSON, a field that is missing, unknown or of the wrong kind, an `ext` or a membership twice, `id` and `link` together |
 | `bad_email`, `bad_name`, `bad_id`, `bad_role` | Not of the form above |
 | `duplicate_email`, `email_taken` | The same address twice, in any case, or that of an account that is here. **Nobody is merged by an address:** if it is the same person, say so with `link`. Also when it is the old address of somebody in this file whose address changed at the source: they keep it here (`email_differs`), so `link` them or take the new record out |
-| `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id |
-| `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here |
+| `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id, whoever deleted it |
+| `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here, or is deleted |
 | `owner_refused` | `owner` in the platform's org, or in one that the source did not make |
 | `banned_admin` | A banned person, for good or for now, is given `admin` or `owner`, here or by this file: the members route refuses that too. What they hold already is not given |
 | `role_limit` | The org would have more than 128 roles of its own |
@@ -1662,8 +1747,11 @@ as you gave it, and the reason beside the row (*Audit trail*). A sign-in with th
 at that moment is refused (409): the hash is read again before its cookie goes out (*Passwords*).
 
 **What it does not undo yet**, because it is not built: lost second factors (slice 10), password sign-in that was switched off
-(08-6), the record of a second owner's consent (25-2) and a mail to the other owners (25-4). Nothing erases a person yet
-(02-4); once something does, this command must not bring an erased one back.
+(08-6), the record of a second owner's consent (25-2) and a mail to the other owners (25-4).
+
+**Whom it does not let back in.** Somebody who is banned and no platform owner was deactivated on purpose: `user_deactivated`, with
+`--show` too. Name another address, and let that owner reactivate them. A deleted person has no address any more, so theirs
+makes a new account.
 
 | Answer | When |
 |---|---|
@@ -1671,6 +1759,7 @@ at that moment is refused (409): the hash is read again before its cookie goes o
 | `owner_login_required` | The login does not own the tables, as the service's own |
 | `This database belongs to ...`, `database_restored` | As for a migration (*Running*) |
 | `platform_org_pinned` | `STELLARC_AUTH_PLATFORM_ORG` is not the platform's organization |
+| `user_deactivated` | The person is banned and is no platform owner. See above |
 | `Usage: ...`, `--by: ...`, `invalid_reason` | One is missing. Your name may not be an address: it stays in the trail for good |
 | `STELLARC_AUTH_OWNER_EMAIL: ...`, `The owner password ...` | As for the first owner |
 | `user_exists` | Somebody made that account at the same moment. Run it again |
@@ -1709,7 +1798,7 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
 - **It keeps** the rest, as it was then, and lists it with the number of rows. That is **for you to check**, by what you know
   or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
   as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
-  were deleted are there.
+  were deactivated or deleted since are active again, with their name, address and password: do both again.
 - **It prints the newest row in the trail, not counting owner commands and refusals.** Everything done after the backup is lost. A trail with no row of the service (a new installation, or right after an import) names none, and the backup's own moment is the truth (`pg_restore -l` shows it).
   The backup's own moment is the truth: `pg_restore -l auth.dump` says when it was made. Anything run on this
   database since the restore, a migration included, makes the loss start earlier.
@@ -1781,7 +1870,7 @@ which goes on meanwhile. The copy holds everything the real one does: nobody els
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
-suspending or deleting an org, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
+suspending or deleting an org, an end for a deactivation, a restore of a deleted person, changing one's own name or address, deleting one's own account, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
 apps, a link that makes an account for a new person who is no org's first owner, a mail for a forgotten password, MFA and
 passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
 outside sign-ins, passwords of another format than the two of *Passwords*, and a program that writes the file from Kaneo's or

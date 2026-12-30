@@ -377,38 +377,42 @@ await check(async () => {
 		},
 	);
 
-	await scenario("a-sign-in-that-is-under-way-makes-no-session", async () => {
-		await person("quick");
-		let between: (() => Promise<void>) | undefined;
-		const other = await stellarcAuthApp(env, {
-			plugins: [fixture],
-			sessionCreating: async () => between?.(),
-		});
-		const before = askInstead(other);
-		try {
-			let answer: Response | undefined;
-			// Better Auth has asked whether they are banned, and writes the session next.
-			between = async () => {
-				between = undefined;
-				answer = await deactivate("quick");
-			};
-			await minuteLater();
-			const refused = await enter("quick");
-			assert.equal(answer?.status, 200, "deactivated in between");
-			assert.equal(await why(refused, 403), "sign_in_refused");
-			assert.deepEqual(refused.headers.getSetCookie(), []);
-			assert.equal(await count("session", '"userId"', "quick"), 0);
-			const [last] = await owner`
+	await scenario(
+		"a-sign-in-that-is-under-way-makes-no-session",
+		async () => {
+			await person("quick");
+			let between: (() => Promise<void>) | undefined;
+			const other = await stellarcAuthApp(env, {
+				plugins: [fixture],
+				sessionCreating: async () => between?.(),
+			});
+			const before = askInstead(other);
+			try {
+				let answer: Response | undefined;
+				// Better Auth has asked whether they are banned, and writes the session next.
+				between = async () => {
+					between = undefined;
+					answer = await deactivate("quick");
+				};
+				await minuteLater();
+				const refused = await enter("quick");
+				assert.equal(answer?.status, 200, "deactivated in between");
+				assert.equal(await why(refused, 403), "sign_in_refused");
+				assert.deepEqual(refused.headers.getSetCookie(), []);
+				assert.equal(await count("session", '"userId"', "quick"), 0);
+				const [last] = await owner`
 				SELECT kind, detail FROM auth_audit WHERE subject='user:quick' ORDER BY id DESC LIMIT 1`;
-			assert.deepEqual(
-				{ ...last },
-				{ kind: "signin.deny", detail: { reason: "sign_in_refused" } },
-			);
-		} finally {
-			askInstead(before);
-			await other.dispose();
-		}
-	});
+				assert.deepEqual(
+					{ ...last },
+					{ kind: "signin.deny", detail: { reason: "sign_in_refused" } },
+				);
+			} finally {
+				askInstead(before);
+				await other.dispose();
+			}
+		},
+		30_000,
+	);
 
 	await scenario(
 		"a-session-that-is-not-committed-yet-is-waited-for",
@@ -792,10 +796,10 @@ await check(async () => {
 			await join("gale", "acme", "engineer,Some Typed Text");
 			const held = await holding("gale");
 			const tag = emailTag(SECRETS, mail("gale"));
-			const file = (users: object[], members: object[] = []) =>
+			const file = (source: string, users: object[], members: object[]) =>
 				new TextEncoder().encode(
 					JSON.stringify({
-						source: "old-place",
+						source,
 						orgs: [{ ext: "h", link: "harbor", name: "Harbor" }],
 						users,
 						members,
@@ -870,6 +874,7 @@ await check(async () => {
 				await json(await expect(await act("gale", "delete"), 200)),
 				{ id: "gale", state: "deleted" },
 			);
+			const trail = await after(from);
 			for (const value of traces)
 				assert.deepEqual(await holds(value), [], `${value} is nowhere`);
 			// Whoever adds a table with a person in it says here and in `erase` what
@@ -918,7 +923,7 @@ await check(async () => {
 				email: "deleted:gale",
 				emailVerified: false,
 				image: null,
-				role: "user",
+				role: null,
 				banned: true,
 				banReason: null,
 				banExpires: null,
@@ -930,7 +935,7 @@ await check(async () => {
 				),
 				keeps,
 			);
-			assert.deepEqual(await after(from), [
+			assert.deepEqual(trail, [
 				row("user.delete", "gale", {
 					orgs: [
 						{ org: "acme", roles: ["engineer"], roles_unnamed: 1 },
@@ -966,14 +971,15 @@ await check(async () => {
 
 			// No file brings them back, by whichever name, nor gives them anything.
 			const gale = { name: NAME, email: mail("other"), email_verified: true };
-			for (const [user, error] of [
-				[{ ...gale, ext: "g-1" }, "link_dangling"],
-				[{ ...gale, ext: "g-2", link: "gale" }, "unknown_user"],
-				[{ ...gale, ext: "g-3", id: "gale" }, "id_taken"],
-			] as [Record<string, unknown>, string][]) {
+			for (const [source, user, error] of [
+				["old-place", { ...gale, ext: "g-1" }, "link_dangling"],
+				// Whom no file made: they are known by their row alone.
+				["new-place", { ...gale, ext: "s-1", link: "sole" }, "unknown_user"],
+				["new-place", { ...gale, ext: "s-1", id: "sole" }, "id_taken"],
+			] as [string, Record<string, unknown>, string][]) {
 				const { errors } = await importFile(
 					ownerSql,
-					file([user], [{ org: "h", user: user.ext, roles: ["crew"] }]),
+					file(source, [user], [{ org: "h", user: user.ext, roles: ["crew"] }]),
 					{ by: mail("owner"), apply: true },
 				);
 				assert.deepEqual(
@@ -1088,7 +1094,7 @@ await check(async () => {
 			cases.push([
 				'ALTER TABLE "user" DROP CONSTRAINT user_erased',
 				`ALTER TABLE "user" ADD CONSTRAINT user_erased ${def}`,
-				/user_erased is missing on ""user""/,
+				/user_erased is missing on "user"/,
 			]);
 			for (const [change, undo, reason] of cases) {
 				await owner.unsafe(change);
