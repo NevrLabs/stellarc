@@ -98,9 +98,29 @@ async function plane() {
 			task: claim.task,
 			row,
 			answer,
-			decide: async (decision: "grant" | "deny") =>
+			decide: async (decision: "grant" | "deny") => {
+				const { permissionRequestId: requestId } = (await row()).task;
+				const res = await op(`tasks/${id}/permission`, { requestId, decision });
+				expect(res).toMatchObject({
+					status: 200,
+					body: { id, permissionRequestId: requestId, agentId: agent.body.id },
+				});
+			},
+			/** The machine writes an approval into the transcript. */
+			note: async (seq: number, requestId: string, status: string) =>
 				expect(
-					await answer((await row()).task.permissionRequestId, decision),
+					(
+						await send("items", {
+							items: [
+								{
+									seq,
+									kind: "approval",
+									body: { request: { requestId }, status },
+									occurredAt: "2026-01-01T00:00:00.000Z",
+								},
+							],
+						})
+					).status,
 				).toBe(200),
 			requests: async () =>
 				(
@@ -359,6 +379,30 @@ test("G11 a decision is final, also before the node has fetched it", async () =>
 	for (const again of ["deny", "grant"] as const)
 		expect(await t.answer("one", again)).toBe(409);
 	expect(await t.beat(true)).toEqual(GRANTED);
+});
+
+test("G12 ending one request leaves the answers before it as they were", async () => {
+	const p = await plane();
+	for (const [end, status] of [
+		["deny", "denied"],
+		["cancel", "cancelled"],
+	] as const) {
+		const t = await p.claimed();
+		await t.note(0, "one", "pending");
+		await t.ask("one");
+		await t.decide("grant");
+		await t.beat(true);
+		await t.note(1, "one", "granted");
+		await t.note(2, "two", "pending");
+		await t.ask("two");
+		if (end === "deny") await t.decide("deny");
+		else await t.cancel();
+		expect(
+			(await t.row()).items.map(
+				(i: { body: { status: string } }) => i.body.status,
+			),
+		).toEqual(["pending", "granted", status]);
+	}
 });
 
 test("G9 the agent gets its answer although the reply to its request was lost", async () => {

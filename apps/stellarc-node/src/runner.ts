@@ -538,7 +538,10 @@ export async function runTask(
 				);
 				// Any reply can be lost: ask until the plane has confirmed or refused
 				// it. By its id the plane knows that it is the same request. A cancel,
-				// a denial or the end of the agent stops this at once.
+				// a denial or the end of the agent stops this at once. After five
+				// tries it is no lost reply: the plane cannot take this request, and
+				// the agent gets the error.
+				let tries = 0;
 				while (
 					parked === question &&
 					!question.asked &&
@@ -553,7 +556,8 @@ export async function runTask(
 								question.asked = true;
 							},
 							async (e) => {
-								if (((e as { status?: number }).status ?? 500) < 500) throw e;
+								const { status = 500 } = e as { status?: number };
+								if (status < 500 || ++tries === 5) throw e;
 								hooks.log?.(`permission request failed: ${e}`);
 								await new Promise((r) => setTimeout(r, hooks.heartbeatMs));
 							},

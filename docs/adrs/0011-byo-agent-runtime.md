@@ -64,7 +64,7 @@ and an agent is `(node, harness, model?, instructions, mcpServers)`.
   never decides the next request. A decision is final: a second one is refused
   too, and only cancelling the task still stops a grant that the node has not
   fetched. A node that gets no reply to its request sends it again under the
-  same id. The plane keeps the ids of the whole attempt, so a repeat, however
+  same id, five times at most; then the agent gets the error. The plane keeps the ids of the whole attempt, so a repeat, however
   late, neither asks again nor touches a newer request. All this needs both
   sides: stop the old plane before the new one starts, because an old one
   sharing the database records requests without an id, and a decision could then

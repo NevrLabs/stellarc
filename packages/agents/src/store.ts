@@ -874,6 +874,23 @@ async function unparkPassing(
 	return requeued;
 }
 
+/** Write the end of the open permission request into the transcript, for a task
+ * whose machine can no longer do so. The machine asks one at a time, so only
+ * the last approval item can be open: a pending one before it was answered, by
+ * the item after it. */
+const settleApproval = (
+	tx: TransactionSql,
+	org: string,
+	id: string,
+	status: "denied" | "cancelled",
+	actor: string,
+) => tx`UPDATE agent_task_item
+	SET body = body || jsonb_build_object('status', ${status}::text,
+		'decidedAt', now()::text, 'decidedBy', ${actor}::text)
+	WHERE org=${org} AND task_id=${id} AND kind='approval' AND body->>'status'='pending'
+	AND (attempt, seq) = (SELECT attempt, seq FROM agent_task_item
+		WHERE task_id=${id} AND kind='approval' ORDER BY attempt DESC, seq DESC LIMIT 1)`;
+
 /** Take a held attempt away from its machine: back to the queue, or failed if
  * it was the last one. The caller holds the task's row. */
 async function releaseTask(
@@ -892,11 +909,7 @@ async function releaseTask(
 	// audit trail never shows a request still awaiting an answer (the new
 	// attempt, if the harness re-requests, creates its own item). Whatever the
 	// status: a machine writes the item before it parks the task.
-	await tx`UPDATE agent_task_item
-		SET body = jsonb_set(body, '{status}', '"cancelled"', true)
-		|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
-		WHERE org=${r.org} AND task_id=${r.id}
-		AND kind='approval' AND body->>'status'='pending'`;
+	await settleApproval(tx, r.org, r.id, "cancelled", actor);
 	await appendEvents(tx, r.org, actor, [
 		{
 			type: retry ? "task-requeued" : "task-finished",
@@ -1360,11 +1373,7 @@ export class AgentStore {
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
 			// so the plane records the cancellation itself — the operator sees
 			// the request was cancelled, not left dangling as pending.
-			await tx`UPDATE agent_task_item
-				SET body = jsonb_set(body, '{status}', '"cancelled"', true)
-				|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
-				WHERE org=${org} AND task_id=${id}
-				AND kind='approval' AND body->>'status'='pending'`;
+			await settleApproval(tx, org, id, "cancelled", actor);
 			await appendEvents(tx, org, actor, [
 				{ type: "task-cancelled", payload: { id, attempt: row.attempt } },
 			]);
@@ -1724,33 +1733,31 @@ export class AgentStore {
 			if (row.permission_decision)
 				throw new Conflict({ message: "Already granted" });
 			if (input.decision === "grant") {
-				await tx`UPDATE agent_task SET permission_decision='granted', updated_at=now() WHERE id=${id}`;
+				const [granted] =
+					await tx`UPDATE agent_task SET permission_decision='granted', updated_at=now() WHERE id=${id} RETURNING *`;
 				await appendEvents(tx, org, actor, [
 					{
 						type: "task_permission_granted",
 						payload: { id, attempt: row.attempt },
 					},
 				]);
-				return task(await tx`SELECT * FROM agent_task WHERE id=${id}`);
+				return task(granted);
 			}
-			await tx`UPDATE agent_task SET status='failed', lease_until=NULL, permission_decision='denied',
+			const [denied] =
+				await tx`UPDATE agent_task SET status='failed', lease_until=NULL, permission_decision='denied',
 			stop_reason='permission_denied', failure_code='agent_error.permission_denied',
-			failure_message='Operator denied the permission request', updated_at=now() WHERE id=${id}`;
+			failure_message='Operator denied the permission request', updated_at=now() WHERE id=${id} RETURNING *`;
 			// Settle the pending approval item in the same transaction, exactly
 			// like cancelTask: the row is now terminal so the node's flush of the
 			// decided item would 409 — record the denial here, with who decided.
-			await tx`UPDATE agent_task_item
-				SET body = jsonb_set(body, '{status}', '"denied"', true)
-				|| jsonb_build_object('decidedAt', to_jsonb(now()::text), 'decidedBy', ${actor}::text)
-				WHERE org=${org} AND task_id=${id}
-				AND kind='approval' AND body->>'status'='pending'`;
+			await settleApproval(tx, org, id, "denied", actor);
 			await appendEvents(tx, org, actor, [
 				{
 					type: "task_permission_denied",
 					payload: { id, attempt: row.attempt },
 				},
 			]);
-			return task(await tx`SELECT * FROM agent_task WHERE id=${id}`);
+			return task(denied);
 		});
 	}
 
