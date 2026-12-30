@@ -42,6 +42,7 @@ export const Relation = Schema.Literals([
 	"blocked_by",
 	"relates_to",
 	"duplicates",
+	"parent_of",
 ] as const);
 
 /** grant.resource_type CHECK — extend with the repo/integration migrations. */

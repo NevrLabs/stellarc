@@ -30,34 +30,51 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    the client is derived from the same `HttpApi` definition (`HttpApiClient`), so
    request and response types are shared, not duplicated.
 2. **Kaneo compatibility is a one-shot import**, not wire parity.
-   `stellarc import kaneo --from <postgres-url> [--org <slug>]` is an Effect CLI
-   (`@effect/cli`) that reads a Kaneo fork database (schema at
-   `IEatCodeDaily/kaneo@2504e645`, migrations through 0077) and writes Stellarc
-   rows plus `identity_import` records. Requirements:
-   - **Idempotent.** Re-running updates in place; keyed by the Kaneo row id
-     stored on an `import_source` column.
-   - **Lossless for what we model**, explicit about what we drop (logged as a
-     summary table at the end).
-   - **Stable links.** Kaneo ids, board keys (`board_key_alias`) and slugs
-     (`project_slug_alias`, `organization_slug_alias`) are preserved so old
-     `task.noovoleum.site` / `kaneo.entelechia.cloud` URLs can 301 to the new
-     route.
-   - **Proved** by a fixture test that loads a Kaneo dump, imports twice, and
-     asserts counts and a sample of rows; negative control: dropping the
-     `task_relation` step turns the relation-count assertion red.
+   `bun apps/stellarc-api/src/import.ts kaneo --map <file> [--org <id or slug>] [--dry-run]`
+   reads the Kaneo database of `KANEO_DATABASE_URL` and writes that of
+   `DATABASE_URL`. Requirements (built in NEVR-431, `apps/stellarc-api/src/import-kaneo.ts`):
+   - **Orgs and people are Stellarc Auth's** (ADR 0021) and are imported there
+     first (`apps/stellarc-auth/src/import.ts`). Its answer is the `--map` file,
+     and every org and user id goes through it. An org that is not on it is not
+     imported. A person who is not on it keeps their tickets and comments under
+     `kaneo:<their Kaneo id>`, and `kaneo:unknown` stands where Kaneo itself does
+     not say who it was.
+   - **Kaneo is only read**, in one read-only transaction at one snapshot.
+   - **One org is one transaction**: all of it or nothing.
+   - **Idempotent.** `import_source` holds the Kaneo row's id (of a label its name:
+     Kaneo has a row for every ticket with it), and `identity_import` a digest of
+     what the import wrote. A row that is still as it was written is updated. One
+     that was changed or deleted in Stellarc since is left alone and reported, and
+     nothing that is gone from Kaneo is deleted here.
+   - **Lossless for what we model**, explicit about the rest: a summary counts
+     every table and names every row that was left out or changed to fit, and every
+     column without a place.
+   - **Stable links.** Ids stay unless they are taken, and every ticket keeps its
+     key and number. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
+     `organization_slug_alias`) have no table here yet: redirecting old addresses
+     needs one, filled from Kaneo before it is switched off.
+   - **Proved** by `tests/bun/import-kaneo.test.ts` on a database made with Kaneo's
+     own migrations; negative control: dropping the `task_relation` step turns the
+     relation-count assertion red.
 
-   Mapping (first pass; the import ticket refines it):
+   Mapping:
 
    | Kaneo | Stellarc |
    |---|---|
-   | user, account, session, apikey, organization, organization_member, organization_role, team, team_member, invitation | identity tables from 0002 (already shaped for this) |
-   | project (Kaneo's board container), board, column | board, status |
-   | task, task_relation, task_follower, label, milestone, flag_type/task_flag | ticket, ticket_relation, subscriber, label, milestone, ticket field |
-   | project_* (project_board, project_milestone, project_ticket, project_update, project_repo) | project, project membership, project update |
-   | comment, activity, notification | comment, activity, notification |
-   | repo, repo_issue, repo_pull_request, github_integration, organization_github_installation | repo + integration (tokens re-authorised, not copied) |
-   | resource_grant | grant |
-   | time_entry, task_template, workflow_rule, data_table* , asset, external_link | **phase 2**: imported as-is into `legacy_*` JSON tables, surfaced later |
+   | user, account, session, apikey, organization, organization_member, organization_role, team, team_member, invitation | not this import: Stellarc Auth's |
+   | board, column | board, status. A board's key is only on its tickets |
+   | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it |
+   | task, task_relation, task_follower, label, milestone | ticket, ticket_relation (`subtask` is `parent_of`, migration `0015`), subscriber, label and ticket_label, milestone. A due date is the day that was picked, not its moment in UTC |
+   | task: archived, assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
+   | task in the trash | left out, counted |
+   | project (outcome tracking), project_board | project (the summary goes before the description), project_board |
+   | activity | comment (its type `comment`), activity (all others) |
+   | comment | left out: Kaneo moved its comments to activity and shows none of these |
+   | resource_grant | grant, of one person on a board or a project. Those of teams, and on repos and tables, are left out |
+   | board, project: what everybody in the organization may do (`org_privilege`), `is_public` | **no place yet**, counted |
+   | flag_type, task_flag, notification, project_milestone, project_ticket, project_update, project_repo, project_table_link, repo, repo_issue, repo_pull_request, task_repo_item_link, the alias tables | **no table yet**: counted |
+   | integration, github_integration, github_user_grant, github_delegation_state, organization_github_installation | never copied: they hold tokens. Connect them again |
+   | time_entry, task_template, workflow_rule, data_table* , asset, external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
    | device_code, verification, trial_grant, task_reminder_sent, user_notification_* | dropped (transient or re-derivable) |
 
 3. **New frontend: `apps/web`.** Built from the shell design in
@@ -141,7 +158,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
 ## Sequence (each is a tracker ticket; see NEVR-tickets linked to this ADR)
 
 1. **Schema**: Stellarc domain migrations (0004+) and Effect `Schema` models.
-2. **Import**: `stellarc import kaneo`, fixture test, idempotency test, negative control.
+2. **Import**: `import kaneo`, fixture test, idempotency test, negative control.
 3. **API**: `HttpApi` groups for board, status, ticket, label, comment, project, activity; txid on every mutation.
    Built for the first five (`packages/contracts/src/tracker.ts`). Orgs and people
    are Stellarc Auth's ([ADR 0021](0021-browser-sign-in.md)), so there is no org group. Known limit: `tickets:read` and
