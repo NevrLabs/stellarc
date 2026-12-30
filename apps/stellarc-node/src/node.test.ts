@@ -356,6 +356,7 @@ describe("which request an answer belongs to", () => {
 			heartbeat: async () => nothing,
 		});
 		expect(told).not.toContain("yes");
+		expect(ids.length).toBeGreaterThan(0);
 		expect(ids.length).toBe(5 * new Set(ids).size);
 	});
 

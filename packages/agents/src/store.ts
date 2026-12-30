@@ -876,20 +876,28 @@ async function unparkPassing(
 
 /** Write the end of the open permission request into the transcript, for a task
  * whose machine can no longer do so. The machine asks one at a time, so only
- * the last approval item can be open: a pending one before it was answered, by
- * the item after it. */
+ * the attempt's last approval item can be open. It is not if its request was
+ * answered: then an upload was lost. An older machine's items have no id.
+ * `row` is the task as it was before it ended. */
 const settleApproval = (
 	tx: TransactionSql,
-	org: string,
-	id: string,
+	row: Row,
 	status: "denied" | "cancelled",
 	actor: string,
-) => tx`UPDATE agent_task_item
-	SET body = body || jsonb_build_object('status', ${status}::text,
-		'decidedAt', now()::text, 'decidedBy', ${actor}::text)
-	WHERE org=${org} AND task_id=${id} AND kind='approval' AND body->>'status'='pending'
-	AND (attempt, seq) = (SELECT attempt, seq FROM agent_task_item
-		WHERE task_id=${id} AND kind='approval' ORDER BY attempt DESC, seq DESC LIMIT 1)`;
+) => {
+	const answered = row.permission_request_ids.slice(
+		0,
+		row.status === "needs_permission" ? -1 : undefined,
+	);
+	return tx`UPDATE agent_task_item
+		SET body = body || jsonb_build_object('status', ${status}::text,
+			'decidedAt', now()::text, 'decidedBy', ${actor}::text)
+		WHERE task_id=${row.id} AND attempt=${row.attempt}
+		AND seq = (SELECT max(seq) FROM agent_task_item
+			WHERE task_id=${row.id} AND attempt=${row.attempt} AND kind='approval')
+		AND body->>'status'='pending'
+		AND coalesce(body->'request'->>'requestId' <> ALL(${answered}::text[]), true)`;
+};
 
 /** Take a held attempt away from its machine: back to the queue, or failed if
  * it was the last one. The caller holds the task's row. */
@@ -909,7 +917,7 @@ async function releaseTask(
 	// audit trail never shows a request still awaiting an answer (the new
 	// attempt, if the harness re-requests, creates its own item). Whatever the
 	// status: a machine writes the item before it parks the task.
-	await settleApproval(tx, r.org, r.id, "cancelled", actor);
+	await settleApproval(tx, r, "cancelled", actor);
 	await appendEvents(tx, r.org, actor, [
 		{
 			type: retry ? "task-requeued" : "task-finished",
@@ -1373,7 +1381,7 @@ export class AgentStore {
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
 			// so the plane records the cancellation itself — the operator sees
 			// the request was cancelled, not left dangling as pending.
-			await settleApproval(tx, org, id, "cancelled", actor);
+			await settleApproval(tx, row, "cancelled", actor);
 			await appendEvents(tx, org, actor, [
 				{ type: "task-cancelled", payload: { id, attempt: row.attempt } },
 			]);
@@ -1685,7 +1693,13 @@ export class AgentStore {
 			// by now, which the heartbeat says, or this copy was slow and the
 			// agent is already past it.
 			if (row.permission_request_ids.includes(requestId)) return task(row);
-			if (row.status !== "running" && row.status !== "claimed")
+			// It asks one at a time: a new request while one is open means that it
+			// got no reply to that one and gave up on it.
+			if (
+				row.status !== "running" &&
+				row.status !== "claimed" &&
+				row.status !== "needs_permission"
+			)
 				throw new Conflict({ message: `Task is ${row.status}` });
 			const leaseMs = this.leaseMs;
 			const [u] =
@@ -1750,7 +1764,7 @@ export class AgentStore {
 			// Settle the pending approval item in the same transaction, exactly
 			// like cancelTask: the row is now terminal so the node's flush of the
 			// decided item would 409 — record the denial here, with who decided.
-			await settleApproval(tx, org, id, "denied", actor);
+			await settleApproval(tx, row, "denied", actor);
 			await appendEvents(tx, org, actor, [
 				{
 					type: "task_permission_denied",
@@ -1872,6 +1886,7 @@ export class AgentStore {
 				isRetryable(input.failureCode) &&
 				row.attempt < row.max_attempts;
 			const status = retry ? "queued" : input.outcome;
+			await settleApproval(tx, row, "cancelled", `node:${n.id}`);
 			const [u] =
 				await tx`UPDATE agent_task SET status=${status}, lease_until=NULL,
         stop_reason=${input.stopReason ?? null}, failure_code=${input.failureCode ?? null},
