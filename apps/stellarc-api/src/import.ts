@@ -5,7 +5,7 @@ import { importKaneo, printed, readMap, said } from "./import-kaneo";
 
 const USAGE =
 	"Usage: bun apps/stellarc-api/src/import.ts kaneo --map <file> [--org <id or slug>] [--dry-run]\n" +
-	"An org is imported whole. Running again replaces it, until somebody works in it: from then on it is refused.";
+	"A run is all or nothing. Running again replaces what the last one brought, until somebody works in one of the orgs: from then on it is refused, and --org imports another one alone.";
 
 /** By a variable's name, so that no password is in the process list or in an
  * error. A socket's directory is in `?host=`, as for the server (`main.ts`). */

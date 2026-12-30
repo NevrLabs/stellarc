@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { Pool } from "pg";
-import postgres, { type Sql } from "postgres";
+import postgres, { type Sql, type TransactionSql } from "postgres";
 import { foundationHandler } from "../../apps/stellarc-api/src/http";
 import {
 	importKaneo,
@@ -89,6 +89,7 @@ UPDATE task SET status = 'planned', column_id = NULL WHERE id = 'a1-5';
 UPDATE task SET assignee_id = 'u3' WHERE id = 'a1-6';
 UPDATE task SET archived_at = '2026-04-01 12:00', due_date = '2026-05-01 10:07:03' WHERE id = 'a1-7';
 UPDATE task SET column_id = 'a1-done' WHERE id = 'a1-8';
+UPDATE task SET start_date = '2026-11-04 12:00', due_date = '2026-11-05 11:00' WHERE id = 'a1-16';
 UPDATE task SET status = 'planned', column_id = 'a1-done' WHERE id = 'a1-12';
 UPDATE task SET status = 'of-old', column_id = 'a1-done' WHERE id = 'a1-14';
 UPDATE task SET number = 12, deleted_at = now() WHERE id = 'b1-8';
@@ -122,7 +123,7 @@ INSERT INTO activity (id, task_id, type, user_id, content, event_data, created_a
 	('a-hush-c', 'a-hush-1', 'comment', 'u1', 'Hush', NULL, '2026-03-05', '2026-03-05'),
 	('a-c1', 'a1-1', 'comment', 'u1', 'Hello <kaneo-mention id="u3">T</kaneo-mention>', NULL, '2026-03-04 01:02:03.000004', '2026-03-05'),
 	('a-c2', 'a1-1', 'comment', 'u3', 'From somebody not on the map', NULL, '2026-03-05', '2026-03-05'),
-	('a-c3', 'a1-1', 'comment', NULL, 'From a deleted person', NULL, '2026-03-05', '2026-03-05'),
+	('a-c3', 'a1-1', 'comment', NULL, 'From a deleted person', '{"from": "mail"}', '2026-03-05', '2026-03-05'),
 	('a-c5', 'a1-1', 'comment', 'u1', '', NULL, '2026-03-05', '2026-03-05'),
 	('a-c6', 'a1-4', 'comment', 'u1', 'On a deleted ticket', NULL, '2026-03-05', '2026-03-05'),
 	('b-c1', 'b1-1', 'comment', 'u2', 'Beta', NULL, '2026-03-05', '2026-03-05');
@@ -258,6 +259,12 @@ function api(target: Sql) {
 			),
 		);
 	return { ask, web };
+}
+/** Until so many wait for a lock. */
+async function waiting(sql: Sql | TransactionSql, many: number) {
+	for (let waits = 0; waits < many; await Bun.sleep(20))
+		[{ waits }] =
+			await sql`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
 }
 const lineTo = (report: Report, from: string, org = 0) =>
 	report.orgs[org].lines.find((line) => line.from === from) as Line;
@@ -508,6 +515,11 @@ test("what has a place here comes across, and the rest is counted and named", as
 	expect(one("ticket", "a1-12").status_id).toBe(one("status", "a1:planned").id);
 	expect(one("ticket", "a1-14").status_id).toBe("a1-done");
 	expect(one("ticket", "a1-15").created_by).toBe("person-2");
+	// The 5th in Samoa, or the 6th in Auckland: the row does not say which.
+	expect(one("ticket", "a1-16")).toMatchObject({
+		start_date: "2026-11-05",
+		due_date: "2026-11-05",
+	});
 	// The highest number there is, also in the trash, where a counter is behind.
 	expect(rows.ticket_number.map(({ key, last }) => [key, last])).toEqual([
 		["BET", 12],
@@ -553,15 +565,27 @@ test("what has a place here comes across, and the rest is counted and named", as
 			"ENG-3 (2026-05-09)",
 		],
 		"a date had a time of day: only the day is kept": ["ENG-7"],
+		"a date may be a day early, if it was picked in UTC+13 or +14": ["ENG-16"],
 		"its column is not that of its status: it is where Kaneo shows it": [
 			"ENG-12 (planned)",
-			"ENG-14 (of-old)",
 			"ENG-8 (to-do)",
 		],
+		"its status is not known: it is in its column": ["ENG-14 (of-old)"],
 	});
 	expect(task.noHome).toEqual({ deleted_by: 1 });
 	expect(lineTo(report, "project").noHome).toMatchObject({
 		success_criteria: 1,
+	});
+	expect(lineTo(report, "label").notes).toEqual({
+		"had another colour than the label that stands for its name": [
+			"bug (a-l1, gray)",
+		],
+	});
+	expect(lineTo(report, "board").notes).toEqual({
+		"had a name that is taken: a number was added": ["Engineering (2) (a2)"],
+	});
+	expect(lineTo(report, "activity (comments)").noHome).toEqual({
+		event_data: 1,
 	});
 	expect(lineTo(report, "task_follower").why).toMatchObject({
 		"is of a person who is not in the organization": ["a-f3"],
@@ -687,16 +711,23 @@ test("an org that people work in is refused, and what they did stays", async () 
 		const [{ day }] =
 			await target`SELECT (now() AT TIME ZONE 'UTC')::date::text AS day`;
 		expect(report.orgs.map(({ error }) => error)).toEqual([
-			`people work in it since ${day}, and an import replaces all of it. Rehearse on a copy of the database`,
+			`people work in it since ${day}`,
 			undefined,
 		]);
-		expect(printed(report)).toContain(
-			`NOT IMPORTED, and nothing of it was changed here: people work in it since ${day}`,
-		);
-		expect(ofA(await dump(target))).toEqual(ofA(before));
-		// The other org has nobody at work, and is replaced.
+		const text = printed(report);
+		expect(text).toStartWith("NOTHING WAS WRITTEN: a run is all or nothing.");
+		for (const words of [
+			`Organization Acme (acme, ka), here org-a\n  people work in it since ${day}`,
+			"Organization Beta (beta, kb), here org-b\n  nothing against it, but not imported either",
+			"--org <id or slug> imports one of the others alone",
+		])
+			expect(text).toContain(words);
+		expect(await dump(target)).toEqual(before);
+		// The other org has nobody at work, and can be replaced alone.
+		expect((await run({ org: "beta" })).orgs[0].error).toBeUndefined();
 		const [other] = await target`SELECT title FROM ticket WHERE id = 'b1-1'`;
 		expect(other.title).toBe("New in Kaneo");
+		expect(ofA(await dump(target))).toEqual(ofA(before));
 
 		expect((await make()).ticket.number).toBe(27);
 		const [{ keys }] =
@@ -730,7 +761,7 @@ test("what an import did not bring is never replaced", async () => {
 		const rows = await dump(target);
 		const report = await importKaneo({ source, target, map });
 		expect(report.orgs.map(({ error }) => error)).toEqual(errors);
-		expect(ofA(await dump(target))).toEqual(ofA(rows));
+		expect(await dump(target)).toEqual(rows);
 	};
 	const first = async (target: Sql) => {
 		const { source } = await databases();
@@ -780,39 +811,120 @@ test("what an import did not bring is never replaced", async () => {
 	}
 }, 60_000);
 
+test("of two imports at once with different maps one is refused", async () => {
+	const { source, target } = await databases();
+	const into = (org: string) =>
+		importKaneo({
+			source,
+			target,
+			map: { ...MAP, orgs: new Map([["ka", org]]) },
+			org: "ka",
+		});
+	let both: Promise<Report[]> | undefined;
+	// Both have begun, and neither can write yet who came into which org.
+	await target.begin(async (tx) => {
+		await tx`LOCK TABLE identity_import IN SHARE MODE`;
+		both = Promise.all([into("org-a"), into("org-x")]);
+		await waiting(tx, 2);
+	});
+	const errors = (await both)?.map(({ orgs }) => orgs[0].error);
+	expect(errors).toHaveLength(2);
+	expect(errors).toContain(undefined);
+	expect(errors).toContainEqual(
+		expect.stringContaining("the map is not the one of that run"),
+	);
+	expect(await target`SELECT DISTINCT org_id FROM ticket`).toHaveLength(1);
+}, 60_000);
+
+/** Moves a ticket as Kaneo does (its `move-task.ts`), to a To Do. */
+const move = (source: Sql, id: string, board: string, number: number) =>
+	source.begin(async (tx) => {
+		await tx`UPDATE task SET team_assignee_id = NULL, milestone_id = NULL WHERE id = ${id}`;
+		await tx`UPDATE label SET organization_id =
+			(SELECT organization_id FROM board WHERE id = ${board}) WHERE task_id = ${id}`;
+		await tx`UPDATE task SET board_id = ${board}, status = 'to-do',
+			column_id = ${`${board}-to-do`}, number = ${number} WHERE id = ${id}`;
+	});
+
 test("a ticket that moved to another org in Kaneo is here once", async () => {
 	const { source, target, run } = await databases();
 	await run();
-	// To an org that comes later in a run, and to one that comes before.
-	const move = (id: string, board: string, number: number) =>
-		source`UPDATE task SET board_id = ${board}, number = ${number}, column_id = ${`${board}-to-do`} WHERE id = ${id}`;
 	const where = async (id: string) =>
 		(
 			await target`SELECT id || ' ' || org_id AS at FROM ticket WHERE import_source = ${id}`
 		).map(({ at }) => at);
-	await move("a1-1", "b1", 20);
-	await move("b1-1", "a1", 40);
+	// To an org that comes later in a run, and to one that comes before.
+	await move(source, "a1-1", "b1", 20);
+	await move(source, "b1-1", "a1", 40);
+	const dry = await run({ dryRun: true });
 	const both = await run();
 	expect(both.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
+	expect({ ...both, dryRun: true }).toEqual(dry);
 	expect(await where("a1-1")).toEqual(["a1-1 org-b"]);
 	expect(await where("b1-1")).toEqual(["b1-1 org-a"]);
-	const [{ org_id: said }] =
-		await target`SELECT org_id FROM comment WHERE id = 'a-c1'`;
-	expect(said).toBe("org-b");
+	const moved =
+		await target`SELECT 'comment' AS what, org_id FROM comment WHERE id = 'a-c1'
+		UNION ALL SELECT name, label.org_id FROM label JOIN ticket_label ON label_id = label.id
+			WHERE ticket_id = 'a1-1' ORDER BY what`;
+	expect([...moved]).toEqual([
+		{ what: "bug", org_id: "org-b" },
+		{ what: "comment", org_id: "org-b" },
+		{ what: "ui", org_id: "org-b" },
+	]);
 
-	// People work in the org that one leaves: it stays there, and is named.
-	const { ask, web } = api(target);
-	await ask((client) =>
-		client.labels.create({ params: { org: "org-b" }, payload: { name: "x" } }),
-	).finally(() => web.dispose());
-	await move("b1-2", "a1", 41);
-	const report = await run();
-	expect(report.orgs.map(({ error }) => Boolean(error))).toEqual([false, true]);
+	// The old org is not in the run, and has something that no import brought.
+	await target`INSERT INTO comment (id, org_id, ticket_id, body, created_by)
+		VALUES ('own', 'org-b', 'b1-2', 'By hand', 'x')`;
+	await move(source, "b1-2", "a1", 41);
+	const before = await dump(target);
+	const all = await run();
+	expect(all.orgs.map(({ error }) => error)).toEqual([
+		undefined,
+		"it has a comment that no import brought",
+	]);
+	expect(await dump(target)).toEqual(before);
+	const ofB = async () =>
+		Object.values(await dump(target))
+			.flat()
+			.filter((row) => [row.org_id, row.org, row.digest].includes("org-b"));
+	const rows = await ofB();
+	const alone = await run({ org: "ka" });
+	expect(alone.orgs[0].error).toBeUndefined();
 	expect(await where("b1-2")).toEqual(["b1-2 org-b"]);
-	expect(lineTo(report, "task").why).toMatchObject({
-		"was moved here in Kaneo, but people work in org-b here, which still has it":
+	expect(await ofB()).toEqual(rows);
+	expect(lineTo(alone, "task").why).toMatchObject({
+		"was moved here in Kaneo, and is still in org-b here, which this run does not import: run without --org and with that org on the map, or, if people work there, move it by hand":
 			["ENG-41"],
 	});
+}, 60_000);
+
+test("a run that waits for another reads the later Kaneo", async () => {
+	const { source, target, run } = await databases();
+	let late: Promise<Report> | undefined;
+	await target.begin(async (tx) => {
+		await tx`SELECT pg_advisory_xact_lock(7414030915)`;
+		late = run();
+		await waiting(tx, 1);
+		await source`UPDATE task SET title = 'Later' WHERE id = 'a1-1'`;
+	});
+	expect((await late)?.orgs[0].error).toBeUndefined();
+	const [{ title }] = await target`SELECT title FROM ticket WHERE id = 'a1-1'`;
+	expect(title).toBe("Later");
+}, 60_000);
+
+test("two boards with one key and one number stop the run", async () => {
+	const { source, target, run } = await databases();
+	await source.unsafe(`
+		INSERT INTO board (id, organization_id, slug, name) VALUES ('a5', 'ka', '', 'No key'), ('a6', 'ka', 'none', 'Called none');
+		INSERT INTO task (id, board_id, number, title) VALUES ('a5-1', 'a5', 1, 'x'), ('a5-2', 'a5', 2, 'x'), ('a6-3', 'a6', 3, 'x')`);
+	const before = await dump(target);
+	expect((await run({ dryRun: true })).orgs[0].error).toBeUndefined();
+	await source`INSERT INTO task (id, board_id, number, title) VALUES ('a6-1', 'a6', 1, 'x'), ('a6-2', 'a6', 2, 'x')`;
+	const report = await run();
+	expect(report.orgs[0].error).toBe(
+		'the boards No key (a5, key "") and Called none (a6, key "none") have one key here, and both have a ticket 1, 2: give one another key in Kaneo',
+	);
+	expect(await dump(target)).toEqual(before);
 }, 60_000);
 
 test("a person who is on a later map gets what was kept for them", async () => {
@@ -905,33 +1017,30 @@ test("what the organization does not see in Kaneo stays out", async () => {
 	expect(await plain(target)).toEqual(before);
 }, 60_000);
 
-test("a failure in the middle of an org leaves it as it was", async () => {
+test("a failure in the second org leaves both as they were", async () => {
 	const { source, target, run } = await databases();
 	await target.unsafe(`CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS
 		$$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
 		CREATE TRIGGER fail BEFORE INSERT ON comment FOR EACH ROW
-			WHEN (NEW.org_id = 'org-a') EXECUTE FUNCTION fail()`);
-	const report = await run();
-	expect(report.orgs.map(({ error }) => error)).toEqual([
-		"the disk is full",
-		undefined,
-	]);
-	const rows = await dump(target);
-	expect(ofA(rows)).toEqual([]);
-	expect(rows.ticket).toHaveLength(7);
-	expect(printed(report)).toContain(
-		"NOT IMPORTED, and nothing of it was changed here: the disk is full",
-	);
-
+			WHEN (NEW.org_id = 'org-b') EXECUTE FUNCTION fail()`);
+	const fails = async () => {
+		const before = await dump(target);
+		const report = await run();
+		expect(report.orgs.map(({ error }) => error)).toEqual([
+			undefined,
+			"the disk is full",
+		]);
+		expect(printed(report)).toStartWith("NOTHING WAS WRITTEN");
+		expect(await dump(target)).toEqual(before);
+		return Object.values(before).flat().length;
+	};
+	expect(await fails()).toBe(0);
 	// And what an earlier run brought is there again.
 	await target`ALTER TABLE comment DISABLE TRIGGER fail`;
 	expect((await run()).orgs[0].error).toBeUndefined();
 	await target`ALTER TABLE comment ENABLE TRIGGER fail`;
-	const before = ofA(await dump(target));
-	expect(before.length).toBeGreaterThan(60);
 	await source`UPDATE task SET title = 'New in Kaneo'`;
-	expect((await run()).orgs[0].error).toBe("the disk is full");
-	expect(ofA(await dump(target))).toEqual(before);
+	expect(await fails()).toBeGreaterThan(80);
 }, 60_000);
 
 test("a dry run tells the same and writes nothing", async () => {
@@ -985,13 +1094,8 @@ test("a Kaneo that goes on working is read as it was at one moment", async () =>
 	await target.begin(async (tx) => {
 		await tx`LOCK TABLE board`;
 		going = run();
-		// It has read and wants to write the first org.
-		for (;;) {
-			const [{ waits }] =
-				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
-			if (waits) break;
-			await Bun.sleep(20);
-		}
+		// It has begun to read, and looks at the first org here.
+		await waiting(tx, 1);
 		await source`INSERT INTO board (id, organization_id, slug, name) VALUES ('b9', 'kb', 'NEW', 'Too late')`;
 	});
 	const report = await going;
@@ -999,7 +1103,12 @@ test("a Kaneo that goes on working is read as it was at one moment", async () =>
 }, 60_000);
 
 test("no row of one org ends up in another", async () => {
-	const { target, run } = await databases();
+	const { source, target, run } = await databases();
+	await source`INSERT INTO organization (id, name, slug, created_at) VALUES ('beta', 'Third', 'third', now())`;
+	await expect(run({ org: "beta" })).rejects.toThrow(
+		"--org beta fits two organizations: Third (third, beta) and Beta (beta, kb)",
+	);
+	await source`DELETE FROM organization WHERE id = 'beta'`;
 	await run({ org: "beta" });
 	const beta = await dump(target);
 	expect(beta.board.map(({ id }) => id)).toEqual(["b1"]);
@@ -1134,7 +1243,7 @@ test("the tracker's API lists an imported org and goes on from it", async () => 
 
 test("the import waits for a write of the tracker's API, and not in a ring", async () => {
 	const { target, run } = await databases();
-	await target`INSERT INTO org_event_counter (org) VALUES ('org-a')`;
+	await run();
 	let going: Promise<Report> | undefined;
 	let done = false;
 	await target.begin(async (tx) => {
@@ -1146,6 +1255,8 @@ test("the import waits for a write of the tracker's API, and not in a ring", asy
 			[{ waits }] =
 				await tx`SELECT count(*)::int AS waits FROM pg_locks WHERE NOT granted`;
 		expect(done).toBe(false);
+		// It holds nothing yet that this write may still need.
+		await tx`SELECT 1 FROM ticket WHERE id = 'a1-1' FOR UPDATE NOWAIT`;
 	});
 	expect((await going)?.orgs[0].error).toBeUndefined();
 }, 60_000);

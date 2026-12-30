@@ -40,30 +40,34 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      `kaneo:<their Kaneo id>`, and `kaneo:unknown` stands where Kaneo itself does
      not say who it was.
    - **Kaneo is only read**, in one read-only transaction at one snapshot.
-   - **One org is one transaction**: all of it or nothing.
-   - **Idempotent: replaced until somebody works in the org.** An org is imported
-     whole, or not at all. A later run takes out what the earlier one brought and
-     imports afresh, in the same transaction. Once the org has an event of the
+   - **A run is all or nothing**: one transaction for all orgs of the run. If one of
+     them may not be replaced, or fails, nothing is written. `--org` imports one alone.
+   - **Idempotent: replaced until somebody works in the org.** A later run takes out
+     what the earlier one brought and imports afresh. Once an org has an event of the
      tracker's API it is refused, with the date of the first one; there is no
      merging. It is refused as well if it has a row that no import brought
      (`import_source` holds the Kaneo row's id, of a label its name), or if
      `identity_import`, which holds the Kaneo org of each org here, names another.
+     An import never changes an org that it does not import: a ticket that moved in
+     Kaneo and is still in such an org is left out and listed.
    - **Nobody sees more than in Kaneo.** A board or project that the organization
      does not see there (`org_privilege` is `none`, or empty while the
      organization's default is `none`) is left out with all that hangs on it, until
      Stellarc has permissions per board. Followers and grants are only those of the
      org's members. Projects also need `project:read` in Kaneo, which a custom role
      may lack: whoever builds the API for projects must settle this.
-   - **One write of an org at a time**: it waits for the tracker's API and the API for
-     it, by the same lock. It writes no events, so open windows need a reload.
+   - **One import at a time.** Only then does it look at Kaneo, so a later run has
+     the later state. It and the writes of the tracker's API wait for each other, by
+     the same lock for each org. It writes no events, so open windows need a reload.
    - **Lossless for what we model**, explicit about the rest: a summary counts
      every table and names every row that was left out or changed to fit, and every
      column without a place.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
-     Kaneo's last. Keys are in capitals, as Kaneo shows and compares them. Old keys and slugs (`board_key_alias`, `project_slug_alias`,
-     `organization_slug_alias`) have no table here yet: redirecting old addresses
-     needs one, filled from Kaneo before it is switched off.
+     Kaneo's last. Two boards that would have one key and one number stop the run. Keys are in capitals, as Kaneo shows and compares them. Old keys
+     and slugs (`board_key_alias`, `project_slug_alias`, `organization_slug_alias`)
+     have no table here yet: redirecting old addresses needs one, filled from Kaneo
+     before it is switched off.
    - **Proved** by `tests/bun/import-kaneo.test.ts` on a database made with Kaneo's
      own migrations; negative control: dropping the `task_relation` step turns the
      relation-count assertion red.

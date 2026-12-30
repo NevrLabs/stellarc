@@ -9,13 +9,12 @@ import { STELLARC_DOMAIN_TABLES } from "../../../packages/domain/src/stellarc";
  * and what hangs on them. Orgs and people are Stellarc Auth's and are imported
  * there first; its answer says who is who here.
  *
- * An org is imported whole, or not at all: a later run replaces what an earlier
- * one brought, until somebody works in the org. `import_source` holds the Kaneo
- * row's id, and one row of `identity_import` which Kaneo org an org came from.
+ * A run is all or nothing: one transaction for all its orgs. It replaces what an
+ * earlier one brought, until somebody works in one of them. `import_source` holds
+ * the Kaneo row's id, and one row of `identity_import` which Kaneo org an org
+ * came from.
  *
- * ponytail: an org's rows are held in memory. Two imports at once that find
- * tickets moved both ways between two orgs may stop one of them (a deadlock,
- * which PostgreSQL ends): run it again.
+ * ponytail: an org's rows are held in memory, and one import runs at a time.
  */
 
 type Tx = TransactionSql;
@@ -45,7 +44,7 @@ export type Report = {
 		lines: Line[];
 		/** People who are not on the map, and how often they are named. */
 		strangers: Record<string, number>;
-		/** Why nothing of this org came across. */
+		/** Why nothing of this run came across. */
 		error?: string;
 	}[];
 	/** Orgs that are not on the map. */
@@ -182,6 +181,9 @@ const COLOR = new Map(
 	}),
 );
 const fitsAddress = Schema.is(Id);
+/** What only links two things. Kaneo may have a link twice, and here it is once. */
+const LINKS =
+	"ticket_relation ticket_label project_board subscriber grant".split(" ");
 /** The statuses that Kaneo has without a column, in its order. */
 const NO_COLUMN = ["triage", "planned", "canceled", "duplicate"];
 
@@ -193,6 +195,7 @@ const ONE_LABEL = "one label here stands for all of its name";
 const NO_NAME = "had no name: it is called Untitled";
 const NO_TICKET = "its ticket did not come across";
 const NO_BOARD = "its board did not come across";
+const EARLY = "a date may be a day early, if it was picked in UTC+13 or +14";
 const HIDDEN =
 	"hidden from the organization in Kaneo: open it there and run again, or wait until Stellarc has permissions per board";
 
@@ -291,7 +294,11 @@ function fitNames(line: Line, rows: Row[]) {
 		let name = row.name;
 		for (let n = 2; taken.has(place(name)); n++) name = `${row.name} (${n})`;
 		if (name !== row.name)
-			note(line, "had a name that is taken: a number was added", name);
+			note(
+				line,
+				"had a name that is taken: a number was added",
+				`${name} (${row.import_source})`,
+			);
 		row.name = name;
 		taken.add(place(name));
 	}
@@ -327,7 +334,7 @@ async function bring(to: Tx, line: Line, rows: Row[]) {
 		const made = await to.unsafe(
 			`INSERT INTO ${table} (${columns}) SELECT ${columns}
 			FROM jsonb_populate_recordset(NULL::${table}, $1::text::jsonb)
-			ON CONFLICT DO NOTHING RETURNING import_source`,
+			${LINKS.includes(line.to) ? "ON CONFLICT DO NOTHING" : ""} RETURNING import_source`,
 			[JSON.stringify(part)],
 		);
 		const sources = new Set(made.map((row) => row.import_source));
@@ -339,52 +346,51 @@ async function bring(to: Tx, line: Line, rows: Row[]) {
 	return here;
 }
 
-/** Takes the lock that every write of the tracker's API takes first, and answers
- * since when people work in the org: each of those writes has an event, which
+const REPLACED = [...STELLARC_DOMAIN_TABLES, "ticket_number"];
+
+/** Why the org may not be replaced, if so. Holds it from then on, by the lock that
+ * every write of the tracker's API takes first: each of those has an event, which
  * nobody may delete, and an import has none. */
-async function lock(to: Tx, org: string): Promise<string | undefined> {
+async function refusal(to: Tx, ext: string, org: string) {
+	const why: string[] = [];
 	await to`INSERT INTO org_event_counter (org) VALUES (${org}) ON CONFLICT DO NOTHING`;
 	await to`SELECT 1 FROM org_event_counter WHERE org = ${org} FOR UPDATE`;
-	const [first] = await to`SELECT created_at::date::text AS day FROM event
+	const [event] = await to`SELECT created_at::date::text AS day FROM event
 		WHERE org = ${org} AND starts_with(plugin_type, 'tracker:')
 		ORDER BY seq LIMIT 1`;
-	return first?.day;
+	if (event) why.push(`people work in it since ${event.day}`);
+	// `digest` holds our org.
+	const bound = await to`SELECT source_pk, digest FROM identity_import
+		WHERE source_id = 'kaneo' AND table_name = 'organization'
+			AND (source_pk = ${ext} OR digest = ${org})`;
+	for (const { source_pk: from, digest } of bound)
+		if (from !== ext || digest !== org)
+			why.push(
+				`an earlier run brought Kaneo's ${from} into ${digest}: the map is not the one of that run`,
+			);
+	const brought = bound.some(({ digest }) => digest === org);
+	for (const table of REPLACED) {
+		if (brought && table === "ticket_number") continue;
+		const [own] = await to`SELECT 1 FROM ${to(table)} WHERE org_id = ${org}
+			${brought ? to`AND import_source IS NULL` : to``} LIMIT 1`;
+		if (own) why.push(`it has a ${table} that no import brought`);
+	}
+	return why.length ? why.join("; ") : undefined;
 }
 
-/** Takes out what an earlier run brought into the org, and refuses the org if
- * that could take more. */
+/** Takes out what an earlier run brought into the org. */
 async function clear(to: Tx, ext: string, org: string) {
-	const since = await lock(to, org);
-	if (since)
-		throw new Error(
-			`people work in it since ${since}, and an import replaces all of it. Rehearse on a copy of the database`,
-		);
-	// `digest` holds our org.
-	const [other] = await to`SELECT source_pk, digest FROM identity_import
-		WHERE source_id = 'kaneo' AND table_name = 'organization'
-			AND (source_pk = ${ext}) <> (digest = ${org})`;
-	if (other)
-		throw new Error(
-			`an earlier run brought Kaneo's ${other.source_pk} into ${other.digest}: the map is not the one of that run`,
-		);
-	const [first] = await to`INSERT INTO identity_import
-		VALUES ('kaneo', 'organization', ${ext}, ${org})
-		ON CONFLICT DO NOTHING RETURNING 1`;
-	const tables = [...STELLARC_DOMAIN_TABLES, "ticket_number"];
-	for (const table of tables) {
-		if (!first && table === "ticket_number") continue;
-		const [own] = await to`SELECT 1 FROM ${to(table)} WHERE org_id = ${org}
-			${first ? to`` : to`AND import_source IS NULL`} LIMIT 1`;
-		if (own) throw new Error(`it has a ${table} that no import brought`);
-	}
+	await to`INSERT INTO identity_import
+		VALUES ('kaneo', 'organization', ${ext}, ${org}) ON CONFLICT DO NOTHING`;
 	// A ticket holds its milestone and its status.
-	for (const table of ["ticket", ...tables])
+	for (const table of ["ticket", ...REPLACED])
 		await to`DELETE FROM ${to(table)} WHERE org_id = ${org}`;
 }
 
 /** Kaneo's date pickers store the midnight that begins the day where the person
  * is, so 6 November in Jakarta is the 5th at 17:00 UTC. The nearest midnight in
- * UTC is the day they chose; a time that no zone's midnight falls on is a time. */
+ * UTC is the day they chose, but for zones more than 12 hours ahead, which look
+ * like Hawaii and Samoa. A time that no zone's midnight falls on is a time. */
 function dayOf(line: Line, ref: string, at: string | null) {
 	if (!at) return null;
 	const ms = Date.parse(`${at.slice(0, 23)}Z`);
@@ -394,6 +400,8 @@ function dayOf(line: Line, ref: string, at: string | null) {
 	}
 	const exact = ms % (15 * 60_000) === 0;
 	if (!exact) note(line, "a date had a time of day: only the day is kept", ref);
+	else if ([10, 11].includes(new Date(ms).getUTCHours()))
+		note(line, EARLY, ref);
 	return new Date(exact ? ms + 12 * 3_600_000 : ms).toISOString().slice(0, 10);
 }
 
@@ -524,19 +532,18 @@ async function importOrg(
 	const { rows: allColumns, line: columnLine } = await load("column", "status");
 	const columns = under(columnLine, allColumns, boards, "board_id", NO_BOARD);
 	/** Kaneo shows a ticket where its status says, and not where its column does. */
-	const statusOf = (ticket: Row) => {
+	const statusOf = (ticket: Row): { id: string; odd?: string } => {
 		const own = allColumns.filter((row) => row.board_id === ticket.board_id);
 		const at = own.find((row) => row.id === ticket.column_id);
-		const named =
-			at?.slug === ticket.status
-				? at
-				: own.find((row) => row.slug === ticket.status);
-		const without = `${ticket.board_id}:${ticket.status}`;
+		if (at && at.slug === ticket.status) return { id: at.id };
+		const named = own.find((row) => row.slug === ticket.status);
+		if (at && !named && !NO_COLUMN.includes(ticket.status))
+			return { id: at.id, odd: "its status is not known: it is in its column" };
 		return {
-			id:
-				named?.id ??
-				(NO_COLUMN.includes(ticket.status) ? without : (at?.id ?? without)),
-			disagrees: at && at !== named,
+			id: named?.id ?? `${ticket.board_id}:${ticket.status}`,
+			odd:
+				at &&
+				"its column is not that of its status: it is where Kaneo shows it",
 		};
 	};
 	// Planned, Triage, Canceled and Duplicate are in no table of Kaneo's.
@@ -623,12 +630,25 @@ async function importOrg(
 	const taskLine = start("task", "ticket", task.rows, task.noHome);
 	const ticketRows: Row[] = [];
 	const highest = new Map<string, number>();
+	// One that was moved in Kaneo since an earlier run may still be in the old org
+	// here, if this run does not import that one too.
+	const elsewhere = new Map<string, string>(
+		(
+			await to`SELECT import_source, org_id FROM ticket WHERE org_id <> ${org}
+				AND import_source = ANY(${task.rows.map((row) => row.id)})`
+		).map((row) => [row.import_source, row.org_id]),
+	);
+	// Two boards may have one key here. Then they share its numbers, and no ticket
+	// may have that of another.
+	const holders = new Map<string, Row>();
+	const twice = new Map<string, number[]>();
 	for (const row of task.rows) {
 		highest.set(
 			row.board_id,
 			Math.max(highest.get(row.board_id) ?? 0, row.number ?? 0),
 		);
-		const key = keyOf(allBoards.find((one) => one.id === row.board_id) as Row);
+		const board = allBoards.find((one) => one.id === row.board_id) as Row;
+		const key = keyOf(board);
 		const ref = `${key}-${row.number}`;
 		if (row.deleted_at) {
 			leave(taskLine, "is in Kaneo's trash", ref);
@@ -642,13 +662,25 @@ async function importOrg(
 			leave(taskLine, NO_BOARD, ref);
 			continue;
 		}
-		const status = statusOf(row);
-		if (status.disagrees)
-			note(
+		const old = elsewhere.get(row.id);
+		if (old) {
+			leave(
 				taskLine,
-				"its column is not that of its status: it is where Kaneo shows it",
-				`${ref} (${row.status})`,
+				`was moved here in Kaneo, and is still in ${old} here, which this run does not import: run without --org and with that org on the map, or, if people work there, move it by hand`,
+				ref,
 			);
+			continue;
+		}
+		const holder = holders.get(ref);
+		if (holder) {
+			const pair = [holder, board]
+				.map(({ id, name, slug }) => `${name} (${id}, key "${slug}")`)
+				.join(" and ");
+			twice.set(pair, [...(twice.get(pair) ?? []), row.number]);
+		}
+		holders.set(ref, holder ?? board);
+		const status = statusOf(row);
+		if (status.odd) note(taskLine, status.odd, `${ref} (${row.status})`);
 		const due = dayOf(taskLine, ref, row.due_date);
 		const begin = dayOf(taskLine, ref, row.start_date);
 		const wrongWay = begin && due && begin > due;
@@ -685,32 +717,16 @@ async function importOrg(
 			archived_at: row.archived_at,
 		});
 	}
-	// One that was moved to another org in Kaneo since an earlier run is still in
-	// the old one here, which may come after this one or not at all.
-	const sources = ticketRows.map((row) => row.id);
-	const kept = new Map<string, string>();
-	for (const { org_id: old } of await to`SELECT DISTINCT org_id FROM ticket
-		WHERE org_id <> ${org} AND import_source = ANY(${sources})`) {
-		const theirs = to`FROM ticket WHERE org_id = ${old} AND import_source = ANY(${sources})`;
-		if (await lock(to, old))
-			for (const row of await to`SELECT import_source ${theirs}`)
-				kept.set(row.import_source, old);
-		else await to`DELETE ${theirs}`;
-	}
-	const tickets = await bring(
-		to,
-		taskLine,
-		ticketRows.filter((row) => {
-			const old = kept.get(row.id);
-			if (old)
-				leave(
-					taskLine,
-					`was moved here in Kaneo, but people work in ${old} here, which still has it`,
-					`${row.key}-${row.number}`,
-				);
-			return !old;
-		}),
-	);
+	if (twice.size)
+		throw new Error(
+			[...twice]
+				.map(
+					([pair, numbers]) =>
+						`the boards ${pair} have one key here, and both have a ticket ${numbers.join(", ")}: give one another key in Kaneo`,
+				)
+				.join("; "),
+		);
+	const tickets = await bring(to, taskLine, ticketRows);
 	// Kaneo gives no number twice, also not that of a deleted ticket. Its counter
 	// may be behind the numbers there are (its `claim-task-numbers.ts`).
 	for (const row of allBoards) {
@@ -771,6 +787,19 @@ async function importOrg(
 		const better = !one || (one.task_id && !row.task_id);
 		if (better) byName.set(row.name, row);
 		if (one) leave(labelLine, ONE_LABEL, better ? one.id : row.id);
+	}
+	for (const row of allLabels) {
+		const one = byName.get(row.name);
+		if (
+			one &&
+			(!row.task_id || tickets.has(row.task_id)) &&
+			colorOf(row.color) !== colorOf(one.color)
+		)
+			note(
+				labelLine,
+				"had another colour than the label that stands for its name",
+				`${row.name} (${row.id}, ${row.color})`,
+			);
 	}
 	const labels = await bring(
 		to,
@@ -837,7 +866,13 @@ async function importOrg(
 	);
 
 	const spoken = activity.rows.filter((row) => row.type === "comment");
-	const commentLine = start("activity (comments)", "comment", spoken);
+	const more = spoken.filter((row) => Object.keys(row.event_data ?? {}).length);
+	const commentLine = start(
+		"activity (comments)",
+		"comment",
+		spoken,
+		more.length ? { event_data: more.length } : {},
+	);
 	const commentRows: Row[] = [];
 	for (const row of under(commentLine, spoken, tickets, "task_id", NO_TICKET)) {
 		if (!row.content) {
@@ -992,12 +1027,8 @@ async function importOrg(
 	return { lines, strangers };
 }
 
-/** Takes the transaction back, and has the answer. */
-class Undone extends Error {
-	constructor(readonly answer: Awaited<ReturnType<typeof importOrg>>) {
-		super("undone");
-	}
-}
+/** Takes a run back. */
+class Undone extends Error {}
 
 /** What an error may say. That of a connection names the server, and PostgreSQL's
  * detail of a broken CHECK is the whole row. */
@@ -1009,8 +1040,8 @@ export function said(error: any): string {
 	return `${error?.message ?? error}${detail}`;
 }
 
-/** Imports every org of `source` that is on the map, each in a transaction of its
- * own, or only `org` (its id or slug in Kaneo). */
+/** Imports every org of `source` that is on the map, or only `org` (its id or slug
+ * in Kaneo), in one transaction: all of them, or nothing. */
 export async function importKaneo(input: {
 	source: Sql;
 	target: Sql;
@@ -1020,70 +1051,89 @@ export async function importKaneo(input: {
 }): Promise<Report> {
 	const { source, target, map, dryRun = false } = input;
 	const report: Report = { dryRun, orgs: [], missing: [], tables: [] };
-	// Everything of Kaneo's is read here: one moment of it, and nothing written.
-	await source
-		.begin("isolation level repeatable read read only", async (from) => {
-			const catalog: Catalog = new Map();
-			for (const row of await from`
-				SELECT c.table_name, c.column_name, c.data_type, c.column_default
-				FROM information_schema.columns c JOIN information_schema.tables t
-					USING (table_schema, table_name)
-				WHERE table_schema = current_schema() AND t.table_type = 'BASE TABLE'
-				ORDER BY c.table_name, c.ordinal_position`) {
-				const columns = catalog.get(row.table_name) ?? new Map();
-				catalog.set(row.table_name, columns);
-				columns.set(row.column_name, {
-					type: row.data_type,
-					standard: row.column_default ?? "NULL",
-				});
-			}
-			const found = await from`SELECT o.id, o.name, o.slug,
-				(SELECT count(*)::int FROM board WHERE organization_id = o.id) AS boards,
-				(SELECT count(*)::int FROM task JOIN board ON board.id = task.board_id
-					WHERE organization_id = o.id) AS tickets
-				FROM organization o ORDER BY o.id`;
-			const orgs = found.filter(
-				({ id, slug }) => !input.org || id === input.org || slug === input.org,
+	/** Everything of Kaneo's is read here: one moment of it, and nothing written. */
+	const all = async (from: Tx, to: Tx) => {
+		const catalog: Catalog = new Map();
+		for (const row of await from`
+			SELECT c.table_name, c.column_name, c.data_type, c.column_default
+			FROM information_schema.columns c JOIN information_schema.tables t
+				USING (table_schema, table_name)
+			WHERE table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+			ORDER BY c.table_name, c.ordinal_position`) {
+			const columns = catalog.get(row.table_name) ?? new Map();
+			catalog.set(row.table_name, columns);
+			columns.set(row.column_name, {
+				type: row.data_type,
+				standard: row.column_default ?? "NULL",
+			});
+		}
+		const orgs = await from`SELECT o.id, o.name, o.slug,
+			(SELECT count(*)::int FROM board WHERE organization_id = o.id) AS boards,
+			(SELECT count(*)::int FROM task JOIN board ON board.id = task.board_id
+				WHERE organization_id = o.id) AS tickets
+			FROM organization o
+			${input.org ? from`WHERE ${input.org} IN (o.id, o.slug)` : from``} ORDER BY o.id`;
+		if (input.org && orgs.length !== 1)
+			throw new Error(
+				orgs.length
+					? `--org ${input.org} fits two organizations: ${orgs.map((one) => `${one.name} (${one.slug}, ${one.id})`).join(" and ")}`
+					: `Kaneo has no organization ${input.org}`,
 			);
-			if (input.org && !orgs.length)
-				throw new Error(`Kaneo has no organization ${input.org}`);
-
-			for (const table of catalog.keys()) {
-				if (SOURCES[table]) continue;
-				const [{ rows }] = await from.unsafe(
-					`SELECT count(*)::int AS rows FROM ${quoted(table)}`,
+		for (const table of catalog.keys()) {
+			if (SOURCES[table]) continue;
+			const [{ rows }] = await from.unsafe(
+				`SELECT count(*)::int AS rows FROM ${quoted(table)}`,
+			);
+			const reason =
+				NOT_IMPORTED.get(table) ?? "this import does not know the table";
+			report.tables.push({ table, rows, reason });
+		}
+		for (const { id: ext, name, slug, boards, tickets } of orgs) {
+			const id = map.orgs.get(ext);
+			if (!id) {
+				report.missing.push({ ext, name, slug, boards, tickets });
+				continue;
+			}
+			const error = await refusal(to, ext, id);
+			report.orgs.push({
+				ext,
+				name,
+				slug,
+				id,
+				lines: [],
+				strangers: {},
+				error,
+			});
+		}
+		if (report.orgs.some(({ error }) => error)) throw new Undone();
+		// All of them first: a ticket may have moved from one to another.
+		for (const { ext, id } of report.orgs) await clear(to, ext, id);
+		for (const org of report.orgs)
+			try {
+				// PostgreSQL keeps its plan for checking a reference. The one from a
+				// small org reads all tickets for every activity of a large one.
+				await to`DISCARD PLANS`;
+				Object.assign(
+					org,
+					await importOrg(from, to, catalog, org.ext, org.id, map.users),
 				);
-				const reason =
-					NOT_IMPORTED.get(table) ?? "this import does not know the table";
-				report.tables.push({ table, rows, reason });
+			} catch (error) {
+				org.error = said(error);
+				throw new Undone();
 			}
-			for (const { id: ext, name, slug, boards, tickets } of orgs) {
-				const id = map.orgs.get(ext);
-				if (!id) {
-					report.missing.push({ ext, name, slug, boards, tickets });
-					continue;
-				}
-				const answer = await target
-					.begin(async (to) => {
-						await to`SET LOCAL TimeZone = 'UTC'`;
-						// PostgreSQL keeps its plan for checking a reference. The one from a
-						// small org reads all tickets for every activity of a large one.
-						await to`DISCARD PLANS`;
-						await clear(to, ext, id);
-						const done = await importOrg(from, to, catalog, ext, id, map.users);
-						if (dryRun) throw new Undone(done);
-						return done;
-					})
-					.catch((error) => {
-						if (error instanceof Undone) return error.answer;
-						return { lines: [], strangers: {}, error: said(error) };
-					});
-				report.orgs.push({ ext, name, slug, id, ...answer });
-			}
+	};
+	await target
+		.begin(async (to) => {
+			// One import at a time, and the later one reads the later Kaneo.
+			await to`SELECT pg_advisory_xact_lock(7414030915)`;
+			await to`SET LOCAL TimeZone = 'UTC'`;
+			await source.begin("isolation level repeatable read read only", (from) =>
+				all(from, to),
+			);
+			if (dryRun) throw new Undone();
 		})
 		.catch((error) => {
-			// An org that could not be read has said so, and others may be in.
-			if (!report.orgs.some((org) => org.error)) throw error;
+			if (!(error instanceof Undone)) throw error;
 		});
 	return report;
 }
@@ -1106,12 +1156,14 @@ export function printed(report: Report) {
 				)
 				.join(""),
 		);
-	if (report.dryRun) out.push("DRY RUN: nothing was written.", "");
+	const failed = report.orgs.some(({ error }) => error);
+	if (failed) out.push("NOTHING WAS WRITTEN: a run is all or nothing.", "");
+	else if (report.dryRun) out.push("DRY RUN: nothing was written.", "");
 	for (const { ext, name, slug, id, lines, strangers, error } of report.orgs) {
 		out.push(`Organization ${name} (${slug}, ${ext}), here ${id}`);
-		if (error) {
+		if (failed) {
 			out.push(
-				`  NOT IMPORTED, and nothing of it was changed here: ${error}`,
+				`  ${error ?? "nothing against it, but not imported either"}`,
 				"",
 			);
 			continue;
@@ -1138,6 +1190,11 @@ export function printed(report: Report) {
 			);
 		out.push("");
 	}
+	if (failed)
+		out.push(
+			"An import replaces all of an org: where people work, rehearse on a copy of the database. --org <id or slug> imports one of the others alone.",
+			"",
+		);
 	for (const { ext, name, slug, boards, tickets } of report.missing)
 		out.push(
 			`Organization ${name} (${slug}, ${ext}) is not on the map: its ${boards} boards and ${tickets} tickets were NOT imported.`,
