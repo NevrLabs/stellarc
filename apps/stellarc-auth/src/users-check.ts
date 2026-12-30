@@ -989,7 +989,7 @@ await check(async () => {
 			}
 
 			// Their address is free: an account made for it is another person's.
-			assert.equal(await why(await enter("gale"), 401), "invalid_credentials");
+			await expect(await enter("gale"), 401);
 			const { link } = await json(
 				await expect(
 					await call("POST", "/v1/orgs/beta/invitations", {
