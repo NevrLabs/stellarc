@@ -17,6 +17,7 @@ import { areas } from "./areas";
 import { LIMITS, openDatabase, run, type Sql, transaction } from "./db";
 import { assertInstance, checkOrigin, signingInstance } from "./instance";
 import { assertNoOverrides, MAX_TOKEN, stellarcIssuer } from "./issuer";
+import { assertExpiries, jobRunner, jobsOf } from "./jobs";
 import { assertSigns } from "./keys";
 import { smtp } from "./mail";
 import { assertMigrated } from "./migrations";
@@ -70,6 +71,8 @@ export async function assertAuthRuntimeDatabase(sql: Sql, newer = false) {
 		throw new Error("Unsafe stellarc-auth runtime database privileges");
 	await transaction(sql, assertRights(sql, String(role.name), newer));
 	for (const area of areas) await area.assertReady?.(sql);
+	// A later build answers for its own columns.
+	if (!newer) await assertExpiries(sql, areas);
 }
 
 const required = (env: Record<string, string | undefined>, key: string) => {
@@ -238,6 +241,7 @@ export async function stellarcAuthApp(
 	let apps: ReturnType<typeof authApps>;
 	let issuer: ReturnType<typeof stellarcIssuer>;
 	let routes: ReturnType<typeof routesOf>;
+	let jobs: ReturnType<typeof jobRunner>;
 	try {
 		await transaction(sql, assertNoStrangers(sql));
 		// Before the rights, or a missing table would be reported as a missing one.
@@ -287,6 +291,8 @@ export async function stellarcAuthApp(
 			userToken,
 			afterEligibilityRead,
 		});
+		// Last, because it has a timer.
+		jobs = jobRunner(sql, jobsOf(areas));
 	} catch (error) {
 		// Nothing runs any more, so this waits for no answer: a database that went
 		// silent never says goodbye.
@@ -700,11 +706,13 @@ export async function stellarcAuthApp(
 		auth: issuer.auth,
 		apps,
 		refusals: refused,
+		/** Runs every job once, for a host that has no timer of its own running (`jobs.ts`). */
+		jobs: jobs.runOnce,
 		/** Asked again, it is the same one. */
 		dispose() {
 			stopping = true;
 			stopped ??= (async () => {
-				await Promise.allSettled([...requests]);
+				await Promise.allSettled([...requests, jobs.stop()]);
 				await refused.close();
 				await close();
 				await pool.end();

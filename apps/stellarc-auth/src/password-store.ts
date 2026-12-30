@@ -9,11 +9,14 @@ const TOKEN_MINUTES = 15;
 /** What is kept of a password, and the only ways to change it, but for an import. */
 export const area: Area = {
 	restore: { auth_password_state: "keep", auth_password_token: "clear" },
+	expires: { auth_password_token: ["expires_at"] },
 	grants: {
 		// Whoever has none gets a row by `invitations.ts`'s right to add one.
 		account: 'UPDATE (password, "updatedAt")',
 		auth_password_state: "SELECT, INSERT, UPDATE",
-		auth_password_token: "SELECT, INSERT, DELETE",
+		// Never changed: without a right to change something no row can be locked, and whoever
+		// deletes the expired ones passes by what is locked.
+		auth_password_token: "SELECT, INSERT, UPDATE (created_at), DELETE",
 	},
 	// Nothing of these outlives the person, and a page is one row.
 	async assertReady(sql) {

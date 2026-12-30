@@ -7,6 +7,9 @@ import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import signIns from "../migrations/audit-sign-ins.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
+import expiryIndexes from "../migrations/expiry-indexes.sql" with {
+	type: "text",
+};
 import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
 import instanceSeal from "../migrations/instance-seal.sql" with {
@@ -71,6 +74,8 @@ export const steps: readonly Step[] = [
 	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 	// An older build can't check a hash in the new format, which whoever signs in gets.
 	{ id: "passwords", old_code_ok: false, sql: passwords },
+	// An older build deletes nothing by them, and compares the rights with this one's.
+	{ id: "expiry-indexes", old_code_ok: true, sql: expiryIndexes },
 ];
 
 const checksum = (step: Step) =>
