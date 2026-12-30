@@ -5,7 +5,6 @@ import {
 	json,
 	Refused,
 	requirePlatformOwner,
-	roles,
 	type Who,
 } from "./area";
 import { audit } from "./audit";
@@ -13,6 +12,7 @@ import { managed, SNAPSHOT, type Sql } from "./db";
 import { ownerWithLocks } from "./orgs";
 import { hashPassword } from "./password-rule";
 import { credentialOf, setPassword } from "./password-store";
+import { ownsIt } from "./platform";
 import type { Secrets } from "./secrets";
 import { endSessions } from "./sessions";
 import { settings } from "./settings";
@@ -67,17 +67,18 @@ const personOf = Effect.fnUntraced(function* (sql: Sql, user: string) {
 	return person;
 });
 
+/** All that is counted of somebody's tries. */
+export const triesOf = (
+	secrets: Pick<Secrets, "stableKey">,
+	{ id, email }: { id: string; email: string },
+) => [`email:${emailTag(secrets, email)}`, `user:${id}`];
+
 /** For platform owners alone: somebody's password is for all of their orgs. */
 const passwordAdmin = (
 	sql: Sql,
 	secrets: Pick<Secrets, "stableKey">,
 	passwords: ReturnType<typeof passwordTries>,
 ) => {
-	/** All that is counted of somebody's tries. */
-	const triesOf = ({ id, email }: { id: string; email: string }) => [
-		`email:${emailTag(secrets, email)}`,
-		`user:${id}`,
-	];
 	return {
 		/** Nobody chooses it, and it is said here and never again. It opens nothing but the
 		 * page that asks for another. */
@@ -93,10 +94,7 @@ const passwordAdmin = (
 					if (user === owner) throw new Refused(400, "use_change_password");
 					const person = yield* personOf(sql, user);
 					// Else any of them could become any other. The platform's lock is held.
-					const [theirs] = yield* sql<{ role: string }>`
-						SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
-						WHERE m."userId" = ${user}`;
-					if (roles(theirs?.role).includes("owner"))
+					if (yield* ownsIt(sql, user))
 						throw new Refused(403, "protected_user");
 					// Also when the ban has ended, as at sign-in.
 					if (person.banned) throw new Refused(409, "user_banned");
@@ -110,7 +108,7 @@ const passwordAdmin = (
 					const until = yield* setPassword(sql, user, hash, {
 						temporary: temporary_password_seconds,
 					});
-					yield* forgetTries(sql, triesOf(person));
+					yield* forgetTries(sql, triesOf(secrets, person));
 					const actor = `user:${owner}`;
 					const { sessions, renewals } = yield* endSessions(sql, user, {
 						actor,
@@ -136,7 +134,8 @@ const passwordAdmin = (
 				Effect.gen(function* () {
 					const owner = yield* ownerWithLocks(sql, who);
 					const person = yield* personOf(sql, user);
-					const unlocked = (yield* forgetTries(sql, triesOf(person))) > 0;
+					const unlocked =
+						(yield* forgetTries(sql, triesOf(secrets, person))) > 0;
 					if (unlocked)
 						yield* audit(
 							sql,

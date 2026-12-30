@@ -37,10 +37,11 @@ export const area: Area = {
 		'"oauthRefreshToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"oauthAccessToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"user"': "SELECT",
-		account: "SELECT",
+		// Deleted with whoever is deleted (`users.ts`), as a consent is.
+		account: "SELECT, DELETE",
 		organization: "SELECT",
 		member: "SELECT",
-		'"oauthConsent"': "SELECT",
+		'"oauthConsent"': "SELECT, DELETE",
 	},
 	events: {
 		"token.deny": { says: "An app was refused a token", to: "platform" },

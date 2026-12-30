@@ -79,6 +79,8 @@ const withoutBody = [
 	"POST /v1/orgs/:org/leave",
 	"POST /v1/users/:user/temporary-password",
 	"POST /v1/users/:user/unlock",
+	"POST /v1/users/:user/reactivate",
+	"POST /v1/users/:user/delete",
 ];
 /** A request to each route by which a person changes something, that does change
  * it. A new one is missing here, and that fails the check. */
@@ -114,7 +116,16 @@ const changes: Record<
 	"POST /v1/users/:user/sessions/end": { body: { reason: "a lost laptop" } },
 	"POST /v1/users/:user/temporary-password": {},
 	"POST /v1/users/:user/unlock": {},
+	"POST /v1/users/:user/deactivate": { body: { reason: "a lost laptop" } },
+	"POST /v1/users/:user/reactivate": {},
+	"POST /v1/users/:user/delete": { names: { user: "leaver" } },
 };
+/** Changes to somebody who is deactivated. Everything else is asked about somebody who
+ * isn't. */
+const toDeactivated = [
+	"POST /v1/users/:user/reactivate",
+	"POST /v1/users/:user/delete",
+];
 /** Where a platform owner asks for it, when not in acme: they give a first owner
  * only to an org that has none. */
 const ownersOrg: Record<string, string> = {
@@ -202,6 +213,14 @@ await check(async () => {
 	});
 	await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-carol', 'acme', 'carol', 'owner', now())`;
 	const carolCookie = await cookie("carol");
+	await create(bootstrap, "user", {
+		id: "leaver",
+		name: "Leaver",
+		email: "leaver@identity.invalid",
+		emailVerified: true,
+		createdAt: new Date(),
+		updatedAt: new Date(),
+	});
 	const bearer = { authorization: `Bearer ${gatewayToken}` };
 
 	const people = routes.filter(({ caller }) => caller === "person");
@@ -510,6 +529,10 @@ await check(async () => {
 	const change = async (route: Route, org = there.org) => {
 		const { names = {}, body = route.method === "GET" ? undefined : {} } =
 			changes[nameOf(route)] ?? {};
+		if (route.path.startsWith("/v1/users/:user/"))
+			await owner`
+				UPDATE "user" SET banned = ${toDeactivated.includes(nameOf(route))}
+				WHERE id = ${names.user ?? there.user}`;
 		let made = "";
 		if (nameOf(route) === "POST /v1/orgs/:org/agents/:agent/disable")
 			made = (

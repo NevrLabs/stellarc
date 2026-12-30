@@ -60,6 +60,10 @@ const standing = Effect.fnUntraced(function* (
 		({ role }) => roles(role).includes(OWNER),
 	).length;
 	const held = person && person.role !== null ? roles(person.role) : undefined;
+	// An owner who is banned is locked out, and this is their way back. Anybody else who is
+	// was deactivated by an owner, who took the role from them first if they had it.
+	if (person?.banned && !held?.includes(OWNER))
+		throw new Refused(409, "user_deactivated");
 	return {
 		person: person && { id: person.id },
 		held,

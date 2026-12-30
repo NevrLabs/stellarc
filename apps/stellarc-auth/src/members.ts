@@ -12,7 +12,7 @@ import {
 	type Who,
 } from "./area";
 import { audit } from "./audit";
-import { known, page } from "./conventions";
+import { known, matches, page, searched } from "./conventions";
 import { assertIndex, managed, SNAPSHOT, type Sql } from "./db";
 import { actingMember } from "./orgs";
 import { undefinedRoles } from "./roles";
@@ -187,7 +187,8 @@ const requireMember = (held?: readonly string[]) => {
 	return held;
 };
 
-const names = (role: string) =>
+/** The names in a `member.role`, each once, sorted. */
+export const names = (role: string) =>
 	[...new Set(roles(role))].filter((name) => name !== "").sort();
 
 /** Whether an org has an owner who can sign in, beside this person. */
@@ -234,7 +235,7 @@ const memberOf = Effect.fnUntraced(function* (
 
 /** Names for an audit row. One that no role may have is typed text: it is
  * counted, not written. */
-function written(field: string, list: readonly string[]) {
+export function written(field: string, list: readonly string[]) {
 	const keys = list.filter((name) => ROLE.test(name));
 	const others = list.length - keys.length;
 	return { [field]: keys, ...(others ? { [`${field}_unnamed`]: others } : {}) };
@@ -245,13 +246,14 @@ const drop = (sql: Sql, org: string, user: string) =>
 
 export const memberStore = (sql: Sql) => ({
 	/** For the org's owners and admins, and platform owners. One page of its
-	 * members, by user id. */
+	 * members, or of those that `q` finds, by user id. */
 	listMembers: (who: Who, org: string, query: URLSearchParams) =>
 		managed(
 			sql,
 			Effect.gen(function* () {
 				yield* requireOrgReader(sql, who, org);
-				const { after, rows, cut } = page(query);
+				const { after, rows, cut, asked } = page(query, ["q"]);
+				const q = searched(asked.q);
 				yield* existingOrg(sql, org);
 				const found = yield* sql<{
 					user: string;
@@ -265,6 +267,7 @@ export const memberStore = (sql: Sql) => ({
 					SELECT u.id AS "user", u.name, u.email, m.role, u.banned, u."banExpires", m."createdAt" AS since
 					FROM member m JOIN "user" u ON u.id = m."userId"
 					WHERE m."organizationId" = ${org} AND m."userId" COLLATE "C" > ${after}
+						AND ${matches(sql, q)}
 					ORDER BY m."userId" COLLATE "C" LIMIT ${rows}`;
 				const { shown, next } = cut(found, ({ user }) => user);
 				return {
@@ -274,6 +277,8 @@ export const memberStore = (sql: Sql) => ({
 						email,
 						roles: names(row.role),
 						banned: isBanned(row),
+						/** That they can't sign in, also when the ban has ended. Never why. */
+						state: row.banned ? "deactivated" : "active",
 						since,
 					})),
 					next,

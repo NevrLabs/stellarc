@@ -12,7 +12,8 @@ export const area: Area = {
 	grants: {
 		// Whoever has none gets a row by `invitations.ts`'s right to add one.
 		account: 'UPDATE (password, "updatedAt")',
-		auth_password_state: "SELECT, INSERT, UPDATE",
+		// Deleted with the person (`users.ts`).
+		auth_password_state: "SELECT, INSERT, UPDATE, DELETE",
 		auth_password_token: "SELECT, INSERT, DELETE",
 	},
 	// Nothing of these outlives the person, and a page is one row.

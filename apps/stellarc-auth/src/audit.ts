@@ -41,9 +41,10 @@ export const area: Area = {
 	},
 	grants: {
 		// Append-only, and the database chooses the number and the time. No right
-		// on `auth_audit_head`, which holds the newest of both, nor on
-		// `auth_audit_private`, which a trigger fills.
+		// on `auth_audit_head`, which holds the newest of both.
 		auth_audit: "SELECT, INSERT (actor, kind, subject, detail)",
+		// A trigger fills it. Whoever deletes a person says whose rows go, and reads none.
+		auth_audit_private: "SELECT (user_id), DELETE",
 	},
 	// pg_trigger.tgtype 7 = row (1) + before (2) + insert (4), no WHEN or column filter.
 	async assertReady(sql) {
