@@ -464,13 +464,13 @@ export const area: Area = {
 			answer: Response | Promise<Response>,
 			error: Refused,
 		) => {
-			answer = await answer;
+			const page = await answer;
 			const seconds = (error as { detail?: { retry_after?: unknown } }).detail
 				?.retry_after;
-			if (typeof seconds !== "number") return answer;
-			const headers = new Headers(answer.headers);
+			if (typeof seconds !== "number") return page;
+			const headers = new Headers(page.headers);
 			headers.set("retry-after", String(seconds));
-			return new Response(answer.body, { status: answer.status, headers });
+			return new Response(page.body, { status: page.status, headers });
 		};
 		return [
 			{
