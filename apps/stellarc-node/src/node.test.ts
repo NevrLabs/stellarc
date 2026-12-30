@@ -346,6 +346,19 @@ describe("which request an answer belongs to", () => {
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
+	test("a request that the plane can never take ends in an error", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestId }) => {
+				ids.push(requestId);
+				throw new PlaneError(500, "");
+			},
+			heartbeat: async () => nothing,
+		});
+		expect(told).not.toContain("yes");
+		expect(ids.length).toBe(5 * new Set(ids).size);
+	});
+
 	test("a cancel does not wait for a request that hangs", async () => {
 		let asked = false;
 		const { outcome, told } = await askTwice({
