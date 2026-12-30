@@ -177,6 +177,11 @@ type SigningIn = {
 	mustChange: boolean;
 };
 const signingInAs = new AsyncLocalStorage<SigningIn>();
+/** Test seam: runs after Better Auth wrote the session and before its last look. */
+export let beforeSettle: (() => Promise<void>) | undefined;
+export const setBeforeSettle = (seam: (() => Promise<void>) | undefined) => {
+	beforeSettle = seam;
+};
 /** How long the session being created lasts, or null when there is to be none: with a
  * password that has to be changed first. One whose time is over gets what a wrong one
  * does. Whoever signs in by other means is not asked. */
@@ -393,6 +398,8 @@ export const area: Area = {
 				if (answer.ok) {
 					if (!before?.hash || !chosen.token)
 						throw new Error("Signed in without a password");
+					// Test seam: the moment between the session and its last look.
+					await beforeSettle?.();
 					await settle(
 						sql,
 						{ ...before, hash: before.hash },

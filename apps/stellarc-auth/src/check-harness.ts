@@ -11,7 +11,7 @@ import { z } from "zod";
 import { authApps } from "./apps";
 import { Refused, type Who } from "./area";
 import { areas } from "./areas";
-import "./breach-fixture";
+import { standInArgs, standInEnv } from "./breach-fixture";
 import { managed, openDatabase, run, transaction } from "./db";
 import { assertInstance, signingInstance } from "./instance";
 import { stellarcIssuer } from "./issuer";
@@ -653,8 +653,20 @@ export async function ownerCommand(
 	stdin = "",
 ) {
 	const child = Bun.spawn(
-		[process.execPath, "--no-env-file", `${import.meta.dir}/${file}`, ...args],
-		{ env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" },
+		// Nobody here asks the real list of stolen passwords.
+		[
+			process.execPath,
+			"--no-env-file",
+			...standInArgs,
+			`${import.meta.dir}/${file}`,
+			...args,
+		],
+		{
+			env: { ...standInEnv, ...env },
+			stdin: new Blob([stdin]),
+			stdout: "pipe",
+			stderr: "pipe",
+		},
 	);
 	const [code, out, err] = await Promise.all([
 		child.exited,

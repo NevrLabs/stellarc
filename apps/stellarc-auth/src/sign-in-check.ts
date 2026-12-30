@@ -20,6 +20,7 @@ import {
 	origin,
 	owner,
 	pass,
+	passwordCookie,
 	rootEmail,
 	rootPassword,
 	rows,
@@ -33,7 +34,7 @@ import {
 	withKernel,
 } from "./check-harness";
 import { secretsOf } from "./secrets";
-import { emailTag } from "./sign-in";
+import { emailTag, setBeforeSettle } from "./sign-in";
 
 /** The statements that the runtime role sends while this runs, without their
  * values, as PostgreSQL itself writes them down. */
@@ -569,6 +570,42 @@ await check(async () => {
 						}),
 						403,
 					);
+		},
+	);
+	await scenario(
+		"a-sign-in-whose-session-is-written-over-a-restore-ends-at-once",
+		async () => {
+			// The seal is read again after the session was written and before the
+			// cookie goes out: a restore in between ends that session as one made on
+			// the backup, and is said as 503.
+			const [{ sealed_table }] =
+				await owner`SELECT sealed_table FROM auth_instance`;
+			const sessions = await owner`SELECT count(*)::int AS n FROM session`;
+			let once = true;
+			setBeforeSettle(async () => {
+				if (!once) return;
+				once = false;
+				await owner`UPDATE auth_instance SET sealed_table = 0`;
+			});
+			try {
+				await assert.rejects(
+					passwordCookie(gateway, rootEmail, rootPassword),
+					/503/,
+				);
+				assert.deepEqual(
+					await owner`SELECT count(*)::int AS n FROM session`,
+					sessions,
+				);
+				const ended =
+					await owner`SELECT detail->>'why' AS why FROM auth_audit WHERE kind = 'session.end'`;
+				assert.deepEqual(
+					ended.map((row) => row.why),
+					["restored"],
+				);
+			} finally {
+				setBeforeSettle(undefined);
+				await owner`UPDATE auth_instance SET sealed_table = ${sealed_table}`;
+			}
 		},
 	);
 	assert.deepEqual(failures, [], "browser sign-in cases");

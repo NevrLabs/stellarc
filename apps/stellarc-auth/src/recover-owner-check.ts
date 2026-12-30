@@ -31,6 +31,7 @@ import {
 	runtimeSql,
 	scenario,
 	secret,
+	secrets,
 	signedIn,
 	signIn,
 	sqlState,
@@ -42,6 +43,7 @@ import {
 import { openDatabase } from "./db";
 import { migrateAuth } from "./migrate";
 import { recoverOwner, showOwner } from "./recover-owner";
+import { emailTag } from "./sign-in";
 
 const newPassword = () => {
 	const password = randomBytes(18).toString("base64url");
@@ -333,9 +335,9 @@ await check(async () => {
 				assert.equal(early, "waiting", "the sign-in waits for the user's row");
 				release();
 				await recovery;
-				// This build lets that sign in once its wait is over: 09-3 ends it by
-				// reading the hash again. Here only the wait is proven.
-				await signingIn.catch(() => undefined);
+				// Once its wait is over the hash is read again: the recovery's password
+				// stands, and that sign-in is refused.
+				await assert.rejects(signingIn, /409/);
 			} finally {
 				release();
 				await recovery.catch(() => undefined);
@@ -369,7 +371,24 @@ await check(async () => {
 		assert.equal(made.created, true);
 		assert.equal(await rolesOf(made.user), "owner");
 		await passwordCookie(gateway, mail("new.person"), password);
+		// She has a page that asks for another password, and a lock from before:
+		// the recovery ends both, so none is carried over to its password.
+		const tag = `email:${emailTag(await secrets(), mail("alice"))}`;
+		await owner`INSERT INTO auth_password_token(token_hash, user_id, expires_at) VALUES ('a-page-for-alice', 'alice', now() + interval '1 day')`;
+		await owner`INSERT INTO auth_signin_throttle(subject, device, failures, window_start, streak, updated_at) VALUES (${tag}, '', 10, now(), 10, now())`;
 		const alice = await recover(mail("alice"));
+		assert.equal(
+			(
+				await owner`SELECT count(*)::int AS n FROM auth_password_token WHERE user_id = 'alice'`
+			)[0].n,
+			0,
+		);
+		assert.equal(
+			(
+				await owner`SELECT count(*)::int AS n FROM auth_signin_throttle WHERE subject = ${tag}`
+			)[0].n,
+			0,
+		);
 		assert.deepEqual([alice.created, alice.owner], [false, true]);
 		assert.equal(await rolesOf("alice"), "owner");
 		// Only there: what she is elsewhere stays.

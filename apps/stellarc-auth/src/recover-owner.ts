@@ -139,10 +139,18 @@ export async function recoverOwner({
 		email: meant.email,
 		password,
 	});
-	// The password typed here is a new one, whoever it is for: the rule holds.
-	await ownerPasswordRule(sql, owner.email, password);
 	await assertOwnerLogin(sql);
 	await assertMigrated(sql);
+	// Right database first, then the rule: a wrong one is said as that, not as
+	// a password the list refuses.
+	await transaction(
+		sql,
+		Effect.gen(function* () {
+			yield* assertMeant(sql, instance, origin);
+		}),
+	);
+	// The password typed here is a new one, whoever it is for: the rule holds.
+	await ownerPasswordRule(sql, owner.email, password);
 	return transaction(
 		sql,
 		Effect.gen(function* () {

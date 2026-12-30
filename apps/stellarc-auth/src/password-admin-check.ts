@@ -23,7 +23,6 @@ import {
 	owner,
 	rows,
 	scenario,
-	secret,
 	secrets,
 	signedIn,
 	signIn,
@@ -34,7 +33,6 @@ import {
 	withKernel,
 } from "./check-harness";
 import { hashPassword, verifyHash } from "./password-rule";
-import { secretsOf } from "./secrets";
 import { emailTag } from "./sign-in";
 
 const right = "correct horse battery";

@@ -103,6 +103,8 @@ export function stellarcIssuer(config: {
 	) => Promise<OrgPermissions[]>;
 	/** How long the session being created lasts, or null when there is to be none. Using it
 	 * never extends it. */
+	/** Test seam: runs where Better Auth writes the session of a sign-in. */
+	sessionCreating?: () => Promise<void>;
 	newSession?: (session: {
 		userId: string;
 		token: string;
@@ -150,6 +152,7 @@ export function stellarcIssuer(config: {
 			session: {
 				create: {
 					before: async (session) => {
+						await config.sessionCreating?.();
 						const seconds = config.newSession
 							? await config.newSession({
 									userId: session.userId,

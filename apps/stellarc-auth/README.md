@@ -919,8 +919,9 @@ limit (*App sessions*).
   has `by` (`admin`), `why` (`platform_owner`), how many sessions and renewals, and the apps.
 - **An import ends all of somebody's too**, when it brings a new password or closes the account
   (*Import*): `by` is `system` and `why` is `import`, without a reason. So does making them an owner
-  again (*A locked-out owner*), as `owner_recover`. After a restore everybody's go with their tables, and
-  `instance.restored` is the only row (*Backup and restore*).
+  again (*A locked-out owner*), as `owner_recover`; a sign-in that completed on a database restored meanwhile, as
+  `restored`. After a restore everybody's go with their tables, and `instance.restored` is the only row (*Backup
+  and restore*).
 - **So does another password** (*Passwords*), without a reason: `why` is `password_change`, where the browser that asks is kept,
   `password_temporary` or `password_new`. A sign-in with the old one that completes at that moment does not stay.
   Then `by` is `system`.
@@ -970,7 +971,7 @@ is no account page yet. A wrong current password is 403 `wrong_current_password`
 | 403 `platform_owner_required` | Before anything else, for an org's owner or admin too |
 | 400 `use_change_password` | For themselves |
 | 404 `unknown_user` | There is nobody with that id |
-| 403 `protected_user` | They are a platform owner: else any one of them could become any other. The way back for one is an owner's command, which is not built yet |
+| 403 `protected_user` | They are a platform owner: else any one of them could become any other. The way back for one is the owner's command `recover-owner` (*A locked-out owner*) |
 | 409 `user_banned` | Also when the ban has ended, as at sign-in |
 | 409 `external_sign_in` | The account only signs in elsewhere |
 
@@ -1657,17 +1658,16 @@ All in one transaction, for the person with that address, or a new one:
 - they are an `owner` of the platform's organization, and keep the other roles they hold there.
 
 It prints how many other owners there are and leaves them alone. It is recorded as `owner.recover`, with your name
-as you gave it, and the reason beside the row (*Audit trail*). A sign-in with the old password that completes in the
-same moment can stay (*Sessions*): look at the list once more if somebody else knew it.
+as you gave it, and the reason beside the row (*Audit trail*). A sign-in with the old password that was in flight
+at that moment is refused (409): the hash is read again before its cookie goes out (*Passwords*).
 
-**What it does not undo yet**, because it is not built: lost second factors (slice 10), a throttled sign-in (09-1; it
-is in memory, a restart ends it), a forced change of this password (09-4), password sign-in that was switched off
+**What it does not undo yet**, because it is not built: lost second factors (slice 10), password sign-in that was switched off
 (08-6), the record of a second owner's consent (25-2) and a mail to the other owners (25-4). Nothing erases a person yet
 (02-4); once something does, this command must not bring an erased one back.
 
 | Answer | When |
 |---|---|
-| `wrong_instance` | Another database than you meant. Nothing else of it was read |
+| `wrong_instance` | Another database than you meant. Of its settings nothing was read before this, and nothing written |
 | `owner_login_required` | The login does not own the tables, as the service's own |
 | `This database belongs to ...`, `database_restored` | As for a migration (*Running*) |
 | `platform_org_pinned` | `STELLARC_AUTH_PLATFORM_ORG` is not the platform's organization |
@@ -1786,7 +1786,7 @@ apps, a link that makes an account for a new person who is no org's first owner,
 passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
 outside sign-ins, passwords of another format than the two of *Passwords*, and a program that writes the file from Kaneo's or
 another provider's data. Also making a stolen copy of the database and its secret useless (a new version of the
-inner secret), token revocation and introspection endpoints, per-IP and cross-process limits on sign-in, and client-IP detection
+inner secret), token revocation and introspection endpoints, per-IP limits on sign-in, and client-IP detection
 behind a proxy.
 
 ## What the gateway needs (S2)

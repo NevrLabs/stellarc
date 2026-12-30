@@ -197,6 +197,7 @@ export async function stellarcAuthApp(
 		afterEligibilityRead,
 	}: {
 		plugins?: BetterAuthPlugin[];
+		/** Test seam: runs where Better Auth writes the session of a sign-in. */
 		/** Test seam: runs in decide() between eligibility and permissions. */
 		afterEligibilityRead?: () => Promise<void>;
 	} = {},

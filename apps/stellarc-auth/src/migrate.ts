@@ -272,17 +272,19 @@ export const makeOwner = Effect.fnUntraced(function* (
 	// Also when somebody else makes one just now.
 	if (!user) throw new Refused(409, "user_exists");
 	if (here) {
+		// The password's row first, as whoever signs in or changes a password takes
+		// them (lock rule 3): the other way round deadlocked with a sign-in of
+		// theirs that came in between. Through the one setter: a temporary
+		// password, a page token and a forced change from before are no more, and
+		// the next import takes this for what was changed here. Their tries are
+		// gone too: the lock they may have been under is not carried over.
+		yield* setPassword(sql, user, hash);
+		yield* forgetTries(sql, [`user:${user}`, here.tag]);
 		// Held to the end: a sign-in that read the old password waits here for
 		// the key its session row needs, so that `endSessions` after this sees
 		// that session, or the re-read of the hash after the sign-in (09-3) the
 		// new one. Without it one sign-in in four got through.
 		yield* sql`SELECT 1 FROM "user" WHERE id = ${user} FOR UPDATE`;
-		// Through the one setter: a temporary password, a page token and a forced
-		// change from before are no more, and the next import takes this for what
-		// was changed here. Their tries are gone too: the lock they may have been
-		// under is not carried over to the new password.
-		yield* setPassword(sql, user, hash);
-		yield* forgetTries(sql, [`user:${user}`, here.tag]);
 		// The address as sign-in looks for it: one stored with capitals could be
 		// made an owner, and never sign in.
 		yield* sql`
