@@ -108,6 +108,33 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
 - **Cancel:** an operator cancel flips the row. The node learns of it on the
   next heartbeat and sends ACP `session/cancel`.
 
+### Messages
+
+A task is a conversation (`agent_task_message`). `POST …/tasks/:task/messages`
+writes to its agent again, whatever ended the last attempt.
+
+- One attempt runs at a time. A message sent meanwhile waits until the running
+  attempt ends by itself, and all that wait go out together. After a cancel
+  nothing goes on by itself: they wait for the next message.
+  A message that the transcript does not show yet goes along again.
+- After a cancel or a denial the next attempt starts when the machine has said
+  that the last one stopped, or when its lease would have ended. Both would work
+  in the same folder.
+- The next attempt loads the harness's own session (ACP `session/load`). If the
+  harness cannot, or no longer has it, or the last attempt was cut off by a
+  platform fault, it gets the transcript as a digest, as a retry does. A machine
+  never gets what a revoked one wrote.
+- Every message has its own `max_attempts`.
+- Tokens are counted per prompt (checked with Hermes). Cost is a running total of
+  the session in ACP: a harness that reports it and loads its session counts the
+  earlier cost again. A budget then stops the agent too early, never too late.
+- **Put away** (`settle`, `snooze`, `reopen`): saved choices, by the rules of T3
+  Code. Any message brings a task back. A question or a new failure ends a snooze
+  early; that is read from the task, not stored.
+
+Update the plane before the nodes. An older node still runs every message, but
+always from the digest.
+
 ### Transcript
 
 ACP `session/update` notifications fold into the ADR-0003 9-kind union.
@@ -134,7 +161,7 @@ free text; the push event is the authenticated fact.
 | HTTP **long-poll** claim (`waitMs` ≤ 30s) | Works through Cloudflare and tunnels today, with no new infrastructure | iroh push (ADR 0004). The claim endpoint is the seam. |
 | Static operator token (`STELLARC_OPERATOR_TOKEN`) | Identity (STL-15) is parked | `OperatorAuth` is a function seam. BetterAuth principals plug in without touching the store. |
 | Mutable `agent_task` projection + event log | Matches the foundation's probe pattern | Projection rebuild from `agents:*` events once upcasters generalise |
-| One task = one prompt turn | Smallest useful unit | Multi-turn sessions and follow-ups (reuse `nativeSessionId`) |
+| ~~One task = one prompt turn~~ | Smallest useful unit | **Replaced**: a task is a conversation, see Messages. |
 | ~~Blanket `allow_once` permission answer~~ | Interim node-owner-trusts-the-agent choice | **Replaced (NEVR-198)** by agent-level `permissionPolicy` + `needs_permission` park with operator grant/deny; env-isolated harness children. |
 | Policy is agent-scoped only | First cut: one place to define, one place to enforce | Inheritance from node/org scope once more than a handful of agents exist |
 
@@ -155,5 +182,5 @@ free text; the push event is the authenticated fact.
 1. Ticket ↔ task binding: `subjectRef` (`kaneo:KFL-123`) gets set when an agent
    is assigned a ticket, and status and transcript render on the ticket.
 2. UI: an agents and runtimes page, plus a task transcript viewer.
-3. Multi-turn: follow-up prompts on the same native session.
+3. Sessions for people who are signed in, not only for the operator's token.
 4. Workdir and repo isolation: a git worktree per task off a bare-repo cache.

@@ -97,7 +97,11 @@ export interface TaskRow {
 	/** Names the latest permission request; a decision must name it too. */
 	readonly permissionRequestId: string | null;
 	readonly createdAt: string;
+	/** The last thing that happened in it. Putting it away does not count. */
 	readonly updatedAt: string;
+	readonly snoozedUntil: string | null;
+	readonly snoozedAt: string | null;
+	readonly settledAt: string | null;
 	/** Present only while parked in budget_exhausted. */
 	readonly parked?: ParkedInfo | null;
 }
@@ -107,6 +111,14 @@ export interface ItemRow {
 	readonly kind: string;
 	readonly body: unknown;
 	readonly occurredAt: string;
+}
+/** What a person wrote. `attempt` got it last; null while it waits. */
+export interface MessageRow {
+	readonly seq: number;
+	readonly text: string;
+	readonly attempt: number | null;
+	readonly createdBy: string;
+	readonly createdAt: string;
 }
 /** Durable push attribution (NEVR-199): task → run → commit sha → ref. */
 export interface PushRow {
@@ -216,6 +228,9 @@ const task = (r: Row): TaskRow => ({
 	permissionRequestId: permissionRequestId(r),
 	createdAt: iso(r.created_at) as string,
 	updatedAt: iso(r.updated_at) as string,
+	snoozedUntil: iso(r.snoozed_until),
+	snoozedAt: iso(r.snoozed_at),
+	settledAt: iso(r.settled_at),
 });
 const budget = (r: Row): BudgetRow => ({
 	id: r.id,
@@ -901,6 +916,31 @@ const settleApproval = (
 		AND coalesce(body->'request'->'requestNo' > to_jsonb(${answered}::int), ${open || row.permission_request_no === 0}::boolean)`;
 };
 
+const ENDED: ReadonlySet<string> = new Set([
+	"completed",
+	"failed",
+	"cancelled",
+]);
+
+/** What follows an attempt that ended by itself: another try of the same
+ * message, the message that was written meanwhile, or nothing. */
+async function nextUp(
+	tx: TransactionSql,
+	row: Row,
+	retryable: boolean,
+): Promise<"retry" | "message" | null> {
+	if (retryable && row.attempt - row.tries_from < row.max_attempts)
+		return "retry";
+	const [waiting] =
+		await tx`SELECT 1 FROM agent_task_message WHERE task_id=${row.id} AND attempt IS NULL LIMIT 1`;
+	return waiting ? "message" : null;
+}
+/** After the end of an attempt whose task goes on with the next message. */
+const nextMessage = (id: string) => ({
+	type: "task-requeued",
+	payload: { id, reason: "message" },
+});
+
 /** Take a held attempt away from its machine: back to the queue, or failed if
  * it was the last one. The caller holds the task's row. */
 async function releaseTask(
@@ -910,8 +950,9 @@ async function releaseTask(
 	failureCode: FailureCode,
 	message: string,
 ) {
-	const retry = r.attempt < r.max_attempts;
-	await tx`UPDATE agent_task SET status=${retry ? "queued" : "failed"}, lease_until=NULL,
+	const next = await nextUp(tx, r, true);
+	const retry = next === "retry";
+	await tx`UPDATE agent_task SET status=${next ? "queued" : "failed"}, lease_until=NULL,
 				permission_decision=NULL,
 				failure_code=${failureCode}, failure_message=${message}, updated_at=now()
 				WHERE id=${r.id}`;
@@ -930,6 +971,7 @@ async function releaseTask(
 				failureCode,
 			},
 		},
+		...(next === "message" ? [nextMessage(r.id)] : []),
 	]);
 }
 
@@ -1281,6 +1323,8 @@ export class AgentStore {
 				await tx`INSERT INTO agent_task(id,org,agent_id,subject_ref,prompt,max_attempts,created_by)
         VALUES (${id},${org},${input.agentId},${input.subjectRef ?? null},${input.prompt},${input.maxAttempts ?? 3},${actor})
         RETURNING *`;
+			await tx`INSERT INTO agent_task_message(org,task_id,seq,text,created_by)
+        VALUES (${org},${id},1,${input.prompt},${actor})`;
 			await appendEvents(tx, org, actor, [
 				{
 					type: "task-created",
@@ -1294,6 +1338,93 @@ export class AgentStore {
 			await tx`SELECT pg_notify('stellarc_agent_task', ${input.agentId})`;
 			return task(row);
 		});
+	}
+
+	/** Write to a task's agent again. Queued at once if the task had ended, and
+	 * otherwise once the running attempt ends by itself. After a cancel nothing
+	 * goes on by itself: what still waited goes with the next message. */
+	sendMessage(org: string, actor: string, id: string, text: string) {
+		return txn(this.sql, "sendMessage", async (tx) => {
+			const [row] =
+				await tx`SELECT * FROM agent_task WHERE id=${id} AND org=${org} FOR UPDATE`;
+			if (!row) throw new NotFound({ message: "Task not found" });
+			const [a] =
+				await tx`SELECT 1 FROM agent WHERE id=${row.agent_id} AND archived_at IS NULL`;
+			if (!a) throw new Conflict({ message: "The agent is archived" });
+			const [{ seq }] =
+				await tx`INSERT INTO agent_task_message(org,task_id,seq,text,created_by)
+				SELECT ${org},${id},COALESCE(MAX(seq),0)+1,${text},${actor} FROM agent_task_message WHERE task_id=${id}
+				RETURNING seq`;
+			const ended = ENDED.has(row.status);
+			const [u] = await tx`UPDATE agent_task SET
+				status=${ended ? "queued" : row.status},
+				snoozed_until=NULL, snoozed_at=NULL, settled_at=NULL, updated_at=now()
+				WHERE id=${id} RETURNING *`;
+			await appendEvents(tx, org, actor, [
+				{ type: "task-message-sent", payload: { id, seq } },
+				...(ended ? [nextMessage(id)] : []),
+			]);
+			await tx`SELECT pg_notify('stellarc_agent_task', ${row.agent_id})`;
+			return task(u);
+		});
+	}
+
+	/** Put a task away, or bring it back. Only a person does this. */
+	private putAway(
+		org: string,
+		actor: string,
+		id: string,
+		type: "task-settled" | "task-snoozed" | "task-reopened",
+		until: Date | null,
+		refuse: (status: TaskStatus) => boolean,
+	) {
+		return txn(this.sql, type, async (tx) => {
+			const [row] =
+				await tx`SELECT * FROM agent_task WHERE id=${id} AND org=${org} FOR UPDATE`;
+			if (!row) throw new NotFound({ message: "Task not found" });
+			if (refuse(row.status))
+				throw new Conflict({ message: `Task is ${row.status}` });
+			// updated_at stays: it says when something last happened in the task.
+			const [u] = await tx`UPDATE agent_task SET snoozed_until=${until},
+				snoozed_at=${until ? tx`now()` : null},
+				settled_at=${type === "task-settled" ? tx`now()` : null}
+				WHERE id=${id} RETURNING *`;
+			await appendEvents(tx, org, actor, [
+				{ type, payload: { id, ...(until ? { until: iso(until) } : {}) } },
+			]);
+			return task(u);
+		});
+	}
+	/** Done for now: only when nothing runs, waits or asks. */
+	settleTask(org: string, actor: string, id: string) {
+		return this.putAway(
+			org,
+			actor,
+			id,
+			"task-settled",
+			null,
+			(s) => !ENDED.has(s),
+		);
+	}
+	/** Not while it asks for permission: that would hide the question. */
+	snoozeTask(org: string, actor: string, id: string, until: string) {
+		const at = new Date(until);
+		// Past the year 9999 PostgreSQL and JavaScript write dates differently.
+		if (!(at.getTime() > Date.now() && at.getUTCFullYear() <= 9999))
+			return Effect.fail(
+				new BadRequest({ message: "until must be a time in the future" }),
+			);
+		return this.putAway(
+			org,
+			actor,
+			id,
+			"task-snoozed",
+			at,
+			(s) => s === "needs_permission",
+		);
+	}
+	reopenTask(org: string, actor: string, id: string) {
+		return this.putAway(org, actor, id, "task-reopened", null, () => false);
 	}
 
 	getTask(org: string, id: string) {
@@ -1313,10 +1444,23 @@ export class AgentStore {
 				() =>
 					sql`SELECT attempt,commit_sha,ref,remote,pushed_at FROM agent_task_push WHERE task_id=${id} ORDER BY attempt,pushed_at`,
 			);
+			const messages = yield* Effect.tryPromise(
+				() =>
+					sql`SELECT seq,text,attempt,created_by,created_at FROM agent_task_message WHERE task_id=${id} ORDER BY seq`,
+			);
 			const usage = yield* Effect.tryPromise(() => usageRows(sql, id));
 			const receipts = yield* Effect.tryPromise(() => receiptRows(sql, id));
 			const out = {
 				task: t,
+				messages: messages.map(
+					(r): MessageRow => ({
+						seq: r.seq,
+						text: r.text,
+						attempt: r.attempt,
+						createdBy: r.created_by,
+						createdAt: iso(r.created_at) as string,
+					}),
+				),
 				items: items.map(
 					(r): ItemRow => ({
 						attempt: r.attempt,
@@ -1374,16 +1518,22 @@ export class AgentStore {
 			const [row] =
 				await tx`SELECT * FROM agent_task WHERE id=${id} AND org=${org} FOR UPDATE`;
 			if (!row) throw new NotFound({ message: "Task not found" });
-			if (["completed", "failed", "cancelled"].includes(row.status))
+			if (ENDED.has(row.status))
 				throw new Conflict({ message: `Task already ${row.status}` });
 			const [updated] =
 				await tx`UPDATE agent_task SET status='cancelled', lease_until=NULL,
-			stop_reason='cancelled', permission_decision=NULL, updated_at=now() WHERE id=${id} RETURNING *`;
+			stopping_until=COALESCE(lease_until, stopping_until), stop_reason='cancelled', permission_decision=NULL, updated_at=now() WHERE id=${id} RETURNING *`;
 			// Settle any pending approval item in the same transaction: the node
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
 			// so the plane records the cancellation itself — the operator sees
 			// the request was cancelled, not left dangling as pending.
 			await settleApproval(tx, row, "cancelled", actor);
+			// Nothing shows that the agent got them: they wait again. The machine
+			// can no longer say so, and saying one twice is better than losing it.
+			await tx`UPDATE agent_task_message SET attempt=NULL
+				WHERE task_id=${id} AND attempt=${row.attempt} AND NOT EXISTS (
+					SELECT 1 FROM agent_task_item WHERE task_id=${id} AND attempt=${row.attempt}
+					AND kind='message' AND body->>'role'='user')`;
 			await appendEvents(tx, org, actor, [
 				{ type: "task-cancelled", payload: { id, attempt: row.attempt } },
 			]);
@@ -1428,6 +1578,7 @@ export class AgentStore {
 				const [row] =
 					await tx`SELECT t.* FROM agent_task t JOIN agent a ON a.id=t.agent_id
         WHERE t.status='queued' AND a.node_id=${n.id} AND a.archived_at IS NULL
+        AND (t.stopping_until IS NULL OR t.stopping_until < now())
         ORDER BY t.created_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
 				if (!row) return null;
 				const blocked = await exhaustedBudgets(tx, row.org, row.agent_id);
@@ -1456,21 +1607,43 @@ export class AgentStore {
 					]);
 					continue;
 				}
-				// Resume gate (NEVR-415): only a retry whose QUEUED row still
-				// carries a resumable failure code — attempt > 1 by construction.
+				// What to say: every message that waits. A retry says the last
+				// attempt's again, and so does the attempt after a platform fault,
+				// because nobody knows whether the agent ever saw them.
+				const said = await tx`SELECT seq,text,attempt FROM agent_task_message
+					WHERE task_id=${row.id} AND (attempt IS NULL OR attempt=${row.attempt}) ORDER BY seq`;
+				const written = said.some((m) => m.attempt === null);
+				const fault = row.failure_code?.startsWith("platform.") ?? false;
+				const messages = said.filter(
+					(m) => m.attempt === null || !written || fault,
+				);
+				// Resume gate (NEVR-415): a retry whose QUEUED row still carries a
+				// resumable failure code, or a message to an agent that has run:
+				// whatever ended that run, a person goes on from it.
 				// And only what this machine wrote itself: an agent moves only off
 				// a revoked machine, whose transcript may be an attacker's text.
-				const resumingFrom =
+				let resumingFrom: number | null =
 					row.node_id === n.id &&
 					row.attempt >= 1 &&
-					row.failure_code != null &&
-					RESUMABLE_FAILURE_CODES.has(row.failure_code)
+					(written || RESUMABLE_FAILURE_CODES.has(row.failure_code))
 						? row.attempt
 						: null;
+				if (resumingFrom !== null && row.resumed_from_attempt !== null) {
+					// An attempt that died before it wrote anything also left no
+					// marker: go on from the one it was to continue.
+					const [any] =
+						await tx`SELECT 1 FROM agent_task_item WHERE task_id=${row.id} AND attempt=${row.attempt} LIMIT 1`;
+					if (!any) resumingFrom = row.resumed_from_attempt;
+				}
 				const [claimed] =
 					await tx`UPDATE agent_task SET status='claimed', attempt=attempt+1, node_id=${n.id},
 					lease_until=now() + ${`${leaseMs} milliseconds`}::interval, failure_code=NULL, failure_message=NULL,
-					permission_decision=NULL, permission_request_no=0, resumed_from_attempt=${resumingFrom}, updated_at=now() WHERE id=${row.id} RETURNING *`;
+					permission_decision=NULL, permission_request_no=0, resumed_from_attempt=${resumingFrom}, stopping_until=NULL,
+					stop_reason=NULL, tries_from=${written ? row.attempt : row.tries_from},
+					native_session_id=${resumingFrom === null || fault ? null : row.native_session_id}, updated_at=now() WHERE id=${row.id} RETURNING *`;
+				if (messages.length > 0)
+					await tx`UPDATE agent_task_message SET attempt=${claimed.attempt}
+						WHERE task_id=${row.id} AND seq IN ${tx(messages.map((m) => m.seq))}`;
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
@@ -1492,7 +1665,7 @@ export class AgentStore {
 					const chain: ResumeItem[] = [];
 					const linked = new Set<number>();
 					for (
-						let cursor: number | undefined = row.attempt;
+						let cursor: number | undefined = resumingFrom;
 						cursor !== undefined && !linked.has(cursor);
 					) {
 						const rows: Row[] =
@@ -1525,12 +1698,16 @@ export class AgentStore {
 								: undefined;
 					}
 					const capped = capReplayItems(chain);
-					resume = {
-						fromAttempt: row.attempt,
-						failureCode: row.failure_code as FailureCode,
-						items: capped.items,
-						omitted: capped.omitted,
-					};
+					const own = claimed.native_session_id;
+					// Without either, that attempt never got to work.
+					if (fault || own || chain.length > 0)
+						resume = {
+							fromAttempt: resumingFrom,
+							failureCode: fault ? row.failure_code : null,
+							...(own ? { nativeSessionId: own } : {}),
+							items: capped.items,
+							omitted: capped.omitted,
+						};
 				}
 				const [a] = await tx`SELECT * FROM agent WHERE id=${claimed.agent_id}`;
 				await appendEvents(tx, n.org, `node:${n.id}`, [
@@ -1559,7 +1736,9 @@ export class AgentStore {
 					id: claimed.id,
 					org: claimed.org,
 					attempt: claimed.attempt,
-					prompt: claimed.prompt,
+					// None: a server from before messages made the task during the
+					// upgrade.
+					prompt: messages.map((m) => m.text).join("\n\n") || claimed.prompt,
 					subjectRef: claimed.subject_ref ?? null,
 					leaseMs,
 					...(resume ? { resume } : {}),
@@ -1663,6 +1842,9 @@ export class AgentStore {
 					permission: "denied" as const,
 				};
 			}
+			// Ended by a person who has written the next message already.
+			if (row.stopping_until && row.status !== "failed")
+				return { cancelled: true };
 			if (
 				row.status !== "claimed" &&
 				row.status !== "running" &&
@@ -1761,7 +1943,7 @@ export class AgentStore {
 				return task(granted);
 			}
 			const [denied] =
-				await tx`UPDATE agent_task SET status='failed', lease_until=NULL, permission_decision='denied',
+				await tx`UPDATE agent_task SET status='failed', lease_until=NULL, stopping_until=lease_until, permission_decision='denied',
 			stop_reason='permission_denied', failure_code='agent_error.permission_denied',
 			failure_message='Operator denied the permission request', updated_at=now() WHERE id=${id} RETURNING *`;
 			// Settle the pending approval item in the same transaction, exactly
@@ -1840,8 +2022,11 @@ export class AgentStore {
 							input.pushes,
 						)
 					: [];
-			if (row.status === "cancelled") {
+			// A person ended this attempt, and its machine says that it stopped:
+			// the next one may start.
+			if (row.status === "cancelled" || row.stopping_until) {
 				await appendEvents(tx, n.org, `node:${n.id}`, pushEvents);
+				await tx`UPDATE agent_task SET stopping_until=NULL WHERE id=${id}`;
 				return task(row);
 			}
 			// A deny already failed the task; the node's late finish report for
@@ -1883,12 +2068,15 @@ export class AgentStore {
 				const event = usageEvent(id, input.attempt, merged);
 				if (event) events.push(event);
 			}
-			const retry =
+			const next = await nextUp(
+				tx,
+				row,
 				input.outcome === "failed" &&
-				input.failureCode !== undefined &&
-				isRetryable(input.failureCode) &&
-				row.attempt < row.max_attempts;
-			const status = retry ? "queued" : input.outcome;
+					input.failureCode !== undefined &&
+					isRetryable(input.failureCode),
+			);
+			const retry = next === "retry";
+			const status = next ? "queued" : input.outcome;
 			await settleApproval(tx, row, "cancelled", `node:${n.id}`);
 			const [u] =
 				await tx`UPDATE agent_task SET status=${status}, lease_until=NULL,
@@ -1904,6 +2092,7 @@ export class AgentStore {
 					failureCode: input.failureCode ?? null,
 				},
 			});
+			if (next === "message") events.push(nextMessage(id));
 			await appendEvents(tx, n.org, `node:${n.id}`, events);
 			return task(u);
 		}).pipe(

@@ -321,9 +321,18 @@ function renderResumeItem(item: ResumeItem): string | null {
  * last, and the model reads the digest as context, not instruction. Pure —
  * unit-tested directly. */
 export function renderResumeDigest(resume: TaskResume): string {
-	const header = `## Prior attempt context (attempt ${resume.fromAttempt})
+	const omitted =
+		resume.omitted > 0
+			? ` (${resume.omitted} older item(s) omitted for length)`
+			: "";
+	const header =
+		resume.failureCode === null
+			? `## The conversation so far
 
-Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${resume.omitted > 0 ? ` (${resume.omitted} older item(s) omitted for length)` : ""}. Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
+You have worked on this before. What was said and done follows, oldest first${omitted}. The next message comes after it.`
+			: `## Prior attempt context (attempt ${resume.fromAttempt})
+
+Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${omitted}. Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
 	const lines = resume.items
 		.map(renderResumeItem)
 		.filter((line): line is string => line !== null);
@@ -351,8 +360,12 @@ const sha12 = (value: string) =>
  * prefix of a hash over a low-entropy env value is offline-brute-forceable;
  * receipts ship to the org log and the UI, which is broader visibility than
  * the agent record that already stores the full config. The config itself
- * never leaves the row. Pure — unit-tested directly. */
-export function contextReceipt(task: TaskDescriptor): ContextReceiptRow[] {
+ * never leaves the row. A harness that `loaded` its own session got only the
+ * new message: the rest is in there. Pure — unit-tested directly. */
+export function contextReceipt(
+	task: TaskDescriptor,
+	loaded = false,
+): ContextReceiptRow[] {
 	const rows: ContextReceiptRow[] = [];
 	const seeded = (
 		kind: ContextReceiptRow["kind"],
@@ -367,9 +380,9 @@ export function contextReceipt(task: TaskDescriptor): ContextReceiptRow[] {
 			delivery: "inline",
 			confidence: "seeded",
 		});
-	if (task.agent.instructions)
+	if (task.agent.instructions && !loaded)
 		seeded("instructions", "instructions", task.agent.instructions);
-	if (task.resume) {
+	if (task.resume && !loaded) {
 		const digest = renderResumeDigest(task.resume);
 		seeded(
 			"resume-digest",
@@ -469,9 +482,15 @@ export async function runTask(
 		) as unknown as ReadableStream<Uint8Array>,
 	);
 	const clientApp = acp.client({ name: "stellarc-node" });
-	clientApp.onNotification(acp.CLIENT_METHODS.session_update, (ctx) =>
-		folder.update(ctx.params.update),
-	);
+	/** The session that is being loaded, or could not be. A harness repeats all
+	 * of a session as it loads it, and we have that. */
+	let skipped: string | undefined;
+	let repeated = false;
+	clientApp.onNotification(acp.CLIENT_METHODS.session_update, (ctx) => {
+		const { sessionId: from, update } = ctx.params;
+		if (from !== skipped) folder.update(update);
+		else if (update.sessionUpdate.endsWith("_message_chunk")) repeated = true;
+	});
 	clientApp.onRequest(
 		acp.CLIENT_METHODS.session_request_permission,
 		async (ctx) => {
@@ -659,13 +678,16 @@ export async function runTask(
 
 	const drive = (async (): Promise<RunOutcome> => {
 		try {
-			await agent.request(acp.AGENT_METHODS.initialize, {
-				protocolVersion: acp.PROTOCOL_VERSION,
-				clientCapabilities: {
-					fs: { readTextFile: false, writeTextFile: false },
+			const { agentCapabilities } = await agent.request(
+				acp.AGENT_METHODS.initialize,
+				{
+					protocolVersion: acp.PROTOCOL_VERSION,
+					clientCapabilities: {
+						fs: { readTextFile: false, writeTextFile: false },
+					},
 				},
-			});
-			const session = await agent.request(acp.AGENT_METHODS.session_new, {
+			);
+			const setup: acp.NewSessionRequest = {
 				cwd: hooks.workdir,
 				mcpServers: task.agent.mcpServers.map(
 					(s): acp.McpServer => ({
@@ -675,13 +697,36 @@ export async function runTask(
 						env: [...s.env],
 					}),
 				),
-			});
+			};
+			// Go on in the harness's own session if it still has it. Load, not
+			// resume: a load must repeat the conversation before it answers, so
+			// one that repeats nothing did not find it. The answer cannot tell:
+			// an agent may say null, and the SDK turns that into the {} of a
+			// good load.
+			const own = task.resume?.nativeSessionId;
+			let old: acp.LoadSessionResponse | null = null;
+			if (own && agentCapabilities?.loadSession) {
+				skipped = own;
+				old = await agent
+					.request(acp.AGENT_METHODS.session_load, { ...setup, sessionId: own })
+					.catch((error) => {
+						hooks.log?.(`session not loaded: ${error}`);
+						return null;
+					});
+				if (!repeated) old = null;
+				if (old) skipped = undefined;
+			}
+			const loaded = Boolean(old);
+			const session =
+				own && old
+					? { ...old, sessionId: own }
+					: await agent.request(acp.AGENT_METHODS.session_new, setup);
 			sessionId = session.sessionId;
 			// Receipt rides the start report (NEVR-624): composed here, pure over
 			// the descriptor — these are exactly the values the seed composition
 			// below embeds and the config newSession just consumed, so the same
 			// round trip that marks the attempt running records what it received.
-			await hooks.onStart(session.sessionId, contextReceipt(task));
+			await hooks.onStart(session.sessionId, contextReceipt(task, loaded));
 			if (task.agent.model) {
 				// BYO agents choose their own model; we only *request* one when the
 				// harness advertises a model selector (ACP config options).
@@ -715,8 +760,9 @@ export async function runTask(
 				});
 			}
 			const seed: string[] = [];
-			if (task.agent.instructions) seed.push(task.agent.instructions);
-			if (task.resume) seed.push(renderResumeDigest(task.resume));
+			if (task.agent.instructions && !loaded)
+				seed.push(task.agent.instructions);
+			if (task.resume && !loaded) seed.push(renderResumeDigest(task.resume));
 			seed.push(task.prompt);
 			// The WIRE prompt carries the digest; the STORED user message does
 			// not (rework defect 1). The digest is derived from prior
@@ -726,7 +772,8 @@ export async function runTask(
 			// real context. The transcript records only what a fresh attempt
 			// would re-receive: instructions plus the original prompt.
 			const recorded: string[] = [];
-			if (task.agent.instructions) recorded.push(task.agent.instructions);
+			if (task.agent.instructions && !loaded)
+				recorded.push(task.agent.instructions);
 			recorded.push(task.prompt);
 			folder.userPrompt(recorded.join("\n\n---\n\n"));
 			const text = seed.join("\n\n---\n\n");

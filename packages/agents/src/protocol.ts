@@ -185,6 +185,12 @@ export const CreateTask = Schema.Struct({
 	),
 });
 export type CreateTask = typeof CreateTask.Type;
+/** The next message of a task that has run, or is running. */
+export const SendMessage = Schema.Struct({
+	text: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(100000))),
+});
+/** ISO time at which a snoozed task comes back. */
+export const Snooze = Schema.Struct({ until: Schema.String });
 
 // ── node surface ────────────────────────────────────────────────────────────
 export const Hello = Schema.Struct({
@@ -430,7 +436,8 @@ export interface ResumeItem {
 }
 
 /** Attempt-continuity payload (NEVR-415): what the plane knows about the
- * attempt a platform.lease_expired retry continues. `items` is the resume
+ * attempt that a retry after a platform fault, or a person's next message,
+ * continues. `items` is the resume
  * CHAIN's transcript — the dead attempt plus every earlier attempt its
  * `resumed_from` markers link, back to the chain's fresh root — oldest-first,
  * already capped to the replay token budget (tail kept — the freshest context
@@ -440,7 +447,11 @@ export interface ResumeItem {
  * `items`. */
 export interface TaskResume {
 	readonly fromAttempt: number;
-	readonly failureCode: FailureCode;
+	/** Null: no fault. The attempt before it ended and a person wrote again. */
+	readonly failureCode: FailureCode | null;
+	/** The harness's own session of that attempt, when it was not cut off by a
+	 * fault. A harness that can load it knows more than `items` say. */
+	readonly nativeSessionId?: string;
 	readonly items: ReadonlyArray<ResumeItem>;
 	readonly omitted: number;
 }

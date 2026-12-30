@@ -23,6 +23,8 @@ import {
 	MoveAgent,
 	PermissionDecision,
 	PermissionPark,
+	SendMessage,
+	Snooze,
 	Start,
 	UpdateBudget,
 } from "./protocol";
@@ -236,6 +238,18 @@ export function agentsHttp(
 					return json(200, yield* store.getTask(org, id));
 				if (id && action === "cancel" && m === "POST")
 					return json(200, yield* store.cancelTask(org, actor, id));
+				if (id && action === "messages" && m === "POST") {
+					const b = yield* body(SendMessage, request);
+					return json(201, yield* store.sendMessage(org, actor, id, b.text));
+				}
+				if (id && action === "snooze" && m === "POST") {
+					const b = yield* body(Snooze, request);
+					return json(200, yield* store.snoozeTask(org, actor, id, b.until));
+				}
+				if (id && action === "settle" && m === "POST")
+					return json(200, yield* store.settleTask(org, actor, id));
+				if (id && action === "reopen" && m === "POST")
+					return json(200, yield* store.reopenTask(org, actor, id));
 				if (id && action === "permission" && m === "POST") {
 					const b = yield* body(PermissionDecision, request);
 					return json(200, yield* store.resolvePermission(org, actor, id, b));

@@ -185,8 +185,12 @@ async function plane() {
 	};
 	/** The database as the server before 0012 left it, and then the new one. */
 	const upgrade = async () => {
-		await db.sql`ALTER TABLE agent_task DROP COLUMN permission_request_no`;
-		await db.sql`DELETE FROM stellarc_migration WHERE version='0012_permission_request_id'`;
+		await db.sql`DROP TABLE agent_task_message`;
+		await db.sql`ALTER TABLE agent_task DROP COLUMN permission_request_no,
+			DROP COLUMN tries_from, DROP COLUMN stopping_until,
+			DROP COLUMN snoozed_until, DROP COLUMN snoozed_at, DROP COLUMN settled_at`;
+		await db.sql`DELETE FROM stellarc_migration
+			WHERE version IN ('0012_permission_request_id','0016_task_messages')`;
 		await migrate(db.sql);
 	};
 	return { replies, claimed, run, upgrade };

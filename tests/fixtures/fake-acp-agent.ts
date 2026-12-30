@@ -4,7 +4,7 @@
 // "spend" | "chain" | "push <bare-repo-path>". Git identity comes from the
 // harness environment: the agent is the committer (attribution target, NEVR-199).
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 
@@ -64,14 +64,31 @@ const app = acp.agent({ name: "fake-acp-agent" });
 
 app.onRequest(acp.AGENT_METHODS.initialize, async () => ({
 	protocolVersion: acp.PROTOCOL_VERSION,
-	agentCapabilities: { loadSession: false },
+	agentCapabilities: { loadSession: Boolean(process.env.FAKE_LOAD) },
 }));
+
+/** With FAKE_LOAD every session keeps its prompts in the work folder, and can
+ * be loaded again. It repeats them first, as ACP asks, and answers null for a
+ * session that it does not have. */
+const kept = (id: string) => `${id}.session`;
+app.onRequest(acp.AGENT_METHODS.session_load, async (ctx) => {
+	const { sessionId } = ctx.params;
+	if (!existsSync(kept(sessionId))) return null as never;
+	await ctx.client.notify(acp.CLIENT_METHODS.session_update, {
+		sessionId,
+		update: {
+			sessionUpdate: "agent_message_chunk",
+			content: { type: "text", text: "REPEATED" },
+		},
+	});
+	return {};
+});
 
 app.onRequest(acp.AGENT_METHODS.session_new, async (ctx) => {
 	const p = ctx.params;
 	sessionMcpServers = p.mcpServers as typeof sessionMcpServers;
 	return {
-		sessionId: `fake-${++counter}`,
+		sessionId: `fake-${process.env.FAKE_LOAD ? crypto.randomUUID() : ++counter}`,
 		configOptions: [
 			{
 				id: "model",
@@ -108,6 +125,9 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 		.split("\n")
 		.pop() as string;
 	const [verb, ...rest] = text.split(" ");
+	const whole = p.prompt.map((b) => (b.type === "text" ? b.text : "")).join("");
+	if (process.env.FAKE_LOAD)
+		appendFileSync(kept(p.sessionId), `${JSON.stringify(whole)}\n`);
 	const say = (t: string) =>
 		ctx.client.notify(acp.CLIENT_METHODS.session_update, {
 			sessionId: p.sessionId,
@@ -116,6 +136,15 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 				content: { type: "text", text: t },
 			},
 		});
+	if (verb === "prompts") {
+		// All that this session was ever told, this prompt included.
+		await say(
+			process.env.FAKE_LOAD
+				? readFileSync(kept(p.sessionId), "utf8")
+				: JSON.stringify(whole),
+		);
+		return { stopReason: "end_turn" };
+	}
 	if (verb === "crash") process.exit(3);
 	if (verb === "refuse") return { stopReason: "refusal" };
 	if (verb === "hang") {
