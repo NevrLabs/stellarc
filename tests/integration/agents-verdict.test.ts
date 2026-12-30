@@ -107,7 +107,11 @@ async function plane() {
 				});
 			},
 			/** The machine writes an approval into the transcript. */
-			note: async (seq: number, requestId: string, status: string) =>
+			note: async (
+				seq: number,
+				requestId: string | undefined,
+				status: string,
+			) =>
 				expect(
 					(
 						await send("items", {
@@ -129,6 +133,10 @@ async function plane() {
 						ORDER BY seq`
 				).map((e) => e.id as string),
 			cancel: () => op(`tasks/${id}/cancel`, {}),
+			finish: async () =>
+				expect((await send("finish", { outcome: "completed" })).status).toBe(
+					200,
+				),
 			/** `requestId` left out: a node from before that field. */
 			ask: async (requestId?: string) =>
 				expect(
@@ -383,18 +391,20 @@ test("G11 a decision is final, also before the node has fetched it", async () =>
 
 test("G12 ending one request leaves the answers before it as they were", async () => {
 	const p = await plane();
-	for (const [end, status] of [
-		["deny", "denied"],
-		["cancel", "cancelled"],
+	// The last one from a node that does not name its requests.
+	for (const [end, status, one, two] of [
+		["deny", "denied", "one", "two"],
+		["cancel", "cancelled", "one", "two"],
+		["deny", "denied", undefined, undefined],
 	] as const) {
 		const t = await p.claimed();
-		await t.note(0, "one", "pending");
-		await t.ask("one");
+		await t.note(0, one, "pending");
+		await t.ask(one);
 		await t.decide("grant");
 		await t.beat(true);
-		await t.note(1, "one", "granted");
-		await t.note(2, "two", "pending");
-		await t.ask("two");
+		await t.note(1, one, "granted");
+		await t.note(2, two, "pending");
+		await t.ask(two);
 		if (end === "deny") await t.decide("deny");
 		else await t.cancel();
 		expect(
@@ -402,6 +412,56 @@ test("G12 ending one request leaves the answers before it as they were", async (
 				(i: { body: { status: string } }) => i.body.status,
 			),
 		).toEqual(["pending", "granted", status]);
+	}
+});
+
+test("G13 a transcript with gaps never gets a wrong answer", async () => {
+	const p = await plane();
+	const statuses = async (t: Awaited<ReturnType<typeof p.claimed>>) =>
+		(await t.row()).items.map(
+			(i: { body: { status: string } }) => i.body.status,
+		);
+	// The upload of the first answer was lost, and that of the second request.
+	const t = await p.claimed();
+	await t.note(0, "one", "pending");
+	await t.ask("one");
+	await t.decide("grant");
+	await t.beat(true);
+	await t.ask("two");
+	await t.decide("deny");
+	expect(await statuses(t)).toEqual(["pending"]);
+	// The same, and the task is cancelled while the agent works.
+	const u = await p.claimed();
+	await u.note(0, "one", "pending");
+	await u.ask("one");
+	await u.decide("grant");
+	await u.beat(true);
+	await u.cancel();
+	expect(await statuses(u)).toEqual(["pending"]);
+	// Cancelled between the item and the request itself.
+	const v = await p.claimed();
+	await v.note(0, "one", "pending");
+	await v.cancel();
+	expect(await statuses(v)).toEqual(["cancelled"]);
+	// The agent ended although nobody had answered.
+	const w = await p.claimed();
+	await w.note(0, "one", "pending");
+	await w.ask("one");
+	await w.finish();
+	expect(await statuses(w)).toEqual(["cancelled"]);
+});
+
+test("G14 a request that the machine gave up on does not block the next one", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	for (const decided of [false, true]) {
+		await t.ask(`one ${decided}`);
+		if (decided) await t.decide("grant");
+		await t.ask(`two ${decided}`);
+		expect(await t.answer(`one ${decided}`, "grant")).toBe(409);
+		expect(await t.beat(true)).toEqual(NOTHING);
+		await t.decide("grant");
+		expect(await t.beat(true)).toEqual(GRANTED);
 	}
 });
 
