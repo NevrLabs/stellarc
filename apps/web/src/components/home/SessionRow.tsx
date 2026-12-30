@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Ico } from "@/components/ui/icon";
 import { useEntities } from "@/data/entities";
 import type { Session } from "@/fixtures/sessions";
+import { sectionOf, wakeLabel } from "@/lib/session-lifecycle";
 import {
 	itemOf,
 	ROW_ITEMS,
@@ -11,16 +12,21 @@ import {
 } from "@/state/prefs";
 
 /** Status in words. Anything finished just shows how long ago it was. */
-function State({ s }: { s: Session }) {
+function State({ s, now }: { s: Session; now: number }) {
+	const section = sectionOf(s, now);
 	const [tone, icon, word] = s.approval
 		? ["warn", "shield", "Approval"]
-		: s.status === "run"
-			? ["live", "loader", "Working"]
-			: s.status === "err"
-				? ["err", "alert-octagon", "Failed"]
-				: ["", "", s.when];
+		: section === "Snoozed" && s.snoozedUntil
+			? ["", "clock", wakeLabel(s.snoozedUntil, now)]
+			: section === "Settled"
+				? ["", "check", s.when]
+				: s.status === "run"
+					? ["live", "loader", "Working"]
+					: s.status === "err"
+						? ["err", "alert-octagon", "Failed"]
+						: ["", "", s.when];
 	return (
-		<span className={`srow-i ${tone}`}>
+		<span className={`srow-i srow-state ${tone}`}>
 			{icon && <Ico n={icon} sm />}
 			{word}
 		</span>
@@ -28,7 +34,15 @@ function State({ s }: { s: Session }) {
 }
 
 /** A session as its view lays it out. A line with nothing to show folds away. */
-export function SessionRow({ s, view }: { s: Session; view: SessionView }) {
+export function SessionRow({
+	s,
+	view,
+	now,
+}: {
+	s: Session;
+	view: SessionView;
+	now: number;
+}) {
 	const entities = useEntities();
 	const name = (id?: string) => entities.get(id ?? "")?.label;
 	const text: Record<
@@ -50,7 +64,7 @@ export function SessionRow({ s, view }: { s: Session; view: SessionView }) {
 	const show = (token: string): ReactNode => {
 		const id = itemOf(token);
 		const alt = token.endsWith(":alt");
-		if (id === "time") return <State key={id} s={s} />;
+		if (id === "time") return <State key={id} s={s} now={now} />;
 		if (id === "changes") {
 			return (
 				files.length > 0 && (

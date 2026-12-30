@@ -298,7 +298,7 @@ test("Home: start a session, answer an approval, see its context", async ({
 		"Tidy up arclet",
 	);
 	await expect(page.getByText("No agent is connected yet")).toBeVisible();
-	await expect(list.locator("a")).toHaveCount(6);
+	await expect(list.locator("a")).toHaveCount(8);
 });
 
 test("Ask popup knows the page, stays open, and continues in Home", async ({
@@ -667,6 +667,52 @@ test("sidebar: Inbox on top, actions in the header, the rest at the bottom", asy
 	await expect(page).toHaveURL(/item=new/);
 });
 
+test("sessions: settle, snooze, wake, and a message brings one back", async ({
+	page,
+}) => {
+	await page.goto("/");
+	await hydrated(page);
+	const list = page.getByTestId("session-list");
+	const shelf = (name: string) =>
+		list.locator("details").filter({
+			has: page.locator("summary > span:first-of-type", { hasText: name }),
+		});
+	const row = page.locator('.srow[data-item="s-419"]');
+	await expect(shelf("Active").locator(row)).toBeVisible();
+
+	// From the row, as you point at it.
+	await row.hover();
+	await shelf("Active")
+		.locator(".srow-w")
+		.filter({ has: row })
+		.getByRole("button", { name: "Settle" })
+		.click();
+	await expect(shelf("Settled").locator(row)).toHaveCount(1);
+	await expect(row).toBeHidden(); // the shelf is folded
+	await shelf("Settled").locator("summary").click();
+	await row.click();
+	await expect(page).toHaveURL(/item=s-419/);
+	await page.getByRole("textbox", { name: "Message" }).fill("One more thing");
+	await page.keyboard.press("Enter");
+	await expect(shelf("Active").locator(row)).toBeVisible();
+
+	// From the header of the open session.
+	const bar = page.locator("main .toolbar");
+	await bar.getByRole("button", { name: "Snooze" }).click();
+	await page.getByRole("menuitem", { name: "Until I wake it" }).click();
+	await expect(shelf("Snoozed").locator(row)).toContainText("Until woken");
+	await bar.getByRole("button", { name: "Wake now" }).click();
+	await expect(shelf("Active").locator(row)).toBeVisible();
+
+	// Waiting for your answer: nothing to put it away with.
+	await list.locator('[data-item="s-421"]').click();
+	await expect(
+		page.getByRole("region", { name: "Approval needed" }),
+	).toBeVisible();
+	await expect(bar.getByRole("button", { name: "Snooze" })).toHaveCount(0);
+	await expect(bar.getByRole("button", { name: "Settle" })).toHaveCount(0);
+});
+
 test("session views: switch, customize by keyboard and by dragging, keep", async ({
 	page,
 }) => {
@@ -674,14 +720,20 @@ test("session views: switch, customize by keyboard and by dragging, keep", async
 	await hydrated(page);
 	const list = page.getByTestId("session-list");
 	const groups = list.locator("summary > span:first-of-type");
-	await expect(groups).toHaveText(["Needs you", "Working", "Recent"]);
+	await expect(groups).toHaveText(["Active", "Working", "Snoozed", "Settled"]);
 	const views = page.getByRole("button", { name: /^Session view/ });
 	const choose = async (name: string) => {
 		await views.click();
 		await page.getByRole("menuitem", { name }).click();
 	};
 	await choose("Projects");
-	await expect(groups).toHaveText(["stellarc", "arclet", "No project"]);
+	await expect(groups).toHaveText([
+		"stellarc",
+		"arclet",
+		"No project",
+		"Snoozed",
+		"Settled",
+	]);
 	const row = list.locator('[data-item="s-229"]');
 	await expect(row).toContainText("fix/partial-transcript");
 	await expect(row).toContainText("+121");
@@ -743,7 +795,7 @@ test("session views: switch, customize by keyboard and by dragging, keep", async
 	await hydrated(page);
 	await expect(views).toHaveAccessibleName("Session view: My rows");
 	await expect(row).toContainText("talos-tower");
-	await expect(groups).toHaveText(["Needs you", "Working", "Recent"]);
+	await expect(groups).toHaveText(["Active", "Working", "Snoozed", "Settled"]);
 	await choose("Projects");
 	await choose("Customize this view");
 	await editor.getByRole("button", { name: "Reset" }).click();

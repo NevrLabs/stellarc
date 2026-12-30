@@ -1,5 +1,6 @@
 import { useStore } from "@tanstack/react-store";
 import { useState } from "react";
+import { SessionActions, useNow } from "@/components/home/SessionActions";
 import { SessionRow } from "@/components/home/SessionRow";
 import { ViewEditor } from "@/components/home/ViewEditor";
 import { HoverPreview } from "@/components/objects/Preview";
@@ -9,6 +10,7 @@ import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { useEntities } from "@/data/entities";
 import { useSessions } from "@/data/queries";
 import type { Session } from "@/fixtures/sessions";
+import { needsYou, type Section, sectionOf } from "@/lib/session-lifecycle";
 import { type Grouping, prefsStore, setPrefs } from "@/state/prefs";
 
 const useView = () =>
@@ -50,11 +52,9 @@ export function ViewMenu() {
 	);
 }
 
-const STATUS_GROUPS = ["Needs you", "Working", "Recent"];
-const statusGroup = (s: Session) =>
-	STATUS_GROUPS[
-		s.approval || s.status === "err" ? 0 : s.status === "run" ? 1 : 2
-	];
+/** Put away: below everything else in every view, and folded. */
+const SHELVES: string[] = ["Snoozed", "Settled"] satisfies Section[];
+const SECTIONS = ["Active", "Working", ...SHELVES];
 
 /** Home's sidebar: every session, listed the way the current view says. */
 export function SessionList({ activeItem }: { activeItem?: string }) {
@@ -62,40 +62,53 @@ export function SessionList({ activeItem }: { activeItem?: string }) {
 	const entities = useEntities();
 	const open = useOpen();
 	const view = useView();
+	const now = useNow();
 	const name = (id?: string) => entities.get(id ?? "")?.label;
 	const groupOf: Record<Grouping, (s: Session) => string> = {
-		status: statusGroup,
+		status: (s) => sectionOf(s, now),
 		repo: (s) => name(s.repoId) ?? "No project",
 		machine: (s) => name(s.machineId) ?? "No machine",
 		agent: (s) => name(s.agentId) ?? "",
 		none: () => "Sessions",
 	};
-	const labels = [...new Set(sessions.map(groupOf[view.group]))];
-	if (view.group === "status") {
-		labels.sort((a, b) => STATUS_GROUPS.indexOf(a) - STATUS_GROUPS.indexOf(b));
-	}
+	const labelOf = (s: Session) => {
+		const section = sectionOf(s, now);
+		return SHELVES.includes(section) ? section : groupOf[view.group](s);
+	};
+	// A stable sort: groups that aren't sections keep their newest-first order.
+	const labels = [...new Set(sessions.map(labelOf))].sort(
+		(a, b) => SECTIONS.indexOf(a) - SECTIONS.indexOf(b),
+	);
 	return (
 		<div data-testid="session-list">
 			{labels.map((label) => {
-				const items = sessions.filter((s) => groupOf[view.group](s) === label);
+				const items = sessions.filter((s) => labelOf(s) === label);
+				if (label === "Active") {
+					items.sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)));
+				}
 				return (
-					<details className="grp" key={label} open>
+					<details className="grp" key={label} open={!SHELVES.includes(label)}>
 						<summary className="grp-h">
 							<Ico n="chevron-right" sm />
 							<span>{label}</span>
 							<span className="n">{items.length}</span>
 						</summary>
 						{items.map((s) => (
-							<HoverPreview key={s.id} id={s.id} side="right">
-								<a
-									className={`srow ${activeItem === s.id ? "on" : ""}`}
-									data-item={s.id}
-									aria-current={activeItem === s.id ? "page" : undefined}
-									{...open({ view: "home", item: s.id })}
-								>
-									<SessionRow s={s} view={view} />
-								</a>
-							</HoverPreview>
+							<div className="srow-w" key={s.id}>
+								<HoverPreview id={s.id} side="right">
+									<a
+										className={`srow ${activeItem === s.id ? "on" : ""}`}
+										data-item={s.id}
+										aria-current={activeItem === s.id ? "page" : undefined}
+										{...open({ view: "home", item: s.id })}
+									>
+										<SessionRow s={s} view={view} now={now} />
+									</a>
+								</HoverPreview>
+								<span className="srow-acts">
+									<SessionActions s={s} now={now} />
+								</span>
+							</div>
 						))}
 					</details>
 				);
