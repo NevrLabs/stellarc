@@ -183,7 +183,13 @@ async function plane() {
 		const config = { server: url, token, workRoot, concurrency: 1 };
 		return executeClaimed(client, { ...config, harnesses: { fake } }, task);
 	};
-	return { replies, claimed, run };
+	/** The database as the server before 0012 left it, and then the new one. */
+	const upgrade = async () => {
+		await db.sql`ALTER TABLE agent_task DROP COLUMN permission_request_no`;
+		await db.sql`DELETE FROM stellarc_migration WHERE version='0012_permission_request_id'`;
+		await migrate(db.sql);
+	};
+	return { replies, claimed, run, upgrade };
 }
 
 const within = <T>(what: string, work: Promise<T>) =>
@@ -514,6 +520,34 @@ test("G16 a decision about a failed attempt does not count for the next one", as
 	expect(await t.beat(true)).toEqual(NOTHING);
 	expect(await t.answer("2.1", "grant")).toBe(200);
 	expect(await t.beat(true)).toEqual(GRANTED);
+});
+
+test("G17 an attempt that is under way during the upgrade keeps its count", async () => {
+	const p = await plane();
+	const t = await p.claimed();
+	await t.ask(1);
+	await t.retry();
+	for (const no of [1, 2]) {
+		await t.ask(no);
+		await t.decide("grant");
+		await t.beat(true);
+	}
+	await t.ask(3);
+	await p.upgrade();
+	// A slow copy of the second one.
+	await t.ask(2);
+	expect((await t.row()).task.permissionRequestId).toBe("2.3");
+	await t.decide("grant");
+	expect(await t.beat(true)).toEqual(GRANTED);
+	// Granted before the upgrade, and the upload of that answer was lost.
+	const u = await p.claimed();
+	await u.note(0, undefined, "pending");
+	await u.ask();
+	await u.decide("grant");
+	await u.beat(true);
+	await p.upgrade();
+	await u.finish();
+	expect((await u.row()).items[0].body.status).toBe("pending");
 });
 
 test("G9 the agent gets its answer although the reply to its request was lost", async () => {
