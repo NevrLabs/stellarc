@@ -207,8 +207,8 @@ export async function executeClaimed(
 			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
 		}
 	}
-	/** From the end of the run, which has its own heartbeat, until the plane has
-	 * the report: without a lease it gives finished work out again. */
+	/** Around the run, which has its own heartbeat, until the plane has the
+	 * report: without a lease it gives finished work out again. */
 	let beat: ReturnType<typeof setInterval> | undefined;
 	const holdLease = () => {
 		beat ??= setInterval(() => {
@@ -236,7 +236,15 @@ export async function executeClaimed(
 		// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
 		// before the harness spawns; at finish, exactly the entries appended
 		// since are this run's pushes. The plane never runs git (D4/D14).
-		const baseline = await snapshotPushState(workdir);
+		// The folder may never answer. A whole lease, like every other wait here,
+		// because a repository with thousands of branches needs some of it.
+		const deadline = () => AbortSignal.timeout(task.leaseMs);
+		holdLease();
+		const baseline = await snapshotPushState(workdir, deadline()).catch(
+			(error) => log(`pushes before task ${task.id} unknown: ${error}`),
+		);
+		clearInterval(beat);
+		beat = undefined;
 		const result = await runTask(task, harness, {
 			workdir,
 			workdirExists: Boolean(project),
@@ -266,11 +274,11 @@ export async function executeClaimed(
 		// the workdir's remote-tracking reflogs; failures never fail the finish.
 		let pushes: Push[] = [];
 		try {
-			pushes = await collectPushes(workdir, baseline);
+			if (baseline) pushes = await collectPushes(workdir, baseline, deadline());
 			if (pushes.length > 0)
 				log(`task ${task.id} pushed ${pushes.length} ref(s)`);
 		} catch (error) {
-			log(`push collection failed: ${error}`);
+			log(`pushes of task ${task.id} unknown: ${error}`);
 		}
 		finish =
 			pushes.length > 0

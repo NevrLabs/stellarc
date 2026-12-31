@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -870,6 +870,117 @@ describe("node ↔ plane protocol (fake plane)", () => {
 					.filter((p) => p === "tasks/t1/heartbeat").length,
 			).toBeGreaterThanOrEqual(2);
 		}, 20_000);
+	});
+
+	describe("pushes, and a git folder that never answers", () => {
+		const LOG = ".git/logs/refs/remotes/origin/main";
+		const PUSH = `git commit -q --allow-empty -m x
+			git update-ref --create-reflog -m "update by push" refs/remotes/origin/main HEAD`;
+		const REPO = `git init -q .
+			git config user.name a; git config user.email a@example.test
+			git remote add origin https://example.test/repo.git
+			${PUSH}`;
+		// Nobody ever writes to it, so whoever opens it waits.
+		const FIFO = "mkfifo .git/stuck";
+		const STUCK = {
+			git: `${FIFO}; printf '[include]\\n\\tpath = stuck\\n' >> .git/config`,
+			"a read": `${FIFO}; ln -sf "$PWD/.git/stuck" ${LOG}`,
+		};
+		/** The real program with one slot: a task whose folder is made by `before`
+		 * and whose agent does `during`, and then another task. */
+		const run = async (before: string, during: string) => {
+			calls.length = 0;
+			refuse = [];
+			const cfg = await config({
+				fake: {
+					command: "sh",
+					args: ["-c", `${during}\nexec "$0" "$@"`, FAKE.command, ...FAKE.args],
+				},
+			});
+			const folder = join(cfg.workRoot, "acme/byo/t1");
+			await mkdir(folder, { recursive: true });
+			expect(
+				await Bun.spawn(["sh", "-ec", before], { cwd: folder }).exited,
+			).toBe(0);
+			const file = join(cfg.workRoot, "node.json");
+			await writeFile(file, JSON.stringify(cfg));
+			const task = { ...TASK, leaseMs: 3000 };
+			claimQueue.push(task, {
+				...task,
+				agent: { ...task.agent, harness: "none" },
+			});
+			const node = Bun.spawn(
+				[process.execPath, join(import.meta.dir, "main.ts"), file],
+				{ stdout: "pipe" },
+			);
+			const seen = (path: string) =>
+				calls.filter((c) => c.path === `tasks/t1/${path}`);
+			const end = Date.now() + 10_000;
+			while (seen("finish").length < 2 && Date.now() < end) await Bun.sleep(50);
+			const beats = seen("heartbeat").length;
+			await Bun.sleep(1500);
+			const later = seen("heartbeat").length - beats;
+			// Opening it like this fails if nobody waits at the other end.
+			const reader = await open(
+				join(folder, ".git/stuck"),
+				constants.O_WRONLY | constants.O_NONBLOCK,
+			).then(
+				(f) => f.close().then(() => true),
+				() => false,
+			);
+			node.kill("SIGTERM");
+			const exited = await Promise.race([
+				node.exited.then(() => true),
+				Bun.sleep(3000).then(() => false),
+			]);
+			node.kill("SIGKILL");
+			claimQueue.length = 0;
+			const log = await new Response(node.stdout).text();
+			return {
+				reports: seen("finish").map((c) => c.body),
+				beats,
+				left: { later, reader, exited },
+				log,
+			};
+		};
+
+		for (const [what, stuck] of Object.entries(STUCK))
+			for (const [when, before, during] of [
+				["after the run", ":", `${REPO}\n${stuck}`],
+				// The agent clears it away, but nobody knows what was pushed before.
+				[
+					"before it, from an earlier attempt",
+					`${REPO}\n${stuck}`,
+					"rm .git/stuck",
+				],
+			])
+				test(`${what} hangs ${when}: the work is reported without pushes`, async () => {
+					const { reports, beats, left, log } = await run(before, during);
+					expect(reports).toMatchObject([
+						{ outcome: "completed" },
+						{ failureCode: "platform.harness_unavailable" },
+					]);
+					expect(reports[0].pushes).toBeUndefined();
+					expect(log).toMatch(/pushes (of|before) .* unknown: TimeoutError/);
+					// The lease was kept until then.
+					expect(beats).toBeGreaterThanOrEqual(2);
+					expect(left).toEqual({ later: 0, reader: false, exited: true });
+				}, 30_000);
+
+		test("a push of the run is reported, one from before it is not", async () => {
+			const { reports, log } = await run(REPO, PUSH);
+			expect(reports[0]).toMatchObject({
+				outcome: "completed",
+				pushes: [
+					{
+						ref: "refs/remotes/origin/main",
+						remote: "https://example.test/repo.git",
+					},
+				],
+			});
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).not.toContain("unknown");
+		}, 30_000);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

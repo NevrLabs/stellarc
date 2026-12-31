@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Push } from "../../../packages/agents/src/protocol";
 
@@ -19,17 +19,24 @@ import type { Push } from "../../../packages/agents/src/protocol";
 
 const execFileAsync = promisify(execFile);
 
-async function tryGit(
+/** What the agent left may never answer, a FIFO for instance. So even a file is
+ * read by a program of its own: that can be stopped, a read in here cannot. */
+async function tryRun(
+	command: "git" | "cat",
 	cwd: string,
 	args: ReadonlyArray<string>,
+	signal: AbortSignal,
 ): Promise<string | null> {
 	try {
-		const { stdout } = await execFileAsync("git", [...args], {
+		const { stdout } = await execFileAsync(command, [...args], {
 			cwd,
 			maxBuffer: 8 * 1024 * 1024,
+			signal,
+			killSignal: "SIGKILL",
 		});
 		return stdout;
 	} catch {
+		signal.throwIfAborted();
 		return null;
 	}
 }
@@ -65,14 +72,16 @@ export type PushBaseline = ReadonlyMap<string, number>;
 
 const key = (repo: string, ref: string) => `${repo}\u0000${ref}`;
 
-/** Read each remote-tracking ref's reflog length BEFORE the harness spawns. */
+/** Read each remote-tracking ref's reflog length BEFORE the harness spawns.
+ * Rejects when `signal` ends it, as `collectPushes` does. */
 export async function snapshotPushState(
 	workdir: string,
+	signal: AbortSignal,
 ): Promise<PushBaseline> {
 	const baseline = new Map<string, number>();
 	for (const repo of await repoCandidates(workdir)) {
-		for (const ref of await trackingRefs(repo)) {
-			const log = await readReflog(repo, `logs/${ref}`);
+		for (const [ref, file] of await trackingRefs(repo, signal)) {
+			const log = await tryRun("cat", repo, ["--", file], signal);
 			if (log) baseline.set(key(repo, ref), countEntries(log));
 		}
 	}
@@ -85,14 +94,15 @@ export async function snapshotPushState(
 export async function collectPushes(
 	workdir: string,
 	baseline: PushBaseline,
+	signal: AbortSignal,
 ): Promise<Push[]> {
 	const out: Push[] = [];
 	for (const repo of await repoCandidates(workdir)) {
-		const remotes = await listRemotes(repo);
-		for (const ref of await trackingRefs(repo)) {
+		const remotes = await listRemotes(repo, signal);
+		for (const [ref, file] of await trackingRefs(repo, signal)) {
 			const url = remotes.get(ref.split("/")[2] ?? "");
 			if (!url) continue;
-			const log = await readReflog(repo, `logs/${ref}`);
+			const log = await tryRun("cat", repo, ["--", file], signal);
 			if (!log) continue;
 			const entries = log.split("\n").filter((l) => l.length > 0);
 			for (const line of entries.slice(baseline.get(key(repo, ref)) ?? 0)) {
@@ -136,9 +146,12 @@ function parseReflogLine(line: string) {
 }
 
 /** remote name → fetch URL. */
-async function listRemotes(repo: string): Promise<Map<string, string>> {
+async function listRemotes(
+	repo: string,
+	signal: AbortSignal,
+): Promise<Map<string, string>> {
 	const out = new Map<string, string>();
-	const text = await tryGit(repo, ["remote", "-v"]);
+	const text = await tryRun("git", repo, ["remote", "-v"], signal);
 	if (!text) return out;
 	for (const line of text.split("\n")) {
 		const m = line.match(/^([^\t]+)\t(\S+)\s+\(fetch\)$/);
@@ -147,29 +160,24 @@ async function listRemotes(repo: string): Promise<Map<string, string>> {
 	return out;
 }
 
-/** Remote-tracking refs of one repo (may be empty before the first push). */
-async function trackingRefs(repo: string): Promise<string[]> {
-	const refs = await tryGit(repo, [
+/** Remote-tracking refs of one repo (may be empty before the first push), each
+ * with its reflog, which is not there e.g. for a clone before the first push. Git
+ * says where the reflogs are, because the repo may be a worktree. */
+async function trackingRefs(
+	repo: string,
+	signal: AbortSignal,
+): Promise<Array<[ref: string, file: string]>> {
+	const git = (...args: string[]) => tryRun("git", repo, args, signal);
+	const refs = await git(
 		"for-each-ref",
 		"refs/remotes/",
 		"--format=%(refname)",
-	]);
+	);
 	if (!refs) return [];
-	return refs.split("\n").filter((r) => r.length > 0);
-}
-
-/** Resolve a ref's reflog path via git plumbing (worktree-safe) and read it. */
-async function readReflog(
-	repo: string,
-	logRef: string,
-): Promise<string | null> {
-	const path = await tryGit(repo, ["rev-parse", "--git-path", logRef]);
-	if (!path) return null;
-	const file = path.trim();
-	if (!file) return null;
-	try {
-		return await readFile(isAbsolute(file) ? file : join(repo, file), "utf8");
-	} catch {
-		return null; // ref has no reflog (e.g. clone before first push)
-	}
+	const logs = (await git("rev-parse", "--git-path", "logs"))?.trim();
+	if (!logs) return [];
+	return refs
+		.split("\n")
+		.filter((r) => r.length > 0)
+		.map((ref) => [ref, join(logs, ref)]);
 }
