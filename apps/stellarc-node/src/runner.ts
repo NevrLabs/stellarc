@@ -617,6 +617,7 @@ export async function runTask(
 	const conn = clientApp.connect(stream);
 	const agent = conn.agent;
 
+	let uploading = true;
 	let flushing = Promise.resolve();
 	const flush = (final = false) => {
 		const items = folder.take(final);
@@ -628,7 +629,7 @@ export async function runTask(
 					if (taskIsLost(e)) throw e;
 					hooks.log?.(`transcript upload failed: ${e}`);
 				})
-				.then(() => hooks.onItems(items));
+				.then(() => (uploading ? hooks.onItems(items) : undefined));
 		return flushing;
 	};
 	const graceMs = hooks.graceMs ?? GRACE_MS;
@@ -830,11 +831,14 @@ export async function runTask(
 						costCurrency: uc?.currency,
 					}
 				: undefined;
-			const base = STOP[cancelled ? "cancelled" : res.stopReason] ?? {
-				outcome: "failed" as const,
-				stopReason: res.stopReason,
-				failureCode: "agent_error.prompt_failed" as FailureCode,
-			};
+			const { stopReason } = res;
+			const base = cancelled
+				? { outcome: "cancelled" as const, stopReason }
+				: (STOP[stopReason] ?? {
+						outcome: "failed" as const,
+						stopReason,
+						failureCode: "agent_error.prompt_failed" as FailureCode,
+					});
 			return usage ? { ...base, usage } : base;
 		} catch (error) {
 			const message =
@@ -864,7 +868,6 @@ export async function runTask(
 		if (exit) outcome = exit;
 	}
 	clearInterval(flushTimer);
-	let uploading = true;
 	const uploaded = flush(true)
 		.catch((error) => hooks.log?.(`final flush failed: ${error}`))
 		.then(() => {
@@ -881,7 +884,14 @@ export async function runTask(
 	await Promise.race([uploaded, told, wait(task.leaseMs)]);
 	clearInterval(beat);
 	if (uploading) hooks.log?.("last upload given up");
+	uploading = false;
+	// A turn that ended by itself after all keeps its reason: the plane must know
+	// that the agent had the message.
 	return cancelled && outcome.outcome !== "completed"
-		? { ...STOP.cancelled, usage: outcome.usage }
+		? {
+				outcome: "cancelled",
+				stopReason: outcome.stopReason ?? "cancelled",
+				usage: outcome.usage,
+			}
 		: outcome;
 }

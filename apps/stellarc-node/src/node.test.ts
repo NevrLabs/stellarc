@@ -187,37 +187,40 @@ describe("a harness that does not stop", () => {
 		const log: string[] = [];
 		const sent = Promise.withResolvers<void>();
 		let cancelled = false;
-		const out: { outcome: string; usage?: { tokensTotal?: number } } =
-			await Promise.race([
-				runTask(
-					{ ...TASK, prompt },
-					{
-						command: "sh",
-						args: [
-							"-c",
-							'echo $$ > pid; exec "$0" "$@"',
-							FAKE.command,
-							...FAKE.args,
-						],
+		const out: {
+			outcome: string;
+			stopReason?: string;
+			usage?: { tokensTotal?: number };
+		} = await Promise.race([
+			runTask(
+				{ ...TASK, prompt },
+				{
+					command: "sh",
+					args: [
+						"-c",
+						'echo $$ > pid; exec "$0" "$@"',
+						FAKE.command,
+						...FAKE.args,
+					],
+				},
+				{
+					...hooks,
+					graceMs,
+					workdir,
+					log: (m) => log.push(m),
+					onItems: async (batch) => {
+						if (!JSON.stringify(batch).includes(word)) return;
+						cancelled = true;
+						sent.resolve();
+						await upload();
 					},
-					{
-						...hooks,
-						graceMs,
-						workdir,
-						log: (m) => log.push(m),
-						onItems: async (batch) => {
-							if (!JSON.stringify(batch).includes(word)) return;
-							cancelled = true;
-							sent.resolve();
-							await upload();
-						},
-						heartbeat: async () => ({ cancelled }),
-					},
-				),
-				sent.promise
-					.then(() => Bun.sleep(2_500))
-					.then(() => ({ outcome: "still running" })),
-			]);
+					heartbeat: async () => ({ cancelled }),
+				},
+			),
+			sent.promise
+				.then(() => Bun.sleep(2_500))
+				.then(() => ({ outcome: "still running" })),
+		]);
 		const pid = Number(await Bun.file(join(workdir, "pid")).text());
 		let alive = true;
 		try {
@@ -228,6 +231,7 @@ describe("a harness that does not stop", () => {
 		const lost = log.some((m) => m.includes("upload given up"));
 		return {
 			outcome: out.outcome,
+			stopReason: out.stopReason,
 			tokens: out.usage?.tokensTotal,
 			alive,
 			lost,
@@ -235,6 +239,7 @@ describe("a harness that does not stop", () => {
 	};
 	const ended = {
 		outcome: "cancelled",
+		stopReason: "cancelled" as string | undefined,
 		tokens: undefined as number | undefined,
 		alive: false,
 		lost: false,
@@ -262,6 +267,7 @@ describe("a harness that does not stop", () => {
 		expect(await cancel("echo", { upload: never, word: "Hello" })).toEqual({
 			...ended,
 			outcome: "completed",
+			stopReason: "end_turn",
 			lost: true,
 		});
 	});
@@ -270,12 +276,44 @@ describe("a harness that does not stop", () => {
 		expect(await cancel("hang spend")).toEqual({ ...ended, tokens: 1500 });
 	});
 
+	for (const stopReason of ["end_turn", "refusal"])
+		test(`a turn that ends with ${stopReason} after the cancel is reported so, as cancelled`, async () => {
+			expect(await cancel(`hang ${stopReason}`)).toEqual({
+				...ended,
+				stopReason,
+				tokens: 1500,
+			});
+		});
+
+	// It says one thing at a time, so that the prompt goes out on its own.
+	const slowly =
+		'"$0" "$@" | while read -r l; do printf "%s\\n" "$l"; sleep 0.6; done';
+
+	test("uploads that wait behind one that was given up are not sent", async () => {
+		let uploads = 0;
+		const late = Promise.withResolvers<void>();
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts", leaseMs: 200 },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				onItems: () => {
+					uploads++;
+					return late.promise;
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		late.resolve();
+		await Bun.sleep(50);
+		expect(uploads).toBe(1);
+	});
+
 	test("an upload that fails is logged also when more follow", async () => {
 		const log: string[] = [];
 		let uploads = 0;
-		// It says one thing at a time, so that the prompt goes out on its own.
-		const slowly =
-			'"$0" "$@" | while read -r l; do printf "%s\\n" "$l"; sleep 0.6; done';
 		const out = await runTask(
 			{ ...TASK, prompt: "prompts" },
 			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },

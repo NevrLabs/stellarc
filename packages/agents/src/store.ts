@@ -113,7 +113,8 @@ export interface ItemRow {
 	readonly body: unknown;
 	readonly occurredAt: string;
 }
-/** What a person wrote. `attempt` got it last; null while it waits. */
+/** What a person wrote. `attempt` got it last; null while it waits. After a
+ * cancel it can wait again once the machine has said how the attempt ended. */
 export interface MessageRow {
 	readonly seq: number;
 	readonly text: string;
@@ -934,6 +935,22 @@ const firstMessage = (tx: TransactionSql, row: Row) =>
 		FROM agent_task t WHERE t.id=${row.id}
 		AND NOT EXISTS (SELECT 1 FROM agent_task_message m WHERE m.task_id=t.id)`;
 
+/** A person cancelled the attempt, and nobody can say that its turn ended: what
+ * the transcript does not show waits again. Saying it twice is better than
+ * losing it, but not in the same session, which may have it. A denied agent had
+ * its message. Only a denial leaves a failure code while the machine is still to
+ * stop; a cancel that follows it does not take that away. */
+async function waitAgain(tx: TransactionSql, row: Row) {
+	if (!row.stopping_until || row.failure_code) return;
+	const { count } = await tx`UPDATE agent_task_message SET attempt=NULL
+		WHERE task_id=${row.id} AND attempt=${row.attempt} AND NOT EXISTS (
+			SELECT 1 FROM agent_task_item WHERE task_id=${row.id} AND attempt=${row.attempt}
+			AND kind='message' AND body->>'role'='user')`;
+	if (count === 0) return;
+	row.native_session_id = null;
+	await tx`UPDATE agent_task SET native_session_id=NULL WHERE id=${row.id}`;
+}
+
 /** What follows an attempt that ended by itself: another try of the same
  * message, the message that was written meanwhile, or nothing. */
 async function nextUp(
@@ -1541,22 +1558,9 @@ export class AgentStore {
 			if (!row) throw new NotFound({ message: "Task not found" });
 			if (ENDED.has(row.status))
 				throw new Conflict({ message: `Task already ${row.status}` });
-			// Nothing shows that the agent got them: they wait again. The machine
-			// can no longer say so, and saying one twice is better than losing it.
-			// Only those of an attempt that is held, though: without a lease the
-			// last one is over, and the claim knows whether to say its messages
-			// again.
-			const { count: unseen } =
-				await tx`UPDATE agent_task_message SET attempt=NULL
-				WHERE task_id=${id} AND attempt=${row.attempt}
-				AND ${row.lease_until !== null}::boolean AND NOT EXISTS (
-					SELECT 1 FROM agent_task_item WHERE task_id=${id} AND attempt=${row.attempt}
-					AND kind='message' AND body->>'role'='user')`;
-			// But not twice in one session, which may have them after all: the next
-			// attempt starts a new one, from the transcript.
+			// Whether the agent got its messages is not known yet: see `waitAgain`.
 			const [updated] =
 				await tx`UPDATE agent_task SET status='cancelled', lease_until=NULL,
-			native_session_id=${unseen > 0 ? null : row.native_session_id},
 			stopping_until=COALESCE(lease_until, stopping_until), stop_reason='cancelled', permission_decision=NULL, updated_at=now() WHERE id=${id} RETURNING *`;
 			// Settle any pending approval item in the same transaction: the node
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
@@ -1640,6 +1644,8 @@ export class AgentStore {
 				// attempt's again, and so does the attempt after a platform fault,
 				// because nobody knows whether the agent ever saw them.
 				await firstMessage(tx, row);
+				// The machine had until now to say how a cancelled attempt ended.
+				await waitAgain(tx, row);
 				const said = await tx`SELECT seq,text,attempt FROM agent_task_message
 					WHERE task_id=${row.id} AND (attempt IS NULL OR attempt=${row.attempt}) ORDER BY seq`;
 				const written = said.some((m) => m.attempt === null);
@@ -2077,6 +2083,12 @@ export class AgentStore {
 			// the next one may start.
 			if (row.status === "cancelled" || row.stopping_until) {
 				await appendEvents(tx, n.org, `node:${n.id}`, events);
+				// Unless the turn ended by itself, as it can also after the cancel.
+				if (
+					input.outcome !== "completed" &&
+					(input.stopReason ?? "cancelled") === "cancelled"
+				)
+					await waitAgain(tx, row);
 				await tx`UPDATE agent_task SET stopping_until=NULL WHERE id=${id}`;
 				return task(row);
 			}

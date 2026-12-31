@@ -119,8 +119,11 @@ writes to its agent again, whatever ended the last attempt.
   attempt ends by itself, and all that wait go out together. After a cancel or a
   denial nothing goes on by itself, because a person stopped the agent: they wait
   for the next message.
-- A message whose attempt was cancelled before the transcript shows it goes along
-  again, in a new session, because the old one may have it already.
+- Whether a cancelled attempt had its message is decided when the machine reports
+  its end. If the agent's turn ended by itself, it had it. Otherwise, or if no
+  report comes before the lease would have ended, a message that the transcript
+  does not show goes along again, in a new session, because the old one may have
+  it already. A denied agent had its message.
 - The caller may give a message an `id`. The same id with the same text again
   changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said

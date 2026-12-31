@@ -614,7 +614,8 @@ test("a cancel before the next attempt does not bring back finished work", async
 		await t.say("echo two");
 		if (parked) expect(await p.box.claim()).toBeUndefined();
 		expect(await t.status()).toBe(parked ? "budget_exhausted" : "queued");
-		await t.act("cancel");
+		expect((await t.act("cancel")).status).toBe(200);
+		expect(await t.status()).toBe("cancelled");
 		await p.db.sql`UPDATE agent_budget SET archived_at=now()`;
 		await t.say("echo three");
 		expect(await p.box.claim()).toMatchObject({
@@ -622,6 +623,245 @@ test("a cancel before the next attempt does not bring back finished work", async
 			resume: { nativeSessionId },
 		});
 	}
+});
+
+test("finished work that is cancelled while its last upload hangs does not come back", async () => {
+	const p = await plane({ load: true });
+	const t = await p.start("echo one");
+	const first = await p.box.claim();
+	if (!first) throw new Error("nothing to claim");
+	p.net.slowItems = 40_000;
+	const running = p.box.run(first);
+	const folder = join(p.workRoot, "acme", "builder", t.id);
+	await until(async () => (await readdir(folder).catch(() => [])).length > 0);
+	// The agent has its prompt, and needs no time for it.
+	await Bun.sleep(500);
+	expect((await t.act("cancel")).body.status).toBe("cancelled");
+	await t.say("echo two");
+	const { nativeSessionId } = (await t.read()).task;
+	let second: TaskDescriptor | undefined;
+	await until(async () => {
+		second = await p.box.claim();
+		return second;
+	});
+	expect(second).toMatchObject({
+		attempt: 2,
+		prompt: "echo two",
+		resume: { nativeSessionId },
+	});
+	expect((await running).outcome).toBe("completed");
+	p.net.slowItems = 0;
+	if (second) await p.box.run(second);
+	expect(await p.box.claim()).toBeUndefined();
+	expect((await t.read()).messages).toMatchObject([
+		{ text: "echo one", attempt: 1 },
+		{ text: "echo two", attempt: 2 },
+	]);
+}, 60_000);
+
+test("an agent that ends its turn after the cancel had the message, and what it used counts", async () => {
+	for (const how of ["end_turn", "refusal"]) {
+		const p = await plane({ load: true });
+		const t = await p.start(`hang ${how}`);
+		const first = await p.box.claim();
+		if (!first) throw new Error("nothing to claim");
+		p.net.loseItems = true;
+		const running = p.box.run(first);
+		const folder = join(p.workRoot, "acme", "builder", t.id);
+		await until(async () => (await readdir(folder).catch(() => [])).length > 0);
+		await t.act("cancel");
+		expect(await running).toMatchObject({
+			outcome: "cancelled",
+			stopReason: how,
+		});
+		const after = await t.read();
+		expect(after.task).toMatchObject({
+			status: "cancelled",
+			stopReason: "cancelled",
+			failureCode: null,
+		});
+		expect(after.usage).toMatchObject([{ attempt: 1, tokensTotal: 1500 }]);
+		await t.say("echo two");
+		expect((await p.box.claim())?.prompt, how).toBe("echo two");
+	}
+});
+
+/** An attempt that has started, and of whose transcript nothing arrives. */
+const silent = async (p: Awaited<ReturnType<typeof plane>>) => {
+	const t = await p.start("echo one");
+	const attempt = (await p.box.claim())?.attempt;
+	const report = (body: object, path = "finish") =>
+		p.box.client.call(`tasks/${t.id}/${path}`, { attempt, ...body });
+	await report({ nativeSessionId: "old" }, "start");
+	return {
+		...t,
+		report,
+		cancel: async () => {
+			expect((await t.act("cancel")).status).toBe(200);
+			expect(await t.status()).toBe("cancelled");
+		},
+		/** The machine was given time to say that it stopped, and did not. */
+		overdue: () =>
+			p.db
+				.sql`UPDATE agent_task SET stopping_until=now() - interval '1 second' WHERE id=${t.id}`,
+	};
+};
+
+for (const [name, body, again] of [
+	["completed", { outcome: "completed" }, false],
+	[
+		"cancelled, turn ended",
+		{ outcome: "cancelled", stopReason: "end_turn" },
+		false,
+	],
+	[
+		"cancelled, refused",
+		{ outcome: "cancelled", stopReason: "refusal" },
+		false,
+	],
+	["cancelled", { outcome: "cancelled", stopReason: "cancelled" }, true],
+	["cancelled, by an older machine", { outcome: "cancelled" }, true],
+	[
+		"failed",
+		{ outcome: "failed", failureCode: "platform.harness_exited" },
+		true,
+	],
+	["nothing", null, true],
+] as const)
+	test(`after a cancel the machine reports ${name}: the message ${again ? "goes out again" : "was delivered"}`, async () => {
+		const p = await plane();
+		for (const order of ["report first", "message first", "cancelled twice"]) {
+			const t = await silent(p);
+			await t.cancel();
+			// Nobody knows yet.
+			expect((await t.read()).messages[0].attempt).toBe(1);
+			const report = async () => {
+				if (!body) return t.overdue();
+				await t.report(body);
+				// The same report again.
+				await t.report(body).catch((e) => expect(e.status).toBe(409));
+			};
+			if (order === "report first") await report();
+			await t.say("echo two");
+			if (order === "cancelled twice") {
+				await t.cancel();
+				await t.say("echo three");
+			}
+			if (order !== "report first") {
+				expect(await p.box.claim(), order).toBeUndefined();
+				await report();
+			}
+			const next = await p.box.claim();
+			expect(next?.prompt, order).toBe(
+				[
+					...(again ? ["echo one"] : []),
+					"echo two",
+					...(order === "cancelled twice" ? ["echo three"] : []),
+				].join("\n\n"),
+			);
+			expect(next?.resume?.nativeSessionId, order).toBe(
+				again ? undefined : "old",
+			);
+			// Its tries count from here.
+			const [{ tries_from }] = await p.db
+				.sql`SELECT tries_from FROM agent_task WHERE id=${t.id}`;
+			expect(tries_from).toBe(1);
+			await p.box.client.call(`tasks/${t.id}/finish`, {
+				attempt: 2,
+				outcome: "completed",
+			});
+			expect(await t.status()).toBe("completed");
+		}
+	});
+
+test("a cancelled attempt that nobody reported yet, and a budget that parks the task", async () => {
+	for (const reported of [false, true]) {
+		const p = await plane();
+		const t = await silent(p);
+		await t.report(
+			{
+				items: [
+					{
+						seq: 0,
+						kind: "usage",
+						body: { tokensTotal: 1500 },
+						occurredAt: new Date().toISOString(),
+					},
+				],
+			},
+			"items",
+		);
+		await t.cancel();
+		await t.say("echo two");
+		await p.op("budgets", {
+			scope: "org",
+			window: "daily",
+			ceilingTokens: 1000,
+		});
+		await t.overdue();
+		expect(await p.box.claim()).toBeUndefined();
+		expect(await t.status()).toBe("budget_exhausted");
+		// Late, but before anybody had to guess.
+		if (reported) await t.report({ outcome: "completed" });
+		await p.db.sql`UPDATE agent_budget SET archived_at=now()`;
+		expect((await p.box.claim())?.prompt).toBe(
+			reported ? "echo two" : "echo one\n\necho two",
+		);
+	}
+});
+
+test("a cancelled attempt whose machine is revoked goes out again on the next one", async () => {
+	const p = await plane();
+	const t = await silent(p);
+	await t.cancel();
+	await t.say("echo two");
+	const spare = await p.machine("spare");
+	await p.op(`nodes/${p.box.id}/revoke`, {});
+	await expect(t.report({ outcome: "completed" })).rejects.toMatchObject({
+		status: 401,
+	});
+	await p.op(`agents/${p.agent}/move`, { nodeId: spare.id });
+	expect(await spare.claim()).toBeUndefined();
+	await t.overdue();
+	const next = await spare.claim();
+	expect(next?.prompt).toBe("echo one\n\necho two");
+	expect(next?.resume).toBeUndefined();
+});
+
+test("a denied attempt had its message, also when somebody cancels after it", async () => {
+	for (const cancelled of [false, true])
+		for (const reported of [false, true]) {
+			const p = await plane();
+			const t = await silent(p);
+			await t.report(
+				{
+					request: {
+						requestNo: 1,
+						sessionId: "s",
+						toolCallId: "c",
+						toolName: null,
+						title: null,
+						options: [],
+					},
+				},
+				"permission",
+			);
+			const decided = await t.act("permission", {
+				requestId: "1.1",
+				decision: "deny",
+			});
+			expect(decided.status).toBe(200);
+			await t.say("echo two");
+			if (cancelled) {
+				await t.cancel();
+				await t.say("echo three");
+			}
+			if (reported) await t.report({ outcome: "cancelled" });
+			else await t.overdue();
+			expect((await p.box.claim())?.prompt).toBe(
+				cancelled ? "echo two\n\necho three" : "echo two",
+			);
+		}
 });
 
 test("a cancel while a task waits for its retry loses no message", async () => {
@@ -639,7 +879,8 @@ test("a cancel while a task waits for its retry loses no message", async () => {
 		if (parked)
 			await p.db
 				.sql`UPDATE agent_task SET status='budget_exhausted' WHERE id=${t.id}`;
-		await t.act("cancel");
+		expect((await t.act("cancel")).status).toBe(200);
+		expect(await t.status()).toBe("cancelled");
 		await t.say("echo three");
 		expect((await p.box.claim())?.prompt).toBe("echo two\n\necho three");
 	}

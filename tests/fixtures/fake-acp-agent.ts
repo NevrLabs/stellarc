@@ -151,10 +151,12 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 	if (verb === "hang") {
 		while (!cancelled.has(p.sessionId))
 			await new Promise((r) => setTimeout(r, 50));
-		// "hang spend": it says what it used until then.
+		// "hang spend": it says what it used until then. "hang end_turn" and
+		// "hang refusal": so it does, and it ends its turn as if nobody cancelled.
+		const [how] = rest;
 		return {
-			stopReason: "cancelled",
-			...(rest[0] === "spend"
+			stopReason: how === "end_turn" || how === "refusal" ? how : "cancelled",
+			...(how
 				? { usage: { totalTokens: 1500, inputTokens: 1000, outputTokens: 500 } }
 				: {}),
 		};
