@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	open,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -12,6 +19,7 @@ import {
 	PlaneError,
 	runNode,
 } from "./main";
+import { collectPushes, snapshotPushState } from "./pushes";
 import { type RunHooks, runTask, TranscriptFolder } from "./runner";
 
 /**
@@ -580,7 +588,7 @@ describe("which request an answer belongs to", () => {
 
 describe("node ↔ plane protocol (fake plane)", () => {
 	// biome-ignore lint/suspicious/noExplicitAny: wire bodies in test doubles
-	const calls: Array<{ path: string; body: any }> = [];
+	const calls: Array<{ path: string; body: any; at?: number }> = [];
 	const claimQueue: (typeof TASK)[] = [];
 	let heartbeatCancelled = false;
 	let revoked = false;
@@ -590,6 +598,11 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	let refuse: number[] = [];
 	/** How long a report is on its way. */
 	let delay = 0;
+	/** How long the answer to a start takes. */
+	let starting = 0;
+	/** The answers to the next heartbeats; then they get the usual one. */
+	let beats: Array<() => Response | Promise<Response>> = [];
+	const failing = () => new Response("no", { status: 500 });
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -601,7 +614,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			async fetch(req) {
 				const path = new URL(req.url).pathname.replace(/^\/v1\/node\//, "");
 				const body = await req.json().catch(() => ({}));
-				calls.push({ path, body });
+				calls.push({ path, body, at: Date.now() });
 				if (revoked && path !== "tasks/t1/start")
 					return new Response("revoked", { status: 401 });
 				switch (path) {
@@ -618,13 +631,18 @@ describe("node ↔ plane protocol (fake plane)", () => {
 						return Response.json({ ok: true });
 					}
 					case "tasks/t1/start":
+						await Bun.sleep(starting);
+						return Response.json({ ok: true });
 					case "tasks/t1/items":
 						return Response.json({ ok: true });
-					case "tasks/t1/heartbeat":
+					case "tasks/t1/heartbeat": {
+						const next = beats.shift();
+						if (next) return next();
 						await Bun.sleep(slow);
 						calls.push({ path: "answered", body });
 						if (lost) return new Response("not yours", { status: 409 });
 						return Response.json({ cancelled: heartbeatCancelled });
+					}
 					default:
 						return new Response("nope", { status: 404 });
 				}
@@ -812,6 +830,62 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			"answered",
 		]);
 	});
+
+	for (const [what, seconds, answers, starts] of [
+		["one heartbeat hangs", 1.2, [() => new Promise<Response>(() => {})], true],
+		[
+			"an older heartbeat says that the task is lost, after a newer one failed",
+			2.3,
+			[
+				() => Bun.sleep(1800).then(() => new Response("", { status: 409 })),
+				failing,
+			],
+			false,
+		],
+		[
+			"every heartbeat fails for a whole lease",
+			3.3,
+			[failing, failing, failing],
+			false,
+		],
+	] as const)
+		test(`${what} while the workspace is prepared: the agent ${starts ? "starts once" : "never starts"}`, async () => {
+			calls.length = 0;
+			beats = [...answers];
+			const s = await program(
+				`sleep ${seconds}; echo '{"path":"'$PWD'/ws","env":{}}'`,
+			);
+			const seen = {
+				command: "sh",
+				args: [
+					"-c",
+					`echo once >> ${s.dir}/started; exec "$0" "$@"`,
+					FAKE.command,
+					...FAKE.args,
+				],
+			};
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: seen })), workspaces: s },
+				{ ...TASK, leaseMs: 3000 },
+			);
+			beats = [];
+			const started = Bun.file(join(s.dir, "started"));
+			expect(await started.text().catch(() => "")).toBe(starts ? "once\n" : "");
+			expect(finish).toMatchObject(
+				starts
+					? { outcome: "completed" }
+					: { failureCode: "platform.node_error" },
+			);
+			// One that hangs is given up after a lease. The next ones went out
+			// meanwhile.
+			const paths = calls.map((c) => c.path);
+			expect(
+				paths
+					.slice(0, paths.indexOf(`tasks/t1/${starts ? "start" : "finish"}`))
+					.filter((p) => p === "tasks/t1/heartbeat").length,
+			).toBeGreaterThanOrEqual(2);
+		}, 20_000);
 
 	test("a task lost while the workspace is prepared stops that too", async () => {
 		calls.length = 0;
@@ -1041,12 +1115,22 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			calls.length = 0;
 			refuse = [];
 			const bin = await workRoot();
-			await writeFile(join(bin, "git"), "#!/bin/sh\nsleep 2\n");
+			// Once the agent ran, it hangs until the deadline.
+			await writeFile(
+				join(bin, "git"),
+				"#!/bin/sh\n[ ! -e ran ] || exec sleep 9\n",
+			);
 			await chmod(join(bin, "git"), 0o755);
-			const cfg = await config({ fake: FAKE });
+			const cfg = await config({
+				fake: {
+					command: "sh",
+					args: ["-c", 'touch ran; exec "$0" "$@"', FAKE.command, ...FAKE.args],
+				},
+			});
 			await mkdir(join(cfg.workRoot, "acme/byo/t1/.git"), { recursive: true });
 			const path = process.env.PATH;
 			process.env.PATH = `${bin}:${path}`;
+			delay = 800;
 			try {
 				await executeClaimed(new PlaneClient(url, "test-token"), cfg, {
 					...TASK,
@@ -1054,14 +1138,479 @@ describe("node ↔ plane protocol (fake plane)", () => {
 				});
 			} finally {
 				process.env.PATH = path;
+				delay = 0;
 			}
+			// One came as the read ended, not only a third of a lease later.
 			const paths = calls.map((c) => c.path);
-			expect(
-				paths
-					.slice(paths.lastIndexOf("tasks/t1/items"))
-					.filter((p) => p === "tasks/t1/heartbeat").length,
-			).toBeGreaterThanOrEqual(2);
+			expect(paths.slice(paths.lastIndexOf("tasks/t1/items"))).toContain(
+				"tasks/t1/heartbeat",
+			);
 		}, 20_000);
+	});
+
+	describe("pushes, and a git folder that never answers", () => {
+		const LOGS = ".git/logs/refs/remotes/origin";
+		const LOG = `${LOGS}/main`;
+		const PUSH = `git commit -q --allow-empty -m x
+			git update-ref --create-reflog -m "update by push" refs/remotes/origin/main HEAD`;
+		const pushAt = (seconds: string) =>
+			`(export GIT_COMMITTER_DATE="${seconds} +0000"; ${PUSH})`;
+		const OLD = pushAt("1000000000");
+		const EMPTY = `git init -q .
+			git config user.name a; git config user.email a@example.test
+			git remote add origin https://example.test/repo.git`;
+		// Its push has a later time than the run: only the size tells that it was
+		// there before.
+		const REPO = `${EMPTY}\n${pushAt("$(($(date +%s) + 3600))")}`;
+		// Nobody ever writes to the FIFO, so whoever opens it waits.
+		const STUCK = `mkfifo .git/stuck
+			printf '[include]\\n\\tpath = stuck\\n' >> .git/config`;
+		/** The real program with one slot: a task whose folder is made by `before`
+		 * and whose agent does `during`, and then another task. */
+		const run = async (
+			before: string,
+			during: string,
+			{
+				leaseMs = 15_000,
+				cancelled = false,
+				answers = [] as typeof beats,
+				startMs = 0,
+				path = process.env.PATH,
+				preload = "",
+			} = {},
+		) => {
+			calls.length = 0;
+			refuse = [];
+			heartbeatCancelled = cancelled;
+			beats = [...answers];
+			starting = startMs;
+			const cfg = {
+				...(await config({
+					fake: {
+						command: "sh",
+						args: [
+							"-ec",
+							`touch started\n${during}\nexec "$0" "$@"`,
+							FAKE.command,
+							...FAKE.args,
+						],
+					},
+				})),
+				// A colon separates paths in some of git's variables.
+				workRoot: join(await workRoot(), "a:b"),
+			};
+			const folder = join(cfg.workRoot, "acme/byo/t1");
+			await mkdir(folder, { recursive: true });
+			expect(
+				await Bun.spawn(["sh", "-ec", before], { cwd: folder }).exited,
+			).toBe(0);
+			const file = join(cfg.workRoot, "node.json");
+			await writeFile(file, JSON.stringify(cfg));
+			const first = join(cfg.workRoot, "first.ts");
+			await writeFile(first, preload);
+			const task = { ...TASK, leaseMs };
+			claimQueue.push(task, {
+				...task,
+				agent: { ...task.agent, harness: "none" },
+			});
+			const main = join(import.meta.dir, "main.ts");
+			const node = Bun.spawn(
+				[process.execPath, "--preload", first, main, file],
+				{ stdout: "pipe", env: { ...process.env, PATH: path } },
+			);
+			const seen = (what: string) =>
+				calls.filter((c) => c.path === `tasks/t1/${what}`);
+			const end = Date.now() + 16_000;
+			while (seen("finish").length < 2 && Date.now() < end) await Bun.sleep(50);
+			const paths = calls.map((c) => c.path);
+			const sofar = seen("heartbeat").length;
+			await Bun.sleep(1500);
+			const later = seen("heartbeat").length - sofar;
+			// Opening it like this fails if nobody waits at the other end.
+			const reader = await open(
+				join(folder, ".git/stuck"),
+				constants.O_WRONLY | constants.O_NONBLOCK,
+			).then(
+				(f) => f.close().then(() => true),
+				() => false,
+			);
+			node.kill("SIGTERM");
+			const exited = await Promise.race([
+				node.exited.then(() => true),
+				Bun.sleep(3000).then(() => false),
+			]);
+			node.kill("SIGKILL");
+			claimQueue.length = 0;
+			heartbeatCancelled = false;
+			beats = [];
+			starting = 0;
+			// Not to its end: a child that git left behind may still have it open.
+			const log = await Promise.race([
+				new Response(node.stdout).text(),
+				Bun.sleep(3000).then(() => "the log did not end"),
+			]);
+			return {
+				started: existsSync(join(folder, "started")),
+				/** What was pushed last, in the repository of that name. */
+				head: (repo = ".") =>
+					Bun.$`git rev-parse HEAD`
+						.cwd(join(folder, repo))
+						.text()
+						.then((sha) => sha.trim()),
+				reports: seen("finish").map((c) => c.body),
+				/** How long after the claim the first report came. */
+				took:
+					(seen("finish")[0]?.at ?? Number.NaN) -
+					(calls.find((c) => c.path === "claim")?.at ?? 0),
+				/** The heartbeats before the first report. */
+				beats: paths
+					.slice(0, paths.indexOf("tasks/t1/finish"))
+					.filter((p) => p === "tasks/t1/heartbeat").length,
+				left: { later, reader, exited },
+				log,
+			};
+		};
+
+		for (const [when, before, during] of [
+			["after the run", ":", `${REPO}\n${STUCK}`],
+			// Mended, the folder can be read again and has its old push.
+			[
+				"before it, from an earlier attempt",
+				`${REPO}\n${STUCK}`,
+				`sed -i /stuck/d .git/config\n${PUSH}`,
+			],
+		])
+			test(`git hangs ${when}: the work is reported without pushes`, async () => {
+				const { reports, beats, left, log } = await run(before, during, {
+					leaseMs: 6000,
+				});
+				expect(reports).toMatchObject([
+					{ outcome: "completed" },
+					{ failureCode: "platform.harness_unavailable" },
+				]);
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+				// It took a third of the lease, not all of it.
+				expect(beats).toBeLessThanOrEqual(1);
+				expect(left).toEqual({ later: 0, reader: false, exited: true });
+			}, 30_000);
+
+		test("a child that git leaves behind holds nothing up", async () => {
+			const bin = await workRoot();
+			await writeFile(join(bin, "git"), "#!/bin/sh\nsleep 25 &\n");
+			await chmod(join(bin, "git"), 0o755);
+			const { reports, left, log } = await run(":", "mkdir .git", {
+				leaseMs: 3000,
+				path: `${bin}:${process.env.PATH}`,
+			});
+			expect(reports[0]).toMatchObject({ outcome: "completed" });
+			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+			expect(left).toEqual({ later: 0, reader: false, exited: true });
+		}, 30_000);
+
+		test("a file system that never answers holds nothing up", async () => {
+			const { reports, left, log } = await run(REPO, PUSH, {
+				leaseMs: 3000,
+				preload: `const fs = require("node:fs/promises"), { lstat } = fs;
+					fs.lstat = (p) => p.includes("/logs/") ? new Promise(() => {}) : lstat(p);`,
+			});
+			expect(reports).toHaveLength(2);
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+			expect(left.exited).toBe(true);
+		}, 30_000);
+
+		test("a cancel during the read before the run: the agent never starts", async () => {
+			const { reports, started } = await run(`${REPO}\n${STUCK}`, ":", {
+				leaseMs: 3000,
+				cancelled: true,
+			});
+			expect(started).toBe(false);
+			expect(reports[0]).toMatchObject({ failureCode: "platform.node_error" });
+		}, 30_000);
+
+		for (const missing of ["git", "tail"])
+			test(`without ${missing} nothing is reported as pushed, and the log says so`, async () => {
+				const bin = await workRoot();
+				for (const program of ["sh", "touch", "git", "tail"])
+					if (program !== missing)
+						await symlink(Bun.which(program) ?? "", join(bin, program));
+				const during = missing === "git" ? ":" : PUSH;
+				const { reports, log } = await run(REPO, during, { path: bin });
+				expect(reports[0].outcome).toBe("completed");
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: .*not found/);
+			}, 30_000);
+
+		test("a push of the run is reported, one from before it is not", async () => {
+			const { reports, log, head } = await run(REPO, PUSH);
+			expect(reports[0]).toMatchObject({
+				outcome: "completed",
+				pushes: [
+					{
+						commitSha: await head(),
+						ref: "refs/remotes/origin/main",
+						remote: "https://example.test/repo.git",
+					},
+				],
+			});
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).not.toContain("unknown");
+		}, 30_000);
+
+		test("pushes from a linked worktree and from a submodule are reported", async () => {
+			const { reports, log, head } = await run(
+				// Their .git is a file. The hidden folder itself is not looked at.
+				`mkdir .m; (cd .m; ${REPO}; git worktree add -q ../w)
+				git init -q .
+				git -c protocol.file.allow=always submodule --quiet add "$PWD/.m" s
+				cd s; git config user.name a; git config user.email a@example.test`,
+				`test -f w/.git; test -f s/.git
+				(cd w; ${PUSH}); (cd s; ${PUSH})`,
+			);
+			expect(
+				reports[0].pushes
+					?.map((p: { commitSha: string }) => p.commitSha)
+					.sort(),
+			).toEqual([await head("w"), await head("s")].sort());
+			expect(log).not.toContain("unknown");
+		}, 30_000);
+
+		// Put back during the run, each has its old push again.
+		for (const [what, make] of Object.entries({
+			"a FIFO": `mkfifo ${LOG}`,
+			"a folder": `mkdir ${LOG}`,
+			"nothing, below a file": `rmdir ${LOGS}; touch ${LOGS}`,
+		}))
+			test(`a reflog that is ${what} before the run is not an empty one`, async () => {
+				const { reports, log } = await run(
+					`${REPO}\nmv ${LOG} .git/old; ${make}`,
+					`rm -r ${LOGS}; mkdir ${LOGS}; mv .git/old ${LOG}\n${PUSH}`,
+				);
+				expect(reports[0].outcome).toBe("completed");
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: Error/);
+			}, 30_000);
+
+		test("after `git gc` cut a reflog, its new push is reported", async () => {
+			const { reports, log, head } = await run(
+				`${EMPTY}\n${OLD}\n${OLD}\n${OLD}`,
+				// In a new file, one in the first second of the run would count as old.
+				`tail -n 1 ${LOG} > .git/kept; mv .git/kept ${LOG}; sleep 1.1\n${PUSH}`,
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).toMatch(
+				/pushes to \S*\/main in .* from before the run, not reported: \d/,
+			);
+		}, 30_000);
+
+		test("an old push of a repository that replaced another one is not reported", async () => {
+			const { reports, log } = await run(
+				// The hidden folder is not looked at.
+				`${REPO}\nmkdir .m; cd .m; ${EMPTY}\n${OLD}\n${OLD}`,
+				"rm -rf .git; mv .m/.git .git",
+			);
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(
+				/pushes to \S*\/main in .* from before the run, not reported: \d/,
+			);
+		}, 30_000);
+
+		const cancel = () => Response.json({ cancelled: true });
+		const deny = () =>
+			Response.json({ cancelled: false, permission: "denied" });
+		const slowly = () =>
+			Bun.sleep(1900).then(() => Response.json({ cancelled: false }));
+		for (const [what, leaseMs, answers, startMs, within] of [
+			["was not renewed", 12_000, Array(9).fill(failing), 8500, 12_400],
+			[
+				"ended by a cancel",
+				12_000,
+				[failing, ...Array(9).fill(cancel)],
+				8500,
+				12_400,
+			],
+			["ended by a denial", 12_000, Array(9).fill(deny), 8500, 12_400],
+			// It counts from when the heartbeat was sent, after two seconds.
+			[
+				"was renewed by a slow answer",
+				6000,
+				[slowly, ...Array(9).fill(failing)],
+				7000,
+				8600,
+			],
+		] as const)
+			test(`a lease that ${what} leaves the read less time`, async () => {
+				const { reports, took, log } = await run(":", `${REPO}\n${STUCK}`, {
+					leaseMs,
+					answers: [...answers],
+					startMs,
+				});
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+				expect(took).toBeLessThan(within);
+			}, 30_000);
+
+		test("a push is reported also if no renewal is known any more", async () => {
+			const { reports, head } = await run(REPO, PUSH, {
+				leaseMs: 3000,
+				answers: Array(9).fill(failing),
+				startMs: 3200,
+			});
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+		}, 30_000);
+
+		test("a start that the plane took renews the lease", async () => {
+			const { reports, head } = await run(REPO, `${PUSH}\nsleep 6`, {
+				leaseMs: 6000,
+				// None before the start is taken, and the first after it is late.
+				answers: Array(9).fill(() => new Promise<Response>(() => {})),
+			});
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+		}, 30_000);
+
+		describe("which entries of a reflog are new", () => {
+			const SINCE = 2_000_000_000;
+			/** An entry so many seconds after the run began. */
+			const at = (seconds: number, message = "update by push") =>
+				`(export GIT_COMMITTER_DATE="${SINCE + seconds} +0000"
+				git commit -q --allow-empty -m x
+				git update-ref --create-reflog -m "${message}" refs/remotes/origin/main HEAD)`;
+			const LONG = "x".repeat(300);
+			for (const [what, before, during, found, old, other] of [
+				["the same file, in the first second", at(0), at(0), [0], 0],
+				["a ref that was not there", ":", at(0), [0], 0],
+				[
+					"a ref that had no reflog",
+					`${at(0)}; rm ${LOG}`,
+					`${at(0)}; ${at(1)}`,
+					[0, 1],
+					0,
+				],
+				[
+					"another repository, with an old push in the first second",
+					`${at(-9)}; ${at(-9)}; mkdir .m; (cd .m; ${EMPTY}; ${at(-5, LONG)}; ${at(0)})`,
+					"rm -rf .git; mv .m/.git .git",
+					[],
+					1,
+				],
+				[
+					"a ref that was made again and has a longer reflog",
+					at(-9, LONG.slice(200)),
+					`git update-ref -d refs/remotes/origin/main; ${at(5)}; ${at(5)}`,
+					[5, 5],
+					0,
+				],
+				[
+					"another file of the same size",
+					at(-9),
+					`rm ${LOG}; ${at(5)}`,
+					[5],
+					0,
+				],
+				[
+					"`git gc` that writes the file anew, and it grows",
+					`${at(-9)}; ${at(-8)}`,
+					`git gc -q; ${at(5)}`,
+					[5],
+					2,
+				],
+				[
+					"a file that was cut",
+					`${at(-9)}; ${at(-9)}; ${at(-9)}`,
+					`: > ${LOG}; ${at(0)}; ${at(5)}`,
+					[5],
+					1,
+				],
+				// These two change what was noted: a number is used again now and then.
+				["a file with another number", at(-9), at(0), [], 2, "ino"],
+				["one with the same number again", at(-9), at(0), [], 2, "birthtimeMs"],
+			] as [string, string, string, number[], number, string?][])
+				test(what, async () => {
+					const dir = await workRoot();
+					const sh = async (script: string) =>
+						expect(
+							await Bun.spawn(["sh", "-ec", script], { cwd: dir }).exited,
+						).toBe(0);
+					const log: string[] = [];
+					const signal = AbortSignal.timeout(20_000);
+					const say = (m: string) => log.push(m);
+					await sh(`${EMPTY}\n${before}`);
+					const baseline = await snapshotPushState(dir, signal, say);
+					for (const noted of baseline?.get(dir)?.values() ?? [])
+						if (other) Object.assign(noted, { [other]: 1 });
+					await sh(during);
+					const pushes = await collectPushes(dir, baseline, SINCE, signal, say);
+					expect(
+						pushes.map((p) => Date.parse(p.pushedAt) / 1000 - SINCE),
+					).toEqual(found);
+					expect(log.join("\n").match(/not reported: (\d+)/)?.[1] ?? "0").toBe(
+						`${old}`,
+					);
+				}, 30_000);
+		});
+
+		test("the output of a child that git leaves behind is closed at the deadline", async () => {
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "git"),
+				`#!/bin/sh
+				trap "" PIPE; cd ${bin}
+				(while [ ! -e go ]; do sleep 0.1; done
+				echo x || touch stdout; echo x >&2 || touch stderr; touch done) &`,
+			);
+			await chmod(join(bin, "git"), 0o755);
+			await mkdir(join(bin, ".git"));
+			const path = process.env.PATH;
+			process.env.PATH = `${bin}:${path}`;
+			try {
+				await snapshotPushState(bin, AbortSignal.timeout(500), () => {});
+			} finally {
+				process.env.PATH = path;
+			}
+			await Bun.sleep(300);
+			await writeFile(join(bin, "go"), "");
+			while (!existsSync(join(bin, "done"))) await Bun.sleep(50);
+			expect(existsSync(join(bin, "stdout"))).toBe(true);
+			expect(existsSync(join(bin, "stderr"))).toBe(true);
+		}, 20_000);
+
+		test("a reflog that grows a lot is read", async () => {
+			const { reports, head } = await run(
+				REPO,
+				`awk '{ sub("update by push", "fetch"); for (i = 0; i < 80000; i++) print }' ${LOG} > .git/long
+				[ $(wc -c < .git/long) -gt 9000000 ]; cat .git/long >> ${LOG}
+				${PUSH}`,
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+			expect(reports[0].pushes).toHaveLength(1);
+		}, 30_000);
+
+		test("a repository that cannot be read costs the others nothing", async () => {
+			const { reports, log, head } = await run(
+				// A stuck one on either side, whichever is read first.
+				`mkdir -p a b/.git c d; (cd c; ${REPO})
+				for r in a d; do (cd $r; ${REPO}\n${STUCK}); done`,
+				`(cd c; ${PUSH})`,
+				{ leaseMs: 6000 },
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head("c") }]);
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).toMatch(/pushes in \S*\/a unknown/);
+			expect(log).toMatch(/pushes in \S*\/b unknown/);
+		}, 30_000);
+
+		test("a broken repository is not taken for the one around it", async () => {
+			const { reports, log } = await run(REPO, "mkdir -p x/.git");
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(/pushes in \S*\/x unknown/);
+		}, 30_000);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

@@ -353,16 +353,24 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
-   org. The Gateway's machine token is held until 30 s before its `exp`.
+   org. The Gateway keeps its machine token. From 30 s before the `exp` another is
+   fetched, and the old one is used meanwhile until 5 s before; after that, or once
+   it was refused, questions wait. Whoever needs a token joins the one fetch within
+   its 3 s. It has no permit, goes on when they leave, and is one failure at the
+   breaker however many decisions waited. If nobody did it is none, unless it
+   brings another installation's token. While the old token works, at most one
+   fetch starts every 3 s.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
    user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
    for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
-   token is about the Gateway's own machine token: at most one more attempt is
-   made, within the same budget, with a token another call has already cached
-   or, failing that, a freshly fetched one. Token claims are never a fallback.
+   token is about the Gateway's own machine token, which is dropped: at most two
+   more attempts are made, within the same budget, each with a token another call
+   has already cached or, failing that, a freshly fetched one. Two, because when a
+   key is replaced at once the next token may have been signed with it as well.
+   Token claims are never a fallback.
 4. **Map to a principal**, inside the admission lock and after all network
    I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
    marker `stellarc-auth`, written with a `principal.create` audit row.
@@ -689,7 +697,10 @@ Each item ends with what it blocks or gates.
   place may never come back, a shared read may never end, and a background read may be
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
-  it. **Gate: running Stellarc Auth on Workers.**
+  it. The same holds for the Gateway and the servers, whose client for Stellarc Auth
+  ([issuer-tokens.ts][issuer-tokens]) shares its fetches too. Nobody joins one of the
+  App's own token after its 3 s, so one that was cut off holds up nobody for longer.
+  **Gate: running Stellarc Auth, the Gateway or a server on Workers.**
 - **Account recovery.** Built for a platform owner: whoever has the database
   owner's login makes one named person an owner who can sign in
   ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);

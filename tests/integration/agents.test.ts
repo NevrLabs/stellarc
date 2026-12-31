@@ -146,7 +146,11 @@ async function bareRepo() {
 }
 
 /** Run the next claimed task end-to-end through the node seam. */
-async function runOne(p: Awaited<ReturnType<typeof plane>>, token: string) {
+async function runOne(
+	p: Awaited<ReturnType<typeof plane>>,
+	token: string,
+	fake = FAKE,
+) {
 	const client = new PlaneClient(p.url, token);
 	const c = await claim(client);
 	return executeClaimed(
@@ -156,7 +160,7 @@ async function runOne(p: Awaited<ReturnType<typeof plane>>, token: string) {
 			token,
 			workRoot: await workRoot(),
 			concurrency: 1,
-			harnesses: { fake: FAKE },
+			harnesses: { fake },
 		},
 		c.task,
 	);
@@ -2566,7 +2570,7 @@ async function reporting(leaseMs = 3000) {
 		...p,
 		id,
 		client,
-		run: () => runOne(p, token),
+		run: (fake = FAKE) => runOne(p, token, fake),
 		read: async () => (await p.op("GET", `tasks/${id}`)).body,
 		/** Everything that a report can change, except the transcript. */
 		stored: async () => [
@@ -2713,4 +2717,29 @@ test("F6 a cancel while the report does not arrive stands, and ends the tries", 
 		attempt: 1,
 	});
 	expect(await p.client.call("claim", { waitMs: 0 })).toBeNull();
+});
+
+test("F7 a report that is refused for its pushes arrives without them", async () => {
+	const p = await reporting(30_000);
+	let reports = 0;
+	p.net.between = (path, plane) => {
+		if (path.endsWith("/finish")) reports++;
+		return plane();
+	};
+	// One branch more than the plane takes.
+	const push = `git init -q .; git config user.name a
+		git config user.email a@example.test; git commit -q --allow-empty -m x
+		git remote add origin https://example.test/repo.git
+		for i in $(seq 201); do echo "create refs/remotes/origin/b$i HEAD"; done |
+			git -c core.logAllRefUpdates=always update-ref -m "update by push" --stdin
+		exec "$0" "$@"`;
+	const ended = await p.run({
+		command: "sh",
+		args: ["-ec", push, FAKE.command, ...FAKE.args],
+	});
+	expect(ended.outcome).toBe("completed");
+	expect(reports).toBe(2);
+	const { task, pushes } = await p.read();
+	expect(task).toMatchObject({ status: "completed", attempt: 1 });
+	expect(pushes).toEqual([]);
 });
