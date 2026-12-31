@@ -142,6 +142,7 @@ await check(async () => {
 		assert.equal(await signedIn(held.session), false, "the browser");
 		const { target } = await authorize(gateway, held.session);
 		assert.equal(target.pathname, "/v1/sign-in", "authorize asks who it is");
+		// The code is there, and its session is not: a code that is gone is `invalid_grant`.
 		assert.equal(
 			(await exchange(kernel, held.waiting, 400)).error,
 			"invalid_request",
@@ -270,6 +271,7 @@ await check(async () => {
 			await person("nell");
 			await join("nell", "harbor", "crew");
 			const held = await holding("nell");
+			const second = await issueCode(kernel, held.session);
 			// As an outside app will hold one.
 			await owner`
 				INSERT INTO "oauthRefreshToken"(id, token, "clientId", "userId", "expiresAt", "createdAt", scopes)
@@ -341,7 +343,7 @@ await check(async () => {
 				},
 				{ banned: false, why: null, until: null },
 			);
-			await cutOff({ ...held, waiting: await issueCodeOf("nell") });
+			await cutOff({ ...held, waiting: second });
 			await expect(await enter("nell"), 303);
 			assert.equal(
 				await why(await act("nell", "reactivate"), 409),
