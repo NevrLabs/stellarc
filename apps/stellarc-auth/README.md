@@ -411,7 +411,8 @@ commit: its secret, its machine tokens, the user tokens and codes that it was gi
 - **The app is down until it has both new values.** Give it `client_id` and `client_secret`, and restart it.
 - **Replacing the server's client signs everybody out of the server:** its cookies are signed with a key made
   from that secret ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §1). They sign in again without a password while Stellarc Auth still knows their browser.
-- App sessions stay and belong to the new client. They are worth nothing without its secret.
+- App sessions stay and belong to the new client. They are worth nothing without its secret. Moving them is one statement over
+  every session of the app, under a 30 s budget: for an app with a great many, switch it off first, which is one row and at once.
 - The answer never came? Read the app: when `client_id` is another one, it was replaced, and nobody has its secret. Replace that one.
 - To be sure that nothing goes on meanwhile, switch the app off first. A replaced client of an app that is off is off as well.
 
@@ -440,7 +441,8 @@ address from before this rule stays until somebody changes the list. A change co
 no consent page: whoever may change it decides where codes go.
 
 Every route of an app but signing out asks whether it is on, and whether its client is still its own, in the transaction of its
-answer (`callingApp` in `src/area.ts`). `src/routes-check.ts` fails for a new one that doesn't.
+answer (`callingApp` in `src/area.ts`). `src/routes-check.ts` fails for a new one that never asks; that it asks inside that transaction
+is for the route's own case.
 
 Effective permissions for a user, an app audience and an org are
 **role grants ∩ the app's catalog ∩ the org ceiling**, read in one

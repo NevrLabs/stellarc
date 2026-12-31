@@ -269,6 +269,9 @@ export const replaceClient = Effect.fnUntraced(function* (
 	yield* sql`
 		INSERT INTO "oauthClientResource"(id, "clientId", "resourceId", "createdAt")
 		VALUES (${id()}, ${made.clientId}, ${row.audience}, now())`;
+	// That cascades to every app session of the app in one statement: more than the
+	// usual 3 s for a busy app, and cut off, the old client would stay valid.
+	yield* sql`SET LOCAL statement_timeout = '30s'`;
 	yield* sql`UPDATE auth_app SET client_id = ${made.clientId} WHERE app = ${app}`;
 	yield* sql`UPDATE "oauthClient" SET disabled = true, "updatedAt" = now() WHERE "clientId" = ${current}`;
 });
