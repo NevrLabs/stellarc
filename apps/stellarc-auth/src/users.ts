@@ -319,6 +319,10 @@ const userStore = (sql: Sql, secrets: Pick<Secrets, "stableKey">) => {
 						throw new Refused(409, "not_deactivated");
 					yield* sql`
 						UPDATE "user" SET banned = false, "banReason" = NULL, "updatedAt" = now() WHERE id = ${user}`;
+					// Nothing they made comes back with them: a link made during a takeover would
+					// open again, and so would a "choose a new password" page.
+					yield* sql`DELETE FROM invitation WHERE "inviterId" = ${user}`;
+					yield* sql`DELETE FROM auth_password_token WHERE user_id = ${user}`;
 					// Whoever was banned by hand still has theirs, and must not get them back.
 					const actor = `user:${owner}`;
 					const { sessions, renewals } = yield* endSessions(sql, user, {

@@ -935,7 +935,8 @@ keep their password.
   file that still says `disabled` closes the account again after a reactivation.
 - It has no end. A ban with one is written only by the tables' owner, who has to take it away: 409 `expiring_ban`.
 
-**Reactivating** lets them sign in again. No session, token or key from before comes back.
+**Reactivating** lets them sign in again. No session, token or key from before comes back, and nothing they had made does either: their invitation links and
+*choose a new password* pages are deleted, so a link made during a takeover opens nothing afterwards.
 
 **Deleting** is a second step, for somebody who is deactivated. **There is no way back,** so the time to think is while they are
 deactivated. Their id stays, because the audit trail and other services name it. Everything here that says who it was goes:

@@ -359,6 +359,32 @@ await check(async () => {
 	}
 
 	await scenario(
+		"what-they-made-before-a-deactivation-does-not-come-back",
+		async () => {
+			await person("lark");
+			await person("mira");
+			await join("lark", "harbor", "owner");
+			const { link } = await json(
+				await expect(
+					await call("POST", "/v1/orgs/harbor/invitations", {
+						headers: as({ cookie: await cookie("lark") }),
+						body: { email: mail("mira"), roles: ["admin"] },
+					}),
+					201,
+				),
+			);
+			await owner`INSERT INTO auth_password_token(token_hash, user_id, expires_at) VALUES ('page-of-lark', 'lark', now() + interval '1 day')`;
+			await expect(await deactivate("lark"), 200);
+			await expect(await accept(String(link)), 410);
+			await expect(await act("lark", "reactivate"), 200);
+			// A link that would give a role, and the page, stay dead.
+			await expect(await accept(String(link)), 410);
+			assert.equal(await count("invitation", '"inviterId"', "lark"), 0);
+			assert.equal(await count("auth_password_token", "user_id", "lark"), 0);
+		},
+	);
+
+	await scenario(
 		"a-ban-by-hand-leaves-sessions-that-end-all-the-same",
 		async () => {
 			await person("hand");
