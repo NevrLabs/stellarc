@@ -237,6 +237,37 @@ jobs:
           name: scope-audit-log
           path: scope-audit.log
 
+  # NEVR-1417 — the single-connection transaction law, day one. Precedent:
+  # Multica #14252 (MUL-12539): 30 and 50 concurrent chat-task completions
+  # failed a three-second limit because a transaction that then queries the
+  # pool holds one connection while waiting for another; the same flaw had
+  # been fixed endpoint-at-a-time five times before. Blocking from the start:
+  # the tree passes clean and a seeded pool query inside a transaction
+  # reddens it (negative controls in tests/bun/txconncheck-gate.test.ts).
+  txconncheck:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      - name: Single-connection transaction check
+        shell: bash
+        run: |
+          set +e
+          bun run txconncheck > txconncheck.log 2>&1
+          status=$?
+          set -e
+          cat txconncheck.log
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        name: Upload txconncheck log
+        with:
+          name: txconncheck-log
+          path: txconncheck.log
+
   # NEVR-455 — @shadcn/lint design contracts on apps/web, day one. Blocking:
   # apps/web is greenfield (ADR 0014), so the tree carries no recorded debt
   # and every contract can gate from the start — a seeded violation turns this
