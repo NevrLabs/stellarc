@@ -1813,7 +1813,8 @@ jobs are due; these are due once an hour.
 - **In small pieces.** At most 1,000 rows in a transaction, repeated until fewer come back: rows of the table, not those
   that go with them, so a very heavy batch can outrun the statement limit and is tried again at the same size. A row that
   somebody holds is left for the next time, not waited for. When a job and a request wait for each other, the job gives up
-  after 200 ms; a request that arrives behind a lock the job already holds waits about that long, and no more.
+  after 200 ms. A request that arrives behind a lock the job already holds waits until the job's transaction ends, or until
+  its own 2 s are over and it gets 503.
 - **The log** has one line for a round that did something: `Jobs, rows done: expired:session 12`, the job's name and how
   many rows, never an id.
 - **A failure** is `Job expired:session failed: 55P03`: PostgreSQL's code, the kind of error, or `unknown`, never its words,

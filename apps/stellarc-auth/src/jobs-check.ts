@@ -43,9 +43,9 @@ async function logged<T>(work: () => Promise<T>) {
 /** An issuer with one more area, and what its timer does when a minute is over. */
 async function having(area: Partial<Area>) {
 	const real = globalThis.setInterval;
-	const ticks: (() => void)[] = [];
+	const ticks: (() => unknown)[] = [];
 	(areas as Area[]).push({ restore: {}, ...area });
-	globalThis.setInterval = ((work: () => void, millis: number) => {
+	globalThis.setInterval = ((work: () => unknown, millis: number) => {
 		if (millis === 60_000) ticks.push(work);
 		return real(work, millis);
 	}) as typeof setInterval;
@@ -390,12 +390,8 @@ await check(async () => {
 				},
 			},
 		});
-		/** The timer's own round, to its end: a round that is asked for waits for it. */
-		const minute = () =>
-			logged(async () => {
-				tick();
-				await Bun.sleep(300);
-			});
+		/** The timer's own round, to its end. */
+		const minute = () => logged(async () => tick());
 		try {
 			const failed = "error: Job throws failed: Error";
 			assert.deepEqual((await minute()).lines, [
@@ -416,12 +412,21 @@ await check(async () => {
 			// A schedule has no memory of when it last ran.
 			await logged(() => app.jobs());
 			assert.deepEqual([tries, asked.length], [3, 4]);
+			// One that fails when it is asked for is due at once too, not after its old time.
+			broken = true;
+			await logged(() => app.jobs());
+			broken = false;
+			assert.deepEqual((await minute()).lines, [
+				failed,
+				"log: Jobs, rows done: refused 1",
+			]);
+			assert.deepEqual([tries, asked.length], [5, 5]);
 		} finally {
 			await app.dispose();
 		}
 		// The timer has ended with the issuer.
 		assert.deepEqual((await minute()).lines, []);
-		assert.equal(tries, 3);
+		assert.equal(tries, 5);
 	});
 
 	await scenario("a-job-that-fails-with-nothing-ends-no-runner", async () => {
