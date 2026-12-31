@@ -43,14 +43,24 @@ async function plane(leaseMs = 60_000) {
 		operatorAuth: staticOperatorAuth(OPERATOR),
 		leaseMs,
 	});
+	/** What lies between the machine and the plane, if a test sets it. */
+	const net: {
+		between?: (
+			path: string,
+			plane: () => Promise<Response>,
+		) => Promise<Response>;
+	} = {};
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
 		idleTimeout: 45,
-		fetch: (r) =>
-			agents.matches(r)
-				? agents.handler(r)
-				: new Response("nope", { status: 404 }),
+		fetch: (r) => {
+			if (!agents.matches(r)) return new Response("nope", { status: 404 });
+			const { pathname } = new URL(r.url);
+			return net.between && pathname.startsWith("/v1/node/")
+				? net.between(pathname, () => agents.handler(r))
+				: agents.handler(r);
+		},
 	});
 	resources.push(async () => {
 		server.stop(true);
@@ -85,7 +95,7 @@ async function plane(leaseMs = 60_000) {
 			decision,
 		});
 	};
-	return { db, url, op, decide, store: agents.store };
+	return { db, url, op, decide, store: agents.store, net };
 }
 
 async function workRoot() {
@@ -2542,4 +2552,165 @@ test("NEVR-565 E4 the allocation law is pinned in store.ts, naming the second al
 		"must heal on collision, or one drift becomes a permanent write outage",
 	);
 	expect(src).toContain("packages/domain/src/index.ts:128");
+});
+
+// ── the report of an attempt's end ──────────────────────────────────────────
+
+/** An agent that pushes, and says what it used, has done its work. */
+async function reporting(leaseMs = 3000) {
+	const p = await plane(leaseMs);
+	const { token, agentId, client } = await registerNodeAndAgent(p);
+	const t = await p.op("POST", "tasks", { agentId, prompt: "echo done" });
+	const id = t.body.id as string;
+	return {
+		...p,
+		id,
+		client,
+		run: () => runOne(p, token),
+		read: async () => (await p.op("GET", `tasks/${id}`)).body,
+		/** Everything that a report can change, except the transcript. */
+		stored: async () => [
+			await p.db.sql`SELECT * FROM agent_task`,
+			await p.db.sql`SELECT * FROM agent_task_push`,
+			await p.db.sql`SELECT * FROM agent_task_usage`,
+			await p.db.sql`SELECT * FROM event ORDER BY seq`,
+		],
+	};
+}
+const down = () => new Response(null, { status: 502 });
+
+test("F1 the same report again changes nothing", async () => {
+	for (const end of ["completed", "failed", "cancelled", "denied"] as const) {
+		const p = await reporting();
+		await claim(p.client);
+		const say = (path: string, body: object) =>
+			p.client.call(`tasks/${p.id}/${path}`, { attempt: 1, ...body });
+		await say("start", {});
+		if (end === "cancelled") await p.op("POST", `tasks/${p.id}/cancel`);
+		if (end === "denied") {
+			await say("permission", {
+				request: {
+					requestNo: 1,
+					sessionId: "s",
+					toolCallId: "c",
+					toolName: null,
+					title: null,
+					options: [],
+				},
+			});
+			await p.decide(p.id, "deny");
+		}
+		const report = () =>
+			say("finish", {
+				outcome: end === "failed" ? "failed" : "completed",
+				...(end === "failed" ? { failureCode: "platform.node_error" } : {}),
+				usage: { tokensTotal: 1500 },
+				pushes: [
+					{
+						commitSha: "a".repeat(40),
+						ref: "refs/remotes/origin/main",
+						remote: "https://example.test/repo.git",
+						pushedAt: new Date().toISOString(),
+					},
+				],
+			});
+		await report();
+		const before = await p.stored();
+		expect(before[1], end).toHaveLength(1);
+		await report().catch((e) => expect(e.status, end).toBe(409));
+		expect(await p.stored(), end).toEqual(before);
+	}
+});
+
+test("F2 a report whose answer is lost is sent again, and once more is enough", async () => {
+	const p = await reporting();
+	let reports = 0;
+	p.net.between = async (path, plane) => {
+		if (!path.endsWith("/finish")) return plane();
+		const answer = await plane();
+		return ++reports === 1 ? down() : answer;
+	};
+	// The plane has it already.
+	await expect(p.run()).rejects.toMatchObject({ status: 409 });
+	expect(reports).toBe(2);
+	expect((await p.read()).task).toMatchObject({
+		status: "completed",
+		attempt: 1,
+	});
+});
+
+test("F3 a report that hangs on its way is sent again", async () => {
+	const p = await reporting();
+	let reports = 0;
+	p.net.between = (path, plane) =>
+		path.endsWith("/finish") && ++reports === 1
+			? new Promise(() => {})
+			: plane();
+	expect((await p.run()).outcome).toBe("completed");
+	expect((await p.read()).task.status).toBe("completed");
+});
+
+test("F4 finished work is not given out again while its report does not arrive", async () => {
+	const p = await reporting();
+	let since = 0;
+	p.net.between = async (path, plane) => {
+		if (!path.endsWith("/finish")) return plane();
+		since ||= Date.now();
+		return Date.now() - since < 5000 ? down() : plane();
+	};
+	const run = p.run();
+	let running = true;
+	const ended = run.finally(() => {
+		running = false;
+	});
+	ended.catch(() => {});
+	const again: unknown[] = [];
+	while (running) {
+		if (since) again.push(await p.client.call("claim", { waitMs: 0 }));
+		await Bun.sleep(100);
+	}
+	expect((await ended).outcome).toBe("completed");
+	expect(again.length).toBeGreaterThan(10);
+	expect(again.every((task) => task === null)).toBe(true);
+	expect((await p.read()).task).toMatchObject({
+		status: "completed",
+		attempt: 1,
+	});
+});
+
+test("F5 a plane that is away for longer than a lease gets the report when it is back", async () => {
+	const p = await reporting();
+	let since = 0;
+	p.net.between = async (path, plane) => {
+		if (path.endsWith("/finish")) since ||= Date.now();
+		return since && Date.now() - since < 5000 ? down() : plane();
+	};
+	expect((await p.run()).outcome).toBe("completed");
+	expect(await p.client.call("claim", { waitMs: 0 })).toBeNull();
+	expect((await p.read()).task).toMatchObject({
+		status: "completed",
+		attempt: 1,
+	});
+});
+
+test("F6 a cancel while the report does not arrive stands, and ends the tries", async () => {
+	const p = await reporting();
+	const tried = Promise.withResolvers<void>();
+	let cancelled = false;
+	p.net.between = async (path, plane) => {
+		if (!path.endsWith("/finish") || cancelled) return plane();
+		tried.resolve();
+		return down();
+	};
+	const run = p.run();
+	run.catch(() => {});
+	await tried.promise;
+	expect((await p.op("POST", `tasks/${p.id}/cancel`)).status).toBe(200);
+	cancelled = true;
+	await run;
+	expect((await p.read()).task).toMatchObject({
+		status: "cancelled",
+		attempt: 1,
+	});
+	expect(await p.client.call("claim", { waitMs: 0 })).toBeNull();
 });
