@@ -25,6 +25,7 @@
 		"packages/**/*.ts",
 		"tests/**/*.ts",
 		"tools/scope-audit/**/*.ts",
+		"tools/txconncheck/**/*.ts",
 		"vitest*.ts"
 	],
 	"exclude": [

@@ -2130,6 +2130,101 @@ try {
 		},
 	);
 
+	await attempt(
+		"a-completion-asks-the-pool-for-no-second-connection",
+		async () => {
+			// The single-connection transaction law, as Multica #14252 proved it:
+			// the approval's whole life — authorize, enqueue, decide, claim,
+			// report — runs on a pool with one connection. Every statement inside
+			// a transaction takes that transaction's own connection; a check that
+			// reached the pool mid-transaction would hold the only one while
+			// waiting for a second that never comes.
+			const one = postgres(runtimeDsn, { max: 1, onnotice: () => {} });
+			const oneStore = gatewayStore(one);
+			const oneApprovals = createToolApprovals(oneStore, fixtureKey(), bounds);
+			try {
+				const label = `approval-${++sequence}`;
+				const admitted = await oneStore.authorize(
+					agentCred.raw,
+					"alpha",
+					"mcp:status",
+					label,
+					"trace-one",
+				);
+				const args = frozenArgs();
+				const identity = identityOf(args);
+				const created = await oneApprovals.enqueue({
+					context: {
+						org: "alpha",
+						actor: admitted.principal.id,
+						subject: admitted.subject,
+						runId: admitted.runId as string,
+						request: label,
+						trace: "trace-one",
+					},
+					identity,
+					projection: {
+						operation: identity.operation,
+						effectClass: identity.effectClass,
+						recipients: 1,
+					},
+					frozenArgs: args,
+					ttlSeconds: 3600,
+				});
+				await oneApprovals.decide(
+					created.id,
+					"alpha",
+					human,
+					"accept",
+					"browser",
+				);
+				const payload = await oneApprovals.claim(
+					created.id,
+					"alpha",
+					"worker-one",
+					async () => true,
+				);
+				assert.deepEqual(payload.args, args);
+				await oneApprovals.report(
+					created.id,
+					"alpha",
+					"worker-one",
+					"succeeded",
+				);
+				assert.equal((await row(created.id)).state, "succeeded");
+			} finally {
+				await one.end();
+			}
+		},
+	);
+	await attempt("thirty-completions-on-a-small-pool", async () => {
+		// Multica's failing shape: 30 and 50 concurrent completions sank a
+		// three-second limit when each in-flight transaction asked the pool for
+		// a second connection, because enough overlap self-deadlocks the pool.
+		// Thirty whole lives over the shared four-connection pool, inside a
+		// deadline that such a deadlock would break.
+		const deadline = Date.now() + 30_000;
+		await Promise.all(
+			Array.from({ length: 30 }, async () => {
+				const { id, args } = await enqueue();
+				await approvals.decide(id, "alpha", human, "accept", "browser");
+				const payload = await approvals.claim(
+					id,
+					"alpha",
+					"worker-race",
+					async () => true,
+				);
+				assert.deepEqual(payload.args, args);
+				await approvals.report(id, "alpha", "worker-race", "succeeded");
+				assert.equal((await row(id)).state, "succeeded");
+			}),
+		);
+		assert.ok(
+			Date.now() < deadline,
+			"thirty completions finished inside the deadline",
+		);
+	});
+
 	if (reds.length) {
 		console.log(
 			`TOOL APPROVAL CHECK RED ${reds.length} of ${checks.length + reds.length} groups`,

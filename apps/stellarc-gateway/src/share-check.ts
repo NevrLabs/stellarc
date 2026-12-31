@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
+import { PgClient } from "@effect/sql-pg";
 import { getMigrations } from "better-auth/db/migration";
+import { Effect, ManagedRuntime, Redacted } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 import { Pool } from "pg";
-import postgres from "postgres";
+import postgres, { type Row } from "postgres";
 import { gatewayAuth } from "../../../packages/core-auth/src/auth";
 import { bindIdentity } from "../../../packages/core-auth/src/database";
 import {
+	type AdmissionTransaction,
 	gatewaySchema,
 	gatewayStore,
 } from "../../../packages/core-auth/src/store";
+import { modelShares } from "../../llmgw/src/model-shares";
+import { validateRoutes } from "../../llmgw/src/provider-routing";
 import { configuredIntegration } from "../../toolgw/src/integrations";
 import { gatewayApp } from "./main";
 
@@ -1082,6 +1088,91 @@ try {
 		await cased.dispose();
 	}
 	console.log("PASS org-ids-that-differ-in-case-are-two-orgs");
+
+	{
+		// The single-connection transaction law, as Multica #14252 proved it:
+		// the share admission — issue, check, revoke — runs with one connection
+		// behind it. Every statement inside the admission transaction takes
+		// that transaction's own connection; a check that reached the pool
+		// mid-transaction would hold the only one while waiting for a second
+		// that never comes. Both pools — the store's and the admission's —
+		// are sized one, as the CLI wires them (model-share-cli.ts).
+		const one = postgres(runtimeDsn, { max: 1, onnotice: () => {} });
+		const admissionRuntime = ManagedRuntime.make(
+			PgClient.layer({
+				url: Redacted.make(runtimeDsn),
+				maxConnections: 1,
+				connectTimeout: 3000,
+				acquireTimeout: 3000,
+				idleTimeout: 10000,
+				applicationName: "share-check-one-connection",
+				startupParameters: { statement_timeout: "3000", lock_timeout: "2000" },
+			}),
+		);
+		const admission: AdmissionTransaction = (work) =>
+			admissionRuntime.runPromise(
+				Effect.flatMap(SqlClient, (sql) =>
+					sql.withTransaction(
+						Effect.contextWith((context) => {
+							const run = Effect.runPromiseWith(context);
+							return Effect.tryPromise({
+								try: () =>
+									work(
+										<Rows extends Row[]>(
+											parts: TemplateStringsArray,
+											...params: (string | null)[]
+										) => run(sql(parts, ...params)) as Promise<Rows>,
+										run,
+									),
+								catch: (error) => error,
+							});
+						}),
+					),
+				),
+			);
+		const [route] = validateRoutes([
+			{
+				alias: "one-connection",
+				provider: "glm",
+				model: "glm-5.3",
+				protocol: "chat",
+				endpoint: "https://provider.invalid/v1/chat/completions",
+				credential: "fixture-credential",
+			},
+		]);
+		const oneStore = gatewayStore(one, admission);
+		const policy = modelShares(oneStore, "alpha", "fixture", route);
+		const agent = {
+			id: a.principal,
+			kind: "agent" as const,
+			org: "alpha",
+			permissions: ["llm:stream"],
+			origin: "local" as const,
+		};
+		try {
+			const share = await policy.issue("operator", a.principal, 60, 1);
+			assert.ok(share, "share issued on one connection");
+			assert.equal(
+				await oneStore.admissionTransaction((_tx, run) =>
+					policy.check(run, agent),
+				),
+				true,
+				"the issued share admits its agent",
+			);
+			await policy.revoke("operator", share);
+			assert.equal(
+				await oneStore.admissionTransaction((_tx, run) =>
+					policy.check(run, agent),
+				),
+				false,
+				"the revoked share admits nobody",
+			);
+			console.log("PASS share-admission-asks-no-second-connection");
+		} finally {
+			await admissionRuntime.dispose();
+			await one.end();
+		}
+	}
 } finally {
 	globalThis.fetch = originalFetch;
 	await app?.dispose();

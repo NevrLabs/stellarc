@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { Refused } from "./area";
 import { areas } from "./areas";
 import { audit } from "./audit";
-import { type Sql, transaction } from "./db";
+import { run, type Sql, transaction } from "./db";
 import { assertSealed, seal, sealOf } from "./instance";
 import { assertNoOverrides } from "./issuer";
 import { assertSigns, newKey, replace } from "./keys";
@@ -104,6 +104,13 @@ export async function restored({
 	// Made before the transaction, with the newest version: the one the service signs
 	// and encrypts with.
 	const key = await newKey(ownerIssuer({ origin, secrets, database }));
+	// The proof, too, is asked before the transaction: it reads the key through the
+	// issuer's own pool, and a transaction that waits on another connection for its
+	// answer holds one while it asks for a second — the single-connection law.
+	// The secrets opened the database, or `loadSecrets` had refused before this.
+	const [old] = await run(sql`SELECT 1 FROM jwks LIMIT 1`);
+	if (old)
+		await assertSigns(ownerIssuer({ origin, secrets, database }), origin);
 	return transaction(
 		sql,
 		Effect.gen(function* () {
@@ -114,14 +121,6 @@ export async function restored({
 			);
 			yield* assertStopped(sql, runtimeRole);
 			const tables = yield* classified(sql);
-			// With another secret the new key would be one that the service can't use, and
-			// nothing would say so until the start. The old one proves it. The secrets
-			// opened the database, or `loadSecrets` had refused before this.
-			const [old] = yield* sql`SELECT 1 FROM jwks LIMIT 1`;
-			if (old)
-				yield* Effect.promise(() =>
-					assertSigns(ownerIssuer({ origin, secrets, database }), origin),
-				);
 			// Not a row of an owner command: a migration or a command run on the
 			// restored database before this one would say that nothing was lost.
 			const [last] = yield* sql<{ id: string; at: Date }>`

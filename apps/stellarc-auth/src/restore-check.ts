@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { Pool } from "pg";
 import postgres, { type Sql } from "postgres";
 import type { Area } from "./area";
@@ -749,6 +750,73 @@ try {
 				// A build that does not know a table can't say what to do with it.
 				for (const work of [copy.restored, copy.accept])
 					await refused(copy, work, /database_newer: later/);
+			},
+			30_000,
+		);
+		await scenario(
+			"the-owner-proof-asks-no-second-connection",
+			async () => {
+				// The proof that the old key still signs reads it through the issuer's
+				// own pool, and the transaction must not hold one connection while it
+				// waits for another (the single-connection transaction law). The
+				// watched transaction opens, and every ask of the issuer's pool while
+				// it is open is refused on the spot.
+				// The table of the refused step before this is gone with its ledger row.
+				await copy.db`DROP TABLE IF EXISTS later`;
+				await copy.db`DELETE FROM auth_migration WHERE id='later'`;
+				await copy.db`UPDATE auth_instance SET sealed_table=0`;
+				const was = (await status(copy.sql)).restores;
+				let open = false;
+				let asked = 0;
+				const watched = new Proxy(copy.sql, {
+					get(target, property, receiver) {
+						if (property !== "withTransaction")
+							return Reflect.get(target, property, receiver);
+						const whole = Reflect.get(
+							target,
+							property,
+							receiver,
+						) as unknown as (
+							work: never,
+						) => Effect.Effect<unknown, unknown, unknown>;
+						return (work: never) => {
+							open = true;
+							return Effect.ensuring(
+								whole(work),
+								Effect.sync(() => {
+									open = false;
+								}),
+							);
+						};
+					},
+				});
+				const refusing: Pool = new Proxy(copy.owns.database, {
+					get(target, property, receiver) {
+						if (property !== "query" && property !== "connect")
+							return Reflect.get(target, property, receiver);
+						const ask = (
+							Reflect.get(target, property, receiver) as (
+								...given: unknown[]
+							) => unknown
+						).bind(target);
+						return (...given: unknown[]) => {
+							if (open) {
+								asked++;
+								throw new Error(
+									"the issuer's pool was asked for a second connection inside the transaction",
+								);
+							}
+							return ask(...given);
+						};
+					},
+				});
+				await copy.restored({ sql: watched, database: refusing });
+				assert.equal(
+					asked,
+					0,
+					"the issuer's pool was asked while the transaction was open",
+				);
+				assert.equal((await status(copy.sql)).restores, was + 1);
 			},
 			30_000,
 		);
