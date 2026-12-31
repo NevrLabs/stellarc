@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import {
 	type Area,
 	type Client,
+	callingApp,
 	json,
 	MAX_LIST,
 	permissions,
@@ -131,12 +132,12 @@ const registeredBy = (sql: Sql, app: string) =>
 		SELECT permission, unlisted_since FROM auth_permission
 		WHERE app = ${app} ORDER BY permission COLLATE "C"`;
 
-type App = { app: string; version: number };
-/** The app with this client, or a refusal: it is none. */
-function only([row]: readonly App[]) {
-	if (!row) throw new Refused(403, "app_client_mismatch");
-	return { ...row, etag: `"${row.version}"` };
-}
+/** An app's list by its version. */
+const versioned = ({ app, version }: { app: string; version: number }) => ({
+	app,
+	version,
+	etag: `"${version}"`,
+});
 
 /** An `If-Match` that names a version, whichever. */
 const VERSION = /^(?:\*|"(?:0|[1-9]\d*)")$/;
@@ -148,8 +149,8 @@ export const catalogStore = (sql: Sql) => ({
 			sql,
 			Effect.gen(function* () {
 				parameters(query, []);
-				const { app, version, etag } = only(
-					yield* sql<App>`SELECT app, version FROM auth_app WHERE client_id = ${clientId}`,
+				const { app, version, etag } = versioned(
+					yield* callingApp(sql, clientId),
 				);
 				return {
 					app,
@@ -180,9 +181,8 @@ export const catalogStore = (sql: Sql) => ({
 				const next = permissions(known(body, ["permissions"]).permissions);
 				// One list of an app at a time. Not `FOR UPDATE`: whoever opens a session
 				// for the app would wait.
-				const { app, version, etag } = only(
-					yield* sql<App>`
-						SELECT app, version FROM auth_app WHERE client_id = ${clientId} FOR NO KEY UPDATE`,
+				const { app, version, etag } = versioned(
+					yield* callingApp(sql, clientId, "NO KEY UPDATE"),
 				);
 				if (next.some((permission) => !permission.startsWith(`${app}:`)))
 					throw new Refused(400, "invalid_permissions");
@@ -224,10 +224,8 @@ export const catalogStore = (sql: Sql) => ({
 				yield* sql`
 					UPDATE auth_permission SET unlisted_since = now()
 					WHERE app = ${app} AND permission = ANY(${unlisted}::text[])`;
-				const now = only(
-					yield* sql<App>`
-						UPDATE auth_app SET version = version + 1 WHERE app = ${app} RETURNING app, version`,
-				);
+				yield* sql`UPDATE auth_app SET version = version + 1 WHERE app = ${app}`;
+				const now = versioned({ app, version: version + 1 });
 				yield* audit(sql, `client:${clientId}`, "app.manifest", `app:${app}`, {
 					permissions: next,
 					...changes,

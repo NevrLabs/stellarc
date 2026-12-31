@@ -1,9 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Effect } from "effect";
-import { type Area, isBanned, json, Refused, unready, type Who } from "./area";
+import {
+	type Area,
+	callingApp,
+	isBanned,
+	json,
+	Refused,
+	unready,
+	type Who,
+} from "./area";
 import { audit } from "./audit";
 import { known } from "./conventions";
-import { run, type Sql, transaction } from "./db";
+import { assertConstraint, run, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
 
 /** App sessions one App may hold on one browser session. */
@@ -17,7 +25,8 @@ export const area: Area = {
 	// Gone with their browser session.
 	restore: { auth_app_session: "clear", auth_app_session_token: "clear" },
 	grants: {
-		// Opened and ended, never changed.
+		// Opened and ended, never changed: when an app gets another client, PostgreSQL
+		// itself moves them to it.
 		auth_app_session: "SELECT, INSERT, DELETE",
 		// A used one is never forgotten.
 		auth_app_session_token: "SELECT, INSERT",
@@ -45,6 +54,14 @@ export const area: Area = {
 				)
 			) AS ready`);
 		if (!sessions?.ready) throw unready("session");
+		// Or a key would be unknown once its app has another client.
+		await assertConstraint(
+			sql,
+			"apps-off",
+			"auth_app_session",
+			"auth_app_session_client_id_fkey",
+			"FOREIGN KEY (client_id) REFERENCES auth_app(client_id) ON UPDATE CASCADE",
+		);
 	},
 	routes({ sql, userToken }) {
 		const sessions = appSessions(sql);
@@ -109,19 +126,17 @@ export const liveSession = Effect.fnUntraced(function* (
 });
 
 /** Whose app session a key is. It must be the calling App's, and the App
- * must still be allowed to hold any, in the caller's snapshot. */
+ * must still be allowed to hold any: `app` is `callingApp`'s, in the same snapshot. */
 export const appSession = Effect.fnUntraced(function* (
 	sql: Sql,
-	clientId: string,
+	app: { client_id: string; app_sessions: boolean },
 	keyHash: string,
 ) {
+	if (!app.app_sessions) throw new Refused(403, "app_sessions_off");
 	const [row] = yield* sql`
-		SELECT a.app_sessions, s.client_id, s.session_id, s.user_id
-		FROM auth_app a LEFT JOIN auth_app_session s ON s.key_hash = ${keyHash}
-		WHERE a.client_id = ${clientId}`;
-	if (!row?.app_sessions) throw new Refused(403, "app_sessions_off");
-	if (!row.session_id) throw new Refused(403, "session_not_live");
-	if (row.client_id !== clientId)
+		SELECT client_id, session_id, user_id FROM auth_app_session WHERE key_hash = ${keyHash}`;
+	if (!row) throw new Refused(403, "session_not_live");
+	if (row.client_id !== app.client_id)
 		throw new Refused(403, "session_client_mismatch");
 	return { sid: String(row.session_id), sub: String(row.user_id) };
 });
@@ -146,10 +161,11 @@ function appSessions(sql: Sql) {
 				sql,
 				Effect.gen(function* () {
 					yield* sql`SELECT 1 FROM session WHERE id = ${token.sid} FOR UPDATE`;
+					// Locked, as its foreign key would later: a key for a client that is being
+					// replaced goes along, or finds that it is no app's any more.
+					const app = yield* callingApp(sql, clientId, "KEY SHARE");
 					const expires = yield* liveSession(sql, token);
-					const [app] = yield* sql<{ sign_out: string }>`
-						SELECT sign_out FROM auth_app WHERE client_id = ${clientId} AND app_sessions`;
-					if (!app) throw new Refused(403, "app_sessions_off");
+					if (!app.app_sessions) throw new Refused(403, "app_sessions_off");
 					const instance = yield* instanceId(sql);
 					const [first] = yield* sql`
 						INSERT INTO auth_app_session_token(jti, session_id) VALUES (${token.jti}, ${token.sid})
@@ -203,7 +219,7 @@ function appSessions(sql: Sql) {
 
 		/** What it ends was fixed when the app session was opened. An unknown
 		 * key has already ended, so a retry after a lost answer succeeds. No
-		 * liveness or ban check: anyone may sign out. */
+		 * liveness or ban check, nor whether the App is switched off: anyone may sign out. */
 		end: (clientId: string, keyHash: string) =>
 			transaction(
 				sql,

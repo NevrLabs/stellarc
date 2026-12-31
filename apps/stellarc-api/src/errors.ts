@@ -1,9 +1,31 @@
 import { HttpServerResponse } from "effect/http";
+import {
+	BadRequest,
+	Conflict,
+	NotFound,
+	TooLarge,
+} from "../../../packages/contracts/src/tracker";
+import type { AuthzRefusal } from "../../../packages/domain/src/authz";
+
+/** Refusals whose text is ours. By class, not by name: another library's
+ * `NotFound` may say anything. */
+const OURS = [
+	[BadRequest, 400],
+	[NotFound, 404],
+	[Conflict, 409],
+	[TooLarge, 413],
+] as const;
 
 /** Driver diagnostics never cross the HTTP boundary. */
 export function errorResponse(
 	error: unknown,
 ): HttpServerResponse.HttpServerResponse {
+	for (const [ours, status] of OURS)
+		if (error instanceof ours)
+			return HttpServerResponse.jsonUnsafe(
+				{ _tag: error._tag, message: error.message },
+				{ status, headers: { "cache-control": "no-store" } },
+			);
 	if (typeof error === "object" && error !== null && "_tag" in error) {
 		if (error._tag === "Unauthenticated" || error._tag === "Forbidden")
 			return HttpServerResponse.jsonUnsafe(
@@ -59,3 +81,12 @@ export function errorResponse(
 		},
 	);
 }
+
+export const refused = (decision: AuthzRefusal) =>
+	errorResponse({
+		_tag: {
+			unauthenticated: "Unauthenticated",
+			forbidden: "Forbidden",
+			unavailable: "Unavailable",
+		}[decision],
+	});

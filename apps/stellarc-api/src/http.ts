@@ -8,27 +8,10 @@ import {
 import { HttpApiBuilder } from "effect/http-api";
 import type { Sql } from "postgres";
 import { FoundationApi } from "../../../packages/contracts/src/api";
-import type {
-	AuthzRefusal,
-	AuthzResult,
-} from "../../../packages/domain/src/authz";
+import type { Authorize } from "../../../packages/domain/src/authz";
 import type { ShapeEngine } from "../../../packages/sync/src/index";
-import { errorResponse } from "./errors";
-
-export type Authorize = (
-	org: string,
-	headers: Readonly<Record<string, string>>,
-	signal?: AbortSignal,
-) => AuthzResult | Promise<AuthzResult>;
-
-const refused = (decision: AuthzRefusal) =>
-	errorResponse({
-		_tag: {
-			unauthenticated: "Unauthenticated",
-			forbidden: "Forbidden",
-			unavailable: "Unavailable",
-		}[decision],
-	});
+import { errorResponse, refused } from "./errors";
+import { trackerRoutes } from "./tracker";
 
 // Shared by the foundation and fixture handlers so every request — including
 // the test-only mutation routes — carries a server span in one trace.
@@ -118,7 +101,7 @@ export function foundationHandler(
 					// waiting on the issuer.
 					const decide = Effect.tryPromise({
 						try: async (signal) =>
-							authorize(params.org, request.headers, signal),
+							authorize(params.org, request.headers, "shape:read", signal),
 						catch: (cause) => cause,
 					});
 					const decision = yield* decide;
@@ -170,7 +153,7 @@ export function foundationHandler(
 		Layer.provide(group),
 	);
 	return HttpRouter.toWebHandler(
-		apiRoutes.pipe(
+		Layer.mergeAll(apiRoutes, trackerRoutes(sql, authorize)).pipe(
 			Layer.provide(HttpServer.layerServices),
 			// provideMerge, not provide: the telemetry services (Tracer, Logger,
 			// metrics) must remain in the final context — the request middleware's

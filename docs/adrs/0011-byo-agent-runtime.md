@@ -57,7 +57,25 @@ and an agent is `(node, harness, model?, instructions, mcpServers)`.
   send `waiting` and is told once, as before. An older plane ignores the field
   and tells every node once; if a heartbeat from before the request takes a
   grant, a newer node drops it and waits until the task is cancelled. So
-  update the plane before the nodes. Harness children run with an explicit env allowlist
+  update the plane before the nodes. The node numbers the requests of an
+  attempt from 1 (for an older node the plane counts), and the task shows the
+  latest as `permissionRequestId`: attempt, dot, number. The operator's
+  decision must name it and is refused with `409` once another request is open,
+  so a second person's late answer never decides the next request. A decision
+  is final: a second one is refused too, and only cancelling the task still
+  stops a grant that the node has not fetched. A node that gets no reply to its
+  request sends it again under the same number, five times at most; then the
+  agent gets the error, and its next request takes the place of the one the
+  plane may still show. The plane ignores a number that is not higher than the
+  latest one, so a request that arrives late, again or for the first time,
+  neither asks again nor touches a newer one. All this needs both sides: stop
+  the old plane before the new one starts, because an old one sharing the
+  database does not count its requests, and a decision could then meet the
+  wrong one. A node from before `waiting` can still take a grant that arrives
+  late for its next request. An older plane does not know the numbers: it
+  refuses a repeat with `409`, and the agent gets an error, or asks the
+  operator again if the first one was already answered.
+  Harness children run with an explicit env allowlist
   (`PATH`, `HOME`, `TMPDIR`, `LANG`, plus the harness spec's own `env`) —
   the node's `STELLARC_*` credentials never reach the harness or its MCP
   descendants. Consequence for operators: a harness that needs credentials

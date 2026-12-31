@@ -3,15 +3,17 @@ import { Schema } from "effect";
 /**
  * Stellarc working-domain row models (NEVR-430, ADR 0014 §Decision 1).
  *
- * One class per table in packages/db/migrations/0008_stellarc_domain.sql,
+ * One class per table in packages/db/migrations/0008_stellarc_domain.sql (and
+ * board.ticket_key of 0014 and ticket.archived_at of 0015),
  * field-for-field and constraint-for-constraint: the property names ARE the
  * column names (these model database rows, not API DTOs — the HttpApi layer
  * maps them to its own camelCase contracts). Timestamps are `Schema.Date`
  * because the postgres driver returns `Date`; calendar dates stay
  * 'yyyy-mm-dd' strings; enums mirror the CHECK constraints exactly.
  *
- * Every table is org-scoped (`org_id` NOT NULL referencing organization(id))
- * and carries `import_source` (NULL for rows born in Stellarc, the Kaneo row
+ * Every table is org-scoped (`org_id` NOT NULL). Orgs and people are Stellarc
+ * Auth's: `org_id` is its org id, and `created_by` and the principal columns
+ * hold a person's `sub`. Every table carries `import_source` (NULL for rows born in Stellarc, the Kaneo row
  * id for imported rows — the one-shot import's idempotency key).
  */
 
@@ -40,6 +42,7 @@ export const Relation = Schema.Literals([
 	"blocked_by",
 	"relates_to",
 	"duplicates",
+	"parent_of",
 ] as const);
 
 /** grant.resource_type CHECK — extend with the repo/integration migrations. */
@@ -69,6 +72,7 @@ export class Board extends Schema.Class<Board>("Board")({
 	created_at: Timestamp,
 	updated_at: Timestamp,
 	archived_at: Schema.NullOr(Timestamp),
+	ticket_key: Schema.NonEmptyString,
 }) {}
 
 export class Status extends Schema.Class<Status>("Status")({
@@ -101,6 +105,7 @@ export class Ticket extends Schema.Class<Ticket>("Ticket")({
 	created_by: Schema.String,
 	created_at: Timestamp,
 	updated_at: Timestamp,
+	archived_at: Schema.NullOr(Timestamp),
 }) {}
 
 export class TicketRelation extends Schema.Class<TicketRelation>(

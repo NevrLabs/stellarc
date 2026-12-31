@@ -567,6 +567,10 @@ test("D1 runMigration returns every entry's version+checksum in order; re-run ve
 		"0009_context_receipt",
 		"0010_app_registry",
 		"0011_issuer_binding",
+		"0012_permission_request_id",
+		"0013_domain_issuer_ids",
+		"0014_ticket_numbers",
+		"0015_kaneo_import",
 	]);
 	expect(fresh.inserted.map((e) => e.version)).toEqual([
 		"0001_foundation",
@@ -580,6 +584,10 @@ test("D1 runMigration returns every entry's version+checksum in order; re-run ve
 		"0009_context_receipt",
 		"0010_app_registry",
 		"0011_issuer_binding",
+		"0012_permission_request_id",
+		"0013_domain_issuer_ids",
+		"0014_ticket_numbers",
+		"0015_kaneo_import",
 	]);
 	// second run over the same cluster: entries verified, nothing re-applied
 	const second = await runMigration(fresh.sql);
@@ -595,8 +603,12 @@ test("D1 runMigration returns every entry's version+checksum in order; re-run ve
 		"0009_context_receipt",
 		"0010_app_registry",
 		"0011_issuer_binding",
+		"0012_permission_request_id",
+		"0013_domain_issuer_ids",
+		"0014_ticket_numbers",
+		"0015_kaneo_import",
 	]);
-	expect(fresh.inserted).toHaveLength(11);
+	expect(fresh.inserted).toHaveLength(15);
 });
 
 test("D1 applyMigration annotates stellarc.migration.version with the run's versions", async () => {
@@ -612,7 +624,7 @@ test("D1 applyMigration annotates stellarc.migration.version with the run's vers
 		const span = spans.find((s) => s.name === "stellarc.migrate.apply");
 		expect(span, "applyMigration span").toBeDefined();
 		expect(span?.attributes["stellarc.migration.version"]).toBe(
-			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry,0011_issuer_binding",
+			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry,0011_issuer_binding,0012_permission_request_id,0013_domain_issuer_ids,0014_ticket_numbers,0015_kaneo_import",
 		);
 	} finally {
 		await runtime.dispose();

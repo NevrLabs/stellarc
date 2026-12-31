@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
+import appsOff from "../migrations/apps-off.sql" with { type: "text" };
 import auditPrivate from "../migrations/audit-private.sql" with {
 	type: "text",
 };
@@ -72,6 +73,9 @@ export const steps: readonly Step[] = [
 	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 	// An older build can't check a hash in the new format, which whoever signs in gets.
 	{ id: "passwords", old_code_ok: false, sql: passwords },
+	// An older build answers an app that is off: it looks at the client's row for new
+	// tokens only, and not for one that the app already has.
+	{ id: "apps-off", old_code_ok: false, sql: appsOff },
 	// To an older build a deactivated or deleted person is a banned one, whom it lets do
 	// nothing.
 	{ id: "users", old_code_ok: true, sql: users },

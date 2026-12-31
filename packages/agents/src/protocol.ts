@@ -80,6 +80,14 @@ export type PermissionPolicy = typeof PermissionPolicy.Type;
  * harness offered plus the RESOLVED argument values (not the template), so the
  * deciding human sees what would actually run (D12; Factory v0.237 lesson). */
 export const PermissionRequestReport = Schema.Struct({
+	/** The node counts the requests of an attempt from 1. Sending one again does
+	 * not ask again, and one that arrives late never replaces a newer one. A
+	 * node from before this field leaves it out and the plane counts. */
+	requestNo: Schema.optional(
+		Schema.Int.pipe(
+			Schema.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
+		),
+	),
 	sessionId: Schema.String.pipe(Schema.check(Schema.isMaxLength(256))),
 	toolCallId: Schema.String.pipe(Schema.check(Schema.isMaxLength(256))),
 	/** Programmatic tool name when the harness reports one (e.g. `bash`,
@@ -375,6 +383,8 @@ export type PermissionPark = typeof PermissionPark.Type;
  * resumes the held session on the same attempt; deny fails the task with
  * agent_error.permission_denied and is never retried. */
 export const PermissionDecision = Schema.Struct({
+	/** The task's `permissionRequestId` that the operator saw. */
+	requestId: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(64))),
 	decision: Schema.Literals(["grant", "deny"]),
 });
 export type PermissionDecision = typeof PermissionDecision.Type;

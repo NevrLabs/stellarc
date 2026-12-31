@@ -252,6 +252,7 @@ test("a manifest that stops asking for a capability narrows each org's grant on 
 		{ ...fine, id: "rogue", capabilities: ["model:calls"] },
 		{ ...fine, id: "apps" },
 		{ ...fine, id: "foundation" },
+		{ ...fine, id: "tracker" },
 	])
 		await expect(installApps(p.db.sql, [fine, bad])).rejects.toThrow();
 	expect(await p.installed()).toHaveLength(2);

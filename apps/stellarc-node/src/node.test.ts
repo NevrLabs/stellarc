@@ -317,6 +317,73 @@ describe("which request an answer belongs to", () => {
 			});
 			expect(told).toEqual([answer, "no"]);
 		});
+
+	test("a request that gets no answer is sent again as the same one", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestNo }) => {
+				if (ids.push(requestNo) === 1) throw new PlaneError(502, "");
+				if (ids.length === 2) throw new DOMException("", "TimeoutError");
+			},
+			heartbeat: async (waiting) => (waiting ? granted : nothing),
+		});
+		expect(told).toEqual(["yes", "yes"]);
+		expect(ids).toEqual([1, 1, 1, 2]);
+	});
+
+	test("a request that is refused is not sent again", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestNo }) => {
+				ids.push(requestNo);
+				throw new PlaneError(409, "");
+			},
+			heartbeat: async () => nothing,
+		});
+		expect(told).not.toContain("yes");
+		expect(ids.length).toBeGreaterThan(0);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	test("a request that the plane can never take ends in an error", async () => {
+		const ids: unknown[] = [];
+		const { told } = await askTwice({
+			onPermissionRequest: async ({ requestNo }) => {
+				ids.push(requestNo);
+				throw new PlaneError(500, "");
+			},
+			heartbeat: async () => nothing,
+		});
+		expect(told).not.toContain("yes");
+		expect(ids.length).toBeGreaterThan(0);
+		expect(ids.length).toBe(5 * new Set(ids).size);
+	});
+
+	test("a cancel does not wait for a request that hangs", async () => {
+		let asked = false;
+		const { outcome, told } = await askTwice({
+			onPermissionRequest: () => {
+				asked = true;
+				return new Promise(() => {});
+			},
+			heartbeat: async () => ({ cancelled: asked }),
+		});
+		expect(outcome).toBe("cancelled");
+		expect(told).toEqual(["no", "no"]);
+	});
+
+	test("a cancel ends the asking", async () => {
+		let asked = 0;
+		const { outcome, told } = await askTwice({
+			onPermissionRequest: async () => {
+				asked++;
+				throw new PlaneError(502, "");
+			},
+			heartbeat: async () => ({ cancelled: asked > 1 }),
+		});
+		expect(outcome).toBe("cancelled");
+		expect(told).toEqual(["no", "no"]);
+	});
 });
 
 describe("node ↔ plane protocol (fake plane)", () => {

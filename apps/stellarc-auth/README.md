@@ -98,7 +98,7 @@ What has to be secret in the database, or compared with something secret, goes t
 | Versions | What is replaced whole is read with an `etag`, an opaque string, and changed with `If-Match: "<etag>"`, or `*` for whatever is there. What a `PUT` makes is made with `If-None-Match: *` (201). Neither is 428 `precondition_required`, both or anything else in the second 400 `invalid_precondition`, another version or making what is there 412 `precondition_failed`. `precondition()` reads them with the input; `compare` the tag with what is read after the lock. An app's list of permissions has a number as its version and looks at `If-Match` only (*An app's list*). A change that changes nothing is 200 and writes no audit row |
 | Give and take | What several people change bit by bit, as a member's roles, takes `{ add?, remove? }` and no `If-Match`: two who change different ones at once both get what they asked, and neither undoes the other. The answer has what there was (`previous`) and is now |
 | Errors | `{ "error": "<code>", ... }`. 400 for the input, 401, 403, 404 `unknown_<thing>`, 409 for a clash. A 401 or 403 is recorded, a 400 is not |
-| An app's route | The app, that the path is its own, and its scope come before the body |
+| An app's route | The app, that the path is its own, and its scope come before the body. The transaction of its answer asks `callingApp` first: the app may be off by then, or have another client |
 
 `src/routes-check.ts` walks over every route in `areas`, so a new one is in it
 without a line: `Origin`, `Sec-Fetch-Site`, no credential, someone who owns nothing,
@@ -171,8 +171,9 @@ the second question and the commit still gets that one change: it counts as made
    ends an app session on one. A reason that is kept about a person also looks at their
    `"user"` row, after 8. Whoever deletes a person, who needs that row alone, therefore holds the
    lock of 1 alone: everybody who writes such a reason shares it,
-4. an app's row: `FOR NO KEY UPDATE` for its list, and for whoever deletes one of its
-   permissions. Opening an app session does not wait for that,
+4. an app's row: `FOR NO KEY UPDATE` for its list, its name and addresses, switching it off or on, and for whoever deletes one of its
+   permissions. Opening an app session (`FOR KEY SHARE`) does not wait for that, but does for whoever replaces the client (`FOR UPDATE`).
+   Whoever switches one off takes `stellarc-auth:sign-in-apps` right before: one at a time, or the last two could go at once,
 5. permissions, by name: `FOR KEY SHARE` for whoever grants one, `FOR UPDATE` for whoever
    deletes one,
 6. an agent's row,
@@ -295,7 +296,8 @@ put the rows in, `migrate()`, look at them.
 | `auth_instance` | One row: the installation's id, `inst_<32 hex>`, the origin that this database belongs to, where the database is (`sealed_*`) and how often a backup of it was restored (`restores`). The runtime role only reads it (*Backup and restore*) |
 | `auth_secret` | The instance secret, encrypted: one row for each version of it and each `STELLARC_AUTH_SECRET` that opens it (*The instance secret*) |
 | `jwks` | Better Auth's: the signing keys, the private half encrypted. `"createdAt"` says since when a key signs, `"expiresAt"` until when; either may be ahead (*Keys*) |
-| `auth_app` | One row per app: id, audience, OAuth client id, the version of its list of permissions, whether it may hold app sessions, what signing out ends |
+| `auth_app` | One row per app: id, audience, the name that people read, OAuth client id, the version of its list of permissions, whether it may hold app sessions, what signing out ends, and since when, by whom and why it is off. A trigger keeps the id and the audience for good (*An app's client, and switching it off*) |
+| `"oauthClient"` | Better Auth's: each app's client, with the hash of its secret and where a sign-in may return to. One that was replaced stays, `disabled`. The runtime role adds rows and changes `disabled` and `"redirectUris"`, never a secret |
 | `auth_app_session` | One row per app session: the key's hash, the app's client, the browser session, the user, what signing out ends. Gone with the browser session |
 | `auth_app_session_token` | The ids of user tokens already used to open one |
 | `auth_settings` | One row: how long a sign-in lasts, and a "stay signed in" one; how often a password may be tried, and what a new one is held to (*Passwords*) |
@@ -398,6 +400,57 @@ ceiling and a role name only what is registered (`auth_org_ceiling_registered`,
 that while anything names it. The issuer does not start without one of these, or without the
 index `auth_permission_name` that they need.
 
+### An app's client, and switching it off
+
+All of this is for platform owners alone, from their browser.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/apps/:app` | The app: `app`, `name` (the id until it has one), `type` (`web`: people sign in to it; `service`: it only asks), `audience`, `client_id`, `redirects`, `off` (`null`, or `{ at, by, reason }`), `app_sessions`, `sign_out`, `access_token_seconds`, `version`, `created_at`. Never a secret or a hash of one. `GET /v1/apps` has the same for each |
+| `PATCH /v1/apps/:app` | `{ name?, redirects? }` → the app. Id, audience and type are fixed when it is added |
+| `POST /v1/apps/:app/client` | `{ client_id }`, the one it has now → 201 `{ app, client_id, client_secret }`, the secret this once |
+| `POST /v1/apps/:app/off` | `{ reason? }`, up to 200 characters → the app |
+| `POST /v1/apps/:app/on` | No body → the app, as it was before |
+
+**A leaked secret: replace the client.** A new secret is a new client id too. The old client ends in the same
+commit: its secret, its machine tokens, the user tokens and codes that it was given. Stellarc Auth needs no restart.
+
+- **The app is down until it has both new values.** Give it `client_id` and `client_secret`, and restart it.
+- **Replacing the server's client signs everybody out of the server:** its cookies are signed with a key made
+  from that secret ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §1). They sign in again without a password while Stellarc Auth still knows their browser.
+- App sessions stay and belong to the new client. They are worth nothing without its secret. Moving them is one statement over
+  every session of the app, under a 30 s budget: for an app with a great many, switch it off first, which is one row and at once.
+- The answer never came? Read the app: when `client_id` is another one, it was replaced, and nobody has its secret. Replace that one.
+- To be sure that nothing goes on meanwhile, switch the app off first. A replaced client of an app that is off is off as well.
+
+This is not for routine: there is no time in which both secrets work.
+
+**Off** stops everything here at once: signing in to it, exchanging a code, userinfo, machine tokens, its list of
+permissions, app sessions and decisions, also with a token from before. The app gets 403 `app_off`, and 401
+`invalid_client` at the token route. The one thing left is `POST /v1/sessions/end` with a token that it already
+holds, so that people can sign out. That is a few minutes: it gets no new one. Nothing is deleted: after **on** the same secret, keys and settings work.
+What an app keeps itself is out of reach, its own sign-ins too.
+
+| Answer | When |
+|---|---|
+| 412 `client_changed` | `client_id` is not the one it has: somebody replaced it. Read the app again |
+| 409 `already_off`, `already_on` | It is |
+| 409 `last_sign_in_app` | No other app that is on has a redirect address. Signing in here starts at an app, so nobody could come back to switch it on |
+| 409 `not_a_web_app` | `redirects` for a service |
+| 409 `redirect_required` | An empty list for a web app |
+| 400 `invalid_redirect` | See below. Also more than 16 |
+| 400 `invalid_name`, `invalid_reason`, `invalid_client_id` | A name (up to 64 characters) or a reason that people can't read; no client id |
+
+A **redirect address** is stored as it is given and matched to the letter; twice the same is once. It is `https`, at most 512 characters
+of ASCII (another letter is written `%C3%A9`, a host as `xn--...`), without a space, user, password or `#`, not on Stellarc Auth's own host,
+whatever the port, and without a `code`, `state`, `iss`, `error`, `error_description` or `error_uri` in its query: the answer to a sign-in adds those. An
+address from before this rule stays until somebody changes the list. A change counts from the next sign-in on, and there is
+no consent page: whoever may change it decides where codes go.
+
+Every route of an app but signing out asks whether it is on, and whether its client is still its own, in the transaction of its
+answer (`callingApp` in `src/area.ts`). `src/routes-check.ts` fails for a new one that never asks; that it asks inside that transaction
+is for the route's own case.
+
 Effective permissions for a user, an app audience and an org are
 **role grants ∩ the app's catalog ∩ the org ceiling**, read in one
 repeatable-read snapshot. A live decision reads the session, the ban, the
@@ -450,7 +503,7 @@ the step `audit-sign-ins` have none.
   diagnosis, and stays in the row. No route reads the table yet, and the runtime role
   sees no more of it than whose rows there are: `SELECT * FROM auth_audit_private` as the tables' owner.
   A restored backup brings back what was deleted since it was made. Only `session.end` by a
-  platform owner, `user.deactivate` and `owner.recover` have a typed `reason` so far, and nothing has an `address` or a `device`.
+  platform owner, `user.deactivate`, `owner.recover` and `app.off` have a typed `reason` so far, and nothing has an `address` or a `device`.
 - **Ids only.** No address, name, device, secret, token, hash of one, or typed text:
   the rows are never changed, so nothing in them can be erased. One id is a hash: an
   invitation's is the SHA-256 of its random token, and opens nothing. A failed sign-in names
@@ -470,6 +523,11 @@ the step `audit-sign-ins` have none.
   and `user.delete { orgs }`, by the platform owner who did it, for platform owners alone. `orgs` says where the person was a member
   and with which `roles`: ids and role keys only, and a name that is no key is counted (`roles_unnamed`). A `session.end`
   stands before each when anything ended.
+- **Of apps** there are `app.provision`, `app.manifest`, `app.settings`, and four more, for platform owners alone:
+  `app.client_replace { old, new }`, the two client ids; `app.off`, and `app.on` with `previous: { off_at, off_by }`; and
+  `app.change { renamed, redirect_uris?, previous? }`, with the addresses before and after. Never a name, which somebody typed, nor
+  a secret. The `reason` of `app.off` is beside the row, and in `auth_app` while the app is off. An app whose client
+  somebody had disabled by hand is off since the step `apps-off`, which says so: `app.off` by `system:owner-command` with `why: "client_disabled"`.
 - **What the owner's commands did.** `owner.recover`: what changed (`created`, `unbanned`,
   `password`, `owner`), how many sessions and renewals ended, how many `other_owners` there
   are and the roles held before (`roles_before`); never the password. A `session.end` with
@@ -716,8 +774,11 @@ admin routes.
 | `POST /v1/password/new` | browser: form `token`, `password`, `confirm`, `oauth_query`, at most 16 KiB, exact `Origin` → 303 to the sign-in page. It signs nobody in |
 | `POST /api/auth/oauth2/token` | OAuth client: `authorization_code` + PKCE, `client_credentials`; form body at most 16 KiB. A refusal is recorded as `token.deny` |
 | `GET /api/auth/oauth2/userinfo` | user access token |
-| `POST /v1/apps` | platform owner: `{ app, audience, redirects? }` → `{ app, audience, client_id, client_secret, instance }` once |
+| `POST /v1/apps` | platform owner: `{ app, audience, name?, redirects? }` → 201 `{ app, name, audience, client_id, client_secret, instance }`, the secret this once |
 | `GET /v1/apps?limit=&after=` | platform owner → `{ apps, next }`, by app id: 50, or `limit` up to 100. `after` is the `next` of the page before; `null` at the end |
+| `GET /v1/apps/:app`, `PATCH /v1/apps/:app` | platform owner: `{ name?, redirects? }` → the app (*An app's client, and switching it off*) |
+| `POST /v1/apps/:app/client` | platform owner: `{ client_id }` → 201 `{ app, client_id, client_secret }`, the secret this once |
+| `POST /v1/apps/:app/off`, `POST /v1/apps/:app/on` | platform owner: `{ reason? }` to switch it off → the app |
 | `GET /v1/apps/:app/manifest` | the app's own client credentials token with `apps:register` → `{ app, version, permissions: [{ permission, unlisted_since }], etag }`, with `"<version>"` as `etag` (*An app's list*) |
 | `PUT /v1/apps/:app/manifest` | the same token; body `{ permissions }`, header `If-Match: "<version>"`, or `*` for the first list → `{ app, version, etag, permissions, added, relisted, unlisted }` |
 | `GET /v1/keys` | platform owner → `{ keys: [{ id, algorithm, state, signs_from, signs_until, published_until }] }`, the newest first (*Keys*) |
@@ -856,6 +917,8 @@ need:
   hold up to three of the four connections of Better Auth for password hashes, so tokens and the look at who is
   signed in share the last one. A decision: every 5 seconds the next token is checked with keys that are read
   again there. When they can't be read the answer is 503, not a 401 for a good token.
+- **An app that was switched off or replaced can work for a minute more at the Gateway and the server.** Each may use an
+  answer again for up to a minute, and asks nothing meanwhile. Here it ends at once.
 - A bad token on an app's route is a 401 even when there is no place, because that
   is what makes an app get a new one. It is recorded only when there is a place.
 - Better Auth's own rate limiter is off. Behind a proxy it gives everyone together
@@ -951,7 +1014,7 @@ deactivated. Their id stays, because the audit trail and other services name it.
 | `invitation` | The ones for their address go, in every org, and the ones they made |
 | `auth_signin_throttle` | The tries of their address and their own go |
 | `auth_import_link` | The row stays, so that no file brings them back, and loses `written`, which was made from their password |
-| `auth_audit`, and `created_by` of roles and agents | Stay. They hold the id |
+| `auth_audit`, `created_by` of roles and agents, and `off_by` of apps | Stay. They hold the id |
 
 Somebody with the same address can have an account again. It is another person, with another id and nothing from before.
 What an app or another service keeps for itself is not touched, nor are backups. A trail from before may hold `email:<tag>` of
@@ -1802,7 +1865,8 @@ STELLARC_AUTH_RUNTIME_ROLE=stellarc_auth_runtime bun src/instance-command.ts res
 - **It keeps** the rest, as it was then, and lists it with the number of rows. That is **for you to check**, by what you know
   or have in a copy of the trail elsewhere, before you start the service: people who were banned since are not, removed members and roles are back, lowered ceilings are
   as they were, disabled agents are active, old passwords and old client secrets are good again, and people who
-  were deactivated or deleted since are active again, with their name, address and password: do both again.
+  were deactivated or deleted since are active again, with their name, address and password: do both again. **An app that was switched off since is on**, and one whose client was replaced has the old client again, with the old
+  secret: the new one is unknown. If it was replaced after a leak, replace it again as the first thing you do, and give the app both values.
 - **It prints the newest row in the trail, not counting owner commands and refusals.** Everything done after the backup is lost. A trail with no row of the service (a new installation, or right after an import) names none, and the backup's own moment is the truth (`pg_restore -l` shows it).
   The backup's own moment is the truth: `pg_restore -l auth.dump` says when it was made. Anything run on this
   database since the restore, a migration included, makes the loss start earlier.
@@ -1874,7 +1938,7 @@ which goes on meanwhile. The copy holds everything the real one does: nobody els
 
 Any mail but the test, a queue and retries for mail, a consent page, a settings
 page, mailing an invitation or sending it again, taking a permission away from an app,
-suspending or deleting an org, an end for a deactivation, a restore of a deleted person, changing one's own name or address, deleting one's own account, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
+two secrets of one app at once, removing an app for good, suspending or deleting an org, an end for a deactivation, a restore of a deleted person, changing one's own name or address, deleting one's own account, sign-out by the person themselves without an app, refresh tokens and standard sign-out for outside
 apps, a link that makes an account for a new person who is no org's first owner, a mail for a forgotten password, MFA and
 passkeys. From another provider: a page or route for the file, apps and their secrets, permissions, sessions,
 outside sign-ins, passwords of another format than the two of *Passwords*, and a program that writes the file from Kaneo's or

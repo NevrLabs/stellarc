@@ -28,14 +28,24 @@ export type AuthzResult =
 			readonly signIn: string;
 			readonly ended?: AbortSignal;
 	  };
+
+/** The kernel's App id at the issuer, and what it asks for there
+ * (`kernel:tickets:read`). Each route names the one it needs, and a write never
+ * names a `:read` one: from a browser only the others have their `Origin`
+ * checked. */
+export const KERNEL_APP = "kernel";
+export type KernelPermission = "shape:read" | "tickets:read" | "tickets:write";
+export type Authorize = (
+	org: string,
+	headers: Readonly<Record<string, string>>,
+	permission: KernelPermission,
+	signal?: AbortSignal,
+) => AuthzResult | Promise<AuthzResult>;
+
 export class Authz extends Context.Service<
 	Authz,
 	{
-		readonly authorize: (
-			org: string,
-			headers: Readonly<Record<string, string>>,
-			signal?: AbortSignal,
-		) => AuthzResult | Promise<AuthzResult>;
+		readonly authorize: Authorize;
 		/** The `/auth` routes, when browsers can sign in here. */
 		readonly signIn?: (request: Request) => Promise<Response>;
 	}
@@ -47,13 +57,6 @@ export const AuthzLive = Layer.succeed(Authz, {
 	authorize: (_org, headers) =>
 		headers.authorization ? "forbidden" : "unauthenticated",
 });
-
-/** The kernel's App id at the issuer, and the one permission its foundation
- * read needs there (`kernel:shape:read`).
- * ponytail: one route, one permission. Take the permission as an argument when
- * a second route is authorized here; never let a write reuse this one. */
-export const KERNEL_APP = "kernel";
-const SHAPE_READ = "shape:read";
 
 /** The kernel as one of Stellarc Auth's Apps. The org is always the one in the
  * request's path, and the issuer's org id is the kernel's: compared as is, with
@@ -67,14 +70,15 @@ export const authzIssuer = (
 	browser?: {
 		readonly held: (
 			headers: Readonly<Record<string, string>>,
+			changes: boolean,
 		) => BrowserSession | AuthzRefusal | undefined;
 		readonly handle: (request: Request) => Promise<Response>;
 	},
 ) =>
 	Layer.succeed(Authz, {
 		signIn: browser?.handle,
-		authorize: async (org, headers, signal) => {
-			const session = browser?.held(headers);
+		authorize: async (org, headers, permission, signal) => {
+			const session = browser?.held(headers, !permission.endsWith(":read"));
 			if (typeof session === "string") return session;
 			const token = /^Bearer +(\S+)$/i.exec(headers.authorization ?? "")?.[1];
 			if (!session && !token) return "unauthenticated";
@@ -89,7 +93,7 @@ export const authzIssuer = (
 					: person.failure.status === 503
 						? "unavailable"
 						: "forbidden";
-			return person.permissions.includes(SHAPE_READ)
+			return person.permissions.includes(permission)
 				? {
 						principal: person.subject,
 						signIn: createHash("sha256")
