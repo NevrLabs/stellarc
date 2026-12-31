@@ -292,8 +292,16 @@ test("quick moves reach the server one by one, in the order made", async ({
 		return undefined;
 	};
 	await card(page, "ROCK-1").focus();
-	for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight"])
-		await page.keyboard.press(`Shift+${key}`);
+	// Faster than the screen is drawn.
+	await page.evaluate(async () => {
+		window.requestAnimationFrame = () => 0;
+		for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight"]) {
+			document.activeElement?.dispatchEvent(
+				new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }),
+			);
+			await new Promise((done) => setTimeout(done));
+		}
+	});
 	expect(await keys(page, "In review")).toEqual(["ROCK-1"]);
 	await expect(card(page, "ROCK-1")).toBeFocused();
 	const moves = () => api.asked.filter((a) => a.path.endsWith("/move"));
@@ -1120,10 +1128,13 @@ test("once somebody else is said to be signed in, nothing is sent, not even befo
 		await late.opened;
 		await route.continue();
 	});
+	// The other tab starts over as well, and tells whom it found.
+	api.me = BEN;
 	await other.evaluate((me) => {
 		new BroadcastChannel("stellarc.session").postMessage({ is: "in", me });
 	}, BEN);
 	await expect.poll(() => asked).toBe(true);
+	await expect(other.getByRole("button", { name: BEN.name })).toBeVisible();
 	held.open();
 	await page.waitForTimeout(500);
 	expect(writes()).toHaveLength(1);

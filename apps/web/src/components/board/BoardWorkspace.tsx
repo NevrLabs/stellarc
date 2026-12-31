@@ -5,6 +5,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { BoardMenu, NewTicket } from "@/components/board/BoardForms";
 import { OwnerChip } from "@/components/objects/ObjectList";
 import { HoverPreview, usePeek } from "@/components/objects/Preview";
@@ -257,12 +258,12 @@ function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
 			index > inColumn(status.id).length - (dx ? 0 : 1)
 		)
 			return;
-		move(t, status, index);
-		requestAnimationFrame(() =>
-			ref.current
-				?.querySelector<HTMLElement>(`[data-key="${CSS.escape(t.key)}"]`)
-				?.focus(),
-		);
+		// In another column the card is a new element. It has the focus before the
+		// next key comes, or that key would be lost.
+		flushSync(() => move(t, status, index));
+		ref.current
+			?.querySelector<HTMLElement>(`[data-key="${CSS.escape(t.key)}"]`)
+			?.focus();
 	};
 
 	return (
