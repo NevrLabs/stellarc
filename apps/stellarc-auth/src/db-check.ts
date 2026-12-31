@@ -694,6 +694,24 @@ await check(async () => {
 		20_000,
 	);
 
+	await scenario("nothing-managed-runs-on-a-restored-database", async () => {
+		const { sql, close } = await open();
+		let ran = 0;
+		const count = Effect.sync(() => ++ran);
+		const [{ sealed_table }] =
+			await owner`SELECT sealed_table FROM auth_instance`;
+		await owner`UPDATE auth_instance SET sealed_table = 0`;
+		try {
+			await assert.rejects(managed(sql, count), /was restored/);
+			assert.equal(ran, 0);
+		} finally {
+			await owner`UPDATE auth_instance SET sealed_table = ${sealed_table}`;
+		}
+		await managed(sql, count);
+		assert.equal(ran, 1);
+		await close();
+	});
+
 	await scenario("names-have-one-turn-and-not-the-managers", async () => {
 		const { sql, close } = await open();
 		let ran = 0;

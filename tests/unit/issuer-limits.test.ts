@@ -827,6 +827,59 @@ test("an own token that is always refused is three requests for a question, and 
 	}
 });
 
+test("an own token that is refused at the last moment is not kept either", async () => {
+	const { read, held, release, arrived } = slowToken();
+	const ann = read("ann");
+	await wait(20);
+	arrived[0](own());
+	await wait(20);
+	// Her time ends while the refusal is read.
+	const { json } = Response.prototype;
+	Response.prototype.json = function () {
+		Response.prototype.json = json;
+		later(4100);
+		return json.call(this);
+	};
+	held.shift()?.answer(refuseToken());
+	expect(await ann).toBe(503);
+	const bob = read("bob");
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	release();
+	arrived[1](own());
+	expect(await bob).toBe(200);
+});
+
+test("names wait for the same own token as decisions, and stop none", async () => {
+	for (const options of [undefined, GATEWAY]) {
+		const it = slowToken(options);
+		const names = (key: string, signal?: AbortSignal) =>
+			it.issuer.principals({ key, subject: key }, "acme", {}, signal).then(
+				() => 200,
+				(error) => error.status,
+			);
+		const leaving = new AbortController();
+		const asked = Array.from({ length: 40 }, (_, i) =>
+			names(`n${i}`, leaving.signal),
+		);
+		await wait(20);
+		const ann = it.read("ann");
+		leaving.abort();
+		expect(await Promise.all(asked)).toEqual(Array(40).fill(503));
+		await wait(20);
+		expect(it.arrived).toHaveLength(1);
+		// It fails: one failure, for the decision alone.
+		it.arrived[0](down());
+		expect(await ann).toBe(503);
+		const [bob, cat] = [names("bob"), it.read("cat")];
+		await wait(20);
+		expect(it.arrived).toHaveLength(2);
+		it.arrived[1](down());
+		expect(await Promise.all([bob, cat])).toEqual([503, 503]);
+		expect(await it.open()).toBe(false);
+	}
+});
+
 /** Everything asked about this person before now is asked again. */
 const signedOut = async (
 	{ issuer, held }: Pick<ReturnType<typeof fixture>, "issuer" | "held">,

@@ -670,13 +670,13 @@ export function issuerTokens(
 				body?.error === "invalid_cursor"
 			)
 				return { reason: body.error };
-			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
 			// token (revoked or re-keyed): drop it and ask with a fresh one. Twice
 			// at most: when a key is replaced at once, the next token may have been
 			// signed with it as well.
 			const refused = response.status === 401;
 			if (refused && machineCache?.token === machine) machineCache = undefined;
+			withinBudget(deadline, signal);
 			if (refused && attempt < 2) continue;
 			// Nothing else is known to be the user's, so nothing else is
 			// remembered: the issuer failed this caller.

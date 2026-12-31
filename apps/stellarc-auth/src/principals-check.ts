@@ -1112,7 +1112,7 @@ await check(async () => {
 	await scenario("names-that-fail-stop-no-decision", async () => {
 		for (const limits of [GATEWAY, SERVER]) {
 			const { read, names, held, counts, release } = madeUp(limits);
-			// As many at once as may be, so that each fetches the App's own token.
+			// As many at once as may be.
 			const half = limits.atOnce / 2;
 			for (let i = 0; i < 5; i++) {
 				const asked = each(half, (n) => names(`p${n}`));
@@ -1173,9 +1173,10 @@ await check(async () => {
 			const next = each(places, (i) => left.readBy(bearer(`q${i}`)));
 			await Bun.sleep(5);
 			assert.equal(left.counts[JWKS], 2, "their places are free");
-			for (const { answer } of left.held.splice(0)) answer(says(500));
-			await all(next, 503);
-			assert.equal(await strikes(left), 2, "one for each of the two");
+			// Keys without theirs: a 503 would be somebody who found no place.
+			for (const { answer } of left.held.splice(0)) answer();
+			await all(next, 401);
+			assert.equal(await strikes(left), 1);
 			const own = madeUp(limits);
 			for (let i = 0; i < 2; i++) {
 				const asked = own.readBy(bearer("bob"));
@@ -1232,13 +1233,13 @@ await check(async () => {
 			it.ownTokenWorks(made);
 			for (let i = 0; i < 5; i++) {
 				const asked = it.names(`p${i}`);
-				for (const _ of made ? [1, 2] : []) {
+				for (const _ of made ? [1, 2, 3] : []) {
 					await Bun.sleep(5);
 					it.held.shift()?.answer(says(401, "invalid_client"));
 				}
 				assert.equal(await asked, 503);
 			}
-			assert.equal(it.counts[PATH], made ? 10 : 0);
+			assert.equal(it.counts[PATH], made ? 15 : 0);
 			it.ownTokenWorks(true);
 			assert.equal(await strikes(it), 0);
 		}

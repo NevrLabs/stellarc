@@ -2080,7 +2080,7 @@ try {
 	);
 
 	await check(
-		"decision-401-drops-the-machine-token-and-retries-once",
+		"decision-401-drops-the-machine-token-and-retries-twice",
 		async () => {
 			const counts = () => [issuerCalls.token, issuerCalls.decision];
 			let [token, decision] = counts();

@@ -208,7 +208,7 @@ keeps them out.
 - Names (`POST /v1/decisions/principals`) never stop a decision, so they share no places and
   no turns with one: half as many places (4 here, 2 at the Gateway), a line of their own,
   equally long, also while waiting for the keys, and 2 per person of their own. At
-  Stellarc Auth too they have places of their own, and one database connection at most
+  Stellarc Auth too they have places of their own, and one transaction at a time
   ([ADR 0018][adr0018] §10). The keys, the App's token, the pinned installation and what
   was refused are shared. They say nothing to the
   breaker, neither that Stellarc Auth fails nor that it is back, and are not the one

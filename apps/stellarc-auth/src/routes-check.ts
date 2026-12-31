@@ -308,6 +308,16 @@ await check(async () => {
 		assert.ok(people.length >= 12 && machines.length >= 5, "the walk is real");
 	});
 
+	// Another one there would take the places that names have.
+	await scenario("one-route-has-the-places-for-names", async () => {
+		assert.deepEqual(
+			routes
+				.filter(({ share }) => share)
+				.map((route) => [nameOf(route), route.caller, route.share]),
+			[["POST /v1/decisions/principals", "app", "names"]],
+		);
+	});
+
 	await scenario(
 		"every-change-from-a-browser-needs-the-exact-origin",
 		async () => {
