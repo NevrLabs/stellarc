@@ -144,6 +144,12 @@ export const newToken = Effect.fnUntraced(function* (
 	user: string,
 	hash: string,
 ) {
+	// Not for somebody banned since Better Auth asked: no session is written for a
+	// temporary password, so the trigger that refuses one never sees them. Shared with
+	// a ban under way, so one of the two waits.
+	const [person] =
+		yield* sql`SELECT banned FROM "user" WHERE id = ${user} FOR SHARE`;
+	if (person?.banned) throw new Refused(403, "sign_in_refused");
 	// It may be another password by now, whose pages are its own.
 	if ((yield* keptPassword(sql, user, hash)) !== hash)
 		throw new Refused(409, "password_changed");

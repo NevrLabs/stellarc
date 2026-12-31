@@ -926,7 +926,8 @@ keep their password.
 
 - All their sessions, app sessions and renewals end. No sign-in, code, token or session key of theirs works, and
   a sign-in that is between its password and its session makes none: the database refuses a session for
-  whoever is banned (`session_not_banned`). An app reuses an answer for up to a minute, as always.
+  whoever is banned (`session_not_banned`), and one with a temporary password, which writes no session, gets no page (403
+  `sign_in_refused`, recorded like any other). An app reuses an answer for up to a minute, as always.
 - It never waits for an org to have another owner. `orgs_without_owner` says which have none now who can sign in:
   a platform owner can invite one there (*Invitations*).
 - Nobody gives them a role meanwhile (409 `user_banned`), an import gives them no `owner` or `admin`, their own invitations open nothing, and

@@ -49,7 +49,7 @@ import { importFile } from "./imports";
 import { stellarcAuthApp } from "./main";
 import { hashPassword } from "./password-rule";
 import { recoverOwner, showOwner } from "./recover-owner";
-import { emailTag } from "./sign-in";
+import { emailTag, setBeforeSettle } from "./sign-in";
 
 const REASON = "Left on the last day of May";
 const mail = (id: string) => `${id}@identity.invalid`;
@@ -381,6 +381,35 @@ await check(async () => {
 			await expect(await accept(String(link)), 410);
 			assert.equal(await count("invitation", '"inviterId"', "lark"), 0);
 			assert.equal(await count("auth_password_token", "user_id", "lark"), 0);
+		},
+	);
+
+	await scenario(
+		"a-temporary-passwords-page-is-not-made-for-someone-banned-in-between",
+		async () => {
+			await person("page");
+			await owner`INSERT INTO auth_password_state(user_id, must_change, temporary_until, upgraded_from) VALUES ('page', true, now() + interval '1 hour', 'x')`;
+			let answer: Response | undefined;
+			setBeforeSettle(async () => {
+				setBeforeSettle(undefined);
+				answer = await deactivate("page");
+			});
+			try {
+				await minuteLater();
+				const refused = await enter("page");
+				assert.equal(answer?.status, 200, "deactivated in between");
+				assert.equal(await why(refused, 403), "sign_in_refused");
+				assert.equal(await count("auth_password_token", "user_id", "page"), 0);
+				const [last] = await owner`
+					SELECT kind, detail FROM auth_audit WHERE subject='user:page' ORDER BY id DESC LIMIT 1`;
+				assert.deepEqual(
+					{ ...last },
+					{ kind: "signin.deny", detail: { reason: "sign_in_refused" } },
+				);
+				await expect(await act("page", "reactivate"), 200);
+			} finally {
+				setBeforeSettle(undefined);
+			}
 		},
 	);
 

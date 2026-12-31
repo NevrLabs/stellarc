@@ -177,7 +177,8 @@ type SigningIn = {
 	mustChange: boolean;
 };
 const signingInAs = new AsyncLocalStorage<SigningIn>();
-/** Test seam: runs after Better Auth wrote the session and before its last look. */
+/** Test seam: after Better Auth wrote the session and before its last look; before the
+ * page of a temporary password is made. */
 export let beforeSettle: (() => Promise<void>) | undefined;
 export const setBeforeSettle = (seam: (() => Promise<void>) | undefined) => {
 	beforeSettle = seam;
@@ -392,6 +393,7 @@ export const area: Area = {
 					await run(instanceId(sql)).catch(() => {
 						throw new Refused(503, "unavailable");
 					});
+					await beforeSettle?.();
 					const token = await transaction(sql, newToken(sql, id, hash));
 					right();
 					const { password_min_length } = await apps.settings();
