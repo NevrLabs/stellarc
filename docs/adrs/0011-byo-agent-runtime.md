@@ -123,10 +123,10 @@ writes to its agent again, whatever ended the last attempt.
   denial nothing goes on by itself, because a person stopped the agent: they wait
   for the next message.
 - Whether a cancelled attempt had its message is decided when the machine reports
-  its end. If the agent's turn ended by itself, it had it. Otherwise, or if no
-  report comes before the lease would have ended, a message that the transcript
-  does not show goes along again, in a new session, because the old one may have
-  it already. A denied agent had its message.
+  its end. If the agent's turn ended by itself, it had it. Otherwise, or if there
+  is no report when the next attempt is claimed after the lease would have ended,
+  a message that the transcript does not show goes along again, in a new session,
+  because the old one may have it already. A denied agent had its message.
 - The caller may give a message an `id`. The same id with the same text again
   changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said
@@ -145,12 +145,16 @@ writes to its agent again, whatever ended the last attempt.
   Code. Any message brings a task back. A question or a new failure ends a snooze
   early; that is read from the task, not stored.
 
-Stop the old plane before the new one starts, as for permission requests: an old
-one that shares the database hands out the first prompt again and leaves the new
-message waiting. The way back ends when migration 0016 has run, not with the first
+To upgrade, stop the nodes first: on `SIGTERM` they take no more work, finish what
+they have and report it. Then stop the old plane, start the new one, and start the
+new nodes. An old plane that shares the database hands out the first prompt again
+and leaves the new message waiting. An old node reports a turn that ended after a
+cancel as cut off, so its message can go out again. So can one that was cancelled
+under the old plane and whose transcript never arrived, because that plane kept
+nothing about it. The way back ends when migration 0016 has run, not with the first
 new message, because the migration itself writes messages: going back means
-restoring the database from before it. Update the plane before the nodes. An
-older node still runs every message, but always from the digest.
+restoring the database from before it. An older node still runs every message, but
+always from the digest.
 
 ### Transcript
 
