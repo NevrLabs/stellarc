@@ -7,6 +7,7 @@ import {
 	type JWTPayload,
 	jwtVerify,
 } from "jose";
+import { ORG_ID } from "./identity";
 import { Denied, type VerifiedIdentity } from "./store";
 
 type Fetch = (
@@ -80,8 +81,6 @@ const BODY_LIMIT = 64 * 1024;
 const MAX_DECISION_TTL_MS = 60_000;
 /** An installation's id, as Stellarc Auth makes it. */
 const INSTANCE = /^inst_[0-9a-f]{32}$/;
-/** The issuer's own org rule: a header outside it never reaches the network. */
-const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 /** The issuer's reasons that are about the user's token. Any other refusal is
  * not known to be the user's, so it is never remembered as one. `app_off` is not
  * here on purpose: this whole App is switched off there, for everybody and until it
@@ -1008,7 +1007,8 @@ export function issuerTokens(
 		signal?: AbortSignal,
 		named?: (subject: string) => void,
 	): Promise<VerifiedIdentity> {
-		if (orgHeader !== undefined && !ORG.test(orgHeader))
+		// The issuer's own rule: a header outside it never reaches the network.
+		if (orgHeader !== undefined && !ORG_ID.test(orgHeader))
 			throw new Denied(400, "invalid_org");
 		const deadline = Date.now() + BUDGET_MS;
 		let releaseKeys: (() => void) | undefined;
@@ -1138,7 +1138,7 @@ export function issuerTokens(
 			signal?: AbortSignal,
 		): Promise<VerifiedIdentity> {
 			try {
-				if (!ORG.test(org)) throw new Denied(400, "invalid_org");
+				if (!ORG_ID.test(org)) throw new Denied(400, "invalid_org");
 				if (ended.has(key)) throw invalid();
 				return await answered(
 					["session", key, subject],

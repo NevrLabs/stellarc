@@ -181,7 +181,7 @@ test("refusals write nothing: no token, wrong token, bad org, unknown app, capab
 		[401, "POST", "/orgs/acme/v1/apps/nope/activate", ok, null],
 		[401, "POST", "/orgs/acme/v1/apps/nope/deactivate", undefined, null],
 		[401, "POST", activate, { capabilities: "not-a-list" }, null],
-		[400, "GET", "/orgs/-bad/v1/apps"],
+		[400, "GET", "/orgs/b.ad/v1/apps"],
 		[404, "POST", "/orgs/acme/v1/apps/nope/activate", ok],
 		[404, "POST", "/orgs/acme/v1/apps/nope/deactivate"],
 		[404, "POST", `${activate}/again`, ok],

@@ -21,6 +21,7 @@ import {
 	assertRuntimeDatabase,
 	bindIdentity,
 } from "../../../packages/core-auth/src/database";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import {
 	assertGatewayIssuer,
 	GATEWAY_PREFIX,
@@ -263,7 +264,7 @@ export async function gatewayApp(
 	) {
 		if (
 			!shareOrg ||
-			!/^[a-z0-9-]{1,64}$/.test(shareOrg) ||
+			!ORG_ID.test(shareOrg) ||
 			!shareProject ||
 			!/^[a-z0-9-]{1,64}$/.test(shareProject) ||
 			!providerUrl ||
@@ -278,7 +279,7 @@ export async function gatewayApp(
 	if (
 		messagesConfigured &&
 		(!shareOrg ||
-			!/^[a-z0-9-]{1,64}$/.test(shareOrg) ||
+			!ORG_ID.test(shareOrg) ||
 			!shareProject ||
 			!/^[a-z0-9-]{1,64}$/.test(shareProject) ||
 			!messagesProviderUrl ||
@@ -935,15 +936,19 @@ export async function gatewayApp(
 	};
 	const nativeMessagesPath = (path: string) =>
 		path === "/v1/messages" || path === "/v1/messages/count_tokens";
+	/** The organization that the org-scoped Chat path names, or nothing. */
+	const chatOrg = (path: string) => {
+		const org = /^\/orgs\/([^/]+)\/v1\/chat\/completions$/.exec(path)?.[1];
+		return org !== undefined && ORG_ID.test(org) ? org : undefined;
+	};
 	const modelPath = (path: string) =>
 		nativeMessagesPath(path) ||
 		path === "/v1/chat/completions" ||
 		path === "/v1/models" ||
-		/^\/orgs\/[a-z0-9-]{1,64}\/v1\/chat\/completions$/.test(path);
+		chatOrg(path) !== undefined;
 	const adapterChatPath = (path: string) =>
 		adapterConfig !== undefined &&
-		(path === "/v1/chat/completions" ||
-			/^\/orgs\/[a-z0-9-]{1,64}\/v1\/chat\/completions$/.test(path));
+		(path === "/v1/chat/completions" || chatOrg(path) !== undefined);
 	const openaiErrorType = (status: number) => {
 		if (status === 401) return "authentication_error";
 		if (status === 403) return "permission_error";
@@ -1538,16 +1543,13 @@ export async function gatewayApp(
 							}
 							const delegation =
 								request.headers.get("x-stellarc-delegation") ?? undefined;
-							const match =
-								/^\/orgs\/([a-z0-9-]{1,64})\/v1\/chat\/completions$/.exec(
-									url.pathname,
-								);
-							let org: string | undefined = match?.[1];
+							let org = chatOrg(url.pathname);
 							// Clients that only take a base URL use <origin>/v1. Their org
 							// comes from the credential, as on /mcp: for an issuer token
 							// it is the org x-stellarc-org selected and the live decision
 							// authorized, never the path.
-							const chat = !!match || url.pathname === "/v1/chat/completions";
+							const chat =
+								org !== undefined || url.pathname === "/v1/chat/completions";
 							const messagesCreate =
 								messagesRoute !== undefined && url.pathname === "/v1/messages";
 							const countTokens =

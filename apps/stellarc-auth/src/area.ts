@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import type { Statement } from "effect/sql";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import { instanceId } from "./instance";
@@ -219,7 +220,7 @@ export const json = (value: unknown, status = 200) =>
 const PERMISSION =
 	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
 export const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
-export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+export const ORG = ORG_ID;
 export const MAX_LIST = 256;
 export const id = () => randomBytes(16).toString("hex");
 /** A member's role names, as Better Auth stores them: comma-separated. */
