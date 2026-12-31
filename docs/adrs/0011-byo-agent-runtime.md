@@ -128,9 +128,11 @@ in the `Finish` payload. The plane stores them as typed `push` transcript
 items + `agent_task_push` rows and appends one `agents:task_pushed` event
 per push (actor = agent principal, `onBehalfOf` = task creator) — the durable
 attribution chain the GitHub linkage joins on. Commit authorship is spoofable
-free text; the push event is the authenticated fact. Reading the git folder has a
-deadline of one lease, before the run and after it: if it does not answer, the
-attempt is reported without pushes, and the node logs it.
+free text; the push event is the authenticated fact. What the node cannot read in
+a repository, before the run or after it, is unknown, never empty: it logs that
+and reports no pushes from there. Reading has a deadline of one lease and ends
+when the task is cancelled or lost; before the run, the agent then never starts.
+If the plane refuses a report with pushes (`400`), the node sends it without them.
 
 ## Interim choices (explicitly temporary)
 
