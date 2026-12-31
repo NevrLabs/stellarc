@@ -8,12 +8,12 @@ import type { Push } from "../../../packages/agents/src/protocol";
  * The node owns the workdir (D14); the plane never runs git. A push is a fact
  * git itself records durably: every `git push` appends an `update by push`
  * entry to the remote-tracking ref's reflog, with its own timestamp and the
- * pushed sha. A reflog only grows at its end, so the node notes the size of each
- * before the harness spawns and, at finish, attributes exactly what was added
- * since — not by time, so reflog timestamps being second-granular can never
- * misattribute a push that landed in the same clock second as the run start
- * (e.g. a fast retry), and a clone or fetch the harness did mid-run writes
- * different reflog messages and is never counted. No GitHub API at this stage
+ * pushed sha. A push adds its entry at the end, so the node notes the size of each
+ * reflog before the harness spawns and, at finish, attributes what is behind it.
+ * The size tells apart pushes in the same clock second as the run start (e.g. a
+ * fast retry). The time of an entry tells what is old when the file was replaced
+ * or cut meanwhile. A clone or fetch the harness did mid-run writes different
+ * reflog messages and is not counted. No GitHub API at this stage
  * (the Kaneo-parity GitHub linkage owns that). */
 
 const execFileAsync = promisify(execFile);
@@ -100,8 +100,8 @@ async function readRepos<T>(
 	);
 }
 
-/** The reflogs of each repo at run start. Without the repos that were not there
- * yet: every push in them is new. */
+/** The reflogs of each repo at run start, without the repos that were not there
+ * yet. */
 export type PushBaseline = Awaited<ReturnType<typeof snapshotPushState>>;
 
 /** Note each remote-tracking ref's reflog size BEFORE the harness spawns. */
@@ -111,12 +111,13 @@ export const snapshotPushState = (
 	log: (m: string) => void,
 ) => readRepos(workdir, signal, log, (repo) => reflogs(repo, signal));
 
-/** Pushes appended to the reflogs since the baseline: one tuple per
- * `update by push` entry. Refs created after the baseline (mid-run clone)
- * start from zero. A repo that was unknown then stays so. */
+/** Pushes appended to the reflogs since the baseline, which was taken at `since`
+ * (in seconds): one tuple per `update by push` entry. Refs created after the
+ * baseline (mid-run clone) start from zero. A repo that was unknown then stays so. */
 export async function collectPushes(
 	workdir: string,
 	baseline: PushBaseline,
+	since: number,
 	signal: AbortSignal,
 	log: (m: string) => void,
 ): Promise<Push[]> {
@@ -128,18 +129,20 @@ export async function collectPushes(
 		const remotes = await listRemotes(repo, signal);
 		for (const [ref, { file, size }] of await reflogs(repo, signal)) {
 			const url = remotes.get(ref.split("/")[2] ?? "");
-			const from = before?.get(ref)?.size ?? 0;
-			if (!url || size === from) continue;
-			// `git gc` cuts old entries at the front. If it has grown again since, this
-			// misses pushes, but what is after the old size is always new.
-			if (size < from) {
-				log(`pushes to ${ref} in ${repo} unknown: its reflog was cut`);
-				continue;
-			}
+			const noted = before?.get(ref)?.size ?? 0;
+			if (!url || size === noted) continue;
+			// `git gc` cuts old entries at the front. If the file has its old size again
+			// since, or more, this misses pushes.
+			const from = size < noted ? 0 : noted;
 			const args = ["-c", `+${from + 1}`, file];
+			let old = 0;
 			for (const line of await run("tail", repo, args, signal)) {
 				const parsed = parseReflogLine(line);
 				if (!parsed || parsed.message !== PUSH_MARKER) continue;
+				if (parsed.atSec < since) {
+					old++;
+					continue;
+				}
 				out.push({
 					commitSha: parsed.newSha,
 					ref,
@@ -147,6 +150,10 @@ export async function collectPushes(
 					pushedAt: new Date(parsed.atSec * 1000).toISOString(),
 				});
 			}
+			if (old)
+				log(
+					`pushes to ${ref} in ${repo} from before the run, not reported: ${old}`,
+				);
 		}
 		return out;
 	});

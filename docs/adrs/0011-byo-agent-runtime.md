@@ -122,17 +122,19 @@ node (D21). The harness's native session id is stored as a pointer (paseo's
 persistence-as-pointer).
 
 **Pushes** (NEVR-199): at finish, stellarc-node reads the workdir's
-remote-tracking reflogs (`update by push` entries after the size that each reflog
-had before the run) and reports one `{commitSha, ref, remote, pushedAt}` tuple per push
-in the `Finish` payload. The plane stores them as typed `push` transcript
+remote-tracking reflogs (`update by push` entries behind the size that each reflog
+had before the run, and not older than the run) and reports one
+`{commitSha, ref, remote, pushedAt}` tuple per push in the `Finish` payload. The plane stores them as typed `push` transcript
 items + `agent_task_push` rows and appends one `agents:task_pushed` event
 per push (actor = agent principal, `onBehalfOf` = task creator) — the durable
 attribution chain the GitHub linkage joins on. Commit authorship is spoofable
 free text; the push event is the authenticated fact. What the node cannot read in
 a repository, before the run or after it, is unknown, never empty: it logs that
 and reports no pushes from there. Each of the two reads has a deadline of a third
-of a lease, so that the report of a cancelled attempt still comes in time. If the
-task was cancelled or lost before the run, the agent never starts.
+of a lease, but not more than is left since the last heartbeat that renewed it, so
+that a hanging read does not make the report of a cancelled attempt late. The agent
+does not start if the node knows by then that the task was cancelled or lost, or if
+no heartbeat renewed the lease for its whole time.
 If the plane refuses a report with pushes (`400`), the node sends it without them.
 
 ## Interim choices (explicitly temporary)

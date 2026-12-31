@@ -152,7 +152,11 @@ export async function executeClaimed(
 	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let workspaceError: unknown;
 	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
+	/** When the last renewal was sent that the plane took: the lease lasts at least
+	 * its whole time from then. It starts with the claim. */
+	let renewed = Date.now();
 	const heartbeat = async (waiting: boolean) => {
+		const sent = Date.now();
 		const state = await plane
 			.call<{
 				cancelled: boolean;
@@ -162,6 +166,12 @@ export async function executeClaimed(
 				{ ...base, waiting },
 				AbortSignal.timeout(task.leaseMs),
 			)
+			.then((answer) => {
+				// The plane renews nothing for a task that a person ended.
+				if (!answer?.cancelled && answer?.permission !== "denied")
+					renewed = Math.max(renewed, sent);
+				return answer;
+			})
 			.catch((error) => {
 				if (taskIsLost(error)) return { cancelled: true };
 				throw error;
@@ -181,10 +191,11 @@ export async function executeClaimed(
 	 * report: without a lease it gives finished work out again. */
 	const holdLease = () => {
 		beat ??= setInterval(() => {
-			beating = heartbeat(false)
+			const answer = heartbeat(false)
 				// Cancelled, or another attempt has it: do not start this one.
 				.then((s) => s.cancelled && gone.abort(lost))
 				.catch((e) => log(`heartbeat failed: ${e}`));
+			beating = Promise.all([beating, answer]);
 		}, heartbeatMs);
 	};
 	holdLease();
@@ -203,20 +214,26 @@ export async function executeClaimed(
 		} catch (error) {
 			workspaceError = error;
 		}
-	// The git folder may never answer. A third of a lease, so that after a cancel
-	// the report still comes before the plane stops waiting for it: one third goes
-	// by until the node knows, and the agent gets some time to end its turn.
-	const deadline = () => AbortSignal.timeout(heartbeatMs);
+	// The git folder may never answer. It gets a third of a lease, but not more than
+	// is left of this one, less a twelfth for the report: after a cancel the plane
+	// waits for that only until the lease would have ended.
+	const deadline = () => {
+		const left = renewed + (task.leaseMs * 11) / 12 - Date.now();
+		return AbortSignal.timeout(Math.max(0, Math.min(heartbeatMs, left)));
+	};
 	// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
-	// before the harness spawns; at finish, exactly what was appended since
-	// are this run's pushes. The plane never runs git (D4/D14).
+	// before the harness spawns; at finish, what was appended since are this
+	// run's pushes. The plane never runs git (D4/D14).
+	const since = Math.floor(Date.now() / 1000);
 	const baseline =
 		harness && !workspaceError
 			? await snapshotPushState(workdir, deadline(), log)
 			: null;
-	// One that is still on its way may say that the task is lost, with everything
-	// just ready. It may hang as well, so the next ones keep the lease meanwhile.
+	// Those still on their way may say that the task is lost, with everything just
+	// ready. They may hang as well, so the next ones keep the lease meanwhile. If
+	// none did for a whole lease, another attempt may have the task.
 	await beating;
+	if (Date.now() - renewed >= task.leaseMs) gone.abort(lost);
 	clearInterval(beat);
 	beat = undefined;
 	if (gone.signal.aborted) workspaceError ??= lost;
@@ -264,7 +281,13 @@ export async function executeClaimed(
 		holdLease();
 		// Durable push attribution (NEVR-199): read what THIS run pushed from
 		// the workdir's remote-tracking reflogs; failures never fail the finish.
-		const pushes = await collectPushes(workdir, baseline, deadline(), log);
+		const pushes = await collectPushes(
+			workdir,
+			baseline,
+			since,
+			deadline(),
+			log,
+		);
 		if (pushes.length > 0)
 			log(`task ${task.id} pushed ${pushes.length} ref(s)`);
 		finish =
