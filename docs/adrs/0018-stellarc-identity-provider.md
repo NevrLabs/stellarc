@@ -159,6 +159,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Step | Who | What is written |
 |---|---|---|
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
+| End a leaked secret | A platform owner: `POST /v1/apps/:app/client`, naming the client that it has | A new client with a new secret, a copy of the old one, which ends in the same transaction with every token made for it. |
+| Switch an App off and on, rename it, change its redirects | A platform owner: `POST /v1/apps/:app/off` and `/on`, `PATCH /v1/apps/:app` | Off is refused everywhere at the issuer but at signing out. The last App that people can sign in to stays on. Id, audience and type never change. |
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions: new ones are added, ones it no longer names are marked and keep working. The catalog, the version and an audit row are one transaction. |
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
@@ -179,7 +181,7 @@ Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
   issuer. A permission's prefix must be the App's id.
 - An audience is an HTTPS URL outside the issuer's own origin, stored in one
   canonical spelling (a whole-origin audience is the bare origin). Redirects
-  are exact HTTPS URIs, stored as given, at most 16. A client with a redirect
+  are exact HTTPS URIs, stored as given, at most 16, never on the issuer's own host. A client with a redirect
   gets `authorization_code` and `client_credentials`; one without gets
   `client_credentials` only.
 - **The catalog** ([ADR 0020][adr0020], §7). An App's list adds and never

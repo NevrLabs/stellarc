@@ -79,6 +79,20 @@ const refused = async (run: () => Promise<unknown>, reason: RegExp) => {
 await check(async () => {
 	await createRuntimeRole();
 
+	// The steps an older build must refuse the database for, each for its own reason (`migrations.ts`).
+	assert.deepEqual(
+		steps.filter((step) => !step.old_code_ok).map((step) => step.id),
+		[
+			"baseline",
+			"audit-rows",
+			"instance",
+			"roles",
+			"catalog",
+			"passwords",
+			"apps-off",
+		],
+	);
+
 	await scenario("tables-without-a-ledger-are-refused", async () => {
 		await owner`CREATE TABLE session(id text)`;
 		await assert.rejects(migrate(), /database_without_history: session$/);

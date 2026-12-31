@@ -294,6 +294,8 @@ export async function auditFaults(db = owner) {
 		handOut("name", row.name);
 	for (const row of await db`SELECT name FROM auth_role WHERE name <> role`)
 		handOut("name", row.name);
+	for (const row of await db`SELECT name FROM auth_app WHERE name <> app`)
+		handOut("name", row.name);
 	for (const row of await db`
 		SELECT name FROM organization WHERE name NOT IN (SELECT id FROM organization)`)
 		handOut("name", row.name);
