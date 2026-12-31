@@ -79,8 +79,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | Kaneo | Stellarc |
    |---|---|
    | user, account, session, apikey, organization, organization_member, organization_role, team, team_member, invitation | not this import: Stellarc Auth's |
-   | board, column | board, status. A board's key is its `ticket_key` and that of all its tickets, its last number is in `ticket_number` |
-   | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it, also if the ticket still has a column |
+   | board, column | board, status. A board's key is its `ticket_key` and that of all its tickets, its last number is in `ticket_number`. A column's `is_final` is the status's `finished` (migration `0016`): done or given up, which its name and not `finished` tells apart |
+   | the statuses that are in no column (Planned, Triage, Canceled, Duplicate) | a status of the board, where a ticket has it, also if the ticket still has a column. Canceled and Duplicate are finished |
    | task, task_relation, task_follower, label, milestone | ticket, ticket_relation (`subtask` is `parent_of`, migration `0015`), subscriber, label and ticket_label, milestone. A due date is the day that was picked, not its moment in UTC |
    | an archived task | a ticket with `archived_at` (migration `0015`): in no list and no order of the API, still there by its id |
    | task: assigned to a team, history of the description | **no place yet**: the ticket comes across without it, counted |
@@ -93,7 +93,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | board: `is_public` | **no place yet**, counted |
    | flag_type, task_flag, notification, project_milestone, project_ticket, project_update, project_repo, project_table_link, repo, repo_issue, repo_pull_request, task_repo_item_link, the alias tables | **no table yet**: counted |
    | integration, github_integration, github_user_grant, github_delegation_state, organization_github_installation | never copied: they hold tokens. Connect them again |
-   | time_entry, task_template, workflow_rule, data_table* , asset, external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
+   | time_entry, task_template, workflow_rule, data_table* , the tables in the schema `kaneo_tables` (the rows of the data tables), asset, external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
    | device_code, verification, trial_grant, task_reminder_sent, user_notification_* | dropped (transient or re-derivable) |
 
 3. **New frontend: `apps/web`.** Built from the shell design in

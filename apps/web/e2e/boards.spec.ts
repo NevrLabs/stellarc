@@ -398,6 +398,29 @@ for (const names of [
 	});
 }
 
+test("a finished status looks finished, whatever it is called", async ({
+	page,
+}) => {
+	const { statuses } = api.orgs.acme;
+	const mark = (name: string, finished: boolean) =>
+		Object.assign(statuses.find((s) => s.name === name) as object, {
+			finished,
+		});
+	api.board("acme", "Ships", "SHIP", ["Open", "Sunk"]);
+	mark("Sunk", true);
+	mark("In review", true);
+	// The name is asked where the mark says nothing.
+	mark("Done", false);
+	const look = (name: string) => column(page, name).locator(".sti").first();
+	await open(page, "/resources?item=ship-board");
+	await expect(look("Sunk")).toHaveClass("sti sti-done");
+	await expect(look("Open")).toHaveClass("sti sti-other");
+	await open(page);
+	await expect(look("In review")).toHaveClass("sti sti-done");
+	await expect(look("Done")).toHaveClass("sti sti-done");
+	await expect(look("To do")).toHaveClass("sti sti-todo");
+});
+
 test("a view with a name that every object has is an unknown view", async ({
 	page,
 }) => {

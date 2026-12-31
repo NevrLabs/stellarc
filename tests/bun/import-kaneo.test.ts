@@ -354,7 +354,11 @@ test("what has a place here comes across, and the rest is counted and named", as
 		position: 1,
 		import_source: "a1-progress",
 		created_at: "2026-01-01T01:00:00+00:00",
+		finished: false,
 	});
+	expect(one("status", "a1-done").finished).toBe(true);
+	expect(one("status", "a1:planned").finished).toBe(false);
+	expect(lineTo(report, "column").noHome).not.toHaveProperty("is_final");
 	expect(one("milestone", "a-m1")).toEqual({
 		id: "a-m1",
 		org_id: "org-a",
@@ -626,6 +630,74 @@ test("what has a place here comes across, and the rest is counted and named", as
 	expect(printed(report)).toContain("Organization Acme (acme, ka), here org-a");
 	for (const text of [printed(report), JSON.stringify([report, rows])])
 		expect(text).not.toContain(SECRET);
+}, 60_000);
+
+test("a status is finished if Kaneo says so, whatever it is called", async () => {
+	const { source, target, run } = await databases();
+	await source`UPDATE "column" SET name = 'Shipped' WHERE id = 'a1-done'`;
+	await source`UPDATE "column" SET is_final = false WHERE id = 'a2-done'`;
+	// Without a column, Kaneo goes by the status itself.
+	await source`DELETE FROM "column" WHERE id = 'a3-done'`;
+	for (const [id, status] of [
+		["a1-10", "canceled"],
+		["a1-11", "duplicate"],
+		["a1-13", "triage"],
+		["a3-1", "done"],
+	])
+		await source`UPDATE task SET status = ${status}, column_id = NULL WHERE id = ${id}`;
+	const report = await run();
+	const finished = await target`SELECT board_id || ' ' || name AS at FROM status
+		WHERE finished AND org_id = 'org-a' ORDER BY at`;
+	expect(finished.map(({ at }) => at)).toEqual([
+		"a1 Canceled",
+		"a1 Duplicate",
+		"a1 Shipped",
+		"a3 Done",
+		"a4 Done",
+	]);
+	expect(printed(report)).toContain(
+		"    2 finished, as in Kaneo: ENG Shipped, NIL Done\n",
+	);
+	expect(lineTo(report, "task.status").notes).toEqual({
+		"finished, as in Kaneo": ["ENG Canceled", "ENG Duplicate", "OLD Done"],
+	});
+}, 60_000);
+
+test("the rows of Kaneo's data tables are counted, and must be readable", async () => {
+	const { n, source, target, run } = await databases();
+	// As a later Kaneo keeps them.
+	await source.unsafe(`CREATE SCHEMA kaneo_tables;
+		CREATE TABLE kaneo_tables.t_one (id text); INSERT INTO kaneo_tables.t_one VALUES ('1'), ('2');
+		CREATE TABLE kaneo_tables."l_odd ""one" (id text);
+		CREATE ROLE counter LOGIN;
+		GRANT SELECT ON ALL TABLES IN SCHEMA public TO counter;
+		GRANT SELECT ON kaneo_tables.t_one TO counter`);
+	const report = await run();
+	const reason = "of the data tables: later (phase 2)";
+	expect(
+		report.tables.filter(({ table: name }) => name.startsWith("kaneo_tables.")),
+	).toEqual([
+		{ table: 'kaneo_tables.l_odd "one', rows: 0, reason },
+		{ table: "kaneo_tables.t_one", rows: 2, reason },
+	]);
+	expect(printed(report)).toMatch(/ {2}kaneo_tables\.t_one +2 {2}of the data/);
+
+	const before = await dump(target);
+	const counter = postgres({
+		host: socket,
+		username: "counter",
+		database: `kaneo_${n}`,
+		max: 1,
+	});
+	open.push(counter);
+	const refused = (names: string) =>
+		expect(importKaneo({ source: counter, target, map: MAP })).rejects.toThrow(
+			`Kaneo's ${names} cannot be read`,
+		);
+	await refused('kaneo_tables.l_odd "one, kaneo_tables.t_one');
+	await source`GRANT USAGE ON SCHEMA kaneo_tables TO counter`;
+	await refused('kaneo_tables.l_odd "one');
+	expect(await dump(target)).toEqual(before);
 }, 60_000);
 
 test("a later run leaves what a first one would", async () => {
@@ -1384,6 +1456,10 @@ test("the command takes its databases from the environment", async () => {
 
 		await target`INSERT INTO event (org, seq, plugin_type, actor, payload, schema_version, txid)
 			VALUES ('org-a', 1, 'tracker:label-created', 'person-1', '{}', 1, 1)`;
+		await target`ALTER TABLE status RENAME finished TO later`;
+		const early = await command(ANSWER, ["--org", "acme"]);
+		expect(early.err).toContain("has not all of Stellarc's tables");
+		await target`ALTER TABLE status RENAME later TO finished`;
 		const late = await command(ANSWER, ["--org", "acme"]);
 		expect(late.code).toBe(1);
 		expect(late.out).toContain("people work in it since");

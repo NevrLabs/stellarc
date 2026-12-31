@@ -93,6 +93,7 @@ export class StandIn {
 				name: status,
 				color: null,
 				position,
+				finished: status === "Done",
 			});
 			for (const title of Object.hasOwn(titles, status) ? titles[status] : [])
 				this.ticket(org, board, id, { title });

@@ -143,7 +143,7 @@ const boards = (db: Db, where: Fragment) => db<(typeof Board.Type)[]>`
 		updated_at AS "updatedAt", archived_at AS "archivedAt"
 	FROM board WHERE ${where} ORDER BY position, id`;
 const statuses = (db: Db, where: Fragment) => db<(typeof Status.Type)[]>`
-	SELECT id, board_id AS "boardId", name, color, position
+	SELECT id, board_id AS "boardId", name, color, position, finished
 	FROM status WHERE ${where} ORDER BY position, id`;
 const tickets = (db: Db, where: Fragment, limit = 1) => db<
 	(typeof Ticket.Type)[]
@@ -300,6 +300,7 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 							board_id: id,
 							name,
 							position,
+							finished: name === "Done",
 						})),
 					)}`;
 					return {
@@ -355,9 +356,9 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 					await find(tx, "board", org, of);
 					const id = crypto.randomUUID();
 					await tx`
-						INSERT INTO status(id, org_id, board_id, name, color, position)
+						INSERT INTO status(id, org_id, board_id, name, color, finished, position)
 						SELECT ${id}, ${org}, ${of}, ${payload.name}, ${payload.color ?? null},
-							coalesce(max(position) + 1, 0)
+							${payload.finished ?? false}, coalesce(max(position) + 1, 0)
 						FROM status WHERE board_id = ${of}`;
 					return status(tx, id);
 				}),
@@ -365,8 +366,8 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			.handle("update", ({ params: { org, status: id }, payload }) =>
 				change(org, "status-updated", async (tx) => {
 					const { board_id: of } = await find(tx, "status", org, id);
-					const { name, color, position } = payload;
-					await update(tx, "status", id, { name, color });
+					const { name, color, position, finished } = payload;
+					await update(tx, "status", id, { name, color, finished });
 					if (position !== undefined)
 						await place(
 							tx,

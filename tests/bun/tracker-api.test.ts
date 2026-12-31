@@ -953,6 +953,7 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 		["PATCH", `acme/v1/boards/${own.board}`, { owner: "ann" }],
 		["PATCH", `acme/v1/boards/${own.board}`, { position: -1 }],
 		["PATCH", `acme/v1/statuses/${own.status}`, { color: "red" }],
+		["PATCH", `acme/v1/statuses/${own.status}`, { finished: null }],
 		["POST", tickets, { ...fresh, title: "x".repeat(501) }],
 		["POST", tickets, { ...fresh, title: "a\0b" }],
 		["POST", tickets, { ...fresh, title: "half \ud83d" }],
@@ -1018,12 +1019,14 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 
 test("boards, statuses, labels and comments do what they are for", async () => {
 	const { board, statuses } = await newBoard("ann", "acme");
-	expect(statuses.map(({ name, position }) => [name, position])).toEqual([
-		["Backlog", 0],
-		["To do", 1],
-		["In progress", 2],
-		["In review", 3],
-		["Done", 4],
+	expect(
+		statuses.map(({ name, position, finished }) => [name, position, finished]),
+	).toEqual([
+		["Backlog", 0, false],
+		["To do", 1, false],
+		["In progress", 2, false],
+		["In review", 3, false],
+		["Done", 4, true],
 	]);
 	expect(board).toMatchObject({ createdBy: "ann", archivedAt: null });
 
@@ -1053,7 +1056,22 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 
 	const of = `acme/v1/boards/${board.id}/statuses`;
 	const { status } = await ok("ann", "POST", of, { name: "Blocked" });
-	expect(status).toMatchObject({ position: 5, color: null });
+	expect(status).toMatchObject({ position: 5, color: null, finished: false });
+	const { status: shipped } = await ok("ann", "POST", of, {
+		name: "Shipped",
+		finished: true,
+	});
+	expect(shipped.finished).toBe(true);
+	const set = async (fields: object) =>
+		(await ok("ann", "PATCH", `acme/v1/statuses/${shipped.id}`, fields)).status
+			.finished;
+	// It changes only when it is named.
+	expect(await set({ name: "Sent" })).toBe(true);
+	expect(await set({ finished: false })).toBe(false);
+	expect(await set({ finished: true })).toBe(true);
+	const listed = (await ok("rea", "GET", of)).statuses;
+	expect(listed.at(-1)).toMatchObject({ name: "Sent", finished: true });
+	await ok("ann", "DELETE", `acme/v1/statuses/${shipped.id}`);
 	await ok("ann", "PATCH", `acme/v1/statuses/${status.id}`, { position: 1 });
 	await ok("ann", "DELETE", `acme/v1/statuses/${statuses[4].id}`);
 	const left = (await ok("rea", "GET", of)).statuses;

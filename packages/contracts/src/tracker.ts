@@ -164,6 +164,8 @@ export const Status = Struct({
 	name: Schema.String,
 	color: NullOr(Schema.String),
 	position: Schema.Int,
+	/** Its tickets are finished: done, or given up. */
+	finished: Schema.Boolean,
 });
 export const Ticket = Struct({
 	id: Schema.String,
@@ -272,7 +274,11 @@ const statuses = HttpApiGroup.make("statuses")
 	.add(
 		HttpApiEndpoint.post("create", "/orgs/:org/v1/boards/:board/statuses", {
 			params: board,
-			payload: Struct({ name: Name, color: optionalKey(NullOr(Color)) }),
+			payload: Struct({
+				name: Name,
+				color: optionalKey(NullOr(Color)),
+				finished: optionalKey(Schema.Boolean),
+			}),
 			success: Struct({ txid, status: Status }),
 		}),
 	)
@@ -283,6 +289,7 @@ const statuses = HttpApiGroup.make("statuses")
 				name: optionalKey(Name),
 				color: optionalKey(NullOr(Color)),
 				position: optionalKey(Position),
+				finished: optionalKey(Schema.Boolean),
 			}).pipe(Schema.check(some)),
 			success: Struct({ txid, status: Status }),
 		}),

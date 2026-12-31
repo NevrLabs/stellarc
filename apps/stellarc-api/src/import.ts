@@ -47,10 +47,8 @@ async function main() {
 			await sql`SELECT 1`.catch(({ code }) => {
 				throw new Error(`${name}: no connection (${code})`);
 			});
-		const [{ ready }] =
-			await target`SELECT to_regclass('identity_import') IS NOT NULL AND EXISTS (
-				SELECT FROM pg_constraint WHERE conrelid = to_regclass('ticket_relation')
-					AND pg_get_constraintdef(oid) LIKE '%parent_of%') AS ready`;
+		const [{ ready }] = await target`SELECT EXISTS (SELECT FROM pg_attribute
+				WHERE attrelid = to_regclass('status') AND attname = 'finished') AS ready`;
 		if (!ready)
 			throw new Error(
 				"DATABASE_URL has not all of Stellarc's tables: start the server once",

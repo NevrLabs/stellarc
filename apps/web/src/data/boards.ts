@@ -101,6 +101,7 @@ const toStatus = (s: typeof Api.Status.Type): Status => ({
 	order: s.position,
 	boardId: s.boardId,
 	color: s.color ?? undefined,
+	finished: s.finished,
 });
 const toLabel = (l: typeof Api.Label.Type): Label => ({
 	id: l.id,
