@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 // Type-checked by apps/web, whose settings the code it imports needs.
 import { expect, test } from "bun:test";
+import "../helpers/sample-data";
 import { sessionsCollection } from "../../apps/web/src/data/collections";
 import {
 	reply,
