@@ -143,7 +143,7 @@ try {
 		{ message: "Invalid model share configuration" },
 	);
 	console.log("PASS configured-model-missing-secret-rejected-before-database");
-	const gateway = await gatewayApp({
+	const env = {
 		GATEWAY_ORIGIN: origin,
 		GATEWAY_OIDC_ISSUER: issuer,
 		GATEWAY_OIDC_CLIENT: "fixture",
@@ -164,7 +164,8 @@ try {
 		GATEWAY_RESEND_ORG: "alpha",
 		GATEWAY_RESEND_CONNECTION: "fixture-project",
 		GATEWAY_RESEND_SECRET: resendSecret,
-	});
+	};
+	const gateway = await gatewayApp(env);
 	app = gateway;
 	const agent = async (op = "operator", actions = ["llm:stream"]) => {
 		const id = await store.createAgent(op, actions);
@@ -981,6 +982,99 @@ try {
 	console.log(
 		"PASS toolgw-held-fetch-revocation-withholds-result-without-replay",
 	);
+
+	// An org with an id that only Stellarc Auth took before, and beside it the one
+	// that differs from it in case alone.
+	await store.bootstrap("cased-operator", "cased", "Abc_1");
+	await store.bootstrap("lower-operator", "lower", "abc_1");
+	const cased = await gatewayApp({
+		...env,
+		GATEWAY_MODEL_SHARE_ORG: "Abc_1",
+		GATEWAY_RESEND_ORG: "Abc_1",
+	});
+	try {
+		const shares = cased.modelShares;
+		assert.ok(shares);
+		const actions = ["llm:stream", "mcp:status"];
+		const own = await agent("cased-operator", actions);
+		const other = await agent("lower-operator", actions);
+		const share = await shares.issue("cased-operator", own.principal, 60, 1);
+		await assert.rejects(
+			shares.issue("cased-operator", other.principal, 60, 1),
+			{ reason: "share_scope_denied" },
+		);
+		await assert.rejects(shares.revoke("lower-operator", share), {
+			reason: "share_scope_denied",
+		});
+		const ask = (key: Key, org: string) =>
+			cased.handler(
+				new Request(`${origin}/orgs/${org}/v1/chat/completions`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${key.raw}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ stream: true, model: alias, messages: [] }),
+				}),
+			);
+		upstream = () =>
+			new Response(sse, { headers: { "content-type": "text/event-stream" } });
+		const sent: number = sends;
+		await deny(await ask(other, "Abc_1"), "scope_denied");
+		await deny(await ask(own, "abc_1"), "scope_denied");
+		await deny(await ask(other, "abc_1"), "model_share_denied");
+		for (const org of [
+			"a".repeat(65),
+			"Abc.1",
+			"Abc%2F1",
+			"Abc%201",
+			"Abc_1%0A",
+		])
+			await deny(await ask(own, org), "not_found", 404);
+		assert.equal(sends, sent);
+		assert.equal(await remaining(share), 1);
+		const answer = await ask(own, "Abc_1");
+		assert.equal(answer.status, 200);
+		assert.match(await answer.text(), /\[DONE\]/);
+		assert.equal(sends, sent + 1);
+		assert.equal(await remaining(share), 0);
+
+		// Nor is one person the same principal in both, or its tools the other's.
+		const pat = (org: string) => ({
+			issuer: "stellarc-auth" as const,
+			org,
+			subject: "pat",
+			sid: "pat",
+			permissions: ["mcp:status"],
+		});
+		const enter = (from: string, to: string) =>
+			cased.store.authorize(pat(from), to, "mcp:status", "pat", "");
+		const [here, there] = [
+			await enter("Abc_1", "Abc_1"),
+			await enter("abc_1", "abc_1"),
+		];
+		assert.notEqual(here.principal.id, there.principal.id);
+		await assert.rejects(enter("abc_1", "Abc_1"), { reason: "scope_denied" });
+		const tools = configuredIntegration({
+			...env,
+			GATEWAY_RESEND_ORG: "Abc_1",
+		});
+		assert.ok(tools);
+		await cased.store.createAgent("cased-operator", [tools.scope]);
+		await assert.rejects(
+			cased.store.createAgent("lower-operator", [tools.scope]),
+			{ reason: "scope_denied" },
+		);
+		const logged =
+			await owner`SELECT DISTINCT org FROM gw_audit WHERE actor=${own.principal}`;
+		assert.deepEqual(
+			logged.map((row) => row.org),
+			["Abc_1"],
+		);
+	} finally {
+		await cased.dispose();
+	}
+	console.log("PASS org-ids-that-differ-in-case-are-two-orgs");
 } finally {
 	globalThis.fetch = originalFetch;
 	await app?.dispose();

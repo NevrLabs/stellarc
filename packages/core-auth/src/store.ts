@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Effect } from "effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 import type { Row, Sql, TransactionSql } from "postgres";
+import { ORG_ID } from "./identity";
 
 type AdmissionQuery = <Rows extends Row[] = Row[]>(
 	parts: TemplateStringsArray,
@@ -116,7 +117,7 @@ export function gatewayStore(
 		if (entries.length > 64) throw new Error("invalid_config");
 		for (const [org, scopes] of entries) {
 			if (
-				!/^[a-z0-9-]{1,64}$/.test(org) ||
+				!ORG_ID.test(org) ||
 				scopes.size > 128 ||
 				[...scopes].some(
 					(scope) =>
@@ -230,7 +231,7 @@ export function gatewayStore(
 		return p as Principal;
 	}
 	async function bootstrap(id: string, subject: string, org: string) {
-		if (!/^[a-z0-9-]{1,64}$/.test(org)) throw new Error("Invalid org");
+		if (!ORG_ID.test(org)) throw new Error("Invalid org");
 		await transaction(async (tx) => {
 			const existing =
 				await tx`SELECT id FROM gw_principal WHERE subject=${subject}`;

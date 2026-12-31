@@ -5,6 +5,7 @@ import {
 	randomBytes,
 } from "node:crypto";
 import type { TransactionSql } from "postgres";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import type { gatewayStore } from "../../../packages/core-auth/src/store";
 import { Denied, twice } from "../../../packages/core-auth/src/store";
 
@@ -136,7 +137,6 @@ const ident128 = /^[A-Za-z0-9_.:-]{1,128}$/;
 // cast, which would surface as a database error instead of the plain refusal.
 const approvalId =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const orgName = /^[a-z0-9-]{1,64}$/;
 const positiveInt = (n: unknown) => Number.isInteger(n) && (n as number) > 0;
 
 export function createToolApprovals(
@@ -278,7 +278,7 @@ export function createToolApprovals(
 		const i = input.identity;
 		if (
 			!c ||
-			!orgName.test(String(c.org)) ||
+			!ORG_ID.test(String(c.org)) ||
 			!ident128.test(String(c.actor)) ||
 			!ident128.test(String(c.subject)) ||
 			(c.delegation !== undefined && !ident128.test(String(c.delegation))) ||
@@ -358,7 +358,7 @@ export function createToolApprovals(
 	// row that no external effect can yet have used. Only pre-claim states are
 	// withdrawable; once dispatch starts, outcome uncertainty rules apply.
 	async function systemCancel(id: string, org: string) {
-		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
+		if (!approvalId.test(String(id)) || !ORG_ID.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		const outcome = await store.transaction(
 			async (tx): Promise<Committed<void>> => {
@@ -410,7 +410,7 @@ export function createToolApprovals(
 			!["browser", "machine"].includes(channel)
 		)
 			throw new Denied(400, "invalid_action");
-		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
+		if (!approvalId.test(String(id)) || !ORG_ID.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		const outcome = await store.transaction(
 			async (tx): Promise<Committed<void>> => {
@@ -518,7 +518,7 @@ export function createToolApprovals(
 	): Promise<ClaimedPayload> {
 		if (
 			!approvalId.test(String(id)) ||
-			!orgName.test(String(org)) ||
+			!ORG_ID.test(String(org)) ||
 			!ident128.test(String(worker))
 		)
 			throw new Denied(400, "invalid_context");
@@ -660,7 +660,7 @@ export function createToolApprovals(
 	) {
 		if (!["succeeded", "failed", "outcome_unknown"].includes(outcome))
 			throw new Denied(400, "invalid_outcome");
-		if (!approvalId.test(String(id)) || !orgName.test(String(org)))
+		if (!approvalId.test(String(id)) || !ORG_ID.test(String(org)))
 			throw new Denied(400, "invalid_context");
 		// The effect has happened: its outcome should not be lost with one
 		// connection. A repeat by the same worker changes nothing.
@@ -814,7 +814,7 @@ export function createToolApprovals(
 		org: string,
 		opts: { limit?: number; before?: string; all?: boolean } = {},
 	) {
-		if (!orgName.test(String(org))) throw new Denied(400, "invalid_page");
+		if (!ORG_ID.test(String(org))) throw new Denied(400, "invalid_page");
 		const limit = opts.limit ?? 25;
 		if (!Number.isInteger(limit) || limit < 1 || limit > 50)
 			throw new Denied(400, "invalid_page");
@@ -841,7 +841,7 @@ export function createToolApprovals(
 	}
 
 	async function detail(org: string, id: string) {
-		if (!orgName.test(String(org)) || !approvalId.test(String(id)))
+		if (!ORG_ID.test(String(org)) || !approvalId.test(String(id)))
 			throw new Denied(400, "invalid_context");
 		const [row] = await store.sql`
 			SELECT id,state,operation,actor,subject,delegation,run_id,dispatch_run_id,projection,created_at,expires_at,(expires_at>clock_timestamp()) AS live,decided_by,decided_at,claimed_by,claimed_at

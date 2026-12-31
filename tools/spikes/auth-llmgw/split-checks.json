@@ -12,6 +12,7 @@
     "apps/stellarc-gateway/src"
   ],
   "checks": [
+    { "id": "identity", "path": "packages/core-auth/src/identity-check.ts", "freshPostgresCluster": false },
     { "id": "auth-memory", "path": "packages/core-auth/src/auth-check.ts", "freshPostgresCluster": false },
     { "id": "auth-postgres", "path": "packages/core-auth/src/auth-check.ts", "freshPostgresCluster": true, "environment": { "AUTH_PG_CHECK": "1" } },
     { "id": "store", "path": "packages/core-auth/src/store-check.ts", "freshPostgresCluster": true },

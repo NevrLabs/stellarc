@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import { glmChat } from "./adapters/glm-chat";
 import {
 	type ProviderProtocol,
@@ -288,7 +289,7 @@ function connection(value: unknown): ConnectionBinding {
 		Object.keys(value).some(
 			(key) => !["org", "connection", "adapterId", "credential"].includes(key),
 		) ||
-		!/^[a-z0-9-]{1,64}$/.test(String(value.org)) ||
+		!ORG_ID.test(String(value.org)) ||
 		!/^[a-z0-9-]{1,64}$/.test(String(value.connection)) ||
 		!identifier(value.adapterId) ||
 		!object(value.credential)

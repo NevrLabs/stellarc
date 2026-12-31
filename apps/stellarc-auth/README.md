@@ -1250,8 +1250,9 @@ import can give an org the id that it had somewhere else (*Import*).
   platform owner is told 404 `unknown_org`.
 
 The platform's own org comes from the owner migration, under the id it is given. A new one is
-of `a-z`, `0-9` and `-`, not `-` first, at most 64 characters, so that every store accepts
-it. A database whose platform org was pinned with another id keeps it.
+of `a-z`, `0-9` and `-`, not `-` first, at most 64 characters: two of these never
+differ only in case, which the server cannot store as two orgs once an org's id is its slug
+there. A database whose platform org was pinned with another id keeps it.
 
 ## Roles
 

@@ -494,8 +494,8 @@ flowchart LR
   all 64 of the issuer's request slots. **Each slice sets its own.**
 - **Do teams exist at the issuer?** The open list needs them. Until they do, it
   takes people and "everyone".
-- **Org ids differ between the kernel and the issuer** (ADR 0018 *Open*). An app
-  list that reads both stores needs one id. **Blocks slice 4.**
+- **Nothing proves that an org is the same one in the kernel and at the issuer** (ADR
+  0018 *Open*). An app list that reads both stores needs one id. **Blocks slice 4.**
 - **The kernel answers only "may this person read the foundation shape?"**
   (`packages/domain/src/authz.ts`). Rule 4 needs a working answer to "may this
   person use this tool on this resource?". **Blocks slice 1.**

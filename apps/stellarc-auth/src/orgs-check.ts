@@ -428,16 +428,14 @@ await check(async () => {
 
 	await scenario("every-store-takes-the-id-of-a-new-org", async () => {
 		const { id } = await org(await make("owner-user", { name: "Ids" }), 201);
-		// Who files something under an org's id, each by its own rule. The control is
-		// an id that this one refuses.
-		const takes: [string, (id: string) => unknown, string][] = [
-			["the issuer", (id) => assert.match(id, ORG), "a.b"],
-			["the kernel", (id) => assert.match(id, KERNEL_ORG), "_a"],
+		// Who files something under an org's id. The control is an id that all refuse.
+		const takes: [string, (id: string) => unknown][] = [
+			["the issuer", (id) => assert.match(id, ORG)],
+			["the kernel", (id) => assert.match(id, KERNEL_ORG)],
 			[
 				"the Gateway's store",
 				(id) =>
 					gatewayStore(owner as never, undefined, new Map([[id, new Set()]])),
-				"A",
 			],
 			[
 				"the tool gateway",
@@ -447,12 +445,11 @@ await check(async () => {
 						GATEWAY_RESEND_CONNECTION: "mail",
 						GATEWAY_RESEND_SECRET: "fixture",
 					}),
-				"A",
 			],
 		];
-		for (const [store, take, bad] of takes) {
+		for (const [store, take] of takes) {
 			assert.doesNotThrow(() => take(id), store);
-			assert.throws(() => take(bad), store);
+			assert.throws(() => take("a.b"), store);
 		}
 		// What the Gateway and the server ask with: past its own rule, the issuer
 		// answers for it.

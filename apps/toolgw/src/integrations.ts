@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { McpSchema } from "effect/ai";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import { Denied } from "../../../packages/core-auth/src/store";
 import { buildSendRaw, validateSend } from "./gmail-mime";
 import {
@@ -128,7 +129,7 @@ export function configuredIntegration(env: Record<string, string | undefined>) {
 		return undefined;
 	if (
 		!org ||
-		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!ORG_ID.test(org) ||
 		!connection ||
 		!/^[a-z0-9-]{1,64}$/.test(connection) ||
 		!secret ||
@@ -235,7 +236,7 @@ export function configuredWriteFixture(
 	const loopback = env.GATEWAY_WRITE_FIXTURE_LOOPBACK === "1";
 	if (
 		!org ||
-		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!ORG_ID.test(org) ||
 		!connection ||
 		!/^[a-z0-9-]{1,64}$/.test(connection) ||
 		!sink ||
@@ -375,7 +376,7 @@ export function configuredCloudflare(env: Record<string, string | undefined>) {
 	}
 	if (
 		!org ||
-		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!ORG_ID.test(org) ||
 		!connection ||
 		!/^[a-z0-9-]{1,64}$/.test(connection) ||
 		!token ||
@@ -515,7 +516,7 @@ export function configuredGmail(env: Record<string, string | undefined>) {
 	}
 	if (
 		!org ||
-		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!ORG_ID.test(org) ||
 		!connection ||
 		!/^[a-z0-9-]{1,64}$/.test(connection) ||
 		!endpointUrl ||
@@ -703,7 +704,7 @@ export async function configuredVantage(
 	}
 	if (
 		!org ||
-		!/^[a-z0-9-]{1,64}$/.test(org) ||
+		!ORG_ID.test(org) ||
 		!connection ||
 		!/^[a-z0-9-]{1,64}$/.test(connection) ||
 		!upstream ||

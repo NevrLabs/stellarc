@@ -1,5 +1,6 @@
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
+import { actorRef } from "../../../packages/core-auth/src/identity";
 import { authApps } from "./apps";
 import {
 	type Client,
@@ -538,13 +539,13 @@ export async function stellarcAuthApp(
 			}
 			if (route.caller === "app") {
 				const client = await machine(token);
-				context.actor = `client:${client.clientId}`;
+				context.actor = actorRef("client", client.clientId);
 				return await route.answer({ ...ask, client });
 			}
 			if (request.method !== "GET") sameOrigin(request);
 			if (route.caller === "browser") return await route.answer(ask);
 			const who = await session(request);
-			context.actor = `user:${who.sub}`;
+			context.actor = actorRef("user", who.sub);
 			return await route.answer({ ...ask, who });
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;
@@ -580,7 +581,7 @@ export async function stellarcAuthApp(
 		const named =
 			client ??
 			apps.registeredClient(request.headers.get("authorization"), form);
-		const subject = `client:${named ?? "unknown"}`;
+		const subject = actorRef("client", named ?? "unknown");
 		await refused.record({
 			actor: client ? subject : "anonymous",
 			kind: "token.deny",
