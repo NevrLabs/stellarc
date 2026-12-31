@@ -181,11 +181,10 @@ export async function executeClaimed(
 	 * report: without a lease it gives finished work out again. */
 	const holdLease = () => {
 		beat ??= setInterval(() => {
-			const answer = heartbeat(false)
-				// Cancelled, or another attempt has it: stop what goes on for this one.
+			beating = heartbeat(false)
+				// Cancelled, or another attempt has it: do not start this one.
 				.then((s) => s.cancelled && gone.abort(lost))
 				.catch((e) => log(`heartbeat failed: ${e}`));
-			beating = Promise.all([beating, answer]);
 		}, heartbeatMs);
 	};
 	holdLease();
@@ -204,22 +203,22 @@ export async function executeClaimed(
 		} catch (error) {
 			workspaceError = error;
 		}
-	// The git folder may never answer. A whole lease, like every other wait here,
-	// because a repository with thousands of branches needs some of it.
-	const deadline = () =>
-		AbortSignal.any([gone.signal, AbortSignal.timeout(task.leaseMs)]);
+	// The git folder may never answer. A third of a lease, so that after a cancel
+	// the report still comes before the plane stops waiting for it: one third goes
+	// by until the node knows, and the agent gets some time to end its turn.
+	const deadline = () => AbortSignal.timeout(heartbeatMs);
 	// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
-	// before the harness spawns; at finish, exactly the entries appended
-	// since are this run's pushes. The plane never runs git (D4/D14).
+	// before the harness spawns; at finish, exactly what was appended since
+	// are this run's pushes. The plane never runs git (D4/D14).
 	const baseline =
 		harness && !workspaceError
 			? await snapshotPushState(workdir, deadline(), log)
 			: null;
+	// One that is still on its way may say that the task is lost, with everything
+	// just ready. It may hang as well, so the next ones keep the lease meanwhile.
+	await beating;
 	clearInterval(beat);
 	beat = undefined;
-	// One that is still on its way may say that the task is lost, with
-	// everything just ready.
-	await beating;
 	if (gone.signal.aborted) workspaceError ??= lost;
 	let finish: Finish;
 	if (!harness) {
@@ -289,7 +288,7 @@ export async function executeClaimed(
 				// Its pushes are the only part that the plane may never take, for
 				// their number or a long name: the end of the work matters more.
 				if (finish.pushes && (error as PlaneError).status === 400) {
-					log(`task ${task.id} reported without its pushes: ${error}`);
+					log(`task ${task.id} is reported again, without pushes: ${error}`);
 					finish = { ...finish, pushes: undefined };
 					continue;
 				}
@@ -386,4 +385,6 @@ if (import.meta.main) {
 		signal: controller.signal,
 		log: (m) => console.log(`[stellarc-node] ${new Date().toISOString()} ${m}`),
 	});
+	// Not only when nothing is left: a read that was given up may never end.
+	process.exit();
 }

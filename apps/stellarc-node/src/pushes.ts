@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Push } from "../../../packages/agents/src/protocol";
 
@@ -8,9 +8,9 @@ import type { Push } from "../../../packages/agents/src/protocol";
  * The node owns the workdir (D14); the plane never runs git. A push is a fact
  * git itself records durably: every `git push` appends an `update by push`
  * entry to the remote-tracking ref's reflog, with its own timestamp and the
- * pushed sha. The node snapshots each reflog's length before the harness
- * spawns and, at finish, attributes exactly the entries appended since —
- * count-based, so reflog timestamps being second-granular can never
+ * pushed sha. A reflog only grows at its end, so the node notes the size of each
+ * before the harness spawns and, at finish, attributes exactly what was added
+ * since — not by time, so reflog timestamps being second-granular can never
  * misattribute a push that landed in the same clock second as the run start
  * (e.g. a fast retry), and a clone or fetch the harness did mid-run writes
  * different reflog messages and is never counted. No GitHub API at this stage
@@ -18,47 +18,34 @@ import type { Push } from "../../../packages/agents/src/protocol";
 
 const execFileAsync = promisify(execFile);
 
-/** What the agent left may never answer, a FIFO for instance. So even a file is
- * read by a program of its own: that can be stopped, a read in here cannot. */
-async function run(
-	command: "git" | "cat",
+/** What the agent left may never answer. So even a file is read by a program of its
+ * own: that can be stopped, a read in here cannot. */
+const run = async (
+	command: "git" | "tail",
 	repo: string,
 	args: ReadonlyArray<string>,
 	signal: AbortSignal,
-): Promise<string> {
-	signal.throwIfAborted();
-	const running = execFileAsync(command, [...args], {
+) => {
+	const { stdout } = await execFileAsync(command, [...args], {
 		cwd: repo,
-		// Git must not take a broken repo for the one around it.
-		env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(repo) },
-		// For the memory. A longer reflog is unknown, like all that fails here.
+		// For the memory. More than that is unknown, like all that fails here.
 		maxBuffer: 256 * 1024 * 1024,
+		signal,
+		killSignal: "SIGKILL",
 	});
-	// The pipes too: a child that git left behind may keep them open.
-	const stop = () => {
-		running.child.kill("SIGKILL");
-		running.child.stdout?.destroy();
-		running.child.stderr?.destroy();
-	};
-	signal.addEventListener("abort", stop);
-	try {
-		const { stdout } = await running;
-		signal.throwIfAborted();
-		return stdout;
-	} finally {
-		signal.removeEventListener("abort", stop);
-	}
-}
+	return stdout.split("\n").filter((l) => l.length > 0);
+};
+/** Only in the repo's own `.git`: never in the one around a broken repo. */
+const git = (repo: string, signal: AbortSignal, ...args: string[]) =>
+	run("git", repo, ["--git-dir=.git", ...args], signal);
 
-/** Whether something is there, without opening it. Rejects if nobody can tell. */
-const isThere = (path: string) =>
-	lstat(path).then(
-		() => true,
-		(error) => {
-			if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-			throw error;
-		},
-	);
+/** What is at `path`, without opening it, or null if one of the errors `none`
+ * says that nothing is. Rejects if nobody can tell. */
+const look = (path: string, ...none: string[]) =>
+	lstat(path).catch((error) => {
+		if (none.includes(error.code)) return null;
+		throw error;
+	});
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const PUSH_MARKER = "update by push";
@@ -69,12 +56,13 @@ const PUSH_MARKER = "update by push";
  * Discovery is by `.git` presence only, so it can never crawl above the
  * workdir into the node's own repositories. */
 async function repoCandidates(workdir: string): Promise<string[]> {
-	const names = (await isThere(workdir)) ? await readdir(workdir) : [];
+	const names = (await look(workdir, "ENOENT")) ? await readdir(workdir) : [];
 	const out: string[] = [];
 	for (const name of [".", ...names.filter((n) => !n.startsWith("."))]) {
 		const dir = join(workdir, name);
 		// If nobody can tell, it is one, and git will fail there.
-		if (await isThere(join(dir, ".git")).catch(() => true)) out.push(dir);
+		const found = look(join(dir, ".git"), "ENOENT", "ENOTDIR");
+		if (await found.catch(() => true)) out.push(dir);
 	}
 	return out;
 }
@@ -89,8 +77,13 @@ async function readRepos<T>(
 	log: (m: string) => void,
 	read: (repo: string) => Promise<T>,
 ): Promise<ReadonlyMap<string, T | null> | null> {
+	const over = new Promise<never>((_, reject) => {
+		signal.addEventListener("abort", () => reject(signal.reason));
+	});
+	/** Also what has no end of its own: a look at a dead network drive, or a pipe
+	 * that a child of git keeps open. */
 	const known = <U>(where: string, reading: Promise<U>) =>
-		reading.catch((error) => {
+		Promise.race([reading, over]).catch((error) => {
 			log(`pushes in ${where} unknown: ${signal.reason ?? error}`);
 			return null;
 		});
@@ -107,26 +100,20 @@ async function readRepos<T>(
 	);
 }
 
-/** Reflog entry count per repo and remote-tracking ref at run start. Without the
- * repos that were not there yet: every push in them is new. */
+/** The reflogs of each repo at run start. Without the repos that were not there
+ * yet: every push in them is new. */
 export type PushBaseline = Awaited<ReturnType<typeof snapshotPushState>>;
 
-/** Read each remote-tracking ref's reflog length BEFORE the harness spawns. */
+/** Note each remote-tracking ref's reflog size BEFORE the harness spawns. */
 export const snapshotPushState = (
 	workdir: string,
 	signal: AbortSignal,
 	log: (m: string) => void,
-) =>
-	readRepos(workdir, signal, log, async (repo) => {
-		const counts = new Map<string, number>();
-		for await (const [ref, entries] of reflogs(repo, signal))
-			counts.set(ref, entries.length);
-		return counts;
-	});
+) => readRepos(workdir, signal, log, (repo) => reflogs(repo, signal));
 
 /** Pushes appended to the reflogs since the baseline: one tuple per
  * `update by push` entry. Refs created after the baseline (mid-run clone)
- * start from count zero. A repo that was unknown then stays so. */
+ * start from zero. A repo that was unknown then stays so. */
 export async function collectPushes(
 	workdir: string,
 	baseline: PushBaseline,
@@ -139,10 +126,18 @@ export async function collectPushes(
 		const before = baseline.get(repo);
 		if (before === null) return out;
 		const remotes = await listRemotes(repo, signal);
-		for await (const [ref, entries] of reflogs(repo, signal)) {
+		for (const [ref, { file, size }] of await reflogs(repo, signal)) {
 			const url = remotes.get(ref.split("/")[2] ?? "");
-			if (!url) continue;
-			for (const line of entries.slice(before?.get(ref) ?? 0)) {
+			const from = before?.get(ref)?.size ?? 0;
+			if (!url || size === from) continue;
+			// `git gc` cuts old entries at the front. If it has grown again since, this
+			// misses pushes, but what is after the old size is always new.
+			if (size < from) {
+				log(`pushes to ${ref} in ${repo} unknown: its reflog was cut`);
+				continue;
+			}
+			const args = ["-c", `+${from + 1}`, file];
+			for (const line of await run("tail", repo, args, signal)) {
 				const parsed = parseReflogLine(line);
 				if (!parsed || parsed.message !== PUSH_MARKER) continue;
 				out.push({
@@ -186,37 +181,25 @@ async function listRemotes(
 	signal: AbortSignal,
 ): Promise<Map<string, string>> {
 	const out = new Map<string, string>();
-	const text = await run("git", repo, ["remote", "-v"], signal);
-	for (const line of text.split("\n")) {
+	for (const line of await git(repo, signal, "remote", "-v")) {
 		const m = line.match(/^([^\t]+)\t(\S+)\s+\(fetch\)$/);
 		if (m) out.set(m[1], m[2]);
 	}
 	return out;
 }
 
-/** The remote-tracking refs of one repo (none before the first push) with the
- * lines of their reflogs. Git says where those are: it may be a worktree. */
-async function* reflogs(
-	repo: string,
-	signal: AbortSignal,
-): AsyncGenerator<[ref: string, entries: string[]]> {
-	const lines = (text: string) => text.split("\n").filter((l) => l.length > 0);
-	const git = (...args: string[]) => run("git", repo, args, signal);
-	const refs = await git(
-		"for-each-ref",
-		"refs/remotes/",
-		"--format=%(refname)",
-	);
-	if (!refs) return;
-	const logs = (await git("rev-parse", "--git-path", "logs")).trim();
-	for (const ref of lines(refs)) {
+/** The remote-tracking refs of one repo (none before the first push), with the size
+ * of their reflogs. Git says where those are: it may be a worktree. */
+async function reflogs(repo: string, signal: AbortSignal) {
+	const format = "--format=%(refname)";
+	const refs = await git(repo, signal, "for-each-ref", "refs/remotes/", format);
+	const [logs] = await git(repo, signal, "rev-parse", "--git-path", "logs");
+	const sizes = refs.map(async (ref) => {
 		const file = resolve(repo, logs, ref);
 		// Not there e.g. for a clone before the first push.
-		yield [
-			ref,
-			(await isThere(file))
-				? lines(await run("cat", repo, ["--", file], signal))
-				: [],
-		];
-	}
+		const found = await look(file, "ENOENT");
+		if (found && !found.isFile()) throw new Error(`${file} is not a file`);
+		return [ref, { file, size: found?.size ?? 0 }] as const;
+	});
+	return new Map(await Promise.all(sizes));
 }
