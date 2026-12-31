@@ -241,7 +241,7 @@ that both add a step conflict on that line, which is wanted: the second goes las
    is refused as a stranger's.
 8. Say in an area's `expires` what happens to the rows once every column named like an expiry
    (`expir`, in any case) is over. Without it nothing starts: `undeclared_expiry`. `["expires_at"]`: they go a day
-   later. With more columns, a row goes when the first is over and none of the others is still ahead. `keep` when
+   later. With more columns, a row goes a day after the last of them is over. `keep` when
    somebody still needs them, with the reason beside it. Rows that go need an index that begins with the first
    column, a check looks for it, and the runtime role needs `DELETE` and an `UPDATE` of some column, to lock them.
 9. Never make `auth_instance` anew. Its seal is the number that PostgreSQL gave the table, so
@@ -1656,11 +1656,14 @@ jobs are due; these are due once an hour.
 
 - **One at a time.** A service does its jobs one after the other, on one connection. Of several services on one
   database one does a job, and the others leave it alone meanwhile.
-- **In small pieces.** At most 1,000 rows in a transaction, repeated until fewer come back. A row that somebody holds is
-  left for the next time, not waited for. When a job and a request wait for each other, the job gives up.
+- **In small pieces.** At most 1,000 rows in a transaction, repeated until fewer come back: rows of the table, not those
+  that go with them, so a very heavy batch can outrun the statement limit and is tried again at the same size. A row that
+  somebody holds is left for the next time, not waited for. When a job and a request wait for each other, the job gives up
+  after 200 ms; a request that arrives behind a lock the job already holds waits about that long, and no more.
 - **The log** has one line for a round that did something: `Jobs, rows done: expired:session 12`, the job's name and how
   many rows, never an id.
-- **A failure** is `Job expired:session failed: 55P03`: PostgreSQL's code or the kind of error, never its words. The next
+- **A failure** is `Job expired:session failed: 55P03`: PostgreSQL's code, the kind of error, or `unknown`, never its words,
+  whatever the error was, even none. The next
   jobs go on, the service does too, and that job is tried again a minute later. The same line for hours is a fault
   to look into: that table grows. Every job fails so on a database that was restored under a running service, and nothing in it is
   touched (*Backup and restore*).
@@ -1670,7 +1673,8 @@ jobs are due; these are due once an hour.
 
 An area adds one with `jobs`: `{ "<name>": { every: <seconds>, run: (sql, most) => ... } }`. `run` is an `Effect` in a
 transaction of its own. It changes at most `most` rows and returns how many. While that is `most` it is asked again at
-once, so what it did must not come back. Nothing in it waits for the network: an open transaction is ended after 3 seconds.
+once, so what it did must not come back. Nothing in it waits for the network: a statement is ended after 3 seconds, and a
+transaction that sits idle after 3 (`LIMITS` in `src/db.ts`); one made of short statements can last longer.
 
 ## A locked-out owner
 

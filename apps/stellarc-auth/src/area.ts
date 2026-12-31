@@ -46,7 +46,7 @@ export type Area = {
 	 * kind that no area names is written all the same; a check refuses it. */
 	events?: Record<string, { says: string; to?: "org" | "platform" }>;
 	/** What happens to rows whose time is over. The columns that say until when: a row goes
-	 * a day after the first of them, unless another one is later. Or `keep`, with the reason
+	 * a day after the last of them is over. Or `keep`, with the reason
 	 * beside it. One table or more, not only its own. A column named like an expiry that is
 	 * not said here refuses the start. */
 	expires?: Record<string, readonly [string, ...string[]] | "keep">;

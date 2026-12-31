@@ -40,6 +40,9 @@ export const area: Area = {
 	expires: {
 		'"oauthAccessToken"': ["expiresAt"],
 		// One that was renewed and is not over yet stays: it shows that somebody uses a copy.
+		// ponytail: it goes even while an access row of its own is not yet due (they go with it,
+		// by the cascade); 07-5 adds that guard with the linked-row case, before any refresh
+		// token is issued.
 		'"oauthRefreshToken"': ["expiresAt", "rotationReplayExpiresAt"],
 		// Its app sessions and the ids of used tokens go with it, so such an id is there for
 		// as long as the session that it could open.

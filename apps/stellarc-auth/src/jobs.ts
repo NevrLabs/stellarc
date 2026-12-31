@@ -6,7 +6,10 @@ import { bare } from "./rights";
 
 /** How often it is looked which jobs are due. */
 const ROUND = 60_000;
-/** The most rows of one transaction. */
+/** The most rows of one transaction.
+ *
+ * ponytail: 1,000 rows of the table, not those that go with them. A very heavy batch can outrun the
+ * 3 s statement limit and is tried again at the same size; halve it after a 57014 if that is ever seen. */
 const MOST = 1000;
 /** Seconds. What is over is gone a day later, give or take this. */
 const HOUR = 60 * 60;
@@ -20,8 +23,10 @@ const expired = (
 ): Job => ({
 	every: HOUR,
 	run: (sql, most) => {
+		// 24 hours, not `1 day`: on a timestamptz that is a calendar day in the connection's
+		// zone, 23 hours at a spring-forward.
 		const over = (column: string) =>
-			sql`${sql(column)} < now() - interval '1 day'`;
+			sql`${sql(column)} < now() - interval '24 hours'`;
 		const all = [
 			over(ends),
 			...others.map(
@@ -137,10 +142,17 @@ export function jobRunner(sql: Sql, jobs: ReadonlyMap<string, Job>) {
 				} while (some >= MOST && !stopped);
 				next.set(name, began + job.every * 1000);
 			} catch (error) {
-				// Still due, so the next round tries again. Never the error's own words:
-				// they may hold what is in the rows.
-				const { code, name: kind } = error as { code?: string; name?: string };
-				console.error(`Job ${name} failed: ${code ?? kind ?? "unknown"}`);
+				// Still due, so the next round tries again. A SQLSTATE or the kind of error,
+				// never the error's own words: they may hold what is in the rows. Whatever it
+				// was, the next job goes on.
+				const { code } = (error ?? {}) as { code?: unknown };
+				const what =
+					typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
+						? code
+						: error instanceof Error
+							? error.name
+							: "unknown";
+				console.error(`Job ${name} failed: ${what}`);
 			}
 			if (rows) done[name] = rows;
 		}
@@ -155,7 +167,13 @@ export function jobRunner(sql: Sql, jobs: ReadonlyMap<string, Job>) {
 	function begin(isDue: (name: string) => boolean) {
 		waiting++;
 		const mine = last
+			// A round that rejected for a reason nobody thought of poisons no later one.
+			.catch(() => undefined)
 			.then(() => round(isDue))
+			.catch((): Record<string, number> => {
+				console.error("Job round failed: unknown");
+				return {};
+			})
 			.finally(() => {
 				waiting--;
 			});

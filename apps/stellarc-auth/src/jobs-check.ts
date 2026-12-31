@@ -24,6 +24,8 @@ import {
 	withGateway,
 	withKernel,
 } from "./check-harness";
+import type { Sql } from "./db";
+import { jobsOf } from "./jobs";
 
 const bare = (name: string) => name.replaceAll('"', "");
 /** What is written to the log meanwhile, as `log: ...` and `error: ...`. */
@@ -420,6 +422,69 @@ await check(async () => {
 		// The timer has ended with the issuer.
 		assert.deepEqual((await minute()).lines, []);
 		assert.equal(tries, 3);
+	});
+
+	await scenario("a-job-that-fails-with-nothing-ends-no-runner", async () => {
+		let ran = 0;
+		const { app } = await having({
+			jobs: {
+				nothing: { every: 60, run: () => Effect.fail(null) },
+				odd: {
+					every: 60,
+					run: () => Effect.fail({ code: "sam@identity.invalid" }),
+				},
+				later: {
+					every: 60,
+					run: () =>
+						Effect.sync(() => {
+							ran++;
+							return 1;
+						}),
+				},
+			},
+		});
+		// Every job once, to the end of the round: no timer and no window to guess at.
+		const round = () => logged(() => app.jobs());
+		try {
+			// A failure that is nothing at all, one whose only field is a word: the runner
+			// goes on, and the word is not written.
+			const lines = [
+				"error: Job nothing failed: unknown",
+				"error: Job odd failed: unknown",
+				"log: Jobs, rows done: later 1",
+			];
+			assert.deepEqual((await round()).lines, lines);
+			assert.equal(ran, 1);
+			// The next round runs them all again.
+			assert.deepEqual((await round()).lines, lines);
+			assert.equal(ran, 2);
+		} finally {
+			await app.dispose();
+		}
+	});
+
+	await scenario("a-day-is-twenty-four-hours-in-any-zone", async () => {
+		// A calendar day is 23 hours at a spring-forward: the rule is about hours.
+		const [clock] = await owner`
+			WITH z AS MATERIALIZED (SELECT set_config('TimeZone', 'America/New_York', true))
+			SELECT timestamptz '2026-03-09 04:30:00+00' - interval '24 hours' = timestamptz '2026-03-08 04:30:00+00' AS hours,
+				timestamptz '2026-03-09 04:30:00+00' - interval '1 day' = timestamptz '2026-03-08 05:30:00+00' AS calendar
+			FROM z`;
+		assert.deepEqual({ ...clock }, { hours: true, calendar: true });
+		// And what the sweep asks PostgreSQL for is hours.
+		const texts: string[] = [];
+		const seen = Object.assign(
+			(parts: TemplateStringsArray | string) => {
+				texts.push(typeof parts === "string" ? parts : parts.join("?"));
+				return Effect.succeed([]);
+			},
+			{ and: (all: unknown) => all },
+		);
+		const sweep = jobsOf(areas).get("expired:session");
+		if (!sweep) throw new Error("no sweep of sessions");
+		await Effect.runPromise(sweep.run(seen as unknown as Sql, 10));
+		assert.ok(texts.some((text) => text.includes("interval '24 hours'")));
+		assert.ok(!texts.some((text) => text.includes("'1 day'")));
 	});
 
 	await scenario("stopping-waits-for-the-transaction-under-way", async () => {
