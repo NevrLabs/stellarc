@@ -353,10 +353,11 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
-   org. The Gateway's machine token is held until 30 s before its `exp`. One
-   fetch of it at a time serves everybody who needs it. It has 3 s of its own and
-   no permit, goes on when they leave, and is one failure at the breaker,
-   however many decisions waited for it.
+   org. The Gateway keeps its machine token. From 30 s before the `exp` another is
+   fetched, and the old one is used meanwhile until 5 s before; after that, or once
+   it was refused, questions wait. Whoever needs a token joins the one fetch within
+   its 3 s. It has no permit, goes on when they leave, and is one failure at the
+   breaker however many decisions waited, and none if nobody did.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
@@ -692,7 +693,10 @@ Each item ends with what it blocks or gates.
   place may never come back, a shared read may never end, and a background read may be
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
-  it. **Gate: running Stellarc Auth on Workers.**
+  it. The same holds for the Gateway and the servers, whose client for Stellarc Auth
+  ([issuer-tokens.ts][issuer-tokens]) shares its fetches too. Nobody joins one of the
+  App's own token after its 3 s, so one that was cut off holds up nobody for longer.
+  **Gate: running Stellarc Auth, the Gateway or a server on Workers.**
 - **Account recovery.** Built for a platform owner: whoever has the database
   owner's login makes one named person an owner who can sign in
   ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);

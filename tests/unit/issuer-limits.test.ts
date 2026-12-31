@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { kernelIssuer } from "../../packages/domain/src/authz";
 
 const ORIGIN = "https://auth.test";
@@ -6,6 +6,15 @@ const part = (value: object) =>
 	Buffer.from(JSON.stringify(value)).toString("base64url");
 const instance = `inst_${"0a".repeat(16)}`;
 const MACHINE = `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`;
+/** The clock of whoever asks. Its timers go on as they are, as if they were late. */
+const realNow = Date.now;
+const later = (ms: number) => {
+	const now = Date.now;
+	Date.now = () => now() + ms;
+};
+afterEach(() => {
+	Date.now = realNow;
+});
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** An issuer that answers each question when told to. A key names its person:
@@ -536,6 +545,7 @@ test("a fetch of the own token that hangs ends after three seconds, and the next
 	expect(await read("ann")).toBe(503);
 	expect(performance.now() - began).toBeGreaterThan(2800);
 	expect(performance.now() - began).toBeLessThan(3600);
+	await wait(3500 - (performance.now() - began));
 	const next = read("next");
 	await wait(20);
 	expect(arrived).toHaveLength(2);
@@ -595,6 +605,150 @@ test("a failed fetch of the own token is one failure, however many decisions wai
 		expect(await signIn).toBe(503);
 	}
 	expect(await strangers.open()).toBe(false);
+});
+
+test("nobody joins a fetch of the own token that should have ended, and its end changes nothing", async () => {
+	const { read, counts, release, arrived } = slowToken();
+	const ann = read("ann");
+	await wait(20);
+	// Its timer never came.
+	later(3500);
+	const bob = read("bob");
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	arrived[0](own());
+	await wait(20);
+	// Whoever comes now waits for the new one, and nothing went out with the old.
+	const cat = read("cat");
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	expect(counts[DECISION]).toBeUndefined();
+	release();
+	arrived[1](own());
+	expect(await Promise.all([ann, bob, cat])).toEqual([503, 200, 200]);
+	expect(await read("dan")).toBe(200);
+	expect(arrived).toHaveLength(2);
+});
+
+test("whoever has no time left fetches no own token", async () => {
+	const { read, held, arrived } = slowToken();
+	const [ann, cat] = [read("ann"), read("cat")];
+	await wait(20);
+	arrived[0](own());
+	await wait(20);
+	const [hers, other] = held.splice(0);
+	later(2500);
+	hers.answer(refuseToken());
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	other.answer(another());
+	expect(await cat).toBe(503);
+	// Hers is from before that, and her time is over when it comes.
+	later(1600);
+	arrived[1](own());
+	expect(await ann).toBe(503);
+	expect(arrived).toHaveLength(2);
+});
+
+test("a fetch of the own token that brings another issuer's is one failure, whoever gave up before", async () => {
+	const theirs = () =>
+		Response.json({
+			access_token: `${part({ alg: "none" })}.${part({ instance: `inst_${"0b".repeat(16)}` })}.x`,
+		});
+	for (const early of [true, false]) {
+		const it = slowToken();
+		const ann = it.read("ann");
+		await wait(20);
+		it.arrived[0](own());
+		await wait(2500);
+		// Her second fetch, which goes on when her four seconds are over.
+		it.held.shift()?.answer(refuseToken());
+		await wait(20);
+		expect(it.arrived).toHaveLength(2);
+		if (early) expect(await ann).toBe(503);
+		it.arrived[1](theirs());
+		expect(await ann).toBe(503);
+		await wait(20);
+		// Two of three, with this one.
+		await it.strike();
+		expect(await it.open()).toBe(false);
+	}
+}, 15000);
+
+test("in its last thirty seconds the own token is used until the next one is there", async () => {
+	const { read, held, counts, release, arrived } = slowToken();
+	/** A question that is asked and answered right away. */
+	const asked = async (person: string, response?: Response) => {
+		const answer = read(person);
+		await wait(20);
+		expect(held).toHaveLength(1);
+		held.shift()?.answer(response);
+		return answer;
+	};
+	const first = read("p0");
+	await wait(20);
+	arrived[0](own());
+	await wait(20);
+	held.shift()?.answer();
+	expect(await first).toBe(200);
+	later(565_000);
+	expect(await asked("p1")).toBe(200);
+	expect(arrived).toHaveLength(1);
+	// The next one hangs, and then it fails. Nobody waited, so it is no failure:
+	// it would be the third.
+	later(10_000);
+	expect(await asked("p2", down())).toBe(503);
+	expect(await asked("p3", down())).toBe(503);
+	expect(arrived).toHaveLength(2);
+	arrived[1](down());
+	await wait(20);
+	expect(await asked("p4")).toBe(200);
+	expect(arrived).toHaveLength(3);
+	later(3500);
+	expect(await asked("p5")).toBe(200);
+	expect(arrived).toHaveLength(4);
+	// Four seconds are too few for a call: now they wait.
+	later(17_500);
+	const [p6, p7] = [read("p6"), read("p7")];
+	await wait(20);
+	expect(arrived).toHaveLength(5);
+	expect(held).toHaveLength(0);
+	release();
+	arrived[4](own());
+	expect(await Promise.all([p6, p7])).toEqual([200, 200]);
+	expect(await read("p8")).toBe(200);
+	expect(arrived).toHaveLength(5);
+	expect(counts[DECISION]).toBe(9);
+});
+
+test("nor is it used then once it was refused, or another issuer answered", async () => {
+	for (const [answer, status, fetches] of [
+		[refuseToken, 200, 2],
+		// Nobody joins the fetch from before that.
+		[another, 503, 3],
+	] as const) {
+		const { read, held, counts, release, arrived } = slowToken();
+		const first = read("p0");
+		await wait(20);
+		arrived[0](own());
+		await wait(20);
+		held.shift()?.answer();
+		expect(await first).toBe(200);
+		later(575_000);
+		const ann = read("ann");
+		await wait(20);
+		expect(arrived).toHaveLength(2);
+		held.shift()?.answer(answer());
+		await wait(20);
+		const bob = read("bob");
+		await wait(20);
+		expect(counts[DECISION]).toBe(2);
+		expect(arrived).toHaveLength(fetches);
+		release();
+		arrived[fetches - 1](own());
+		expect(await Promise.all([ann, bob])).toEqual([status, 200]);
+		Date.now = realNow;
+	}
 });
 
 /** Everything asked about this person before now is asked again. */

@@ -2448,7 +2448,7 @@ try {
 	// Each stall is another fetch: the machine token (none is held yet on a
 	// fresh verifier), which goes on without the request, then the decision (one
 	// is held).
-	await check("request-abort-reaches-every-issuer-fetch", async () => {
+	await check("a-request-that-ends-waits-for-no-issuer-fetch", async () => {
 		for (const fault of ["stall-token", "stall-decision"] as const) {
 			const slow = await gatewayApp(gatewayEnv, { issuerFetch });
 			try {
@@ -2480,7 +2480,7 @@ try {
 				);
 				assert.ok(
 					elapsed < 2000,
-					`${fault}: settled after ${elapsed} ms; the request's abort did not reach the issuer fetch`,
+					`${fault}: settled after ${elapsed} ms; the request went on waiting for the issuer`,
 				);
 			} finally {
 				issuerFault = false;

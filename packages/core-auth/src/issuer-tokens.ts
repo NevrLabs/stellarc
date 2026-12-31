@@ -203,7 +203,16 @@ export function issuerTokens(
 		timedOut: boolean;
 		pending?: Promise<void>;
 		/** The shared fetch that this one is waiting for, or failed with. */
-		shared?: { counted: boolean };
+		shared?: Shared;
+	};
+	/** A fetch of the machine token, for everybody who needs it meanwhile. Nobody
+	 * joins it after `until`: a runtime can stop it for good, timer and all. */
+	type Shared = { until: number; counted: boolean };
+	/** A failure. One fetch is one, however many waited for it. */
+	const strike = (shared?: Shared) => {
+		if (shared?.counted) return;
+		if (shared) shared.counted = true;
+		settled(false);
 	};
 	const withinBudget = (deadline: number, signal?: AbortSignal) => {
 		signal?.throwIfAborted();
@@ -362,12 +371,10 @@ export function issuerTokens(
 	const keys = createRemoteJWKSet(new URL(`${origin}/api/auth/jwks`), {
 		[customFetch]: jwksFetch,
 	});
-	// The machine token, held until 30 s before its exp.
+	// The machine token. Another is fetched from 30 s before its exp, and it is
+	// used meanwhile until 5 s before: a call takes 3 s at most.
 	let machineCache: { token: string; expiresAt: number } | undefined;
-	/** The one that is being fetched, for everybody who needs it meanwhile. */
-	let machineFetch:
-		| { asOf: number; counted: boolean; token: Promise<string> }
-		| undefined;
+	let machineFetch: (Shared & { token: Promise<string> }) | undefined;
 	// ponytail: 1024 grants and 1024 refusals, oldest evicted; the TTLs are
 	// the primary bound. Apart, so one person trying many orgs evicts nobody's
 	// grant. A refused decision is remembered 10 s, so a valid token that may
@@ -384,6 +391,7 @@ export function issuerTokens(
 	};
 	const forgetAll = () => {
 		machineCache = undefined;
+		machineFetch = undefined;
 		decisions.clear();
 		refusals.clear();
 	};
@@ -395,11 +403,11 @@ export function issuerTokens(
 	 * or none, means that another Stellarc Auth answers there: what the pinned
 	 * one said no longer counts for anybody. Nothing of this lasts: once the
 	 * pinned one answers again, so does this. */
-	const fromPinned = (instance: unknown) => {
+	const fromPinned = (instance: unknown, shared?: Shared) => {
 		if (instance === config.instance) return;
 		changes++;
 		forgetAll();
-		settled(false);
+		strike(shared);
 		// Only what looks like an id: anything can come from there.
 		const id =
 			typeof instance === "string" && INSTANCE.test(instance) ? instance : "";
@@ -434,8 +442,7 @@ export function issuerTokens(
 
 	/** Nobody's own: it goes on when whoever waits for it leaves, or the issuer
 	 * would be at work on one for each of them. */
-	async function fetchMachineToken(): Promise<string> {
-		const asOf = changes;
+	async function fetchMachineToken(shared: Shared): Promise<string> {
 		let response: Response;
 		try {
 			response = await timedFetch(
@@ -469,10 +476,11 @@ export function issuerTokens(
 		const { exp, instance } = unverified(token);
 		// Before anything of a person's is sent with it. Its signature proves
 		// nothing more: the keys would come from the same address.
-		fromPinned(instance);
-		if (typeof exp === "number" && asOf === changes) {
-			const expiresAt = exp * 1000 - 30_000;
-			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
+		fromPinned(instance, shared);
+		// Not once another one took its place, or everything was forgotten.
+		if (typeof exp === "number" && machineFetch === shared) {
+			const expiresAt = exp * 1000;
+			if (expiresAt - 30_000 > Date.now()) machineCache = { token, expiresAt };
 		}
 		return token;
 	}
@@ -482,19 +490,20 @@ export function issuerTokens(
 		deadline: number,
 		spent: Spent,
 	) {
-		if (machineCache && machineCache.expiresAt > Date.now())
-			return machineCache.token;
-		// Not one from before another installation answered.
-		if (machineFetch?.asOf !== changes) {
-			const fetching = {
-				asOf: changes,
-				counted: false,
-				token: fetchMachineToken().finally(() => {
-					if (machineFetch === fetching) machineFetch = undefined;
-				}),
-			};
-			machineFetch = fetching;
+		const kept = machineCache;
+		const left = (kept?.expiresAt ?? 0) - Date.now();
+		if (kept && left > 30_000) return kept.token;
+		if (!machineFetch || Date.now() >= machineFetch.until) {
+			withinBudget(deadline, signal);
+			const shared = { until: Date.now() + CALL_MS, counted: false };
+			const token = fetchMachineToken(shared).finally(() => {
+				if (machineFetch === shared) machineFetch = undefined;
+			});
+			// Perhaps nobody waits for it.
+			token.catch(() => {});
+			machineFetch = Object.assign(shared, { token });
 		}
+		if (kept && left > 5_000) return kept.token;
 		spent.shared = machineFetch;
 		const late = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
 		try {
@@ -841,13 +850,9 @@ export function issuerTokens(
 					if (
 						asked &&
 						(spent.timedOut || !controller.signal.aborted) &&
-						!(error instanceof OtherInstance) &&
-						!spent.shared?.counted
-					) {
-						// One fetch is one failure, however many waited for it.
-						if (spent.shared) spent.shared.counted = true;
-						settled(false);
-					}
+						!(error instanceof OtherInstance)
+					)
+						strike(spent.shared);
 					throw error;
 				})
 				.finally(() => {
