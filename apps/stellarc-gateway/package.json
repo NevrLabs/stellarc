@@ -18,6 +18,6 @@
 		"quickjs-emscripten-core": "0.32.0",
 		"@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
 		"postgres": "4.4.0",
-		"effect": "4.2.2"
+		"effect": "4.2.3"
 	}
 }

@@ -84,6 +84,20 @@
 # class-binding fix #5504 (not our framework) — zero removed or renamed
 # icons, and Check/Search/X — the only icons apps/web renders through
 # TSX imports — untouched)),
+# NEVR-1405 (the 01-01 set: the effect suite 4.2.1→4.2.3 (effect x2
+# manifests + the @effect/{platform-bun,sql-pg,opentelemetry} suite,
+# one patch past NEVR-1296's staged 4.2.2 — 4.2.3 is release-body-read
+# pure patch, zero breaking-surface sections) + the @aws-sdk pair
+# 3.1196.0→3.1200.0 (the sixth consecutive weekly round-number the
+# chain absorbs, superseding the 12-31 set's in-flight 3.1199.0) + the
+# @fontsource-variable geist pair 5.3.1→6.0.2 (the third silent font
+# bump on the v6 packaging major already validated on this vehicle at
+# 6.0.1, superseding the 12-28 set's in-flight 6.0.1) + the ws lock
+# admission (Precision 2: the suite refresh re-resolves the
+# @effect/platform-node-shared subtree, and ws@8.23.4 is the
+# GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525 fix line for the lock's
+# in-range 8.23.2; if the refresh leaves ws unchanged the row rides
+# unused — admissions are substring-based)),
 # Rotation-lane ownership (NEVR-1373): the patch lane's vehicle is #587
 # (this fold chain); the majors lane's vehicle is #562; there is no
 # third "rotate everything" branch.
@@ -128,6 +142,15 @@
 # NEVR-1400's own base-diff triple (1.95.0→1.97.0), exactly the
 # re-derivation NEVR-1394 performed on NEVR-1374's pair triples at the
 # 12-31 refresh.
+# Re-derived at the NEVR-1405 refresh (in flight — the same move the
+# landings make): NEVR-1296's effect-suite triples (4.2.1→4.2.2),
+# NEVR-1394's @aws-sdk pair triples (3.1196.0→3.1199.0), and NEVR-1351's
+# geist pair triples (5.3.1→6.0.1) are superseded by the 01-01 set
+# moving the same names on the unmerged vehicle and are removed — the
+# names are re-admitted by NEVR-1405's own base-diff triples
+# (4.2.1→4.2.3, 3.1196.0→3.1200.0, 5.3.1→6.0.2), exactly the
+# re-derivation NEVR-1400 performed on NEVR-1296's lucide triple at
+# the 12-31 refresh.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -189,11 +212,6 @@ lock	NEVR-1282	"lucide-react"
 lock	NEVR-1282	"@stellarc/web/lucide-react"
 lock	NEVR-1282	"@vitejs/plugin-react"
 lock	NEVR-1282	"@rolldown/
-manifest	NEVR-1296	package.json	effect	4.2.1	4.2.2
-manifest	NEVR-1296	apps/stellarc-gateway/package.json	effect	4.2.1	4.2.2
-manifest	NEVR-1296	package.json	@effect/platform-bun	4.2.1	4.2.2
-manifest	NEVR-1296	package.json	@effect/opentelemetry	4.2.1	4.2.2
-manifest	NEVR-1296	package.json	@effect/sql-pg	4.2.1	4.2.2
 manifest	NEVR-1296	package.json	better-auth	1.7.31	1.7.32
 manifest	NEVR-1296	apps/stellarc-gateway/package.json	better-auth	1.7.31	1.7.32
 manifest	NEVR-1296	packages/contracts/package.json	better-auth	1.7.31	1.7.32
@@ -232,8 +250,6 @@ lock	NEVR-1311	"@oxc-project/types
 manifest	NEVR-1351	package.json	knip	6.57.0	6.59.0
 manifest	NEVR-1351	package.json	postgres	4.3.0	4.4.0
 manifest	NEVR-1351	apps/stellarc-gateway/package.json	postgres	4.3.0	4.4.0
-manifest	NEVR-1351	apps/web/package.json	@fontsource-variable/geist	5.3.1	6.0.1
-manifest	NEVR-1351	apps/web/package.json	@fontsource-variable/geist-mono	5.3.1	6.0.1
 lock	NEVR-1351	"knip
 lock	NEVR-1351	"postgres
 lock	NEVR-1351	"@fontsource-variable/geist
@@ -252,8 +268,6 @@ lock	NEVR-1374	"oxc-parser
 lock	NEVR-1374	"@oxc-parser/
 lock	NEVR-1374	"@oxc-project/
 manifest	NEVR-1394	package.json	@sentry/node	11.29.0	11.30.0
-manifest	NEVR-1394	package.json	@aws-sdk/client-s3	3.1196.0	3.1199.0
-manifest	NEVR-1394	package.json	@aws-sdk/s3-request-presigner	3.1196.0	3.1199.0
 lock	NEVR-1394	"@sentry/
 lock	NEVR-1394	"@aws-sdk/client-s3"
 lock	NEVR-1394	"@aws-sdk/s3-request-presigner"
@@ -262,3 +276,20 @@ lock	NEVR-1394	"@smithy/
 manifest	NEVR-1400	apps/web/package.json	lucide-react	1.95.0	1.97.0
 lock	NEVR-1400	"lucide-react"
 lock	NEVR-1400	"@stellarc/web/lucide-react"
+manifest	NEVR-1405	package.json	effect	4.2.1	4.2.3
+manifest	NEVR-1405	apps/stellarc-gateway/package.json	effect	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/platform-bun	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/opentelemetry	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/sql-pg	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@aws-sdk/client-s3	3.1196.0	3.1200.0
+manifest	NEVR-1405	package.json	@aws-sdk/s3-request-presigner	3.1196.0	3.1200.0
+manifest	NEVR-1405	apps/web/package.json	@fontsource-variable/geist	5.3.1	6.0.2
+manifest	NEVR-1405	apps/web/package.json	@fontsource-variable/geist-mono	5.3.1	6.0.2
+lock	NEVR-1405	"effect
+lock	NEVR-1405	"@effect/
+lock	NEVR-1405	"@aws-sdk/client-s3"
+lock	NEVR-1405	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1405	"@aws-sdk/
+lock	NEVR-1405	"@smithy/
+lock	NEVR-1405	"@fontsource-variable/geist
+lock	NEVR-1405	"ws
