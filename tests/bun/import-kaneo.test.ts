@@ -1076,8 +1076,10 @@ test("a table that the login may not read is not taken for an empty one", async 
 		reason: "this Kaneo does not have it",
 	});
 	expect((await dump(target)).activity).toHaveLength(before.activity.length);
-	// Without any other it is no Kaneo that this import knows.
-	await source`DROP TABLE task_follower`;
+	// Without any other it is no Kaneo that this import knows, and one of that name
+	// among the data tables is another.
+	await source.unsafe(`CREATE SCHEMA kaneo_tables;
+		ALTER TABLE task_follower SET SCHEMA kaneo_tables`);
 	await expect(run()).rejects.toThrow("Kaneo's task_follower cannot be read");
 }, 60_000);
 
