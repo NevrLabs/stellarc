@@ -30,6 +30,7 @@ import {
 	type Push,
 	RESUME_ITEM_RENDER_CAP,
 	type ResumeItem,
+	type SendMessage,
 	type TaskDescriptor,
 	type TaskResume,
 	type TaskStatus,
@@ -1353,19 +1354,25 @@ export class AgentStore {
 
 	/** Write to a task's agent again. Queued at once if the task had ended, and
 	 * otherwise once the running attempt ends by itself. After a cancel nothing
-	 * goes on by itself: what still waited goes with the next message. */
-	sendMessage(org: string, actor: string, id: string, text: string) {
+	 * goes on by itself: what still waited goes with the next message. A message
+	 * that is here already, by its id, changes nothing. */
+	sendMessage(org: string, actor: string, id: string, input: SendMessage) {
 		return txn(this.sql, "sendMessage", async (tx) => {
 			const [row] =
 				await tx`SELECT * FROM agent_task WHERE id=${id} AND org=${org} FOR UPDATE`;
 			if (!row) throw new NotFound({ message: "Task not found" });
+			const { text, id: clientId = null } = input;
+			const [sent] =
+				await tx`SELECT text=${text} AS same FROM agent_task_message WHERE task_id=${id} AND client_id=${clientId}`;
+			if (sent?.same) return task(row);
+			if (sent) throw new Conflict({ message: "Another message has this id" });
 			const [a] =
 				await tx`SELECT 1 FROM agent WHERE id=${row.agent_id} AND archived_at IS NULL`;
 			if (!a) throw new Conflict({ message: "The agent is archived" });
 			await firstMessage(tx, row);
 			const [{ seq }] =
-				await tx`INSERT INTO agent_task_message(org,task_id,seq,text,created_by)
-				SELECT ${org},${id},COALESCE(MAX(seq),0)+1,${text},${actor} FROM agent_task_message WHERE task_id=${id}
+				await tx`INSERT INTO agent_task_message(org,task_id,seq,text,client_id,created_by)
+				SELECT ${org},${id},COALESCE(MAX(seq),0)+1,${text},${clientId},${actor} FROM agent_task_message WHERE task_id=${id}
 				RETURNING seq`;
 			const ended = ENDED.has(row.status);
 			const [u] = await tx`UPDATE agent_task SET
@@ -1508,9 +1515,11 @@ export class AgentStore {
 	listTasks(org: string, agentId?: string) {
 		const sql = this.sql;
 		return Effect.tryPromise(async () => {
+			// ponytail: only the 200 in which something happened last; add pages
+			// when somebody needs older ones.
 			const rows = await (agentId
-				? sql`SELECT * FROM agent_task WHERE org=${org} AND agent_id=${agentId} ORDER BY created_at DESC LIMIT 200`
-				: sql`SELECT * FROM agent_task WHERE org=${org} ORDER BY created_at DESC LIMIT 200`);
+				? sql`SELECT * FROM agent_task WHERE org=${org} AND agent_id=${agentId} ORDER BY updated_at DESC, id DESC LIMIT 200`
+				: sql`SELECT * FROM agent_task WHERE org=${org} ORDER BY updated_at DESC, id DESC LIMIT 200`);
 			const out: TaskRow[] = [];
 			for (const r of rows) {
 				const t = task(r);
@@ -1532,20 +1541,24 @@ export class AgentStore {
 			if (!row) throw new NotFound({ message: "Task not found" });
 			if (ENDED.has(row.status))
 				throw new Conflict({ message: `Task already ${row.status}` });
+			// Nothing shows that the agent got them: they wait again. The machine
+			// can no longer say so, and saying one twice is better than losing it.
+			const { count: unseen } =
+				await tx`UPDATE agent_task_message SET attempt=NULL
+				WHERE task_id=${id} AND attempt=${row.attempt} AND NOT EXISTS (
+					SELECT 1 FROM agent_task_item WHERE task_id=${id} AND attempt=${row.attempt}
+					AND kind='message' AND body->>'role'='user')`;
+			// But not twice in one session, which may have them after all: the next
+			// attempt starts a new one, from the transcript.
 			const [updated] =
 				await tx`UPDATE agent_task SET status='cancelled', lease_until=NULL,
+			native_session_id=${unseen > 0 ? null : row.native_session_id},
 			stopping_until=COALESCE(lease_until, stopping_until), stop_reason='cancelled', permission_decision=NULL, updated_at=now() WHERE id=${id} RETURNING *`;
 			// Settle any pending approval item in the same transaction: the node
 			// cannot flush after a cancel (appendItems 409s on a terminal row),
 			// so the plane records the cancellation itself — the operator sees
 			// the request was cancelled, not left dangling as pending.
 			await settleApproval(tx, row, "cancelled", actor);
-			// Nothing shows that the agent got them: they wait again. The machine
-			// can no longer say so, and saying one twice is better than losing it.
-			await tx`UPDATE agent_task_message SET attempt=NULL
-				WHERE task_id=${id} AND attempt=${row.attempt} AND NOT EXISTS (
-					SELECT 1 FROM agent_task_item WHERE task_id=${id} AND attempt=${row.attempt}
-					AND kind='message' AND body->>'role'='user')`;
 			await appendEvents(tx, org, actor, [
 				{ type: "task-cancelled", payload: { id, attempt: row.attempt } },
 			]);
@@ -1633,13 +1646,15 @@ export class AgentStore {
 				// Resume gate (NEVR-415): a retry whose QUEUED row still carries a
 				// resumable failure code, or a message to an agent that has run:
 				// whatever ended that run, a person goes on from it. After any other
-				// fault only the attempt itself is left out, not what came before.
+				// fault only the attempt itself is left out, not what came before,
+				// also when a message waits.
 				// And only what this machine wrote itself: an agent moves only off
 				// a revoked machine, whose transcript may be an attacker's text.
 				let resumingFrom: number | null =
 					row.node_id !== n.id || row.attempt < 1
 						? null
-						: written || RESUMABLE_FAILURE_CODES.has(row.failure_code)
+						: (written && !fault) ||
+								RESUMABLE_FAILURE_CODES.has(row.failure_code)
 							? row.attempt
 							: row.resumed_from_attempt;
 				if (resumingFrom !== null && row.resumed_from_attempt !== null) {
@@ -2034,10 +2049,30 @@ export class AgentStore {
 							input.pushes,
 						)
 					: [];
+			const events: Array<{
+				type: string;
+				payload: Record<string, unknown>;
+				actor?: string;
+			}> = [...pushEvents];
+			// So is what it used, but once: without a lease, and with nobody
+			// waiting for it to stop, this attempt has been reported already.
+			if (input.usage && (row.lease_until || row.stopping_until)) {
+				const merged = await upsertUsage(
+					tx,
+					n.org,
+					id,
+					row.agent_id,
+					input.attempt,
+					usageFromFinish(input.usage),
+					new Date(),
+				);
+				const event = usageEvent(id, input.attempt, merged);
+				if (event) events.push(event);
+			}
 			// A person ended this attempt, and its machine says that it stopped:
 			// the next one may start.
 			if (row.status === "cancelled" || row.stopping_until) {
-				await appendEvents(tx, n.org, `node:${n.id}`, pushEvents);
+				await appendEvents(tx, n.org, `node:${n.id}`, events);
 				await tx`UPDATE agent_task SET stopping_until=NULL WHERE id=${id}`;
 				return task(row);
 			}
@@ -2062,24 +2097,6 @@ export class AgentStore {
 				throw new BadRequest({
 					message: "failed outcome requires failureCode",
 				});
-			const events: Array<{
-				type: string;
-				payload: Record<string, unknown>;
-				actor?: string;
-			}> = [...pushEvents];
-			if (input.usage) {
-				const merged = await upsertUsage(
-					tx,
-					n.org,
-					id,
-					row.agent_id,
-					input.attempt,
-					usageFromFinish(input.usage),
-					new Date(),
-				);
-				const event = usageEvent(id, input.attempt, merged);
-				if (event) events.push(event);
-			}
 			const next = await nextUp(
 				tx,
 				row,

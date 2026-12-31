@@ -188,7 +188,11 @@ export type CreateTask = typeof CreateTask.Type;
 /** The next message of a task that has run, or is running. */
 export const SendMessage = Schema.Struct({
 	text: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(100000))),
+	/** Made by the caller, one per message of a task: sending it again, because
+	 * the answer was lost, does not say it twice. */
+	id: Schema.optional(Id),
 });
+export type SendMessage = typeof SendMessage.Type;
 /** ISO time at which a snoozed task comes back. */
 export const Snooze = Schema.Struct({ until: Schema.String });
 

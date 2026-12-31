@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Minimal ACP agent for tests. Behaviour is chosen by the first word of the
 // prompt's last line: "echo <text>" | "tool" | "refuse" | "crash" | "hang" |
-// "spend" | "chain" | "push <bare-repo-path>". Git identity comes from the
+// "deaf" (hangs, whatever it is told) | "spend" | "chain" | "push <bare-repo-path>". Git identity comes from the
 // harness environment: the agent is the committer (attribution target, NEVR-199).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -153,6 +153,7 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 			await new Promise((r) => setTimeout(r, 50));
 		return { stopReason: "cancelled" };
 	}
+	if (verb === "deaf") await new Promise(() => {});
 	if (verb === "push" || verb === "pushcrash" || verb === "pushsecret") {
 		// NEVR-199: clone the bare repo (reused across attempts), commit
 		// as the agent, push — the fact the node must attribute.

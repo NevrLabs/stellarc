@@ -29,6 +29,10 @@ export interface HarnessSpec {
 	readonly env?: Readonly<Record<string, string>>;
 }
 
+/** How long a harness may take to stop once it was told to, and how long the
+ * last upload may keep it alive. */
+const GRACE_MS = 10_000;
+
 export interface RunHooks {
 	readonly onStart: (
 		nativeSessionId: string,
@@ -42,6 +46,8 @@ export interface RunHooks {
 		permission?: "granted" | "denied";
 	}>;
 	readonly heartbeatMs: number;
+	/** Only for tests, which cannot wait for `GRACE_MS`. */
+	readonly graceMs?: number;
 	readonly workdir: string;
 	/** Somebody else made `workdir`. If it is gone, fail: never start in an empty one. */
 	readonly workdirExists?: boolean;
@@ -624,6 +630,11 @@ export async function runTask(
 				.then(() => hooks.onItems(items));
 		return flushing;
 	};
+	const grace = () =>
+		new Promise<void>((r) => {
+			// Without unref a machine that shuts down would wait for it.
+			setTimeout(r, hooks.graceMs ?? GRACE_MS).unref();
+		});
 	let sessionId: string | undefined;
 	let cancelled = false;
 	const { promise: stopped, resolve: stop } =
@@ -668,12 +679,13 @@ export async function runTask(
 			if (state.cancelled && !cancelled) {
 				cancelled = true;
 				settleParked("cancelled");
-				if (sessionId)
-					await agent.notify(acp.AGENT_METHODS.session_cancel, {
-						sessionId,
-					});
+				const end = () =>
+					stop({ outcome: "cancelled", stopReason: "cancelled" });
 				// Nothing to tell the harness yet, and it may never answer.
-				else stop({ outcome: "cancelled", stopReason: "cancelled" });
+				if (!sessionId) return end();
+				// Nor may it answer this, or even take it.
+				void grace().then(end);
+				await agent.notify(acp.AGENT_METHODS.session_cancel, { sessionId });
 			}
 		} catch (error) {
 			hooks.log?.(`heartbeat failed: ${error}`);
@@ -850,13 +862,17 @@ export async function runTask(
 	}
 	clearInterval(flushTimer);
 	clearInterval(beat);
-	await flush(true).catch((error) =>
+	const uploaded = flush(true).catch((error) =>
 		hooks.log?.(`final flush failed: ${error}`),
 	);
+	await Promise.race([uploaded, grace()]);
 	child.kill("SIGTERM");
 	const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
 	await Promise.race([exited, new Promise((r) => setTimeout(r, 3500))]);
 	clearTimeout(killer);
+	// The plane takes no transcript after the finish, so wait for a slow one.
+	// After a cancel it takes none anyway.
+	if (!cancelled) await uploaded;
 	return cancelled && outcome.outcome !== "completed"
 		? { outcome: "cancelled", stopReason: "cancelled" }
 		: outcome;

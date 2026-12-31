@@ -170,6 +170,77 @@ test("a run cancelled before its prompt never gets it", async () => {
 	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
 });
 
+describe("a harness that does not stop", () => {
+	const hooks = {
+		heartbeatMs: 50,
+		graceMs: 300,
+		onStart: async () => {},
+		onPermissionRequest: async () => {},
+	};
+	/** Cancels the run once its prompt is in the transcript. */
+	const cancel = async (prompt: string, upload = async () => {}) => {
+		const workdir = await workRoot();
+		let sent = false;
+		const out = await Promise.race([
+			runTask(
+				{ ...TASK, prompt },
+				{
+					command: "sh",
+					args: [
+						"-c",
+						'echo $$ > pid; exec "$0" "$@"',
+						FAKE.command,
+						...FAKE.args,
+					],
+				},
+				{
+					...hooks,
+					workdir,
+					onItems: () => {
+						sent = true;
+						return upload();
+					},
+					heartbeat: async () => ({ cancelled: sent }),
+				},
+			),
+			Bun.sleep(4_000).then(() => ({ outcome: "still running" })),
+		]);
+		const pid = Number(await Bun.file(join(workdir, "pid")).text());
+		let alive = true;
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			alive = false;
+		}
+		return { outcome: out.outcome as string, alive };
+	};
+	const ended = { outcome: "cancelled", alive: false };
+
+	test("it is ended when it ignores the cancel", async () => {
+		expect(await cancel("deaf")).toEqual(ended);
+	});
+
+	test("it is ended when the last upload hangs", async () => {
+		const never = () => new Promise<void>(() => {});
+		expect(await cancel("hang", never)).toEqual(ended);
+	});
+
+	test("a slow last upload loses nothing", async () => {
+		let arrived = false;
+		const out = await runTask(TASK, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			onItems: async () => {
+				await Bun.sleep(1_500);
+				arrived = true;
+			},
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		expect(out.outcome as string).toBe("completed");
+		expect(arrived).toBe(true);
+	});
+});
+
 describe("which request an answer belongs to", () => {
 	const nothing = { cancelled: false };
 	const granted = { cancelled: false, permission: "granted" as const };

@@ -240,7 +240,7 @@ export function agentsHttp(
 					return json(200, yield* store.cancelTask(org, actor, id));
 				if (id && action === "messages" && m === "POST") {
 					const b = yield* body(SendMessage, request);
-					return json(201, yield* store.sendMessage(org, actor, id, b.text));
+					return json(201, yield* store.sendMessage(org, actor, id, b));
 				}
 				if (id && action === "snooze" && m === "POST") {
 					const b = yield* body(Snooze, request);

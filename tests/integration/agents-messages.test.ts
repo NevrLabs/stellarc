@@ -28,10 +28,15 @@ async function plane({ load = false, policy = false } = {}) {
 		operatorAuth: staticOperatorAuth(OPERATOR),
 		leaseMs: 3000,
 	});
+	/** While set, no transcript arrives. */
+	const net = { loseItems: false };
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		fetch: (r) => agents.handler(r),
+		fetch: (r) =>
+			net.loseItems && r.url.endsWith("/items")
+				? new Response(null, { status: 502 })
+				: agents.handler(r),
 	});
 	resources.push(async () => {
 		server.stop(true);
@@ -98,8 +103,8 @@ async function plane({ load = false, policy = false } = {}) {
 			id: id as string,
 			read: async () => (await op(`tasks/${id}`)).body,
 			status: async () => (await op(`tasks/${id}`)).body.task.status,
-			say: async (text: string) => {
-				const res = await op(`tasks/${id}/messages`, { text });
+			say: async (text: string, name?: string) => {
+				const res = await op(`tasks/${id}/messages`, { text, id: name });
 				expect(res.status).toBe(201);
 				return res.body;
 			},
@@ -123,6 +128,7 @@ async function plane({ load = false, policy = false } = {}) {
 	};
 	return {
 		db,
+		net,
 		op,
 		box,
 		machine,
@@ -432,6 +438,196 @@ test("a fault during a later message keeps the conversation before it", async ()
 	expect(JSON.stringify(last?.resume?.items)).toContain("Hello, blue");
 });
 
+test("a protocol error is left out also when another message waits", async () => {
+	const p = await plane();
+	const t = await p.start("echo blue");
+	await p.box.next();
+	await t.say("echo two");
+	await p.box.claim();
+	await t.say("echo three");
+	await p.box.client.call(`tasks/${t.id}/items`, {
+		attempt: 2,
+		items: [
+			{
+				seq: 0,
+				kind: "message",
+				body: {
+					role: "assistant",
+					content: [{ type: "text", text: "BROKEN" }],
+				},
+				occurredAt: new Date().toISOString(),
+			},
+		],
+	});
+	await p.box.client.call(`tasks/${t.id}/finish`, {
+		attempt: 2,
+		outcome: "failed",
+		failureCode: "platform.protocol_error",
+	});
+	const third = await p.box.claim();
+	expect(third).toMatchObject({
+		prompt: "echo two\n\necho three",
+		resume: { fromAttempt: 1 },
+	});
+	const items = JSON.stringify(third?.resume?.items);
+	expect(items).toContain("Hello, blue");
+	expect(items).not.toContain("BROKEN");
+});
+
+test("a message sent again under its id changes nothing", async () => {
+	const p = await plane();
+	const t = await p.start("echo one");
+	await p.box.next();
+	const [a, b] = await Promise.all([
+		t.say("echo two", "m1"),
+		t.say("echo two", "m1"),
+	]);
+	expect(a).toEqual(b);
+	expect((await p.box.next()).prompt).toBe("echo two");
+
+	const log = async () => (await p.db.sql`SELECT 1 FROM event`).length;
+	const until = new Date(Date.now() + 3_600_000).toISOString();
+	for (const [action, body] of [
+		["settle", {}],
+		["snooze", { until }],
+	] as const) {
+		await t.act(action, body);
+		const [before, events] = [await t.read(), await log()];
+		expect(await t.say("echo two", "m1")).toEqual(before.task);
+		expect(await t.read()).toEqual(before);
+		expect(await log()).toBe(events);
+	}
+	expect(await p.box.claim()).toBeUndefined();
+
+	// Under one id there is one text.
+	const other = { text: "echo three", id: "m1" };
+	expect((await t.act("messages", other)).status).toBe(409);
+	expect((await t.read()).messages).toHaveLength(2);
+	for (const id of ["", "x".repeat(129)])
+		expect((await t.act("messages", { text: "hi", id })).status).toBe(400);
+	// The same words without that id are a new message, and so are they in
+	// another task.
+	await t.say("echo two");
+	await t.say("echo two", "m2");
+	expect((await p.box.next()).prompt).toBe("echo two\n\necho two");
+	const second = await p.start("echo one");
+	await second.say("echo else", "m1");
+	expect((await second.read()).messages).toHaveLength(2);
+	// It was taken while the agent was still there.
+	await p.db.sql`UPDATE agent SET archived_at=now()`;
+	await t.say("echo two", "m2");
+});
+
+test("a cancelled prompt is never said twice in one session", async () => {
+	for (const seen of [true, false]) {
+		const p = await plane({ load: true });
+		const t = await p.start("hang");
+		const first = await p.box.claim();
+		if (!first) throw new Error("nothing to claim");
+		p.net.loseItems = !seen;
+		const running = p.box.run(first);
+		// The session keeps a file of what it was told.
+		const folder = join(p.workRoot, "acme", "builder", t.id);
+		await until(async () =>
+			seen
+				? (await t.read()).items.length > 0
+				: (await readdir(folder).catch(() => [])).length > 0,
+		);
+		await t.act("cancel");
+		await running;
+		p.net.loseItems = false;
+		await t.say("prompts");
+		await p.box.next();
+		const told = (await t.heard())
+			.trim()
+			.split("\n")
+			.map((l: string) => JSON.parse(l));
+		expect(told).toEqual(
+			seen
+				? ["You are terse.\n\n---\n\nhang", "prompts"]
+				: ["You are terse.\n\n---\n\nhang\n\nprompts"],
+		);
+	}
+});
+
+test("after a denial a message that waited stays, and goes with the next one", async () => {
+	const p = await plane({ policy: true });
+	const t = await p.start("perm-park");
+	const first = await p.box.claim();
+	if (!first) throw new Error("nothing to claim");
+	const running = p.box.run(first);
+	await until(async () => (await t.status()) === "needs_permission");
+	await t.say("echo waits");
+	const { permissionRequestId: requestId } = (await t.read()).task;
+	await t.act("permission", { requestId, decision: "deny" });
+	await running;
+	expect(await p.box.claim()).toBeUndefined();
+	expect(await t.status()).toBe("failed");
+	await t.say("echo next");
+	expect((await p.box.claim())?.prompt).toBe("echo waits\n\necho next");
+});
+
+test("what an attempt used counts, once, also when a person has ended it", async () => {
+	const p = await plane({ policy: true });
+	for (const end of ["cancel", "cancel and write", "deny"]) {
+		const t = await p.start("echo one");
+		await p.box.claim();
+		const report = (path: string, body: object) =>
+			p.box.client.call(`tasks/${t.id}/${path}`, { attempt: 1, ...body });
+		await report("start", {});
+		if (end === "deny") {
+			await report("permission", {
+				request: {
+					requestNo: 1,
+					sessionId: "s",
+					toolCallId: "c",
+					toolName: null,
+					title: null,
+					options: [],
+				},
+			});
+			await t.act("permission", { requestId: "1.1", decision: "deny" });
+		} else await t.act("cancel");
+		if (end === "cancel and write") await t.say("echo two");
+		const finish = () =>
+			report("finish", { outcome: "completed", usage: { tokensTotal: 1500 } });
+		await finish();
+		expect((await t.read()).usage, end).toMatchObject([
+			{ attempt: 1, tokensTotal: 1500 },
+		]);
+		// The same report again: a later day must not count it again.
+		await p.db
+			.sql`UPDATE agent_task_usage SET occurred_at='2026-01-01' WHERE task_id=${t.id}`;
+		await finish().catch(() => {});
+		const [{ days, events }] = await p.db.sql`SELECT
+			(SELECT count(*)::int FROM agent_task_usage WHERE task_id=${t.id} AND occurred_at='2026-01-01') AS days,
+			(SELECT count(*)::int FROM event WHERE plugin_type='agents:usage_recorded' AND payload->>'taskId'=${t.id}) AS events`;
+		expect([days, events], end).toEqual([1, 1]);
+		await t.act("cancel");
+	}
+});
+
+test("an old task that goes on is in the list again", async () => {
+	const p = await plane();
+	const t = await p.start("echo one");
+	await p.box.next();
+	await p.db
+		.sql`INSERT INTO agent_task(id,org,agent_id,prompt,max_attempts,created_by)
+		SELECT 'new_' || lpad(i::text, 3, '0'), 'acme', ${p.agent}, 'echo', 3, 'operator'
+		FROM generate_series(1, 200) i`;
+	const list = async (query = "") =>
+		(await p.op(`tasks${query}`)).body.tasks.map((x: { id: string }) => x.id);
+	// They are of one moment, so the id decides.
+	const news = Array.from(
+		{ length: 200 },
+		(_, i) => `new_${String(200 - i).padStart(3, "0")}`,
+	);
+	expect(await list()).toEqual(news);
+	await t.say("echo two");
+	for (const query of ["", `?agentId=${p.agent}`])
+		expect(await list(query)).toEqual([t.id, ...news.slice(0, 199)]);
+});
+
 test("a message to a task that waits for its budget goes out when that allows it", async () => {
 	const p = await plane();
 	const t = await p.start("spend");
@@ -561,7 +757,7 @@ test("0016 gives the tasks that were there their first message", async () => {
 	await p.box.next();
 	const stopped = await p.start("echo three");
 	await p.db
-		.sql`UPDATE agent_task SET status='cancelled', attempt=1 WHERE id=${stopped.id}`;
+		.sql`UPDATE agent_task SET status='cancelled', attempt=1, native_session_id='old' WHERE id=${stopped.id}`;
 	await p.db.sql.unsafe(`
 		DELETE FROM stellarc_migration WHERE version='0016_task_messages';
 		DROP TABLE agent_task_message;
@@ -573,6 +769,9 @@ test("0016 gives the tasks that were there their first message", async () => {
 	expect(await first(waits)).toMatchObject({ text: "echo two", attempt: null });
 	// Nothing shows that the agent got this one.
 	expect((await first(stopped)).attempt).toBe(null);
+	// But its session may have it all the same, and is not used again.
+	expect((await stopped.read()).task.nativeSessionId).toBe(null);
+	expect((await ran.read()).task.nativeSessionId).toMatch(/^fake-/);
 	await p.box.next();
 	expect(await waits.status()).toBe("completed");
 });

@@ -106,7 +106,8 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
   (refusal, max_tokens, max_turn_requests, prompt failed) is **never**
   retried, because retrying a refusal is how you burn money.
 - **Cancel:** an operator cancel flips the row. The node learns of it on the
-  next heartbeat and sends ACP `session/cancel`.
+  next heartbeat and sends ACP `session/cancel`. A harness that has not stopped
+  10 seconds later is ended, so it never keeps its slot.
 
 ### Messages
 
@@ -114,9 +115,13 @@ A task is a conversation (`agent_task_message`). `POST …/tasks/:task/messages`
 writes to its agent again, whatever ended the last attempt.
 
 - One attempt runs at a time. A message sent meanwhile waits until the running
-  attempt ends by itself, and all that wait go out together. After a cancel
-  nothing goes on by itself: they wait for the next message.
-  A message that the transcript does not show yet goes along again.
+  attempt ends by itself, and all that wait go out together. After a cancel or a
+  denial nothing goes on by itself, because a person stopped the agent: they wait
+  for the next message.
+- A message that was cancelled before the transcript shows it goes along again,
+  in a new session, because the old one may have it already.
+- The caller may give a message an `id`. The same id with the same text again
+  changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said
   that the last one stopped, or when its lease would have ended. Both would work
   in the same folder.
@@ -133,8 +138,11 @@ writes to its agent again, whatever ended the last attempt.
   Code. Any message brings a task back. A question or a new failure ends a snooze
   early; that is read from the task, not stored.
 
-Update the plane before the nodes. An older node still runs every message, but
-always from the digest.
+Stop the old plane before the new one starts, as for permission requests: an old
+one that shares the database hands out the first prompt again and leaves the new
+message waiting. So there is no way back to the old plane once messages were
+written. Update the plane before the nodes. An older node still runs every
+message, but always from the digest.
 
 ### Transcript
 
