@@ -233,17 +233,17 @@ await check(async () => {
 						[],
 						table,
 					);
-				else if (table === "auth_app")
-					// The step `catalog` drops this column.
-					assert.deepEqual(
-						now,
-						was.map((row) => row.replace('"manifest": null, ', "")),
-					);
-				else if (table === "auth_settings") {
-					// The step `passwords` adds columns.
-					const [[old], [row]] = [was, now ?? []].map((all) =>
+				else if (
+					table === "auth_app" ||
+					table === "auth_settings" ||
+					table === '"user"'
+				) {
+					// The steps `apps-off`, `passwords` and `users` add columns, and `catalog` drops one.
+					const [[{ manifest, ...old }], [row]] = [was, now ?? []].map((all) =>
 						all.map((one) => JSON.parse(one) as Record<string, unknown>),
 					);
+					assert.equal(manifest ?? null, null);
+					assert.equal(now?.length, was.length, table);
 					assert.deepEqual({ ...row, ...old }, row, table);
 				} else if (table !== "auth_audit_head")
 					assert.deepEqual(now, was, table);

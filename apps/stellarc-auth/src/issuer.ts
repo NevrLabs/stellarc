@@ -31,16 +31,31 @@ export const area: Area = {
 		// A used one stays used until it expires.
 		'"oauthClientAssertion"': "keep",
 	},
+	// `sessions.ts` says it for the sessions and the tokens.
+	expires: {
+		// When a ban ends.
+		'"user"': "keep",
+		// Of another provider's tokens, not of the account.
+		account: "keep",
+		// The library deletes them itself, whenever it looks for one.
+		verification: "keep",
+		// The next one of its org deletes them (`invitations.ts`), so there are few. What came
+		// of one is in the audit trail.
+		invitation: "keep",
+		// Nothing makes one: no app signs in with a key of its own.
+		'"oauthClientAssertion"': "keep",
+	},
 	grants: {
 		session: "SELECT, INSERT, UPDATE, DELETE",
 		verification: "SELECT, INSERT, UPDATE, DELETE",
 		'"oauthRefreshToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"oauthAccessToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"user"': "SELECT",
-		account: "SELECT",
+		// Deleted with whoever is deleted (`users.ts`), as a consent is.
+		account: "SELECT, DELETE",
 		organization: "SELECT",
 		member: "SELECT",
-		'"oauthConsent"': "SELECT",
+		'"oauthConsent"': "SELECT, DELETE",
 	},
 	events: {
 		"token.deny": { says: "An app was refused a token", to: "platform" },
@@ -191,7 +206,8 @@ export function stellarcIssuer(config: {
 		telemetry: { enabled: false },
 		plugins: [
 			// The user ban and role model lives here. Every /admin route stays
-			// behind the allowlist (404); a ban is enforced by the live decision.
+			// behind the allowlist (404); a ban is enforced by the live decision, and by the database when a
+			// session is made (`users.ts`, which writes it).
 			admin(),
 			jwt({
 				// The only tokens are OAuth tokens; no session JWT on /get-session.

@@ -31,6 +31,8 @@ export const JWKS = {
 export const area: Area = {
 	// A key replaced after a leak stays dead: the restore makes a new one.
 	restore: { jwks: "clear" },
+	// An old key still verifies old tokens.
+	expires: { jwks: "keep" },
 	grants: { jwks: "SELECT" },
 	events: {
 		"key.rotate": {

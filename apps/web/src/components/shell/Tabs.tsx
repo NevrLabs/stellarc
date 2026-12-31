@@ -5,22 +5,33 @@ import { parseUrl, useTabActions } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
 import { Ico } from "@/components/ui/icon";
 import { Menu, MenuItem } from "@/components/ui/menu";
+import { BOARD_VIEWS } from "@/data/board-views";
 import { useEntities } from "@/data/entities";
-import { useBoardViews, useSidebarItem } from "@/data/queries";
+import { useOrgs, useSidebarItem } from "@/data/queries";
+import { orgStore } from "@/state/org";
 import { tabsStore } from "@/state/tabs";
 
 /** A tab's title and icon come from the page its URL points at. */
 function useTabMeta() {
 	const entities = useEntities();
 	const itemAt = useSidebarItem();
-	const boardViews = useBoardViews();
+	const orgs = useOrgs();
+	const here = useStore(orgStore);
 	return (url: string) => {
-		const { view, item: id, bview } = parseUrl(url);
-		const { label, icon } = entities.get(id) ?? itemAt(view, id) ?? {};
+		const { view, item: id, bview, org = here } = parseUrl(url);
 		const app = appById(view);
+		// Only the data of the organization you are in is here.
+		if (org !== here) {
+			const name = orgs?.find((o) => o.id === org)?.name;
+			return {
+				title: name ? `${app.label}, ${name}` : app.label,
+				icon: app.icon,
+			};
+		}
+		const { label, icon } = entities.get(id) ?? itemAt(view, id) ?? {};
 		const title = label ?? app.label;
 		const boardView =
-			bview !== "board" ? boardViews?.find((v) => v.id === bview) : undefined;
+			bview !== "board" ? BOARD_VIEWS.find((v) => v.id === bview) : undefined;
 		return boardView
 			? { title: `${title}, ${boardView.label}`, icon: boardView.icon }
 			: { title, icon: icon ?? app.icon };

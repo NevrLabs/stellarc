@@ -144,5 +144,5 @@ export async function assertConstraint(
 /** No migration makes it again, so not the words that say to run one. */
 const notAsMade = (step: string, table: string, name: string) =>
 	new Error(
-		`${name} is missing on "${table}", or is not as migrations/${step}.sql made it: make it again by hand`,
+		`${name} is missing on "${table.replaceAll('"', "")}", or is not as migrations/${step}.sql made it: make it again by hand`,
 	);

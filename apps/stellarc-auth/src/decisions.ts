@@ -4,6 +4,7 @@ import {
 	type Area,
 	type Ask,
 	type Client,
+	callingApp,
 	json,
 	ORG,
 	Refused,
@@ -56,11 +57,12 @@ async function decide(
 	const key = data.session === undefined ? null : sessionKey(data.session);
 	const token = key ? null : await userToken(client, data.token, context);
 	if (!org) throw new Refused(400, "invalid_org");
-	// Session, ban, membership and permissions: one snapshot.
+	// The app, session, ban, membership and permissions: one snapshot.
 	return transaction(
 		sql,
 		Effect.gen(function* () {
-			const who = token ?? (yield* appSession(sql, client.clientId, key ?? ""));
+			const app = yield* callingApp(sql, client.clientId);
+			const who = token ?? (yield* appSession(sql, app, key ?? ""));
 			context.subject = `user:${who.sub}`;
 			const ends = yield* liveSession(sql, who);
 			const [member] = yield* sql`
@@ -95,7 +97,8 @@ async function orgs(
 	return transaction(
 		sql,
 		Effect.gen(function* () {
-			const who = yield* appSession(sql, client.clientId, key);
+			const app = yield* callingApp(sql, client.clientId);
+			const who = yield* appSession(sql, app, key);
 			context.subject = `user:${who.sub}`;
 			const ends = yield* liveSession(sql, who);
 			const held = (yield* apps.heldPermissions(

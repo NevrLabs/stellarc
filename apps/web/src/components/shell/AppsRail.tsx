@@ -8,6 +8,7 @@ import { Tip } from "@/components/shell/Tip";
 import { Ico } from "@/components/ui/icon";
 import { useApps, useInbox } from "@/data/queries";
 import { siteOf } from "@/fixtures/apps";
+import { SAMPLE } from "@/lib/sample";
 import { prefsStore, RAIL } from "@/state/prefs";
 
 /**
@@ -50,28 +51,30 @@ export function AppsRail({ at }: { at: ReturnType<typeof parseUrl> }) {
 			<div className="rail-apps">
 				{appLink(home)}
 				<CommandPalette />
-				<Tip label="Inbox" side="right">
-					<a
-						className="v"
-						data-testid="inbox-button"
-						{...open({ view: "home", item: "inbox" })}
-					>
-						<Ico n="inbox" />
-						<span className="lb" aria-hidden="true">
-							Inbox
-						</span>
-						<span className="sr-only">
-							{unread ? `Inbox, ${unread} unread` : "Inbox"}
-						</span>
-						{unread > 0 && (
-							<span className="badge" aria-hidden="true">
-								{unread}
+				{SAMPLE && (
+					<Tip label="Inbox" side="right">
+						<a
+							className="v"
+							data-testid="inbox-button"
+							{...open({ view: "home", item: "inbox" })}
+						>
+							<Ico n="inbox" />
+							<span className="lb" aria-hidden="true">
+								Inbox
 							</span>
-						)}
-					</a>
-				</Tip>
+							<span className="sr-only">
+								{unread ? `Inbox, ${unread} unread` : "Inbox"}
+							</span>
+							{unread > 0 && (
+								<span className="badge" aria-hidden="true">
+									{unread}
+								</span>
+							)}
+						</a>
+					</Tip>
+				)}
 				{rest.filter((a) => a.id !== "apps").map(appLink)}
-				<hr />
+				{SAMPLE && <hr />}
 				{custom.map((a) => {
 					const site = siteOf(a);
 					// An app with its own site opens there; you are already signed in.
@@ -99,9 +102,9 @@ export function AppsRail({ at }: { at: ReturnType<typeof parseUrl> }) {
 						item: a.id,
 					});
 				})}
-				{appLink(appById("apps"))}
+				{SAMPLE && appLink(appById("apps"))}
 			</div>
-			<Ask />
+			{SAMPLE && <Ask />}
 			{APPS.filter((a) => a.pinned).map(appLink)}
 			<UserMenu />
 		</nav>

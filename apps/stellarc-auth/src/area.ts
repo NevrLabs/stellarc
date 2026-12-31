@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import type { Statement } from "effect/sql";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import type { authApps } from "./apps";
 import type { Sql } from "./db";
 import { instanceId } from "./instance";
@@ -14,6 +15,17 @@ import type { passwordTries } from "./signin-throttle";
  * itself or with one click. `keep`: the operator checks them by hand. `sql`:
  * statements that keep the rows and end what must stay ended. */
 export type Restore = "keep" | "clear" | { sql: string };
+
+/** Work that is done again and again, by one process at a time (`jobs.ts`). */
+export type Job = {
+	/** Seconds from one start to the next, a minute at least. After a failure it is the
+	 * next minute. */
+	every: number;
+	/** One piece of it, in a transaction of its own: `most` rows at most. How many there
+	 * were. After as many as `most` it is asked again at once, so what it did must not come
+	 * back. */
+	run: (sql: Sql, most: number) => Effect.Effect<number, unknown>;
+};
 
 /** One area of the issuer: its tables and its routes, in one module.
  * `areas.ts` lists them all; nothing else knows which ones exist. */
@@ -34,6 +46,13 @@ export type Area = {
 	 * organization it belongs to. A kind is never renamed or reused. A row of a
 	 * kind that no area names is written all the same; a check refuses it. */
 	events?: Record<string, { says: string; to?: "org" | "platform" }>;
+	/** What happens to rows whose time is over. The columns that say until when: a row goes
+	 * a day after the last of them is over. Or `keep`, with the reason
+	 * beside it. One table or more, not only its own. A column named like an expiry that is
+	 * not said here refuses the start. */
+	expires?: Record<string, readonly [string, ...string[]] | "keep">;
+	/** Its other work of that kind, by a name that no other job has. The name is logged. */
+	jobs?: Record<string, Job>;
 	routes?: (server: Server) => readonly Route[];
 };
 
@@ -174,6 +193,10 @@ export class Refused extends Error {
 /** What is asked for could be done, but not now: too much is under way. */
 export const full = () => new Refused(429, "capacity", { retry_after: 1 });
 
+/** What an app gets that has no token of its own, or one of a client that is no app's. */
+export const noMachine = () =>
+	new Refused(401, "client_credentials_token_required");
+
 /** An area's startup refusal. */
 export const unready = (what: string) =>
 	new Error(
@@ -197,7 +220,7 @@ export const json = (value: unknown, status = 200) =>
 const PERMISSION =
 	/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/;
 export const ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
-export const ORG = /^[A-Za-z0-9_-]{1,64}$/;
+export const ORG = ORG_ID;
 export const MAX_LIST = 256;
 export const id = () => randomBytes(16).toString("hex");
 /** A member's role names, as Better Auth stores them: comma-separated. */
@@ -322,6 +345,31 @@ export const requirePlatformOwner = Effect.fnUntraced(function* (
 	if (!(yield* ownsPlatform(sql, who)))
 		throw new Refused(403, "platform_owner_required");
 	return who.sub;
+});
+/** The app that asks, or a refusal: its client was replaced, or it is switched off.
+ * The one place that decides either, asked in the transaction of the answer by every
+ * route with `caller: "app"` but signing out, which must always work. `main.ts` has
+ * looked before that, to know who asks: by now that is old. `lock` it to change
+ * something, so that whoever replaces the client or switches it off waits, or is waited
+ * for; `KEY SHARE` holds off a replacement alone. */
+export const callingApp = Effect.fnUntraced(function* (
+	sql: Sql,
+	clientId: string,
+	lock?: "KEY SHARE" | "NO KEY UPDATE",
+) {
+	const [app] = yield* sql<{
+		app: string;
+		client_id: string;
+		version: number;
+		app_sessions: boolean;
+		sign_out: string;
+		off: boolean;
+	}>`
+		SELECT app, client_id, version, app_sessions, sign_out, off_at IS NOT NULL AS off
+		FROM auth_app WHERE client_id = ${clientId} ${sql.literal(lock ? `FOR ${lock}` : "")}`;
+	if (!app) throw noMachine();
+	if (app.off) throw new Refused(403, "app_off");
+	return app;
 });
 /** Refuses whoever does not run an org, by what they hold there. The same for an
  * org that is not there. */

@@ -82,7 +82,6 @@ const SHORTCUTS = {
 		6,
 		"the Gateway answers from its built-in fixture: no model provider is set",
 	],
-	deactivate: [8, "someone is deactivated with SQL"],
 } as const satisfies Record<string, readonly [number, string]>;
 const taken = new Set<string>();
 const shortcut = (name: keyof typeof SHORTCUTS) => void taken.add(name);
@@ -879,10 +878,11 @@ async function journey() {
 			await cutOff(mira, since, 403, 403);
 		}),
 		step(8, async () => {
-			shortcut("deactivate");
 			const since = Date.now();
 			await manageAs(vera, "DELETE", `/v1/orgs/${ORG}/members/theo`, {});
-			await auth`UPDATE "user" SET banned = true WHERE id = 'nadia'`;
+			await manage("POST", "/v1/users/nadia/deactivate", {
+				reason: "Left the company",
+			});
 			await omar.page.goto(`${APP}/health`);
 			const ended = await omar.page.evaluate(() =>
 				fetch("/auth/sign-out", { method: "POST" }).then((r) => r.text()),
@@ -893,7 +893,8 @@ async function journey() {
 				cutOff(nadia, since, 401, 403),
 				cutOff(omar, since, 401, 403),
 			]);
-			// Her sign-in at Stellarc Auth was still open when she was deactivated.
+			// Her sign-in at Stellarc Auth was still open when she was deactivated, and ended
+			// with it.
 			await nadia.page.goto(`${APP}/auth/sign-in?return=/health`);
 			await nadia.page.goto(`${APP}/health`);
 			assert.equal(

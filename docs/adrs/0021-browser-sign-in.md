@@ -319,7 +319,7 @@ flowchart LR
 | A copied cookie | Works until the session ends (§6); signing out ends it within about a minute. Not tied to a device. | §1, §4 |
 | A made-up cookie | Refused by its signature, without asking Stellarc Auth | §1 |
 | A session key found in a log or a database copy | The database has only hashes; a key needs that App's machine token | §2 |
-| A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into answers for as long as the sign-in lasts. It can also sign made-up cookies that get past the limits, and change the App's permission list. Replace the secret and the client together, as ADR 0020 §5 does. | §1, §2 |
+| A leaked client secret | Serious. It cannot guess a key, but it turns a copied cookie, or an unused 5-minute token for this server, into answers for as long as the sign-in lasts. It can also sign made-up cookies that get past the limits, and change the App's permission list. A platform owner replaces the secret and the client together, as ADR 0020 §5 does: `POST /v1/apps/:app/client`. | §1, §2 |
 | Another App's tokens, such as those in people's tools, become long sessions | App sessions are on only for the server | §2 |
 | A site loads the sign-in address over and over | Only page loads started from this origin or typed in | §3 |
 | Another site, or another host under the same domain, sends a request | Refused unless `same-origin`, at both servers | §3 |
@@ -350,8 +350,9 @@ flowchart LR
   cookie, so choosing another server opens that address. **Blocks nothing.**
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
-- **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
-  deleted. **Blocks deployment.** Its runtime role has exactly the rights it needs
+- **Before Stellarc Auth is deployed:** nothing here any more. Expired sessions are deleted a
+  day after their end, and the used token ids with them
+  ([README](../../apps/stellarc-auth/README.md), *Jobs*). Its runtime role has exactly the rights it needs
   since the migration and every startup compare them, column by column
   ([README](../../apps/stellarc-auth/README.md), *Rights*).
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a

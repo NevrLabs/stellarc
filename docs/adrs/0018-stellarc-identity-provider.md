@@ -159,6 +159,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Step | Who | What is written |
 |---|---|---|
 | Provision | A platform owner: `POST /v1/apps` | One audience, one confidential OAuth client (PKCE required, `client_secret_basic`), their link, the registry row and an audit row, in one transaction. The client secret is returned once and stored HMAC-keyed. |
+| End a leaked secret | A platform owner: `POST /v1/apps/:app/client`, naming the client that it has | A new client with a new secret, a copy of the old one, which ends in the same transaction with every token made for it. |
+| Switch an App off and on, rename it, change its redirects | A platform owner: `POST /v1/apps/:app/off` and `/on`, `PATCH /v1/apps/:app` | Off is refused everywhere at the issuer but at signing out. The last App that people can sign in to stays on. Id, audience and type never change. |
 | Register a catalog | The App itself, with its machine token and `apps:register`: `PUT /v1/apps/:app/manifest` | Its permissions: new ones are added, ones it no longer names are marked and keep working. The catalog, the version and an audit row are one transaction. |
 | Make an org | A platform owner: `POST /v1/orgs` | Its name, under an id that the issuer chooses, and an audit row, in one transaction. Nobody is in it yet, whoever made it neither, and it may be granted nothing. |
 | Invite an org's first owner | A platform owner: `POST /v1/orgs/:org/invitations`, while the org has no owner who can sign in, and never themselves | An open invitation. Whoever opens the link and types the password of the account with that address becomes the owner. When the address has no account, the link makes one, with an unverified address. |
@@ -169,6 +171,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
 | Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
+| Deactivate a person, or let them back | A platform owner, never about one: `POST /v1/users/:user/deactivate`, `.../reactivate` | The ban on their account, with the reason they typed, and an audit row. Their sessions end, and the database refuses a new one. Nothing that they held comes back. |
+| Delete a person | The same, once they are deactivated: `POST /v1/users/:user/delete` | Their name, address, password, memberships and everything else that says who they were go. The row with their id and the audit trail stay, for good ([README][auth-readme], *People*). |
 | End somebody's sign-ins | A platform owner, never their own: `POST /v1/users/:user/sessions/end`, or `/v1/users/:user/sessions/:session/end` for one | The sessions and all that hangs on them are deleted, with an audit row and, apart from it, the reason they typed ([ADR 0021](0021-browser-sign-in.md) §4). |
 
 Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
@@ -179,7 +183,7 @@ Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
   issuer. A permission's prefix must be the App's id.
 - An audience is an HTTPS URL outside the issuer's own origin, stored in one
   canonical spelling (a whole-origin audience is the bare origin). Redirects
-  are exact HTTPS URIs, stored as given, at most 16. A client with a redirect
+  are exact HTTPS URIs, stored as given, at most 16, never on the issuer's own host. A client with a redirect
   gets `authorization_code` and `client_credentials`; one without gets
   `client_credentials` only.
 - **The catalog** ([ADR 0020][adr0020], §7). An App's list adds and never
@@ -349,16 +353,24 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
-   org. The Gateway's machine token is held until 30 s before its `exp`.
+   org. The Gateway keeps its machine token. From 30 s before the `exp` another is
+   fetched, and the old one is used meanwhile until 5 s before; after that, or once
+   it was refused, questions wait. Whoever needs a token joins the one fetch within
+   its 3 s. It has no permit, goes on when they leave, and is one failure at the
+   breaker however many decisions waited. If nobody did it is none, unless it
+   brings another installation's token. While the old token works, at most one
+   fetch starts every 3 s.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
    user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
    for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
-   token is about the Gateway's own machine token: at most one more attempt is
-   made, within the same budget, with a token another call has already cached
-   or, failing that, a freshly fetched one. Token claims are never a fallback.
+   token is about the Gateway's own machine token, which is dropped: at most two
+   more attempts are made, within the same budget, each with a token another call
+   has already cached or, failing that, a freshly fetched one. Two, because when a
+   key is replaced at once the next token may have been signed with it as well.
+   Token claims are never a fallback.
 4. **Map to a principal**, inside the admission lock and after all network
    I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
    marker `stellarc-auth`, written with a `principal.create` audit row.
@@ -524,12 +536,16 @@ Each item ends with what it blocks or gates.
   ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column, and still delete
-  none. An account for anybody else comes
+  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column. It may also ban
+  a person and let them back (`banned`, `banReason`), and delete one: blank their `user` row and delete their `account`. It
+  still may not write `role` or `banExpires`, nor delete a `user` row. That it writes a name or an address only to blank it,
+  and an import link's `written` only to empty it, both for somebody who is deleted, is how the service behaves, not a limit
+  of the database. An account for anybody else comes
   from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
-  comes from the fixture and store calls; the client secret must go to the
-  server-side client directly, never to a terminal or a browser.
+  comes from the fixture and store calls. **Changed by [ADR 0020][adr0020]:** the
+  client secret is shown once, in the browser of the signed-in platform owner who
+  asked for it. This said never to a browser. It still never goes to a terminal or a log.
   **Blocks step 4.**
 - **Agents and delegation at the token layer** ([#314][delegate]). Not built
   ([gap table][gap]). The authority contract comes before a wire protocol:
@@ -618,21 +634,20 @@ Each item ends with what it blocks or gates.
   **Exception ended** is a third outcome, reached only when the direct `/mcp`
   route passes through the kernel's transit. **Blocks the end of the Gateway
   exception.**
-- **Org ids differ between stores.** The kernel's operator routes (Agents and
-  the App registry) accept `[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}`
-  ([http.ts][agents-http]); its foundation `/shape` contract accepts any
-  nonempty string of at most 128 characters ([api.ts][contracts-api]); its
-  registry is keyed by `organization.id`. The issuer accepts
-  `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. Built: the issuer makes orgs, under ids that all of these
-  accept (32 lowercase hex digits; for a new platform org `[a-z0-9][a-z0-9-]{0,63}`). An org
-  from before that keeps its id. The kernel's
-  foundation read (step 8) compares the issuer's org id with the kernel's as is,
-  and refuses an id the issuer cannot hold without asking it. That is a
-  convention, not proof that both name the same organization: nothing creates one
-  from the other, and foundation rows are keyed by a plain `org` text. The
-  operator routes and the Gateway still follow their own rules. **Blocks the activation
-  check and the rest of step 8.**
+- **Nothing proves that an org is the same one in two stores.** There is one rule for an
+  org id, the issuer's: `[A-Za-z0-9_-]{1,64}`, matched whole and compared byte for byte
+  ([identity.ts][core-auth-identity]). The issuer, the Gateway (its org-scoped Chat path,
+  shares, tools and approvals) and the kernel's operator routes (Agents, [http.ts][agents-http],
+  and the App registry; both took 128 characters before) all use it. The kernel's foundation
+  `/shape` contract still accepts any nonempty string of at most 128 characters
+  ([api.ts][contracts-api]), but the read (step 8) refuses an id the issuer cannot hold
+  without asking it, and compares the rest as is. That is a convention, not proof that
+  both name the same organization: nothing creates one from the other, and the kernel's
+  rows are keyed by a plain `org` text. A **new** org still gets an id without capitals
+  (32 lowercase hex digits; for a new platform org `[a-z0-9][a-z0-9-]{0,63}`; an import may
+  bring an old one): the kernel's `organization` table has one row per slug whatever its
+  case, so of two ids that differ only in case the second could not be stored there with
+  its id as its slug. **Blocks the activation check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
   so run it in a quiet window. The issuer proves at every start that its
@@ -682,7 +697,10 @@ Each item ends with what it blocks or gates.
   place may never come back, a shared read may never end, and a background read may be
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
-  it. **Gate: running Stellarc Auth on Workers.**
+  it. The same holds for the Gateway and the servers, whose client for Stellarc Auth
+  ([issuer-tokens.ts][issuer-tokens]) shares its fetches too. Nobody joins one of the
+  App's own token after its 3 s, so one that was cut off holds up nobody for longer.
+  **Gate: running Stellarc Auth, the Gateway or a server on Workers.**
 - **Account recovery.** Built for a platform owner: whoever has the database
   owner's login makes one named person an owner who can sign in
   ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);
@@ -949,6 +967,7 @@ claim; whether it is closed is the reviewer's to judge.
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
 [issuer-binding]: ../../packages/core-auth/src/issuer-binding.ts
+[core-auth-identity]: ../../packages/core-auth/src/identity.ts
 [issuer-tokens]: ../../packages/core-auth/src/issuer-tokens.ts
 [gateway-main]: ../../apps/stellarc-gateway/src/main.ts
 [gateway-readme]: ../../apps/stellarc-gateway/README.md

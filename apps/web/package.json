@@ -5,7 +5,9 @@
 	"type": "module",
 	"scripts": {
 		"dev": "bun --bun vite",
+		"dev:sample": "VITE_SAMPLE_DATA=1 bun --bun vite",
 		"build": "bun --bun vite build",
+		"build:sample": "VITE_SAMPLE_DATA=1 bun --bun vite build",
 		"preview": "bun --bun vite preview",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"e2e": "playwright test --config playwright.config.ts",
@@ -27,6 +29,7 @@
 		"@ui-sdk/react": "0.1.0-beta.26",
 		"class-variance-authority": "0.7.1",
 		"cn": "0.5.2",
+		"effect": "4.2.1",
 		"lucide-react": "1.95.0",
 		"react": "19.3.1",
 		"react-dom": "19.3.1",

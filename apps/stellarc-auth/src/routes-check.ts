@@ -9,6 +9,7 @@ import {
 	during,
 	everything,
 	expect,
+	json,
 	live,
 	losing,
 	minuteLater,
@@ -19,6 +20,7 @@ import {
 	scenario,
 	setRoleGrants,
 	start,
+	userToken,
 	who,
 	withGateway,
 	withoutTurns,
@@ -77,8 +79,11 @@ const withoutBody = [
 	"DELETE /v1/orgs/:org/members/:user",
 	"DELETE /v1/orgs/:org/invitations/:hash",
 	"POST /v1/orgs/:org/leave",
+	"POST /v1/apps/:app/on",
 	"POST /v1/users/:user/temporary-password",
 	"POST /v1/users/:user/unlock",
+	"POST /v1/users/:user/reactivate",
+	"POST /v1/users/:user/delete",
 ];
 /** A request to each route by which a person changes something, that does change
  * it. A new one is missing here, and that fails the check. */
@@ -90,6 +95,10 @@ const changes: Record<
 	"PATCH /v1/orgs/:org": { body: { name: "Another" } },
 	"POST /v1/apps": { body: { app: "extra", audience: "https://extra.test" } },
 	"PATCH /v1/apps/:app/settings": { body: { access_token_seconds: 120 } },
+	"PATCH /v1/apps/:app": { body: { name: "Another" } },
+	// In this order. The Gateway's is the only one that people sign in to, and stays on.
+	"POST /v1/apps/:app/off": { names: { app: "console" } },
+	"POST /v1/apps/:app/on": { names: { app: "console" } },
 	"PATCH /v1/settings": { body: { session_seconds: 3600 } },
 	"PUT /v1/orgs/:org/ceiling": {
 		body: { permissions: ["gateway:llm:stream"] },
@@ -114,11 +123,36 @@ const changes: Record<
 	"POST /v1/users/:user/sessions/end": { body: { reason: "a lost laptop" } },
 	"POST /v1/users/:user/temporary-password": {},
 	"POST /v1/users/:user/unlock": {},
+	"POST /v1/users/:user/deactivate": { body: { reason: "a lost laptop" } },
+	"POST /v1/users/:user/reactivate": {},
+	"POST /v1/users/:user/delete": { names: { user: "leaver" } },
 };
+/** Changes to somebody who is deactivated. Everything else is asked about somebody who
+ * isn't. */
+const toDeactivated = [
+	"POST /v1/users/:user/reactivate",
+	"POST /v1/users/:user/delete",
+];
 /** Where a platform owner asks for it, when not in acme: they give a first owner
  * only to an org that has none. */
 const ownersOrg: Record<string, string> = {
 	"POST /v1/orgs/:org/invitations": "vacant",
+};
+/** What each route of an app takes, so that nothing but the app itself can be wrong. */
+const asked: Record<string, (held: Held) => unknown> = {
+	"GET /v1/apps/:app/manifest": () => undefined,
+	// The list that it has, so that this changes nothing.
+	"PUT /v1/apps/:app/manifest": () => ({
+		permissions: ["gateway:llm:stream", "gateway:mcp:status"],
+	}),
+	"POST /v1/decisions/authorization": ({ token }) => ({ token, org: "acme" }),
+	"POST /v1/decisions/orgs": ({ session }) => ({ session }),
+	"POST /v1/sessions": ({ token }) => ({ token }),
+};
+type Held = { token: string; session: string };
+/** The ones that an app has when it is off, and why. */
+const evenWhenOff: Record<string, string> = {
+	"POST /v1/sessions/end": "signing out must always work",
 };
 /** The ones that change nothing here, and why they are no GET. */
 const changesNothing = ["POST /v1/mail/test"];
@@ -127,6 +161,7 @@ const wrongFields = [
 	"app",
 	"audience",
 	"redirects",
+	"client_id",
 	"permissions",
 	"name",
 	"roles",
@@ -172,7 +207,12 @@ const paths = (route: Route) => [
 
 await check(async () => {
 	const { apps, bootstrap } = await start();
-	const { ownerCookie, gatewayToken } = await withGateway();
+	const { ownerCookie, gateway, gatewayToken, consoleApp } =
+		await withGateway();
+	changes["POST /v1/apps/:app/client"] = {
+		names: { app: "console" },
+		body: { client_id: consoleApp.client_id },
+	};
 	const agent = await apps.createAgent(await who("owner-user"), "acme", {
 		name: "helper",
 	});
@@ -202,6 +242,14 @@ await check(async () => {
 	});
 	await owner`INSERT INTO member(id, "organizationId", "userId", role, "createdAt") VALUES ('m-carol', 'acme', 'carol', 'owner', now())`;
 	const carolCookie = await cookie("carol");
+	await create(bootstrap, "user", {
+		id: "leaver",
+		name: "Leaver",
+		email: "leaver@identity.invalid",
+		emailVerified: true,
+		createdAt: new Date(),
+		updatedAt: new Date(),
+	});
 	const bearer = { authorization: `Bearer ${gatewayToken}` };
 
 	const people = routes.filter(({ caller }) => caller === "person");
@@ -388,6 +436,56 @@ await check(async () => {
 			);
 	});
 
+	// Each asks that itself, in its own transaction: nothing before a route does.
+	await scenario("every-route-of-an-app-refuses-one-that-is-off", async () => {
+		await expect(
+			await call("PATCH", "/v1/apps/gateway/settings", {
+				headers: { origin, cookie: ownerCookie },
+				body: { app_sessions: true },
+			}),
+			200,
+		);
+		const browser = await cookie("alice");
+		const { session } = await json(
+			await expect(
+				await call("POST", "/v1/sessions", {
+					headers: bearer,
+					body: { token: await userToken(gateway, browser) },
+				}),
+				201,
+			),
+		);
+		const held = {
+			token: await userToken(gateway, browser),
+			session: String(session),
+		};
+		const ask = (route: Route) =>
+			send(
+				route,
+				fill(route),
+				{ ...bearer, "if-match": "*" },
+				asked[nameOf(route)](held),
+			);
+		const others = machines.filter((route) => !(nameOf(route) in evenWhenOff));
+		assert.deepEqual(
+			others.map(nameOf).sort(),
+			Object.keys(asked).sort(),
+			"say in `asked` what a new one takes",
+		);
+		for (const name of Object.keys(evenWhenOff))
+			assert.ok(machines.map(nameOf).includes(name), `${name} is gone`);
+		await owner`UPDATE auth_app SET off_at=now(), off_by='owner-user' WHERE app='gateway'`;
+		try {
+			for (const route of others)
+				await refused(route, () => ask(route), 403, "app_off", "off");
+		} finally {
+			await owner`UPDATE auth_app SET off_at=NULL, off_by=NULL WHERE app='gateway'`;
+		}
+		// The control: that was all that was wrong.
+		for (const route of others)
+			assert.ok((await ask(route)).ok, `${nameOf(route)} while it is on`);
+	});
+
 	// Also of what is not there: the input comes before that.
 	await scenario("every-route-refuses-a-name-it-does-not-know", async () => {
 		const before = await newest();
@@ -510,6 +608,10 @@ await check(async () => {
 	const change = async (route: Route, org = there.org) => {
 		const { names = {}, body = route.method === "GET" ? undefined : {} } =
 			changes[nameOf(route)] ?? {};
+		if (route.path.startsWith("/v1/users/:user/"))
+			await owner`
+				UPDATE "user" SET banned = ${toDeactivated.includes(nameOf(route))}
+				WHERE id = ${names.user ?? there.user}`;
 		let made = "";
 		if (nameOf(route) === "POST /v1/orgs/:org/agents/:agent/disable")
 			made = (

@@ -1222,6 +1222,13 @@
 	.form p {
 		margin: 0;
 	}
+	/* It can quote what others wrote. */
+	.form .err {
+		max-height: 160px;
+		overflow-y: auto;
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
+	}
 
 	/* ---------- Workflows ---------- */
 	.wfrow,
@@ -1687,6 +1694,10 @@
 	.pick[data-popup-open] {
 		background: var(--hover);
 		color: var(--fg);
+	}
+	.pick:disabled {
+		opacity: 0.5;
+		pointer-events: none;
 	}
 	.send {
 		width: 28px;
@@ -2238,9 +2249,14 @@
 		flex: none;
 	}
 	.prio svg {
+		grid-area: 1 / 1;
 		width: 16px;
 		height: 16px;
 		stroke-width: 2.2;
+	}
+	/* The bars that are not lit lie under the icon itself. */
+	.prio svg:not(:last-child) {
+		opacity: 0.35;
 	}
 	.prio-urgent {
 		color: var(--urgent);
@@ -2892,6 +2908,141 @@
 		border-radius: 6px;
 		color: var(--accent);
 		background: var(--accent-wash);
+	}
+
+	/* ---------- Boards and tickets from the server ---------- */
+	/* A status with a colour of its own. */
+	.sti[style*="--c"] {
+		color: var(--c);
+	}
+	/* Five statuses, which a new board has, fit beside the sidebar at 1440px. */
+	.board:has(> section:nth-of-type(5)) {
+		grid-auto-columns: minmax(204px, 1fr);
+	}
+	.dropline {
+		height: 2px;
+		flex: none;
+		margin: 6px 2px 0;
+		border-radius: 1px;
+		background: var(--accent);
+	}
+	.dropline + .card {
+		margin-top: 4px;
+	}
+	/* Names other people chose: any length, one line. */
+	:is(.col-h, .lgroup-h, .pick) .t,
+	.tags .chip,
+	.lrow .k {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.pick .t {
+		max-width: 200px;
+	}
+	.tags {
+		display: flex;
+		gap: 4px;
+		min-width: 0;
+	}
+	.tags .chip {
+		display: block;
+		max-width: 140px;
+		line-height: 18px;
+	}
+	:is(.card .ti, .entity h1, .hcard > b, .hcard p, .body-text, .notice) {
+		overflow-wrap: anywhere;
+	}
+	.entity .body-text {
+		white-space: pre-wrap;
+	}
+	.picks {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin: 0 -7px;
+	}
+	.dates {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 12px;
+	}
+	:is(.form, .comment-h) .acts {
+		display: flex;
+		gap: 6px;
+	}
+	.ticket-h {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+	}
+	/* Values that open a menu: their text lines up with the plain ones. */
+	.facts.edit > div {
+		align-items: center;
+		min-height: 26px;
+	}
+	.facts.edit .pick {
+		margin-left: -7px;
+		max-width: 100%;
+	}
+	.facts.edit .pick {
+		color: var(--fg);
+	}
+	.facts.edit dd:has(input) {
+		max-width: 150px;
+	}
+	.comments {
+		display: grid;
+		gap: 14px;
+		margin: 0 0 14px;
+		padding: 0;
+		list-style: none;
+	}
+	.comment {
+		display: grid;
+		grid-template-columns: 20px minmax(0, 1fr);
+		gap: 9px;
+	}
+	.comment-h {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		min-height: 22px;
+	}
+	.comment-h b {
+		font-weight: 500;
+	}
+	.comment-h .acts {
+		gap: 0;
+		margin-left: auto;
+	}
+	.notices {
+		position: fixed;
+		z-index: 60;
+		bottom: 18px;
+		left: 50%;
+		translate: -50%;
+		display: grid;
+		justify-items: center;
+		gap: 6px;
+		width: max-content;
+		max-width: min(560px, calc(100vw - 32px));
+	}
+	.notice {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		padding: 8px 8px 8px 13px;
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-md);
+		background: var(--raised);
+		box-shadow: var(--shadow);
+	}
+	.notice > svg {
+		flex: none;
+		color: var(--err);
 	}
 }
 

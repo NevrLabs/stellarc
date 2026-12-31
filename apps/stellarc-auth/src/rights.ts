@@ -56,7 +56,8 @@ const held = (sql: Sql, role: string | null) => sql<Held>`
 const isOpen = (one: Held) =>
 	one.kind === "SCHEMA" && one.holder === "PUBLIC" && one.right === "USAGE";
 
-const bare = (name: string) => name.replaceAll('"', "");
+/** A table's name without the quotes that SQL wants. */
+export const bare = (name: string) => name.replaceAll('"', "");
 /** What a build says there is: its tables, and the runtime role's rights, one
  * line for each right and column. */
 type Lists = { tables: string[]; rights: string[] };

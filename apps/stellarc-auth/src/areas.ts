@@ -23,6 +23,7 @@ import { area as sessions } from "./sessions";
 import { area as settings } from "./settings";
 import { area as signIn } from "./sign-in";
 import { area as signInThrottle } from "./signin-throttle";
+import { area as users } from "./users";
 
 /** Every area, in the order of the grants and the startup assertions. Nothing
  * depends on it. */
@@ -42,6 +43,7 @@ export const areas: readonly Area[] = [
 	imports,
 	agents,
 	settings,
+	users,
 	sessions,
 	appSessions,
 	decisions,

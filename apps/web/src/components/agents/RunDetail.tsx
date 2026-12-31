@@ -7,7 +7,7 @@ import { type RunReceiptRow, runReceipts } from "@/fixtures/runs";
  * signal. Data comes from run fixtures shaped 1:1 like the plane's read path
  * (getTask → receipts); NEVR-434 swaps the source, not this component. */
 export function RunDetail({ item }: { item: string }) {
-	const receipts = runReceipts[item] ?? [];
+	const receipts = Object.hasOwn(runReceipts, item) ? runReceipts[item] : [];
 	const attempts = [...new Set(receipts.map((r) => r.attempt))].sort(
 		(a, b) => a - b,
 	);

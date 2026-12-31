@@ -34,9 +34,12 @@ How this relates to earlier decisions:
     and give out roles, which are kept apart from the org's own (§7). Dynamic
     client registration stays off.
   - The catalog protocol changes for every App (§7).
-  - Its bootstrap rule that a client secret never goes to a browser stays for
-    platform Apps. An outside app's secret is shown to the admin who asked for
-    it (§5).
+  - Its bootstrap rule that a client secret never goes to a browser ends for
+    platform Apps too (amended 2026-12-30). Every secret is shown once, in the browser
+    of who asked for it: a platform owner for a platform App, an admin for an outside
+    app (§5). The answer is `no-store` and never logged. The routes that make one
+    accept a signed-in browser and nothing else, so the old rule would have needed a
+    second way to prove who asks.
 - **Amends ADR 0018 §10, for org-owned apps only** (§6). The live decision
   answers for the owner org only, and refuses a person who is not on the app's
   open list, where today any member gets an answer, if an empty one. The token's
@@ -491,8 +494,8 @@ flowchart LR
   all 64 of the issuer's request slots. **Each slice sets its own.**
 - **Do teams exist at the issuer?** The open list needs them. Until they do, it
   takes people and "everyone".
-- **Org ids differ between the kernel and the issuer** (ADR 0018 *Open*). An app
-  list that reads both stores needs one id. **Blocks slice 4.**
+- **Nothing proves that an org is the same one in the kernel and at the issuer** (ADR
+  0018 *Open*). An app list that reads both stores needs one id. **Blocks slice 4.**
 - **The kernel answers only "may this person read the foundation shape?"**
   (`packages/domain/src/authz.ts`). Rule 4 needs a working answer to "may this
   person use this tool on this resource?". **Blocks slice 1.**
