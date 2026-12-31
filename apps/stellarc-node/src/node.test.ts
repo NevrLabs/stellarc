@@ -586,6 +586,10 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	let revoked = false;
 	let lost = false;
 	let slow = 0;
+	/** The statuses that the next reports get; then they are taken. */
+	let refuse: number[] = [];
+	/** How long a report is on its way. */
+	let delay = 0;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -607,9 +611,14 @@ describe("node ↔ plane protocol (fake plane)", () => {
 						return claimQueue.length > 0
 							? Response.json({ task: claimQueue.shift() })
 							: new Response(null, { status: 204 });
+					case "tasks/t1/finish": {
+						await Bun.sleep(delay);
+						const status = refuse.shift();
+						if (status) return new Response("no", { status });
+						return Response.json({ ok: true });
+					}
 					case "tasks/t1/start":
 					case "tasks/t1/items":
-					case "tasks/t1/finish":
 						return Response.json({ ok: true });
 					case "tasks/t1/heartbeat":
 						await Bun.sleep(slow);
@@ -940,6 +949,119 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			runNode({ ...(await config({ fake: FAKE })), workspaces: s }),
 		).rejects.toThrow("storage: not on btrfs -> do this");
 		expect(calls).toEqual([]);
+	});
+
+	describe("the report of an attempt's end", () => {
+		const reports = () =>
+			calls.filter((c) => c.path === "tasks/t1/finish").length;
+		/** No agent is needed: that there is none has to be reported too. */
+		const report = async (
+			statuses: number[],
+			options?: Parameters<typeof executeClaimed>[4],
+		) => {
+			calls.length = 0;
+			refuse = statuses;
+			const ended = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				await config({}),
+				{ ...TASK, leaseMs: 4500 },
+				() => {},
+				options,
+			).then(
+				() => "taken",
+				(e) => e.status,
+			);
+			return [ended, reports()];
+		};
+
+		for (const status of [400, 401, 403, 409, 413])
+			test(`a ${status} is final`, async () => {
+				expect(await report([status])).toEqual([status, 1]);
+			});
+		// A proxy may say 404 while the plane restarts.
+		for (const status of [404, 408, 429, 500, 503])
+			test(`after a ${status} it is sent again`, async () => {
+				expect(await report([status])).toEqual(["taken", 2]);
+			});
+
+		test("a plane that never takes it does not hold the slot for ever", async () => {
+			const [ended, tries] = await report(Array(99).fill(500), {
+				reportMs: 4500,
+			});
+			expect(ended).toBe(500);
+			expect(tries).toBe(3);
+			// It kept its lease until then, and no longer.
+			const beats = () =>
+				calls.filter((c) => c.path === "tasks/t1/heartbeat").length;
+			const before = beats();
+			expect(before).toBeGreaterThan(0);
+			await Bun.sleep(2000);
+			expect(beats()).toBe(before);
+		}, 20_000);
+
+		test("a machine that already shuts down gives it one more chance", async () => {
+			const signal = AbortSignal.abort();
+			expect(await report([503], { signal })).toEqual(["taken", 2]);
+			expect(await report([503, 503], { signal })).toEqual([503, 2]);
+		});
+
+		test("a slow answer has the whole lease, also while the machine shuts down", async () => {
+			delay = 2500;
+			try {
+				const signal = AbortSignal.abort();
+				expect(await report([], { signal })).toEqual(["taken", 1]);
+			} finally {
+				delay = 0;
+			}
+		});
+
+		test("shutting down does not wait for a plane that stays away, and says what was lost", async () => {
+			calls.length = 0;
+			refuse = Array(99).fill(503);
+			claimQueue.push({ ...TASK, leaseMs: 4500 });
+			const ctl = new AbortController();
+			const log: string[] = [];
+			const node = runNode(await config({}), {
+				signal: ctl.signal,
+				log: (m) => log.push(m),
+			});
+			while (reports() === 0) await Bun.sleep(20);
+			ctl.abort();
+			const ended = await Promise.race([
+				node.then(() => "ended"),
+				Bun.sleep(4500),
+			]);
+			expect(ended).toBe("ended");
+			expect(log.join("\n")).toContain(
+				"task t1 report failed: Error: plane 503",
+			);
+		});
+
+		test("the lease is kept while the pushes are collected", async () => {
+			calls.length = 0;
+			refuse = [];
+			const bin = await workRoot();
+			await writeFile(join(bin, "git"), "#!/bin/sh\nsleep 2\n");
+			await chmod(join(bin, "git"), 0o755);
+			const cfg = await config({ fake: FAKE });
+			await mkdir(join(cfg.workRoot, "acme/byo/t1/.git"), { recursive: true });
+			const path = process.env.PATH;
+			process.env.PATH = `${bin}:${path}`;
+			try {
+				await executeClaimed(new PlaneClient(url, "test-token"), cfg, {
+					...TASK,
+					leaseMs: 3000,
+				});
+			} finally {
+				process.env.PATH = path;
+			}
+			const paths = calls.map((c) => c.path);
+			expect(
+				paths
+					.slice(paths.lastIndexOf("tasks/t1/items"))
+					.filter((p) => p === "tasks/t1/heartbeat").length,
+			).toBeGreaterThanOrEqual(2);
+		}, 20_000);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

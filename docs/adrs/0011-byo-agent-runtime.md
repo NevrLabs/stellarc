@@ -102,6 +102,9 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
   request that passed the token check before the revoke is refused after it
   (`401`). Its agents move with `POST …/agents/:agent/move`; an attempt on
   another node never replays the revoked node's transcript.
+- **Report:** the node sends an attempt's end again until the plane has it, for an
+  hour at most, and holds the lease meanwhile. It stops at an answer that another
+  try cannot change, such as the `409` for a report that did arrive.
 - **Two-tier failure taxonomy:** `platform.*` (harness unavailable or exited,
   protocol error, lease expired, node error, node revoked) is retried. `agent_error.*`
   (refusal, max_tokens, max_turn_requests, prompt failed) is **never**
