@@ -133,12 +133,13 @@ free text; the push event is the authenticated fact. What the node cannot read i
 a repository, before the run or after it, is unknown, never empty: it logs that
 and reports no pushes from there. Each of the two reads has a deadline of a third
 of a lease, but not more than is left since the last renewal that the plane took,
-less a twelfth. That is a reserve for the report of a cancelled attempt, not a promise
-that it arrives in time. The node does not start the agent's program if the answers to
-the heartbeats that were on their way when everything was ready say that the task was
-cancelled or lost, or if nothing renewed the lease for its whole time. That only saves
-work. What decides is the plane's answer to the start: it refuses one for a task that
-is not claimed by this attempt, and the agent gets no message before it.
+less a twelfth, and always a second. The twelfth is a reserve for the report of a
+cancelled attempt, not a promise that it arrives in time. The node does not start the
+agent's program if the answers to the heartbeats that were on their way when
+everything was ready say that the task was cancelled or lost, or if nothing renewed
+the lease for its whole time. That only saves work. What decides is the plane's answer
+to the start: it refuses one for a task that is not claimed by this attempt, and the
+agent gets no message before it.
 If the plane refuses a report with pushes (`400`), the node sends it without them.
 
 ## Interim choices (explicitly temporary)

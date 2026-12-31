@@ -217,10 +217,11 @@ export async function executeClaimed(
 		}
 	// The git folder may never answer. It gets a third of a lease, but not more than
 	// is left of this one, less a twelfth as a reserve for the report: after a cancel
-	// the plane waits for that only until the lease would have ended.
+	// the plane waits for that only until the lease would have ended. Always a second:
+	// a read that works needs less, and a renewal may have gone unnoticed.
 	const deadline = () => {
 		const left = renewed + (task.leaseMs * 11) / 12 - Date.now();
-		return AbortSignal.timeout(Math.max(0, Math.min(heartbeatMs, left)));
+		return AbortSignal.timeout(Math.max(1000, Math.min(heartbeatMs, left)));
 	};
 	// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
 	// before the harness spawns; at finish, what was appended since are this

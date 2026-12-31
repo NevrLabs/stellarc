@@ -1262,15 +1262,14 @@ describe("node ↔ plane protocol (fake plane)", () => {
 				expect(took).toBeLessThan(within);
 			}, 30_000);
 
-		test("without a lease nothing is read, and the log says so", async () => {
-			const { reports, log } = await run(REPO, PUSH, {
+		test("a push is reported also if no renewal is known any more", async () => {
+			const { reports, head } = await run(REPO, PUSH, {
 				leaseMs: 3000,
 				answers: Array(9).fill(failing),
 				startMs: 3200,
 			});
 			expect(reports[0].outcome).toBe("completed");
-			expect(reports[0].pushes).toBeUndefined();
-			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
 		}, 30_000);
 
 		test("a start that the plane took renews the lease", async () => {
