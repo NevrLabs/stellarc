@@ -69,7 +69,7 @@ const decisionDenied = () => new Denied(403, "issuer_decision_denied");
 const unavailable = () => new Denied(503, "issuer_unavailable");
 
 /** One budget for a whole admission: keys, machine token, decision and the
- * one retry together, with every call bounded on its own as well. */
+ * retries together, with every call bounded on its own as well. */
 const BUDGET_MS = 4000;
 const CALL_MS = 3000;
 /** Sign-ins completed at once. */
@@ -199,7 +199,21 @@ export function issuerTokens(
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
-	type Spent = { timedOut: boolean; pending?: Promise<void> };
+	type Spent = {
+		timedOut: boolean;
+		pending?: Promise<void>;
+		/** The shared fetch that this one is waiting for, or failed with. */
+		shared?: Shared;
+	};
+	/** A fetch of the machine token, for everybody who needs it meanwhile. Nobody
+	 * joins it after `until`: a runtime can stop it for good, timer and all. */
+	type Shared = { until: number; counted: boolean };
+	/** A failure. One fetch is one, however many waited for it. */
+	const strike = (shared?: Shared) => {
+		if (shared?.counted) return;
+		if (shared) shared.counted = true;
+		settled(false);
+	};
 	const withinBudget = (deadline: number, signal?: AbortSignal) => {
 		signal?.throwIfAborted();
 		if (Date.now() >= deadline) throw unavailable();
@@ -357,8 +371,12 @@ export function issuerTokens(
 	const keys = createRemoteJWKSet(new URL(`${origin}/api/auth/jwks`), {
 		[customFetch]: jwksFetch,
 	});
-	// The machine token, held until 30 s before its exp.
+	// The machine token. Another is fetched from 30 s before its exp, and it is
+	// used meanwhile until 5 s before: a call takes 3 s at most.
 	let machineCache: { token: string; expiresAt: number } | undefined;
+	let machineFetch: (Shared & { token: Promise<string> }) | undefined;
+	/** No other fetch before then, unless somebody has to wait for it. */
+	let renewAt = 0;
 	// ponytail: 1024 grants and 1024 refusals, oldest evicted; the TTLs are
 	// the primary bound. Apart, so one person trying many orgs evicts nobody's
 	// grant. A refused decision is remembered 10 s, so a valid token that may
@@ -375,6 +393,7 @@ export function issuerTokens(
 	};
 	const forgetAll = () => {
 		machineCache = undefined;
+		machineFetch = undefined;
 		decisions.clear();
 		refusals.clear();
 	};
@@ -386,11 +405,11 @@ export function issuerTokens(
 	 * or none, means that another Stellarc Auth answers there: what the pinned
 	 * one said no longer counts for anybody. Nothing of this lasts: once the
 	 * pinned one answers again, so does this. */
-	const fromPinned = (instance: unknown) => {
+	const fromPinned = (instance: unknown, shared?: Shared) => {
 		if (instance === config.instance) return;
 		changes++;
 		forgetAll();
-		settled(false);
+		strike(shared);
 		// Only what looks like an id: anything can come from there.
 		const id =
 			typeof instance === "string" && INSTANCE.test(instance) ? instance : "";
@@ -423,14 +442,9 @@ export function issuerTokens(
 		endings.delete(session);
 	};
 
-	async function machineToken(
-		signal: AbortSignal | undefined,
-		deadline: number,
-		spent: Spent,
-	) {
-		if (machineCache && machineCache.expiresAt > Date.now())
-			return machineCache.token;
-		const asOf = changes;
+	/** Nobody's own: it goes on when whoever waits for it leaves, or the issuer
+	 * would be at work on one for each of them. */
+	async function fetchMachineToken(shared: Shared): Promise<string> {
 		let response: Response;
 		try {
 			response = await timedFetch(
@@ -446,10 +460,9 @@ export function issuerTokens(
 						resource: config.audience,
 						scope: "apps:register",
 					}).toString(),
-					signal,
 				},
-				deadline,
-				spent,
+				Date.now() + CALL_MS,
+				{ timedOut: false },
 			);
 		} catch {
 			throw unavailable();
@@ -465,13 +478,48 @@ export function issuerTokens(
 		const { exp, instance } = unverified(token);
 		// Before anything of a person's is sent with it. Its signature proves
 		// nothing more: the keys would come from the same address.
-		fromPinned(instance);
-		withinBudget(deadline, signal);
-		if (typeof exp === "number" && asOf === changes) {
-			const expiresAt = exp * 1000 - 30_000;
-			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
+		fromPinned(instance, shared);
+		// Not once another one took its place, or everything was forgotten.
+		if (typeof exp === "number" && machineFetch === shared) {
+			const expiresAt = exp * 1000;
+			if (expiresAt - 30_000 > Date.now()) machineCache = { token, expiresAt };
 		}
 		return token;
+	}
+
+	async function machineToken(
+		signal: AbortSignal | undefined,
+		deadline: number,
+		spent: Spent,
+	) {
+		const kept = machineCache;
+		const left = (kept?.expiresAt ?? 0) - Date.now();
+		if (kept && left > (Date.now() < renewAt ? 5_000 : 30_000))
+			return kept.token;
+		if (!machineFetch || Date.now() >= machineFetch.until) {
+			withinBudget(deadline, signal);
+			const shared = { until: Date.now() + CALL_MS, counted: false };
+			const token = fetchMachineToken(shared).finally(() => {
+				if (machineFetch === shared) machineFetch = undefined;
+			});
+			// Perhaps nobody waits for it.
+			token.catch(() => {});
+			machineFetch = Object.assign(shared, { token });
+			renewAt = shared.until;
+		}
+		if (kept && left > 5_000) return kept.token;
+		spent.shared = machineFetch;
+		const late = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+		try {
+			const token = await untilAborted(
+				machineFetch.token,
+				signal ? AbortSignal.any([signal, late]) : late,
+			);
+			spent.shared = undefined;
+			return token;
+		} catch (error) {
+			throw error instanceof Denied ? error : unavailable();
+		}
 	}
 
 	/** One question to the issuer as this App. Resolves with its answer or the
@@ -535,12 +583,12 @@ export function issuerTokens(
 				return { reason: body.error };
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
-			// token (revoked or re-keyed): drop it and ask exactly once more
-			// with a fresh one.
-			if (response.status === 401 && attempt === 0) {
-				if (machineCache?.token === machine) machineCache = undefined;
-				continue;
-			}
+			// token (revoked or re-keyed): drop it and ask with a fresh one. Twice
+			// at most: when a key is replaced at once, the next token may have been
+			// signed with it as well.
+			const refused = response.status === 401;
+			if (refused && machineCache?.token === machine) machineCache = undefined;
+			if (refused && attempt < 2) continue;
 			// Nothing else is known to be the user's, so nothing else is
 			// remembered: the issuer failed this caller.
 			throw unavailable();
@@ -808,7 +856,7 @@ export function issuerTokens(
 						(spent.timedOut || !controller.signal.aborted) &&
 						!(error instanceof OtherInstance)
 					)
-						settled(false);
+						strike(spent.shared);
 					throw error;
 				})
 				.finally(() => {
@@ -1300,6 +1348,7 @@ export function issuerTokens(
 			lastEnding.set(subject, ending);
 			return ending;
 		},
+		/** Empties the caches. Whoever is already waiting goes on. */
 		resetCaches: forgetAll,
 		/** Diagnostic accessor (the fixture reads the bound): entries held. */
 		cacheSize: () => decisions.size + refusals.size,

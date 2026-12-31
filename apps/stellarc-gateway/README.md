@@ -163,8 +163,9 @@ else is 400 `invalid_org` before any issuer call. Without the header, the
 token's `orgs` snapshot must contain exactly one entry or the call is refused
 with 403 `org_required`. The claim is never authority. The gateway asks
 `POST <origin>/v1/decisions/authorization` with its own client-credentials
-token on every admission a cached answer does not cover, caches the machine
-token until 30 seconds before expiry, and caches a decision per token
+token on every admission a cached answer does not cover, keeps the machine
+token (another is fetched from 30 seconds before it expires, and it is used meanwhile
+until 5 seconds before; one that fails is tried again after 3 seconds), and caches a decision per token
 (`jti`, `sub` and `sid` together) and org for at most the earlier of
 `expires_at` and 60 seconds. Grants and refusals are kept apart, at most 1024 of
 each; the oldest entry is evicted. A refusal that is not about membership holds
@@ -173,12 +174,13 @@ for the token in every org.
 Every issuer call must finish, body included, within 3 seconds, follows no
 redirect and may be at most 64 KiB; a larger reply is 503, and so is a JWKS
 document that is not a key set. One admission has 4 seconds in total across
-all of its calls, the retry below included, and nothing is sent once that
+all of its calls, the retries below included, and nothing is sent once that
 budget is spent. When a question has to be asked again, because somebody signed out or
 another installation answered meanwhile, whoever waits on it still waits no longer than
-that. Giving up then says nothing about the issuer and doesn't count for the breaker. The token and decision calls also end when the request
-itself ends. (The JWKS fetch is shared by every caller waiting on it, so one
-request ending does not abort it; the bounds above cover it.) At most 4
+that. Giving up then says nothing about the issuer and doesn't count for the breaker. The decision call also ends when the last request
+that waits for it ends. The JWKS fetch and that of the gateway's own token don't: each is
+shared by whoever needs it within its 3 seconds, and a request that ends only stops
+waiting. At most 4
 admissions wait on the issuer at once, half of the 8 request places; a fifth
 is refused at once with 503 `issuer_unavailable`, so a stalled issuer always
 leaves places for static credentials. One person has at most 2 of the 4, over
@@ -227,7 +229,7 @@ is ever remembered. A decision whose `error` is one of the user's reasons
 a valid token that may not act costs one issuer call per window, not one per
 request. A decision 401 for any other reason (`client_credentials_token_required`,
 or one this gateway does not know) is about the gateway's own machine token:
-it is asked once more with a fresh one, and if that is refused too the call is
+it is asked again with a fresh one, twice at most, and if the last is refused too the call is
 503 `issuer_unavailable`. A decision 408, 429 or 5xx, any other decision
 refusal, a transport failure and a failure of the gateway's own client (a
 token endpoint error or malformed reply) are 503 `issuer_unavailable`, never
