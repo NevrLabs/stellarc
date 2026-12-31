@@ -177,7 +177,6 @@ test("an outage empties the line, and nobody joins it until it is over", async (
 	const { read, held } = fixture();
 	const people = Array.from({ length: 20 }, (_, i) => read(`p${i}`));
 	await wait(20);
-	const down = () => new Response(null, { status: 500 });
 	for (const { answer } of held.splice(0, 3)) answer(down());
 	const began = performance.now();
 	expect(new Set(await Promise.all(people.slice(8)))).toEqual(new Set([503]));
@@ -359,28 +358,243 @@ test("who is asked about again gets what is left of the four seconds, not four m
 	}
 }, 15000);
 
-test("nothing goes out with an own token when another issuer's arrives right behind it", async () => {
+/** The App's own token, which arrives when told to. */
+const own = (seconds = 600) =>
+	Response.json({
+		access_token: `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + seconds, instance })}.x`,
+	});
+const down = () => new Response(null, { status: 500 });
+function slowToken(options?: Parameters<typeof kernelIssuer>[2]) {
 	const arrived: ((response: Response) => void)[] = [];
-	const { read, counts, release } = fixture(
-		undefined,
+	const it = fixture(
+		options,
 		() => new Promise((resolve) => arrived.push(resolve)),
 	);
-	release();
-	const own = (instance: string) =>
-		Response.json({
-			access_token: `${part({ alg: "none" })}.${part({ exp: Math.floor(Date.now() / 1000) + 600, instance })}.x`,
-		});
-	const people = [read("ann"), read("bob")];
+	/** One failure at the breaker, if `n` people who wait together are one. */
+	const strike = async (n = 1) => {
+		const asked = arrived.length;
+		const people = Array.from({ length: n }, (_, i) => it.read(`s${i}`));
+		await wait(20);
+		expect(arrived).toHaveLength(asked + 1);
+		arrived[asked](down());
+		expect(await Promise.all(people)).toEqual(Array(n).fill(503));
+	};
+	/** Whether the breaker is open: nothing is asked then. */
+	const open = async () => {
+		const asked = arrived.length;
+		const answer = it.read("probe");
+		await wait(20);
+		if (arrived.length === asked) return (await answer) === 503;
+		it.release();
+		arrived[asked](own());
+		expect(await answer).toBe(200);
+		return false;
+	};
+	return { ...it, arrived, strike, open };
+}
+const GATEWAY = { limits: { atOnce: 4, queued: 0, perPerson: 2 } };
+
+test("nothing goes out with an own token when another issuer answers right behind it", async () => {
+	const { read, held, counts, release, arrived } = slowToken();
+	const cat = read("cat");
+	await wait(20);
+	// Too short to be kept, so the next one needs another.
+	arrived[0](own(20));
+	await wait(20);
+	const ann = read("ann");
 	await wait(20);
 	expect(arrived).toHaveLength(2);
-	arrived[0](own(instance));
-	arrived[1](own(`inst_${"0b".repeat(16)}`));
+	arrived[1](own());
+	held.shift()?.answer(another());
+	expect(await cat).toBe(503);
 	await wait(20);
-	expect(counts[DECISION]).toBeUndefined();
+	expect(counts[DECISION]).toBe(1);
 	// Ann's question goes out with a new one.
 	expect(arrived).toHaveLength(3);
-	arrived[2](own(instance));
-	expect(await Promise.all(people)).toEqual([200, 503]);
+	release();
+	arrived[2](own());
+	expect(await ann).toBe(200);
+});
+
+test("nobody joins a token from before another issuer answered, and it is not kept", async () => {
+	const { read, held, counts, release, arrived } = slowToken();
+	const cat = read("cat");
+	await wait(20);
+	arrived[0](own(20));
+	await wait(20);
+	const ann = read("ann");
+	await wait(20);
+	held.shift()?.answer(another());
+	expect(await cat).toBe(503);
+	const bob = read("bob");
+	await wait(20);
+	expect(arrived).toHaveLength(3);
+	release();
+	arrived[1](own());
+	await wait(20);
+	// Ann goes on with the one that bob waits for, and so does who comes now.
+	const dan = read("dan");
+	await wait(20);
+	expect(arrived).toHaveLength(3);
+	expect(counts[DECISION]).toBe(1);
+	arrived[2](own());
+	expect(await Promise.all([ann, bob, dan])).toEqual([200, 200, 200]);
+	expect(await read("eve")).toBe(200);
+	expect(arrived).toHaveLength(3);
+});
+
+test("forty who leave while the own token is slow are one request, and hold no place", async () => {
+	for (const options of [undefined, GATEWAY])
+		for (const meanwhile of [true, false]) {
+			const { read, release, arrived } = slowToken(options);
+			release();
+			const leaving = new AbortController();
+			const people = Array.from({ length: 40 }, (_, i) =>
+				read(`p${i}`, "acme", leaving.signal),
+			);
+			await wait(50);
+			leaving.abort();
+			expect(await Promise.all(people)).toEqual(Array(40).fill(503));
+			await wait(5);
+			// Its token is for whoever comes now, or later.
+			const next = meanwhile && read("next");
+			await wait(20);
+			expect(arrived).toHaveLength(1);
+			arrived[0](own());
+			await wait(20);
+			expect(await (next || read("next"))).toBe(200);
+			expect(await read("later")).toBe(200);
+			expect(arrived).toHaveLength(1);
+		}
+});
+
+test("whoever needed the own token first may leave, and the others still get it", async () => {
+	const { read, release, arrived } = slowToken();
+	release();
+	const leaving = new AbortController();
+	const ann = read("ann", "acme", leaving.signal);
+	const bob = read("bob");
+	await wait(20);
+	leaving.abort();
+	expect(await ann).toBe(503);
+	expect(arrived).toHaveLength(1);
+	arrived[0](own());
+	expect(await bob).toBe(200);
+});
+
+const refuseToken = () =>
+	Response.json(
+		{ error: "client_credentials_token_required" },
+		{ status: 401 },
+	);
+
+test("a shared wait for the own token ends at each one's own four seconds", async () => {
+	const run = async (last: () => Response) => {
+		const it = slowToken({ limits: { atOnce: 2, queued: 0, perPerson: 2 } });
+		const { read, held, arrived, issuer } = it;
+		const began = performance.now();
+		const signIn = issuer
+			.openSession("code", "verifier", "https://k.test")
+			.then(
+				() => 200,
+				(error) => error.status,
+			);
+		const ann = read("ann");
+		await wait(20);
+		arrived[0](own());
+		await wait(2500);
+		const [code, question] = held.splice(0);
+		question.answer(refuseToken());
+		await wait(20);
+		code.answer(Response.json({ access_token: "x" }));
+		const bob = read("bob");
+		await wait(20);
+		expect(arrived).toHaveLength(2);
+		expect(await Promise.all([ann, signIn])).toEqual([503, 503]);
+		expect(performance.now() - began).toBeGreaterThan(3800);
+		expect(performance.now() - began).toBeLessThan(4600);
+		// Her place is free, and the fetch goes on.
+		const cat = read("cat");
+		await wait(300);
+		expect(arrived).toHaveLength(2);
+		it.release();
+		arrived[1](last());
+		return { ...it, answers: await Promise.all([bob, cat]) };
+	};
+	const [good, bad] = await Promise.all([run(own), run(down)]);
+	expect(good.answers).toEqual([200, 200]);
+	expect(bad.answers).toEqual([503, 503]);
+	// Her end and theirs were one fetch.
+	await bad.strike();
+	expect(await bad.open()).toBe(false);
+}, 15000);
+
+test("a fetch of the own token that hangs ends after three seconds, and the next one is new", async () => {
+	const { read, release, arrived } = slowToken();
+	release();
+	const began = performance.now();
+	expect(await read("ann")).toBe(503);
+	expect(performance.now() - began).toBeGreaterThan(2800);
+	expect(performance.now() - began).toBeLessThan(3600);
+	const next = read("next");
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	arrived[1](own());
+	expect(await next).toBe(200);
+}, 15000);
+
+test("an own token that is refused is fetched once more, whoever hears of it and when", async () => {
+	const { read, held, release, counts, arrived } = slowToken();
+	const people = Array.from({ length: 5 }, (_, i) => read(`p${i}`));
+	await wait(20);
+	arrived[0](own());
+	await wait(20);
+	const late = held.pop();
+	for (const { answer } of held.splice(0)) answer(refuseToken());
+	await wait(20);
+	expect(arrived).toHaveLength(2);
+	arrived[1](own(700));
+	await wait(20);
+	expect(counts[DECISION]).toBe(9);
+	// The last refusal is of the old one, and says nothing of the new one.
+	late?.answer(refuseToken());
+	await wait(20);
+	release();
+	expect(await Promise.all(people)).toEqual(Array(5).fill(200));
+	expect(await read("next")).toBe(200);
+	expect(arrived).toHaveLength(2);
+});
+
+test("a failed fetch of the own token is one failure, however many decisions waited", async () => {
+	const two = slowToken();
+	for (let i = 0; i < 2; i++) await two.strike(6);
+	expect(await two.open()).toBe(false);
+	const three = slowToken();
+	for (let i = 0; i < 3; i++) await three.strike(6);
+	expect(await three.open()).toBe(true);
+	// With the token there, each decision is its own again.
+	const good = slowToken();
+	const people = Array.from({ length: 3 }, (_, i) => good.read(`p${i}`));
+	await wait(20);
+	good.arrived[0](own());
+	await wait(20);
+	for (const { answer } of good.held.splice(0)) answer(down());
+	expect(await Promise.all(people)).toEqual([503, 503, 503]);
+	expect(await good.read("probe")).toBe(503);
+	expect(good.held).toHaveLength(0);
+	// A sign-in's says nothing, as before: anyone can start one.
+	const strangers = slowToken();
+	for (let i = 0; i < 3; i++) {
+		const signIn = strangers.issuer
+			.openSession("code", "verifier", "https://k.test")
+			.catch((error) => error.status);
+		await wait(20);
+		strangers.held.shift()?.answer(Response.json({ access_token: "x" }));
+		await wait(20);
+		strangers.arrived[i](down());
+		expect(await signIn).toBe(503);
+	}
+	expect(await strangers.open()).toBe(false);
 });
 
 /** Everything asked about this person before now is asked again. */

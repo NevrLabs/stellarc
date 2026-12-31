@@ -2445,12 +2445,13 @@ try {
 		}
 	});
 
-	// Each stall waits on a different per-request fetch: the machine token
-	// (none is held yet on a fresh verifier), then the decision (one is held).
+	// Each stall is another fetch: the machine token (none is held yet on a
+	// fresh verifier), which goes on without the request, then the decision (one
+	// is held).
 	await check("request-abort-reaches-every-issuer-fetch", async () => {
-		const slow = await gatewayApp(gatewayEnv, { issuerFetch });
-		try {
-			for (const fault of ["stall-token", "stall-decision"] as const) {
+		for (const fault of ["stall-token", "stall-decision"] as const) {
+			const slow = await gatewayApp(gatewayEnv, { issuerFetch });
+			try {
 				if (fault === "stall-decision")
 					await admitted(
 						await messagesRequest({ bearer: await mint() }, acmeOrg, slow),
@@ -2481,10 +2482,10 @@ try {
 					elapsed < 2000,
 					`${fault}: settled after ${elapsed} ms; the request's abort did not reach the issuer fetch`,
 				);
+			} finally {
 				issuerFault = false;
+				await slow.dispose();
 			}
-		} finally {
-			await slow.dispose();
 		}
 	});
 
@@ -3583,6 +3584,8 @@ try {
 					"nothing is recorded against a caller that is gone",
 				);
 				issuerFault = false;
+				// All three waited for one fetch, which ends by its own bound.
+				await sleep(2500);
 				// Three departed callers are not three issuer failures.
 				const decided = issuerCalls.decision;
 				await admitted(

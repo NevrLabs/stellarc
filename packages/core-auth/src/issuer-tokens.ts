@@ -199,7 +199,12 @@ export function issuerTokens(
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
-	type Spent = { timedOut: boolean; pending?: Promise<void> };
+	type Spent = {
+		timedOut: boolean;
+		pending?: Promise<void>;
+		/** The shared fetch that this one is waiting for, or failed with. */
+		shared?: { counted: boolean };
+	};
 	const withinBudget = (deadline: number, signal?: AbortSignal) => {
 		signal?.throwIfAborted();
 		if (Date.now() >= deadline) throw unavailable();
@@ -359,6 +364,10 @@ export function issuerTokens(
 	});
 	// The machine token, held until 30 s before its exp.
 	let machineCache: { token: string; expiresAt: number } | undefined;
+	/** The one that is being fetched, for everybody who needs it meanwhile. */
+	let machineFetch:
+		| { asOf: number; counted: boolean; token: Promise<string> }
+		| undefined;
 	// ponytail: 1024 grants and 1024 refusals, oldest evicted; the TTLs are
 	// the primary bound. Apart, so one person trying many orgs evicts nobody's
 	// grant. A refused decision is remembered 10 s, so a valid token that may
@@ -423,13 +432,9 @@ export function issuerTokens(
 		endings.delete(session);
 	};
 
-	async function machineToken(
-		signal: AbortSignal | undefined,
-		deadline: number,
-		spent: Spent,
-	) {
-		if (machineCache && machineCache.expiresAt > Date.now())
-			return machineCache.token;
+	/** Nobody's own: it goes on when whoever waits for it leaves, or the issuer
+	 * would be at work on one for each of them. */
+	async function fetchMachineToken(): Promise<string> {
 		const asOf = changes;
 		let response: Response;
 		try {
@@ -446,10 +451,9 @@ export function issuerTokens(
 						resource: config.audience,
 						scope: "apps:register",
 					}).toString(),
-					signal,
 				},
-				deadline,
-				spent,
+				Date.now() + CALL_MS,
+				{ timedOut: false },
 			);
 		} catch {
 			throw unavailable();
@@ -466,12 +470,43 @@ export function issuerTokens(
 		// Before anything of a person's is sent with it. Its signature proves
 		// nothing more: the keys would come from the same address.
 		fromPinned(instance);
-		withinBudget(deadline, signal);
 		if (typeof exp === "number" && asOf === changes) {
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
 		}
 		return token;
+	}
+
+	async function machineToken(
+		signal: AbortSignal | undefined,
+		deadline: number,
+		spent: Spent,
+	) {
+		if (machineCache && machineCache.expiresAt > Date.now())
+			return machineCache.token;
+		// Not one from before another installation answered.
+		if (machineFetch?.asOf !== changes) {
+			const fetching = {
+				asOf: changes,
+				counted: false,
+				token: fetchMachineToken().finally(() => {
+					if (machineFetch === fetching) machineFetch = undefined;
+				}),
+			};
+			machineFetch = fetching;
+		}
+		spent.shared = machineFetch;
+		const late = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+		try {
+			const token = await untilAborted(
+				machineFetch.token,
+				signal ? AbortSignal.any([signal, late]) : late,
+			);
+			spent.shared = undefined;
+			return token;
+		} catch (error) {
+			throw error instanceof Denied ? error : unavailable();
+		}
 	}
 
 	/** One question to the issuer as this App. Resolves with its answer or the
@@ -806,9 +841,13 @@ export function issuerTokens(
 					if (
 						asked &&
 						(spent.timedOut || !controller.signal.aborted) &&
-						!(error instanceof OtherInstance)
-					)
+						!(error instanceof OtherInstance) &&
+						!spent.shared?.counted
+					) {
+						// One fetch is one failure, however many waited for it.
+						if (spent.shared) spent.shared.counted = true;
 						settled(false);
+					}
 					throw error;
 				})
 				.finally(() => {

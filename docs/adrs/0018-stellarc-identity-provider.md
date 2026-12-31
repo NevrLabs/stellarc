@@ -353,7 +353,10 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
-   org. The Gateway's machine token is held until 30 s before its `exp`.
+   org. The Gateway's machine token is held until 30 s before its `exp`. One
+   fetch of it at a time serves everybody who needs it. It has 3 s of its own and
+   no permit, goes on when they leave, and is one failure at the breaker,
+   however many decisions waited for it.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
