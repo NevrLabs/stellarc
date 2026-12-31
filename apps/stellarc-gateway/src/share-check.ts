@@ -737,8 +737,9 @@ try {
 		{ reason: "scope_denied" },
 	);
 	const outsider = await agent("other-operator", ["mcp:status"]);
-	// Seed an otherwise valid grant to exercise defense in depth at dispatch.
-	await owner`UPDATE gw_principal SET permissions=${owner.json(["mcp:status", listDomains.scope])} WHERE id=${outsider.principal}`;
+	// Seed an otherwise valid grant to exercise defense in depth at dispatch, in an
+	// org whose id differs only in case.
+	await owner`UPDATE gw_principal SET org='Alpha', permissions=${owner.json(["mcp:status", listDomains.scope])} WHERE id=${outsider.principal}`;
 	const outsiderSession = await openSession(outsider);
 	assert.doesNotMatch(
 		await meta(outsider, outsiderSession, "search", { query: "resend" }),
@@ -913,6 +914,12 @@ try {
 		called: "refused",
 	});
 	assert.equal(toolSends, 2, "a delegated program must not reach Resend");
+	// One of an org whose id differs only in case is no delegation here.
+	await owner`UPDATE gw_delegation SET org='Alpha' WHERE id=${mcpDelegation}`;
+	await deny(
+		await request(coder, "/mcp", init, underDelegation),
+		"delegation_denied",
+	);
 	console.log("PASS toolgw-delegated-caller-sees-and-calls-no-operation");
 
 	// Revoke after a successful scoped read but before the program returns:

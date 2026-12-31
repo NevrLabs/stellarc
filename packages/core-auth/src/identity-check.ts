@@ -16,10 +16,11 @@ import { issuerTokens } from "./issuer-tokens";
 import { gatewayStore } from "./store";
 
 // No database and no network: what gets past the look at an id ends here.
+const PAST = "past the rule";
 let asked = 0;
 const beyond = () => {
 	asked++;
-	throw new Error("past the rule");
+	throw new Error(PAST);
 };
 globalThis.fetch = beyond as never;
 const database = Object.assign(beyond, { begin: beyond }) as never;
@@ -76,6 +77,7 @@ const gateway = (settings: Record<string, string>) =>
 	});
 
 const share = "Invalid model share configuration";
+const noDatabase = "Missing GATEWAY_DATABASE_URL";
 const settings = (name: string, id: string) => ({
 	[`GATEWAY_${name}_ORG`]: id,
 	[`GATEWAY_${name}_CONNECTION`]: "fixture",
@@ -90,19 +92,27 @@ const operation = {
 	binding: "0".repeat(64),
 	requestDigest: "0".repeat(64),
 } as const;
-/** Every place that is sent or configured with an organization's id, and what it
- * says to one that it does not take. */
-const places: Record<string, [string, (id: string) => unknown]> = {
+/** Every place that is sent or configured with an organization's id: what it says
+ * to one that it does not take, and to one that it does, if anything. */
+const places: Record<
+	string,
+	[refusal: string, ask: (id: string) => unknown, next?: string]
+> = {
 	"store: operation scopes": [
 		"invalid_config",
 		(id) => gatewayStore(database, undefined, new Map([[id, new Set()]])),
 	],
-	"store: bootstrap": ["Invalid org", (id) => store.bootstrap("a", "b", id)],
+	"store: bootstrap": [
+		"Invalid org",
+		(id) => store.bootstrap("a", "b", id),
+		PAST,
+	],
 	"issuer: a token": [
 		"invalid_org",
 		async (id) => {
 			throw (await issuer.admit("a.b.c", id)).failure;
 		},
+		"issuer_token_invalid",
 	],
 	"issuer: a session": [
 		"invalid_org",
@@ -110,6 +120,7 @@ const places: Record<string, [string, (id: string) => unknown]> = {
 			const session = { key: "0".repeat(43), subject: "alice" };
 			throw (await issuer.admitSession(session, id)).failure;
 		},
+		"issuer_unavailable",
 	],
 	"gateway: shares for Chat": [
 		share,
@@ -120,6 +131,7 @@ const places: Record<string, [string, (id: string) => unknown]> = {
 				GATEWAY_PROVIDER_MODEL: "model",
 				GATEWAY_PROVIDER_SECRET: "fixture",
 			}),
+		noDatabase,
 	],
 	"gateway: shares for Messages": [
 		share,
@@ -130,6 +142,7 @@ const places: Record<string, [string, (id: string) => unknown]> = {
 				GATEWAY_MESSAGES_PROVIDER_MODEL: "model",
 				GATEWAY_MESSAGES_PROVIDER_SECRET: "fixture",
 			}),
+		noDatabase,
 	],
 	"model gateway: a connection": [
 		"Invalid adapter model configuration",
@@ -191,27 +204,33 @@ const places: Record<string, [string, (id: string) => unknown]> = {
 				frozenArgs: {},
 				ttlSeconds: 60,
 			}),
+		PAST,
 	],
 	"approvals: cancel": [
 		"invalid_context",
 		(id) => approvals.systemCancel(approval, id),
+		PAST,
 	],
 	"approvals: decide": [
 		"invalid_context",
 		(id) => approvals.decide(approval, id, "a", "decline", "browser"),
+		PAST,
 	],
 	"approvals: claim": [
 		"invalid_context",
 		(id) => approvals.claim(approval, id, "worker", async () => true),
+		PAST,
 	],
 	"approvals: report": [
 		"invalid_context",
 		(id) => approvals.report(approval, id, "worker", "failed"),
+		PAST,
 	],
-	"approvals: queue": ["invalid_page", (id) => approvals.queue(id)],
+	"approvals: queue": ["invalid_page", (id) => approvals.queue(id), PAST],
 	"approvals: detail": [
 		"invalid_context",
 		(id) => approvals.detail(id, approval),
+		PAST,
 	],
 	"kernel: agents": ["400", (id) => agents(id, "nodes")],
 	"kernel: apps": ["400", (id) => apps(id, "apps")],
@@ -226,9 +245,9 @@ const said = async (ask: (id: string) => unknown, id: string) => {
 		return reason ?? message;
 	}
 };
-for (const [place, [refusal, ask]] of Object.entries(places)) {
+for (const [place, [refusal, ask, next]] of Object.entries(places)) {
 	for (const id of good)
-		assert.notEqual(await said(ask, id), refusal, `${place} takes ${id}`);
+		assert.equal(await said(ask, id), next, `${place} takes ${id}`);
 	for (const id of bad)
 		assert.equal(
 			await said(ask, id),

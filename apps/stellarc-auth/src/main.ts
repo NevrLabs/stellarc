@@ -1,6 +1,6 @@
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
-import { actorRef } from "../../../packages/core-auth/src/identity";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import { authApps } from "./apps";
 import {
 	type Client,
@@ -118,6 +118,7 @@ const NAMED = new Map([
 		},
 	],
 	["hash", { is: /^[0-9a-f]{64}$/, like: "0".repeat(64) }],
+	["org", { is: ORG_ID, like: "a" }],
 ]);
 /** A segment, or nothing when a path may not hold it. */
 function segment(text: string, files: readonly string[]): Segment | undefined {
@@ -539,13 +540,13 @@ export async function stellarcAuthApp(
 			}
 			if (route.caller === "app") {
 				const client = await machine(token);
-				context.actor = actorRef("client", client.clientId);
+				context.actor = `client:${client.clientId}`;
 				return await route.answer({ ...ask, client });
 			}
 			if (request.method !== "GET") sameOrigin(request);
 			if (route.caller === "browser") return await route.answer(ask);
 			const who = await session(request);
-			context.actor = actorRef("user", who.sub);
+			context.actor = `user:${who.sub}`;
 			return await route.answer({ ...ask, who });
 		} catch (error) {
 			if (!(error instanceof Refused)) throw error;
@@ -581,7 +582,7 @@ export async function stellarcAuthApp(
 		const named =
 			client ??
 			apps.registeredClient(request.headers.get("authorization"), form);
-		const subject = actorRef("client", named ?? "unknown");
+		const subject = `client:${named ?? "unknown"}`;
 		await refused.record({
 			actor: client ? subject : "anonymous",
 			kind: "token.deny",

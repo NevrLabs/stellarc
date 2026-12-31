@@ -9,7 +9,9 @@ const KINDS = ["user", "agent", "service", "client", "node", "system"] as const;
 export type ActorKind = (typeof KINDS)[number];
 
 /** How every store writes who did something: `user:<id>`. It is kept, so what
- * could be read back as somebody else is refused. */
+ * could be read back as somebody else is refused. It throws, so it is for writing
+ * down who did something, not for naming whoever is being refused: SQL can have
+ * written any id, and a refusal has to be recorded all the same. */
 export function actorRef(kind: ActorKind, id: string): string {
 	if (!KINDS.includes(kind) || !ID.test(id)) throw new Error("Not an actor");
 	return `${kind}:${id}`;

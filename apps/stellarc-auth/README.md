@@ -1443,7 +1443,7 @@ organizations may use them all (`53200`) and trouble other requests meanwhile: b
 |---|---|
 | `source` | The name you give the provider, `[a-z0-9][a-z0-9_-]{0,63}`. Always the same one: a second run knows by it what the first one did |
 | `ext` | The id that the org or person has there, `[A-Za-z0-9._:\|-]{1,128}`. It is in the answer, so it can't be an email address. `members` names both by it, and both have to be in the file |
-| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. An org's is best `a-z`, `0-9` and `-` only: the Gateway wants that for its shares and for chat scoped to one org. A person's never starts with `agent_`: that is a live agent's |
+| `id` | The id it is to have here, `[A-Za-z0-9_-]{1,64}`, for what another store already keeps under it. Without it a new one is made. Two orgs' should not differ only in case, which is not checked: the server cannot store both once an org's id is its slug there. A person's never starts with `agent_`: that is a live agent's |
 | `link` | The id of an org or a person that is here already. Only memberships are added, and the roles that they need; nothing else about it changes. Never with `id` |
 | `email`, `email_verified`, `name` | As at sign-in and for a role's name. `email_verified` counts when the account is made, and not later |
 | `password` | A hash of this service's own (`scrypt$15$8$3$salt$key`), or Better Auth's (`salt:key`). No other can be checked at a sign-in yet: it is dropped, with `password_dropped`. The warning says what became of the file's value; who has no password here after the run, banned or not, is counted, as `without_password` |
