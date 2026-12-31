@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import type { Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -11,10 +12,10 @@ import type { Push } from "../../../packages/agents/src/protocol";
  * pushed sha. A push adds its entry at the end, so the node notes the size of each
  * reflog before the harness spawns and, at finish, attributes what is behind it.
  * The size tells apart pushes in the same clock second as the run start (e.g. a
- * fast retry). The time of an entry tells what is old when the file was replaced
- * or cut meanwhile. A clone or fetch the harness did mid-run writes different
- * reflog messages and is not counted. No GitHub API at this stage
- * (the Kaneo-parity GitHub linkage owns that). */
+ * fast retry). If the file is another one by then, or was cut, all of it is read,
+ * and the time of an entry tells what is old. A clone or fetch the harness did
+ * mid-run writes different reflog messages and is not counted. No GitHub API at
+ * this stage (the Kaneo-parity GitHub linkage owns that). */
 
 const execFileAsync = promisify(execFile);
 
@@ -26,13 +27,22 @@ const run = async (
 	args: ReadonlyArray<string>,
 	signal: AbortSignal,
 ) => {
-	const { stdout } = await execFileAsync(command, [...args], {
+	const running = execFileAsync(command, [...args], {
 		cwd: repo,
 		// For the memory. More than that is unknown, like all that fails here.
 		maxBuffer: 256 * 1024 * 1024,
 		signal,
 		killSignal: "SIGKILL",
 	});
+	// A child that git left behind may keep them open.
+	const close = () => {
+		running.child.stdout?.destroy();
+		running.child.stderr?.destroy();
+	};
+	signal.addEventListener("abort", close);
+	const { stdout } = await running.finally(() =>
+		signal.removeEventListener("abort", close),
+	);
 	return stdout.split("\n").filter((l) => l.length > 0);
 };
 /** Only in the repo's own `.git`: never in the one around a broken repo. */
@@ -104,7 +114,8 @@ async function readRepos<T>(
  * yet. */
 export type PushBaseline = Awaited<ReturnType<typeof snapshotPushState>>;
 
-/** Note each remote-tracking ref's reflog size BEFORE the harness spawns. */
+/** Note each remote-tracking ref's reflog, not its content, BEFORE the harness
+ * spawns. */
 export const snapshotPushState = (
 	workdir: string,
 	signal: AbortSignal,
@@ -127,19 +138,26 @@ export async function collectPushes(
 		const before = baseline.get(repo);
 		if (before === null) return out;
 		const remotes = await listRemotes(repo, signal);
-		for (const [ref, { file, size }] of await reflogs(repo, signal)) {
+		for (const [ref, now] of await reflogs(repo, signal)) {
 			const url = remotes.get(ref.split("/")[2] ?? "");
-			const noted = before?.get(ref)?.size ?? 0;
-			if (!url || size === noted) continue;
-			// `git gc` cuts old entries at the front. If the file has its old size again
-			// since, or more, this misses pushes.
-			const from = size < noted ? 0 : noted;
-			const args = ["-c", `+${from + 1}`, file];
+			const was = before?.get(ref);
+			// A push keeps the file. `git gc` writes a new one, and so does a ref that
+			// is made again. The number alone may be used again.
+			const same =
+				was &&
+				was.ino === now.ino &&
+				was.birthtimeMs === now.birthtimeMs &&
+				was.size <= now.size;
+			const from = same ? was.size : 0;
+			if (!url || now.size === from) continue;
+			// Without the size nobody knows if one of the first second is old.
+			const first = was?.ino && !same ? since + 1 : since;
+			const args = ["-c", `+${from + 1}`, now.file];
 			let old = 0;
 			for (const line of await run("tail", repo, args, signal)) {
 				const parsed = parseReflogLine(line);
 				if (!parsed || parsed.message !== PUSH_MARKER) continue;
-				if (parsed.atSec < since) {
+				if (parsed.atSec < first) {
 					old++;
 					continue;
 				}
@@ -195,18 +213,19 @@ async function listRemotes(
 	return out;
 }
 
-/** The remote-tracking refs of one repo (none before the first push), with the size
- * of their reflogs. Git says where those are: it may be a worktree. */
+/** The remote-tracking refs of one repo (none before the first push), with what tells
+ * their reflogs apart. Git says where those are: it may be a worktree. */
 async function reflogs(repo: string, signal: AbortSignal) {
 	const format = "--format=%(refname)";
 	const refs = await git(repo, signal, "for-each-ref", "refs/remotes/", format);
 	const [logs] = await git(repo, signal, "rev-parse", "--git-path", "logs");
-	const sizes = refs.map(async (ref) => {
+	const files = refs.map(async (ref) => {
 		const file = resolve(repo, logs, ref);
 		// Not there e.g. for a clone before the first push.
 		const found = await look(file, "ENOENT");
 		if (found && !found.isFile()) throw new Error(`${file} is not a file`);
-		return [ref, { file, size: found?.size ?? 0 }] as const;
+		const { size = 0, ino, birthtimeMs } = found ?? ({} as Partial<Stats>);
+		return [ref, { file, size, ino, birthtimeMs }] as const;
 	});
-	return new Map(await Promise.all(sizes));
+	return new Map(await Promise.all(files));
 }

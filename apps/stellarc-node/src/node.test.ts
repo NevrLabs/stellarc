@@ -19,6 +19,7 @@ import {
 	PlaneError,
 	runNode,
 } from "./main";
+import { collectPushes, snapshotPushState } from "./pushes";
 import { type RunHooks, runTask, TranscriptFolder } from "./runner";
 
 /**
@@ -405,6 +406,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	let refuse: number[] = [];
 	/** How long a report is on its way. */
 	let delay = 0;
+	/** How long the answer to a start takes. */
+	let starting = 0;
 	/** The answers to the next heartbeats; then they get the usual one. */
 	let beats: Array<() => Response | Promise<Response>> = [];
 	const failing = () => new Response("no", { status: 500 });
@@ -436,6 +439,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 						return Response.json({ ok: true });
 					}
 					case "tasks/t1/start":
+						await Bun.sleep(starting);
+						return Response.json({ ok: true });
 					case "tasks/t1/items":
 						return Response.json({ ok: true });
 					case "tasks/t1/heartbeat": {
@@ -977,6 +982,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 				leaseMs = 15_000,
 				cancelled = false,
 				answers = [] as typeof beats,
+				startMs = 0,
 				path = process.env.PATH,
 				preload = "",
 			} = {},
@@ -985,6 +991,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			refuse = [];
 			heartbeatCancelled = cancelled;
 			beats = [...answers];
+			starting = startMs;
 			const cfg = {
 				...(await config({
 					fake: {
@@ -1044,6 +1051,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			claimQueue.length = 0;
 			heartbeatCancelled = false;
 			beats = [];
+			starting = 0;
 			// Not to its end: a child that git left behind may still have it open.
 			const log = await Promise.race([
 				new Response(node.stdout).text(),
@@ -1196,7 +1204,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		test("after `git gc` cut a reflog, its new push is reported", async () => {
 			const { reports, log, head } = await run(
 				`${EMPTY}\n${OLD}\n${OLD}\n${OLD}`,
-				`tail -n 1 ${LOG} > .git/kept; mv .git/kept ${LOG}\n${PUSH}`,
+				// In a new file, one in the first second of the run would count as old.
+				`tail -n 1 ${LOG} > .git/kept; mv .git/kept ${LOG}; sleep 1.1\n${PUSH}`,
 			);
 			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
 			expect(reports[0].pushes).toHaveLength(1);
@@ -1223,45 +1232,162 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			Response.json({ cancelled: false, permission: "denied" });
 		const slowly = () =>
 			Bun.sleep(1900).then(() => Response.json({ cancelled: false }));
-		for (const [what, leaseMs, answers, seconds, within] of [
-			["was not renewed", 12_000, Array(9).fill(failing), 8.5, 12_000],
+		for (const [what, leaseMs, answers, startMs, within] of [
+			["was not renewed", 12_000, Array(9).fill(failing), 8500, 12_400],
 			[
 				"ended by a cancel",
 				12_000,
 				[failing, ...Array(9).fill(cancel)],
-				8.5,
-				11_800,
+				8500,
+				12_400,
 			],
-			["ended by a denial", 12_000, Array(9).fill(deny), 8.5, 12_000],
+			["ended by a denial", 12_000, Array(9).fill(deny), 8500, 12_400],
 			// It counts from when the heartbeat was sent, after two seconds.
 			[
 				"was renewed by a slow answer",
 				6000,
 				[slowly, ...Array(9).fill(failing)],
-				7,
+				7000,
 				8600,
 			],
 		] as const)
 			test(`a lease that ${what} leaves the read less time`, async () => {
-				const { reports, took, log } = await run(
-					":",
-					`${REPO}\n${STUCK}\nsleep ${seconds}`,
-					{ leaseMs, answers: [...answers] },
-				);
+				const { reports, took, log } = await run(":", `${REPO}\n${STUCK}`, {
+					leaseMs,
+					answers: [...answers],
+					startMs,
+				});
 				expect(reports[0].pushes).toBeUndefined();
 				expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
 				expect(took).toBeLessThan(within);
 			}, 30_000);
 
 		test("without a lease nothing is read, and the log says so", async () => {
-			const { reports, log } = await run(REPO, `sleep 3.2\n${PUSH}`, {
+			const { reports, log } = await run(REPO, PUSH, {
 				leaseMs: 3000,
 				answers: Array(9).fill(failing),
+				startMs: 3200,
 			});
 			expect(reports[0].outcome).toBe("completed");
 			expect(reports[0].pushes).toBeUndefined();
 			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
 		}, 30_000);
+
+		test("a start that the plane took renews the lease", async () => {
+			const { reports, head } = await run(REPO, `${PUSH}\nsleep 6`, {
+				leaseMs: 6000,
+				// None before the start is taken, and the first after it is late.
+				answers: Array(9).fill(() => new Promise<Response>(() => {})),
+			});
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+		}, 30_000);
+
+		describe("which entries of a reflog are new", () => {
+			const SINCE = 2_000_000_000;
+			/** An entry so many seconds after the run began. */
+			const at = (seconds: number, message = "update by push") =>
+				`(export GIT_COMMITTER_DATE="${SINCE + seconds} +0000"
+				git commit -q --allow-empty -m x
+				git update-ref --create-reflog -m "${message}" refs/remotes/origin/main HEAD)`;
+			const LONG = "x".repeat(300);
+			for (const [what, before, during, found, old, other] of [
+				["the same file, in the first second", at(0), at(0), [0], 0],
+				["a ref that was not there", ":", at(0), [0], 0],
+				[
+					"a ref that had no reflog",
+					`${at(0)}; rm ${LOG}`,
+					`${at(0)}; ${at(1)}`,
+					[0, 1],
+					0,
+				],
+				[
+					"another repository, with an old push in the first second",
+					`${at(-9)}; ${at(-9)}; mkdir .m; (cd .m; ${EMPTY}; ${at(-5, LONG)}; ${at(0)})`,
+					"rm -rf .git; mv .m/.git .git",
+					[],
+					1,
+				],
+				[
+					"a ref that was made again and has a longer reflog",
+					at(-9, LONG.slice(200)),
+					`git update-ref -d refs/remotes/origin/main; ${at(5)}; ${at(5)}`,
+					[5, 5],
+					0,
+				],
+				[
+					"another file of the same size",
+					at(-9),
+					`rm ${LOG}; ${at(5)}`,
+					[5],
+					0,
+				],
+				[
+					"`git gc` that writes the file anew, and it grows",
+					`${at(-9)}; ${at(-8)}`,
+					`git gc -q; ${at(5)}`,
+					[5],
+					2,
+				],
+				[
+					"a file that was cut",
+					`${at(-9)}; ${at(-9)}; ${at(-9)}`,
+					`: > ${LOG}; ${at(0)}; ${at(5)}`,
+					[5],
+					1,
+				],
+				// These two change what was noted: a number is used again now and then.
+				["a file with another number", at(-9), at(0), [], 2, "ino"],
+				["one with the same number again", at(-9), at(0), [], 2, "birthtimeMs"],
+			] as [string, string, string, number[], number, string?][])
+				test(what, async () => {
+					const dir = await workRoot();
+					const sh = async (script: string) =>
+						expect(
+							await Bun.spawn(["sh", "-ec", script], { cwd: dir }).exited,
+						).toBe(0);
+					const log: string[] = [];
+					const signal = AbortSignal.timeout(20_000);
+					const say = (m: string) => log.push(m);
+					await sh(`${EMPTY}\n${before}`);
+					const baseline = await snapshotPushState(dir, signal, say);
+					for (const noted of baseline?.get(dir)?.values() ?? [])
+						if (other) Object.assign(noted, { [other]: 1 });
+					await sh(during);
+					const pushes = await collectPushes(dir, baseline, SINCE, signal, say);
+					expect(
+						pushes.map((p) => Date.parse(p.pushedAt) / 1000 - SINCE),
+					).toEqual(found);
+					expect(log.join("\n").match(/not reported: (\d+)/)?.[1] ?? "0").toBe(
+						`${old}`,
+					);
+				}, 30_000);
+		});
+
+		test("the output of a child that git leaves behind is closed at the deadline", async () => {
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "git"),
+				`#!/bin/sh
+				trap "" PIPE; cd ${bin}
+				(while [ ! -e go ]; do sleep 0.1; done
+				echo x || touch stdout; echo x >&2 || touch stderr; touch done) &`,
+			);
+			await chmod(join(bin, "git"), 0o755);
+			await mkdir(join(bin, ".git"));
+			const path = process.env.PATH;
+			process.env.PATH = `${bin}:${path}`;
+			try {
+				await snapshotPushState(bin, AbortSignal.timeout(500), () => {});
+			} finally {
+				process.env.PATH = path;
+			}
+			await Bun.sleep(300);
+			await writeFile(join(bin, "go"), "");
+			while (!existsSync(join(bin, "done"))) await Bun.sleep(50);
+			expect(existsSync(join(bin, "stdout"))).toBe(true);
+			expect(existsSync(join(bin, "stderr"))).toBe(true);
+		}, 20_000);
 
 		test("a reflog that grows a lot is read", async () => {
 			const { reports, head } = await run(

@@ -153,7 +153,8 @@ export async function executeClaimed(
 	let workspaceError: unknown;
 	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
 	/** When the last renewal was sent that the plane took: the lease lasts at least
-	 * its whole time from then. It starts with the claim. */
+	 * its whole time from then. It starts with the claim. Not a monotonic clock:
+	 * that stands still while a laptop sleeps, and a lost lease would look alive. */
 	let renewed = Date.now();
 	const heartbeat = async (waiting: boolean) => {
 		const sent = Date.now();
@@ -215,8 +216,8 @@ export async function executeClaimed(
 			workspaceError = error;
 		}
 	// The git folder may never answer. It gets a third of a lease, but not more than
-	// is left of this one, less a twelfth for the report: after a cancel the plane
-	// waits for that only until the lease would have ended.
+	// is left of this one, less a twelfth as a reserve for the report: after a cancel
+	// the plane waits for that only until the lease would have ended.
 	const deadline = () => {
 		const left = renewed + (task.leaseMs * 11) / 12 - Date.now();
 		return AbortSignal.timeout(Math.max(0, Math.min(heartbeatMs, left)));
@@ -229,9 +230,11 @@ export async function executeClaimed(
 		harness && !workspaceError
 			? await snapshotPushState(workdir, deadline(), log)
 			: null;
-	// Those still on their way may say that the task is lost, with everything just
+	// Those on their way now may say that the task is lost, with everything just
 	// ready. They may hang as well, so the next ones keep the lease meanwhile. If
-	// none did for a whole lease, another attempt may have the task.
+	// none did for a whole lease, another attempt may have the task. This only saves
+	// work: the plane decides when it answers the start, before the agent is told
+	// anything.
 	await beating;
 	if (Date.now() - renewed >= task.leaseMs) gone.abort(lost);
 	clearInterval(beat);
@@ -260,11 +263,13 @@ export async function executeClaimed(
 			heartbeatMs,
 			log,
 			onStart: async (nativeSessionId, contextReceipt) => {
+				const sent = Date.now();
 				await plane.call(`tasks/${task.id}/start`, {
 					...base,
 					nativeSessionId,
 					contextReceipt,
 				});
+				renewed = Math.max(renewed, sent);
 			},
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
