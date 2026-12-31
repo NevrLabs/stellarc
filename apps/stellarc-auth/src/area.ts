@@ -15,6 +15,17 @@ import type { passwordTries } from "./signin-throttle";
  * statements that keep the rows and end what must stay ended. */
 export type Restore = "keep" | "clear" | { sql: string };
 
+/** Work that is done again and again, by one process at a time (`jobs.ts`). */
+export type Job = {
+	/** Seconds from one start to the next, a minute at least. After a failure it is the
+	 * next minute. */
+	every: number;
+	/** One piece of it, in a transaction of its own: `most` rows at most. How many there
+	 * were. After as many as `most` it is asked again at once, so what it did must not come
+	 * back. */
+	run: (sql: Sql, most: number) => Effect.Effect<number, unknown>;
+};
+
 /** One area of the issuer: its tables and its routes, in one module.
  * `areas.ts` lists them all; nothing else knows which ones exist. */
 export type Area = {
@@ -34,6 +45,13 @@ export type Area = {
 	 * organization it belongs to. A kind is never renamed or reused. A row of a
 	 * kind that no area names is written all the same; a check refuses it. */
 	events?: Record<string, { says: string; to?: "org" | "platform" }>;
+	/** What happens to rows whose time is over. The columns that say until when: a row goes
+	 * a day after the last of them is over. Or `keep`, with the reason
+	 * beside it. One table or more, not only its own. A column named like an expiry that is
+	 * not said here refuses the start. */
+	expires?: Record<string, readonly [string, ...string[]] | "keep">;
+	/** Its other work of that kind, by a name that no other job has. The name is logged. */
+	jobs?: Record<string, Job>;
 	routes?: (server: Server) => readonly Route[];
 };
 

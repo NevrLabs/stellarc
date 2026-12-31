@@ -31,6 +31,20 @@ export const area: Area = {
 		// A used one stays used until it expires.
 		'"oauthClientAssertion"': "keep",
 	},
+	// `sessions.ts` says it for the sessions and the tokens.
+	expires: {
+		// When a ban ends.
+		'"user"': "keep",
+		// Of another provider's tokens, not of the account.
+		account: "keep",
+		// The library deletes them itself, whenever it looks for one.
+		verification: "keep",
+		// The next one of its org deletes them (`invitations.ts`), so there are few. What came
+		// of one is in the audit trail.
+		invitation: "keep",
+		// Nothing makes one: no app signs in with a key of its own.
+		'"oauthClientAssertion"': "keep",
+	},
 	grants: {
 		session: "SELECT, INSERT, UPDATE, DELETE",
 		verification: "SELECT, INSERT, UPDATE, DELETE",

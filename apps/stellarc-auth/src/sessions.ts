@@ -41,6 +41,18 @@ export const area: Area = {
 	// The table is Better Auth's (`issuer.ts`), and `app-sessions.ts` declares
 	// `session.end`.
 	restore: {},
+	// The tokens first: a session that goes writes in those that name it.
+	expires: {
+		'"oauthAccessToken"': ["expiresAt"],
+		// One that was renewed and is not over yet stays: it shows that somebody uses a copy.
+		// ponytail: it goes even while an access row of its own is not yet due (they go with it,
+		// by the cascade); 07-5 adds that guard with the linked-row case, before any refresh
+		// token is issued.
+		'"oauthRefreshToken"': ["expiresAt", "rotationReplayExpiresAt"],
+		// Its app sessions and the ids of used tokens go with it, so such an id is there for
+		// as long as the session that it could open.
+		session: ["expiresAt"],
+	},
 	// No route says in `about` which person: whoever is refused must not write what
 	// they typed in a path into the trail.
 	routes({ sql }) {
