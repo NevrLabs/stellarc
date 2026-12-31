@@ -1,5 +1,6 @@
 import type { BetterAuthPlugin } from "better-auth/types";
 import { Pool } from "pg";
+import { ORG_ID } from "../../../packages/core-auth/src/identity";
 import { authApps } from "./apps";
 import {
 	type Client,
@@ -117,6 +118,7 @@ const NAMED = new Map([
 		},
 	],
 	["hash", { is: /^[0-9a-f]{64}$/, like: "0".repeat(64) }],
+	["org", { is: ORG_ID, like: "a" }],
 ]);
 /** A segment, or nothing when a path may not hold it. */
 function segment(text: string, files: readonly string[]): Segment | undefined {

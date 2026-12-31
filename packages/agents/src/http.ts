@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import type { Sql } from "postgres";
+import { ORG_ID } from "../../core-auth/src/identity";
 import {
 	type AgentsError,
 	BadRequest,
@@ -67,7 +68,7 @@ const json = (status: number, body: unknown) =>
 		},
 	});
 
-export const ORG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+export const ORG = ORG_ID;
 
 export interface AgentsHttp {
 	readonly matches: (request: Request) => boolean;

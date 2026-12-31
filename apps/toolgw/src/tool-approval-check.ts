@@ -277,6 +277,22 @@ try {
 			assert.ok(!JSON.stringify(audited).includes(args.text));
 		},
 	);
+	await attempt("an-org-that-differs-in-case-is-another", async () => {
+		const { id } = await enqueue();
+		assert.deepEqual((await approvals.queue("Alpha", { all: true })).rows, []);
+		await rejects(approvals.detail("Alpha", id), "not_found");
+		await rejects(approvals.systemCancel(id, "Alpha"), "not_found");
+		await rejects(
+			approvals.decide(id, "Alpha", human, "accept", "browser"),
+			"human_required",
+		);
+		await rejects(
+			approvals.claim(id, "Alpha", "worker", async () => true),
+			"not_found",
+		);
+		assert.equal((await row(id)).state, "pending");
+		await approvals.systemCancel(id, "alpha");
+	});
 	await attempt("enqueue-bounds-payload-projection-ttl-context", async () => {
 		const good = await enqueue();
 		await rejects(

@@ -27,8 +27,9 @@ import { settings } from "./settings";
 import { signInEmail } from "./sign-in";
 import { forgetTries } from "./signin-throttle";
 
-/** What every store that files something under an org's id accepts. Every org that
- * is made from now on has such an id, but for one that an import gives its old id. */
+/** Narrower than `ORG`: two of these never differ only in case, which the server cannot
+ * store as two orgs once an org's id is its slug there. Every org that is made from now
+ * on has such an id, but for one that an import gives its old id. */
 const NEW_ORG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 type Database = { origin: string; database: Pool };
 /** The issuer for the owner's commands: it makes keys and hashes, and no token.
