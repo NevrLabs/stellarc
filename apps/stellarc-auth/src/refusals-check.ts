@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { replaceClient } from "./apps";
 import {
 	aliceRole,
 	as,
@@ -20,11 +21,13 @@ import {
 	json,
 	live,
 	lockWaiters,
+	machine,
 	migrate,
 	migrateTo,
 	minuteLater,
 	origin,
 	owner,
+	ownerSql,
 	provision,
 	rootPassword,
 	rows,
@@ -37,6 +40,7 @@ import {
 	why,
 	withGateway,
 } from "./check-harness";
+import { transaction } from "./db";
 import { steps } from "./migrations";
 import { type Refusal, refusals } from "./refusals";
 
@@ -106,7 +110,7 @@ await check(async () => {
 	});
 
 	const { bootstrap } = await seed();
-	const { gateway, gatewayToken } = await withGateway();
+	const { gateway, gatewayToken, consoleApp } = await withGateway();
 	const oauth_query = (await authorize(gateway, "")).target.search.slice(1);
 	const { password: hasher } = await bootstrap.auth.$context;
 	const hash = await hasher.hash(rootPassword);
@@ -808,6 +812,51 @@ await check(async () => {
 		for (const [name, value] of theirs.headers)
 			if (!["cache-control", "referrer-policy"].includes(name))
 				assert.equal(answered.get(name), value, name);
+	});
+
+	await scenario("ids-that-sql-wrote-are-recorded-as-they-are", async () => {
+		const odd = { ...consoleApp, client_id: "odd.client" };
+		const [{ clientSecret: secretHash }] = await owner`
+			SELECT "clientSecret" FROM "oauthClient" WHERE "clientId"=${consoleApp.client_id}`;
+		await transaction(
+			ownerSql,
+			replaceClient(ownerSql, "console", consoleApp.client_id, {
+				clientId: odd.client_id,
+				secretHash,
+			}),
+		);
+		await live().apps.readClientSecrets();
+		const theirs = await machine(odd);
+		await person("o.dd");
+		const session = await cookie("o.dd");
+		const seen: unknown[] = [];
+		for (const ask of [
+			() => decision(theirs, "not a token", "acme"),
+			() =>
+				call("POST", "/api/auth/oauth2/token", {
+					headers: {
+						...FORM,
+						authorization: basic({ ...odd, client_secret: "x".repeat(20) }),
+					},
+					body: form({ grant_type: "client_credentials" }),
+				}),
+			() => provision({}, as({ cookie: session })),
+		]) {
+			const from = await fresh();
+			const { status } = await ask();
+			for (const { actor, subject, detail } of await after(from))
+				seen.push([status, actor, subject, detail.reason]);
+		}
+		assert.deepEqual(seen, [
+			[
+				401,
+				"client:odd.client",
+				"/v1/decisions/authorization",
+				"invalid_token",
+			],
+			[401, "anonymous", "client:odd.client", "invalid_client"],
+			[403, "user:o.dd", "/v1/apps", "platform_owner_required"],
+		]);
 	});
 
 	await scenario("the-second-waits-for-the-first-to-be-written", async () => {

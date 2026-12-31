@@ -626,21 +626,20 @@ Each item ends with what it blocks or gates.
   **Exception ended** is a third outcome, reached only when the direct `/mcp`
   route passes through the kernel's transit. **Blocks the end of the Gateway
   exception.**
-- **Org ids differ between stores.** The kernel's operator routes (Agents and
-  the App registry) accept `[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}`
-  ([http.ts][agents-http]); its foundation `/shape` contract accepts any
-  nonempty string of at most 128 characters ([api.ts][contracts-api]); its
-  registry is keyed by `organization.id`. The issuer accepts
-  `[A-Za-z0-9_-]{1,64}`; the Gateway's share configuration and org-scoped Chat
-  path accept `[a-z0-9-]{1,64}`. Built: the issuer makes orgs, under ids that all of these
-  accept (32 lowercase hex digits; for a new platform org `[a-z0-9][a-z0-9-]{0,63}`). An org
-  from before that keeps its id. The kernel's
-  foundation read (step 8) compares the issuer's org id with the kernel's as is,
-  and refuses an id the issuer cannot hold without asking it. That is a
-  convention, not proof that both name the same organization: nothing creates one
-  from the other, and foundation rows are keyed by a plain `org` text. The
-  operator routes and the Gateway still follow their own rules. **Blocks the activation
-  check and the rest of step 8.**
+- **Nothing proves that an org is the same one in two stores.** There is one rule for an
+  org id, the issuer's: `[A-Za-z0-9_-]{1,64}`, matched whole and compared byte for byte
+  ([identity.ts][core-auth-identity]). The issuer, the Gateway (its org-scoped Chat path,
+  shares, tools and approvals) and the kernel's operator routes (Agents, [http.ts][agents-http],
+  and the App registry; both took 128 characters before) all use it. The kernel's foundation
+  `/shape` contract still accepts any nonempty string of at most 128 characters
+  ([api.ts][contracts-api]), but the read (step 8) refuses an id the issuer cannot hold
+  without asking it, and compares the rest as is. That is a convention, not proof that
+  both name the same organization: nothing creates one from the other, and the kernel's
+  rows are keyed by a plain `org` text. A **new** org still gets an id without capitals
+  (32 lowercase hex digits; for a new platform org `[a-z0-9][a-z0-9-]{0,63}`; an import may
+  bring an old one): the kernel's `organization` table has one row per slug whatever its
+  case, so of two ids that differ only in case the second could not be stored there with
+  its id as its slug. **Blocks the activation check and the rest of step 8.**
 - **What a persistent deployment needs first.** The Gateway's owner migration
   adds the `origin` column; its 2 s lock timeout bounds taking the lock only,
   so run it in a quiet window. The issuer proves at every start that its
@@ -957,6 +956,7 @@ claim; whether it is closed is the reviewer's to judge.
 [auth-migrate]: ../../apps/stellarc-auth/src/migrate.ts
 [auth-readme]: ../../apps/stellarc-auth/README.md
 [issuer-binding]: ../../packages/core-auth/src/issuer-binding.ts
+[core-auth-identity]: ../../packages/core-auth/src/identity.ts
 [issuer-tokens]: ../../packages/core-auth/src/issuer-tokens.ts
 [gateway-main]: ../../apps/stellarc-gateway/src/main.ts
 [gateway-readme]: ../../apps/stellarc-gateway/README.md

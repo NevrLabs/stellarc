@@ -1545,6 +1545,44 @@ try {
 		"",
 	);
 
+	await check("one-person-in-two-orgs-that-differ-in-case", async () => {
+		await create(bootstrap, "user", {
+			id: "cass",
+			name: "Cass",
+			email: "cass@identity.invalid",
+			emailVerified: true,
+			createdAt: now,
+			updatedAt: now,
+		});
+		const rights = { Abc_1: "llm:stream", abc_1: "mcp:status" };
+		for (const [id, right] of Object.entries(rights)) {
+			await create(bootstrap, "organization", {
+				id,
+				name: id,
+				slug: `slug-of-${right.replace(":", "-")}`,
+				createdAt: now,
+			});
+			await create(bootstrap, "member", {
+				organizationId: id,
+				userId: "cass",
+				role: "engineer",
+				createdAt: now,
+			});
+			await setCeiling(id, { permissions: [`gateway:${right}`] });
+			await setRole(id, "engineer", [`gateway:${right}`]);
+		}
+		const bearer = await userToken(gateway, "cass");
+		const auth = gw.stellarcAuth;
+		assert.ok(auth);
+		// Twice each, so the second answers are the ones that were kept.
+		const asked = issuerCalls.decision;
+		for (const org of ["Abc_1", "abc_1", "Abc_1", "abc_1"] as const) {
+			const { org: decided, permissions } = await auth.admit(bearer, org);
+			assert.deepEqual([decided, permissions], [org, [rights[org]]]);
+		}
+		assert.equal(issuerCalls.decision, asked + 2, "each asked for once");
+	});
+
 	await check(
 		"outage-503-no-stale-cache-static-credential-works",
 		async () => {
