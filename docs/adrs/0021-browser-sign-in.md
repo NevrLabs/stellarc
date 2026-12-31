@@ -350,8 +350,9 @@ flowchart LR
   cookie, so choosing another server opens that address. **Blocks nothing.**
 - **Where the server runs**, and what serves the web app beside it. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
-- **Before Stellarc Auth is deployed:** expired sessions and used token ids are never
-  deleted. **Blocks deployment.** Its runtime role has exactly the rights it needs
+- **Before Stellarc Auth is deployed:** nothing here any more. Expired sessions are deleted a
+  day after their end, and the used token ids with them
+  ([README](../../apps/stellarc-auth/README.md), *Jobs*). Its runtime role has exactly the rights it needs
   since the migration and every startup compare them, column by column
   ([README](../../apps/stellarc-auth/README.md), *Rights*).
 - **ADR 0018's gates for persistent data** stay: the issuer pin, one org identity, a

@@ -8,6 +8,9 @@ import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import signIns from "../migrations/audit-sign-ins.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
+import expiryIndexes from "../migrations/expiry-indexes.sql" with {
+	type: "text",
+};
 import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
 import instanceSeal from "../migrations/instance-seal.sql" with {
@@ -75,6 +78,8 @@ export const steps: readonly Step[] = [
 	// An older build answers an app that is off: it looks at the client's row for new
 	// tokens only, and not for one that the app already has.
 	{ id: "apps-off", old_code_ok: false, sql: appsOff },
+	// An older build deletes nothing by them, and compares the rights with this one's.
+	{ id: "expiry-indexes", old_code_ok: true, sql: expiryIndexes },
 ];
 
 const checksum = (step: Step) =>
