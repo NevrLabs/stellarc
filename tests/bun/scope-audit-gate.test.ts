@@ -367,8 +367,6 @@ describe("NEVR-603 engine rules", () => {
 				true,
 			);
 		}
-		// The registries are empty today — the contract test exists so the
-		// FIRST registration already has to carry behaviour with it.
 	});
 
 	test("R13: request schemas must not declare server-derived actor/timestamp fields (line b)", () => {

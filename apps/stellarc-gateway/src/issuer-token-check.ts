@@ -2668,6 +2668,7 @@ try {
 					[401, "client_credentials_token_required"],
 					[401, "a_reason_no_gateway_knows"],
 					[403, "a_reason_no_gateway_knows"],
+					[403, "app_off"],
 					[400, "invalid_org"],
 				] as const) {
 					// Each refusal for good is an issuer failure, and three in
@@ -5757,9 +5758,13 @@ try {
 				// Without an issuer the same request is refused.
 				const closed = Effect.runSync(Authz.pipe(Effect.provide(AuthzLive)));
 				assert.equal(
-					closed.authorize("initech", {
-						authorization: ivy,
-					}),
+					closed.authorize(
+						"initech",
+						{
+							authorization: ivy,
+						},
+						"shape:read",
+					),
 					"forbidden",
 				);
 			} finally {
@@ -6217,11 +6222,14 @@ try {
 				// Nor is it kept: the key is remembered as signed out only briefly.
 				const quitting = await as("bea");
 				await quitting.signIn();
-				const mine = browserSide.held({
-					host: "kernel.test",
-					"sec-fetch-site": "same-origin",
-					cookie: quitting.cookie,
-				});
+				const mine = browserSide.held(
+					{
+						host: "kernel.test",
+						"sec-fetch-site": "same-origin",
+						cookie: quitting.cookie,
+					},
+					false,
+				);
 				assert.ok(mine && typeof mine === "object");
 				const slow = Promise.withResolvers<void>();
 				answerGate = slow.promise;
@@ -6307,11 +6315,14 @@ try {
 
 				// Nothing of a sign-in, a session or its key in any trace or log.
 				const secrets = [mixed.jar.get("__Host-stellarc") ?? ""];
-				const held = browserSide.held({
-					host: "kernel.test",
-					"sec-fetch-site": "same-origin",
-					cookie: mixed.cookie,
-				});
+				const held = browserSide.held(
+					{
+						host: "kernel.test",
+						"sec-fetch-site": "same-origin",
+						cookie: mixed.cookie,
+					},
+					false,
+				);
 				assert.ok(held && typeof held === "object");
 				secrets.push(held.key);
 

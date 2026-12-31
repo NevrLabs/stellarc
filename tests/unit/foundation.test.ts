@@ -39,10 +39,10 @@ test("T17 configuration refuses missing database and invalid ports; Authz defaul
 	]);
 	expect(config.port).toBe(4321);
 	const authz = await Effect.runPromise(Authz.pipe(Effect.provide(AuthzLive)));
-	expect(authz.authorize("org", {})).toBe("unauthenticated");
-	expect(authz.authorize("org", { authorization: "Bearer org" })).toBe(
-		"forbidden",
-	);
+	expect(authz.authorize("org", {}, "shape:read")).toBe("unauthenticated");
+	expect(
+		authz.authorize("org", { authorization: "Bearer org" }, "tickets:write"),
+	).toBe("forbidden");
 });
 
 import { safeTxid } from "../../packages/domain/src/index";

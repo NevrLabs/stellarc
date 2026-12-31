@@ -77,7 +77,15 @@ async function plane(leaseMs = 60_000) {
 			body: (await res.json().catch(() => null)) as any,
 		};
 	};
-	return { db, url, op, store: agents.store };
+	/** The operator answers the request that is open now. */
+	const decide = async (id: string, decision: "grant" | "deny") => {
+		const { permissionRequestId } = (await op("GET", `tasks/${id}`)).body.task;
+		return op("POST", `tasks/${id}/permission`, {
+			requestId: permissionRequestId,
+			decision,
+		});
+	};
+	return { db, url, op, decide, store: agents.store };
 }
 
 async function workRoot() {
@@ -1175,10 +1183,7 @@ test("P2 non-allowlisted request parks in needs_permission: approval item with r
 	// Parked tasks are excluded from claims.
 	expect(await client.call("claim", { waitMs: 0 })).toBeNull();
 	// Deny: fails exactly once with agent_error.permission_denied.
-	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "deny" }))
-			.status,
-	).toBe(200);
+	expect((await p.decide(t.body.id, "deny")).status).toBe(200);
 	const f = await running;
 	expect(f.outcome).toBe("completed"); // the harness ran to its rejected end_turn
 	const after = await p.op("GET", `tasks/${t.body.id}`);
@@ -1202,10 +1207,7 @@ test("P2 non-allowlisted request parks in needs_permission: approval item with r
 	expect(deniedBody.decidedAt).toBeTruthy();
 	expect(deniedBody.decidedBy).toBe("operator");
 	// Second decision attempt conflicts.
-	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "grant" }))
-			.status,
-	).toBe(409);
+	expect((await p.decide(t.body.id, "grant")).status).toBe(409);
 	// Events: requested (node actor) + denied (operator actor) on the org log.
 	const events = await p.db.sql<
 		{ plugin_type: string; actor: string; payload: unknown }[]
@@ -1249,10 +1251,7 @@ test("P3 grant resumes the same attempt and native session", async () => {
 			? true
 			: undefined,
 	);
-	expect(
-		(await p.op("POST", `tasks/${t.body.id}/permission`, { decision: "grant" }))
-			.status,
-	).toBe(200);
+	expect((await p.decide(t.body.id, "grant")).status).toBe(200);
 	const f = await running;
 	expect(f.outcome).toBe("completed");
 	const after = await p.op("GET", `tasks/${t.body.id}`);
@@ -1378,13 +1377,7 @@ test("P6 one grant approves exactly one request (NEVR-201 defect 1): the second 
 			? true
 			: undefined,
 	);
-	expect(
-		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
-		).status,
-	).toBe(200);
+	expect((await p.decide(t.body.id, "grant")).status).toBe(200);
 	// The second request must park AGAIN — the grant must not leak. NOTE: a
 	// grant keeps status=needs_permission until the node's heartbeat delivers
 	// it, so status alone cannot distinguish park #1 from park #2 — the
@@ -1427,13 +1420,7 @@ test("P6 one grant approves exactly one request (NEVR-201 defect 1): the second 
 	).toEqual(["pending", "granted", "pending"]);
 	expect(mid.body.task.status).toBe("needs_permission");
 	// Grant the second too; the run completes with BOTH tools allowed.
-	expect(
-		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
-		).status,
-	).toBe(200);
+	expect((await p.decide(t.body.id, "grant")).status).toBe(200);
 	const f = await running;
 	expect(f.outcome).toBe("completed");
 	const after = await p.op("GET", `tasks/${t.body.id}`);
@@ -1512,13 +1499,7 @@ test("P7 operator cancel while parked releases the run (NEVR-201 defect 2): no l
 	// the pending approval in the operator's name, never the plane's.
 	expect(approvals[0].body.decidedBy).toBe("operator");
 	// No stray grant can resurrect it.
-	expect(
-		(
-			await p.op("POST", `tasks/${t.body.id}/permission`, {
-				decision: "grant",
-			})
-		).status,
-	).toBe(409);
+	expect((await p.decide(t.body.id, "grant")).status).toBe(409);
 });
 
 test("P8 two concurrent requests each park and are decided individually (NEVR-212 defect 1): no orphan, no requeue", async () => {
@@ -1568,13 +1549,7 @@ test("P8 two concurrent requests each park and are decided individually (NEVR-21
 	// Grant #1. The queued second request must then park for its OWN
 	// verdict — not be auto-approved, orphaned, or requeued onto a fresh
 	// attempt.
-	expect(
-		(
-			await p.op("POST", `tasks/${taskId}/permission`, {
-				decision: "grant",
-			})
-		).status,
-	).toBe(200);
+	expect((await p.decide(taskId, "grant")).status).toBe(200);
 	const second = await waitFor(async () => {
 		const r = await p.op("GET", `tasks/${taskId}`);
 		const a = approvalsOf(r.body);
@@ -1591,13 +1566,7 @@ test("P8 two concurrent requests each park and are decided individually (NEVR-21
 	expect(second.task.attempt).toBe(c.task.attempt); // never requeued
 	expect(approvalsOf(second)[2].body.request.toolName).toBe("destroy");
 	// Grant #2; the run completes with BOTH requests individually allowed.
-	expect(
-		(
-			await p.op("POST", `tasks/${taskId}/permission`, {
-				decision: "grant",
-			})
-		).status,
-	).toBe(200);
+	expect((await p.decide(taskId, "grant")).status).toBe(200);
 	const f = await Promise.race([
 		running,
 		new Promise<never>((_, reject) =>

@@ -30,6 +30,22 @@ const MIGRATIONS = [
 		version: "0011_issuer_binding",
 		file: "../migrations/0011_issuer_binding.sql",
 	},
+	{
+		version: "0012_permission_request_id",
+		file: "../migrations/0012_permission_request_id.sql",
+	},
+	{
+		version: "0013_domain_issuer_ids",
+		file: "../migrations/0013_domain_issuer_ids.sql",
+	},
+	{
+		version: "0014_ticket_numbers",
+		file: "../migrations/0014_ticket_numbers.sql",
+	},
+	{
+		version: "0015_kaneo_import",
+		file: "../migrations/0015_kaneo_import.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */

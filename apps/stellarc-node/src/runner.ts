@@ -47,7 +47,8 @@ export interface RunHooks {
 	readonly workdirExists?: boolean;
 	readonly log?: (msg: string) => void;
 	/** The node parked on a permission request: report it to the plane so a
-	 * human can decide (called with the approval transcript item flushed). */
+	 * human can decide (called with the approval transcript item flushed, and
+	 * again with the same request if it fails without an answer). */
 	readonly onPermissionRequest: (
 		request: PermissionRequestReport,
 	) => Promise<void>;
@@ -487,6 +488,7 @@ export async function runTask(
 			// tell the plane, and hold the session open until a verdict
 			// arrives on the heartbeat.
 			const report: PermissionRequestReport = {
+				requestNo: ++requests,
 				sessionId: p.sessionId,
 				toolCallId: p.toolCall.toolCallId,
 				toolName,
@@ -534,8 +536,33 @@ export async function runTask(
 				await flush(true).catch((e) =>
 					hooks.log?.(`approval flush failed: ${e}`),
 				);
-				await hooks.onPermissionRequest(report);
-				question.asked = true;
+				// Any reply can be lost: ask until the plane has confirmed or refused
+				// it. By its number the plane knows that it is the same request. A cancel,
+				// a denial or the end of the agent stops this at once. After five
+				// tries it is no lost reply: the plane cannot take this request, and
+				// the agent gets the error.
+				let tries = 0;
+				while (
+					parked === question &&
+					!question.asked &&
+					child.exitCode === null &&
+					child.signalCode === null
+				)
+					await Promise.race([
+						verdict,
+						exited,
+						hooks.onPermissionRequest(report).then(
+							() => {
+								question.asked = true;
+							},
+							async (e) => {
+								const { status = 500 } = e as { status?: number };
+								if (status < 500 || ++tries === 5) throw e;
+								hooks.log?.(`permission request failed: ${e}`);
+								await new Promise((r) => setTimeout(r, hooks.heartbeatMs));
+							},
+						),
+					]);
 				const v = await verdict;
 				folder.approval({
 					request: {
@@ -598,6 +625,8 @@ export async function runTask(
 	 * needs_permission, so the queued request parks against a resumable row
 	 * instead of wedging or requeueing. */
 	let parkGate: Promise<void> = Promise.resolve();
+	/** How many this attempt has asked; they go out in this order. */
+	let requests = 0;
 	const settleParked = (v: Verdict) => {
 		const question = parked;
 		parked = null;

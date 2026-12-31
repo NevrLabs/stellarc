@@ -7,6 +7,7 @@ import {
 	full,
 	isBanned,
 	json,
+	noMachine,
 	Refused,
 	type Route,
 	SECURITY,
@@ -441,8 +442,8 @@ export async function stellarcAuthApp(
 			: undefined;
 	}
 	type MachineToken = Awaited<ReturnType<typeof machineToken>>;
-	const noMachine = () => new Refused(401, "client_credentials_token_required");
-	/** The calling app, by its token: a client that is registered. */
+	/** The calling app, by its token: a client that is registered. Whether it may be
+	 * answered now is `callingApp`'s to say, in the transaction of the answer. */
 	async function machine(token: MachineToken): Promise<Client> {
 		const app = token && (await apps.appForClient(token.clientId));
 		if (!app || !audiences(token.claims.aud, app.audience)) throw noMachine();

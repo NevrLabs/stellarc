@@ -228,10 +228,11 @@ export async function executeClaimed(
 			},
 			heartbeat,
 			onPermissionRequest: async (request) => {
-				await plane.call(`tasks/${task.id}/permission`, {
-					...base,
-					request,
-				});
+				await plane.call(
+					`tasks/${task.id}/permission`,
+					{ ...base, request },
+					AbortSignal.timeout(task.leaseMs),
+				);
 			},
 		});
 		// Durable push attribution (NEVR-199): read what THIS run pushed from

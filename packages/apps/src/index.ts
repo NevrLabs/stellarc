@@ -40,7 +40,9 @@ export const AppManifest = Schema.Struct({
 	 * namespaces the server itself writes are not available as an id. */
 	id: Schema.String.pipe(
 		Schema.check(
-			Schema.isPattern(/^(?!(apps|foundation|identity)$)[a-z][a-z0-9-]{0,62}$/),
+			Schema.isPattern(
+				/^(?!(apps|foundation|identity|tracker)$)[a-z][a-z0-9-]{0,62}$/,
+			),
 		),
 	),
 	name: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(64))),

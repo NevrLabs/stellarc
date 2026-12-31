@@ -658,7 +658,11 @@ await check(async () => {
 				"audience",
 				"client_id",
 				"created_at",
+				"name",
+				"off",
+				"redirects",
 				"sign_out",
+				"type",
 				"version",
 			]);
 	});

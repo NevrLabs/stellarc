@@ -34,9 +34,12 @@ How this relates to earlier decisions:
     and give out roles, which are kept apart from the org's own (§7). Dynamic
     client registration stays off.
   - The catalog protocol changes for every App (§7).
-  - Its bootstrap rule that a client secret never goes to a browser stays for
-    platform Apps. An outside app's secret is shown to the admin who asked for
-    it (§5).
+  - Its bootstrap rule that a client secret never goes to a browser ends for
+    platform Apps too (amended 2026-12-30). Every secret is shown once, in the browser
+    of who asked for it: a platform owner for a platform App, an admin for an outside
+    app (§5). The answer is `no-store` and never logged. The routes that make one
+    accept a signed-in browser and nothing else, so the old rule would have needed a
+    second way to prove who asks.
 - **Amends ADR 0018 §10, for org-owned apps only** (§6). The live decision
   answers for the owner org only, and refuses a person who is not on the app's
   open list, where today any member gets an answer, if an empty one. The token's
