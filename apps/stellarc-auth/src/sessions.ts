@@ -21,7 +21,9 @@ import { ownerWithLocks } from "./orgs";
  * - `password_change`: they changed their own password (`passwords.ts`), or it was changed
  *   while somebody signed in with the one before (`sign-in.ts`).
  * - `password_temporary`: a platform owner gave them a temporary one (`password-admin.ts`).
- * - `password_new`: they chose another one in its place (`passwords.ts`). */
+ * - `password_new`: they chose another one in its place (`passwords.ts`).
+ * - `user_deactivate`, `user_reactivate`, `user_delete`: a platform owner did that to them
+ *   (`users.ts`). At the second there are only some when the ban was written by hand. */
 type Why =
 	| "platform_owner"
 	| "import"
@@ -29,13 +31,28 @@ type Why =
 	| "restored"
 	| "password_change"
 	| "password_temporary"
-	| "password_new";
+	| "password_new"
+	| "user_deactivate"
+	| "user_reactivate"
+	| "user_delete";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {
 	// The table is Better Auth's (`issuer.ts`), and `app-sessions.ts` declares
 	// `session.end`.
 	restore: {},
+	// The tokens first: a session that goes writes in those that name it.
+	expires: {
+		'"oauthAccessToken"': ["expiresAt"],
+		// One that was renewed and is not over yet stays: it shows that somebody uses a copy.
+		// ponytail: it goes even while an access row of its own is not yet due (they go with it,
+		// by the cascade); 07-5 adds that guard with the linked-row case, before any refresh
+		// token is issued.
+		'"oauthRefreshToken"': ["expiresAt", "rotationReplayExpiresAt"],
+		// Its app sessions and the ids of used tokens go with it, so such an id is there for
+		// as long as the session that it could open.
+		session: ["expiresAt"],
+	},
 	// No route says in `about` which person: whoever is refused must not write what
 	// they typed in a path into the trail.
 	routes({ sql }) {
@@ -178,7 +195,8 @@ export const endSessions = Effect.fnUntraced(function* (
 	return ended;
 });
 
-/** For many people at once, as an import needs it. The rows `endSessions` would write,
+/** For many people at once, as an import needs it, or for whoever has more to write before
+ * the audit rows, as a person's deletion does. The rows `endSessions` would write,
  * **returned and not written**: the caller writes them last, with its own and in one
  * statement, so the audit head is not held while hundreds are signed out. The renewals
  * go too: whoever ends the sessions of many people at once means them. Nothing ended is
@@ -186,7 +204,7 @@ export const endSessions = Effect.fnUntraced(function* (
 export const endSessionsOf = Effect.fnUntraced(function* (
 	sql: Sql,
 	users: readonly string[],
-	{ by, why }: { by: "system"; why: Why },
+	{ by, why }: { by: "admin" | "system"; why: Why },
 ) {
 	// In one order, as above.
 	const held = yield* sql<{ id: string; user: string }>`

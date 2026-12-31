@@ -1,3 +1,5 @@
+import { SAMPLE } from "@/lib/sample";
+
 interface AppDef {
 	id: string;
 	label: string;
@@ -19,9 +21,17 @@ interface AppDef {
  * Workflows are steps that run without anyone watching.
  * Environments are where those things run: a database is a resource, the server
  * hosting it an environment.
+ *
+ * Without sample data, Home and Resources start on pages that a server backs.
  */
 const defs = [
-	{ id: "home", label: "Home", icon: "house", to: "/", item: "new" },
+	{
+		id: "home",
+		label: "Home",
+		icon: "house",
+		to: "/",
+		item: SAMPLE ? "new" : "mine",
+	},
 	{
 		id: "chat",
 		label: "Chat",
@@ -34,7 +44,7 @@ const defs = [
 		label: "Resources",
 		icon: "layers",
 		to: "/resources",
-		item: "overview",
+		item: SAMPLE ? "overview" : "boards",
 	},
 	{
 		id: "workflows",
@@ -68,11 +78,14 @@ type App = Omit<AppDef, "id" | "to"> & {
 	to: (typeof defs)[number]["to"];
 };
 
-export const APPS: readonly App[] = defs;
+/** The apps there are. Without sample data, only those that a server backs. */
+export const APPS: readonly App[] = SAMPLE
+	? defs
+	: defs.filter((a) => ["home", "resources", "settings"].includes(a.id));
 
 export const appById = (id: AppId): App =>
-	APPS.find((a) => a.id === id) ?? APPS[0];
+	defs.find((a) => a.id === id) ?? defs[0];
 
 /** The app that owns a pathname; anything unknown belongs to Home. */
 export const appAt = (pathname: string): App =>
-	APPS.find((a) => a.to === (pathname.replace(/\/+$/, "") || "/")) ?? APPS[0];
+	defs.find((a) => a.to === (pathname.replace(/\/+$/, "") || "/")) ?? defs[0];

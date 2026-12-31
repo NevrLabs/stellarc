@@ -2668,6 +2668,7 @@ try {
 					[401, "client_credentials_token_required"],
 					[401, "a_reason_no_gateway_knows"],
 					[403, "a_reason_no_gateway_knows"],
+					[403, "app_off"],
 					[400, "invalid_org"],
 				] as const) {
 					// Each refusal for good is an issuer failure, and three in

@@ -83,7 +83,9 @@ const INSTANCE = /^inst_[0-9a-f]{32}$/;
 /** The issuer's own org rule: a header outside it never reaches the network. */
 const ORG = /^[A-Za-z0-9_-]{1,64}$/;
 /** The issuer's reasons that are about the user's token. Any other refusal is
- * not known to be the user's, so it is never remembered as one. */
+ * not known to be the user's, so it is never remembered as one. `app_off` is not
+ * here on purpose: this whole App is switched off there, for everybody and until it
+ * is on again, which is a 503. */
 const USER_REASONS = new Set([
 	"invalid_token",
 	"token_client_mismatch",

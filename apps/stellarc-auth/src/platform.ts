@@ -34,16 +34,21 @@ export const area: Area = {
 	},
 };
 
+/** Whether somebody owns the platform, banned or not. About somebody else: whoever asks
+ * for something is asked by `requirePlatformOwner`. The caller holds the platform org's
+ * lock, or it can be another answer at the commit. */
+export const ownsIt = Effect.fnUntraced(function* (sql: Sql, user: string) {
+	const [theirs] = yield* sql<{ role: string }>`
+		SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
+		WHERE m."userId" = ${user}`;
+	return roles(theirs?.role).includes("owner");
+});
+
 export const platformStore = (sql: Sql) => ({
 	/** For Better Auth, which knows no session here. A route of ours asks
 	 * `requirePlatformOwner`. */
 	isPlatformOwner: (userId: string) =>
-		run(sql<{ role: string }>`
-			SELECT m.role FROM auth_platform p JOIN member m ON m."organizationId" = p.org_id
-			WHERE m."userId" = ${userId}`).then(
-			(found) => found.some(({ role }) => roles(role).includes("owner")),
-			() => false,
-		),
+		run(ownsIt(sql, userId)).catch(() => false),
 
 	/** Write-once: the same org again is a no-op, another org is refused.
 	 * Owner migration only; the runtime role cannot write the pin. */

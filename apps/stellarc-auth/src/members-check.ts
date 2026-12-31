@@ -304,6 +304,7 @@ await check(async () => {
 				email: "olga@identity.invalid",
 				roles: ["owner"],
 				banned: false,
+				state: "active",
 				since: "2026-01-02T03:04:05.000Z",
 			});
 			assert.deepEqual(

@@ -1,25 +1,41 @@
-import type { ComponentProps } from "react";
+import {
+	type ComponentProps,
+	type DragEvent,
+	Fragment,
+	useRef,
+	useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { BoardMenu, NewTicket } from "@/components/board/BoardForms";
 import { OwnerChip } from "@/components/objects/ObjectList";
 import { HoverPreview, usePeek } from "@/components/objects/Preview";
+import { Message } from "@/components/shell/Gate";
 import { useOpen } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
-import { useEntities } from "@/data/entities";
+import { BOARD_VIEWS } from "@/data/board-views";
+import { useTracker } from "@/data/boards";
+import { useEntities, useTicketNames } from "@/data/entities";
 import {
+	useBoardStatuses,
 	useBoardTickets,
-	useBoardViews,
+	useMe,
+	useObjects,
 	useOwners,
-	useStatuses,
+	usePerson,
 } from "@/data/queries";
-import type { BoardViewId, Priority, StatusId, Ticket } from "@/fixtures/data";
+import type { BoardViewId, Priority, Status, Ticket } from "@/fixtures/data";
 import { fmtDate, isoOf } from "@/lib/format";
-import { PRIORITY_ICONS, PRIORITY_LABELS, STATUS_ICONS } from "@/lib/icons";
+import { PRIORITY_ICONS, PRIORITY_LABELS, STATUS_LOOKS } from "@/lib/icons";
+import { SAMPLE } from "@/lib/sample";
 
 /* ---------------- shared ticket atoms (mockup class-for-class) ---------------- */
 
-function Prio({ pri }: { pri: Priority }) {
+export function Prio({ pri }: { pri: Priority }) {
 	return (
 		<span className={`prio prio-${pri}`} title={PRIORITY_LABELS[pri]}>
+			{/* The bars that are not lit. Without them, "low" is only a speck. */}
+			{(pri === "low" || pri === "medium") && <Ico n="signal-high" sm />}
 			<Ico n={PRIORITY_ICONS[pri]} sm />
 		</span>
 	);
@@ -27,6 +43,7 @@ function Prio({ pri }: { pri: Priority }) {
 
 function Who({ t }: { t: Ticket }) {
 	const by = useEntities().get(t.key)?.by;
+	const person = usePerson();
 	if (!t.who) {
 		return (
 			<span className="av empty" title="Unassigned">
@@ -34,21 +51,46 @@ function Who({ t }: { t: Ticket }) {
 			</span>
 		);
 	}
-	return t.agent ? (
-		<span className="av bot" title={`${by} (agent)`}>
-			{t.who[0]}
-		</span>
-	) : (
-		<span className="av" title={t.who}>
-			{t.who}
+	if (t.agent) {
+		return (
+			<span className="av bot" title={`${by} (agent)`}>
+				{t.who[0]}
+			</span>
+		);
+	}
+	const { name, initials } = person(t.who);
+	return (
+		<span className="av" title={name}>
+			{initials ?? <Ico n="user" sm />}
 		</span>
 	);
 }
 
-function Sti({ s }: { s: StatusId }) {
+/** A status by its id. */
+export function Sti({ s: id }: { s: string }) {
+	const status = useTicketNames().statuses.get(id);
+	const [icon, look] = STATUS_LOOKS.get(status?.label.toLowerCase() ?? "") ?? [
+		"circle-dot",
+		"other",
+	];
 	return (
-		<span className={`sti sti-${s}`}>
-			<Ico n={STATUS_ICONS[s]} sm />
+		<span
+			className={`sti sti-${look}`}
+			style={{ "--c": status?.color } as React.CSSProperties}
+		>
+			<Ico n={icon} sm />
+		</span>
+	);
+}
+
+/** The first label, and how many more there are. */
+function Tags({ t }: { t: Ticket }) {
+	const { labels } = useTicketNames();
+	const names = t.labels.flatMap((id) => labels.get(id)?.label ?? []);
+	return (
+		<span className="tags" title={names.join(", ") || undefined}>
+			{names.length > 0 && <span className="chip">{names[0]}</span>}
+			{names.length > 1 && <span className="chip">+{names.length - 1}</span>}
 		</span>
 	);
 }
@@ -63,9 +105,9 @@ function TicketLink({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 	);
 }
 
-function Card({ t }: { t: Ticket }) {
+function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 	return (
-		<TicketLink t={t} className={`card ${t.live ? "is-live" : ""}`}>
+		<TicketLink t={t} className={`card ${t.live ? "is-live" : ""}`} {...props}>
 			<div className="c1">
 				<span className="k">{t.key}</span>
 				<Who t={t} />
@@ -73,7 +115,7 @@ function Card({ t }: { t: Ticket }) {
 			<span className="ti">{t.title}</span>
 			<div className="f">
 				<Prio pri={t.pri} />
-				<span className="chip">{t.tag}</span>
+				<Tags t={t} />
 				{t.live ? (
 					<span className="live">
 						<span className="st run" />
@@ -88,16 +130,18 @@ function Card({ t }: { t: Ticket }) {
 	);
 }
 
-function byDue(a: Ticket, b: Ticket) {
+export function byDue(a: Ticket, b: Ticket) {
 	return (a.due ?? "9999").localeCompare(b.due ?? "9999");
 }
 
 export function ListGroup({
 	head,
 	cards,
+	onAdd,
 }: {
 	head: React.ReactNode;
 	cards: Ticket[];
+	onAdd: () => void;
 }) {
 	const entities = useEntities();
 	return (
@@ -106,11 +150,16 @@ export function ListGroup({
 				<Ico n="chevron-down" sm />
 				{head}
 				<span className="n">{cards.length}</span>
-				<button type="button" className="ib" aria-label="Add ticket">
+				<button
+					type="button"
+					className="ib"
+					aria-label="Add ticket"
+					onClick={onAdd}
+				>
 					<Ico n="plus" sm />
 				</button>
 			</div>
-			{[...cards].sort(byDue).map((t) => (
+			{cards.map((t) => (
 				<TicketLink t={t} className="lrow" key={t.key}>
 					<Prio pri={t.pri} />
 					<span className="k">{t.key}</span>
@@ -122,7 +171,7 @@ export function ListGroup({
 							{entities.get(t.key)?.by}, {t.live}
 						</span>
 					) : null}
-					<span className="chip">{t.tag}</span>
+					<Tags t={t} />
 					<span className="due">{t.due ? fmtDate(t.due) : ""}</span>
 					<Who t={t} />
 				</TicketLink>
@@ -133,48 +182,155 @@ export function ListGroup({
 
 /* ---------------- view projections ---------------- */
 
-function BoardBoard({
-	tickets,
-	statuses,
-}: {
+interface ViewProps {
 	tickets: Ticket[];
-	statuses: { id: StatusId; label: string }[];
-}) {
-	const active = tickets.filter((t) => t.status !== "backlog");
+	/** Every status of the board, in order. */
+	statuses: Status[];
+	/** Opens the form for a new ticket in that status. */
+	onAdd: (status?: string) => void;
+}
+
+const ARROWS: Record<string, [column: number, row: number]> = {
+	ArrowLeft: [-1, 0],
+	ArrowRight: [1, 0],
+	ArrowUp: [0, -1],
+	ArrowDown: [0, 1],
+};
+
+function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
+	const tracker = useTracker();
+	const ref = useRef<HTMLDivElement>(null);
+	/** The ticket being dragged, and where it would go. */
+	const [held, setHeld] = useState<Ticket>();
+	const [over, setOver] = useState<{ status: string; index: number }>();
+	const [said, setSaid] = useState("");
+	const columns = statuses.filter((s) => !s.offBoard);
+	const inColumn = (status: string) =>
+		tickets.filter((t) => t.status === status);
+
+	const move = (t: Ticket, status: Status, index: number) => {
+		const from = inColumn(t.status).findIndex((c) => c.key === t.key);
+		if (t.status === status.id && from === index) return;
+		const others = inColumn(status.id).filter((c) => c.key !== t.key);
+		setSaid(
+			`${t.key} moved to ${status.label}, ${index + 1} of ${others.length + 1}`,
+		);
+		tracker.moveTicket(t, status.id, index);
+	};
+	const letGo = () => {
+		setHeld(undefined);
+		setOver(undefined);
+	};
+
+	/** Where a dragged ticket would go: after the cards whose middle is above. */
+	const indexAt = (e: DragEvent<HTMLElement>) =>
+		[...e.currentTarget.querySelectorAll("[data-key]")].filter((card) => {
+			const { top, height } = card.getBoundingClientRect();
+			return (
+				card.getAttribute("data-key") !== held?.key &&
+				top + height / 2 < e.clientY
+			);
+		}).length;
+	const dragOver = (e: DragEvent<HTMLElement>, status: string) => {
+		if (!held) return;
+		e.preventDefault();
+		const index = indexAt(e);
+		if (over?.status !== status || over.index !== index)
+			setOver({ status, index });
+	};
+
+	/** Shift and an arrow move the ticket that has focus, which keeps it. */
+	const onKeyDown = (e: React.KeyboardEvent) => {
+		const step = e.shiftKey && ARROWS[e.key];
+		const key = (e.target as HTMLElement)
+			.closest("[data-key]")
+			?.getAttribute("data-key");
+		const t = tickets.find((c) => c.key === key);
+		if (!step || !t) return;
+		e.preventDefault();
+		const [dx, dy] = step;
+		const status = columns[columns.findIndex((s) => s.id === t.status) + dx];
+		const from = inColumn(t.status).findIndex((c) => c.key === t.key);
+		const index = dx ? inColumn(status?.id ?? "").length : from + dy;
+		if (
+			!status ||
+			index < 0 ||
+			index > inColumn(status.id).length - (dx ? 0 : 1)
+		)
+			return;
+		// In another column the card is a new element. It has the focus before the
+		// next key comes, or that key would be lost.
+		flushSync(() => move(t, status, index));
+		ref.current
+			?.querySelector<HTMLElement>(`[data-key="${CSS.escape(t.key)}"]`)
+			?.focus();
+	};
+
 	return (
-		<div className="board" data-testid="board-body">
-			{statuses
-				.filter((s) => s.id !== "backlog")
-				.map((s) => {
-					const cs = active.filter((t) => t.status === s.id);
-					return (
-						<section key={s.id}>
-							<div className="col-h">
-								<Sti s={s.id} />
-								<span>{s.label}</span>
-								<span className="n">{cs.length}</span>
-								<button type="button" className="ib" aria-label="Add ticket">
-									<Ico n="plus" sm />
-								</button>
-							</div>
-							{cs.map((t) => (
-								<Card key={t.key} t={t} />
-							))}
-						</section>
-					);
-				})}
+		// biome-ignore lint/a11y/noStaticElementInteractions: the cards in it have the focus
+		<div
+			className="board"
+			data-testid="board-body"
+			ref={ref}
+			onKeyDown={onKeyDown}
+		>
+			<p className="sr-only" role="status">
+				{said}
+			</p>
+			{columns.map((s) => {
+				const cs = inColumn(s.id);
+				const others = cs.filter((t) => t !== held);
+				const line = over?.status === s.id && <span className="dropline" />;
+				return (
+					<section
+						key={s.id}
+						aria-label={s.label}
+						onDragOver={(e) => dragOver(e, s.id)}
+						onDrop={(e) => {
+							if (!held) return;
+							e.preventDefault();
+							move(held, s, indexAt(e));
+							letGo();
+						}}
+					>
+						<div className="col-h">
+							<Sti s={s.id} />
+							<span className="t">{s.label}</span>
+							<span className="n">{cs.length}</span>
+							<button
+								type="button"
+								className="ib"
+								aria-label="Add ticket"
+								onClick={() => onAdd(s.id)}
+							>
+								<Ico n="plus" sm />
+							</button>
+						</div>
+						{cs.map((t) => (
+							<Fragment key={t.key}>
+								{line && others[over.index] === t && line}
+								<Card
+									t={t}
+									draggable
+									aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+									onDragStart={(e) => {
+										e.dataTransfer.effectAllowed = "move";
+										e.dataTransfer.setData("text/plain", t.key);
+										setHeld(t);
+									}}
+									onDragEnd={letGo}
+								/>
+							</Fragment>
+						))}
+						{line && over.index >= others.length && line}
+					</section>
+				);
+			})}
 		</div>
 	);
 }
 
-function BoardList({
-	tickets,
-	statuses,
-}: {
-	tickets: Ticket[];
-	statuses: { id: StatusId; label: string }[];
-}) {
-	const active = tickets.filter((t) => t.status !== "backlog");
+function BoardList({ tickets, statuses, onAdd }: ViewProps) {
 	return (
 		<div className="list" data-testid="list-body">
 			<div className="lhead">
@@ -187,39 +343,53 @@ function BoardList({
 				<span />
 			</div>
 			{statuses
-				.filter((s) => s.id !== "backlog")
+				.filter((s) => !s.offBoard)
 				.map((s) => (
 					<ListGroup
 						key={s.id}
 						head={
 							<>
 								<Sti s={s.id} />
-								<span>{s.label}</span>
+								<span className="t">{s.label}</span>
 							</>
 						}
-						cards={active.filter((t) => t.status === s.id)}
+						cards={tickets.filter((t) => t.status === s.id)}
+						onAdd={() => onAdd(s.id)}
 					/>
 				))}
 		</div>
 	);
 }
 
-function BoardBacklog({ tickets }: { tickets: Ticket[] }) {
-	const b = tickets.filter((t) => t.status === "backlog");
+/** What waits to be started, by priority: the statuses that are kept off the
+ * board, or else the board's first one. */
+function BoardBacklog({ tickets, statuses, onAdd }: ViewProps) {
+	const off = statuses.filter((s) => s.offBoard);
+	const waiting = off.length ? off : statuses.slice(0, 1);
+	const b = tickets.filter((t) => waiting.some((s) => s.id === t.status));
 	const order: Priority[] = ["urgent", "high", "medium", "low", "none"];
 	return (
 		<div className="list" data-testid="backlog-body">
 			<div className="bl-note">
 				<Ico n="archive" sm />
-				<span>
-					{b.length} tickets not scheduled. Move one to To do to start it, or
-					let an agent triage the list.
-				</span>
-				<span className="sp" />
-				<Button variant="outline" size="sm">
-					<Ico n="bot" sm />
-					Triage with agent
-				</Button>
+				{SAMPLE ? (
+					<>
+						<span>
+							{b.length} tickets not scheduled. Move one to To do to start it,
+							or let an agent triage the list.
+						</span>
+						<span className="sp" />
+						<Button variant="outline" size="sm">
+							<Ico n="bot" sm />
+							Triage with agent
+						</Button>
+					</>
+				) : (
+					<span>
+						{b.length === 1 ? "1 ticket" : `${b.length} tickets`} in{" "}
+						{waiting[0]?.label}, the first status of this board, by priority.
+					</span>
+				)}
 			</div>
 			{order.map((p) => {
 				const cs = b.filter((t) => t.pri === p);
@@ -233,6 +403,7 @@ function BoardBacklog({ tickets }: { tickets: Ticket[] }) {
 							</>
 						}
 						cards={cs}
+						onAdd={() => onAdd(waiting[0]?.id)}
 					/>
 				) : null;
 			})}
@@ -240,23 +411,39 @@ function BoardBacklog({ tickets }: { tickets: Ticket[] }) {
 	);
 }
 
-/** Timeline: today = Mon Nov 2 2026, one column per day, 35 days. */
-function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
-	const start = new Date("2026-10-19T00:00:00");
+/** The sample tickets are dated around their own today. */
+const todayIso = () => (SAMPLE ? "2026-11-02" : isoOf(new Date()));
+const plusDays = (d: Date, n: number) =>
+	new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+/** The Monday on or before a day. */
+const monday = (d: Date) => plusDays(d, -((d.getDay() + 6) % 7));
+
+/** Timeline: one column per day, 35 days, from two weeks before this one. */
+function BoardTimeline({ tickets, statuses }: ViewProps) {
 	const days = 35;
-	const today = 14;
+	const [weeks, setWeeks] = useState(0);
+	const start = plusDays(
+		monday(new Date(`${todayIso()}T00:00:00`)),
+		-14 + weeks * 7,
+	);
 	const dayIdx = (d: string) =>
 		Math.round(
 			(new Date(`${d}T00:00:00`).getTime() - start.getTime()) / 86400000,
 		);
-	const day = (i: number) => new Date(start.getTime() + i * 86400000);
+	const today = dayIdx(todayIso());
+	const day = (i: number) => plusDays(start, i);
 	const wk = (d: Date) => d.getDay() === 0 || d.getDay() === 6;
 	// Rows without both dates cannot render on the timeline.
-	const rows: (Ticket & { start: string; due: string })[] = tickets.flatMap(
+	const off = new Set(statuses.filter((s) => s.offBoard).map((s) => s.id));
+	const dated: (Ticket & { start: string; due: string })[] = tickets.flatMap(
 		(t) =>
-			t.status !== "backlog" && t.start && t.due
+			!off.has(t.status) && t.start && t.due
 				? [{ ...t, start: t.start, due: t.due }]
 				: [],
+	);
+	dated.sort((a, b) => a.start.localeCompare(b.start) || byDue(a, b));
+	const rows = dated.filter(
+		(t) => dayIdx(t.due) >= 0 && dayIdx(t.start) < days,
 	);
 
 	const monthLabel = (i: number) =>
@@ -264,7 +451,7 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 			? day(i).toLocaleDateString("en-US", { month: "long" })
 			: null;
 	// Static 35-day grid: the date itself is the element identity.
-	const dayKey = (i: number) => day(i).toISOString().slice(0, 10);
+	const dayKey = (i: number) => isoOf(day(i));
 
 	return (
 		<div
@@ -274,7 +461,28 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 		>
 			<div className="tl-side">
 				<div className="tl-sh">
-					<span>{rows.length} tickets with dates</span>
+					<span>{dated.length} tickets with dates</span>
+					{(weeks !== 0 || rows.length < dated.length) && (
+						<>
+							<span className="sp" />
+							<button
+								type="button"
+								className="ib"
+								aria-label="Earlier"
+								onClick={() => setWeeks(weeks - 4)}
+							>
+								<Ico n="chevron-right" sm flip />
+							</button>
+							<button
+								type="button"
+								className="ib"
+								aria-label="Later"
+								onClick={() => setWeeks(weeks + 4)}
+							>
+								<Ico n="chevron-right" sm />
+							</button>
+						</>
+					)}
 				</div>
 				{rows.map((t) => (
 					<TicketLink t={t} className="tl-name" key={t.key}>
@@ -335,13 +543,15 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 							/>
 						) : null,
 					)}
-					<div
-						className="tl-today"
-						style={{ "--i": today } as React.CSSProperties}
-					/>
+					{today >= 0 && today < days && (
+						<div
+							className="tl-today"
+							style={{ "--i": today } as React.CSSProperties}
+						/>
+					)}
 					{rows.map((t, r) => {
 						const a = dayIdx(t.start);
-						const b = dayIdx(t.due);
+						const b = Math.min(dayIdx(t.due), days - 1);
 						const a2 = Math.max(a, 0);
 						return (
 							<TicketLink
@@ -368,14 +578,14 @@ function BoardTimeline({ tickets }: { tickets: Ticket[] }) {
 	);
 }
 
-/** Calendar: October 26 – December 6 2026 (42 cells), mockup-faithful. */
-function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
-	const start = new Date("2026-10-26T00:00:00");
-	const today = "2026-11-02";
-	const cells = Array.from(
-		{ length: 42 },
-		(_, i) => new Date(start.getTime() + i * 86400000),
-	);
+/** Calendar: the six weeks around a month, by due date. */
+function BoardCalendar({ tickets }: ViewProps) {
+	const today = todayIso();
+	const [months, setMonths] = useState(0);
+	const now = new Date(`${today}T00:00:00`);
+	const month = new Date(now.getFullYear(), now.getMonth() + months, 1);
+	const start = monday(month);
+	const cells = Array.from({ length: 42 }, (_, i) => plusDays(start, i));
 	const dueMap = new Map<string, Ticket[]>();
 	for (const t of tickets) {
 		if (!t.due) continue;
@@ -384,15 +594,30 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 	return (
 		<div className="cal" data-testid="calendar-body">
 			<div className="cal-top">
-				<b>November 2026</b>
+				<b>
+					{month.toLocaleDateString("en-US", {
+						month: "long",
+						year: "numeric",
+					})}
+				</b>
 				<span className="sp" />
-				<button type="button" className="ib" aria-label="Previous month">
+				<button
+					type="button"
+					className="ib"
+					aria-label="Previous month"
+					onClick={() => setMonths(months - 1)}
+				>
 					<Ico n="chevron-right" sm flip />
 				</button>
-				<Button variant="outline" size="sm">
+				<Button variant="outline" size="sm" onClick={() => setMonths(0)}>
 					Today
 				</Button>
-				<button type="button" className="ib" aria-label="Next month">
+				<button
+					type="button"
+					className="ib"
+					aria-label="Next month"
+					onClick={() => setMonths(months + 1)}
+				>
 					<Ico n="chevron-right" sm />
 				</button>
 			</div>
@@ -405,7 +630,7 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 				{cells.map((d) => {
 					const iso = isoOf(d);
 					const due = dueMap.get(iso) ?? [];
-					const out = d.getMonth() !== 10;
+					const out = d.getMonth() !== month.getMonth();
 					return (
 						<div
 							key={iso}
@@ -431,7 +656,7 @@ function BoardCalendar({ tickets }: { tickets: Ticket[] }) {
 	);
 }
 
-function BoardAgentWork({ tickets }: { tickets: Ticket[] }) {
+function BoardAgentWork({ tickets }: ViewProps) {
 	const agents = [
 		...new Set(tickets.filter((t) => t.agent).map((t) => t.who)),
 	].filter((a): a is string => !!a);
@@ -470,11 +695,16 @@ function BoardAgentWork({ tickets }: { tickets: Ticket[] }) {
 	);
 }
 
-function BoardMine({ tickets }: { tickets: Ticket[] }) {
-	const mine = tickets.filter((t) => t.who === "RW");
+function BoardMine({ tickets, onAdd }: ViewProps) {
+	const { id } = useMe();
+	const mine = tickets.filter((t) => t.who === id).sort(byDue);
 	return (
 		<div className="list" data-testid="mine-body">
-			<ListGroup head={<span>Assigned to me</span>} cards={mine} />
+			<ListGroup
+				head={<span>Assigned to me</span>}
+				cards={mine}
+				onAdd={() => onAdd()}
+			/>
 		</div>
 	);
 }
@@ -494,33 +724,64 @@ export function BoardWorkspace({
 	bview: BoardViewId;
 }) {
 	const board = useEntities().get(boardId);
+	const archived = useObjects()?.find((o) => o.id === boardId)?.archived;
+	const tracker = useTracker();
 	const owner = useOwners()?.find((o) => o.id === board?.owner);
 	const tickets = useBoardTickets(boardId) ?? [];
-	const statuses = useStatuses() ?? [];
-	const boardViews = useBoardViews() ?? [];
+	const statuses = useBoardStatuses(boardId) ?? [];
+	/** The form for a new ticket: open, and in which status it starts. */
+	const [adding, setAdding] = useState<{ status?: string }>();
 
-	const defaults = boardViews.filter((v) => !v.custom);
-	const customs = boardViews.filter((v) => v.custom);
-	const current = boardViews.find((v) => v.id === bview);
-	const chips = FILTER_CHIPS[bview] ?? [];
+	const defaults = BOARD_VIEWS.filter((v) => !v.custom);
+	const customs = BOARD_VIEWS.filter((v) => v.custom);
+	const current = BOARD_VIEWS.find((v) => v.id === bview);
+	const chips = (current && FILTER_CHIPS[current.id]) ?? [];
 	const open = useOpen();
+	const me = useMe();
 
+	const view: ViewProps = {
+		tickets,
+		statuses,
+		onAdd: (status) => setAdding({ status }),
+	};
 	const body = () => {
+		if (archived)
+			return (
+				<Message
+					title="This board is archived"
+					action={
+						<Button
+							variant="outline"
+							onClick={() => tracker.archiveBoard(boardId, false)}
+						>
+							Restore board
+						</Button>
+					}
+				>
+					Its tickets are kept. Restore it to see them again.
+				</Message>
+			);
+		if (!statuses.length)
+			return (
+				<Message title="This board has no statuses">
+					Tickets need at least one to be in.
+				</Message>
+			);
 		switch (bview) {
 			case "board":
-				return <BoardBoard tickets={tickets} statuses={statuses} />;
+				return <BoardBoard {...view} />;
 			case "list":
-				return <BoardList tickets={tickets} statuses={statuses} />;
+				return <BoardList {...view} />;
 			case "timeline":
-				return <BoardTimeline tickets={tickets} />;
+				return <BoardTimeline {...view} />;
 			case "backlog":
-				return <BoardBacklog tickets={tickets} />;
+				return <BoardBacklog {...view} />;
 			case "calendar":
-				return <BoardCalendar tickets={tickets} />;
+				return <BoardCalendar {...view} />;
 			case "agentwork":
-				return <BoardAgentWork tickets={tickets} />;
+				return <BoardAgentWork {...view} />;
 			case "mine":
-				return <BoardMine tickets={tickets} />;
+				return <BoardMine {...view} />;
 		}
 	};
 
@@ -531,17 +792,33 @@ export function BoardWorkspace({
 					<span>Boards</span>
 					<Ico n="chevron-right" sm />
 					<b>{board?.label ?? boardId}</b>
-					<button type="button" className="ib star" aria-label="Favorite">
-						<Ico n="star" sm />
-					</button>
+					{SAMPLE ? (
+						<button type="button" className="ib star" aria-label="Favorite">
+							<Ico n="star" sm />
+						</button>
+					) : (
+						<BoardMenu id={boardId} archived={archived} />
+					)}
 				</div>
 				{owner && <OwnerChip owner={owner} />}
 				<span className="sp" />
-				<Button variant="default">
+				<Button
+					variant="default"
+					disabled={archived || !statuses.length}
+					onClick={() => setAdding({})}
+				>
 					<Ico n="plus" sm />
 					New ticket
 				</Button>
 			</div>
+			{adding && (
+				<NewTicket
+					board={boardId}
+					status={adding.status}
+					who={bview === "mine" ? me.id : null}
+					onClose={() => setAdding(undefined)}
+				/>
+			)}
 			<div className="viewbar">
 				<div className="vtabs" role="tablist" aria-label="Board views">
 					{defaults.map((v) => (
@@ -574,16 +851,18 @@ export function BoardWorkspace({
 						</a>
 					))}
 				</div>
-				{/* NEVR-505: the add-view action is not a tab, so it must live
-				 * outside the tablist — it stays a plain button sibling. */}
-				<button
-					type="button"
-					className="vtab add"
-					title="Save the current filters as a view"
-				>
-					<Ico n="plus" sm />
-					<span>View</span>
-				</button>
+				{SAMPLE && (
+					// NEVR-505: the add-view action is not a tab, so it must live
+					// outside the tablist — it stays a plain button sibling.
+					<button
+						type="button"
+						className="vtab add"
+						title="Save the current filters as a view"
+					>
+						<Ico n="plus" sm />
+						<span>View</span>
+					</button>
+				)}
 				<span className="sp" />
 				<div className="filterbar">
 					{chips.map(([icon, label]) => (
@@ -592,14 +871,18 @@ export function BoardWorkspace({
 							<span>{label}</span>
 						</span>
 					))}
-					<Button variant="ghost" size="sm">
-						<Ico n="filter" sm />
-						Filter
-					</Button>
-					<Button variant="ghost" size="sm">
-						<Ico n="sliders-horizontal" sm />
-						Display
-					</Button>
+					{SAMPLE && (
+						<>
+							<Button variant="ghost" size="sm">
+								<Ico n="filter" sm />
+								Filter
+							</Button>
+							<Button variant="ghost" size="sm">
+								<Ico n="sliders-horizontal" sm />
+								Display
+							</Button>
+						</>
+					)}
 				</div>
 			</div>
 			<div className="vp">

@@ -177,7 +177,8 @@ type SigningIn = {
 	mustChange: boolean;
 };
 const signingInAs = new AsyncLocalStorage<SigningIn>();
-/** Test seam: runs after Better Auth wrote the session and before its last look. */
+/** Test seam: after Better Auth wrote the session and before its last look; before the
+ * page of a temporary password is made. */
 export let beforeSettle: (() => Promise<void>) | undefined;
 export const setBeforeSettle = (seam: (() => Promise<void>) | undefined) => {
 	beforeSettle = seam;
@@ -376,8 +377,9 @@ export const area: Area = {
 							asResponse: true,
 						}),
 					)
-					// An expired ban is lifted by a write to `user`, which the
-					// runtime role cannot make: refuse it like an active ban.
+					// An expired ban is lifted by a write of its end, which the runtime role
+					// cannot make: refuse it like an active ban. So is a ban that came after
+					// Better Auth asked for one: the database takes no session then (`users.ts`).
 					.catch(async (error: unknown) => {
 						const [banned] = await run(sql`
 							SELECT 1 FROM "user" WHERE email = ${email} AND banned`);
@@ -391,6 +393,7 @@ export const area: Area = {
 					await run(instanceId(sql)).catch(() => {
 						throw new Refused(503, "unavailable");
 					});
+					await beforeSettle?.();
 					const token = await transaction(sql, newToken(sql, id, hash));
 					right();
 					const { password_min_length } = await apps.settings();

@@ -208,13 +208,14 @@ await check(async () => {
 		assert.deepEqual(await trail(), before, "every row is still there");
 	});
 
-	await scenario("the-runtime-role-has-no-right-on-it", async () => {
+	await scenario("the-runtime-role-reads-nothing-of-it", async () => {
 		for (const statement of [
-			"SELECT 1 FROM auth_audit_private",
+			// It may delete a person's, and sees no more of them than whose they are.
+			"SELECT audit_id FROM auth_audit_private",
+			"SELECT field FROM auth_audit_private",
 			"SELECT value FROM auth_audit_private",
 			"INSERT INTO auth_audit_private VALUES (1, 'reason', NULL, 'x')",
 			"UPDATE auth_audit_private SET value = 'x'",
-			"DELETE FROM auth_audit_private",
 			"TRUNCATE auth_audit_private",
 			"CREATE TEMP TABLE mine(id bigint, kind text, subject text, detail jsonb); CREATE TRIGGER mine BEFORE INSERT ON mine FOR EACH ROW EXECUTE FUNCTION auth_audit_withhold()",
 		])
@@ -288,7 +289,8 @@ await check(async () => {
 				],
 				[
 					`GRANT SELECT ON auth_audit_private TO ${role}`,
-					`REVOKE SELECT ON auth_audit_private FROM ${role}`,
+					// That takes its right on the one column too.
+					`REVOKE SELECT ON auth_audit_private FROM ${role}; GRANT SELECT (user_id) ON auth_audit_private TO ${role}`,
 					/wrong_rights: auth_audit_private SELECT is held/,
 				],
 				[

@@ -79,6 +79,20 @@ const refused = async (run: () => Promise<unknown>, reason: RegExp) => {
 await check(async () => {
 	await createRuntimeRole();
 
+	// The steps an older build must refuse the database for, each for its own reason (`migrations.ts`).
+	assert.deepEqual(
+		steps.filter((step) => !step.old_code_ok).map((step) => step.id),
+		[
+			"baseline",
+			"audit-rows",
+			"instance",
+			"roles",
+			"catalog",
+			"passwords",
+			"apps-off",
+		],
+	);
+
 	await scenario("tables-without-a-ledger-are-refused", async () => {
 		await owner`CREATE TABLE session(id text)`;
 		await assert.rejects(migrate(), /database_without_history: session$/);
@@ -179,10 +193,11 @@ await check(async () => {
 		const nothing = { sql: "", problems: [] };
 		assert.deepEqual(await plan(), nothing);
 		// What the plan prints is what a new step needs.
-		await owner`ALTER TABLE "user" DROP COLUMN "banReason"`;
+		// Not one that a CHECK of ours names: that would go with it.
+		await owner`ALTER TABLE "user" DROP COLUMN "role"`;
 		await owner.unsafe(`DROP INDEX ${pair}`);
 		const { sql } = await plan();
-		assert.match(sql, /add column "banReason"/);
+		assert.match(sql, /add column "role"/);
 		assert.match(sql, /create unique index "oauthClientResource_/);
 		await owner.unsafe(sql);
 		assert.deepEqual(await plan(), nothing);

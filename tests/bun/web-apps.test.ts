@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import "../helpers/sample-data";
 import { APPS, appAt } from "../../apps/web/src/apps";
 import { callTool, canManage, setGranted } from "../../apps/web/src/data/apps";
 import {

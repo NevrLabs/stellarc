@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
+import appsOff from "../migrations/apps-off.sql" with { type: "text" };
 import auditPrivate from "../migrations/audit-private.sql" with {
 	type: "text",
 };
@@ -7,6 +8,9 @@ import auditRows from "../migrations/audit-rows.sql" with { type: "text" };
 import signIns from "../migrations/audit-sign-ins.sql" with { type: "text" };
 import baseline from "../migrations/baseline.sql" with { type: "text" };
 import catalog from "../migrations/catalog.sql" with { type: "text" };
+import expiryIndexes from "../migrations/expiry-indexes.sql" with {
+	type: "text",
+};
 import importLinks from "../migrations/import-links.sql" with { type: "text" };
 import instance from "../migrations/instance.sql" with { type: "text" };
 import instanceSeal from "../migrations/instance-seal.sql" with {
@@ -21,6 +25,7 @@ import onePassword from "../migrations/invitations-one-password.sql" with {
 import members from "../migrations/members.sql" with { type: "text" };
 import passwords from "../migrations/passwords.sql" with { type: "text" };
 import roles from "../migrations/roles.sql" with { type: "text" };
+import users from "../migrations/users.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
 import { run, type Sql } from "./db";
@@ -71,6 +76,14 @@ export const steps: readonly Step[] = [
 	{ id: "instance-secret", old_code_ok: true, sql: instanceSecret },
 	// An older build can't check a hash in the new format, which whoever signs in gets.
 	{ id: "passwords", old_code_ok: false, sql: passwords },
+	// An older build answers an app that is off: it looks at the client's row for new
+	// tokens only, and not for one that the app already has.
+	{ id: "apps-off", old_code_ok: false, sql: appsOff },
+	// An older build deletes nothing by them, and compares the rights with this one's.
+	{ id: "expiry-indexes", old_code_ok: true, sql: expiryIndexes },
+	// To an older build a deactivated or deleted person is a banned one, whom it lets do
+	// nothing.
+	{ id: "users", old_code_ok: true, sql: users },
 ];
 
 const checksum = (step: Step) =>

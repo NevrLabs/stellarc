@@ -228,18 +228,18 @@ await check(async () => {
 				sqlState(() => runtime.unsafe(statement));
 			const own = `UPDATE account SET password=password, "updatedAt"="updatedAt"`;
 			assert.equal(await state(own), "allowed");
+			// It deletes the rows of a person who is deleted (`users.ts`).
 			for (const statement of [
 				`UPDATE account SET "userId"='alice'`,
 				`UPDATE account SET "accountId"='alice'`,
 				`UPDATE account SET "providerId"='other'`,
 				`${own}, "createdAt"=now()`,
-				"DELETE FROM account",
 				"TRUNCATE account",
-				"DELETE FROM auth_password_state",
+				"TRUNCATE auth_password_state",
 				"UPDATE auth_password_token SET expires_at=now()",
 			])
 				assert.equal(await state(statement), "42501", statement);
-			for (const right of ['UPDATE ("userId")', "DELETE", "TRUNCATE"]) {
+			for (const right of ['UPDATE ("userId")', "REFERENCES", "TRUNCATE"]) {
 				await owner.unsafe(`GRANT ${right} ON account TO "${roleName}"`);
 				try {
 					await assert.rejects(build(), /wrong_rights: account/, right);
