@@ -1093,23 +1093,27 @@ export async function importKaneo(input: {
 				standard: row.column_default ?? "NULL",
 			});
 		}
-		// One that this login may not read is not in the catalog, and is not empty.
 		// Kaneo's own release line left the migration of project_board out.
 		const [{ without }] =
 			await from`SELECT to_regclass('project_board') IS NULL AS without`;
-		// Where a later Kaneo has the rows of its data tables, one table for each.
-		const dataTables = await from`SELECT relname AS name,
-				has_schema_privilege(relnamespace, 'USAGE') AND has_table_privilege(oid, 'SELECT') AS readable
-			FROM pg_class WHERE relnamespace = to_regnamespace('kaneo_tables')
-				AND relkind IN ('r', 'p') ORDER BY relname`;
+		// Also those that this login has no right on, which information_schema leaves
+		// out. A later Kaneo has the rows of its data tables in a schema of their
+		// own. The rows of a partition are counted with its table.
+		const tables = await from`SELECT nspname AS schema, relname AS name,
+				nspname = current_schema() AS main,
+				CASE WHEN nspname = current_schema() THEN '' ELSE nspname || '.' END || relname AS label,
+				has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AS readable
+			FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
+			WHERE nspname IN (current_schema(), 'kaneo_tables')
+				AND relkind IN ('r', 'p') AND NOT relispartition
+			ORDER BY main DESC, relname`;
 		const unread = [
 			...Object.keys(SOURCES).filter(
 				(table) =>
-					!catalog.has(table) && !(without && table === "project_board"),
+					!tables.some(({ main, name }) => main && name === table) &&
+					!(without && table === "project_board"),
 			),
-			...dataTables
-				.filter(({ readable }) => !readable)
-				.map(({ name }) => `kaneo_tables.${name}`),
+			...tables.filter(({ readable }) => !readable).map(({ label }) => label),
 		];
 		if (unread.length)
 			throw new Error(
@@ -1133,24 +1137,15 @@ export async function importKaneo(input: {
 					? `--org ${input.org} fits two organizations: ${orgs.map((one) => `${one.name} (${one.slug}, ${one.id})`).join(" and ")}`
 					: `Kaneo has no organization ${input.org}`,
 			);
-		for (const table of catalog.keys()) {
-			if (SOURCES[table]) continue;
+		for (const { schema, name, main, label } of tables) {
+			if (main && Object.hasOwn(SOURCES, name)) continue;
 			const [{ rows }] = await from.unsafe(
-				`SELECT count(*)::int AS rows FROM ${quoted(table)}`,
+				`SELECT count(*)::int AS rows FROM ${quoted(schema)}.${quoted(name)}`,
 			);
-			const reason =
-				NOT_IMPORTED.get(table) ?? "this import does not know the table";
-			report.tables.push({ table, rows, reason });
-		}
-		for (const { name } of dataTables) {
-			const [{ rows }] = await from.unsafe(
-				`SELECT count(*)::int AS rows FROM kaneo_tables.${quoted(name)}`,
-			);
-			report.tables.push({
-				table: `kaneo_tables.${name}`,
-				rows,
-				reason: "of the data tables: later (phase 2)",
-			});
+			const reason = main
+				? (NOT_IMPORTED.get(name) ?? "this import does not know the table")
+				: "of the data tables: later (phase 2)";
+			report.tables.push({ table: label, rows, reason });
 		}
 		for (const { id: ext, name, slug, boards, tickets } of orgs) {
 			const id = map.orgs.get(ext);

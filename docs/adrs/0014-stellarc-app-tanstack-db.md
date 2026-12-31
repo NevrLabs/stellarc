@@ -40,7 +40,9 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      `kaneo:<their Kaneo id>`, and `kaneo:unknown` stands where Kaneo itself does
      not say who it was.
    - **Kaneo is only read**, in one read-only transaction at one snapshot. A table
-     that the login may not read stops the run: it is not an empty one.
+     that the login may not read stops the run: it is not an empty one. That holds
+     for every table of Kaneo's own schema and of `kaneo_tables`, also for those that
+     are only counted: the login needs `SELECT` on all of them.
    - **A run is all or nothing**: one transaction for all orgs of the run. If one of
      them may not be replaced, or fails, nothing is written. `--org` imports one alone.
    - **Idempotent: replaced until somebody works in the org.** A later run takes out
@@ -61,8 +63,9 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      the later state. It and the writes of the tracker's API wait for each other, by
      the same lock for each org. It writes no events, so open windows need a reload.
    - **Lossless for what we model**, explicit about the rest: a summary counts
-     every table and names every row that was left out or changed to fit, and every
-     column without a place.
+     every table of Kaneo's own schema and of `kaneo_tables` (not the ledger of its
+     migrations, in `drizzle`) and names every row that was left out or changed to
+     fit, and every column without a place.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
      Kaneo's last. Two boards that would have one key and one number stop the run.
