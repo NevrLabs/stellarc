@@ -26,7 +26,7 @@ import {
 	Start,
 	UpdateBudget,
 } from "./protocol";
-import { AgentStore, type NodeRow } from "./store";
+import { AgentStore, type ListQuery, type NodeRow } from "./store";
 
 /** Resolves the operator principal for an org, or fails. Identity (STL-15) will
  * replace the default static-token resolver; the seam is this function. */
@@ -66,6 +66,23 @@ const json = (status: number, body: unknown) =>
 	});
 
 export const ORG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+/** Pagination params for the three org-wide list routes (the
+ * bounded-listing law, NEVR-1386): `limit` (an integer — the store clamps
+ * it to the page max and rejects below 1) and the opaque `nextCursor` from
+ * a prior page, handed to the store verbatim — it is the store that issues
+ * and validates the token. Non-numeric limit rejects: a page size is not
+ * free text. */
+const listQuery = (url: URL): ListQuery | BadRequest => {
+	const limit = url.searchParams.get("limit");
+	const cursor = url.searchParams.get("cursor");
+	if (limit !== null && !/^\d+$/.test(limit))
+		return new BadRequest({ message: "limit must be an integer" });
+	return {
+		...(limit === null ? {} : { limit: Number(limit) }),
+		...(cursor === null ? {} : { cursor }),
+	};
+};
 
 export interface AgentsHttp {
 	readonly matches: (request: Request) => boolean;
@@ -187,8 +204,17 @@ export function agentsHttp(
 					const b = yield* body(CreateNode, request);
 					return json(201, yield* store.createNode(org, actor, b.name));
 				}
-				if (m === "GET")
-					return json(200, { nodes: yield* store.listNodes(org) });
+				if (m === "GET") {
+					const q = listQuery(url);
+					if (q instanceof BadRequest) return yield* Effect.fail(q);
+					const page = yield* store.listNodes(org, q);
+					return json(200, {
+						nodes: page.rows,
+						count: page.count,
+						hasMore: page.hasMore,
+						nextCursor: page.nextCursor,
+					});
+				}
 			}
 			if (kind === "nodes" && id && action === "revoke" && m === "POST")
 				return json(200, yield* store.revokeNode(org, actor, id));
@@ -201,16 +227,34 @@ export function agentsHttp(
 					const b = yield* body(CreateAgent, request);
 					return json(201, yield* store.createAgent(org, actor, b));
 				}
-				if (m === "GET")
-					return json(200, { agents: yield* store.listAgents(org) });
+				if (m === "GET") {
+					const q = listQuery(url);
+					if (q instanceof BadRequest) return yield* Effect.fail(q);
+					const page = yield* store.listAgents(org, q);
+					return json(200, {
+						agents: page.rows,
+						count: page.count,
+						hasMore: page.hasMore,
+						nextCursor: page.nextCursor,
+					});
+				}
 			}
 			if (kind === "budgets") {
 				if (!id && m === "POST") {
 					const b = yield* body(CreateBudget, request);
 					return json(201, yield* store.createBudget(org, actor, b));
 				}
-				if (!id && m === "GET")
-					return json(200, { budgets: yield* store.listBudgets(org) });
+				if (!id && m === "GET") {
+					const q = listQuery(url);
+					if (q instanceof BadRequest) return yield* Effect.fail(q);
+					const page = yield* store.listBudgets(org, q);
+					return json(200, {
+						budgets: page.rows,
+						count: page.count,
+						hasMore: page.hasMore,
+						nextCursor: page.nextCursor,
+					});
+				}
 				if (id && !action && m === "GET")
 					return json(200, yield* store.getBudget(org, id));
 				if (id && !action && m === "PATCH") {
