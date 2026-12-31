@@ -12,7 +12,7 @@ sign out, and what has to be limited first.
 
 How this relates to earlier decisions:
 
-- **Amends ADR 0018** §8 (three new tables: app sessions, used token ids, settings), §10 (app sessions, three new routes, a
+- **Amends ADR 0018** §8 (three new tables: app sessions, used token ids, settings), §10 (app sessions, four new routes, a
   decision by session key, and lifetimes that are settings instead of fixed) and
   §12 (the boundaries below). Stellarc Auth's own
   cookie and browser checks get stricter (§3).
@@ -66,7 +66,7 @@ server stores nothing on disk.
 
 ### 2. Stellarc Auth answers for an app session
 
-These four routes need the App's machine token, take at most 64 KiB, and audit
+These five routes need the App's machine token, take at most 64 KiB, and audit
 a 401 or 403 like the other `/v1` routes: a repeat within a minute is counted in a
 later row, and a 401 for want of a place is not recorded (ADR 0018 §10). The session key must belong to the
 calling App.
@@ -80,6 +80,7 @@ to turn one into a whole sign-in.
 | `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. A token works here once. Returns a new session key, the person's id, when the session ends, and what signing out will end (§6). |
 | `POST /v1/decisions/authorization` | Takes `session` instead of `token`; both or neither is refused. Session, ban, membership and permissions are read in one snapshot, as today. `expires_at` is the session's end. |
 | `POST /v1/decisions/orgs` | Takes `session`. Returns the person's id, name and email, and the id and name of each org where they hold a permission in this App. The same snapshot and checks. |
+| `POST /v1/decisions/principals` | Takes `session` or `token`, and an org the person is in. Returns the id, name, picture and state of its members and agents: of the ids that are asked for, or of all, page by page. Any member may ask, whatever they may do. Never an address or a role. The same snapshot and checks. |
 | `POST /v1/sessions/end` | Takes `session`. Ends it (§4). |
 
 An app session is a row with the key's hash, the App's client, the session and the
@@ -102,8 +103,8 @@ within 63 seconds. "Within about a minute" below means this. All its calls to
 Stellarc Auth keep today's bounds: 3 seconds, 64 KiB, no redirects. `GET
 /auth/session` gives the page its person and orgs, and only takes the cookie.
 
-Outside apps must not learn a person's other orgs. ADR 0020 slice 4, which creates
-the first outside app, ships the refusal and its test.
+Outside apps must not learn a person's other orgs, nor who else is in one. ADR 0020
+slice 4, which creates the first outside app, ships both refusals and their tests.
 
 ### 3. When a cookie counts
 

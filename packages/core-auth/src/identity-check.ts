@@ -122,6 +122,14 @@ const places: Record<
 		},
 		"issuer_unavailable",
 	],
+	"issuer: who is in an org": [
+		"invalid_org",
+		(id) => {
+			const session = { key: "0".repeat(43), subject: "alice" };
+			return issuer.principals(session, id, {});
+		},
+		"issuer_unavailable",
+	],
 	"gateway: shares for Chat": [
 		share,
 		(id) =>

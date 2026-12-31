@@ -826,6 +826,7 @@ admin routes.
 | `POST /v1/users/:user/unlock` | platform owner → `{ unlocked }`: whether there was anything to let go of |
 | `POST /v1/decisions/authorization` | an app's client credentials token; body `{ token, org }` or `{ session, org }` → `{ subject, org, permissions, expires_at, instance }` |
 | `POST /v1/decisions/orgs` | an app's client credentials token; body `{ session }` → `{ subject, name, email, orgs: [{ id, name }], expires_at, instance }` |
+| `POST /v1/decisions/principals` | an app's client credentials token; body `{ token, org }` or `{ session, org }`, with `ids`, or with `limit` and `after` → `{ subject, org, principals: [{ id, name, image, active }], next, expires_at, instance }` (*Who is in an org*) |
 | `POST /v1/sessions` | an app's client credentials token; body `{ token }` → 201 `{ session, subject, expires_at, sign_out, instance }` |
 | `POST /v1/sessions/end` | an app's client credentials token; body `{ session }` → `{ ended: "all" \| "app" \| "already" }` |
 | `POST /v1/orgs/:org/agents` | platform owner: `{ name }` → 201 the agent |
@@ -1340,6 +1341,32 @@ Gateway and the server may use an answer for up to 60 seconds after it arrived, 
 they let through before is not called back (ADR 0018, §10). A token's `orgs` stays as it was until
 the token expires, which is why it is no authority. Nobody is signed out: they may be in
 other orgs.
+
+### Who is in an org
+
+An app shows names and stores ids. `POST /v1/decisions/principals` tells it both ways round, for
+the person who is looking, whose user token or session key it holds as for a live decision:
+
+- **With `ids`**, 1 to 100 refs such as `user:<id>` and `agent:<id>`: those of them that are in the org
+  now, each once, and `next` is `null`. Whoever is not in it is left out. The answer is the same for a person
+  of another org, a deleted one, a `node:` and an id that somebody made up.
+- **Without**: the org's members and agents, by ref, in pages as `GET /v1/apps`, with `limit` and `after` in the
+  body. With `ids` those two are 400 `unknown_field`.
+
+`id` is the ref. `active` is false for a person who is deactivated (their `state` under *People*) and for an
+agent that is disabled: both are still in the org, and what they did still has a name. There is nothing else about
+anybody. A `name` holds no address: the first owner's name is theirs, and people type them, so of `ann@example.com` it says
+`ann`. `image` is an `https` address of at most 256 characters, else `null`. A row whose id is none
+(`^[A-Za-z0-9_-]{1,64}$`), which only SQL writes, is not in the list.
+
+- **Any member may look**, whatever roles they have, or none. They see no address and no role: those are for whoever runs the
+  org (`GET /v1/orgs/:org/members`).
+- The looker is asked about first, in the same snapshot and with the same refusals as a live decision. Then come 400 `invalid_ids`
+  (none, more than 100, or one that is no ref), `invalid_limit` and `invalid_cursor`.
+- **Apps of the platform only.** There are no others yet: the change that gives an app to an org refuses that app here
+  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §2).
+- An app asks with `principals` of `packages/core-auth/src/issuer-tokens.ts`. It keeps an answer for a minute at most, for that
+  looker, org and question alone, and stores none of it.
 
 ## Invitations
 

@@ -147,6 +147,7 @@ const asked: Record<string, (held: Held) => unknown> = {
 	}),
 	"POST /v1/decisions/authorization": ({ token }) => ({ token, org: "acme" }),
 	"POST /v1/decisions/orgs": ({ session }) => ({ session }),
+	"POST /v1/decisions/principals": ({ session }) => ({ session, org: "acme" }),
 	"POST /v1/sessions": ({ token }) => ({ token }),
 };
 type Held = { token: string; session: string };

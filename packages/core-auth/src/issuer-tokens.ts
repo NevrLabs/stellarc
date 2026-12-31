@@ -7,7 +7,7 @@ import {
 	type JWTPayload,
 	jwtVerify,
 } from "jose";
-import { ORG_ID } from "./identity";
+import { ORG_ID, parseActorRef } from "./identity";
 import { Denied, type VerifiedIdentity } from "./store";
 
 type Fetch = (
@@ -41,7 +41,20 @@ type Decision = {
 	subject: string;
 	permissions: string[];
 	expiresAtMs: number;
+	/** Of a question about who is in the org, which says nothing of permissions. */
+	page?: PrincipalPage;
 };
+/** A member or an agent of an org, by the ref that stores write down (`actorRef`).
+ * `active` is false for whoever was deactivated or disabled, and is still in it. */
+export type Principal = {
+	id: string;
+	name: string;
+	image: string | null;
+	active: boolean;
+};
+export type PrincipalPage = { principals: Principal[]; next: string | null };
+/** Names for these refs, or who is in the org: the first page, or the one after. */
+export type PrincipalQuestion = { ids: string[] } | { after?: string };
 type Refusal = { refused: true };
 type Credential = { token: string } | { session: string };
 /** What a browser's cookie holds: the key, and whose it is. */
@@ -79,6 +92,11 @@ const TOKEN_LIMIT = 4096;
 /** A larger reply is the issuer failing, not an answer to parse. */
 const BODY_LIMIT = 64 * 1024;
 const MAX_DECISION_TTL_MS = 60_000;
+/** The issuer's own limit on the ids of one question, and on a page. */
+const MAX_PRINCIPALS = 100;
+/** A page can be as large as a reply, so fewer of them are kept. */
+const MAX_PAGES = 128;
+const CURSOR = /^[A-Za-z0-9_-]{1,1024}$/;
 /** An installation's id, as Stellarc Auth makes it. */
 const INSTANCE = /^inst_[0-9a-f]{32}$/;
 /** The issuer's reasons that are about the user's token. Any other refusal is
@@ -118,6 +136,54 @@ export const claimedSubject = (token: string): string | undefined => {
 
 const isStrings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** A question as it is sent and kept, so that the same ids in another order are the
+ * same one. Refused here if the issuer would, which is then not asked. */
+function questionOf(question: PrincipalQuestion) {
+	if ("ids" in question) {
+		const { ids } = question;
+		if (
+			ids.length < 1 ||
+			ids.length > MAX_PRINCIPALS ||
+			!ids.every((ref) => parseActorRef(ref))
+		)
+			throw new Denied(400, "invalid_ids");
+		return { ids: [...new Set(ids)].sort() };
+	}
+	const { after } = question;
+	if (after !== undefined && !CURSOR.test(after))
+		throw new Denied(400, "invalid_cursor");
+	return { limit: MAX_PRINCIPALS, ...(after === undefined ? {} : { after }) };
+}
+type Question = ReturnType<typeof questionOf>;
+/** What the issuer answers to one, or nothing when that is no answer to it. */
+function pageOf(
+	{ principals, next }: Record<string, unknown>,
+	{ ids }: { ids?: string[] },
+): PrincipalPage | undefined {
+	if (
+		!Array.isArray(principals) ||
+		principals.length > MAX_PRINCIPALS ||
+		!(next === null || (typeof next === "string" && CURSOR.test(next)))
+	)
+		return undefined;
+	const found = new Map<string, Principal>();
+	for (const one of principals) {
+		const { id, name, image, active } = (one ?? {}) as Record<string, unknown>;
+		if (
+			typeof id !== "string" ||
+			!parseActorRef(id) ||
+			found.has(id) ||
+			(ids && !ids.includes(id)) ||
+			typeof name !== "string" ||
+			!(image === null || typeof image === "string") ||
+			typeof active !== "boolean"
+		)
+			return undefined;
+		found.set(id, { id, name, image, active });
+	}
+	return { principals: [...found.values()], next };
+}
 
 /** The five `<prefix>_*` variables, all or none. None set is `undefined`: the
  * App takes no issuer token. A partial or malformed set refuses startup. */
@@ -365,9 +431,16 @@ export function issuerTokens(
 	// not act costs one issuer round trip per window, not one per request.
 	const decisions = new Map<string, Decision & { cacheUntil: number }>();
 	const refusals = new Map<string, number>();
-	const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
+	/** Who is in an org, apart as well: one person can ask that in many ways. */
+	const pages: typeof decisions = new Map();
+	const remember = <V>(
+		cache: Map<string, V>,
+		key: string,
+		value: V,
+		most = 1024,
+	) => {
 		cache.delete(key);
-		if (cache.size >= 1024) {
+		if (cache.size >= most) {
 			const oldest = cache.keys().next().value;
 			if (oldest !== undefined) cache.delete(oldest);
 		}
@@ -376,6 +449,7 @@ export function issuerTokens(
 	const forgetAll = () => {
 		machineCache = undefined;
 		decisions.clear();
+		pages.clear();
 		refusals.clear();
 	};
 	/** How often another installation answered. What was asked before the last
@@ -410,11 +484,13 @@ export function issuerTokens(
 	/** Aborted when the key is signed out, for reads that are waiting. An
 	 * evicted one only waits longer: every read asks again before it answers. */
 	const endings = new Map<string, AbortController>();
-	/** Forgets every grant whose key starts with these parts. */
+	/** Forgets every grant and page whose key is these parts, or starts with them. */
 	const dropGrants = (...parts: string[]) => {
-		const prefix = `${JSON.stringify(parts).slice(0, -1)},`;
-		for (const key of decisions.keys())
-			if (key.startsWith(prefix)) decisions.delete(key);
+		const whole = JSON.stringify(parts);
+		const prefix = `${whole.slice(0, -1)},`;
+		for (const cache of [decisions, pages])
+			for (const key of cache.keys())
+				if (key === whole || key.startsWith(prefix)) cache.delete(key);
 	};
 	/** Nothing answered before stays usable for this key. */
 	const drop = (session: string) => {
@@ -478,7 +554,7 @@ export function issuerTokens(
 	 * user's own refusal; rejects only when the issuer failed this caller. */
 	async function ask(
 		path: string,
-		payload: Record<string, string>,
+		payload: Record<string, unknown>,
 		signal: AbortSignal | undefined,
 		deadline: number,
 		spent: Spent,
@@ -533,6 +609,9 @@ export function issuerTokens(
 				reasons.has(body.error)
 			)
 				return { reason: body.error };
+			// Whoever asked made that cursor up, or kept it too long.
+			if (response.status === 400 && body?.error === "invalid_cursor")
+				return { reason: body.error };
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
 			// token (revoked or re-keyed): drop it and ask exactly once more
@@ -547,22 +626,26 @@ export function issuerTokens(
 		}
 	}
 
-	/** The live decision: the issuer's answer, the user's refusal included. */
+	/** The live decision: the issuer's answer, the user's refusal included. Or, by the
+	 * same rules, who is in the org. */
 	async function liveDecision(
 		credential: Credential,
 		org: string,
 		subject: string,
+		question: Question | undefined,
 		signal: AbortSignal | undefined,
 		deadline: number,
 		spent: Spent,
 	): Promise<Outcome> {
 		const answer = await ask(
-			"/v1/decisions/authorization",
-			{ ...credential, org },
+			question ? "/v1/decisions/principals" : "/v1/decisions/authorization",
+			{ ...credential, org, ...question },
 			signal,
 			deadline,
 			spent,
 		);
+		if ("reason" in answer && answer.reason === "invalid_cursor")
+			return { refused: true, cursor: true };
 		// Only membership is about the org; the rest hold in every org.
 		if ("reason" in answer)
 			return {
@@ -572,14 +655,17 @@ export function issuerTokens(
 		const { body } = answer;
 		// The answer must be about this person in this org, or it is no
 		// answer: an issuer that cannot say so is unavailable.
+		const page = question && pageOf(body, question);
+		const held = question ? [] : body.permissions;
 		if (
 			body.subject !== subject ||
 			body.org !== org ||
-			!isStrings(body.permissions) ||
+			(question && !page) ||
+			!isStrings(held) ||
 			typeof body.expires_at !== "number"
 		)
 			throw unavailable();
-		const permissions = body.permissions
+		const permissions = held
 			.filter((permission) => permission.startsWith(`${config.app}:`))
 			.map((permission) => permission.slice(config.app.length + 1))
 			.filter(
@@ -589,7 +675,7 @@ export function issuerTokens(
 		const expiresAtMs = body.expires_at * 1000;
 		if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now())
 			return { refused: true };
-		return { decision: { subject, permissions, expiresAtMs } };
+		return { decision: { subject, permissions, expiresAtMs, page } };
 	}
 
 	// ponytail: by default at most 4 admissions wait on the issuer at once,
@@ -710,7 +796,7 @@ export function issuerTokens(
 		};
 	};
 	/** The answer one decision call settles with. */
-	type Refused = Refusal & { remember?: "org" | "token" };
+	type Refused = Refusal & { remember?: "org" | "token"; cursor?: true };
 	type Outcome = { decision: Decision } | Refused;
 	type Flight<T> = {
 		/** `askAgain` is until when whoever waited may go on waiting. */
@@ -731,8 +817,9 @@ export function issuerTokens(
 	/** Nothing asked about this person before now is used. A browser that signs
 	 * out may have had other keys, and only the issuer knows which. */
 	const dropPerson = (subject: string) => {
-		for (const [key, grant] of decisions)
-			if (grant.subject === subject) decisions.delete(key);
+		for (const cache of [decisions, pages])
+			for (const [key, grant] of cache)
+				if (grant.subject === subject) cache.delete(key);
 		for (const flights of [inFlight, asking])
 			for (const [key, flight] of flights)
 				if (flight.subject === subject) {
@@ -834,11 +921,13 @@ export function issuerTokens(
 	};
 	const decide = (
 		key: string,
+		orgKey: string,
 		tokenKey: string,
 		credential: Credential,
 		org: string,
 		subject: string,
 		deadline: number,
+		question?: Question,
 	) =>
 		share<Outcome>(
 			inFlight,
@@ -847,24 +936,22 @@ export function issuerTokens(
 			"session" in credential ? credential.session : undefined,
 			deadline,
 			(signal, until, spent) =>
-				liveDecision(credential, org, subject, signal, until, spent),
+				liveDecision(credential, org, subject, question, signal, until, spent),
 			(outcome) => {
 				if ("decision" in outcome) {
 					const cacheUntil = Math.min(
 						outcome.decision.expiresAtMs,
 						Date.now() + decisionTtlMs,
 					);
-					if (cacheUntil > Date.now())
-						remember(decisions, key, { ...outcome.decision, cacheUntil });
+					const kept = { ...outcome.decision, cacheUntil };
+					if (cacheUntil <= Date.now()) return;
+					if (question) remember(pages, key, kept, MAX_PAGES);
+					else remember(decisions, key, kept);
 				} else if (outcome.remember) {
-					remember(
-						refusals,
-						outcome.remember === "org" ? key : tokenKey,
-						Date.now() + 10_000,
-					);
-					// What holds in every org ends the grants for the others.
-					if (outcome.remember === "token")
-						dropGrants(...(JSON.parse(tokenKey) as string[]));
+					const refused = outcome.remember === "org" ? orgKey : tokenKey;
+					remember(refusals, refused, Date.now() + 10_000);
+					// It ends what was granted before: in every org, unless it is about one.
+					dropGrants(...(JSON.parse(refused) as string[]));
 				}
 			},
 		);
@@ -897,6 +984,7 @@ export function issuerTokens(
 		}
 	};
 
+	type Answered = VerifiedIdentity & { page?: PrincipalPage };
 	const failure = (error: Denied): VerifiedIdentity => ({
 		issuer: "stellarc-auth",
 		org: "system",
@@ -906,8 +994,9 @@ export function issuerTokens(
 		failure: error,
 	});
 
-	/** The decision for one credential in one org: a fresh earlier answer, or
-	 * the issuer's. `identity` names the credential, whoever sends it. */
+	/** The decision for one credential in one org, or with a `question` who is in it: a
+	 * fresh earlier answer, or the issuer's. `identity` names the credential, whoever
+	 * sends it. */
 	async function answered(
 		identity: string[],
 		credential: Credential,
@@ -918,32 +1007,46 @@ export function issuerTokens(
 		signal?: AbortSignal,
 		beforeAsking?: () => void,
 		limit = Number.POSITIVE_INFINITY,
-	): Promise<VerifiedIdentity> {
+		question?: Question,
+	): Promise<Answered> {
 		withinBudget(limit);
 		const tokenKey = JSON.stringify(identity);
-		const key = JSON.stringify([...identity, org]);
-		const person = (permissions: string[]): VerifiedIdentity => ({
+		const orgKey = JSON.stringify([...identity, org]);
+		const key = question
+			? JSON.stringify([...identity, org, question])
+			: orgKey;
+		const cache = question ? pages : decisions;
+		const person = ({ permissions, page }: Decision): Answered => ({
 			issuer: "stellarc-auth",
 			org,
 			subject,
 			sid,
 			permissions,
+			...(page && { page }),
 		});
 		// A browser whose sign-in is over must sign in again; one that is
 		// merely not allowed must not be told to.
 		const over = "session" in credential ? invalid : decisionDenied;
-		const cached = decisions.get(key);
+		const cached = cache.get(key);
 		// A grant's cacheUntil is never later than its expires_at, so this
 		// one comparison is the whole bound.
-		if (cached && cached.cacheUntil > Date.now())
-			return person(cached.permissions);
-		if (cached) decisions.delete(key);
+		if (cached && cached.cacheUntil > Date.now()) return person(cached);
+		if (cached) cache.delete(key);
 		if (refusedNow(tokenKey)) throw over();
-		if (refusedNow(key)) throw decisionDenied();
+		if (refusedNow(orgKey)) throw decisionDenied();
 		beforeAsking?.();
 		if (signal?.aborted) throw unavailable();
 		const outcome = await waitFor(
-			decide(key, tokenKey, credential, org, subject, deadline),
+			decide(
+				key,
+				orgKey,
+				tokenKey,
+				credential,
+				org,
+				subject,
+				deadline,
+				question,
+			),
 			signal,
 			limit,
 		);
@@ -958,10 +1061,12 @@ export function issuerTokens(
 				signal,
 				undefined,
 				Math.min(limit, outcome.askAgain),
+				question,
 			);
+		if ("cursor" in outcome) throw new Denied(400, "invalid_cursor");
 		if ("refused" in outcome)
 			throw outcome.remember === "org" ? decisionDenied() : over();
-		return person(outcome.decision.permissions);
+		return person(outcome.decision);
 	}
 
 	/** The issuer's answer about the person behind a key. */
@@ -1006,7 +1111,8 @@ export function issuerTokens(
 		orgHeader: string | undefined,
 		signal?: AbortSignal,
 		named?: (subject: string) => void,
-	): Promise<VerifiedIdentity> {
+		question?: Question,
+	): Promise<Answered> {
 		// The issuer's own rule: a header outside it never reaches the network.
 		if (orgHeader !== undefined && !ORG_ID.test(orgHeader))
 			throw new Denied(400, "invalid_org");
@@ -1109,10 +1215,36 @@ export function issuerTokens(
 					releaseKeys?.();
 					releaseKeys = undefined;
 				},
+				undefined,
+				question,
 			);
 		} finally {
 			releaseKeys?.();
 		}
+	}
+
+	/** The same for a browser: the key from its signed cookie instead of a token, so
+	 * there is nothing to verify here. */
+	async function admitKey(
+		{ key, subject }: BrowserSession,
+		org: string,
+		signal?: AbortSignal,
+		question?: Question,
+	): Promise<Answered> {
+		if (!ORG_ID.test(org)) throw new Denied(400, "invalid_org");
+		if (ended.has(key)) throw invalid();
+		return answered(
+			["session", key, subject],
+			{ session: key },
+			org,
+			subject,
+			"",
+			Date.now() + BUDGET_MS,
+			signal,
+			undefined,
+			undefined,
+			question,
+		);
 	}
 
 	return {
@@ -1130,27 +1262,38 @@ export function issuerTokens(
 				return failure(error instanceof Denied ? error : unavailable());
 			}
 		},
-		/** As `admit`, for a browser: the key from its signed cookie instead of
-		 * a token, so there is nothing to verify here. */
+		/** As `admit`, for a browser. */
 		async admitSession(
-			{ key, subject }: BrowserSession,
+			session: BrowserSession,
 			org: string,
 			signal?: AbortSignal,
 		): Promise<VerifiedIdentity> {
 			try {
-				if (!ORG_ID.test(org)) throw new Denied(400, "invalid_org");
-				if (ended.has(key)) throw invalid();
-				return await answered(
-					["session", key, subject],
-					{ session: key },
-					org,
-					subject,
-					"",
-					Date.now() + BUDGET_MS,
-					signal,
-				);
+				return await admitKey(session, org, signal);
 			} catch (error) {
 				return failure(error instanceof Denied ? error : unavailable());
+			}
+		},
+		/** Names for ids, or who is in an org page by page, as somebody who is in it may
+		 * see them. Whoever is not in it is left out of the answer. That it answers
+		 * says that they are in the org, and nothing of what they may do there. Rejects
+		 * with `Denied`: as `admit` refuses, and 400 for a wrong question. */
+		async principals(
+			looker: BrowserSession | { token: string },
+			org: string,
+			question: PrincipalQuestion,
+			signal?: AbortSignal,
+		): Promise<PrincipalPage> {
+			try {
+				const asked = questionOf(question);
+				const { page } =
+					"token" in looker
+						? await admitUnchecked(looker.token, org, signal, undefined, asked)
+						: await admitKey(looker, org, signal, asked);
+				if (!page) throw unavailable();
+				return page;
+			} catch (error) {
+				throw error instanceof Denied ? error : unavailable();
 			}
 		},
 		/** Aborts when this key is signed out here. */
@@ -1302,6 +1445,6 @@ export function issuerTokens(
 		},
 		resetCaches: forgetAll,
 		/** Diagnostic accessor (the fixture reads the bound): entries held. */
-		cacheSize: () => decisions.size + refusals.size,
+		cacheSize: () => decisions.size + pages.size + refusals.size,
 	};
 }
