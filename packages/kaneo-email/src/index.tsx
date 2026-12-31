@@ -1,3 +1,4 @@
+export { EnvConfigError, parseBoolEnv } from "./env";
 export {
   sendMagicLinkEmail,
   sendNotificationEmail,

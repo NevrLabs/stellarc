@@ -1,6 +1,7 @@
 import { apiKey } from "@better-auth/api-key";
 import { PgTypes } from "@effect/sql-pg";
 import {
+  parseBoolEnv,
   sendMagicLinkEmail,
   sendOrganizationInvitationEmail,
   sendOtpEmail,
@@ -61,7 +62,13 @@ config();
 
 const githubSso = getGithubSsoOAuthCredentials();
 
-const isRegistrationDisabled = process.env.DISABLE_REGISTRATION === "true";
+// E3 (env-honesty): a typo on a security-intent variable fails at boot naming
+// the variable — never silently re-enables registration. Unset or blank keeps
+// this seam's historical default (registration enabled). Exported for the
+// doc's keep-working play (docs/design/env-honesty-contracts.md, E2).
+export const isRegistrationDisabled =
+  parseBoolEnv("DISABLE_REGISTRATION", process.env.DISABLE_REGISTRATION) ??
+  false;
 const isPasswordRegistrationDisabled =
   process.env.DISABLE_PASSWORD_REGISTRATION === "true";
 const isLoginFormDisabled = process.env.DISABLE_LOGIN_FORM === "true";
