@@ -612,19 +612,13 @@ const importAll = Effect.fnUntraced(function* (
 	const released: { org: string; user: string }[] = [];
 	const given = new Map<string, Set<string>>();
 	const namesOf = (role: string) => roles(role).filter((name) => name !== "");
-	/** As the members route does: a banned person is given no `admin` and no `owner`.
-	 * What they hold already is not given. */
-	const givesPower = (
-		person: Settled | undefined,
+	/** As the members route does: a banned person is given no role, which would count
+	 * once they are let back in. What they hold already is not given. */
+	const givesBanned = (
+		person: Settled,
 		held: readonly string[],
 		heldHere = "",
-	) =>
-		person?.banned &&
-		held.some(
-			(role) =>
-				(role === "admin" || role === "owner") &&
-				!namesOf(heldHere).includes(role),
-		);
+	) => person.banned && held.some((role) => !namesOf(heldHere).includes(role));
 	for (const { at, org, user, roles: list } of file.members) {
 		const fail = (error: string, id?: string) =>
 			void errors.push({ error, at, ...(id && { id }) });
@@ -674,8 +668,7 @@ const importAll = Effect.fnUntraced(function* (
 				kept();
 				continue;
 			}
-			// As the members route does: a banned person is given no `admin` or `owner`.
-			if (givesPower(person, held, here.role)) fail("banned_admin", person.id);
+			if (givesBanned(person, held, here.role)) fail("user_banned", person.id);
 			memberships.push({ ...change, previous: namesOf(here.role) });
 			written.push(link(here.id, true));
 		} else if (here) {
@@ -684,7 +677,7 @@ const importAll = Effect.fnUntraced(function* (
 			written.push(link(here.id, false));
 			continue;
 		} else {
-			if (givesPower(person, held)) fail("banned_admin", person.id);
+			if (givesBanned(person, held)) fail("user_banned", person.id);
 			memberships.push(change);
 			// Its row's id is known once it is there.
 			written.push(link("", true));

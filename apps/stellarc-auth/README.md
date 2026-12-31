@@ -310,7 +310,7 @@ put the rows in, `migrate()`, look at them.
 | `member` | Better Auth's: who is in which org, once at most, and the keys of the roles they hold there, in `role`, joined by commas (*Members*) |
 | `invitation` | Better Auth's: the open invitations. `id` is the SHA-256 of the token in the link, `role` as in `member`. A row that was accepted, taken back or replaced is gone (*Invitations*) |
 | `"user"`, `account` | Better Auth's: people, and their passwords' hashes. The runtime role adds rows, for a first owner who has no account (*Invitations*) and a first password (*Passwords*). Of a row that is there it changes the password, whether the person is `banned` and why, and blanks the rest when they are deleted: then `"deletedAt"` says when, and nothing changes the row again (*People*). It never writes `"banExpires"` |
-| `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. The runtime role only empties `written`, when somebody is deleted (*Import*, *People*) |
+| `auth_import_link` | Who is who here of what a file brought: the source, the kind, the source's own id, the id here, whether an import made it, what it wrote last (`written`: the SHA-256 of a password's hash, or a member's roles) and in which run. This service only empties `written`, when somebody is deleted; the runtime role could write anything there, and no other column (*Import*, *People*) |
 | `auth_platform` | The platform org pin, written once |
 | `auth_audit` | One row for every change and every recorded refusal: number, time, actor, kind, subject, organization, details (*Audit trail*). Append-only for the runtime role |
 | `auth_audit_head` | One row: the newest number and time in `auth_audit`. The runtime role has no right on it |
@@ -930,7 +930,7 @@ keep their password.
   `sign_in_refused`, recorded like any other). An app reuses an answer for up to a minute, as always.
 - It never waits for an org to have another owner. `orgs_without_owner` says which have none now who can sign in:
   a platform owner can invite one there (*Invitations*).
-- Nobody gives them a role meanwhile (409 `user_banned`), an import gives them no `owner` or `admin`, their own invitations open nothing, and
+- Nobody gives them a role meanwhile (409 `user_banned`), an import neither (its error `user_banned`), their own invitations open nothing, and
   `recover-owner` doesn't make them an owner (*A locked-out owner*).
 - It is the same as the ban that an import writes for `disabled`, with your reason in `"banReason"` instead of `import`. A
   file that still says `disabled` closes the account again after a reactivation.
@@ -1387,7 +1387,7 @@ is written and the exit code is 1.
 | `id_taken` | An org or person here has the `id`, something is still filed under it, or any file made it here: one that was deleted since keeps its id, whoever deleted it |
 | `unknown_org`, `unknown_user` | A membership names one that is not in the file, or a `link` one that is not here, or is deleted |
 | `owner_refused` | `owner` in the platform's org, or in one that the source did not make |
-| `banned_admin` | A banned person, for good or for now, is given `admin` or `owner`, here or by this file: the members route refuses that too. What they hold already is not given |
+| `user_banned` | A banned person, for good or for now, here or by this file, is given a role: the members route refuses that too, because it would count once they are let back in. Take the role out of the file: with `[]` they are a member all the same. What they hold already is not given |
 | `role_limit` | The org would have more than 128 roles of its own |
 | `link_dangling` | An earlier run made or linked it and it was deleted here, or the person left or was removed. Whoever did that meant to: take the record out of the file |
 | `link_differs` | An earlier run made this one somebody else than the file's `id` or `link` says now, or the file now says `link` where an earlier run made it: a link changes nothing, so that is refused |
@@ -1699,10 +1699,12 @@ or the email is an existing user
 (`user_exists`), nothing of the bootstrap is written, but the migration's steps and
 rights stay. The owner's own email again changes nothing. There is
 no public sign-up. The runtime role adds people and passwords, for first owners who accept an
-invitation, and changes passwords (`password` and `updatedAt` of `account`, no other column). It cannot change
-`role` or `banned`, nor whose a password is, nor delete either. So
+invitation, and changes passwords (`password` and `updatedAt` of `account`, no other column). It bans people and lets
+them back (`banned` and `"banReason"`), and deletes one (*People*): it blanks their `"user"` row and deletes their `account`. It cannot change
+`role` or `"banExpires"`, nor whose a password is, nor delete a `"user"` row. That it writes a name or an address only to blank it, and
+`written` in `auth_import_link` only to empty it, both for somebody who is deleted, is what this service does, not what the database holds it to. So
 whoever takes over this service or its database login can make an account and make it an owner,
-or give anybody another password: the SQL role is no protection against that, the audit trail
+give anybody another password, or shut people out and delete them: the SQL role is no protection against that, the audit trail
 is. They can't add a second password beside one: the index `account_one_password` allows one per person, and nothing starts without it.
 That is the price of letting people in, and change their passwords, without the owner's login.
 

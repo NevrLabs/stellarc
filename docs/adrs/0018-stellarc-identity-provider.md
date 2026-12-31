@@ -526,8 +526,11 @@ Each item ends with what it blocks or gates.
   ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column, and still delete
-  none. An account for anybody else comes
+  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column. It may also ban
+  a person and let them back (`banned`, `banReason`), and delete one: blank their `user` row and delete their `account`. It
+  still may not write `role` or `banExpires`, nor delete a `user` row. That it writes a name or an address only to blank it,
+  and an import link's `written` only to empty it, both for somebody who is deleted, is how the service behaves, not a limit
+  of the database. An account for anybody else comes
   from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
   comes from the fixture and store calls; the client secret must go to the
