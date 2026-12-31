@@ -25,6 +25,7 @@ import onePassword from "../migrations/invitations-one-password.sql" with {
 import members from "../migrations/members.sql" with { type: "text" };
 import passwords from "../migrations/passwords.sql" with { type: "text" };
 import roles from "../migrations/roles.sql" with { type: "text" };
+import users from "../migrations/users.sql" with { type: "text" };
 import { unready } from "./area";
 import { areas } from "./areas";
 import { run, type Sql } from "./db";
@@ -80,6 +81,9 @@ export const steps: readonly Step[] = [
 	{ id: "apps-off", old_code_ok: false, sql: appsOff },
 	// An older build deletes nothing by them, and compares the rights with this one's.
 	{ id: "expiry-indexes", old_code_ok: true, sql: expiryIndexes },
+	// To an older build a deactivated or deleted person is a banned one, whom it lets do
+	// nothing.
+	{ id: "users", old_code_ok: true, sql: users },
 ];
 
 const checksum = (step: Step) =>

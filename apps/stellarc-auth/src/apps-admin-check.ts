@@ -881,6 +881,7 @@ await check(async () => {
 				"client_id",
 				"client_secret",
 				"type",
+				"manifest",
 			])
 				assert.deepEqual(
 					await json(

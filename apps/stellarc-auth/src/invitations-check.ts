@@ -1395,8 +1395,9 @@ await check(async () => {
 		const people = `INSERT INTO "user"(id, name, email, "emailVerified", "createdAt", "updatedAt"`;
 		const values = `VALUES ('x', 'x', 'x@identity.invalid', true, now(), now()`;
 		for (const statement of [
-			`UPDATE "user" SET name='x'`,
-			`UPDATE "user" SET banned=false`,
+			// A name and a ban it writes for `users.ts`, but not these.
+			`UPDATE "user" SET role='admin'`,
+			`UPDATE "user" SET "banExpires"=NULL`,
 			`DELETE FROM "user"`,
 			`${people}, role) ${values}, 'admin')`,
 			`${people}, banned) ${values}, false)`,
@@ -1404,7 +1405,6 @@ await check(async () => {
 			`${people}, "banExpires") ${values}, now())`,
 			`UPDATE account SET "userId"='x'`,
 			`UPDATE account SET "accountId"='x', password='x'`,
-			"DELETE FROM account",
 			`INSERT INTO account(id, "accountId", "providerId", "userId", "accessToken", "updatedAt") VALUES ('x', 'x', 'x', 'dana', 'x', now())`,
 			`UPDATE invitation SET email='x'`,
 			`UPDATE member SET "userId"='dana'`,

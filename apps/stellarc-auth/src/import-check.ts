@@ -453,11 +453,22 @@ await check(async () => {
 		60_000,
 	);
 
-	await scenario("the-runtime-role-has-no-right-on-the-links", async () => {
-		const [{ any }] = await owner`
-			SELECT bool_or(has_any_column_privilege('gateway_runtime', 'auth_import_link', p)) AS any
-			FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p`;
-		assert.equal(any, false);
+	// Of a person who is deleted it empties one column (`users.ts`).
+	await scenario("the-runtime-role-changes-no-link", async () => {
+		const held = await owner`
+			SELECT p AS may, attname AS on FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p, pg_attribute
+			WHERE attrelid = 'auth_import_link'::regclass AND attnum > 0
+				AND has_column_privilege('gateway_runtime', attrelid, attnum, p) ORDER BY 1, 2`;
+		assert.deepEqual(
+			held.map(({ may, on }) => `${may} ${on}`),
+			["SELECT kind", "SELECT local_id", "UPDATE written"],
+		);
+		assert.equal(
+			(
+				await owner`SELECT has_table_privilege('gateway_runtime', 'auth_import_link', 'DELETE') AS any`
+			)[0].any,
+			false,
+		);
 	});
 
 	await scenario("a-file-that-is-none-is-refused", async () => {
@@ -712,7 +723,7 @@ await check(async () => {
 				users: [person("shut", { disabled: true })],
 				members: [member("s", "shut", "admin")],
 			}),
-			[["banned_admin", "members[0]"]],
+			[["user_banned", "members[0]"]],
 		);
 		// Nor an owner, nor one banned for a day an admin.
 		await refuses(
@@ -721,7 +732,7 @@ await check(async () => {
 				users: [person("shut2", { disabled: true })],
 				members: [member("s2", "shut2", "owner")],
 			}),
-			[["banned_admin", "members[0]"]],
+			[["user_banned", "members[0]"]],
 		);
 		const day = file("day", {
 			orgs: [org("d")],
@@ -731,7 +742,7 @@ await check(async () => {
 		const firstDay = await imported(day);
 		await owner`UPDATE "user" SET banned=true, "banExpires"=now() + interval '1 day' WHERE id=${idOf(firstDay, "day")}`;
 		day.members[0].roles = ["admin"];
-		await refuses(day, [["banned_admin", "members[0]"]]);
+		await refuses(day, [["user_banned", "members[0]"]]);
 		// What a closed person holds already is theirs to lose: that change is made.
 		const held = file("held", {
 			orgs: [org("h")],
@@ -746,6 +757,45 @@ await check(async () => {
 			await roleOf(idOf(firstHeld, "held"), idOf(firstHeld, "h")),
 			"admin",
 		);
+	});
+	await scenario("a-deactivated-person-gains-no-role", async () => {
+		// Closed by the file that brings them.
+		const shut = file("idle", {
+			orgs: [org("i"), org("j")],
+			users: [person("idle", { disabled: true })],
+			members: [member("i", "idle", "crew")],
+		});
+		await refuses(shut, [["user_banned", "members[0]"]]);
+		// Closed here: no other role where they are a member, and none where they are not.
+		const sent = file("idle", {
+			orgs: shut.orgs,
+			users: [person("idle", { password: hash })],
+			members: [member("i", "idle", "crew", "writer")],
+		});
+		const first = await imported(sent);
+		const [idle, inOrg] = ["idle", "i"].map((ext) => idOf(first, ext));
+		await owner`UPDATE "user" SET banned=true, "banReason"='here' WHERE id=${idle}`;
+		sent.members[0].roles = ["crew", "editor"];
+		await refuses(sent, [["user_banned", "members[0]"]]);
+		sent.members = [
+			member("i", "idle", "crew", "writer"),
+			member("j", "idle", "crew"),
+		];
+		await refuses(sent, [["user_banned", "members[1]"]]);
+		// What they hold stays or goes, and to be a member without a role gives nothing.
+		sent.members[1].roles = [];
+		assert.deepEqual(did(await imported(sent)), { members_made: 1 });
+		assert.equal(await roleOf(idle, inOrg), "crew,writer");
+		sent.members[0].roles = ["crew"];
+		assert.deepEqual(did(await imported(sent)), { members_changed: 1 });
+		assert.equal(await roleOf(idle, inOrg), "crew");
+		// Let back in, they get what the file says.
+		await owner`UPDATE "user" SET banned=false, "banReason"=NULL WHERE id=${idle}`;
+		sent.members[1].roles = ["crew"];
+		assert.deepEqual(did(await imported(sent)), {
+			members_changed: 1,
+			roles_made: 1,
+		});
 	});
 	await scenario("an-org-has-at-most-128-roles-of-its-own", async () => {
 		const names = (from: number, n: number) =>

@@ -198,10 +198,12 @@ export async function stellarcAuthApp(
 	env: Record<string, string | undefined> = process.env,
 	{
 		plugins = [],
+		sessionCreating,
 		afterEligibilityRead,
 	}: {
 		plugins?: BetterAuthPlugin[];
 		/** Test seam: runs where Better Auth writes the session of a sign-in. */
+		sessionCreating?: () => Promise<void>;
 		/** Test seam: runs in decide() between eligibility and permissions. */
 		afterEligibilityRead?: () => Promise<void>;
 	} = {},
@@ -273,6 +275,7 @@ export async function stellarcAuthApp(
 			resources: await apps.audiences(),
 			isPlatformOwner: apps.isPlatformOwner,
 			effectivePermissions: apps.effectivePermissions,
+			sessionCreating,
 			newSession: (session) => newSession(sql, apps, session),
 			instance: { id: instance, current: () => signingInstance(pool) },
 			plugins,

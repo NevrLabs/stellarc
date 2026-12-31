@@ -171,6 +171,8 @@ shown by one call after each deployment ([README][auth-readme], *Running*).
 | Set role grants | A platform owner: `PUT /v1/orgs/:org/roles/:role` | A role of the org and what it grants there, only what an App has registered. `DELETE` takes both away, unless somebody holds the role. |
 | Give or take a member's roles, remove a member | An owner or admin of that org: `PATCH /v1/orgs/:org/members/:user/roles`, `DELETE /v1/orgs/:org/members/:user` | Only an owner gives or takes `owner`, `admin` and `auditor`. A platform owner has no such right in an org they do not run. An org keeps its last owner who is not banned. |
 | Leave an org | Any member, for themselves: `POST /v1/orgs/:org/leave` | Sessions go on; the next decision for that org is refused. |
+| Deactivate a person, or let them back | A platform owner, never about one: `POST /v1/users/:user/deactivate`, `.../reactivate` | The ban on their account, with the reason they typed, and an audit row. Their sessions end, and the database refuses a new one. Nothing that they held comes back. |
+| Delete a person | The same, once they are deactivated: `POST /v1/users/:user/delete` | Their name, address, password, memberships and everything else that says who they were go. The row with their id and the audit trail stay, for good ([README][auth-readme], *People*). |
 | End somebody's sign-ins | A platform owner, never their own: `POST /v1/users/:user/sessions/end`, or `/v1/users/:user/sessions/:session/end` for one | The sessions and all that hangs on them are deleted, with an audit row and, apart from it, the reason they typed ([ADR 0021](0021-browser-sign-in.md) §4). |
 
 Rules ([area.ts][area], [apps.ts][apps], [catalog.ts][catalog], [orgs.ts][orgs],
@@ -526,12 +528,16 @@ Each item ends with what it blocks or gates.
   ([imports.ts][imports], *Import*). An invitation is no authority: whether whoever
   made it may do so is asked again when it is accepted. **Changed:** the runtime role
   could not write `account`; now it may add people and passwords, for an org's first owner
-  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column, and still delete
-  none. An account for anybody else comes
+  who has no account, and change a password that is there (`password`, `updatedAt`), but no other column. It may also ban
+  a person and let them back (`banned`, `banReason`), and delete one: blank their `user` row and delete their `account`. It
+  still may not write `role` or `banExpires`, nor delete a `user` row. That it writes a name or an address only to blank it,
+  and an import link's `written` only to empty it, both for somebody who is deleted, is how the service behaves, not a limit
+  of the database. An account for anybody else comes
   from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
-  comes from the fixture and store calls; the client secret must go to the
-  server-side client directly, never to a terminal or a browser.
+  comes from the fixture and store calls. **Changed by [ADR 0020][adr0020]:** the
+  client secret is shown once, in the browser of the signed-in platform owner who
+  asked for it. This said never to a browser. It still never goes to a terminal or a log.
   **Blocks step 4.**
 - **Agents and delegation at the token layer** ([#314][delegate]). Not built
   ([gap table][gap]). The authority contract comes before a wire protocol:

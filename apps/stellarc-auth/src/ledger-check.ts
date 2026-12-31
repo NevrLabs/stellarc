@@ -193,10 +193,11 @@ await check(async () => {
 		const nothing = { sql: "", problems: [] };
 		assert.deepEqual(await plan(), nothing);
 		// What the plan prints is what a new step needs.
-		await owner`ALTER TABLE "user" DROP COLUMN "banReason"`;
+		// Not one that a CHECK of ours names: that would go with it.
+		await owner`ALTER TABLE "user" DROP COLUMN "role"`;
 		await owner.unsafe(`DROP INDEX ${pair}`);
 		const { sql } = await plan();
-		assert.match(sql, /add column "banReason"/);
+		assert.match(sql, /add column "role"/);
 		assert.match(sql, /create unique index "oauthClientResource_/);
 		await owner.unsafe(sql);
 		assert.deepEqual(await plan(), nothing);

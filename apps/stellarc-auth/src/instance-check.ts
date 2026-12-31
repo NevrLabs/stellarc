@@ -233,8 +233,12 @@ await check(async () => {
 						[],
 						table,
 					);
-				else if (table === "auth_app" || table === "auth_settings") {
-					// The steps `apps-off` and `passwords` add columns, and `catalog` drops one.
+				else if (
+					table === "auth_app" ||
+					table === "auth_settings" ||
+					table === '"user"'
+				) {
+					// The steps `apps-off`, `passwords` and `users` add columns, and `catalog` drops one.
 					const [[{ manifest, ...old }], [row]] = [was, now ?? []].map((all) =>
 						all.map((one) => JSON.parse(one) as Record<string, unknown>),
 					);

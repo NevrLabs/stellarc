@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Refused } from "./area";
+import type { Sql } from "./db";
 
 // What every route does the same way (README, *Adding a feature*). Called in the
 // store's transaction, once it knows that the caller may ask: before that, an
@@ -86,13 +87,23 @@ function keyOf(cursor: string) {
 /** One page of a list, from its `limit` and `after`. The list asks for `rows`
  * rows whose key is greater than `after`, in the order of that key. The key is
  * unique and never empty, and the database compares it as it sorts it: one
- * collation for both. */
-export function page(query: URLSearchParams) {
-	const { limit = String(PAGE), after } = parameters(query, ["limit", "after"]);
+ * collation for both. `more` are the list's own parameters, handed back in `asked`
+ * for it to check. */
+export function page<Name extends string = never>(
+	query: URLSearchParams,
+	more: readonly Name[] = [],
+) {
+	const asked: Partial<Record<string, string>> = parameters(query, [
+		"limit",
+		"after",
+		...more,
+	]);
+	const { limit = String(PAGE), after } = asked;
 	if (!/^[1-9]\d{0,2}$/.test(limit) || Number(limit) > MAX_PAGE)
 		throw new Refused(400, "invalid_limit", { max: MAX_PAGE });
 	const size = Number(limit);
 	return {
+		asked: asked as Partial<Record<Name, string>>,
 		/** Comes before every key when there is no cursor. */
 		after: after === undefined ? "" : keyOf(after),
 		/** One more than are answered: whether there is a `next`. */
@@ -108,3 +119,19 @@ export function page(query: URLSearchParams) {
 		},
 	};
 }
+
+/** The most characters that people are searched by. */
+const MAX_SEARCH = 100;
+/** What a list of people is searched for, or a refusal. Nothing finds everybody. */
+export function searched(q = ""): string {
+	// PostgreSQL takes a NUL for an error, and nobody has the others in a name.
+	if ([...q].length > MAX_SEARCH || /\p{Cc}/u.test(q))
+		throw new Refused(400, "invalid_search", { max: MAX_SEARCH });
+	return q;
+}
+/** Whether that is part of the name or the address of `u`, a row of `"user"`, in any
+ * case. Not LIKE: `%` and `_` stand for themselves. */
+export const matches = (sql: Sql, q: string) =>
+	q === ""
+		? sql`true`
+		: sql`(strpos(lower(u.name), lower(${q})) > 0 OR strpos(lower(u.email), lower(${q})) > 0)`;

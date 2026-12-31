@@ -142,9 +142,11 @@ export function jobRunner(sql: Sql, jobs: ReadonlyMap<string, Job>) {
 				} while (some >= MOST && !stopped);
 				next.set(name, began + job.every * 1000);
 			} catch (error) {
-				// Still due, so the next round tries again. A SQLSTATE or the kind of error,
-				// never the error's own words: they may hold what is in the rows. Whatever it
-				// was, the next job goes on.
+				// Due at once, so the next round tries again, also when it was asked for before
+				// its time.
+				next.delete(name);
+				// A SQLSTATE or the kind of error, never the error's own words: they may hold
+				// what is in the rows. Whatever it was, the next job goes on.
 				const { code } = (error ?? {}) as { code?: unknown };
 				const what =
 					typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
@@ -183,7 +185,8 @@ export function jobRunner(sql: Sql, jobs: ReadonlyMap<string, Job>) {
 	const timer = setInterval(() => {
 		// A timer may be a little early.
 		const now = performance.now() + 1000;
-		if (!waiting) void begin((name) => (next.get(name) ?? 0) <= now);
+		// Nobody but a check waits for it.
+		return waiting ? undefined : begin((name) => (next.get(name) ?? 0) <= now);
 	}, ROUND);
 	timer.unref();
 

@@ -51,10 +51,11 @@ export const area: Area = {
 		'"oauthRefreshToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"oauthAccessToken"': "SELECT, INSERT, UPDATE, DELETE",
 		'"user"': "SELECT",
-		account: "SELECT",
+		// Deleted with whoever is deleted (`users.ts`), as a consent is.
+		account: "SELECT, DELETE",
 		organization: "SELECT",
 		member: "SELECT",
-		'"oauthConsent"': "SELECT",
+		'"oauthConsent"': "SELECT, DELETE",
 	},
 	events: {
 		"token.deny": { says: "An app was refused a token", to: "platform" },
@@ -205,7 +206,8 @@ export function stellarcIssuer(config: {
 		telemetry: { enabled: false },
 		plugins: [
 			// The user ban and role model lives here. Every /admin route stays
-			// behind the allowlist (404); a ban is enforced by the live decision.
+			// behind the allowlist (404); a ban is enforced by the live decision, and by the database when a
+			// session is made (`users.ts`, which writes it).
 			admin(),
 			jwt({
 				// The only tokens are OAuth tokens; no session JWT on /get-session.

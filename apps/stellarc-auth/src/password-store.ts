@@ -13,7 +13,8 @@ export const area: Area = {
 	grants: {
 		// Whoever has none gets a row by `invitations.ts`'s right to add one.
 		account: 'UPDATE (password, "updatedAt")',
-		auth_password_state: "SELECT, INSERT, UPDATE",
+		// Deleted with the person (`users.ts`).
+		auth_password_state: "SELECT, INSERT, UPDATE, DELETE",
 		// Never changed: without a right to change something no row can be locked, and whoever
 		// deletes the expired ones passes by what is locked.
 		auth_password_token: "SELECT, INSERT, UPDATE (created_at), DELETE",
@@ -146,6 +147,12 @@ export const newToken = Effect.fnUntraced(function* (
 	user: string,
 	hash: string,
 ) {
+	// Not for somebody banned since Better Auth asked: no session is written for a
+	// temporary password, so the trigger that refuses one never sees them. Shared with
+	// a ban under way, so one of the two waits.
+	const [person] =
+		yield* sql`SELECT banned FROM "user" WHERE id = ${user} FOR SHARE`;
+	if (person?.banned) throw new Refused(403, "sign_in_refused");
 	// It may be another password by now, whose pages are its own.
 	if ((yield* keptPassword(sql, user, hash)) !== hash)
 		throw new Refused(409, "password_changed");

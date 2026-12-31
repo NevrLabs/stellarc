@@ -21,7 +21,9 @@ import { ownerWithLocks } from "./orgs";
  * - `password_change`: they changed their own password (`passwords.ts`), or it was changed
  *   while somebody signed in with the one before (`sign-in.ts`).
  * - `password_temporary`: a platform owner gave them a temporary one (`password-admin.ts`).
- * - `password_new`: they chose another one in its place (`passwords.ts`). */
+ * - `password_new`: they chose another one in its place (`passwords.ts`).
+ * - `user_deactivate`, `user_reactivate`, `user_delete`: a platform owner did that to them
+ *   (`users.ts`). At the second there are only some when the ban was written by hand. */
 type Why =
 	| "platform_owner"
 	| "import"
@@ -29,7 +31,10 @@ type Why =
 	| "restored"
 	| "password_change"
 	| "password_temporary"
-	| "password_new";
+	| "password_new"
+	| "user_deactivate"
+	| "user_reactivate"
+	| "user_delete";
 
 /** Where a person is signed in, and ending that. */
 export const area: Area = {
@@ -190,7 +195,8 @@ export const endSessions = Effect.fnUntraced(function* (
 	return ended;
 });
 
-/** For many people at once, as an import needs it. The rows `endSessions` would write,
+/** For many people at once, as an import needs it, or for whoever has more to write before
+ * the audit rows, as a person's deletion does. The rows `endSessions` would write,
  * **returned and not written**: the caller writes them last, with its own and in one
  * statement, so the audit head is not held while hundreds are signed out. The renewals
  * go too: whoever ends the sessions of many people at once means them. Nothing ended is
@@ -198,7 +204,7 @@ export const endSessions = Effect.fnUntraced(function* (
 export const endSessionsOf = Effect.fnUntraced(function* (
 	sql: Sql,
 	users: readonly string[],
-	{ by, why }: { by: "system"; why: Why },
+	{ by, why }: { by: "admin" | "system"; why: Why },
 ) {
 	// In one order, as above.
 	const held = yield* sql<{ id: string; user: string }>`

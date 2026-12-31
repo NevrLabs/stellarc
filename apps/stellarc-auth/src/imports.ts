@@ -14,9 +14,11 @@ import { endSessionsOf } from "./sessions";
 import { signInEmail } from "./sign-in";
 
 /** People, organizations and memberships from a file, by the owner's command
- * (`import.ts`). No route: the runtime role has no right on the table. */
+ * (`import.ts`). No route. */
 export const area: Area = {
 	restore: { auth_import_link: "keep" },
+	// Of a person who is deleted, what was made from their password goes (`users.ts`).
+	grants: { auth_import_link: "SELECT (kind, local_id), UPDATE (written)" },
 	events: {
 		"import.run": { says: "A file of people was imported", to: "platform" },
 		"import.org": { says: "An import made an organization, or changed it" },
@@ -342,7 +344,7 @@ const importAll = Effect.fnUntraced(function* (
 		(yield* sql<Link & { here: boolean }>`
 			SELECT kind, ext, local_id, made, written, CASE kind
 				WHEN 'org' THEN EXISTS (SELECT 1 FROM organization WHERE id = l.local_id)
-				WHEN 'user' THEN EXISTS (SELECT 1 FROM "user" WHERE id = l.local_id)
+				WHEN 'user' THEN EXISTS (SELECT 1 FROM "user" WHERE id = l.local_id AND "deletedAt" IS NULL)
 				ELSE EXISTS (SELECT 1 FROM member WHERE id = l.local_id) END AS here
 			FROM auth_import_link l WHERE source = ${source} ORDER BY kind, ext COLLATE "C"`).map(
 			(link) => [`${link.kind} ${link.ext}`, link],
@@ -394,12 +396,15 @@ const importAll = Effect.fnUntraced(function* (
 			a.id AS account, a.password AS hash, s.upgraded_from
 		FROM "user" u LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential'
 			LEFT JOIN auth_password_state s ON s.user_id = u.id
-		WHERE u.id = ANY(${idsOf("user", file.users)}) OR lower(u.email) = ANY(${file.users.map(emailOf)}::text[])`;
+		WHERE u."deletedAt" IS NULL
+			AND (u.id = ANY(${idsOf("user", file.users)}) OR lower(u.email) = ANY(${file.users.map(emailOf)}::text[]))`;
 	const userHere = new Map(usersHere.map((user) => [user.id, user]));
-	// Deleted since, by any file made: its id stays taken too.
+	// Deleted since, whoever made it: its id stays taken too. The row of whoever was
+	// deleted by a platform owner is still there (`users.ts`), and gets nothing.
 	const goneUsers = new Set(
 		(yield* sql<{ id: string }>`
-			SELECT local_id AS id FROM auth_import_link WHERE kind = 'user' AND local_id = ANY(${idsOf("user", file.users)})`).map(
+			SELECT local_id AS id FROM auth_import_link WHERE kind = 'user' AND local_id = ANY(${idsOf("user", file.users)})
+			UNION SELECT id FROM "user" WHERE "deletedAt" IS NOT NULL AND id = ANY(${idsOf("user", file.users)})`).map(
 			({ id }) => id,
 		),
 	);
@@ -607,19 +612,13 @@ const importAll = Effect.fnUntraced(function* (
 	const released: { org: string; user: string }[] = [];
 	const given = new Map<string, Set<string>>();
 	const namesOf = (role: string) => roles(role).filter((name) => name !== "");
-	/** As the members route does: a banned person is given no `admin` and no `owner`.
-	 * What they hold already is not given. */
-	const givesPower = (
-		person: Settled | undefined,
+	/** As the members route does: a banned person is given no role, which would count
+	 * once they are let back in. What they hold already is not given. */
+	const givesBanned = (
+		person: Settled,
 		held: readonly string[],
 		heldHere = "",
-	) =>
-		person?.banned &&
-		held.some(
-			(role) =>
-				(role === "admin" || role === "owner") &&
-				!namesOf(heldHere).includes(role),
-		);
+	) => person.banned && held.some((role) => !namesOf(heldHere).includes(role));
 	for (const { at, org, user, roles: list } of file.members) {
 		const fail = (error: string, id?: string) =>
 			void errors.push({ error, at, ...(id && { id }) });
@@ -669,8 +668,7 @@ const importAll = Effect.fnUntraced(function* (
 				kept();
 				continue;
 			}
-			// As the members route does: a banned person is given no `admin` or `owner`.
-			if (givesPower(person, held, here.role)) fail("banned_admin", person.id);
+			if (givesBanned(person, held, here.role)) fail("user_banned", person.id);
 			memberships.push({ ...change, previous: namesOf(here.role) });
 			written.push(link(here.id, true));
 		} else if (here) {
@@ -679,7 +677,7 @@ const importAll = Effect.fnUntraced(function* (
 			written.push(link(here.id, false));
 			continue;
 		} else {
-			if (givesPower(person, held)) fail("banned_admin", person.id);
+			if (givesBanned(person, held)) fail("user_banned", person.id);
 			memberships.push(change);
 			// Its row's id is known once it is there.
 			written.push(link("", true));
