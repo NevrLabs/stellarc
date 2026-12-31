@@ -1465,10 +1465,19 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		}, 30_000);
 
 		test("a start that the plane took renews the lease", async () => {
+			// Longer than the second that every read gets, but not than a third of
+			// the lease.
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "tail"),
+				`#!/bin/sh\nsleep 1.4; exec ${Bun.which("tail")} "$@"\n`,
+			);
+			await chmod(join(bin, "tail"), 0o755);
 			const { reports, head } = await run(REPO, `${PUSH}\nsleep 6`, {
 				leaseMs: 6000,
 				// None before the start is taken, and the first after it is late.
 				answers: Array(9).fill(() => new Promise<Response>(() => {})),
+				path: `${bin}:${process.env.PATH}`,
 			});
 			expect(reports[0].outcome).toBe("completed");
 			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);

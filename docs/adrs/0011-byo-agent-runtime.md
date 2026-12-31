@@ -92,8 +92,8 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
 ```
 
 - **Leases:** every claim and heartbeat extends `lease_until` (default 60s;
-  the node heartbeats every lease/3, until the last upload of the attempt has
-  arrived or was given up after one lease). An expired lease is reaped back to
+  the node heartbeats every lease/3 until the plane has its report of the
+  attempt's end, or the node gives up on that). An expired lease is reaped back to
   `queued` with `platform.lease_expired`. A node that went dark cannot report
   on a re-claimed attempt (`409`): reports are keyed `(task, attempt, node)`.
 - **Revoke:** `POST /orgs/:org/v1/nodes/:node/revoke` ends a node for good and
@@ -127,6 +127,13 @@ writes to its agent again, whatever ended the last attempt.
   is no report when the next attempt is claimed after the lease would have ended,
   a message that the transcript does not show goes along again, in a new session,
   because the old one may have it already. A denied agent had its message.
+- So in rare cases a message goes out twice although its turn had finished: when
+  the report of a cancelled attempt comes after the lease would have ended. Ending
+  the agent takes up to 13.5 seconds and a read of the pushes that hangs at least
+  one, whatever the lease. So with the default lease the report is in time even in
+  that case if the node knows of the cancel within about 45 seconds of the last
+  renewal. One failed heartbeat leaves enough time; two, or a node that stands
+  still, may not.
 - The caller may give a message an `id`. The same id with the same text again
   changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said
