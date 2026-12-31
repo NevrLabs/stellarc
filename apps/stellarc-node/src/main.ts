@@ -125,11 +125,28 @@ export class PlaneError extends Error {
 	}
 }
 
+/** How long to go on reporting an attempt's end. No rollout takes an hour, and a
+ * plane that is there but fails on this one report must not hold a slot for ever. */
+const REPORT_MS = 3_600_000;
+
+/** An answer that the same request gets again. Not a 404: the plane loses no
+ * task, but a proxy may say so while the plane restarts. */
+const isFinal = (error: unknown) => {
+	const { status = 0 } = error as { status?: number };
+	return status >= 400 && status < 500 && ![404, 408, 429].includes(status);
+};
+
+/** Rejects if the plane did not take the attempt's end, also with the 409 for
+ * one that it has already, because the answer to an earlier try was lost. */
 export async function executeClaimed(
 	plane: PlaneClient,
 	config: NodeConfig,
 	task: TaskDescriptor,
 	log: (m: string) => void = () => {},
+	{
+		signal,
+		reportMs = REPORT_MS,
+	}: { signal?: AbortSignal; reportMs?: number } = {},
 ): Promise<Finish> {
 	const base = { attempt: task.attempt };
 	let harness = config.harnesses[task.agent.harness];
@@ -190,6 +207,15 @@ export async function executeClaimed(
 			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
 		}
 	}
+	/** From the end of the run, which has its own heartbeat, until the plane has
+	 * the report: without a lease it gives finished work out again. */
+	let beat: ReturnType<typeof setInterval> | undefined;
+	const holdLease = () => {
+		beat ??= setInterval(() => {
+			// If the task is lost, the answer to the report says so.
+			heartbeat(false).catch(() => {});
+		}, heartbeatMs);
+	};
 	let finish: Finish;
 	if (!harness) {
 		finish = {
@@ -235,6 +261,7 @@ export async function executeClaimed(
 				);
 			},
 		});
+		holdLease();
 		// Durable push attribution (NEVR-199): read what THIS run pushed from
 		// the workdir's remote-tracking reflogs; failures never fail the finish.
 		let pushes: Push[] = [];
@@ -250,8 +277,29 @@ export async function executeClaimed(
 				? { ...base, ...result, pushes }
 				: { ...base, ...result };
 	}
-	await plane.call(`tasks/${task.id}/finish`, finish);
-	return finish;
+	holdLease();
+	try {
+		let end = Date.now() + reportMs;
+		for (let pause = 1000; ; pause = Math.min(pause * 2, 5000)) {
+			try {
+				await plane.call(
+					`tasks/${task.id}/finish`,
+					finish,
+					// The heartbeat holds the lease, so a slow answer has time.
+					AbortSignal.timeout(task.leaseMs),
+				);
+				return finish;
+			} catch (error) {
+				// A machine that shuts down starts no try after a third of a lease.
+				if (signal?.aborted) end = Math.min(end, Date.now() + heartbeatMs);
+				if (isFinal(error) || Date.now() + pause > end) throw error;
+				log(`task ${task.id} not reported yet: ${error}`);
+				await new Promise((r) => setTimeout(r, pause));
+			}
+		}
+	} finally {
+		clearInterval(beat);
+	}
 }
 
 export async function runNode(
@@ -311,7 +359,7 @@ export async function runNode(
 		log(
 			`task ${task.id} attempt ${task.attempt} → ${task.agent.name} (${task.agent.harness})`,
 		);
-		const p = executeClaimed(plane, config, task, log)
+		const p = executeClaimed(plane, config, task, log, options)
 			.then((f) =>
 				log(
 					`task ${task.id} ${f.outcome}${f.failureCode ? ` (${f.failureCode})` : ""}`,
