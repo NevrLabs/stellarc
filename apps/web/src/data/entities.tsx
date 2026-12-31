@@ -2,8 +2,10 @@ import { createContext, type ReactNode, use, useMemo } from "react";
 import type { Target } from "@/components/shell/nav";
 import {
 	useApps,
+	useLabels,
 	useObjects,
 	useOwners,
+	usePerson,
 	useRuns,
 	useSections,
 	useSessions,
@@ -12,10 +14,11 @@ import {
 	useWorkflows,
 } from "@/data/queries";
 import { statusOf } from "@/data/workflows";
-import type { ItemStatus } from "@/fixtures/data";
-import { agents } from "@/fixtures/sessions";
+import type { ItemStatus, Label, Status } from "@/fixtures/data";
+import { agents as sampleAgents } from "@/fixtures/sessions";
 import { fmtDate } from "@/lib/format";
 import { PRIORITY_LABELS } from "@/lib/icons";
+import { SAMPLE } from "@/lib/sample";
 
 /*
  * Everything with an id, in one index: objects, tickets, sessions, agents, apps,
@@ -68,6 +71,8 @@ const KINDS: Record<string, string> = {
 	deployments: "Deployment",
 };
 
+const agents = SAMPLE ? sampleAgents : [];
+
 const refsIn = (text = "") =>
 	[...text.matchAll(/\[\[([^\]]+)\]\]/g)].map((m) => m[1]);
 
@@ -77,8 +82,14 @@ const facts = (
 ): Fact[] =>
 	rows.flatMap(([label, value, ref]) => (value ? [{ label, value, ref }] : []));
 
-const EntitiesContext = createContext<Map<string, Entity>>(new Map());
-export const useEntities = () => use(EntitiesContext);
+const EntitiesContext = createContext({
+	entities: new Map<string, Entity>(),
+	statuses: new Map<string, Status>(),
+	labels: new Map<string, Label>(),
+});
+export const useEntities = () => use(EntitiesContext).entities;
+/** Statuses and labels by id, for drawing a ticket. */
+export const useTicketNames = () => use(EntitiesContext);
 
 export function EntitiesProvider({ children }: { children: ReactNode }) {
 	const objects = useObjects();
@@ -86,6 +97,8 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 	const tickets = useTickets();
 	const sessions = useSessions();
 	const statuses = useStatuses();
+	const labels = useLabels();
+	const person = usePerson();
 	const sections = useSections();
 	const apps = useApps();
 	const workflows = useWorkflows();
@@ -165,8 +178,15 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 				facts: facts(
 					["Status", statuses?.find((s) => s.id === t.status)?.label],
 					["Priority", PRIORITY_LABELS[t.pri]],
-					["Assignee", by ?? t.who ?? "Nobody", agent?.id],
-					["Label", t.tag],
+					[
+						"Assignee",
+						by ?? (t.who ? person(t.who).name : "Nobody"),
+						agent?.id,
+					],
+					...t.labels.map((id): [string, string | undefined] => [
+						"Label",
+						labels?.find((l) => l.id === id)?.label,
+					]),
 					["Board", objectName(t.boardId), t.boardId],
 					["Due", t.due && fmtDate(t.due)],
 				),
@@ -255,13 +275,19 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 				),
 			});
 		}
-		return new Map(all.map((e) => [e.id, e]));
+		return {
+			entities: new Map(all.map((e) => [e.id, e])),
+			statuses: new Map((statuses ?? []).map((s) => [s.id, s])),
+			labels: new Map((labels ?? []).map((l) => [l.id, l])),
+		};
 	}, [
 		objects,
 		owners,
 		tickets,
 		sessions,
 		statuses,
+		labels,
+		person,
 		sections,
 		apps,
 		workflows,

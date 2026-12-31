@@ -1,13 +1,13 @@
 import { useRouterState } from "@tanstack/react-router";
 import { Fragment, useEffect, useSyncExternalStore } from "react";
-import { appAt } from "@/apps";
+import { APPS, appAt } from "@/apps";
 import { ObjectList } from "@/components/objects/ObjectList";
 import { EntityPage, PeekDrawer } from "@/components/objects/Preview";
 import { AppsRail } from "@/components/shell/AppsRail";
+import { Loaded, Notices } from "@/components/shell/Gate";
 import { parseUrl, urlOf, useGo, useOpen } from "@/components/shell/nav";
 import { Resizer } from "@/components/shell/Resizer";
 import { Sidebar } from "@/components/shell/Sidebar";
-import { ThemeSync } from "@/components/shell/ThemeSync";
 import { WindowBar } from "@/components/shell/WindowBar";
 import {
 	Empty,
@@ -54,7 +54,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 		<TooltipProvider>
 			<EntitiesProvider>
 				<div id="app">
-					<ThemeSync />
 					{desktop && <WindowBar />}
 					<div className="body">
 						<AppsRail at={at} />
@@ -66,9 +65,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 							</>
 						)}
 						{/* Each tab gets its own page; what it should remember is in useKept. */}
-						<Fragment key={tab}>{children}</Fragment>
+						<Fragment key={tab}>
+							<Loaded>
+								{APPS.some((a) => a.id === at.view) ? (
+									children
+								) : (
+									<PendingPage item={at.item} />
+								)}
+							</Loaded>
+						</Fragment>
 						<PeekDrawer />
 					</div>
+					<Notices />
 				</div>
 			</EntitiesProvider>
 		</TooltipProvider>
@@ -79,13 +87,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 export function PendingPage({ item: id }: { item: string }) {
 	const app = appAt(useRouterState({ select: (s) => s.location }).pathname);
 	const item = useSidebarItem()(app.id, id);
-	const title = item?.label ?? id;
+	const title = item?.label ?? app.label;
 	return (
 		<main className="work">
 			<div className="toolbar">
 				<div className="crumbs">
-					<span>{app.label}</span>
-					<Ico n="chevron-right" sm />
+					{item && (
+						<>
+							<span>{app.label}</span>
+							<Ico n="chevron-right" sm />
+						</>
+					)}
 					<b>{title}</b>
 				</div>
 			</div>
@@ -129,9 +141,11 @@ export function NotFound({ what }: { what: string }) {
 /** A type lists its objects; anything with an id has its own page. */
 export function ObjectPage({ view, item }: { view: ViewId; item: string }) {
 	const entity = useEntities().get(item);
-	return entity ? (
-		<EntityPage entity={entity} />
-	) : (
+	const listed = useSidebarItem()(view, item);
+	if (entity) return <EntityPage entity={entity} />;
+	return listed ? (
 		<ObjectList key={item} view={view} type={item} />
+	) : (
+		<NotFound what="Page" />
 	);
 }

@@ -34,6 +34,22 @@ test("shell renders rail, sidebar with pinned Recent, and workspace", async ({
 	await expect(page.locator(".card").first()).toBeVisible();
 });
 
+test("a sample build asks no server", async ({ page }) => {
+	const asked: string[] = [];
+	page.on("request", (request) => {
+		const { pathname } = new URL(request.url());
+		if (/^\/(auth|orgs)\//.test(pathname)) asked.push(pathname);
+	});
+	await page.goto("/resources?item=board-eng&peek=NEVR-421");
+	await hydrated(page);
+	await expect(page.locator(".card").first()).toBeVisible();
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await page.waitForTimeout(500);
+	expect(asked).toEqual([]);
+	expect(page.url()).not.toContain("org=");
+	await expect(page.locator("#app a[href*='org=']")).toHaveCount(0);
+});
+
 test("captures 1440x900 screenshots in both themes", async ({
 	page,
 }, testInfo) => {

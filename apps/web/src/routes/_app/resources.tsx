@@ -1,7 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { appById } from "@/apps";
 import { BoardWorkspace } from "@/components/board/BoardWorkspace";
 import { ObjectPage } from "@/components/shell/AppShell";
+import { useEntities } from "@/data/entities";
 import type { BoardViewId } from "@/fixtures/data";
 
 interface ResourcesSearch {
@@ -21,8 +23,9 @@ export const Route = createFileRoute("/_app/resources")({
 });
 
 function ResourcesPage() {
-	const { item = "overview", view = "board" } = Route.useSearch();
-	return item.startsWith("board-") ? (
+	const { item = appById("resources").item, view = "board" } =
+		Route.useSearch();
+	return useEntities().get(item)?.kind === "Board" ? (
 		<BoardWorkspace boardId={item} bview={view} />
 	) : (
 		<ObjectPage view="resources" item={item} />

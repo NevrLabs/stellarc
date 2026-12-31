@@ -40,6 +40,10 @@ export default defineConfig(({ command }) => ({
 		react(),
 		tailwindcss(),
 	],
+	// Here and not as `--outDir`, which prerendering doesn't see.
+	build: {
+		outDir: process.env.VITE_SAMPLE_DATA === "1" ? "dist/sample" : "dist",
+	},
 	resolve: {
 		alias: {
 			"@": path.resolve(import.meta.dirname, "./src"),
