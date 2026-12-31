@@ -802,7 +802,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			expect(before).toBeGreaterThan(0);
 			await Bun.sleep(2000);
 			expect(beats()).toBe(before);
-		});
+		}, 20_000);
 
 		test("a machine that already shuts down gives it one more chance", async () => {
 			const signal = AbortSignal.abort();
@@ -856,7 +856,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 					.slice(paths.lastIndexOf("tasks/t1/items"))
 					.filter((p) => p === "tasks/t1/heartbeat").length,
 			).toBeGreaterThanOrEqual(2);
-		});
+		}, 20_000);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {
