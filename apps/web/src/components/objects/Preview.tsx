@@ -6,6 +6,7 @@ import {
 	useEffect,
 	useRef,
 } from "react";
+import { TicketBody } from "@/components/board/TicketBody";
 import { CopyButton } from "@/components/shell/CopyButton";
 import { parseUrl, urlOf, useGo, useOpen } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
@@ -16,7 +17,8 @@ import {
 } from "@/components/ui/hover-card";
 import { Ico } from "@/components/ui/icon";
 import { type Entity, useEntities } from "@/data/entities";
-import { useSidebarItem } from "@/data/queries";
+import { useSidebarItem, useTickets } from "@/data/queries";
+import { SAMPLE } from "@/lib/sample";
 
 /*
  * One way to look at anything. Hover a link for a card, click it for a drawer
@@ -120,7 +122,7 @@ export function HoverPreview({
 						)}
 						<dl className="facts">
 							{entity.facts.slice(0, 3).map((f) => (
-								<div key={f.label}>
+								<div key={f.label + f.value}>
 									<dt>{f.label}</dt>
 									<dd>{f.value}</dd>
 								</div>
@@ -165,7 +167,7 @@ export function Facts({ facts }: { facts: Entity["facts"] }) {
 	return (
 		<dl className="facts">
 			{facts.map((f) => (
-				<div key={f.label}>
+				<div key={f.label + f.value}>
 					<dt>{f.label}</dt>
 					<dd>{f.ref ? <RefLink id={f.ref} text={f.value} /> : f.value}</dd>
 				</div>
@@ -187,6 +189,21 @@ function EntityBody({ entity }: { entity: Entity }) {
 			? mentions.find((e) => e.kind === "Session" && e.status === "run")
 			: undefined;
 	const linked = mentions.filter((e) => e !== live);
+	const mentioned = linked.length > 0 && (
+		<section>
+			<h2>Mentioned in</h2>
+			{linked.map((e) => (
+				<div className="linked" key={e.id}>
+					<RefLink id={e.id} text={e.label} />
+					<span className="faint">{e.kind}</span>
+				</div>
+			))}
+		</section>
+	);
+	const ticket = useTickets()?.find((t) => t.key === entity.id);
+	// Only a server keeps comments and says what may be changed.
+	if (ticket && !SAMPLE)
+		return <TicketBody ticket={ticket}>{mentioned}</TicketBody>;
 	return (
 		<div className="entity">
 			<h1>{entity.label}</h1>
@@ -206,17 +223,7 @@ function EntityBody({ entity }: { entity: Entity }) {
 					<Ico n="chevron-right" sm />
 				</a>
 			)}
-			{linked.length > 0 && (
-				<section>
-					<h2>Mentioned in</h2>
-					{linked.map((e) => (
-						<div className="linked" key={e.id}>
-							<RefLink id={e.id} text={e.label} />
-							<span className="faint">{e.kind}</span>
-						</div>
-					))}
-				</section>
-			)}
+			{mentioned}
 			{entity.owner && (
 				<p className="faint">Contents aren't connected to live data yet.</p>
 			)}

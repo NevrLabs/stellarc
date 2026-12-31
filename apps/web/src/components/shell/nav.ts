@@ -9,6 +9,8 @@ import { type MouseEvent, useCallback } from "react";
 import { appAt, appById } from "@/apps";
 import type { BoardViewId, ViewId } from "@/fixtures/data";
 import { isDesktop } from "@/lib/desktop";
+import { SAMPLE } from "@/lib/sample";
+import { orgStore } from "@/state/org";
 import {
 	closeTab,
 	newTabId,
@@ -26,6 +28,8 @@ declare module "@tanstack/react-router" {
 }
 
 export interface Target {
+	/** Defaults to the organization you are in. */
+	org?: string;
 	view: ViewId;
 	/** Defaults to the app's first page. */
 	item?: string;
@@ -34,7 +38,15 @@ export interface Target {
 	peek?: string;
 }
 
-const searchOf = ({ view, item, bview, peek }: Target) => ({
+const searchOf = ({
+	view,
+	item,
+	bview,
+	peek,
+	org = orgStore.state,
+}: Target) => ({
+	// The same ticket number is in many organizations.
+	...(!SAMPLE && { org }),
 	item: item ?? appById(view).item,
 	...(bview && bview !== "board" && { view: bview }),
 	...(peek && { peek }),
@@ -44,14 +56,19 @@ const searchOf = ({ view, item, bview, peek }: Target) => ({
 export const urlOf = (target: Target) =>
 	appById(target.view).to + defaultStringifySearch(searchOf(target));
 
+/** The organization an address names: "123" is one, too, and not a number. */
+export const orgIn = (org: unknown) =>
+	org === undefined ? undefined : String(org);
+
 export function parseUrl(url: string) {
 	const { pathname, search } = new URL(url, "http://shell");
 	const app = appAt(pathname);
-	const { item, view, peek } = defaultParseSearch(search) as Record<
+	const { item, view, peek, org } = defaultParseSearch(search) as Record<
 		string,
 		unknown
 	>;
 	return {
+		org: SAMPLE ? undefined : orgIn(org) || undefined,
 		view: app.id,
 		item: typeof item === "string" ? item : app.item,
 		bview: typeof view === "string" ? (view as BoardViewId) : "board",

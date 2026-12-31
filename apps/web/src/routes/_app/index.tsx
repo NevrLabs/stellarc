@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useStore } from "@tanstack/react-store";
 import {
 	HomeToolbar,
 	type InboxFilter,
@@ -10,6 +11,8 @@ import { EntityPage } from "@/components/objects/Preview";
 import { SearchCommand } from "@/components/shell/CommandPalette";
 import { useTabId } from "@/components/shell/nav";
 import { useEntities } from "@/data/entities";
+import { SAMPLE } from "@/lib/sample";
+import { orgStore } from "@/state/org";
 import { useKept } from "@/state/tabs";
 
 type HomeSearch = { item?: string; view?: string };
@@ -23,14 +26,16 @@ export const Route = createFileRoute("/_app/")({
 });
 
 function HomePage() {
-	const { item = "new", view } = Route.useSearch();
+	const { item: asked = "new", view } = Route.useSearch();
+	// Sessions, agents and the inbox have no server yet.
+	const item = SAMPLE || asked === "search" ? asked : "mine";
 	const agent = useEntities().get(item);
 	const tab = useTabId();
-	const [query, setQuery] = useKept(`${tab}/search`, "");
+	const [query, setQuery] = useKept(`${tab}/search/${useStore(orgStore)}`, "");
 	const [filter, setFilter] = useKept<InboxFilter>(`${tab}/inbox`, "All");
 
-	if (item === "new") return <NewSession />;
-	if (item.startsWith("s-")) {
+	if (SAMPLE && item === "new") return <NewSession />;
+	if (SAMPLE && item.startsWith("s-")) {
 		return <SessionView key={item} id={item} context={view === "context"} />;
 	}
 	if (agent?.kind === "Agent") return <EntityPage entity={agent} />;
@@ -47,11 +52,7 @@ function HomePage() {
 				</div>
 			) : (
 				<div className="vp">
-					{item === "mine" ? (
-						<MyTicketsView boardId="board-eng" />
-					) : (
-						<InboxView filter={filter} />
-					)}
+					{item === "mine" ? <MyTicketsView /> : <InboxView filter={filter} />}
 				</div>
 			)}
 		</main>

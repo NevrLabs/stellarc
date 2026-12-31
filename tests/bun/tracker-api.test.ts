@@ -535,7 +535,6 @@ test("no way to write an address, a method or a header gets around the check", a
 				"x-original-url": `/orgs/${at(endpoint, other)}`,
 				"x-rewrite-url": `/orgs/${at(endpoint, other)}`,
 				"x-forwarded-host": "evil.test",
-				"x-stellarc-principal": "ann",
 			},
 		);
 		expect(added.status).toBe(endpoint.method === "GET" ? 200 : 403);
@@ -576,6 +575,58 @@ test("no way to write an address, a method or a header gets around the check", a
 		headers.get("electric-offset"),
 	);
 	expect(next.text).not.toContain(late.board.id);
+});
+
+test("a request that names somebody else than it comes from is refused before anything is asked or read", async () => {
+	const own = await seed("ann", "acme");
+	const none = new Proxy(() => {}, {
+		apply: () => {
+			throw new Error("asked the database");
+		},
+		get: () => {
+			throw new Error("asked the database");
+		},
+	}) as unknown as typeof db.sql;
+	const { authorize } = Effect.runSync(
+		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
+	);
+	const dry = foundationHandler(none, new ShapeEngine(db.sql), authorize);
+	const as = (name: string) => ({ "x-stellarc-principal": name });
+	try {
+		for (const endpoint of ENDPOINTS) {
+			const what = endpoint.name;
+			const ask = (person: string, headers: Headers_, handler = web.handler) =>
+				call(
+					person,
+					endpoint.method,
+					at(endpoint, own),
+					// What the check lets through must not get far.
+					endpoint.method === "GET" ? undefined : "{",
+					headers,
+					handler,
+				);
+			for (const name of ["ben", "ANN", ""]) {
+				const answer = await ask("ann", as(name), dry.handler);
+				expect(answer.status, `${what} as "${name}"`).toBe(412);
+				expect(answer.body._tag).toBe("OtherPerson");
+				expect(answer.text).not.toContain("ann");
+			}
+			// A token is somebody's, too.
+			const authorization = await bearer("ann");
+			const agent = { authorization, cookie: undefined, origin: undefined };
+			expect((await ask("ann", { ...agent, ...as("ben") })).status).toBe(412);
+			// Named rightly or not at all, it is as ever.
+			const passed = bodies(own)[what] === undefined ? 200 : 400;
+			for (const headers of [as("ann"), {}, agent, { ...agent, ...as("ann") }])
+				if (endpoint.method !== "DELETE")
+					expect((await ask("ann", headers)).status, what).toBe(passed);
+			// Who may not ask at all learns nothing new.
+			expect((await ask("sam", as("ann"))).status, what).toBe(403);
+			expect((await ask("nobody", as("ann"))).status, what).toBe(401);
+		}
+	} finally {
+		await dry.dispose();
+	}
 });
 
 test("a list shows nothing of an org that got the same id meanwhile", async () => {

@@ -12,7 +12,6 @@ import {
 } from "@/data/collections";
 import { type App, siteOf } from "@/fixtures/apps";
 import standup from "@/fixtures/artifacts/standup.html?raw";
-import type { StatusId } from "@/fixtures/data";
 import { orgStore } from "@/state/org";
 
 /** Screens by artifact id, until artifacts are stored for real. */
@@ -44,7 +43,7 @@ const TOOLS = new Map<string, (args: Args, app: App) => unknown>([
 				throw new Error("No such ticket or status");
 			}
 			ticketsCollection.update(ticket.key, (t) => {
-				t.status = status as StatusId;
+				t.status = String(status);
 			});
 		},
 	],

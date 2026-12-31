@@ -6,12 +6,13 @@ import {
 	SettingsRow,
 } from "@/components/settings/Settings";
 import { CopyButton } from "@/components/shell/CopyButton";
-import { useSetupAddress } from "@/data/queries";
-import { me } from "@/fixtures/data";
+import { useMe, useSetupAddress } from "@/data/queries";
+import { SAMPLE } from "@/lib/sample";
 import { prefsStore, RAIL, setPrefs } from "@/state/prefs";
 import { setTheme, themeStore } from "@/state/theme";
 
 function Profile() {
+	const me = useMe();
 	const theme = useStore(themeStore, (s) => s.theme);
 	const rail = useStore(prefsStore, (s) => s.rail);
 	return (
@@ -101,5 +102,5 @@ function SignIn() {
 
 export const SETTINGS_PAGES = new Map([
 	["profile", Profile],
-	["sign-in", SignIn],
+	...(SAMPLE ? ([["sign-in", SignIn]] as const) : []),
 ]);

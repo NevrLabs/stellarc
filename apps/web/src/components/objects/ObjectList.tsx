@@ -1,5 +1,9 @@
+import { useState } from "react";
+import { NewBoard } from "@/components/board/BoardForms";
 import { HoverPreview, usePeek } from "@/components/objects/Preview";
+import { Message } from "@/components/shell/Gate";
 import { useTabId } from "@/components/shell/nav";
+import { Button } from "@/components/ui/button";
 import {
 	Empty,
 	EmptyDescription,
@@ -9,6 +13,7 @@ import {
 import { Ico } from "@/components/ui/icon";
 import { useObjects, useOwners, useSidebarSections } from "@/data/queries";
 import type { Owner, OwnerKind, ViewId } from "@/fixtures/data";
+import { SAMPLE } from "@/lib/sample";
 import { useKept } from "@/state/tabs";
 
 const KIND_ICON: Record<OwnerKind, string> = {
@@ -84,13 +89,27 @@ export function ObjectList({ view, type }: { view: ViewId; type: string }) {
 				.slice(0, OVERVIEW_ROWS)
 		: owned;
 
+	const [adding, setAdding] = useState(false);
+	const newBoard = (
+		<Button onClick={() => setAdding(true)}>
+			<Ico n="plus" sm />
+			New board
+		</Button>
+	);
+
 	const groups = overview
 		? [{ id: "recent", head: null, rows: objects }]
-		: owners.map((o) => ({
-				id: o.id,
-				head: <OwnerLabel owner={o} />,
-				rows: objects.filter((x) => x.ownerId === o.id),
-			}));
+		: !SAMPLE
+			? [false, true].map((archived) => ({
+					id: String(archived),
+					head: archived && <span className="owner">Archived</span>,
+					rows: objects.filter((x) => Boolean(x.archived) === archived),
+				}))
+			: owners.map((o) => ({
+					id: o.id,
+					head: <OwnerLabel owner={o} />,
+					rows: objects.filter((x) => x.ownerId === o.id),
+				}));
 
 	return (
 		<main className="work">
@@ -100,19 +119,24 @@ export function ObjectList({ view, type }: { view: ViewId; type: string }) {
 					{!overview && <span className="k">{objects.length}</span>}
 				</div>
 				<span className="sp" />
-				<fieldset className="seg" aria-label="Owner">
-					{FILTERS.map(([id, label]) => (
-						<button
-							key={id}
-							type="button"
-							className={kind === id ? "on" : ""}
-							aria-pressed={kind === id}
-							onClick={() => setKind(id)}
-						>
-							{label}
-						</button>
-					))}
-				</fieldset>
+				{SAMPLE ? (
+					<fieldset className="seg" aria-label="Owner">
+						{FILTERS.map(([id, label]) => (
+							<button
+								key={id}
+								type="button"
+								className={kind === id ? "on" : ""}
+								aria-pressed={kind === id}
+								onClick={() => setKind(id)}
+							>
+								{label}
+							</button>
+						))}
+					</fieldset>
+				) : (
+					newBoard
+				)}
+				{adding && <NewBoard onClose={() => setAdding(false)} />}
 			</div>
 			<div className="vp" data-testid="object-list">
 				{groups
@@ -153,7 +177,12 @@ export function ObjectList({ view, type }: { view: ViewId; type: string }) {
 							})}
 						</section>
 					))}
-				{objects.length === 0 && (
+				{objects.length === 0 && !SAMPLE && (
+					<Message title="No boards yet" action={newBoard}>
+						A board holds tickets in the statuses they go through.
+					</Message>
+				)}
+				{objects.length === 0 && SAMPLE && (
 					<Empty>
 						<EmptyHeader>
 							<EmptyTitle>No {title.toLowerCase()} here</EmptyTitle>

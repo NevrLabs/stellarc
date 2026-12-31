@@ -1,0 +1,563 @@
+/*
+ * The boards, statuses, tickets and labels of one organization, from the server
+ * (packages/contracts/src/tracker.ts), and every change to them. In a sample
+ * build the same functions work on the sample rows.
+ */
+import { type Collection, createCollection } from "@tanstack/react-db";
+import { Store } from "@tanstack/store";
+import { createContext, use } from "react";
+import {
+	labelsCollection,
+	objectsCollection,
+	statusesCollection,
+	ticketsCollection,
+} from "@/data/collections";
+import {
+	type Author,
+	ask,
+	change,
+	expectInPlace,
+	inTurn,
+	lost,
+	outdateReads,
+	pages,
+	placing,
+	type Refused,
+	type SourceState,
+	source,
+	type Tell,
+} from "@/data/server";
+import type {
+	Comment,
+	Label,
+	OwnedObject,
+	Status,
+	Ticket,
+} from "@/fixtures/data";
+import { ago } from "@/lib/format";
+import type * as Api from "../../../../packages/contracts/src/tracker";
+
+/** Rows as the server has them. Changes on their way lie over them, in the
+ * collection, until the server has answered. */
+function table<T extends object>(collection?: Collection<T, string>) {
+	const rows = new Map<string, T>();
+	if (collection) return { collection, rows, put() {}, replace() {} };
+	const keyOf = (row: T) =>
+		"key" in row ? String(row.key) : (row as { id: string }).id;
+	let write: (puts: T[], gone: string[]) => void = () => {};
+	const made = createCollection<T, string>({
+		getKey: keyOf,
+		startSync: true,
+		gcTime: 0,
+		sync: {
+			rowUpdateMode: "full",
+			sync: (to) => {
+				write = (puts, gone) => {
+					to.begin();
+					for (const key of gone)
+						if (rows.delete(key)) to.write({ type: "delete", key });
+					for (const value of puts) {
+						const type = rows.has(keyOf(value)) ? "update" : "insert";
+						rows.set(keyOf(value), value);
+						to.write({ type, value });
+					}
+					to.commit();
+				};
+				to.markReady();
+			},
+		},
+	});
+	const put = (puts: T[], gone: string[] = []) => write(puts, gone);
+	return {
+		collection: made as Collection<T, string>,
+		rows,
+		put,
+		replace(all: T[]) {
+			const here = new Set(all.map(keyOf));
+			put(
+				all,
+				[...rows.keys()].filter((key) => !here.has(key)),
+			);
+		},
+	};
+}
+
+const toBoard =
+	(org: string) =>
+	(b: typeof Api.Board.Type): OwnedObject => ({
+		id: b.id,
+		type: "boards",
+		label: b.name,
+		ownerId: org,
+		sub: b.prefix,
+		updated: ago(b.updatedAt),
+		archived: b.archivedAt !== null,
+		position: b.position,
+		prefix: b.prefix,
+	});
+const toStatus = (s: typeof Api.Status.Type): Status => ({
+	id: s.id,
+	label: s.name,
+	order: s.position,
+	boardId: s.boardId,
+	color: s.color ?? undefined,
+});
+const toLabel = (l: typeof Api.Label.Type): Label => ({
+	id: l.id,
+	label: l.name,
+	color: l.color ?? undefined,
+});
+const toTicket = (t: typeof Api.Ticket.Type): Ticket => ({
+	key: `${t.prefix}-${t.number}`,
+	id: t.id,
+	title: t.title,
+	status: t.statusId,
+	position: t.position,
+	pri: t.priority,
+	who: t.assigneeId,
+	agent: false,
+	labels: [...t.labelIds],
+	start: t.startDate ?? undefined,
+	due: t.dueDate ?? undefined,
+	boardId: t.boardId,
+	body: t.description,
+	by: t.createdBy,
+	at: t.createdAt,
+});
+const toComment = (c: typeof Api.Comment.Type): Comment => ({
+	id: c.id,
+	body: c.body,
+	by: c.createdBy,
+	at: c.createdAt,
+	edited: c.updatedAt.getTime() !== c.createdAt.getTime(),
+});
+
+/** The order of the tickets in one status, as the server has it. */
+export const byPlace = (a: Ticket, b: Ticket) =>
+	a.position - b.position || (a.id < b.id ? -1 : 1);
+
+/** A position that sorts at `index` in a column.
+ * ponytail: between two equal positions, which only an import can leave, it
+ * shows beside its place until the server has answered. */
+function placeAt(column: Ticket[], index: number) {
+	const before = column[index - 1]?.position;
+	const after = column[index]?.position;
+	if (before === undefined) return after === undefined ? 0 : after - 1;
+	return after === undefined ? before + 1 : (before + after) / 2;
+}
+
+/** A board's name is a title, too, and a comment is a body. */
+export interface TicketText {
+	title: string;
+	body: string;
+}
+/** What of the text differs from `from`. A space at the end is no change. */
+export function edited(draft: TicketText, from: TicketText) {
+	const changed: Partial<TicketText> = {};
+	if (draft.title.trim() !== from.title.trim())
+		changed.title = draft.title.trim();
+	if (draft.body !== from.body) changed.body = draft.body;
+	return changed;
+}
+const PARTS = { title: "title", body: "description" } as const;
+/** Somebody else changed the same text meanwhile. */
+export class Clash extends Error {
+	readonly now: TicketText;
+	constructor(now: TicketText, parts: (keyof TicketText)[], name?: string) {
+		const said = parts.map((part) =>
+			now[part]
+				? `The ${name ?? PARTS[part]} was changed meanwhile. It is now "${now[part]}".`
+				: `The ${name ?? PARTS[part]} was removed meanwhile.`,
+		);
+		// First, because what others wrote can be long.
+		super(["Not saved yet. Save again to replace this.", ...said].join("\n"));
+		this.now = now;
+	}
+}
+/** What can be changed of a ticket besides its place and labels. */
+export type TicketFields = Partial<
+	Pick<Ticket, "title" | "body" | "pri" | "who"> & {
+		start: string | null;
+		due: string | null;
+	}
+>;
+const toFields = ({ title, body, pri, who, start, due }: TicketFields) => ({
+	...(title !== undefined && { title }),
+	...(body !== undefined && { description: body }),
+	...(pri !== undefined && { priority: pri }),
+	...(who !== undefined && { assigneeId: who }),
+	...(start !== undefined && { startDate: start }),
+	...(due !== undefined && { dueDate: due }),
+});
+
+/** The tracker of one organization, as one person sees and changes it. */
+export function openTracker(author: Author, sample = false) {
+	const { org } = author;
+	const boards = table<OwnedObject>(sample ? objectsCollection : undefined);
+	const statuses = table<Status>(sample ? statusesCollection : undefined);
+	const tickets = table<Ticket>(sample ? ticketsCollection : undefined);
+	const labels = table<Label>(sample ? labelsCollection : undefined);
+
+	/* ponytail: reads every ticket of every board, so search, links and "My
+	 * tickets" work everywhere. Read a board when it is opened, once an
+	 * organization has tens of thousands. */
+	const { state, refresh, follow } = source(async () => {
+		const [found, tags] = await Promise.all([
+			read((c) => c.boards.list({ params: { org } })),
+			read((c) => c.labels.list({ params: { org } })),
+		]);
+		const parts = await Promise.all(
+			found.boards
+				.filter((b) => !b.archivedAt)
+				.map(async (b) => {
+					const params = { org, board: b.id };
+					const [columns, list] = await Promise.all([
+						read((c) => c.statuses.list({ params })),
+						pages((query) => read((c) => c.tickets.list({ params, query }))),
+					]);
+					return {
+						statuses: columns.statuses,
+						tickets: list.flatMap((page) => page.tickets),
+					};
+				}),
+		);
+		return () => {
+			boards.replace(found.boards.map(toBoard(org)));
+			labels.replace(tags.labels.map(toLabel));
+			statuses.replace(parts.flatMap((p) => p.statuses.map(toStatus)));
+			tickets.replace(parts.flatMap((p) => p.tickets.map(toTicket)));
+		};
+	});
+	const deny = () => {
+		outdateReads();
+		for (const each of [boards, labels, statuses, tickets]) each.replace([]);
+		state.setState(({ loaded }) => ({ loaded, failed: "denied" }));
+	};
+	/** Who may not read one thing may read none of it. */
+	const read: Tell = async (question) => {
+		try {
+			return await ask(author, question);
+		} catch (error) {
+			if ((error as Refused).tag === "Forbidden") deny();
+			throw error;
+		}
+	};
+
+	/** An archived ticket still answers, and is on no board. */
+	const ticketAnswer = ({ ticket }: { ticket: typeof Api.Ticket.Type }) => {
+		const row = toTicket(ticket);
+		if (ticket.archivedAt) tickets.put([], [row.key]);
+		else tickets.put([row]);
+	};
+
+	/** Saves what differs from `from`, the text as it was when its form opened.
+	 * It is compared when its turn comes, with all the answers before it.
+	 * ponytail: a change that came after the last refresh is replaced unseen,
+	 * until the API can check a version. */
+	const rewrite = (
+		there: () => Partial<TicketText> | undefined,
+		draft: TicketText,
+		from: TicketText,
+		send: (tell: Tell, changed: Partial<TicketText>) => Promise<unknown>,
+		name?: string,
+	) =>
+		inTurn(author, async (tell) => {
+			const changed = edited(draft, from);
+			const { title = "", body = "" } = there() ?? from;
+			const now = { title, body };
+			const clash = (["title", "body"] as const).filter(
+				(part) =>
+					changed[part] !== undefined &&
+					now[part] !== from[part] &&
+					now[part] !== changed[part],
+			);
+			if (clash.length) throw new Clash(now, clash, name);
+			if (Object.keys(changed).length) await send(tell, changed);
+			return changed;
+		});
+
+	const openComments = (ticket: string) => {
+		const comments = table<Comment>();
+		const params = { org, ticket };
+		const { state, refresh, follow } = source(async () => {
+			const all = await pages((query) =>
+				read((c) => c.comments.list({ params, query })),
+			);
+			return () =>
+				comments.replace(all.flatMap((p) => p.comments.map(toComment)));
+		});
+		return {
+			all: comments.collection,
+			state,
+			refresh,
+			follow,
+			add: (body: string) =>
+				inTurn(author, async (tell) => {
+					const { comment } = await tell((c) =>
+						c.comments.create({ params, payload: { body } }),
+					);
+					comments.put([toComment(comment)]);
+				}),
+			gone: (id: string) => !comments.rows.has(id),
+			edit: (id: string, draft: TicketText, from: TicketText) =>
+				rewrite(
+					() => comments.rows.get(id),
+					draft,
+					from,
+					async (tell) => {
+						const { comment } = await tell((c) =>
+							c.comments.update({
+								params: { org, comment: id },
+								payload: { body: draft.body },
+							}),
+						);
+						comments.put([toComment(comment)]);
+					},
+					"comment",
+				),
+			remove: (id: string) =>
+				change(
+					author,
+					"The comment was not deleted",
+					() => comments.collection.delete(id),
+					async (tell) => {
+						await tell((c) =>
+							c.comments.delete({ params: { org, comment: id } }),
+						);
+						comments.put([], [id]);
+					},
+				),
+		};
+	};
+	const opened = new Map<string, ReturnType<typeof openComments>>();
+
+	return {
+		org,
+		/** Says to who works here that something was not saved. */
+		lost: (failed: string, error: unknown) => lost(author, failed, error),
+		boards: boards.collection,
+		statuses: statuses.collection,
+		tickets: tickets.collection,
+		labels: labels.collection,
+		state: sample ? new Store<SourceState>({ loaded: true }) : state,
+		refresh,
+		follow: sample ? () => () => {} : follow,
+
+		// Creating waits for the server: only it can give an id and a number, and
+		// the form keeps what was typed if it refuses.
+		createBoard: (payload: { name: string; prefix: string }) =>
+			inTurn(author, async (tell) => {
+				const made = await tell((c) =>
+					c.boards.create({ params: { org }, payload }),
+				);
+				boards.put([toBoard(org)(made.board)]);
+				statuses.put(made.statuses.map(toStatus));
+				return made.board.id;
+			}),
+		createTicket: (
+			board: string,
+			statusId: string,
+			fields: TicketFields & { title: string },
+			labelIds: string[],
+		) =>
+			inTurn(author, async (tell) => {
+				const made = await tell((c) =>
+					c.tickets.create({
+						params: { org, board },
+						payload: { ...toFields(fields), title: fields.title, statusId },
+					}),
+				);
+				ticketAnswer(made);
+				// The ticket is there now, so this must not fail the form: sending it
+				// again would make a second one.
+				try {
+					for (const label of labelIds)
+						ticketAnswer(
+							await tell((c) =>
+								c.tickets.addLabel({
+									params: { org, ticket: made.ticket.id, label },
+								}),
+							),
+						);
+				} catch (error) {
+					lost(author, "Some labels were not saved", error);
+				}
+			}),
+
+		renameBoard: (board: string, name: string, from: string) =>
+			rewrite(
+				() => ({ title: boards.rows.get(board)?.label ?? from }),
+				{ title: name, body: "" },
+				{ title: from, body: "" },
+				async (tell) => {
+					const answer = await tell((c) =>
+						c.boards.update({ params: { org, board }, payload: { name } }),
+					);
+					boards.put([toBoard(org)(answer.board)]);
+				},
+				"name",
+			),
+		archiveBoard: (board: string, archived: boolean) =>
+			change(
+				author,
+				"The board was not changed",
+				() =>
+					boards.collection.update(board, (b) => {
+						b.archived = archived;
+					}),
+				async (tell) => {
+					const answer = await tell((c) =>
+						c.boards.update({ params: { org, board }, payload: { archived } }),
+					);
+					boards.put([toBoard(org)(answer.board)]);
+				},
+			),
+		/** The title and description that the server has. They are never shown
+		 * before it took them, and while another change is on its way the
+		 * collection may still hold older ones. */
+		savedText({ key, title, body = "" }: Ticket): TicketText {
+			const row = tickets.rows.get(key);
+			return row ? { title: row.title, body: row.body ?? "" } : { title, body };
+		},
+		/** Whether the server has it no more, as far as this person may know. */
+		gone: (key: string) =>
+			!tickets.rows.has(key) && state.state.failed !== "denied",
+		rewriteTicket: ({ key, id }: Ticket, draft: TicketText, from: TicketText) =>
+			rewrite(
+				() => tickets.rows.get(key),
+				draft,
+				from,
+				async (tell, changed) =>
+					ticketAnswer(
+						await tell((c) =>
+							c.tickets.update({
+								params: { org, ticket: id },
+								payload: toFields(changed),
+							}),
+						),
+					),
+			),
+		updateTicket: (
+			{ key, id }: Ticket,
+			fields: Omit<TicketFields, "title" | "body">,
+		) =>
+			change(
+				author,
+				`${key} was not changed`,
+				() =>
+					tickets.collection.update(key, (t) => {
+						const { start, due, ...rest } = fields;
+						Object.assign(t, rest);
+						if (start !== undefined) t.start = start ?? undefined;
+						if (due !== undefined) t.due = due ?? undefined;
+					}),
+				async (tell) =>
+					ticketAnswer(
+						await tell((c) =>
+							c.tickets.update({
+								params: { org, ticket: id },
+								payload: toFields(fields),
+							}),
+						),
+					),
+			),
+		/** To an index among the other tickets of a status. The index counts on
+		 * the moves and deletions before it, also those not answered yet. */
+		moveTicket: (
+			{ key, id, boardId }: Ticket,
+			statusId: string,
+			index: number,
+		) => {
+			const column = (rows: Iterable<Ticket>) =>
+				[...rows]
+					.filter((t) => t.status === statusId && t.key !== key)
+					.sort(byPlace);
+			return change(
+				author,
+				`${key} was not moved`,
+				() =>
+					tickets.collection.update(key, (t) => {
+						t.position = placeAt(column(tickets.collection.values()), index);
+						t.status = statusId;
+					}),
+				async (tell) => {
+					expectInPlace(boardId);
+					const { ticket } = await placing(
+						boardId,
+						tell((c) =>
+							c.tickets.move({
+								params: { org, ticket: id },
+								payload: { statusId, position: index },
+							}),
+						),
+					);
+					if (ticket.archivedAt) return ticketAnswer({ ticket });
+					// The server numbered the others of the column again, too.
+					const order = column(tickets.rows.values());
+					order.splice(index, 0, toTicket(ticket));
+					tickets.put(order.map((t, position) => ({ ...t, position })));
+				},
+			);
+		},
+		deleteTicket: ({ key, id, boardId }: Ticket) =>
+			change(
+				author,
+				`${key} was not deleted`,
+				() => tickets.collection.delete(key),
+				async (tell) => {
+					await placing(
+						boardId,
+						tell((c) => c.tickets.delete({ params: { org, ticket: id } })),
+					);
+					tickets.put([], [key]);
+				},
+			),
+		setLabel: ({ key, id }: Ticket, label: string, on: boolean) =>
+			change(
+				author,
+				`${key} was not changed`,
+				() =>
+					tickets.collection.update(key, (t) => {
+						t.labels = t.labels.filter((l) => l !== label);
+						if (on) t.labels.push(label);
+					}),
+				async (tell) => {
+					const params = { org, ticket: id, label };
+					ticketAnswer(
+						await tell((c) =>
+							on
+								? c.tickets.addLabel({ params })
+								: c.tickets.removeLabel({ params }),
+						),
+					);
+				},
+			),
+		createLabel: (name: string) =>
+			inTurn(author, async (tell) => {
+				const { label } = await tell((c) =>
+					c.labels.create({ params: { org }, payload: { name } }),
+				);
+				labels.put([toLabel(label)]);
+				return label.id;
+			}),
+
+		/** The comments of one ticket, read while it is open. They are the same
+		 * ones when it is opened again: a change that still waits is compared with
+		 * what was read last. */
+		comments(ticket: string) {
+			const comments = opened.get(ticket) ?? openComments(ticket);
+			opened.set(ticket, comments);
+			return comments;
+		},
+	};
+}
+
+export type Tracker = ReturnType<typeof openTracker>;
+
+/** The boards of the organization you are in (components/shell/Gate.tsx). */
+export const TrackerContext = createContext<Tracker | undefined>(undefined);
+export function useTracker() {
+	const tracker = use(TrackerContext);
+	if (!tracker) throw new Error("No organization is open");
+	return tracker;
+}
