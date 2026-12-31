@@ -205,9 +205,12 @@ keeps them out.
 - Waiting in the queue is not Stellarc Auth failing, and neither is a refused code,
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
-- Names (`POST /v1/decisions/principals`) never stop a decision, so they share nothing with
-  one: half as many places (4 here, 2 at the Gateway), a line of their own, equally long,
-  also while waiting for the keys, and 2 per person of their own. They say nothing to the
+- Names (`POST /v1/decisions/principals`) never stop a decision, so they share no places and
+  no turns with one: half as many places (4 here, 2 at the Gateway), a line of their own,
+  equally long, also while waiting for the keys, and 2 per person of their own. At
+  Stellarc Auth too they have places of their own, and one database connection at most
+  ([ADR 0018][adr0018] §10). The keys, the App's token, the pinned installation and what
+  was refused are shared. They say nothing to the
   breaker, neither that Stellarc Auth fails nor that it is back, and are not the one
   request that tries again. Only an answer from another installation counts, whoever
   asked. After an outage names may stay away until the next decision that isn't kept, a

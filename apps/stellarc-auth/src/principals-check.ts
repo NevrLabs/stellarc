@@ -4,6 +4,7 @@ import { issuerTokens } from "../../../packages/core-auth/src/issuer-tokens";
 import { ORG } from "./area";
 import {
 	as,
+	askInstead,
 	type Client,
 	call,
 	check,
@@ -855,6 +856,132 @@ await check(async () => {
 		}
 	});
 
+	await scenario("names-held-open-at-auth-stop-nothing-else", async () => {
+		const sams = await cookie("sam");
+		const [one, two, cold] = [
+			await open("sam"),
+			await open("dana"),
+			await open("sam"),
+		];
+		let gate = Promise.withResolvers<void>();
+		let holding = false;
+		let inside = 0;
+		const app = await stellarcAuthApp(env, {
+			plugins: [fixture],
+			afterEligibilityRead: async () => {
+				if (!holding) return;
+				inside++;
+				await gate.promise;
+			},
+		});
+		const before = askInstead(app);
+		try {
+			/** What Auth says in the end, whoever still waits for it. */
+			const held: Promise<number>[] = [];
+			let refused = 0;
+			const issuer = issuerTokens(
+				{
+					app: "kernel",
+					origin,
+					audience: kernel.audience,
+					clientId: kernel.client_id,
+					clientSecret: kernel.client_secret,
+					instance: kernel.instance,
+				},
+				(input, init) => {
+					const { signal, ...sent } = init ?? {};
+					const answer = app.handler(new Request(String(input), sent));
+					if (new URL(String(input)).pathname === PATH)
+						held.push(
+							answer.then(({ status }) => {
+								if (status === 429) refused++;
+								return status;
+							}),
+						);
+					const gone = Promise.withResolvers<never>();
+					signal?.addEventListener("abort", () => gone.reject(signal.reason));
+					return Promise.race([answer, gone.promise]);
+				},
+				{ limits: { atOnce: 8, queued: 64, perPerson: 2 } },
+			);
+			const caller = await machine(kernel);
+			await issuer.principals({ key: one, subject: "sam" }, "harbor", {});
+			holding = true;
+			for (let round = 0; round < 10 && !refused; round++) {
+				const leaving = new AbortController();
+				const asked = [0, 1, 2, 3].map((i) =>
+					issuer
+						.principals(
+							i % 2
+								? { key: two, subject: "dana" }
+								: { key: one, subject: "sam" },
+							"harbor",
+							{ ids: [`user:r${round}-${i}`] },
+							leaving.signal,
+						)
+						.catch(() => undefined),
+				);
+				await Bun.sleep(50);
+				leaving.abort();
+				await Promise.all(asked);
+				// The client's own places come back a moment later.
+				await Bun.sleep(5);
+			}
+			assert.ok(refused, "names have used up their places");
+			holding = false;
+			const soon = async (what: string, work: Promise<unknown>) =>
+				assert.equal(
+					await Promise.race([
+						work.then(() => "done"),
+						Bun.sleep(700).then(() => "still waiting"),
+					]),
+					"done",
+					what,
+				);
+			await soon(
+				"a decision",
+				issuer
+					.admitSession({ key: cold, subject: "sam" }, "harbor")
+					.then(({ failure }) => assert.equal(failure, undefined)),
+			);
+			await soon("a machine token", machine(kernel));
+			await soon("a sign-in", userToken(kernel, sams));
+			assert.equal(inside, 1, "one connection");
+			gate.resolve();
+			const first = held.splice(0);
+			assert.equal(await first[1], 200);
+			await Promise.all(first);
+
+			// All 8 places and the turn are free again, and no more than that.
+			gate = Promise.withResolvers();
+			holding = true;
+			const again = Array.from({ length: 9 }, () =>
+				app
+					.handler(
+						new Request(`${origin}${PATH}`, {
+							method: "POST",
+							headers: {
+								authorization: `Bearer ${caller}`,
+								"content-type": "application/json",
+							},
+							body: JSON.stringify({ session: one, org: "harbor" }),
+						}),
+					)
+					.then(({ status }) => status),
+			);
+			await Bun.sleep(100);
+			gate.resolve();
+			assert.deepEqual((await Promise.all(again)).sort(), [
+				...Array(8).fill(200),
+				429,
+			]);
+		} finally {
+			gate.resolve();
+			askInstead(before);
+			await app.dispose();
+		}
+	});
+
 	// From here on Stellarc Auth is made up, so that it answers when it is told to. A key
 	// names its person: `ann`, or `ann/2` for another one of hers.
 	const DECISION = "/v1/decisions/authorization";
@@ -950,9 +1077,9 @@ await check(async () => {
 				issuer
 					.admitSession(by(key), org)
 					.then(({ failure }) => failure?.status ?? 200),
-			readBy: (token: string) =>
+			readBy: (token: string, signal?: AbortSignal) =>
 				issuer
-					.admit(token, "acme")
+					.admit(token, "acme", signal)
 					.then(({ failure }) => failure?.status ?? 200),
 			names: (key: string, org = "acme") => told(by(key), org),
 			namesBy: (token: string) => told({ token }),
@@ -1031,6 +1158,24 @@ await check(async () => {
 				assert.equal(joined.counts[JWKS], 1);
 				assert.equal(await strikes(joined), 1, `${n} decisions`);
 			}
+			// Whoever left meanwhile waited for them too, and holds no place after it.
+			const places = limits.queued || limits.atOnce;
+			const left = madeUp(limits);
+			const leaving = new AbortController();
+			const gone = await fail(left, () => {
+				const asked = each(places, (i) =>
+					left.readBy(bearer(`p${i}`), leaving.signal),
+				);
+				leaving.abort();
+				return asked;
+			});
+			await all(gone, 503);
+			const next = each(places, (i) => left.readBy(bearer(`q${i}`)));
+			await Bun.sleep(5);
+			assert.equal(left.counts[JWKS], 2, "their places are free");
+			for (const { answer } of left.held.splice(0)) answer(says(500));
+			await all(next, 503);
+			assert.equal(await strikes(left), 2, "one for each of the two");
 			const own = madeUp(limits);
 			for (let i = 0; i < 2; i++) {
 				const asked = own.readBy(bearer("bob"));

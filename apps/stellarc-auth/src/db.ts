@@ -79,41 +79,55 @@ export const transaction = <A, E>(
 	begin?: string,
 ): Promise<A> => run(whole(sql, work, begin));
 
-/** Half of the connections, so that management never has them all: every App
- * waits for the live decisions that need the others. Per process. */
+/** Half of the connections for management and one for names, so that one is left
+ * that neither can hold: every App waits for the live decisions that need it. Per
+ * process. */
 const turns = Semaphore.makeUnsafe(2);
+const nameTurn = Semaphore.makeUnsafe(1);
 const TURN_WAIT = "2 seconds";
 
+/** Has its turn before it has a connection, and gives it back however it ends.
+ * Whoever gets none in time is told to come back, and nothing of theirs runs
+ * later. */
+const inTurn = <A, E>(
+	from: Semaphore.Semaphore,
+	work: Effect.Effect<A, E>,
+): Promise<A> =>
+	run(
+		Effect.scoped(
+			from.takeScoped(1).pipe(
+				Effect.timeoutOrElse({
+					duration: TURN_WAIT,
+					orElse: () => Effect.fail(full()),
+				}),
+				Effect.andThen(work),
+			),
+		),
+	);
+
 /** A `transaction` that a person asked for, a read too: every one of a route with
- * `caller: "person"`. It has its turn before it has a connection, and gives it
- * back however it ends. Whoever gets none in time is told to come back, and
- * nothing of theirs runs later. */
+ * `caller: "person"`. In its turn, two at once. */
 export const managed = <A, E>(
 	sql: Sql,
 	work: Effect.Effect<A, E>,
 	begin?: string,
 ): Promise<A> =>
-	run(
-		Effect.scoped(
-			turns.takeScoped(1).pipe(
-				Effect.timeoutOrElse({
-					duration: TURN_WAIT,
-					orElse: () => Effect.fail(full()),
-				}),
-				// The seal as the transaction's first statement, before any work: a
-				// restored database is closed to every route that changes something,
-				// whoever asks, a platform owner too, and a restore cannot slip in
-				// between the read and the write.
-				Effect.andThen(
-					whole(
-						sql,
-						Effect.andThen(instanceId(sql), () => work),
-						begin,
-					),
-				),
-			),
+	inTurn(
+		turns,
+		// The seal as the transaction's first statement, before any work: a
+		// restored database is closed to every route that changes something,
+		// whoever asks, a platform owner too, and a restore cannot slip in
+		// between the read and the write.
+		whole(
+			sql,
+			Effect.andThen(instanceId(sql), () => work),
+			begin,
 		),
 	);
+
+/** A `transaction` that reads names for an app. In its turn, one at a time. */
+export const named: typeof transaction = (sql, work, begin) =>
+	inTurn(nameTurn, whole(sql, work, begin));
 
 /** Refuses to start without a unique index as a step made it. */
 export async function assertIndex(sql: Sql, step: string, made: string) {

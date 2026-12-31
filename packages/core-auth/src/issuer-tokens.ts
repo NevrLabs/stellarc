@@ -707,8 +707,10 @@ export function issuerTokens(
 		keyWaits: 0,
 	});
 	const forDecisions = room(limits.atOnce);
-	/** Names (`principals`) never stop a decision. So nothing is shared, they count
-	 * for nothing at the breaker, and they never probe. */
+	/** Names (`principals`) never stop a decision. So the two share no places and no
+	 * turns, and names never probe. At the breaker nothing about them counts but an
+	 * answer from another installation. The keys, the App's own token, the pinned
+	 * installation and what was refused are for both. */
 	const forNames = room(Math.floor(limits.atOnce / 2));
 	/** Taken only where a request would wait on the issuer, so a request
 	 * answered from a fresh cache entry is served with the breaker open.

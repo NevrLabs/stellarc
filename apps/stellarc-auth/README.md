@@ -886,7 +886,8 @@ need:
 
 | Who | Places | Told by |
 |---|---|---|
-| Apps | 32, one client at most 24 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
+| Apps | 44, one client at most 32 | the client's right secret in `Authorization: Basic` at the token route, or its client credentials token on a route with `caller: "app"` |
+| Apps that ask for names (*Who is in an org*) | 12, one client at most 8, none of the above | the same token, on a route with `share: "names"` |
 | Browsers signed in here | 8, one session at most 4, then the 24 below | a session cookie this issuer signed, on any `GET` and on routes with `caller: "person"`, from the issuer's own pages or as a page load |
 | Everyone else | 24, at most 16 for routes with `caller: "person"` | the rest, wrong secrets and bad tokens too |
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
@@ -894,13 +895,16 @@ need:
 - Beyond a share the answer is 429 `capacity` with `Retry-After: 1`. The Gateway
   and the server count a 429 to a decision as Stellarc Auth failing, and three in a row stop
   them asking for 5 seconds. One to a question for names (*Who is in an org*) counts for
-  nothing. So one client must not ask more than 24 things at once, over all its processes;
-  a Gateway asks 4 and 2 for names, a server 8, 4 for names and a few sign-ins.
+  nothing. So one client must not ask more than 32 things at once, and 8 for names, over
+  all its processes. A Gateway asks 4 and 2 for names; a server 8, 4 for names and up to 4
+  sign-ins. That is room for two servers at once, as while a new version starts; with a
+  third one names are the first to be refused.
 - **Management runs two transactions at once**, reads included, so it never has more than
-  half of the issuer's four connections, whatever one organization does. The other two
-  are not kept for the live decisions that every app waits for: what else needs no turn
-  uses them too. Whoever has no turn waits, without a connection, and keep their
-  place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
+  half of the issuer's four connections, whatever one organization does. **Names have
+  one turn of their own**, on the same terms. So one connection is always left that
+  neither can hold. It is not kept for the live decisions that every app waits for: what
+  else needs no turn uses it too, such as the short read of which app asks. Whoever has no
+  turn waits, without a connection, and keep their place meanwhile. Who has no turn after 2 seconds gets the same 429 `capacity`: nothing
   was changed or recorded, and nothing of it runs later. The turn is around the
   transaction alone, not around reading a body or sending a mail. Decisions, tokens,
   sign-in, opening an invitation, everything else an app asks, the record of a refusal and
@@ -912,7 +916,8 @@ need:
   asking for lists of a very large org can make others, a platform owner too, get a 429
   again and again. And a turn lasts as long as its transaction: when the database takes
   a statement and never answers, on a connection that stays open, until that connection
-  is closed. Two of those stop all management, but no decisions; a restart ends it.
+  is closed. Two of those stop all management, and one stops names, but neither stops a
+  decision; a restart ends it.
 - A place is taken before the body is read. Until then no request asks the
   database anything of its own: client secrets are compared with hashes in memory,
   which a try with an unknown one reads again, once a second at most. So an app's
@@ -1370,7 +1375,8 @@ anybody. A plain address in a `name` is cut, as the first owner's name is theirs
   ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §2).
 - An app asks with `principals` of `packages/core-auth/src/issuer-tokens.ts`. It keeps an answer for a minute at most, for that
   looker, org and question alone, and stores none of it. Names never stop a decision
-  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): they have places of their own, half as many.
+  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): they have places and a database
+  turn of their own (*Limits*).
 
 ## Invitations
 

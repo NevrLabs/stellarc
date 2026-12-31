@@ -12,7 +12,7 @@ import {
 	type Server,
 } from "./area";
 import { known, page } from "./conventions";
-import { SNAPSHOT, type Sql, transaction } from "./db";
+import { named, SNAPSHOT, type Sql, transaction } from "./db";
 import { instanceId } from "./instance";
 
 /** What a person may do now, and who else is in their org, asked by the app that
@@ -42,6 +42,7 @@ export const area: Area = {
 		{
 			method: "POST",
 			path: "/v1/decisions/principals",
+			share: "names",
 			deny: "decision.deny",
 			caller: "app",
 			answer: async (ask) => json(await principals(server, ask)),
@@ -60,6 +61,7 @@ async function forMember<A, E>(
 	{ client, context }: Asked,
 	data: Record<string, unknown>,
 	tell: (sub: string, org: string) => Effect.Effect<A, E>,
+	within = transaction,
 ) {
 	const org =
 		typeof data.org === "string" && ORG.test(data.org) ? data.org : "";
@@ -70,7 +72,7 @@ async function forMember<A, E>(
 	const token = key ? null : await userToken(client, data.token, context);
 	if (!org) throw new Refused(400, "invalid_org");
 	// The app, session, ban, membership and what is told: one snapshot.
-	return transaction(
+	return within(
 		sql,
 		Effect.gen(function* () {
 			const app = yield* callingApp(sql, client.clientId);
@@ -160,36 +162,41 @@ async function principals(server: Server, ask: Asked) {
 		"org",
 		...(body.ids === undefined ? ["limit", "after"] : ["ids"]),
 	]);
-	return forMember(server, ask, { token, session, org }, (_, org) =>
-		Effect.gen(function* () {
-			const asked = ids === undefined ? undefined : refs(ids);
-			const { after, rows, cut } = page(
-				new URLSearchParams(
-					Object.entries(asked ? { limit: MAX_IDS } : paging).map(
-						([name, value]) => [name, String(value)],
+	return forMember(
+		server,
+		ask,
+		{ token, session, org },
+		(_, org) =>
+			Effect.gen(function* () {
+				const asked = ids === undefined ? undefined : refs(ids);
+				const { after, rows, cut } = page(
+					new URLSearchParams(
+						Object.entries(asked ? { limit: MAX_IDS } : paging).map(
+							([name, value]) => [name, String(value)],
+						),
 					),
-				),
-			);
-			const found = yield* sql<{
-				id: string;
-				name: string;
-				image: string | null;
-				active: boolean;
-			}>`
+				);
+				const found = yield* sql<{
+					id: string;
+					name: string;
+					image: string | null;
+					active: boolean;
+				}>`
 				SELECT id, left(name, 256) AS name, image, active FROM ${inOrg(sql, org)}
 				WHERE id COLLATE "C" > ${after} AND ${asked ? sql`id = ANY(${asked}::text[])` : sql`true`}
 				ORDER BY id COLLATE "C" LIMIT ${rows}`;
-			const { shown, next } = cut(found, ({ id }) => id);
-			return {
-				principals: shown.map(({ id, name, image, active }) => ({
-					id,
-					name: shownName(name),
-					image: shownImage(image),
-					active,
-				})),
-				next,
-			};
-		}),
+				const { shown, next } = cut(found, ({ id }) => id);
+				return {
+					principals: shown.map(({ id, name, image, active }) => ({
+						id,
+						name: shownName(name),
+						image: shownImage(image),
+						active,
+					})),
+					next,
+				};
+			}),
+		named,
 	);
 }
 
