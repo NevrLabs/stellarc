@@ -94,7 +94,11 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
 - **Leases:** every claim and heartbeat extends `lease_until` (default 60s;
   the node heartbeats every lease/3 until the plane has its report of the
   attempt's end, or the node gives up on that). An expired lease is reaped back to
-  `queued` with `platform.lease_expired`. A node that went dark cannot report
+  `queued` with `platform.lease_expired`. A plane that has just started ends none
+  for one lease's time, because leases also run out while it is away. Each plane
+  counts from its own start, so this holds with several on one database if every
+  node can reach any of them. It does not cover a plane that stays up but cannot
+  reach its database or be reached itself. A node that went dark cannot report
   on a re-claimed attempt (`409`): reports are keyed `(task, attempt, node)`.
 - **Revoke:** `POST /orgs/:org/v1/nodes/:node/revoke` ends a node for good and
   releases what it holds with `platform.node_revoked`, like an expired lease.
@@ -130,10 +134,10 @@ writes to its agent again, whatever ended the last attempt.
 - So in rare cases a message goes out twice although its turn had finished: when
   the report of a cancelled attempt comes after the lease would have ended. Ending
   the agent takes up to 13.5 seconds and a read of the pushes that hangs at least
-  one, whatever the lease. So with the default lease the report is in time even in
-  that case if the node knows of the cancel within about 45 seconds of the last
-  renewal. One failed heartbeat leaves enough time; two, or a node that stands
-  still, may not.
+  one, whatever the lease. With the default lease that leaves about 45 seconds from
+  the last renewal until the node must know of the cancel. This is a rough budget,
+  not a guarantee: it counts on the plane answering heartbeat and report promptly.
+  One failed heartbeat fits into it; two, or a node that stands still, may not.
 - The caller may give a message an `id`. The same id with the same text again
   changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said
@@ -152,8 +156,11 @@ writes to its agent again, whatever ended the last attempt.
   Code. Any message brings a task back. A question or a new failure ends a snooze
   early; that is read from the task, not stored.
 
-To upgrade, stop the nodes first: on `SIGTERM` they take no more work, finish what
-they have and report it. Then stop the old plane, start the new one, and start the
+To upgrade, stop the nodes first. `SIGTERM` only starts a drain: they take no more
+work, finish what they have and report it. It does not prove that the reports
+arrived. So keep the old plane up, answer the open permission requests, let long
+tasks end, and check that no task is `claimed`, `running` or `needs_permission` and
+that every node has exited. Then stop the old plane, start the new one, and start the
 new nodes. An old plane that shares the database hands out the first prompt again
 and leaves the new message waiting. An old node reports a turn that ended after a
 cancel as cut off, so its message can go out again. So can one that was cancelled

@@ -24,10 +24,15 @@ async function plane({ load = false, policy = false } = {}) {
 	const db = await disposablePostgres();
 	resources.push(db.close);
 	await migrate(db.sql);
-	const agents = agentsHttp(db.sql, {
-		operatorAuth: staticOperatorAuth(OPERATOR),
-		leaseMs: 3000,
-	});
+	let started = 0;
+	const begin = () => {
+		started = Date.now();
+		return agentsHttp(db.sql, {
+			operatorAuth: staticOperatorAuth(OPERATOR),
+			leaseMs: 3000,
+		});
+	};
+	let agents = begin();
 	/** While set, no transcript arrives, or only after so many milliseconds. */
 	const net = { loseItems: false, slowItems: 0 };
 	const server = Bun.serve({
@@ -134,6 +139,13 @@ async function plane({ load = false, policy = false } = {}) {
 	return {
 		db,
 		net,
+		/** The plane stops, and a new one takes over. */
+		restart: async () => {
+			await agents.dispose();
+			agents = begin();
+		},
+		/** Until the plane has been up for a lease: before that it ends none. */
+		settled: () => Bun.sleep(Math.max(0, started + 3100 - Date.now())),
 		op,
 		box,
 		machine,
@@ -297,6 +309,7 @@ test("a machine that never says it stopped holds the next message no longer than
 	await t.act("cancel");
 	await t.say("echo two");
 	expect(await p.box.claim()).toBeUndefined();
+	await p.settled();
 	await p.db
 		.sql`UPDATE agent_task SET stopping_until=now() - interval '1 second' WHERE id=${t.id}`;
 	const second = await p.box.claim();
@@ -360,6 +373,7 @@ test("a retry says the message again, and every message has its own tries", asyn
 	expect(await t.status()).toBe("queued");
 	const last = await p.box.claim();
 	await t.say("echo saved");
+	await p.settled();
 	await p.db
 		.sql`UPDATE agent_task SET lease_until=now() - interval '1 second' WHERE id=${t.id}`;
 	expect((await p.box.next()).prompt).toMatch(/crash\n\necho saved$/);
@@ -701,9 +715,11 @@ const silent = async (p: Awaited<ReturnType<typeof plane>>) => {
 			expect(await t.status()).toBe("cancelled");
 		},
 		/** The machine was given time to say that it stopped, and did not. */
-		overdue: () =>
-			p.db
-				.sql`UPDATE agent_task SET stopping_until=now() - interval '1 second' WHERE id=${t.id}`,
+		overdue: async () => {
+			await p.settled();
+			await p.db
+				.sql`UPDATE agent_task SET stopping_until=now() - interval '1 second' WHERE id=${t.id}`;
+		},
 	};
 };
 
@@ -871,6 +887,7 @@ test("a cancel while a task waits for its retry loses no message", async () => {
 		await p.box.next();
 		await t.say("echo two");
 		await p.box.claim();
+		await p.settled();
 		await p.db
 			.sql`UPDATE agent_task SET lease_until=now() - interval '1 second' WHERE id=${t.id}`;
 		// Another machine's claim only finds that the lease ran out.
@@ -989,6 +1006,7 @@ test("an attempt that dies before its first word does not lose the conversation"
 	await p.box.next();
 	await t.say("echo two");
 	await p.box.claim();
+	await p.settled();
 	await p.db
 		.sql`UPDATE agent_task SET lease_until=now() - interval '1 second' WHERE id=${t.id}`;
 	const third = await p.box.claim();
@@ -1121,3 +1139,57 @@ test("0016 gives the tasks that were there their first message", async () => {
 	await retried.say("echo five");
 	expect((await p.box.claim())?.prompt).toBe("echo four\n\necho five");
 });
+
+for (const cancelled of [false, true])
+	test(`a report that waited for a plane that was away still counts${cancelled ? " after a cancel" : ""}`, async () => {
+		const p = await plane();
+		const t = await p.start("echo one");
+		await p.settled();
+		const first = await p.box.claim();
+		const report = (path: string, body: object = {}) =>
+			p.box.client.call(`tasks/${t.id}/${path}`, { attempt: 1, ...body });
+		await report("start");
+		if (cancelled) {
+			await t.act("cancel");
+			await t.say("echo two");
+		}
+		// It was away for longer than the lease.
+		await p.db
+			.sql`UPDATE agent_task SET lease_until=lease_until - interval '1 hour',
+			stopping_until=stopping_until - interval '1 hour'`;
+		await p.restart();
+		expect(await p.box.claim()).toBeUndefined();
+		await report("finish", { outcome: "completed" });
+		expect(first?.attempt).toBe(1);
+		if (cancelled) expect((await p.box.claim())?.prompt).toBe("echo two");
+		else
+			expect((await t.read()).task).toMatchObject({
+				status: "completed",
+				attempt: 1,
+			});
+	});
+
+for (const [what, gone] of [
+	["the upload with the link failed", "line"],
+	["only the transcript has the link", "event"],
+] as const)
+	test(`the conversation goes back to its first attempt when ${what}`, async () => {
+		const p = await plane();
+		const t = await p.start("echo blue");
+		await p.box.next();
+		await t.say("echo two");
+		await p.box.next();
+		const { count } =
+			gone === "line"
+				? await p.db
+						.sql`DELETE FROM agent_task_item WHERE attempt=2 AND kind='resumed_from'`
+				: await p.db
+						.sql`DELETE FROM event WHERE plugin_type='agents:task-resumed'`;
+		expect(count).toBe(1);
+		await t.say("echo three");
+		const third = await p.box.claim();
+		expect(third?.resume?.fromAttempt).toBe(2);
+		const heard = JSON.stringify(third?.resume?.items);
+		expect(heard).toContain("Hello, blue");
+		expect(heard).toContain("Hello, two");
+	});
