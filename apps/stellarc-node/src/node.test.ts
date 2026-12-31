@@ -177,34 +177,47 @@ describe("a harness that does not stop", () => {
 		onStart: async () => {},
 		onPermissionRequest: async () => {},
 	};
-	/** Cancels the run once its prompt is in the transcript. */
-	const cancel = async (prompt: string, upload = async () => {}) => {
+	const never = () => new Promise<void>(() => {});
+	/** Cancels the run once `word` is in the transcript, by default the prompt. */
+	const cancel = async (
+		prompt: string,
+		{ upload = async () => {}, word = "", graceMs = 300 } = {},
+	) => {
 		const workdir = await workRoot();
-		let sent = false;
-		const out = await Promise.race([
-			runTask(
-				{ ...TASK, prompt },
-				{
-					command: "sh",
-					args: [
-						"-c",
-						'echo $$ > pid; exec "$0" "$@"',
-						FAKE.command,
-						...FAKE.args,
-					],
-				},
-				{
-					...hooks,
-					workdir,
-					onItems: () => {
-						sent = true;
-						return upload();
+		const log: string[] = [];
+		const sent = Promise.withResolvers<void>();
+		let cancelled = false;
+		const out: { outcome: string; usage?: { tokensTotal?: number } } =
+			await Promise.race([
+				runTask(
+					{ ...TASK, prompt },
+					{
+						command: "sh",
+						args: [
+							"-c",
+							'echo $$ > pid; exec "$0" "$@"',
+							FAKE.command,
+							...FAKE.args,
+						],
 					},
-					heartbeat: async () => ({ cancelled: sent }),
-				},
-			),
-			Bun.sleep(4_000).then(() => ({ outcome: "still running" })),
-		]);
+					{
+						...hooks,
+						graceMs,
+						workdir,
+						log: (m) => log.push(m),
+						onItems: async (batch) => {
+							if (!JSON.stringify(batch).includes(word)) return;
+							cancelled = true;
+							sent.resolve();
+							await upload();
+						},
+						heartbeat: async () => ({ cancelled }),
+					},
+				),
+				sent.promise
+					.then(() => Bun.sleep(2_500))
+					.then(() => ({ outcome: "still running" })),
+			]);
 		const pid = Number(await Bun.file(join(workdir, "pid")).text());
 		let alive = true;
 		try {
@@ -212,17 +225,87 @@ describe("a harness that does not stop", () => {
 		} catch {
 			alive = false;
 		}
-		return { outcome: out.outcome as string, alive };
+		const lost = log.some((m) => m.includes("upload given up"));
+		return {
+			outcome: out.outcome,
+			tokens: out.usage?.tokensTotal,
+			alive,
+			lost,
+		};
 	};
-	const ended = { outcome: "cancelled", alive: false };
+	const ended = {
+		outcome: "cancelled",
+		tokens: undefined as number | undefined,
+		alive: false,
+		lost: false,
+	};
 
 	test("it is ended when it ignores the cancel", async () => {
 		expect(await cancel("deaf")).toEqual(ended);
 	});
 
 	test("it is ended when the last upload hangs", async () => {
-		const never = () => new Promise<void>(() => {});
-		expect(await cancel("hang", never)).toEqual(ended);
+		expect(await cancel("hang", { upload: never })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("it gets its time to stop only once, also when the last upload hangs", async () => {
+		expect(await cancel("deaf", { upload: never, graceMs: 1_500 })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("a cancel ends the wait for the last upload of finished work", async () => {
+		expect(await cancel("echo", { upload: never, word: "Hello" })).toEqual({
+			...ended,
+			outcome: "completed",
+			lost: true,
+		});
+	});
+
+	test("what it used until the cancel is passed on", async () => {
+		expect(await cancel("hang spend")).toEqual({ ...ended, tokens: 1500 });
+	});
+
+	test("an upload that fails is logged also when more follow", async () => {
+		const log: string[] = [];
+		let uploads = 0;
+		// It says one thing at a time, so that the prompt goes out on its own.
+		const slowly =
+			'"$0" "$@" | while read -r l; do printf "%s\\n" "$l"; sleep 0.6; done';
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts" },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				log: (m) => log.push(m),
+				onItems: async () => {
+					if (++uploads === 1) throw new PlaneError(502, "");
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		expect(uploads).toBe(2);
+		expect(log.filter((m) => m.includes("502"))).toHaveLength(1);
+	});
+
+	test("finished work stays finished when its transcript never arrives", async () => {
+		const log: string[] = [];
+		const run = runTask({ ...TASK, leaseMs: 500 }, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			log: (m) => log.push(m),
+			onItems: never,
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		const out = await Promise.race([run, Bun.sleep(4_000)]);
+		expect(out?.outcome as string).toBe("completed");
+		expect(log).toContain("last upload given up");
 	});
 
 	test("a slow last upload loses nothing", async () => {

@@ -151,7 +151,13 @@ app.onRequest(acp.AGENT_METHODS.session_prompt, async (ctx) => {
 	if (verb === "hang") {
 		while (!cancelled.has(p.sessionId))
 			await new Promise((r) => setTimeout(r, 50));
-		return { stopReason: "cancelled" };
+		// "hang spend": it says what it used until then.
+		return {
+			stopReason: "cancelled",
+			...(rest[0] === "spend"
+				? { usage: { totalTokens: 1500, inputTokens: 1000, outputTokens: 500 } }
+				: {}),
+		};
 	}
 	if (verb === "deaf") await new Promise(() => {});
 	if (verb === "push" || verb === "pushcrash" || verb === "pushsecret") {

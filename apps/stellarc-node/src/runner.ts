@@ -30,7 +30,7 @@ export interface HarnessSpec {
 }
 
 /** How long a harness may take to stop once it was told to, and how long the
- * last upload may keep it alive. */
+ * last upload may keep it alive if nobody told it. */
 const GRACE_MS = 10_000;
 
 export interface RunHooks {
@@ -626,17 +626,20 @@ export async function runTask(
 			flushing = flushing
 				.catch((e) => {
 					if (taskIsLost(e)) throw e;
+					hooks.log?.(`transcript upload failed: ${e}`);
 				})
 				.then(() => hooks.onItems(items));
 		return flushing;
 	};
-	const grace = () =>
+	const graceMs = hooks.graceMs ?? GRACE_MS;
+	const wait = (ms: number) =>
 		new Promise<void>((r) => {
 			// Without unref a machine that shuts down would wait for it.
-			setTimeout(r, hooks.graceMs ?? GRACE_MS).unref();
+			setTimeout(r, ms).unref();
 		});
 	let sessionId: string | undefined;
 	let cancelled = false;
+	const { promise: told, resolve: tell } = Promise.withResolvers<void>();
 	const { promise: stopped, resolve: stop } =
 		Promise.withResolvers<RunOutcome>();
 	// Set when a deny verdict was delivered: the task is terminal, so any
@@ -678,13 +681,14 @@ export async function runTask(
 				settleParked(state.permission);
 			if (state.cancelled && !cancelled) {
 				cancelled = true;
+				tell();
 				settleParked("cancelled");
 				const end = () =>
 					stop({ outcome: "cancelled", stopReason: "cancelled" });
 				// Nothing to tell the harness yet, and it may never answer.
 				if (!sessionId) return end();
 				// Nor may it answer this, or even take it.
-				void grace().then(end);
+				void wait(graceMs).then(end);
 				await agent.notify(acp.AGENT_METHODS.session_cancel, { sessionId });
 			}
 		} catch (error) {
@@ -799,7 +803,6 @@ export async function runTask(
 				sessionId: session.sessionId,
 				prompt: [{ type: "text", text }],
 			});
-			if (cancelled) return { outcome: "cancelled", stopReason: "cancelled" };
 			const uc = folder.sessionCost();
 			// ACP sdk 2.x dropped the unstable usage totals from the stable
 			// PromptResponse type; harnesses still send them on the wire.
@@ -827,7 +830,7 @@ export async function runTask(
 						costCurrency: uc?.currency,
 					}
 				: undefined;
-			const base = STOP[res.stopReason] ?? {
+			const base = STOP[cancelled ? "cancelled" : res.stopReason] ?? {
 				outcome: "failed" as const,
 				stopReason: res.stopReason,
 				failureCode: "agent_error.prompt_failed" as FailureCode,
@@ -861,19 +864,24 @@ export async function runTask(
 		if (exit) outcome = exit;
 	}
 	clearInterval(flushTimer);
-	clearInterval(beat);
-	const uploaded = flush(true).catch((error) =>
-		hooks.log?.(`final flush failed: ${error}`),
-	);
-	await Promise.race([uploaded, grace()]);
+	let uploading = true;
+	const uploaded = flush(true)
+		.catch((error) => hooks.log?.(`final flush failed: ${error}`))
+		.then(() => {
+			uploading = false;
+		});
+	await Promise.race([uploaded, told, wait(graceMs)]);
 	child.kill("SIGTERM");
 	const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
 	await Promise.race([exited, new Promise((r) => setTimeout(r, 3500))]);
 	clearTimeout(killer);
-	// The plane takes no transcript after the finish, so wait for a slow one.
+	// The plane takes no transcript after the finish, so wait for a slow one, and
+	// keep the lease meanwhile: without it the plane gives the prompt out again.
 	// After a cancel it takes none anyway.
-	if (!cancelled) await uploaded;
+	await Promise.race([uploaded, told, wait(task.leaseMs)]);
+	clearInterval(beat);
+	if (uploading) hooks.log?.("last upload given up");
 	return cancelled && outcome.outcome !== "completed"
-		? { outcome: "cancelled", stopReason: "cancelled" }
+		? { ...STOP.cancelled, usage: outcome.usage }
 		: outcome;
 }

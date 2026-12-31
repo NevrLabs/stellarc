@@ -92,7 +92,8 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
 ```
 
 - **Leases:** every claim and heartbeat extends `lease_until` (default 60s;
-  the node heartbeats every lease/3). An expired lease is reaped back to
+  the node heartbeats every lease/3, until the last upload of the attempt has
+  arrived or was given up after one lease). An expired lease is reaped back to
   `queued` with `platform.lease_expired`. A node that went dark cannot report
   on a re-claimed attempt (`409`): reports are keyed `(task, attempt, node)`.
 - **Revoke:** `POST /orgs/:org/v1/nodes/:node/revoke` ends a node for good and
@@ -118,8 +119,8 @@ writes to its agent again, whatever ended the last attempt.
   attempt ends by itself, and all that wait go out together. After a cancel or a
   denial nothing goes on by itself, because a person stopped the agent: they wait
   for the next message.
-- A message that was cancelled before the transcript shows it goes along again,
-  in a new session, because the old one may have it already.
+- A message whose attempt was cancelled before the transcript shows it goes along
+  again, in a new session, because the old one may have it already.
 - The caller may give a message an `id`. The same id with the same text again
   changes nothing and returns the task; with another text it gets a `409`.
 - After a cancel or a denial the next attempt starts when the machine has said
@@ -140,9 +141,10 @@ writes to its agent again, whatever ended the last attempt.
 
 Stop the old plane before the new one starts, as for permission requests: an old
 one that shares the database hands out the first prompt again and leaves the new
-message waiting. So there is no way back to the old plane once messages were
-written. Update the plane before the nodes. An older node still runs every
-message, but always from the digest.
+message waiting. The way back ends when migration 0016 has run, not with the first
+new message, because the migration itself writes messages: going back means
+restoring the database from before it. Update the plane before the nodes. An
+older node still runs every message, but always from the digest.
 
 ### Transcript
 

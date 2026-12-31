@@ -28,15 +28,20 @@ async function plane({ load = false, policy = false } = {}) {
 		operatorAuth: staticOperatorAuth(OPERATOR),
 		leaseMs: 3000,
 	});
-	/** While set, no transcript arrives. */
-	const net = { loseItems: false };
+	/** While set, no transcript arrives, or only after so many milliseconds. */
+	const net = { loseItems: false, slowItems: 0 };
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		fetch: (r) =>
-			net.loseItems && r.url.endsWith("/items")
-				? new Response(null, { status: 502 })
-				: agents.handler(r),
+		idleTimeout: 60,
+		fetch: async (r) => {
+			if (r.url.endsWith("/items")) {
+				if (net.loseItems) return new Response(null, { status: 502 });
+				if (net.slowItems) await Bun.sleep(net.slowItems);
+				if (r.signal.aborted) return new Response(null, { status: 499 });
+			}
+			return agents.handler(r);
+		},
 	});
 	resources.push(async () => {
 		server.stop(true);
@@ -550,6 +555,96 @@ test("a cancelled prompt is never said twice in one session", async () => {
 	}
 });
 
+test("work that is done is not given out again while its last upload hangs", async () => {
+	const p = await plane();
+	const t = await p.start("echo one");
+	const first = await p.box.claim();
+	if (!first) throw new Error("nothing to claim");
+	// The lease is three seconds.
+	p.net.slowItems = 4500;
+	let running = true;
+	const run = p.box.run(first).then(
+		(f) => f.outcome as string,
+		(e) => String(e),
+	);
+	void run.then(() => {
+		running = false;
+	});
+	const again: unknown[] = [];
+	while (running) {
+		const task = await p.box.claim();
+		if (task) again.push(task.prompt);
+		await Bun.sleep(50);
+	}
+	expect(again).toEqual([]);
+	expect(await run).toBe("completed");
+	expect((await t.read()).task).toMatchObject({
+		status: "completed",
+		attempt: 1,
+	});
+}, 60_000);
+
+test("an upload that gets no answer does not hold up the next ones", async () => {
+	const p = await plane({ policy: true });
+	const t = await p.start("perm-park");
+	const first = await p.box.claim();
+	if (!first) throw new Error("nothing to claim");
+	p.net.slowItems = 40_000;
+	const running = p.box.run(first);
+	// It uploads what it wants to do before it asks.
+	await until(async () => (await t.status()) === "needs_permission");
+	await t.act("cancel");
+	expect((await running).outcome).toBe("cancelled");
+}, 60_000);
+
+test("a cancel before the next attempt does not bring back finished work", async () => {
+	for (const parked of [false, true]) {
+		const p = await plane({ load: true });
+		const t = await p.start("spend");
+		p.net.loseItems = true;
+		await p.box.next();
+		p.net.loseItems = false;
+		const { nativeSessionId } = (await t.read()).task;
+		if (parked)
+			await p.op("budgets", {
+				scope: "org",
+				window: "daily",
+				ceilingTokens: 1000,
+			});
+		await t.say("echo two");
+		if (parked) expect(await p.box.claim()).toBeUndefined();
+		expect(await t.status()).toBe(parked ? "budget_exhausted" : "queued");
+		await t.act("cancel");
+		await p.db.sql`UPDATE agent_budget SET archived_at=now()`;
+		await t.say("echo three");
+		expect(await p.box.claim()).toMatchObject({
+			prompt: "echo two\n\necho three",
+			resume: { nativeSessionId },
+		});
+	}
+});
+
+test("a cancel while a task waits for its retry loses no message", async () => {
+	for (const parked of [false, true]) {
+		const p = await plane();
+		const t = await p.start("echo one");
+		await p.box.next();
+		await t.say("echo two");
+		await p.box.claim();
+		await p.db
+			.sql`UPDATE agent_task SET lease_until=now() - interval '1 second' WHERE id=${t.id}`;
+		// Another machine's claim only finds that the lease ran out.
+		expect(await (await p.machine("other")).claim()).toBeUndefined();
+		expect(await t.status()).toBe("queued");
+		if (parked)
+			await p.db
+				.sql`UPDATE agent_task SET status='budget_exhausted' WHERE id=${t.id}`;
+		await t.act("cancel");
+		await t.say("echo three");
+		expect((await p.box.claim())?.prompt).toBe("echo two\n\necho three");
+	}
+});
+
 test("after a denial a message that waited stays, and goes with the next one", async () => {
 	const p = await plane({ policy: true });
 	const t = await p.start("perm-park");
@@ -756,6 +851,14 @@ test("0016 gives the tasks that were there their first message", async () => {
 	const [ran, waits] = [await p.start("echo one"), await p.start("echo two")];
 	await p.box.next();
 	const stopped = await p.start("echo three");
+	// Cancelled while it waited for its retry, after the agent had the prompt.
+	const retried = await p.start("echo four");
+	await p.db
+		.sql`UPDATE agent_task SET status='cancelled', attempt=1, node_id=${p.box.id},
+		failure_code='platform.lease_expired' WHERE id=${retried.id}`;
+	await p.db
+		.sql`INSERT INTO agent_task_item(org,task_id,attempt,seq,kind,body,occurred_at)
+		VALUES ('acme',${retried.id},1,0,'message',${p.db.sql.json({ role: "user", content: [] })},now())`;
 	await p.db
 		.sql`UPDATE agent_task SET status='cancelled', attempt=1, native_session_id='old' WHERE id=${stopped.id}`;
 	await p.db.sql.unsafe(`
@@ -774,4 +877,6 @@ test("0016 gives the tasks that were there their first message", async () => {
 	expect((await ran.read()).task.nativeSessionId).toMatch(/^fake-/);
 	await p.box.next();
 	expect(await waits.status()).toBe("completed");
+	await retried.say("echo five");
+	expect((await p.box.claim())?.prompt).toBe("echo four\n\necho five");
 });

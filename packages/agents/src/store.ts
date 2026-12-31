@@ -1543,9 +1543,13 @@ export class AgentStore {
 				throw new Conflict({ message: `Task already ${row.status}` });
 			// Nothing shows that the agent got them: they wait again. The machine
 			// can no longer say so, and saying one twice is better than losing it.
+			// Only those of an attempt that is held, though: without a lease the
+			// last one is over, and the claim knows whether to say its messages
+			// again.
 			const { count: unseen } =
 				await tx`UPDATE agent_task_message SET attempt=NULL
-				WHERE task_id=${id} AND attempt=${row.attempt} AND NOT EXISTS (
+				WHERE task_id=${id} AND attempt=${row.attempt}
+				AND ${row.lease_until !== null}::boolean AND NOT EXISTS (
 					SELECT 1 FROM agent_task_item WHERE task_id=${id} AND attempt=${row.attempt}
 					AND kind='message' AND body->>'role'='user')`;
 			// But not twice in one session, which may have them after all: the next

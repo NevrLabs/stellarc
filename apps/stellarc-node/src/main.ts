@@ -224,7 +224,11 @@ export async function executeClaimed(
 				});
 			},
 			onItems: async (items: ReadonlyArray<Item>) => {
-				await plane.call(`tasks/${task.id}/items`, { ...base, items });
+				await plane.call(
+					`tasks/${task.id}/items`,
+					{ ...base, items },
+					AbortSignal.timeout(task.leaseMs),
+				);
 			},
 			heartbeat,
 			onPermissionRequest: async (request) => {
