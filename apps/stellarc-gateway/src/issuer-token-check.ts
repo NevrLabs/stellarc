@@ -2113,7 +2113,7 @@ try {
 				"after the stale token",
 			);
 			spent("one fresh machine token, two decisions", 1, 2);
-			// A machine token the issuer keeps refusing: exactly one retry with a
+			// A machine token the issuer keeps refusing: two retries, each with a
 			// fresh one, then a 503. It is the gateway's own fault, so it is never
 			// remembered as this caller's refusal: the next call asks again.
 			issuerFault = "decision-401";
@@ -2124,14 +2124,14 @@ try {
 				"issuer_unavailable",
 				"machine token refused for good",
 			);
-			spent("a machine token refused for good: one retry only", 1, 2);
+			spent("a machine token refused for good: two retries only", 2, 3);
 			await refusal(
 				await messagesRequest({ bearer }, acmeOrg),
 				503,
 				"issuer_unavailable",
 				"asked again, still refused",
 			);
-			spent("nothing was remembered: the next call asks again", 1, 2);
+			spent("nothing was remembered, nor the token kept", 3, 3);
 			// Two refused admissions are two issuer failures: one
 			// healthy answer keeps the breaker out of the cases below.
 			issuerFault = false;
@@ -2700,7 +2700,7 @@ try {
 				} finally {
 					decisionAnswer = undefined;
 				}
-				// Refused for good: one retry, then a 503 that is never
+				// Refused for good: two retries, then a 503 that is never
 				// remembered. A reason this gateway does not know is never
 				// taken for the user's.
 				for (const [status, error] of [
@@ -2720,8 +2720,9 @@ try {
 						await spent(
 							`${status} ${error}: never remembered`,
 							twice(bearer, 503, "issuer_unavailable", `${status} ${error}`),
-							status === 401 ? 2 : 0,
-							status === 401 ? 4 : 2,
+							// The first of the two finds a token that was kept.
+							status === 401 ? 5 : 0,
+							status === 401 ? 6 : 2,
 							0,
 						);
 					} finally {
@@ -3682,7 +3683,8 @@ try {
 						left: Number.POSITIVE_INFINITY,
 					};
 				},
-				([token, decision]) => [token + 1, decision + 2],
+				([token, decision]) => [token + 3, decision + 3],
+				true,
 			);
 		},
 		30000,

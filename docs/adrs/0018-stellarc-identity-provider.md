@@ -357,16 +357,20 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    fetched, and the old one is used meanwhile until 5 s before; after that, or once
    it was refused, questions wait. Whoever needs a token joins the one fetch within
    its 3 s. It has no permit, goes on when they leave, and is one failure at the
-   breaker however many decisions waited, and none if nobody did.
+   breaker however many decisions waited. If nobody did it is none, unless it
+   brings another installation's token. While the old token works, at most one
+   fetch starts every 3 s.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
    user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
    for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
-   token is about the Gateway's own machine token: at most one more attempt is
-   made, within the same budget, with a token another call has already cached
-   or, failing that, a freshly fetched one. Token claims are never a fallback.
+   token is about the Gateway's own machine token, which is dropped: at most two
+   more attempts are made, within the same budget, each with a token another call
+   has already cached or, failing that, a freshly fetched one. Two, because when a
+   key is replaced at once the next token may have been signed with it as well.
+   Token claims are never a fallback.
 4. **Map to a principal**, inside the admission lock and after all network
    I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
    marker `stellarc-auth`, written with a `principal.create` audit row.

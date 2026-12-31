@@ -655,7 +655,7 @@ test("a fetch of the own token that brings another issuer's is one failure, whoe
 		Response.json({
 			access_token: `${part({ alg: "none" })}.${part({ instance: `inst_${"0b".repeat(16)}` })}.x`,
 		});
-	for (const early of [true, false]) {
+	const run = async (early: boolean, more: number) => {
 		const it = slowToken();
 		const ann = it.read("ann");
 		await wait(20);
@@ -669,10 +669,11 @@ test("a fetch of the own token that brings another issuer's is one failure, whoe
 		it.arrived[1](theirs());
 		expect(await ann).toBe(503);
 		await wait(20);
-		// Two of three, with this one.
-		await it.strike();
-		expect(await it.open()).toBe(false);
-	}
+		for (let i = 0; i < more; i++) await it.strike();
+		expect(await it.open()).toBe(more === 2);
+	};
+	// Exactly one: the third opens it.
+	await Promise.all([run(true, 1), run(true, 2), run(false, 1), run(false, 2)]);
 }, 15000);
 
 test("in its last thirty seconds the own token is used until the next one is there", async () => {
@@ -702,22 +703,23 @@ test("in its last thirty seconds the own token is used until the next one is the
 	expect(arrived).toHaveLength(2);
 	arrived[1](down());
 	await wait(20);
+	// Not again at once, but after three seconds.
 	expect(await asked("p4")).toBe(200);
-	expect(arrived).toHaveLength(3);
+	expect(arrived).toHaveLength(2);
 	later(3500);
 	expect(await asked("p5")).toBe(200);
-	expect(arrived).toHaveLength(4);
+	expect(arrived).toHaveLength(3);
 	// Four seconds are too few for a call: now they wait.
 	later(17_500);
 	const [p6, p7] = [read("p6"), read("p7")];
 	await wait(20);
-	expect(arrived).toHaveLength(5);
+	expect(arrived).toHaveLength(4);
 	expect(held).toHaveLength(0);
 	release();
-	arrived[4](own());
+	arrived[3](own());
 	expect(await Promise.all([p6, p7])).toEqual([200, 200]);
 	expect(await read("p8")).toBe(200);
-	expect(arrived).toHaveLength(5);
+	expect(arrived).toHaveLength(4);
 	expect(counts[DECISION]).toBe(9);
 });
 
@@ -748,6 +750,80 @@ test("nor is it used then once it was refused, or another issuer answered", asyn
 		arrived[fetches - 1](own());
 		expect(await Promise.all([ann, bob])).toEqual([status, 200]);
 		Date.now = realNow;
+	}
+});
+
+test("the pause after a failed fetch holds back nobody who needs an own token", async () => {
+	for (const answer of [refuseToken, another, undefined]) {
+		const { read, held, counts, release, arrived } = slowToken();
+		const first = read("p0");
+		await wait(20);
+		arrived[0](own());
+		await wait(20);
+		held.shift()?.answer();
+		expect(await first).toBe(200);
+		later(answer ? 575_000 : 592_600);
+		const ann = read("ann");
+		await wait(20);
+		arrived[1](down());
+		await wait(20);
+		held.shift()?.answer(answer?.());
+		// Or it is too old to be used any longer.
+		if (!answer) later(2500);
+		await wait(20);
+		const bob = read("bob");
+		await wait(20);
+		expect(arrived).toHaveLength(3);
+		expect(counts[DECISION]).toBe(2);
+		release();
+		arrived[2](own());
+		expect(await bob).toBe(200);
+		expect(await ann).toBe(answer === another ? 503 : 200);
+		Date.now = realNow;
+	}
+});
+
+test("a key that is replaced at once costs no answer, though the next own token was signed with it too", async () => {
+	const { read, held, counts, release, arrived } = slowToken();
+	const first = read("p0");
+	await wait(20);
+	arrived[0](own());
+	await wait(20);
+	held.shift()?.answer();
+	expect(await first).toBe(200);
+	later(575_000);
+	const ann = read("ann");
+	await wait(20);
+	arrived[1](own(700));
+	await wait(20);
+	for (const sent of [2, 3]) {
+		expect(counts[DECISION]).toBe(sent);
+		held.shift()?.answer(refuseToken());
+		await wait(20);
+	}
+	expect(arrived).toHaveLength(3);
+	release();
+	arrived[2](own(800));
+	expect(await ann).toBe(200);
+	expect(await read("bob")).toBe(200);
+	expect(arrived).toHaveLength(3);
+});
+
+test("an own token that is always refused is three requests for a question, and never kept", async () => {
+	const { read, held, counts, arrived } = slowToken();
+	for (const asked of [0, 3]) {
+		const ann = read("ann");
+		await wait(20);
+		for (let i = 0; i < 3; i++) {
+			expect(arrived).toHaveLength(asked + i + 1);
+			arrived[asked + i](own(600 + asked + i));
+			await wait(20);
+			held.shift()?.answer(refuseToken());
+			await wait(20);
+		}
+		expect(await ann).toBe(503);
+		expect(arrived).toHaveLength(asked + 3);
+		expect(counts[DECISION]).toBe(asked + 3);
 	}
 });
 

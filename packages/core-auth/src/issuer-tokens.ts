@@ -69,7 +69,7 @@ const decisionDenied = () => new Denied(403, "issuer_decision_denied");
 const unavailable = () => new Denied(503, "issuer_unavailable");
 
 /** One budget for a whole admission: keys, machine token, decision and the
- * one retry together, with every call bounded on its own as well. */
+ * retries together, with every call bounded on its own as well. */
 const BUDGET_MS = 4000;
 const CALL_MS = 3000;
 /** Sign-ins completed at once. */
@@ -375,6 +375,8 @@ export function issuerTokens(
 	// used meanwhile until 5 s before: a call takes 3 s at most.
 	let machineCache: { token: string; expiresAt: number } | undefined;
 	let machineFetch: (Shared & { token: Promise<string> }) | undefined;
+	/** No other fetch before then, unless somebody has to wait for it. */
+	let renewAt = 0;
 	// ponytail: 1024 grants and 1024 refusals, oldest evicted; the TTLs are
 	// the primary bound. Apart, so one person trying many orgs evicts nobody's
 	// grant. A refused decision is remembered 10 s, so a valid token that may
@@ -492,7 +494,8 @@ export function issuerTokens(
 	) {
 		const kept = machineCache;
 		const left = (kept?.expiresAt ?? 0) - Date.now();
-		if (kept && left > 30_000) return kept.token;
+		if (kept && left > (Date.now() < renewAt ? 5_000 : 30_000))
+			return kept.token;
 		if (!machineFetch || Date.now() >= machineFetch.until) {
 			withinBudget(deadline, signal);
 			const shared = { until: Date.now() + CALL_MS, counted: false };
@@ -502,6 +505,7 @@ export function issuerTokens(
 			// Perhaps nobody waits for it.
 			token.catch(() => {});
 			machineFetch = Object.assign(shared, { token });
+			renewAt = shared.until;
 		}
 		if (kept && left > 5_000) return kept.token;
 		spent.shared = machineFetch;
@@ -579,12 +583,12 @@ export function issuerTokens(
 				return { reason: body.error };
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
-			// token (revoked or re-keyed): drop it and ask exactly once more
-			// with a fresh one.
-			if (response.status === 401 && attempt === 0) {
-				if (machineCache?.token === machine) machineCache = undefined;
-				continue;
-			}
+			// token (revoked or re-keyed): drop it and ask with a fresh one. Twice
+			// at most: when a key is replaced at once, the next token may have been
+			// signed with it as well.
+			const refused = response.status === 401;
+			if (refused && machineCache?.token === machine) machineCache = undefined;
+			if (refused && attempt < 2) continue;
 			// Nothing else is known to be the user's, so nothing else is
 			// remembered: the issuer failed this caller.
 			throw unavailable();
@@ -1344,6 +1348,7 @@ export function issuerTokens(
 			lastEnding.set(subject, ending);
 			return ending;
 		},
+		/** Empties the caches. Whoever is already waiting goes on. */
 		resetCaches: forgetAll,
 		/** Diagnostic accessor (the fixture reads the bound): entries held. */
 		cacheSize: () => decisions.size + refusals.size,
