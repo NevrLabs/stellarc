@@ -123,7 +123,9 @@ function refs(ids: unknown): string[] {
 
 /** A name as others in the org may see it, no longer than one may be. Without an
  * address: the first owner's name is theirs, and people type them. What is before the
- * `@` stays, so that they can be told apart. */
+ * `@` stays, so that they can be told apart. Only what is written as one word is found:
+ * `ann @example.com` stays as it is. The pattern takes the square of a name's length, so
+ * the query cuts a very long one. */
 const shownName = (name: string) =>
 	[...name.replace(/([^\s@<>()]+)(?:@[^\s@<>()]+)+/g, "$1")]
 		.slice(0, 64)
@@ -137,11 +139,11 @@ const shownImage = (image: string | null) =>
 
 /** The members and agents of an org, by the ref that every store writes down. A deleted
  * person is in no org. An id that no ref can hold is left out, or it would spoil the
- * list for everybody. */
+ * list for everybody: the rule of `ORG`, in the form that PostgreSQL is quick at. */
 const inOrg = (sql: Sql, org: string) => sql`(
 	SELECT 'user:' || u.id AS id, u.name, u.image, u.banned IS NOT TRUE AS active
 	FROM member m JOIN "user" u ON u.id = m."userId"
-	WHERE m."organizationId" = ${org} AND u."deletedAt" IS NULL AND u.id ~ ${ORG.source}
+	WHERE m."organizationId" = ${org} AND u."deletedAt" IS NULL AND u.id ~ '^[A-Za-z0-9_-]+$' AND length(u.id) <= 64
 	UNION ALL
 	SELECT 'agent:' || id, name, NULL, status = 'active' FROM auth_agent WHERE org_id = ${org}
 ) p`;
@@ -174,7 +176,7 @@ async function principals(server: Server, ask: Asked) {
 				image: string | null;
 				active: boolean;
 			}>`
-				SELECT id, name, image, active FROM ${inOrg(sql, org)}
+				SELECT id, left(name, 256) AS name, image, active FROM ${inOrg(sql, org)}
 				WHERE id COLLATE "C" > ${after} AND ${asked ? sql`id = ANY(${asked}::text[])` : sql`true`}
 				ORDER BY id COLLATE "C" LIMIT ${rows}`;
 			const { shown, next } = cut(found, ({ id }) => id);

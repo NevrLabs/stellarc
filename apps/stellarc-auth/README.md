@@ -1351,12 +1351,14 @@ the person who is looking, whose user token or session key it holds as for a liv
   now, each once, and `next` is `null`. Whoever is not in it is left out. The answer is the same for a person
   of another org, a deleted one, a `node:` and an id that somebody made up.
 - **Without**: the org's members and agents, by ref, in pages as `GET /v1/apps`, with `limit` and `after` in the
-  body. With `ids` those two are 400 `unknown_field`.
+  body. With `ids` those two are 400 `unknown_field`. A cursor is a position in the order of refs, not bound to
+  one list: somebody who joins before that position while an app walks through is not in the rest of the walk.
 
 `id` is the ref. `active` is false for a person who is deactivated (their `state` under *People*) and for an
 agent that is disabled: both are still in the org, and what they did still has a name. There is nothing else about
-anybody. A `name` holds no address: the first owner's name is theirs, and people type them, so of `ann@example.com` it says
-`ann`. `image` is an `https` address of at most 256 characters, else `null`. A row whose id is none
+anybody. A plain address in a `name` is cut, as the first owner's name is theirs, and people type them: of
+`ann@example.com` it says `ann`. That is no promise about what people type: `ann @example.com` stays as it is.
+`image` is an `https` address of at most 256 characters, else `null`. A row whose id is none
 (`^[A-Za-z0-9_-]{1,64}$`), which only SQL writes, is not in the list.
 
 - **Any member may look**, whatever roles they have, or none. They see no address and no role: those are for whoever runs the
@@ -1366,7 +1368,8 @@ anybody. A `name` holds no address: the first owner's name is theirs, and people
 - **Apps of the platform only.** There are no others yet: the change that gives an app to an org refuses that app here
   ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §2).
 - An app asks with `principals` of `packages/core-auth/src/issuer-tokens.ts`. It keeps an answer for a minute at most, for that
-  looker, org and question alone, and stores none of it.
+  looker, org and question alone, and stores none of it. Names never stop a decision
+  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): under load they are the first to get 503.
 
 ## Invitations
 

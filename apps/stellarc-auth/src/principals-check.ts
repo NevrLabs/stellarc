@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { issuerTokens } from "../../../packages/core-auth/src/issuer-tokens";
+import { ORG } from "./area";
 import {
 	as,
 	type Client,
@@ -181,6 +182,8 @@ await check(async () => {
 			// The first owner's name is their address, and a file can bring such a one.
 			await org("names");
 			await join("sam", "names");
+			const picture = (length: number) =>
+				"https://a.invalid/".padEnd(length, "x");
 			const people: [string, string | null, string, string | null][] = [
 				["root@identity.invalid", null, "root", null],
 				["Dana@Localhost", null, "Dana", null],
@@ -188,7 +191,11 @@ await check(async () => {
 				["R @ y @home", null, "R @ y @home", null],
 				// Longer than a name may be: only SQL writes one.
 				["n".repeat(80), null, "n".repeat(64), null],
-				["Long", `https://a.invalid/${"x".repeat(300)}`, "Long", null],
+				// Cut between letters, not within one.
+				["𝕏".repeat(80), null, "𝕏".repeat(64), null],
+				[`${"x".repeat(300)}@mail.invalid`, null, "x".repeat(64), null],
+				["Longest", picture(256), "Longest", picture(256)],
+				["Longer", picture(257), "Longer", null],
 				["Script", "javascript:alert(1)", "Script", null],
 				["Data", "data:image/png;base64,AAAA", "Data", null],
 				["Plain", "http://a.invalid/x.png", "Plain", null],
@@ -201,15 +208,27 @@ await check(async () => {
 				await join(`n${10 + i}`, "names");
 			}
 			// What SQL can write and no ref can say is left out, and spoils nothing.
-			await person("n.dot", "Dotted");
-			await join("n.dot", "names");
+			const longest = "z".repeat(64);
+			for (const id of ["n.dot", "n\n", "né", `${longest}z`, longest]) {
+				assert.equal(ORG.test(id), id === longest);
+				await person(id, "Odd");
+				await join(id, "names");
+			}
 			const { principals } = await answer({}, "names");
 			assert.deepEqual(principals, [
 				...people.map(([, , name, image], i) =>
 					one(`user:n${10 + i}`, name, { image }),
 				),
 				one("user:sam", "Sam"),
+				one(`user:${longest}`, "Odd"),
 			]);
+			// Only SQL writes such a name. It took seconds, for everybody.
+			await owner`UPDATE "user" SET name=repeat('a', 60000) WHERE id=${longest}`;
+			const began = performance.now();
+			const [long] = (await answer({ ids: [`user:${longest}`] }, "names"))
+				.principals;
+			assert.equal(long.name, "a".repeat(64));
+			assert.ok(performance.now() - began < 1000, "at once");
 		},
 	);
 
@@ -248,6 +267,39 @@ await check(async () => {
 		assert.equal(principals.length, 100);
 		assert.ok(principals.every(({ image }) => image?.length === 256));
 		assert.ok(Buffer.byteLength(full) < 64 * 1024, "within an app's limit");
+	});
+
+	// Where the database sorts as people do, `a` comes before `B`, and `_` before both.
+	await scenario("pages-in-a-database-with-a-language", async () => {
+		await org("words");
+		await join("sam", "words");
+		const people = ["B-1", "B1", "_b", "a-1", "a1", "b", "Zz", "zA"];
+		for (const id of people) {
+			await person(id, id);
+			await join(id, "words");
+		}
+		const sorted = [...people, "sam"].sort().map((id) => `user:${id}`);
+		await owner`ALTER TABLE "user" ALTER COLUMN id TYPE text COLLATE "en-x-icu"`;
+		await owner`ALTER TABLE auth_agent ALTER COLUMN id TYPE text COLLATE "en-x-icu"`;
+		try {
+			const [{ first }] = await owner`
+				SELECT min(id) AS first FROM "user" WHERE id IN ('a1', 'B1')`;
+			assert.equal(first, "a1", "it does sort otherwise");
+			const seen: string[] = [];
+			for (let after: string | null = ""; after !== null; ) {
+				const page: Awaited<ReturnType<typeof answer>> = await answer(
+					{ limit: 1, ...(after ? { after } : {}) },
+					"words",
+				);
+				seen.push(...page.principals.map(({ id }) => id));
+				assert.ok(seen.length <= sorted.length, String(seen));
+				after = page.next;
+			}
+			assert.deepEqual(seen, sorted);
+		} finally {
+			await owner`ALTER TABLE "user" ALTER COLUMN id TYPE text COLLATE "default"`;
+			await owner`ALTER TABLE auth_agent ALTER COLUMN id TYPE text COLLATE "default"`;
+		}
 	});
 
 	await scenario("someone-leaves-between-two-pages", async () => {
@@ -481,6 +533,7 @@ await check(async () => {
 
 	/** What the server and the Gateway ask with, and what it sent. */
 	let rewrite: ((body: Record<string, unknown>) => unknown) | undefined;
+	let hang = false;
 	const asker = () => {
 		const sent: string[] = [];
 		rewrite = undefined;
@@ -495,6 +548,10 @@ await check(async () => {
 			},
 			async (input, init) => {
 				const { pathname } = new URL(String(input));
+				if (hang && pathname === PATH)
+					await new Promise((_, reject) =>
+						init?.signal?.addEventListener("abort", reject),
+					);
 				const answer = await live().handler(new Request(String(input), init));
 				if (pathname !== PATH) return answer;
 				sent.push(String(init?.body));
@@ -636,6 +693,16 @@ await check(async () => {
 			401,
 		);
 		assert.equal(await status(everybody(other)), "401 issuer_token_invalid");
+		// Nor is it kept for longer than the session lasts, though nobody ended that.
+		const short = await sam();
+		await owner`UPDATE session SET "expiresAt"=now() + interval '5 seconds' WHERE "userId"='sam'`;
+		await everybody(short);
+		try {
+			Date.now = () => realNow() + 6_000;
+			assert.equal(await status(everybody(short)), "401 issuer_token_invalid");
+		} finally {
+			Date.now = realNow;
+		}
 		// No longer in one org: that ends what is kept for it, and for no other.
 		const third = await sam();
 		await everybody(third);
@@ -767,4 +834,385 @@ await check(async () => {
 		},
 		60_000,
 	);
+
+	await scenario("whoever-leaves-waits-no-longer", async () => {
+		const { issuer } = asker();
+		const token = await userToken(kernel, await cookie("sam"));
+		// So that the keys are there: that wait has an end of its own.
+		await issuer.admit(token, "harbor");
+		hang = true;
+		try {
+			for (const looker of [await sam(), { token }]) {
+				const began = performance.now();
+				await assert.rejects(
+					issuer.principals(looker, "harbor", {}, AbortSignal.timeout(100)),
+					{ status: 503 },
+				);
+				assert.ok(performance.now() - began < 1500, "at once");
+			}
+		} finally {
+			hang = false;
+		}
+	});
+
+	// From here on Stellarc Auth is made up, so that it answers when it is told to. A key
+	// names its person: `ann`, or `ann/2` for another one of hers.
+	const DECISION = "/v1/decisions/authorization";
+	const JWKS = "/api/auth/jwks";
+	/** As `apps/stellarc-gateway/src/main.ts` and `packages/domain/src/authz.ts` have them. */
+	const GATEWAY = { atOnce: 4, queued: 0, perPerson: 2 };
+	const SERVER = { atOnce: 8, queued: 64, perPerson: 2 };
+	const part = (value: object) =>
+		Buffer.from(JSON.stringify(value)).toString("base64url");
+	const madeUp = (limits = SERVER) => {
+		type Held = { path: string; answer: (response?: Response) => void };
+		const held: Held[] = [];
+		const counts: Record<string, number> = {
+			[PATH]: 0,
+			[DECISION]: 0,
+			[JWKS]: 0,
+		};
+		let hold = true;
+		let ownToken = true;
+		const exp = Math.floor(Date.now() / 1000) + 600;
+		const access_token = `${part({ alg: "none" })}.${part({ exp, instance })}.x`;
+		const issuer = issuerTokens(
+			{
+				app: "kernel",
+				origin,
+				audience: "https://kernel.test",
+				clientId: "client",
+				clientSecret: "fixture",
+				instance,
+			},
+			async (input, init) => {
+				const path = new URL(String(input)).pathname;
+				if (path === "/api/auth/oauth2/token")
+					return ownToken ? Response.json({ access_token }) : says(401);
+				counts[path]++;
+				const { session, org } = init?.body
+					? JSON.parse(String(init.body))
+					: { session: "", org: "" };
+				const usual = () =>
+					Response.json({
+						subject: session.split("/")[0],
+						org,
+						permissions: ["kernel:shape:read"],
+						principals: [],
+						next: null,
+						expires_at: exp,
+						instance,
+						ended: "all",
+						keys: [],
+					});
+				if (!hold) return usual();
+				const { promise, resolve, reject } = Promise.withResolvers<Response>();
+				init?.signal?.addEventListener("abort", () => reject(new Error("cut")));
+				held.push({ path, answer: (response) => resolve(response ?? usual()) });
+				return promise;
+			},
+			{ limits },
+		);
+		const by = (key: string) => ({ key, subject: key.split("/")[0] });
+		return {
+			issuer,
+			held,
+			counts,
+			refuseOwnToken: () => {
+				ownToken = false;
+			},
+			release: () => {
+				hold = false;
+				for (const { answer } of held.splice(0)) answer();
+			},
+			read: (key: string, org = "acme") =>
+				issuer
+					.admitSession(by(key), org)
+					.then(({ failure }) => failure?.status ?? 200),
+			names: (key: string, org = "acme") =>
+				issuer.principals(by(key), org, {}).then(
+					() => 200,
+					(error) => Number(error.status),
+				),
+		};
+	};
+	const says = (status: number, error?: string) =>
+		Response.json({ error }, { status });
+	const bearer = (sub: string) =>
+		`${part({ alg: "EdDSA", kid: "x" })}.${part({ sub })}.x`;
+	const each = <T>(n: number, make: (i: number) => T) =>
+		Array.from({ length: n }, (_, i) => make(i));
+	const all = async (asked: Promise<number>[], status: number) =>
+		assert.deepEqual(
+			await Promise.all(asked),
+			asked.map(() => status),
+		);
+
+	await scenario("names-that-fail-stop-no-decision", async () => {
+		for (const limits of [GATEWAY, SERVER]) {
+			const { read, names, held, counts, release } = madeUp(limits);
+			// As many at once as may be, so that each fetches the App's own token.
+			const half = limits.atOnce / 2;
+			for (let i = 0; i < 5; i++) {
+				const asked = each(half, (n) => names(`p${n}`));
+				await Bun.sleep(5);
+				// As one answers that is older than the route.
+				for (const { answer } of held.splice(0)) answer(says(404, "not_found"));
+				await all(asked, 503);
+			}
+			assert.equal(counts[PATH], 5 * half, "all of them were asked");
+			release();
+			assert.equal(await read("cold"), 200);
+		}
+	});
+
+	await scenario("keys-that-only-names-need-stop-no-decision", async () => {
+		for (const limits of [GATEWAY, SERVER]) {
+			const { issuer, read, held, counts, release } = madeUp(limits);
+			const fails = async (asked: Promise<unknown>) => {
+				await Bun.sleep(5);
+				held.shift()?.answer(says(500));
+				await asked;
+			};
+			const token = (i: number) => ({ token: bearer(`p${i}`) });
+			for (let i = 0; i < 5; i++)
+				await fails(
+					assert.rejects(issuer.principals(token(i), "acme", {}), {
+						status: 503,
+					}),
+				);
+			assert.equal(counts[JWKS], 5, "all of them were asked");
+			const cold = read("cold");
+			await Bun.sleep(5);
+			held.shift()?.answer();
+			assert.equal(await cold, 200);
+			// Those of decisions count as ever.
+			for (let i = 0; i < 3; i++)
+				await fails(issuer.admit(token(i).token, "acme"));
+			release();
+			assert.equal(await read("late"), 503);
+		}
+	});
+
+	await scenario("what-fails-for-everybody-counts-whoever-asked", async () => {
+		// The App's own token: refused where it is made, and where it is used.
+		for (const made of [false, true]) {
+			const { read, names, held, counts, release, refuseOwnToken } = madeUp();
+			if (!made) refuseOwnToken();
+			for (let i = 0; i < 3; i++) {
+				const asked = names(`p${i}`);
+				for (const _ of made ? [1, 2] : []) {
+					await Bun.sleep(5);
+					held.shift()?.answer(says(401, "invalid_client"));
+				}
+				assert.equal(await asked, 503);
+			}
+			assert.equal(counts[PATH], made ? 6 : 0);
+			release();
+			assert.equal(await read("late"), 503);
+			assert.equal(counts[DECISION], 0);
+		}
+	});
+
+	await scenario(
+		"names-that-hang-stop-no-decision",
+		async () => {
+			for (const limits of [GATEWAY, SERVER]) {
+				const { read, names, held, counts, release } = madeUp(limits);
+				const half = limits.atOnce / 2;
+				// The first ones ask twice.
+				const asked = each(100, (i) => names(`n${i >> 1}`, `org-${i % 2}`));
+				await Bun.sleep(20);
+				assert.equal(counts[PATH], half);
+				// Also for whoever asked for those names.
+				const people = each(half, (i) => read(`n${i >> 1}`, `org-${i % 2}`));
+				await Bun.sleep(20);
+				assert.equal(counts[DECISION], half);
+				for (const { path, answer } of held) if (path === DECISION) answer();
+				await all(people, 200);
+				// Until they are cut, three seconds after they were sent.
+				await Bun.sleep(3100);
+				const cold = read("cold");
+				await Bun.sleep(20);
+				for (const { path, answer } of held) if (path === DECISION) answer();
+				assert.equal(await cold, 200);
+				// The others had a line to wait in, or not.
+				release();
+				const got = await Promise.all(asked);
+				assert.equal(
+					got.filter((status) => status === 200).length,
+					limits.queued,
+				);
+			}
+		},
+		20_000,
+	);
+
+	await scenario("names-wait-behind-every-decision", async () => {
+		const { read, names, held, counts, release } = madeUp();
+		const asked = each(68, (i) => names(`n${i}`));
+		await Bun.sleep(20);
+		// And take none of the 64 places in the line of those.
+		const people = each(68, (i) => read(`p${i}`));
+		await Bun.sleep(20);
+		assert.deepEqual([counts[PATH], counts[DECISION]], [4, 4]);
+		for (let i = 5; i <= 12; i++) {
+			held.shift()?.answer();
+			await Bun.sleep(5);
+			assert.deepEqual([counts[PATH], counts[DECISION]], [4, i]);
+		}
+		release();
+		await all([...people, ...asked], 200);
+	});
+
+	await scenario("names-that-are-answered-hide-no-outage", async () => {
+		const { read, names, held, counts } = madeUp();
+		// One more waits in line, and does not when nobody is asked any more.
+		const slow = each(5, (i) => names(`slow${i}`));
+		await Bun.sleep(5);
+		const waiting = held.splice(0);
+		for (let i = 0; i < 3; i++) {
+			const failing = read(`p${i}`);
+			await Bun.sleep(5);
+			held.shift()?.answer(says(500));
+			assert.equal(await failing, 503);
+			waiting.shift()?.answer();
+			assert.equal(await slow[i], 200);
+			if (i === 0) {
+				await Bun.sleep(5);
+				waiting.push(...held.splice(0));
+			}
+		}
+		assert.equal(await read("late"), 503);
+		assert.equal(await names("late"), 503);
+		assert.deepEqual([counts[PATH], counts[DECISION]], [5, 3]);
+		// Nor does a late one say that it is over.
+		for (const { answer } of waiting) answer();
+		await all(slow, 200);
+		assert.equal(await read("late"), 503);
+	});
+
+	await scenario("nobody-waits-for-names-in-an-outage", async () => {
+		const { read, names, held } = madeUp();
+		const asked = each(10, (i) => names(`n${i}`));
+		const failing = each(3, (i) => read(`p${i}`));
+		await Bun.sleep(20);
+		for (const { path, answer } of held)
+			if (path === DECISION) answer(says(500));
+		await all(failing, 503);
+		const began = performance.now();
+		await all(asked.slice(4), 503);
+		assert.ok(performance.now() - began < 500, "at once");
+		for (const { answer } of held) answer();
+		await all(asked.slice(0, 4), 200);
+	});
+
+	await scenario("a-decision-tries-first-after-an-outage", async () => {
+		for (const limits of [GATEWAY, SERVER]) {
+			const { issuer, read, names, held, counts, release } = madeUp(limits);
+			const failing = each(3, (i) => read(`p${i}`));
+			await Bun.sleep(20);
+			for (const { answer } of held.splice(0)) answer(says(500));
+			await all(failing, 503);
+			try {
+				Date.now = () => realNow() + 5_001;
+				assert.equal(await names("ann"), 503);
+				// Nor by a token, for which the keys would be fetched first.
+				await assert.rejects(
+					issuer.principals({ token: bearer("ann") }, "acme", {}),
+					{ status: 503 },
+				);
+				assert.deepEqual([counts[PATH], counts[JWKS]], [0, 0]);
+				const first = read("bob");
+				await Bun.sleep(20);
+				assert.equal(counts[DECISION], 4);
+				assert.equal(await names("ann"), 503);
+				release();
+				assert.equal(await first, 200);
+				assert.equal(await names("ann"), 200);
+			} finally {
+				Date.now = realNow;
+			}
+		}
+	});
+
+	await scenario("names-that-wait-for-the-keys-leave-room", async () => {
+		for (const limits of [GATEWAY, SERVER]) {
+			const { issuer, counts, release } = madeUp(limits);
+			const half = (limits.queued || limits.atOnce) / 2;
+			const asked = each(100, (i) =>
+				issuer.principals({ token: bearer(`n${i}`) }, "acme", {}).then(
+					() => 200,
+					(error) => Number(error.status),
+				),
+			);
+			const people = each(half, (i) =>
+				issuer
+					.admit(bearer(`p${i}`), "acme")
+					.then(({ failure }) => failure?.status ?? 200),
+			);
+			await Bun.sleep(20);
+			assert.equal(counts[JWKS], 1);
+			release();
+			// There is no such key: whoever had a place is told so.
+			await all(people, 401);
+			await all(asked.slice(0, half), 401);
+			await all(asked.slice(half), 503);
+		}
+	});
+
+	await scenario("two-questions-for-names-per-person", async () => {
+		const { read, names, counts, release } = madeUp();
+		const asked = [names("ann", "one"), names("ann/2", "two")];
+		assert.equal(await names("ann", "three"), 503);
+		// Two decisions as ever, which count when they ask for names.
+		asked.push(read("ann", "one"), read("ann", "two"));
+		assert.equal(await read("ann", "three"), 503);
+		asked.push(read("bob", "one"), read("bob", "two"));
+		assert.equal(await names("bob", "one"), 503);
+		await Bun.sleep(20);
+		assert.deepEqual([counts[PATH], counts[DECISION]], [2, 4]);
+		release();
+		await all(asked, 200);
+		await all([names("ann", "three"), names("bob", "one")], 200);
+	});
+
+	await scenario("names-asked-again-are-the-same-question", async () => {
+		const { issuer, names, held, counts, release } = madeUp();
+		const asked = names("ann");
+		await Bun.sleep(20);
+		const [question] = held.splice(0);
+		const end = issuer.endSession({ key: "ann/2", subject: "ann" });
+		await Bun.sleep(20);
+		held.shift()?.answer();
+		assert.equal(await end, "all");
+		question.answer();
+		await Bun.sleep(20);
+		release();
+		assert.equal(await asked, 200);
+		assert.deepEqual([counts[PATH], counts[DECISION]], [2, 0]);
+	});
+
+	await scenario("an-answer-behind-a-refusal-is-not-kept", async () => {
+		for (const [reason, status] of [
+			["not_a_member", 403],
+			["user_banned", 401],
+		] as const)
+			for (const namesFirst of [true, false]) {
+				const { read, names, held, counts } = madeUp();
+				const [late, refused] = namesFirst ? [names, read] : [read, names];
+				const first = late("ann");
+				await Bun.sleep(5);
+				const second = refused("ann");
+				await Bun.sleep(5);
+				const [answer, refusal] = held.splice(0);
+				refusal.answer(says(403, reason));
+				assert.equal(await second, status);
+				answer.answer();
+				assert.equal(await first, 200);
+				const before = { ...counts };
+				assert.equal(await late("ann"), status, `${reason} ${namesFirst}`);
+				assert.deepEqual(counts, before, "nobody was asked");
+			}
+	});
 });

@@ -399,7 +399,8 @@ or the user's own refusal, and also a grant that arrives already expired and
 is treated as a refusal that is not cached. A JWKS reply does not. The breaker
 refuses new issuer waits only: a call is served while it is open if its
 verification needs no key fetch and its answer is already cached or a decision
-for its key is already in flight, and such a call starts no wait.
+for its key is already in flight, and such a call starts no wait. Questions for
+names stay out of it ([ADR 0021](0021-browser-sign-in.md) §5).
 
 **Rechecks.** Every authorization after the admission asks the live decision
 again, outside the admission lock and within the bounds above:
