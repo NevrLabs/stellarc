@@ -285,11 +285,12 @@ export async function executeClaimed(
 				await plane.call(
 					`tasks/${task.id}/finish`,
 					finish,
-					AbortSignal.timeout(heartbeatMs),
+					// The heartbeat holds the lease, so a slow answer has time.
+					AbortSignal.timeout(task.leaseMs),
 				);
 				return finish;
 			} catch (error) {
-				// A machine that shuts down gives it one more short chance.
+				// A machine that shuts down starts no try after a third of a lease.
 				if (signal?.aborted) end = Math.min(end, Date.now() + heartbeatMs);
 				if (isFinal(error) || Date.now() + pause > end) throw error;
 				log(`task ${task.id} not reported yet: ${error}`);

@@ -396,6 +396,8 @@ describe("node ↔ plane protocol (fake plane)", () => {
 	let slow = 0;
 	/** The statuses that the next reports get; then they are taken. */
 	let refuse: number[] = [];
+	/** How long a report is on its way. */
+	let delay = 0;
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -418,6 +420,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 							? Response.json({ task: claimQueue.shift() })
 							: new Response(null, { status: 204 });
 					case "tasks/t1/finish": {
+						await Bun.sleep(delay);
 						const status = refuse.shift();
 						if (status) return new Response("no", { status });
 						return Response.json({ ok: true });
@@ -808,6 +811,16 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			const signal = AbortSignal.abort();
 			expect(await report([503], { signal })).toEqual(["taken", 2]);
 			expect(await report([503, 503], { signal })).toEqual([503, 2]);
+		});
+
+		test("a slow answer has the whole lease, also while the machine shuts down", async () => {
+			delay = 2500;
+			try {
+				const signal = AbortSignal.abort();
+				expect(await report([], { signal })).toEqual(["taken", 1]);
+			} finally {
+				delay = 0;
+			}
 		});
 
 		test("shutting down does not wait for a plane that stays away, and says what was lost", async () => {
