@@ -122,13 +122,25 @@ node (D21). The harness's native session id is stored as a pointer (paseo's
 persistence-as-pointer).
 
 **Pushes** (NEVR-199): at finish, stellarc-node reads the workdir's
-remote-tracking reflogs (`update by push` entries inside the attempt's time
-window) and reports one `{commitSha, ref, remote, pushedAt}` tuple per push
-in the `Finish` payload. The plane stores them as typed `push` transcript
+remote-tracking reflogs (`update by push` entries behind the size that each reflog
+had before the run, or all of them if the file is another one by then or was cut,
+and in both cases none from before the run) and reports one
+`{commitSha, ref, remote, pushedAt}` tuple per push in the `Finish` payload. The plane stores them as typed `push` transcript
 items + `agent_task_push` rows and appends one `agents:task_pushed` event
 per push (actor = agent principal, `onBehalfOf` = task creator) — the durable
 attribution chain the GitHub linkage joins on. Commit authorship is spoofable
-free text; the push event is the authenticated fact.
+free text; the push event is the authenticated fact. What the node cannot read in
+a repository, before the run or after it, is unknown, never empty: it logs that
+and reports no pushes from there. Each of the two reads has a deadline of a third
+of a lease, but not more than is left since the last renewal that the plane took,
+less a twelfth, and always a second. The twelfth is a reserve for the report of a
+cancelled attempt, not a promise that it arrives in time. The node does not start the
+agent's program if the answers to the heartbeats that were on their way when
+everything was ready say that the task was cancelled or lost, or if nothing renewed
+the lease for its whole time. That only saves work. What decides is the plane's answer
+to the start: it refuses one for a task that is not claimed by this attempt, and the
+agent gets no message before it.
+If the plane refuses a report with pushes (`400`), the node sends it without them.
 
 ## Interim choices (explicitly temporary)
 

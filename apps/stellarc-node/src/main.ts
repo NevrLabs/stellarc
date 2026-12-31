@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type {
 	Finish,
 	Item,
-	Push,
 	TaskDescriptor,
 } from "../../../packages/agents/src/protocol";
 import { collectPushes, snapshotPushState } from "./pushes";
@@ -153,7 +152,12 @@ export async function executeClaimed(
 	let workdir = join(config.workRoot, task.org, task.agent.name, task.id);
 	let workspaceError: unknown;
 	const heartbeatMs = Math.max(1000, Math.floor(task.leaseMs / 3));
+	/** When the last renewal was sent that the plane took: the lease lasts at least
+	 * its whole time from then. It starts with the claim. Not a monotonic clock:
+	 * that stands still while a laptop sleeps, and a lost lease would look alive. */
+	let renewed = Date.now();
 	const heartbeat = async (waiting: boolean) => {
+		const sent = Date.now();
 		const state = await plane
 			.call<{
 				cancelled: boolean;
@@ -163,6 +167,12 @@ export async function executeClaimed(
 				{ ...base, waiting },
 				AbortSignal.timeout(task.leaseMs),
 			)
+			.then((answer) => {
+				// The plane renews nothing for a task that a person ended.
+				if (!answer?.cancelled && answer?.permission !== "denied")
+					renewed = Math.max(renewed, sent);
+				return answer;
+			})
 			.catch((error) => {
 				if (taskIsLost(error)) return { cancelled: true };
 				throw error;
@@ -174,20 +184,25 @@ export async function executeClaimed(
 	const project = Object.hasOwn(projects, task.agent.name)
 		? projects[task.agent.name]
 		: undefined;
-	if (harness && config.workspaces && project) {
-		// It can take longer than a lease: a database may have to recover first.
-		const gone = new AbortController();
-		let beating: Promise<unknown> | undefined;
-		const beat = setInterval(() => {
-			beating ??= heartbeat(false)
-				// Another attempt has the task: stop preparing for this one.
-				.then((s) => s.cancelled && gone.abort())
-				.catch((e) => log(`heartbeat failed: ${e}`))
-				.finally(() => {
-					beating = undefined;
-				});
+	const lost = "the task is no longer ours";
+	const gone = new AbortController();
+	let beating: Promise<unknown> | undefined;
+	let beat: ReturnType<typeof setInterval> | undefined;
+	/** Around the run, which has its own heartbeat, until the plane has the
+	 * report: without a lease it gives finished work out again. */
+	const holdLease = () => {
+		beat ??= setInterval(() => {
+			const answer = heartbeat(false)
+				// Cancelled, or another attempt has it: do not start this one.
+				.then((s) => s.cancelled && gone.abort(lost))
+				.catch((e) => log(`heartbeat failed: ${e}`));
+			beating = Promise.all([beating, answer]);
 		}, heartbeatMs);
+	};
+	holdLease();
+	if (harness && config.workspaces && project)
 		try {
+			// It can take longer than a lease: a database may have to recover first.
 			const ws = await ensureWorkspace(
 				config.workspaces,
 				project,
@@ -199,23 +214,33 @@ export async function executeClaimed(
 			harness = { ...harness, env: { ...harness.env, ...ws.env } };
 		} catch (error) {
 			workspaceError = error;
-		} finally {
-			clearInterval(beat);
-			// One that is still on its way may say that the task is lost, with the
-			// workspace just ready.
-			await beating;
-			if (gone.signal.aborted) workspaceError ??= "the task is no longer ours";
 		}
-	}
-	/** From the end of the run, which has its own heartbeat, until the plane has
-	 * the report: without a lease it gives finished work out again. */
-	let beat: ReturnType<typeof setInterval> | undefined;
-	const holdLease = () => {
-		beat ??= setInterval(() => {
-			// If the task is lost, the answer to the report says so.
-			heartbeat(false).catch(() => {});
-		}, heartbeatMs);
+	// The git folder may never answer. It gets a third of a lease, but not more than
+	// is left of this one, less a twelfth as a reserve for the report: after a cancel
+	// the plane waits for that only until the lease would have ended. Always a second:
+	// a read that works needs less, and a renewal may have gone unnoticed.
+	const deadline = () => {
+		const left = renewed + (task.leaseMs * 11) / 12 - Date.now();
+		return AbortSignal.timeout(Math.max(1000, Math.min(heartbeatMs, left)));
 	};
+	// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
+	// before the harness spawns; at finish, what was appended since are this
+	// run's pushes. The plane never runs git (D4/D14).
+	const since = Math.floor(Date.now() / 1000);
+	const baseline =
+		harness && !workspaceError
+			? await snapshotPushState(workdir, deadline(), log)
+			: null;
+	// Those on their way now may say that the task is lost, with everything just
+	// ready. They may hang as well, so the next ones keep the lease meanwhile. If
+	// none did for a whole lease, another attempt may have the task. This only saves
+	// work: the plane decides when it answers the start, before the agent is told
+	// anything.
+	await beating;
+	if (Date.now() - renewed >= task.leaseMs) gone.abort(lost);
+	clearInterval(beat);
+	beat = undefined;
+	if (gone.signal.aborted) workspaceError ??= lost;
 	let finish: Finish;
 	if (!harness) {
 		finish = {
@@ -233,21 +258,19 @@ export async function executeClaimed(
 			failureMessage: `no workspace: ${workspaceError}`.slice(0, 4000),
 		};
 	} else {
-		// Durable push attribution (NEVR-199): snapshot the workdir's reflogs
-		// before the harness spawns; at finish, exactly the entries appended
-		// since are this run's pushes. The plane never runs git (D4/D14).
-		const baseline = await snapshotPushState(workdir);
 		const result = await runTask(task, harness, {
 			workdir,
 			workdirExists: Boolean(project),
 			heartbeatMs,
 			log,
 			onStart: async (nativeSessionId, contextReceipt) => {
+				const sent = Date.now();
 				await plane.call(`tasks/${task.id}/start`, {
 					...base,
 					nativeSessionId,
 					contextReceipt,
 				});
+				renewed = Math.max(renewed, sent);
 			},
 			onItems: async (items: ReadonlyArray<Item>) => {
 				await plane.call(`tasks/${task.id}/items`, { ...base, items });
@@ -264,14 +287,15 @@ export async function executeClaimed(
 		holdLease();
 		// Durable push attribution (NEVR-199): read what THIS run pushed from
 		// the workdir's remote-tracking reflogs; failures never fail the finish.
-		let pushes: Push[] = [];
-		try {
-			pushes = await collectPushes(workdir, baseline);
-			if (pushes.length > 0)
-				log(`task ${task.id} pushed ${pushes.length} ref(s)`);
-		} catch (error) {
-			log(`push collection failed: ${error}`);
-		}
+		const pushes = await collectPushes(
+			workdir,
+			baseline,
+			since,
+			deadline(),
+			log,
+		);
+		if (pushes.length > 0)
+			log(`task ${task.id} pushed ${pushes.length} ref(s)`);
 		finish =
 			pushes.length > 0
 				? { ...base, ...result, pushes }
@@ -290,6 +314,13 @@ export async function executeClaimed(
 				);
 				return finish;
 			} catch (error) {
+				// Its pushes are the only part that the plane may never take, for
+				// their number or a long name: the end of the work matters more.
+				if (finish.pushes && (error as PlaneError).status === 400) {
+					log(`task ${task.id} is reported again, without pushes: ${error}`);
+					finish = { ...finish, pushes: undefined };
+					continue;
+				}
 				// A machine that shuts down starts no try after a third of a lease.
 				if (signal?.aborted) end = Math.min(end, Date.now() + heartbeatMs);
 				if (isFinal(error) || Date.now() + pause > end) throw error;
@@ -383,4 +414,6 @@ if (import.meta.main) {
 		signal: controller.signal,
 		log: (m) => console.log(`[stellarc-node] ${new Date().toISOString()} ${m}`),
 	});
+	// Not only when nothing is left: a read that was given up may never end.
+	process.exit();
 }
