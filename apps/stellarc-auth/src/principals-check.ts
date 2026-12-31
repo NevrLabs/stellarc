@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { issuerTokens } from "../../../packages/core-auth/src/issuer-tokens";
 import { ORG } from "./area";
 import {
@@ -750,8 +751,7 @@ await check(async () => {
 			await refused({ after }, "invalid_cursor");
 		await refused({}, "invalid_org", "a b");
 		assert.equal(sent.length, 0, "nothing was asked");
-		// Only Stellarc Auth can tell what is wrong with these. More than the three
-		// failures that open the breaker.
+		// Only Stellarc Auth can tell what is wrong with these.
 		for (const after of ["a", "AA", "aaaaa", "aaaaaaaaa", "_"])
 			await refused({ after }, "invalid_cursor");
 		assert.equal(sent.length, 5);
@@ -782,7 +782,7 @@ await check(async () => {
 			["over", { expires_at: "soon" }],
 			["another installation", { instance: `inst_${"0".repeat(32)}` }],
 		] as [string, object][]) {
-			// A new one each time: three in a row would open the breaker.
+			// A new one each time, so that nothing is kept from the one before.
 			const { issuer } = asker();
 			const ask = () => issuer.principals(looker, "harbor", { ids: [dana.id] });
 			rewrite = (body) => ({ ...body, ...change });
@@ -864,6 +864,19 @@ await check(async () => {
 	const SERVER = { atOnce: 8, queued: 64, perPerson: 2 };
 	const part = (value: object) =>
 		Buffer.from(JSON.stringify(value)).toString("base64url");
+	const pair = await generateKeyPair("EdDSA");
+	const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1" };
+	/** A token that Stellarc Auth signed. */
+	const signed = (sub: string) =>
+		new SignJWT({ azp: "client", client_id: "client", instance, sid: "s" })
+			.setProtectedHeader({ alg: "EdDSA", kid: "k1" })
+			.setIssuer(origin)
+			.setAudience("https://kernel.test")
+			.setSubject(sub)
+			.setJti(sub)
+			.setIssuedAt()
+			.setExpirationTime("1h")
+			.sign(pair.privateKey);
 	const madeUp = (limits = SERVER) => {
 		type Held = { path: string; answer: (response?: Response) => void };
 		const held: Held[] = [];
@@ -890,12 +903,12 @@ await check(async () => {
 				if (path === "/api/auth/oauth2/token")
 					return ownToken ? Response.json({ access_token }) : says(401);
 				counts[path]++;
-				const { session, org } = init?.body
+				const { session, token, org } = init?.body
 					? JSON.parse(String(init.body))
 					: { session: "", org: "" };
 				const usual = () =>
 					Response.json({
-						subject: session.split("/")[0],
+						subject: token ? decodeJwt(token).sub : session.split("/")[0],
 						org,
 						permissions: ["kernel:shape:read"],
 						principals: [],
@@ -903,7 +916,7 @@ await check(async () => {
 						expires_at: exp,
 						instance,
 						ended: "all",
-						keys: [],
+						keys: [jwk],
 					});
 				if (!hold) return usual();
 				const { promise, resolve, reject } = Promise.withResolvers<Response>();
@@ -914,12 +927,20 @@ await check(async () => {
 			{ limits },
 		);
 		const by = (key: string) => ({ key, subject: key.split("/")[0] });
+		const told = (
+			looker: Parameters<typeof issuer.principals>[0],
+			org = "acme",
+		) =>
+			issuer.principals(looker, org, {}).then(
+				() => 200,
+				(error) => Number(error.status),
+			);
 		return {
 			issuer,
 			held,
 			counts,
-			refuseOwnToken: () => {
-				ownToken = false;
+			ownTokenWorks: (works: boolean) => {
+				ownToken = works;
 			},
 			release: () => {
 				hold = false;
@@ -929,11 +950,12 @@ await check(async () => {
 				issuer
 					.admitSession(by(key), org)
 					.then(({ failure }) => failure?.status ?? 200),
-			names: (key: string, org = "acme") =>
-				issuer.principals(by(key), org, {}).then(
-					() => 200,
-					(error) => Number(error.status),
-				),
+			readBy: (token: string) =>
+				issuer
+					.admit(token, "acme")
+					.then(({ failure }) => failure?.status ?? 200),
+			names: (key: string, org = "acme") => told(by(key), org),
+			namesBy: (token: string) => told({ token }),
 		};
 	};
 	const says = (status: number, error?: string) =>
@@ -947,6 +969,18 @@ await check(async () => {
 			await Promise.all(asked),
 			asked.map(() => status),
 		);
+
+	/** How many failures the breaker has counted: three open it. */
+	const strikes = async ({ read, held }: ReturnType<typeof madeUp>) => {
+		for (let i = 0; ; i++) {
+			const asked = read(`strike${i}`);
+			await Bun.sleep(5);
+			const question = held.shift();
+			question?.answer(says(500));
+			assert.equal(await asked, 503);
+			if (!question) return 3 - i;
+		}
+	};
 
 	await scenario("names-that-fail-stop-no-decision", async () => {
 		for (const limits of [GATEWAY, SERVER]) {
@@ -966,52 +1000,130 @@ await check(async () => {
 		}
 	});
 
-	await scenario("keys-that-only-names-need-stop-no-decision", async () => {
+	await scenario("keys-count-once-and-only-for-a-decision", async () => {
 		for (const limits of [GATEWAY, SERVER]) {
-			const { issuer, read, held, counts, release } = madeUp(limits);
-			const fails = async (asked: Promise<unknown>) => {
+			const fail = async (
+				it: ReturnType<typeof madeUp>,
+				asked: () => Promise<number>[],
+			) => {
+				const first = it.namesBy(bearer("ann"));
 				await Bun.sleep(5);
-				held.shift()?.answer(says(500));
-				await asked;
+				const [keys] = it.held.splice(0);
+				assert.equal(keys.path, JWKS);
+				const others = asked();
+				await Bun.sleep(5);
+				keys.answer(says(500));
+				assert.equal(await first, 503);
+				return others;
 			};
-			const token = (i: number) => ({ token: bearer(`p${i}`) });
-			for (let i = 0; i < 5; i++)
-				await fails(
-					assert.rejects(issuer.principals(token(i), "acme", {}), {
-						status: 503,
-					}),
+			const alone = madeUp(limits);
+			for (let i = 0; i < 5; i++) await fail(alone, () => []);
+			assert.equal(await strikes(alone), 0);
+			// Whoever waits for them gets the same failure: one, however many they are.
+			for (const n of [1, 3]) {
+				const joined = madeUp(limits);
+				await all(
+					await fail(joined, () =>
+						each(n, (i) => joined.readBy(bearer(`p${i}`))),
+					),
+					503,
 				);
-			assert.equal(counts[JWKS], 5, "all of them were asked");
-			const cold = read("cold");
-			await Bun.sleep(5);
-			held.shift()?.answer();
-			assert.equal(await cold, 200);
-			// Those of decisions count as ever.
-			for (let i = 0; i < 3; i++)
-				await fails(issuer.admit(token(i).token, "acme"));
-			release();
-			assert.equal(await read("late"), 503);
+				assert.equal(joined.counts[JWKS], 1);
+				assert.equal(await strikes(joined), 1, `${n} decisions`);
+			}
+			const own = madeUp(limits);
+			for (let i = 0; i < 2; i++) {
+				const asked = own.readBy(bearer("bob"));
+				await Bun.sleep(5);
+				own.held.shift()?.answer(says(500));
+				assert.equal(await asked, 503);
+			}
+			assert.equal(await strikes(own), 2);
 		}
 	});
 
-	await scenario("what-fails-for-everybody-counts-whoever-asked", async () => {
-		// The App's own token: refused where it is made, and where it is used.
+	// It verifies its token at that moment, and waits for nobody.
+	await scenario("a-decision-whose-key-is-known-takes-no-strike", async () => {
+		for (const limits of [GATEWAY, SERVER]) {
+			const it = madeUp(limits);
+			const tokens = await Promise.all(each(4, (i) => signed(`p${i}`)));
+			const first = it.readBy(tokens[0]);
+			for (let i = 0; i < 2; i++) {
+				await Bun.sleep(20);
+				it.held.shift()?.answer();
+			}
+			assert.equal(await first, 200);
+			const decisions: Promise<number>[] = [];
+			const questions: typeof it.held = [];
+			try {
+				// Unknown keys are looked for every 30 seconds.
+				Date.now = () => realNow() + 31_000;
+				for (let i = 1; i < 4; i++) {
+					const names = it.namesBy(bearer("ann"));
+					await Bun.sleep(5);
+					const [keys] = it.held.splice(0);
+					assert.equal(keys?.path, JWKS, "names are still asked");
+					decisions.push(it.readBy(tokens[i]));
+					keys.answer(says(500));
+					assert.equal(await names, 503);
+					await Bun.sleep(20);
+					questions.push(...it.held.splice(0));
+				}
+				// Not answered before, as that would start the count again.
+				assert.equal(questions.length, 3);
+				assert.equal(await strikes(it), 0);
+				for (const { answer } of questions) answer();
+				await all(decisions, 200);
+			} finally {
+				Date.now = realNow;
+			}
+		}
+	});
+
+	await scenario("names-count-only-another-installation", async () => {
+		// The App's own token is refused where it is made, or where it is used.
 		for (const made of [false, true]) {
-			const { read, names, held, counts, release, refuseOwnToken } = madeUp();
-			if (!made) refuseOwnToken();
-			for (let i = 0; i < 3; i++) {
-				const asked = names(`p${i}`);
+			const it = madeUp();
+			it.ownTokenWorks(made);
+			for (let i = 0; i < 5; i++) {
+				const asked = it.names(`p${i}`);
 				for (const _ of made ? [1, 2] : []) {
 					await Bun.sleep(5);
-					held.shift()?.answer(says(401, "invalid_client"));
+					it.held.shift()?.answer(says(401, "invalid_client"));
 				}
 				assert.equal(await asked, 503);
 			}
-			assert.equal(counts[PATH], made ? 6 : 0);
-			release();
-			assert.equal(await read("late"), 503);
-			assert.equal(counts[DECISION], 0);
+			assert.equal(it.counts[PATH], made ? 10 : 0);
+			it.ownTokenWorks(true);
+			assert.equal(await strikes(it), 0);
 		}
+		// Decisions notice it themselves.
+		const decisions = madeUp();
+		decisions.ownTokenWorks(false);
+		for (let i = 0; i < 2; i++)
+			assert.equal(await decisions.read(`p${i}`), 503);
+		decisions.ownTokenWorks(true);
+		assert.equal(await strikes(decisions), 2);
+		const it = madeUp();
+		for (let i = 0; i < 2; i++) {
+			const asked = it.names(`p${i}`);
+			await Bun.sleep(5);
+			it.held
+				.shift()
+				?.answer(Response.json({ instance: `inst_${"0".repeat(32)}` }));
+			assert.equal(await asked, 503);
+		}
+		assert.equal(await strikes(it), 2);
+	});
+
+	// Only names come page by page.
+	await scenario("a-cursor-is-no-answer-to-a-decision", async () => {
+		const it = madeUp();
+		const asked = it.read("ann");
+		await Bun.sleep(5);
+		it.held.shift()?.answer(says(400, "invalid_cursor"));
+		assert.equal(await asked, 503);
+		assert.equal(await strikes(it), 1);
 	});
 
 	await scenario(
@@ -1019,15 +1131,16 @@ await check(async () => {
 		async () => {
 			for (const limits of [GATEWAY, SERVER]) {
 				const { read, names, held, counts, release } = madeUp(limits);
-				const half = limits.atOnce / 2;
 				// The first ones ask twice.
 				const asked = each(100, (i) => names(`n${i >> 1}`, `org-${i % 2}`));
 				await Bun.sleep(20);
-				assert.equal(counts[PATH], half);
-				// Also for whoever asked for those names.
-				const people = each(half, (i) => read(`n${i >> 1}`, `org-${i % 2}`));
-				await Bun.sleep(20);
-				assert.equal(counts[DECISION], half);
+				assert.equal(counts[PATH], limits.atOnce / 2);
+				// Every place there is, and also for whoever asked for those names.
+				const people = each(limits.atOnce, (i) =>
+					read(`n${i >> 1}`, `org-${i % 2}`),
+				);
+				await Bun.sleep(5);
+				assert.equal(counts[DECISION], limits.atOnce);
 				for (const { path, answer } of held) if (path === DECISION) answer();
 				await all(people, 200);
 				// Until they are cut, three seconds after they were sent.
@@ -1048,21 +1161,38 @@ await check(async () => {
 		20_000,
 	);
 
-	await scenario("names-wait-behind-every-decision", async () => {
-		const { read, names, held, counts, release } = madeUp();
-		const asked = each(68, (i) => names(`n${i}`));
-		await Bun.sleep(20);
-		// And take none of the 64 places in the line of those.
-		const people = each(68, (i) => read(`p${i}`));
-		await Bun.sleep(20);
-		assert.deepEqual([counts[PATH], counts[DECISION]], [4, 4]);
-		for (let i = 5; i <= 12; i++) {
-			held.shift()?.answer();
-			await Bun.sleep(5);
-			assert.deepEqual([counts[PATH], counts[DECISION]], [4, i]);
-		}
-		release();
-		await all([...people, ...asked], 200);
+	await scenario("names-and-decisions-never-wait-for-each-other", async () => {
+		for (const limits of [GATEWAY, SERVER])
+			for (const namesFirst of [true, false]) {
+				const { read, names, held, counts, release } = madeUp(limits);
+				const { atOnce, queued } = limits;
+				// All places, the whole line, and one too many.
+				const ask = {
+					[PATH]: () => each(atOnce / 2 + queued + 1, (i) => names(`n${i}`)),
+					[DECISION]: () => each(atOnce + queued + 1, (i) => read(`p${i}`)),
+				};
+				const order = [PATH, DECISION] as const;
+				const asked = [
+					ask[order[namesFirst ? 0 : 1]](),
+					ask[order[namesFirst ? 1 : 0]](),
+				];
+				await Bun.sleep(20);
+				assert.deepEqual(
+					[counts[PATH], counts[DECISION]],
+					[atOnce / 2, atOnce],
+				);
+				for (const some of asked) assert.equal(await some.pop(), 503);
+				// A place goes to the next one of its own line.
+				for (const path of queued ? [PATH, DECISION, DECISION, PATH] : []) {
+					const before = { ...counts };
+					const i = held.findIndex((one) => one.path === path);
+					held.splice(i, 1)[0].answer();
+					await Bun.sleep(5);
+					assert.deepEqual(counts, { ...before, [path]: before[path] + 1 });
+				}
+				release();
+				await all(asked.flat(), 200);
+			}
 	});
 
 	await scenario("names-that-are-answered-hide-no-outage", async () => {
@@ -1136,45 +1266,54 @@ await check(async () => {
 		}
 	});
 
-	await scenario("names-that-wait-for-the-keys-leave-room", async () => {
-		for (const limits of [GATEWAY, SERVER]) {
-			const { issuer, counts, release } = madeUp(limits);
-			const half = (limits.queued || limits.atOnce) / 2;
-			const asked = each(100, (i) =>
-				issuer.principals({ token: bearer(`n${i}`) }, "acme", {}).then(
-					() => 200,
-					(error) => Number(error.status),
-				),
-			);
-			const people = each(half, (i) =>
-				issuer
-					.admit(bearer(`p${i}`), "acme")
-					.then(({ failure }) => failure?.status ?? 200),
-			);
-			await Bun.sleep(20);
-			assert.equal(counts[JWKS], 1);
-			release();
-			// There is no such key: whoever had a place is told so.
-			await all(people, 401);
-			await all(asked.slice(0, half), 401);
-			await all(asked.slice(half), 503);
-		}
+	await scenario("nor-while-they-wait-for-the-keys", async () => {
+		for (const limits of [GATEWAY, SERVER])
+			for (const namesFirst of [true, false]) {
+				const { readBy, namesBy, held, counts, release } = madeUp(limits);
+				const { atOnce, queued } = limits;
+				const ask = [
+					() =>
+						each((queued || atOnce / 2) + 1, (i) => namesBy(bearer(`n${i}`))),
+					() => each((queued || atOnce) + 1, (i) => readBy(bearer(`p${i}`))),
+				];
+				if (!namesFirst) ask.reverse();
+				// Every place is free again for the second time. There is no such key
+				// then: whoever had a place is told so.
+				for (const status of [503, 401]) {
+					const before = counts[JWKS];
+					const asked = ask.map((some) => some());
+					await Bun.sleep(20);
+					assert.equal(counts[JWKS], before + 1);
+					for (const some of asked) assert.equal(await some.pop(), 503);
+					if (status === 401) release();
+					else held.shift()?.answer(says(500));
+					await all(asked.flat(), status);
+				}
+			}
+		// Nor do the questions that one person has open.
+		const { read, namesBy, counts } = madeUp(GATEWAY);
+		void each(2, (i) => read("ann", `org-${i}`));
+		void namesBy(bearer("ann"));
+		await Bun.sleep(5);
+		assert.equal(counts[JWKS], 1);
 	});
 
-	await scenario("two-questions-for-names-per-person", async () => {
+	await scenario("two-questions-of-each-kind-per-person", async () => {
 		const { read, names, counts, release } = madeUp();
-		const asked = [names("ann", "one"), names("ann/2", "two")];
-		assert.equal(await names("ann", "three"), 503);
-		// Two decisions as ever, which count when they ask for names.
-		asked.push(read("ann", "one"), read("ann", "two"));
-		assert.equal(await read("ann", "three"), 503);
-		asked.push(read("bob", "one"), read("bob", "two"));
-		assert.equal(await names("bob", "one"), 503);
+		const asked: Promise<number>[] = [];
+		for (const [person, ask, other] of [
+			["ann", names, read],
+			["bob", read, names],
+		] as const)
+			for (const kind of [ask, other]) {
+				asked.push(kind(person, "one"), kind(`${person}/2`, "two"));
+				assert.equal(await kind(person, "three"), 503);
+			}
 		await Bun.sleep(20);
-		assert.deepEqual([counts[PATH], counts[DECISION]], [2, 4]);
+		assert.deepEqual([counts[PATH], counts[DECISION]], [4, 4]);
 		release();
 		await all(asked, 200);
-		await all([names("ann", "three"), names("bob", "one")], 200);
+		await all([names("ann", "three"), read("bob", "three")], 200);
 	});
 
 	await scenario("names-asked-again-are-the-same-question", async () => {
@@ -1214,5 +1353,35 @@ await check(async () => {
 				assert.equal(await late("ann"), status, `${reason} ${namesFirst}`);
 				assert.deepEqual(counts, before, "nobody was asked");
 			}
+	});
+
+	await scenario("a-refusal-lasts-from-the-first-answer", async () => {
+		for (const [reason, status] of [
+			["not_a_member", 403],
+			["user_banned", 401],
+		] as const) {
+			const { read, names, held, counts } = madeUp();
+			const asked = [read("ann"), names("ann")];
+			await Bun.sleep(5);
+			const [first, later] = held.splice(0);
+			try {
+				first.answer(says(403, reason));
+				assert.equal(await asked[0], status);
+				Date.now = () => realNow() + 2_000;
+				later.answer(says(403, reason));
+				assert.equal(await asked[1], status);
+				Date.now = () => realNow() + 9_000;
+				assert.equal(await read("ann"), status);
+				assert.equal(counts[DECISION], 1);
+				Date.now = () => realNow() + 10_500;
+				const again = read("ann");
+				await Bun.sleep(5);
+				assert.equal(counts[DECISION], 2, reason);
+				held.shift()?.answer();
+				assert.equal(await again, 200);
+			} finally {
+				Date.now = realNow;
+			}
+		}
 	});
 });

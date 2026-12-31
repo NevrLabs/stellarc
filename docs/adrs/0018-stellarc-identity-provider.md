@@ -396,11 +396,14 @@ separates them from a stalled issuer; it is not reserved HTTP capacity.
 **The breaker** counts one verdict per issuer wait. Three failures open it for
 5 s; then one request probes. A resolved decision resets the count: a grant,
 or the user's own refusal, and also a grant that arrives already expired and
-is treated as a refusal that is not cached. A JWKS reply does not. The breaker
+is treated as a refusal that is not cached. A JWKS reply does not, and a failed
+JWKS fetch is one failure, if a decision waited for it. The breaker
 refuses new issuer waits only: a call is served while it is open if its
 verification needs no key fetch and its answer is already cached or a decision
 for its key is already in flight, and such a call starts no wait. Questions for
-names stay out of it ([ADR 0021](0021-browser-sign-in.md) §5).
+names have places of their own and count for nothing here; after an outage they may
+stay away until the next decision that isn't kept, a minute at most
+([ADR 0021](0021-browser-sign-in.md) §5).
 
 **Rechecks.** Every authorization after the admission asks the live decision
 again, outside the admission lock and within the bounds above:

@@ -72,6 +72,8 @@ class IssuerFetchError extends Error {
 	) {
 		super(message, options);
 	}
+	/** At the breaker. Everybody who waited for the keys gets this same one. */
+	counted = false;
 }
 
 /** Another Stellarc Auth answered at this address. Already counted. */
@@ -123,6 +125,9 @@ const SESSION_REASONS = new Set([
 	"session_limit",
 	"token_already_used",
 ]);
+
+/** The one question that has a cursor. */
+const PRINCIPALS = "/v1/decisions/principals";
 
 /** What a token says. Nobody has checked it: never authority. */
 const unverified = (token: string): JWTPayload => {
@@ -265,17 +270,12 @@ export function issuerTokens(
 		if (++failures < 3) return;
 		openUntil = Date.now() + 5000;
 		// Nobody waits for an issuer that is down.
-		for (const waiter of [...queue, ...nameQueue]) waiter.refuse();
+		for (const { line } of [forDecisions, forNames])
+			for (const waiter of line) waiter.refuse();
 	};
 	/** Set by the call a budget or bound cut, so that a verdict can tell the
 	 * issuer failing from the gateway's own caller leaving. */
-	type Spent = {
-		timedOut: boolean;
-		pending?: Promise<void>;
-		/** It is this App's own token that the issuer failed: the next decision needs
-		 * that as well, so it counts whoever asked. */
-		ownToken?: boolean;
-	};
+	type Spent = { timedOut: boolean; pending?: Promise<void> };
 	const withinBudget = (deadline: number, signal?: AbortSignal) => {
 		signal?.throwIfAborted();
 		if (Date.now() >= deadline) throw unavailable();
@@ -389,8 +389,6 @@ export function issuerTokens(
 			caller?.removeEventListener("abort", propagate);
 		}
 	};
-	/** Decisions that verify a token now, and so may wait for the keys. */
-	let deciding = 0;
 	// A JWKS fetch failure is issuer unavailability, not a bad token. Mark it
 	// here because jose otherwise surfaces key lookup and verification failures
 	// through the same rejection path. Left to jose, a 200 it cannot read is
@@ -420,11 +418,6 @@ export function issuerTokens(
 				throw new IssuerFetchError("jwks unreadable");
 			return response;
 		} catch (error) {
-			// jose shares this one fetch among every caller waiting on it, so
-			// its outcome is one verdict whoever is waiting. A reply that
-			// was read resets nothing: keys alone are no decision. Names alone
-			// count for nothing: a decision for a session needs no keys.
-			if (deciding) settled(false);
 			if (error instanceof IssuerFetchError) throw error;
 			throw new IssuerFetchError(
 				"jwks unavailable",
@@ -520,7 +513,6 @@ export function issuerTokens(
 		if (machineCache && machineCache.expiresAt > Date.now())
 			return machineCache.token;
 		const asOf = changes;
-		spent.ownToken = true;
 		let response: Response;
 		try {
 			response = await timedFetch(
@@ -561,7 +553,6 @@ export function issuerTokens(
 			const expiresAt = exp * 1000 - 30_000;
 			if (expiresAt > Date.now()) machineCache = { token, expiresAt };
 		}
-		spent.ownToken = false;
 		return token;
 	}
 
@@ -625,7 +616,11 @@ export function issuerTokens(
 			)
 				return { reason: body.error };
 			// Whoever asked made that cursor up, or kept it too long.
-			if (response.status === 400 && body?.error === "invalid_cursor")
+			if (
+				path === PRINCIPALS &&
+				response.status === 400 &&
+				body?.error === "invalid_cursor"
+			)
 				return { reason: body.error };
 			withinBudget(deadline, signal);
 			// A 401 for any other reason is about the gateway's own machine
@@ -637,7 +632,6 @@ export function issuerTokens(
 			}
 			// Nothing else is known to be the user's, so nothing else is
 			// remembered: the issuer failed this caller.
-			spent.ownToken = response.status === 401;
 			throw unavailable();
 		}
 	}
@@ -654,7 +648,7 @@ export function issuerTokens(
 		spent: Spent,
 	): Promise<Outcome> {
 		const answer = await ask(
-			question ? "/v1/decisions/principals" : "/v1/decisions/authorization",
+			question ? PRINCIPALS : "/v1/decisions/authorization",
 			{ ...credential, org, ...question },
 			signal,
 			deadline,
@@ -696,24 +690,26 @@ export function issuerTokens(
 
 	// ponytail: by default at most 4 admissions wait on the issuer at once,
 	// half the Gateway's 8 request slots, so a stalled issuer always leaves room
-	// for static credentials. Derive it from the slot cap if that is ever
-	// configured.
+	// for static credentials. Names would take 2 more. Derive it from the slot
+	// cap if that is ever configured.
 	const limits = options.limits ?? {
 		atOnce: 4,
 		queued: 0,
 		perPerson: Number.POSITIVE_INFINITY,
 	};
-	let waiting = 0;
-	/** Places and turns held per person. */
-	const people = new Map<string, number>();
-	/** In order of arrival. */
-	const queue = new Set<{ go: () => void; refuse: () => void }>();
-	/** The same for names (`principals`), which must never stop a decision. They are
-	 * let in only while fewer than half of the places are taken, and out of this line
-	 * only when the other one is empty. They count for nothing at the breaker, unless
-	 * what failed is the App's own token or the installation, and never probe. */
-	const nameQueue: typeof queue = new Set();
-	const nameLimit = Math.floor(limits.atOnce / 2);
+	const room = (places: number) => ({
+		places,
+		taken: 0,
+		/** In order of arrival. */
+		line: new Set<{ go: () => void; refuse: () => void }>(),
+		/** Places and turns held per person. */
+		people: new Map<string, number>(),
+		keyWaits: 0,
+	});
+	const forDecisions = room(limits.atOnce);
+	/** Names (`principals`) never stop a decision. So nothing is shared, they count
+	 * for nothing at the breaker, and they never probe. */
+	const forNames = room(Math.floor(limits.atOnce / 2));
 	/** Taken only where a request would wait on the issuer, so a request
 	 * answered from a fresh cache entry is served with the breaker open.
 	 * While the breaker is open nothing reaches the issuer; once its window
@@ -721,39 +717,35 @@ export function issuerTokens(
 	 * back gives the place up. With a `turn`, wait for it before asking: it
 	 * rejects when the wait is too long, which is not the issuer failing. */
 	const enter = (
+		room: typeof forDecisions,
 		person?: string,
 		signal?: AbortSignal,
-		names = false,
 	): { turn?: Promise<void>; release: () => void } => {
 		if (probing || Date.now() < openUntil) throw unavailable();
 		const probe = openUntil !== 0;
-		if (probe && names) throw unavailable();
-		const line = names ? nameQueue : queue;
-		const full = waiting >= (names ? nameLimit : limits.atOnce);
+		if (probe && room === forNames) throw unavailable();
+		const { line, people } = room;
+		const full = room.taken >= room.places;
 		if (full && (probe || line.size >= limits.queued)) throw unavailable();
-		// A person's decisions count when they ask for names, and not the other way
-		// round: names that hang must not refuse their decisions either.
-		const counted = names && person !== undefined ? `names:${person}` : person;
-		if (counted !== undefined) {
-			const held = people.get(counted) ?? 0;
-			const decisions = names ? (people.get(person ?? "") ?? 0) : 0;
-			if (held + decisions >= limits.perPerson) throw unavailable();
-			people.set(counted, held + 1);
+		if (person !== undefined) {
+			const held = people.get(person) ?? 0;
+			if (held >= limits.perPerson) throw unavailable();
+			people.set(person, held + 1);
 		}
 		const leave = () => {
-			if (counted === undefined) return;
-			const held = (people.get(counted) ?? 1) - 1;
-			if (held) people.set(counted, held);
-			else people.delete(counted);
+			if (person === undefined) return;
+			const held = (people.get(person) ?? 1) - 1;
+			if (held) people.set(person, held);
+			else people.delete(person);
 		};
 		/** The place goes to the next in line, or is free. */
 		const pass = () => {
-			const [next] = queue.size || waiting > nameLimit ? queue : nameQueue;
+			const [next] = line;
 			if (next) next.go();
-			else waiting--;
+			else room.taken--;
 		};
 		if (!full) {
-			waiting++;
+			room.taken++;
 			if (probe) probing = true;
 			return {
 				release: () => {
@@ -799,7 +791,6 @@ export function issuerTokens(
 	/** Each person's last one. A cookie outlives its session, so without this
 	 * one person's old cookies could keep the issuer busy. */
 	const lastEnding = new Map<string, Promise<unknown>>();
-	let keyWaits = 0;
 	/** A place while the keys are fetched. That is one call, shared by everyone
 	 * waiting on it, and nobody knows yet who sent the token. So where people
 	 * queue, these wait apart: a flood of made-up tokens takes no one's turn.
@@ -808,29 +799,29 @@ export function issuerTokens(
 	 * not refuse their questions. It can refuse their wait here, for as long as
 	 * the one call takes. */
 	const enterForKeys = (
+		room: typeof forDecisions,
 		claimed: string | undefined,
-		names: boolean,
 	): (() => void) => {
 		if (!limits.queued) {
-			if (claimed === undefined)
-				return enter(undefined, undefined, names).release;
+			if (claimed === undefined) return enter(room).release;
 			const name = `claimed:${claimed}`;
 			// That person's questions count here, so that the two together leave
 			// room for others; this wait does not count against theirs.
-			const held = (people.get(claimed) ?? 0) + (people.get(name) ?? 0);
+			const held =
+				(room.people.get(claimed) ?? 0) + (room.people.get(name) ?? 0);
 			if (held >= limits.perPerson) throw unavailable();
-			return enter(name, undefined, names).release;
+			return enter(room, name).release;
 		}
 		if (
 			probing ||
 			Date.now() < openUntil ||
-			(names && openUntil) ||
-			keyWaits >= (names ? limits.queued / 2 : limits.queued)
+			(openUntil && room === forNames) ||
+			room.keyWaits >= limits.queued
 		)
 			throw unavailable();
-		keyWaits++;
+		room.keyWaits++;
 		return () => {
-			keyWaits--;
+			room.keyWaits--;
 		};
 	};
 	/** The answer one decision call settles with. */
@@ -878,12 +869,12 @@ export function issuerTokens(
 			spent: Spent,
 		) => Promise<T>,
 		keep?: (answer: T) => void,
-		names = false,
+		room = forDecisions,
 	): Flight<T> => {
 		const current = flights.get(key);
 		if (current) return current;
 		const controller = new AbortController();
-		const { turn, release } = enter(subject, controller.signal, names);
+		const { turn, release } = enter(room, subject, controller.signal);
 		const spent: Spent = { timedOut: false };
 		let asked = !turn;
 		let until = deadline;
@@ -918,7 +909,7 @@ export function issuerTokens(
 					// From before another installation answered: not kept, and no
 					// sign that the pinned one is back.
 					if (asOf !== changes) return { askAgain: until } as const;
-					if (!names) settled(true);
+					if (room === forDecisions) settled(true);
 					// Signed out while this answer was on its way.
 					if (session !== undefined && ended.has(session))
 						return { refused: true } as const;
@@ -931,7 +922,7 @@ export function issuerTokens(
 					// issuer failing.
 					if (
 						asked &&
-						(!names || spent.ownToken) &&
+						room === forDecisions &&
 						(spent.timedOut || !controller.signal.aborted) &&
 						!(error instanceof OtherInstance)
 					)
@@ -991,12 +982,14 @@ export function issuerTokens(
 					else remember(decisions, key, kept);
 				} else if (outcome.remember) {
 					const refused = outcome.remember === "org" ? orgKey : tokenKey;
-					remember(refusals, refused, Date.now() + 10_000);
+					// From the first answer: a later one of the same moment adds nothing.
+					if (!refusedNow(refused))
+						remember(refusals, refused, Date.now() + 10_000);
 					// It ends what was granted before: in every org, unless it is about one.
 					dropGrants(...(JSON.parse(refused) as string[]));
 				}
 			},
-			question !== undefined,
+			question ? forNames : forDecisions,
 		);
 	/** Waits for the shared call. A caller that ends its request stops
 	 * waiting at once; the call goes on for anyone still waiting on it.
@@ -1178,10 +1171,12 @@ export function issuerTokens(
 			if (typeof kid !== "string" || !kid) throw invalid();
 			const known = keys.jwks()?.keys.some((key) => key.kid === kid);
 			if (!keys.fresh || (!known && !keys.coolingDown)) {
-				releaseKeys = enterForKeys(claimedSubject(token), !!question);
+				releaseKeys = enterForKeys(
+					question ? forNames : forDecisions,
+					claimedSubject(token),
+				);
 			}
 			let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
-			if (!question) deciding++;
 			try {
 				const currentDate = options.verifyDate?.();
 				payload = (
@@ -1205,6 +1200,12 @@ export function issuerTokens(
 				).payload;
 			} catch (error) {
 				if (error instanceof IssuerFetchError) {
+					// One fetch is one verdict, however many decisions waited for it.
+					// Keys that did come reset nothing: they alone are no decision.
+					if (!question && !error.counted) {
+						error.counted = true;
+						settled(false);
+					}
 					if (releaseKeys && error.pending) {
 						void error.pending.then(releaseKeys, releaseKeys);
 						releaseKeys = undefined;
@@ -1212,8 +1213,6 @@ export function issuerTokens(
 					throw unavailable();
 				}
 				throw invalid();
-			} finally {
-				if (!question) deciding--;
 			}
 			const audiences = payload.aud;
 			if (
@@ -1323,8 +1322,7 @@ export function issuerTokens(
 		/** Names for ids, or who is in an org page by page, as somebody who is in it may
 		 * see them. Whoever is not in it is left out of the answer. That it answers
 		 * says that they are in the org, and nothing of what they may do there. Rejects
-		 * with `Denied`: as `admit` refuses, and 400 for a wrong question. Decisions go
-		 * first, so it is the first to be told 503. */
+		 * with `Denied`: as `admit` refuses, and 400 for a wrong question. */
 		async principals(
 			looker: BrowserSession | { token: string },
 			org: string,

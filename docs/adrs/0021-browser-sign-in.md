@@ -205,13 +205,14 @@ keeps them out.
 - Waiting in the queue is not Stellarc Auth failing, and neither is a refused code,
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
-- Names (`POST /v1/decisions/principals`) must never stop a decision. They get a place only
-  while fewer than half are taken, and wait in a line of their own, equally long, behind
-  every decision. They say nothing to the breaker, neither that Stellarc Auth fails nor
-  that it is back, and are not the one request that tries again. What fails for everybody
-  still counts: the App's own token, or another installation. A person's decisions count
-  towards their 2 when they ask for names, and not the other way round, so they can
-  have 2 of each waiting.
+- Names (`POST /v1/decisions/principals`) never stop a decision, so they share nothing with
+  one: half as many places (4 here, 2 at the Gateway), a line of their own, equally long,
+  also while waiting for the keys, and 2 per person of their own. They say nothing to the
+  breaker, neither that Stellarc Auth fails nor that it is back, and are not the one
+  request that tries again. Only an answer from another installation counts, whoever
+  asked. After an outage names may stay away until the next decision that isn't kept, a
+  minute at most while somebody uses the app.
+- A failed fetch of the keys is one failure, if a decision waited for it.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
   signed in: at Stellarc Auth too, where Apps and signed-in browsers have places of
   their own ([ADR 0018][adr0018] §10). Limits per address belong to the proxy in

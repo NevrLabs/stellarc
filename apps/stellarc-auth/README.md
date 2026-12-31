@@ -892,9 +892,10 @@ need:
 | Published documents and `/health` | none | the path. Everyone who asks for a document meanwhile shares one read |
 
 - Beyond a share the answer is 429 `capacity` with `Retry-After: 1`. The Gateway
-  and the server count a 429 as Stellarc Auth failing, and three in a row stop
-  them asking for 5 seconds. So one client must not ask more than 24 things at
-  once, over all its processes; a Gateway asks 4, a server 8 and a few sign-ins.
+  and the server count a 429 to a decision as Stellarc Auth failing, and three in a row stop
+  them asking for 5 seconds. One to a question for names (*Who is in an org*) counts for
+  nothing. So one client must not ask more than 24 things at once, over all its processes;
+  a Gateway asks 4 and 2 for names, a server 8, 4 for names and a few sign-ins.
 - **Management runs two transactions at once**, reads included, so it never has more than
   half of the issuer's four connections, whatever one organization does. The other two
   are not kept for the live decisions that every app waits for: what else needs no turn
@@ -1369,7 +1370,7 @@ anybody. A plain address in a `name` is cut, as the first owner's name is theirs
   ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §2).
 - An app asks with `principals` of `packages/core-auth/src/issuer-tokens.ts`. It keeps an answer for a minute at most, for that
   looker, org and question alone, and stores none of it. Names never stop a decision
-  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): under load they are the first to get 503.
+  ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): they have places of their own, half as many.
 
 ## Invitations
 
