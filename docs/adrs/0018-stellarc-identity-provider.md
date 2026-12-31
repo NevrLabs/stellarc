@@ -535,8 +535,9 @@ Each item ends with what it blocks or gates.
   of the database. An account for anybody else comes
   from the owner's import (*Import*), or waits for mail, because a link that its maker hands on proves no address. And one
   confidential client with an exact callback still
-  comes from the fixture and store calls; the client secret must go to the
-  server-side client directly, never to a terminal or a browser.
+  comes from the fixture and store calls. **Changed by [ADR 0020][adr0020]:** the
+  client secret is shown once, in the browser of the signed-in platform owner who
+  asked for it. This said never to a browser. It still never goes to a terminal or a log.
   **Blocks step 4.**
 - **Agents and delegation at the token layer** ([#314][delegate]). Not built
   ([gap table][gap]). The authority contract comes before a wire protocol:

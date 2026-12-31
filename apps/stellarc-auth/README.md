@@ -513,7 +513,9 @@ the step `audit-sign-ins` have none.
   guess and see whether the tag is the same. It stays the same when `STELLARC_AUTH_SECRET` is changed. What is no
   address is `email:invalid`. Nothing that somebody typed in a path is kept: not the path,
   not an organization that does not exist, not what does not have the form of an
-  agent's id. One thing is typed: `by` in `owner.recover`, `instance.restored`,
+  agent's id. An app's own addresses are kept, for they belong to no person: the `audience` in `app.provision`, and the
+  redirect addresses in it and in `app.change`, whole, with their query. So put nothing secret or personal in one.
+  One thing is typed: `by` in `owner.recover`, `instance.restored`,
   `instance.accepted`, `key.rotate`, `key.replace`, `secret.add` and `secret.drop` is what
   whoever ran the command calls themselves. An address is refused there, and it proves
   nothing: with that login anybody can write any name.
