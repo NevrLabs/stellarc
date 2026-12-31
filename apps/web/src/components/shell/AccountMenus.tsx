@@ -1,11 +1,12 @@
 import { useStore } from "@tanstack/react-store";
 import { Fragment } from "react";
-import { useOpen } from "@/components/shell/nav";
+import { useGo, useOpen } from "@/components/shell/nav";
 import { Ico } from "@/components/ui/icon";
 import { Menu, MenuGroup, MenuItem, MenuSeparator } from "@/components/ui/menu";
-import { useCurrentOrg, useOrgs } from "@/data/queries";
-import { me } from "@/fixtures/data";
-import { orgStore } from "@/state/org";
+import { initialsOf, useCurrentOrg, useMe, useOrgs } from "@/data/queries";
+import { SAMPLE } from "@/lib/sample";
+import { switchOrg } from "@/state/org";
+import { signOut } from "@/state/session";
 import { themeStore, toggleTheme } from "@/state/theme";
 
 /**
@@ -15,6 +16,7 @@ import { themeStore, toggleTheme } from "@/state/theme";
 export function AccountSwitcher() {
 	const orgs = useOrgs() ?? [];
 	const open = useOpen();
+	const go = useGo();
 	const current = useCurrentOrg();
 	const signIn = (o: (typeof orgs)[number]) => `${o.server} ${o.account}`;
 	const signIns = [...new Set(orgs.map(signIn))].map((key) =>
@@ -32,7 +34,7 @@ export function AccountSwitcher() {
 			trigger={
 				<>
 					<span className="mark" aria-hidden="true">
-						{current?.initials}
+						{current?.initials ?? "?"}
 					</span>
 					<span className="lb" aria-hidden="true">
 						{current?.name}
@@ -47,7 +49,12 @@ export function AccountSwitcher() {
 							<MenuItem
 								key={org.id}
 								selected={org.id === current?.id}
-								onClick={() => orgStore.setState(() => org.id)}
+								onClick={() => {
+									switchOrg(org.id);
+									// The page belongs to the organization you leave.
+									if (!SAMPLE && org.id !== current?.id)
+										go({ view: "home", org: org.id });
+								}}
 							>
 								<span className="mark sm" aria-hidden="true">
 									{org.initials}
@@ -56,19 +63,22 @@ export function AccountSwitcher() {
 							</MenuItem>
 						))}
 					</MenuGroup>
-					<MenuSeparator />
+					{SAMPLE && <MenuSeparator />}
 				</Fragment>
 			))}
-			<MenuItem link={open({ view: "settings", item: "sign-in" })}>
-				<Ico n="plus" sm />
-				Add server or account
-			</MenuItem>
+			{SAMPLE && (
+				<MenuItem link={open({ view: "settings", item: "sign-in" })}>
+					<Ico n="plus" sm />
+					Add server or account
+				</MenuItem>
+			)}
 		</Menu>
 	);
 }
 
 export function UserMenu() {
 	const { theme } = useStore(themeStore);
+	const me = useMe();
 	return (
 		<Menu
 			align="end"
@@ -77,7 +87,7 @@ export function UserMenu() {
 			label={me.name}
 			trigger={
 				<span data-testid="avatar-initials" aria-hidden="true">
-					{me.initials}
+					{initialsOf(me.name)}
 				</span>
 			}
 		>
@@ -90,6 +100,12 @@ export function UserMenu() {
 				<Ico n={theme === "dark" ? "sun" : "moon"} sm />
 				{theme === "dark" ? "Light mode" : "Dark mode"}
 			</MenuItem>
+			{!SAMPLE && (
+				<MenuItem onClick={signOut}>
+					<Ico n="log-out" sm />
+					Sign out
+				</MenuItem>
+			)}
 		</Menu>
 	);
 }

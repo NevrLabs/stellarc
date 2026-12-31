@@ -1,18 +1,17 @@
 /*
- * Static fixtures ported from docs/design/shell/data.js (2026-11-02 mockup).
- * NEVR-434 swaps apps/web/src/data/collections.ts from localOnly fixtures to
- * real TanStack DB collections; these shapes are the contract.
+ * Sample data ported from docs/design/shell/data.js (2026-11-02 mockup), and the
+ * shapes that components read. In a real build data/boards.ts fills the shapes of
+ * boards and tickets from the server.
  */
 import type { AppId } from "../apps";
 
 export type ViewId = AppId;
-export type StatusId = "backlog" | "todo" | "progress" | "review" | "done";
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
 export type BoardViewId =
 	"board" | "list" | "timeline" | "backlog" | "calendar" | "agentwork" | "mine";
 
 /** You sign in to a server with an account; the account belongs to orgs. */
-interface Org {
+export interface Org {
 	id: string;
 	name: string;
 	initials: string;
@@ -42,7 +41,7 @@ export interface Owner {
 }
 
 /** One board, repo, machine, … `type` is the sidebar item that lists it. */
-interface OwnedObject {
+export interface OwnedObject {
 	id: string;
 	type: string;
 	label: string;
@@ -52,6 +51,11 @@ interface OwnedObject {
 	status?: ItemStatus;
 	/** The environment it runs on or is stored in. */
 	on?: string;
+	/** Boards: put away, its place among the others, and what its tickets' keys
+	 * start with. */
+	archived?: boolean;
+	position?: number;
+	prefix?: string;
 }
 
 export type ItemStatus = "ok" | "warn" | "err" | "run" | "idle";
@@ -66,7 +70,7 @@ export interface SidebarItem {
 	unlisted?: boolean;
 }
 
-interface SidebarSection {
+export interface SidebarSection {
 	id: string;
 	view: ViewId;
 	label: string | null;
@@ -97,30 +101,59 @@ interface InboxItem {
 }
 
 export interface Ticket {
+	/** Its name for people and in addresses: NEVR-421. */
 	key: string;
+	/** Its name at the server. */
+	id: string;
 	title: string;
-	status: StatusId;
+	status: string;
+	/** Orders the tickets of one status. */
+	position: number;
 	pri: Priority;
+	/** Who it is assigned to. */
 	who: string | null;
 	agent: boolean;
 	/** Who the assigned agent acts as. */
 	actsAs?: string;
 	live?: string;
-	tag: string;
+	/** Ids of its labels. */
+	labels: string[];
 	start?: string;
 	due?: string;
 	boardId: string;
 	/** `[[id]]` links to anything in the app. */
 	body?: string;
+	/** Who wrote it, and when. */
+	by?: string;
+	at?: Date;
 }
 
-interface Status {
-	id: StatusId;
+export interface Status {
+	id: string;
 	label: string;
 	order: number;
+	/** The board it belongs to. The sample ones are every board's. */
+	boardId?: string;
+	color?: string;
+	/** Not a column of the board: the Backlog view lists it. */
+	offBoard?: boolean;
 }
 
-interface BoardView {
+export interface Comment {
+	id: string;
+	body: string;
+	by: string;
+	at: Date;
+	edited: boolean;
+}
+
+export interface Label {
+	id: string;
+	label: string;
+	color?: string;
+}
+
+export interface BoardView {
 	id: BoardViewId;
 	label: string;
 	icon: string;
@@ -128,7 +161,13 @@ interface BoardView {
 	desc?: string;
 }
 
-const data = {
+export const me = {
+	name: "Raisal W",
+	initials: "RW",
+	email: "raisal@nevrlabs.dev",
+};
+
+export const fixtures = {
 	orgs: [
 		{
 			id: "nevr",
@@ -155,8 +194,6 @@ const data = {
 			role: "member",
 		},
 	] as Org[],
-
-	me: { name: "Raisal W", initials: "RW", email: "raisal@nevrlabs.dev" },
 
 	recent: [
 		{
@@ -621,34 +658,12 @@ const data = {
 	] as OwnedObject[],
 
 	statuses: [
-		{ id: "backlog", label: "Backlog", order: 0 },
+		{ id: "backlog", label: "Backlog", order: 0, offBoard: true },
 		{ id: "todo", label: "To do", order: 1 },
 		{ id: "progress", label: "In progress", order: 2 },
 		{ id: "review", label: "In review", order: 3 },
 		{ id: "done", label: "Done", order: 4 },
 	] as Status[],
-
-	boardViews: [
-		{ id: "board", label: "Board", icon: "kanban-square", custom: false },
-		{ id: "list", label: "List", icon: "list", custom: false },
-		{ id: "timeline", label: "Timeline", icon: "gantt", custom: false },
-		{ id: "backlog", label: "Backlog", icon: "archive", custom: false },
-		{ id: "calendar", label: "Calendar", icon: "calendar", custom: false },
-		{
-			id: "agentwork",
-			label: "Agent work",
-			icon: "bot",
-			custom: true,
-			desc: "Assigned to an agent, grouped by agent",
-		},
-		{
-			id: "mine",
-			label: "Mine",
-			icon: "user",
-			custom: true,
-			desc: "Assigned to me",
-		},
-	] as BoardView[],
 
 	tickets: [
 		{
@@ -659,7 +674,7 @@ const data = {
 			who: "Builder",
 			agent: true,
 			actsAs: "team-eng",
-			tag: "Effect",
+			labels: ["Effect"],
 			start: "2026-11-02",
 			due: "2026-11-06",
 			boardId: "board-eng",
@@ -674,7 +689,7 @@ const data = {
 			agent: true,
 			actsAs: "team-eng",
 			live: "18m, step 6",
-			tag: "Runner",
+			labels: ["Runner"],
 			start: "2026-10-30",
 			due: "2026-11-04",
 			boardId: "board-eng",
@@ -688,7 +703,7 @@ const data = {
 			who: "Reviewer",
 			agent: true,
 			actsAs: "team-design",
-			tag: "UI",
+			labels: ["UI"],
 			start: "2026-10-27",
 			due: "2026-11-03",
 			boardId: "board-eng",
@@ -702,7 +717,7 @@ const data = {
 			who: "Reviewer",
 			agent: true,
 			actsAs: "team-eng",
-			tag: "Agents",
+			labels: ["Agents"],
 			start: "2026-10-26",
 			due: "2026-11-05",
 			boardId: "board-eng",
@@ -714,7 +729,7 @@ const data = {
 			pri: "high",
 			who: "RW",
 			agent: false,
-			tag: "UI",
+			labels: ["UI"],
 			start: "2026-11-03",
 			due: "2026-11-13",
 			boardId: "board-eng",
@@ -727,7 +742,7 @@ const data = {
 			pri: "medium",
 			who: "FA",
 			agent: false,
-			tag: "UI",
+			labels: ["UI"],
 			start: "2026-11-05",
 			due: "2026-11-12",
 			boardId: "board-design",
@@ -739,7 +754,7 @@ const data = {
 			pri: "medium",
 			who: null,
 			agent: false,
-			tag: "Deps",
+			labels: ["Deps"],
 			start: "2026-11-09",
 			due: "2026-11-18",
 			boardId: "board-eng",
@@ -751,7 +766,7 @@ const data = {
 			pri: "low",
 			who: "RW",
 			agent: false,
-			tag: "Desktop",
+			labels: ["Desktop"],
 			start: "2026-11-10",
 			due: "2026-11-13",
 			boardId: "board-eng",
@@ -764,7 +779,7 @@ const data = {
 			pri: "high",
 			who: "FA",
 			agent: false,
-			tag: "Agents",
+			labels: ["Agents"],
 			start: "2026-10-20",
 			due: "2026-10-30",
 			boardId: "board-eng",
@@ -776,7 +791,7 @@ const data = {
 			pri: "medium",
 			who: "FA",
 			agent: false,
-			tag: "Agents",
+			labels: ["Agents"],
 			start: "2026-10-22",
 			due: "2026-10-29",
 			boardId: "board-eng",
@@ -788,7 +803,7 @@ const data = {
 			pri: "urgent",
 			who: null,
 			agent: false,
-			tag: "Agents",
+			labels: ["Agents"],
 			boardId: "board-eng",
 		},
 		{
@@ -798,7 +813,7 @@ const data = {
 			pri: "high",
 			who: null,
 			agent: false,
-			tag: "Mobile",
+			labels: ["Mobile"],
 			boardId: "board-eng",
 		},
 		{
@@ -808,7 +823,7 @@ const data = {
 			pri: "medium",
 			who: null,
 			agent: false,
-			tag: "Agents",
+			labels: ["Agents"],
 			boardId: "board-eng",
 		},
 		{
@@ -818,7 +833,7 @@ const data = {
 			pri: "low",
 			who: null,
 			agent: false,
-			tag: "Agents",
+			labels: ["Agents"],
 			boardId: "board-eng",
 		},
 		{
@@ -828,7 +843,7 @@ const data = {
 			pri: "low",
 			who: null,
 			agent: false,
-			tag: "Integrations",
+			labels: ["Integrations"],
 			boardId: "board-design",
 		},
 		{
@@ -838,10 +853,10 @@ const data = {
 			pri: "none",
 			who: null,
 			agent: false,
-			tag: "Integrations",
+			labels: ["Integrations"],
 			boardId: "board-triage",
 		},
-	] as Ticket[],
+	] as Omit<Ticket, "id" | "position">[],
 
 	sections: [
 		// Home
@@ -1001,6 +1016,3 @@ const data = {
 		},
 	] as SidebarSection[],
 };
-
-export const fixtures = data;
-export const me = data.me;

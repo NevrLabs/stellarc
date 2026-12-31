@@ -42,6 +42,7 @@ import {
 	LayoutGrid,
 	List,
 	Loader,
+	LogOut,
 	type LucideIcon,
 	MessageSquareText,
 	MessagesSquare,
@@ -70,6 +71,7 @@ import {
 	Star,
 	Sun,
 	Terminal,
+	Trash2,
 	Type,
 	User,
 	Users,
@@ -117,6 +119,8 @@ export const ICONS: Record<string, LucideIcon> = {
 	play: Play,
 	copy: Copy,
 	loader: Loader,
+	"log-out": LogOut,
+	trash: Trash2,
 	"square-pen": SquarePen,
 	"square-terminal": SquareTerminal,
 	terminal: Terminal,
@@ -163,13 +167,15 @@ export const ICONS: Record<string, LucideIcon> = {
 	type: Type,
 };
 
-export const STATUS_ICONS: Record<string, string> = {
-	backlog: "circle-dashed",
-	todo: "circle-dashed",
-	progress: "circle-dot",
-	review: "git-pull-request",
-	done: "circle-check",
-};
+/** How a status is drawn, by its name: icon and class. Any other name is drawn
+ * as a plain dot; nothing but the drawing depends on this. */
+export const STATUS_LOOKS = new Map([
+	["backlog", ["circle-dashed", "backlog"]],
+	["to do", ["circle-dashed", "todo"]],
+	["in progress", ["circle-dot", "progress"]],
+	["in review", ["git-pull-request", "review"]],
+	["done", ["circle-check", "done"]],
+]);
 
 export const PRIORITY_ICONS: Record<string, string> = {
 	urgent: "alert-octagon",

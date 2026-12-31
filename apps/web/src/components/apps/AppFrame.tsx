@@ -83,7 +83,10 @@ function Frame({ app, artifactId }: { app: App; artifactId: string }) {
 	const port = useRef<MessagePort>(undefined);
 	// Built in the browser: it reads the live theme colours.
 	useEffect(() => {
-		setDoc(documentOf(SCREENS[artifactId] ?? "", themeStore.state.theme));
+		const screen = Object.hasOwn(SCREENS, artifactId)
+			? SCREENS[artifactId]
+			: "";
+		setDoc(documentOf(screen, themeStore.state.theme));
 		return () => port.current?.close();
 	}, [artifactId]);
 

@@ -17,8 +17,10 @@ import {
 	Forbidden,
 	type Label,
 	NotFound,
+	OtherPerson,
 	PAGE,
 	Person,
+	PRINCIPAL_HEADER,
 	type Status,
 	type Ticket,
 	TooLarge,
@@ -79,6 +81,11 @@ const access = (authorize: Authorize) =>
 			// "ok" names nobody, and every row here is somebody's.
 			if (typeof decision === "string")
 				return refused(decision === "ok" ? "forbidden" : decision);
+			const meant = headers[PRINCIPAL_HEADER];
+			if (meant !== undefined && meant !== decision.principal)
+				return errorResponse(
+					new OtherPerson({ message: "Somebody else is signed in" }),
+				);
 			const response = yield* answer.pipe(
 				Effect.provideService(Person, decision.principal),
 				Effect.provideService(HttpServerRequest.MaxBodySize, MAX_BODY),
@@ -87,7 +94,7 @@ const access = (authorize: Authorize) =>
 				return errorResponse(new BadRequest({ message: "Expected JSON" }));
 			return HttpServerResponse.setHeaders(response, {
 				"cache-control": "no-store",
-				"x-stellarc-principal": decision.principal,
+				[PRINCIPAL_HEADER]: decision.principal,
 			});
 		}).pipe(
 			Effect.catchCause((cause) => {

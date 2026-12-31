@@ -1,13 +1,20 @@
-import { ListGroup } from "@/components/board/BoardWorkspace";
+import { useState } from "react";
+import { NewTicket } from "@/components/board/BoardForms";
+import { byDue, ListGroup } from "@/components/board/BoardWorkspace";
 import { RefLink } from "@/components/objects/Preview";
+import { Message } from "@/components/shell/Gate";
+import { useOpen } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
 import {
-	useBoardTickets,
 	useInbox,
+	useMe,
+	useObjects,
 	useOwners,
 	useSidebarItem,
+	useTickets,
 } from "@/data/queries";
+import { SAMPLE } from "@/lib/sample";
 
 const INBOX_FILTERS = ["All", "Agents", "People"] as const;
 export type InboxFilter = (typeof INBOX_FILTERS)[number];
@@ -39,23 +46,45 @@ export function InboxView({ filter }: { filter: InboxFilter }) {
 	);
 }
 
-export function MyTicketsView({ boardId }: { boardId: string }) {
-	const tickets = useBoardTickets(boardId) ?? [];
-	const mine = tickets.filter((t) => t.who === "RW");
-	const review = tickets.filter((t) => t.status === "review");
+export function MyTicketsView() {
+	const me = useMe();
+	const open = useOpen();
+	const [adding, setAdding] = useState(false);
+	const all = useTickets() ?? [];
+	const tickets = SAMPLE ? all.filter((t) => t.boardId === "board-eng") : all;
+	const mine = tickets.filter((t) => t.who === me.id).sort(byDue);
 	return (
-		<div className="list" data-testid="my-tickets-view">
-			<ListGroup head={<span>Assigned to me</span>} cards={mine} />
-			<ListGroup
-				head={
-					<>
-						<Ico n="git-pull-request" sm />
-						<span>Waiting for my review</span>
-					</>
-				}
-				cards={review}
-			/>
-		</div>
+		<>
+			{SAMPLE || mine.length ? (
+				<div className="list" data-testid="my-tickets-view">
+					<ListGroup
+						head={<span>Assigned to me</span>}
+						cards={mine}
+						onAdd={() => setAdding(true)}
+					/>
+					{SAMPLE && (
+						<ListGroup
+							head={
+								<>
+									<Ico n="git-pull-request" sm />
+									<span>Waiting for my review</span>
+								</>
+							}
+							cards={tickets.filter((t) => t.status === "review").sort(byDue)}
+							onAdd={() => setAdding(true)}
+						/>
+					)}
+				</div>
+			) : (
+				<Message title="No tickets are assigned to you">
+					<a {...open({ view: "resources", item: "boards" })}>
+						Go to the boards
+					</a>
+				</Message>
+			)}
+			{/* Beside the list, so it stays when the list becomes empty. */}
+			{adding && <NewTicket who={me.id} onClose={() => setAdding(false)} />}
+		</>
 	);
 }
 
@@ -69,6 +98,11 @@ export function HomeToolbar({
 	onFilter: (filter: InboxFilter) => void;
 }) {
 	const title = useSidebarItem()("home", activeItem)?.label ?? "Inbox";
+	const me = useMe();
+	const [adding, setAdding] = useState(false);
+	const noBoard = !useObjects()?.some(
+		(o) => o.type === "boards" && !o.archived,
+	);
 	return (
 		<div className="toolbar">
 			<div className="crumbs">
@@ -95,11 +129,17 @@ export function HomeToolbar({
 				</fieldset>
 			)}
 			{activeItem === "mine" && (
-				<Button variant="default" data-testid="my-tickets-cta">
+				<Button
+					variant="default"
+					data-testid="my-tickets-cta"
+					disabled={noBoard}
+					onClick={() => setAdding(true)}
+				>
 					<Ico n="plus" sm />
 					New ticket
 				</Button>
 			)}
+			{adding && <NewTicket who={me.id} onClose={() => setAdding(false)} />}
 		</div>
 	);
 }

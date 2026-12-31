@@ -1,5 +1,7 @@
 import { useLiveQuery } from "@tanstack/react-db";
+import { useState } from "react";
 import { appById } from "@/apps";
+import { NewBoard } from "@/components/board/BoardForms";
 import { SessionList, ViewMenu } from "@/components/home/SessionList";
 import { useOpen } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
@@ -9,6 +11,7 @@ import { recentCollection } from "@/data/collections";
 import { useEntities } from "@/data/entities";
 import { useObjects, useSidebarSections } from "@/data/queries";
 import type { SidebarItem, ViewId } from "@/fixtures/data";
+import { SAMPLE } from "@/lib/sample";
 
 function SidebarRow({
 	view,
@@ -114,15 +117,20 @@ export function Sidebar({
 	const sections = useSidebarSections(view);
 	const objects = useObjects() ?? [];
 	// On an object's own page, the type it belongs to is marked.
-	const parent = useEntities().get(activeItem ?? "")?.parent ?? activeItem;
+	const [adding, setAdding] = useState(false);
+	const entity = useEntities().get(activeItem ?? "");
+	const listed = sections?.some((s) =>
+		s.items.some((i) => i.id === entity?.id),
+	);
+	const parent = (!listed && entity?.parent) || activeItem;
 	const { label: viewLabel, pinned } = appById(view);
 
 	return (
 		<aside className="side" aria-label={`${viewLabel} sidebar`}>
 			<div className="side-h">
 				{viewLabel}
-				{view === "home" && <HomeActions activeItem={activeItem} />}
-				{!pinned && view !== "home" && view !== "workflows" && (
+				{SAMPLE && view === "home" && <HomeActions activeItem={activeItem} />}
+				{SAMPLE && !pinned && view !== "home" && view !== "workflows" && (
 					<span className="acts">
 						<button type="button" className="ib" aria-label="New">
 							<Ico n="plus" sm />
@@ -140,7 +148,8 @@ export function Sidebar({
 									<button
 										type="button"
 										className="ib add"
-										aria-label={`Add to ${s.label}`}
+										aria-label={SAMPLE ? `Add to ${s.label}` : "New board"}
+										onClick={SAMPLE ? undefined : () => setAdding(true)}
 									>
 										<Ico n="plus" sm />
 									</button>
@@ -154,7 +163,9 @@ export function Sidebar({
 									key={it.id}
 									view={view}
 									item={{
-										count: objects.filter((o) => o.type === it.id).length,
+										count: objects.filter(
+											(o) => o.type === it.id && !o.archived,
+										).length,
 										...it,
 									}}
 									active={parent === it.id && !it.ref}
@@ -162,13 +173,15 @@ export function Sidebar({
 							))}
 					</div>
 				))}
-				{view === "home" && <SessionList activeItem={activeItem} />}
+				{SAMPLE && view === "home" && <SessionList activeItem={activeItem} />}
 			</div>
-			{view === "home" ? (
-				<HomeFooter activeItem={activeItem} />
-			) : (
-				<RecentFooter />
-			)}
+			{SAMPLE &&
+				(view === "home" ? (
+					<HomeFooter activeItem={activeItem} />
+				) : (
+					<RecentFooter />
+				))}
+			{adding && <NewBoard onClose={() => setAdding(false)} />}
 		</aside>
 	);
 }

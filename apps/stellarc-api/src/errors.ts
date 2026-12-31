@@ -3,6 +3,7 @@ import {
 	BadRequest,
 	Conflict,
 	NotFound,
+	OtherPerson,
 	TooLarge,
 } from "../../../packages/contracts/src/tracker";
 import type { AuthzRefusal } from "../../../packages/domain/src/authz";
@@ -13,6 +14,7 @@ const OURS = [
 	[BadRequest, 400],
 	[NotFound, 404],
 	[Conflict, 409],
+	[OtherPerson, 412],
 	[TooLarge, 413],
 ] as const;
 

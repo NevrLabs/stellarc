@@ -1,0 +1,1930 @@
+import AxeBuilder from "@axe-core/playwright";
+import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { gate, ME, StandIn } from "./stand-in";
+
+/*
+ * The build that people get: signing in, and boards that come from a server
+ * (stand-in.ts). What it must never do is in the names of the tests.
+ */
+
+const STATUSES = ["Backlog", "To do", "In progress", "In review", "Done"];
+let api: StandIn;
+
+test.beforeEach(async ({ page }) => {
+	api = new StandIn();
+	api.board("acme", "Rockets", "ROCK", STATUSES, {
+		"To do": ["Build the tank", "Paint the nose", "Fold the parachute"],
+		Done: ["Buy the fuel"],
+	});
+	api.board("globex", "Weather", "WEAT", STATUSES, { "To do": ["Make rain"] });
+	await api.serve(page);
+});
+
+const BOARD = "/resources?item=rock-board";
+const open = async (page: Page, url = BOARD) => {
+	await page.goto(url);
+	await expect(page.locator("html[data-hydrated='1']")).toBeAttached({
+		timeout: 15000,
+	});
+};
+const column = (page: Page, name: string) =>
+	page.getByRole("region", { name, exact: true });
+/** The keys in a column, from the top. */
+const keys = (page: Page, name: string) =>
+	column(page, name)
+		.locator("[data-key]")
+		.evaluateAll((cards) => cards.map((c) => c.getAttribute("data-key")));
+const card = (page: Page, key: string) => page.locator(`[data-key="${key}"]`);
+const focusWindow = (page: Page) =>
+	page.evaluate(() => window.dispatchEvent(new Event("focus")));
+const reads = () => api.asked.filter((a) => a.method === "GET").length;
+const writes = () => api.asked.filter((a) => a.method !== "GET");
+const isMove = ({ path }: { path: string }) => path.endsWith("/move");
+/** Reads everything again, and waits until it shows. */
+const refresh = async (page: Page) => {
+	const answered = page.waitForResponse((r) => r.url().includes("/tickets"));
+	await focusWindow(page);
+	await answered;
+	await page.waitForTimeout(200);
+};
+const BEN = {
+	id: "ben",
+	name: "Ben Boyd",
+	email: "ben@example.com",
+	orgs: [{ id: "acme", name: "Acme" }],
+};
+/** Another tab of the same browser. */
+const anotherTab = async (context: BrowserContext) => {
+	const tab = await context.newPage();
+	await api.serve(tab);
+	await tab.route("**/auth/sign-out", (route) => {
+		api.me = null;
+		return route.fulfill({ json: { ended: "all" } });
+	});
+	await open(tab);
+	await expect(card(tab, "ROCK-1")).toBeVisible();
+	return tab;
+};
+const signOut = async (page: Page) => {
+	await page.getByRole("button", { name: ME.name }).click();
+	await page.getByRole("menuitem", { name: "Sign out" }).click();
+	await expect(page.getByText("You're signed out")).toBeVisible();
+};
+
+test("signed out, there is one page with a way to sign in", async ({
+	page,
+}) => {
+	api.me = null;
+	await open(page);
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	await expect(page.getByRole("link")).toHaveCount(1);
+	await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+		"href",
+		`/auth/sign-in?return=${encodeURIComponent(BOARD)}`,
+	);
+	expect(api.asked).toEqual([]);
+});
+
+test("a session that ends while working leads to signing in", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	api.me = null;
+	await focusWindow(page);
+	await expect(page.getByText("Your sign-in has ended")).toBeVisible();
+	await expect(page.getByText("Build the tank")).toHaveCount(0);
+});
+
+test("a permission taken away takes the boards off the screen", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	api.before = () => 403;
+	await focusWindow(page);
+	await expect(
+		page.getByText("You can't see this organization's boards"),
+	).toBeVisible();
+	await expect(page.getByText("Rockets")).toHaveCount(0);
+});
+
+test("signing out asks the server and shows its answer", async ({ page }) => {
+	let status = 503;
+	await page.route("**/auth/sign-out", (route) =>
+		route.fulfill({
+			status,
+			json: status === 200 ? { ended: "all" } : { message: "Still signed in." },
+		}),
+	);
+	await open(page);
+	await page.getByRole("button", { name: ME.name }).click();
+	await page.getByRole("menuitem", { name: "Sign out" }).click();
+	await expect(page.getByText("Signing out was not confirmed")).toBeVisible();
+	await expect(page.getByText("Still signed in.")).toBeVisible();
+	status = 200;
+	await page.getByRole("button", { name: "Sign out again" }).click();
+	await expect(page.getByText("You're signed out")).toBeVisible();
+});
+
+test("a server that can't be reached is not a signed-out person", async ({
+	page,
+}) => {
+	await page.route("**/auth/session", (route) => route.abort());
+	await open(page);
+	await expect(page.getByText("The server can't be reached")).toBeVisible();
+	await page.unroute("**/auth/session");
+	await api.serve(page);
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+});
+
+test("a server error is not an empty board", async ({ page }) => {
+	api.before = ({ path }) => (path.endsWith("/tickets") ? 500 : undefined);
+	await open(page);
+	await expect(page.getByText("The boards can't be loaded")).toBeVisible();
+	await expect(page.getByTestId("board-body")).toHaveCount(0);
+	await expect(page.getByText("No boards yet")).toHaveCount(0);
+
+	api.before = () => undefined;
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	// Later on, what is there stays, and says that it may be old.
+	api.before = () => 503;
+	await focusWindow(page);
+	await expect(page.getByTestId("stale")).toBeVisible();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+});
+
+test("a refused move goes back and says so", async ({ page }) => {
+	await open(page);
+	const answer = gate();
+	api.before = async ({ method }) => {
+		if (method !== "POST") return undefined;
+		await answer.opened;
+		return 403;
+	};
+	await card(page, "ROCK-1").dragTo(column(page, "In progress"));
+	// At once, before the server has answered.
+	await expect.poll(() => keys(page, "In progress")).toContain("ROCK-1");
+	answer.open();
+	await expect(page.getByTestId("notice")).toHaveText(
+		"ROCK-1 was not moved. You don't have permission to do that.",
+	);
+	expect(await keys(page, "In progress")).toEqual([]);
+	expect(await keys(page, "To do")).toEqual(["ROCK-1", "ROCK-2", "ROCK-3"]);
+});
+
+test("nothing of an organization shows after switching to another", async ({
+	page,
+}) => {
+	// Home, where one lands after switching, lists what is assigned to you.
+	api.orgs.acme.tickets[0].assigneeId = ME.id;
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	await card(page, "ROCK-1").click();
+	await expect(page.getByTestId("ticket")).toBeVisible();
+	const late = gate();
+	const globex = gate();
+	api.after = ({ org }) => (org === "acme" ? late.opened : globex.opened);
+	// The old organization is being read again when it is left.
+	await focusWindow(page);
+	await page.getByRole("button", { name: "Acme" }).click();
+	// Whatever is drawn from here on, even for one frame, is looked at.
+	await page.evaluate(() => {
+		const old = /Rockets|ROCK-|tank|parachute/;
+		const seen: string[] = [];
+		Object.assign(window, { seen });
+		new MutationObserver(() => {
+			const now = document.querySelector(".org")?.textContent ?? "";
+			const { textContent } = document.body;
+			if (now.includes("Globex") && old.test(textContent ?? ""))
+				seen.push(textContent ?? "");
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	await page.getByRole("menuitem", { name: "Globex" }).click();
+	await expect(page.locator(".org")).toContainText("Globex");
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-|tank/);
+	await expect(page.getByTestId("org-state")).toContainText("Loading");
+	late.open();
+	await page.waitForTimeout(300);
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-|tank/);
+	globex.open();
+	await page.getByTestId("rail-resources").click();
+	await expect(page.getByTestId("side-row").last()).toContainText("Weather");
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-|tank/);
+	expect(await page.evaluate(() => Reflect.get(window, "seen"))).toEqual([]);
+});
+
+test("reading again does not undo a change that is on its way", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+
+	// Read before the change, and answered after it: old news.
+	const old = gate();
+	const isList = ({ method, path }: { method: string; path: string }) =>
+		method === "GET" && path.endsWith("/tickets");
+	api.after = (asked) => (isList(asked) ? old.opened : undefined);
+	const lists = api.asked.filter(isList).length;
+	await focusWindow(page);
+	await expect
+		.poll(() => api.asked.filter(isList).length)
+		.toBeGreaterThan(lists);
+	await card(page, "ROCK-1").dragTo(column(page, "In progress"));
+	await expect
+		.poll(() => api.asked.some((a) => a.path.endsWith("/move")))
+		.toBe(true);
+	await page.evaluate(() => {
+		const back: boolean[] = [];
+		Object.assign(window, { back });
+		new MutationObserver(() => {
+			if (
+				document.querySelector(
+					'section[aria-label="To do"] [data-key="ROCK-1"]',
+				)
+			)
+				back.push(true);
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	api.after = () => undefined;
+	old.open();
+	await page.waitForTimeout(300);
+	expect(await keys(page, "In progress")).toContain("ROCK-1");
+
+	// Read while the server has not taken the change yet.
+	const slow = gate();
+	api.before = async ({ method }) => {
+		if (method === "POST") await slow.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-2").dragTo(column(page, "Backlog"));
+	const before = reads();
+	await focusWindow(page);
+	await expect.poll(reads).toBeGreaterThan(before + 2);
+	await page.waitForTimeout(300);
+	expect(await keys(page, "Backlog")).toEqual(["ROCK-2"]);
+	slow.open();
+	await page.waitForTimeout(300);
+	expect(await keys(page, "Backlog")).toEqual(["ROCK-2"]);
+	expect(await page.evaluate(() => Reflect.get(window, "back"))).toEqual([]);
+});
+
+test("quick moves reach the server one by one, in the order made", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	let busy = 0;
+	let most = 0;
+	api.before = async ({ method }) => {
+		if (method !== "POST") return undefined;
+		most = Math.max(most, ++busy);
+		// The first one is the slowest.
+		await new Promise((done) =>
+			setTimeout(
+				done,
+				api.asked.filter((a) => a.method === "POST").length > 1 ? 10 : 250,
+			),
+		);
+		busy--;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight"])
+		await page.keyboard.press(`Shift+${key}`);
+	expect(await keys(page, "In review")).toEqual(["ROCK-1"]);
+	await expect(card(page, "ROCK-1")).toBeFocused();
+	const moves = () => api.asked.filter((a) => a.path.endsWith("/move"));
+	await expect.poll(() => moves().length).toBe(4);
+	await page.waitForTimeout(300);
+	expect(most).toBe(1);
+	expect(moves().map((m) => m.body)).toEqual([
+		{ statusId: "rock-status-1", position: 1 },
+		{ statusId: "rock-status-1", position: 2 },
+		{ statusId: "rock-status-2", position: 0 },
+		{ statusId: "rock-status-3", position: 0 },
+	]);
+	expect(await keys(page, "In review")).toEqual(["ROCK-1"]);
+	expect(await keys(page, "To do")).toEqual(["ROCK-2", "ROCK-3"]);
+});
+
+test("a ticket is dropped where the line shows", async ({ page }) => {
+	await open(page);
+	const box = await card(page, "ROCK-3").boundingBox();
+	await card(page, "ROCK-1").dragTo(card(page, "ROCK-3"), {
+		targetPosition: { x: 20, y: (box?.height ?? 0) - 4 },
+	});
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-2", "ROCK-3", "ROCK-1"]);
+	await page.reload();
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-2", "ROCK-3", "ROCK-1"]);
+});
+
+test("HTML that others wrote stays text", async ({ page }) => {
+	const evil = `<img src=x onerror="window.hit=1"> [x](javascript:hit=1)`;
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: evil,
+		description: `<script>window.hit=1</script> javascript:hit=1 [[${evil}]]`,
+	});
+	api.orgs.acme.comments.push({
+		id: "comment-1",
+		ticketId: t.id,
+		body: `<iframe srcdoc="<script>parent.hit=1</script>"></iframe>${evil}`,
+		createdBy: "somebody",
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	});
+	await open(page);
+	await expect(card(page, "ROCK-5")).toContainText(evil);
+	await card(page, "ROCK-5").click();
+	await expect(page.getByTestId("comment")).toContainText(`</iframe>${evil}`);
+	await expect(page.getByTestId("comment")).toContainText("Someone else");
+	await expect(page.locator("#app :is(img, iframe, script)")).toHaveCount(0);
+	await expect(page.locator('a[href^="javascript" i]')).toHaveCount(0);
+	expect(await page.evaluate(() => Reflect.get(window, "hit"))).toBeUndefined();
+});
+
+for (const names of [
+	["Idea", "Doing it", "Ω"],
+	["Constructor", "toString", "__proto__", "hasOwnProperty"],
+	["1", "zwei", "Trois?", "4/4", "backlog 2", "六", "Done-ish", "∅", "Z z z"],
+]) {
+	test(`a board with ${names.length} statuses of any name works`, async ({
+		page,
+	}) => {
+		const errors: string[] = [];
+		page.on("pageerror", (e) => errors.push(e.message));
+		const [first] = names;
+		const end = names[names.length - 1];
+		api.board("acme", "Odd", "ODD", names, {
+			[first]: ["One", "Two"],
+			[end]: ["Three"],
+		});
+		await open(page, "/resources?item=odd-board");
+		await expect(
+			page.getByTestId("board-body").getByRole("region"),
+		).toHaveCount(names.length);
+		await card(page, "ODD-1").focus();
+		await page.keyboard.press("Shift+ArrowRight");
+		await expect.poll(() => keys(page, names[1])).toEqual(["ODD-1"]);
+		for (const view of ["list", "backlog", "timeline", "calendar", "mine"]) {
+			await page.getByTestId(`bview-${view}`).click();
+			await expect(page.getByTestId(`${view}-body`)).toBeVisible();
+		}
+		await page.getByTestId("bview-list").click();
+		for (const name of names)
+			await expect(
+				page.locator(".lgroup-h .t").getByText(name, { exact: true }),
+			).toBeVisible();
+		await page.getByTestId("bview-backlog").click();
+		await expect(card(page, "ODD-2")).toBeVisible();
+		expect(errors).toEqual([]);
+	});
+}
+
+test("a view with a name that every object has is an unknown view", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&view=constructor`);
+	await expect(page.getByText("Unknown board view.")).toBeVisible();
+	await expect(page.getByTestId("bview-board")).toBeVisible();
+});
+
+test("every page of the tickets is read", async ({ page }) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	for (let n = 0; n < 230; n++)
+		api.ticket("acme", board, "rock-status-2", { title: `More ${n}` });
+	await open(page);
+	await expect
+		.poll(async () => (await keys(page, "In progress")).length)
+		.toBe(230);
+});
+
+test("every page of the comments is read", async ({ page }) => {
+	for (let n = 0; n < 130; n++)
+		api.orgs.acme.comments.push({
+			id: `comment-${String(n).padStart(4, "0")}`,
+			ticketId: api.orgs.acme.tickets[0].id,
+			body: `Remark ${n}`,
+			createdBy: ME.id,
+			createdAt: "2026-12-01T08:00:00.000Z",
+			updatedAt: "2026-12-01T08:00:00.000Z",
+		});
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	await expect(page.getByTestId("comment")).toHaveCount(130);
+});
+
+test("a change that waits is never sent as somebody else", async ({
+	page,
+	context,
+}) => {
+	await open(page);
+	const held = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect.poll(() => writes().length).toBe(1);
+
+	const other = await anotherTab(context);
+	await signOut(other);
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	// Ben signs in there: from now on the browser sends his cookie.
+	api.me = BEN;
+	held.open();
+	await page.waitForTimeout(500);
+	expect(writes()).toHaveLength(1);
+
+	await other.reload();
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	expect(writes()).toHaveLength(1);
+});
+
+test("nor are the labels of a new ticket", async ({ page, context }) => {
+	for (const name of ["Fire", "Water"])
+		api.orgs.acme.labels.push({
+			id: name.toLowerCase(),
+			name,
+			color: null,
+			createdBy: ME.id,
+			createdAt: "2026-12-01T08:00:00.000Z",
+		});
+	await open(page);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	await form.getByLabel("Title").fill("Light the engine");
+	for (const name of ["Fire", "Water"]) {
+		await form.getByRole("button", { name: "Labels" }).click();
+		await page.getByRole("menuitem", { name, exact: true }).click();
+	}
+	const held = gate();
+	api.before = async ({ method }) => {
+		if (method === "PUT") await held.opened;
+		return undefined;
+	};
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect.poll(() => writes().length).toBe(2);
+	await signOut(await anotherTab(context));
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	api.me = BEN;
+	held.open();
+	await page.waitForTimeout(500);
+	expect(writes().map((a) => a.method)).toEqual(["POST", "PUT"]);
+});
+
+test("nor are they when this tab finds out by itself who is signed in now", async ({
+	page,
+}) => {
+	api.orgs.acme.labels.push({
+		id: "fire",
+		name: "Fire",
+		color: null,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+	});
+	await open(page);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	await form.getByLabel("Title").fill("Light the engine");
+	await form.getByRole("button", { name: "Labels" }).click();
+	await page.getByRole("menuitem", { name: "Fire", exact: true }).click();
+	// Ann's ticket is made, and the answer is still on its way.
+	const held = gate();
+	api.after = ({ method }) => (method === "POST" ? held.opened : undefined);
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect.poll(() => api.orgs.acme.tickets.length).toBe(5);
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	held.open();
+	await page.waitForTimeout(500);
+	expect(writes().map((a) => a.method)).toEqual(["POST"]);
+});
+
+test("changes that wait are sent after switching, and nothing is read for them", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const held = gate();
+	const read = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	const isList = ({ method, path }: { method: string; path: string }) =>
+		method === "GET" && path.endsWith("/tickets");
+	api.after = (asked) =>
+		asked.org === "acme" && isList(asked) ? read.opened : undefined;
+	const lists = api.asked.filter(isList).length;
+	await focusWindow(page);
+	await expect
+		.poll(() => api.asked.filter(isList).length)
+		.toBeGreaterThan(lists);
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.keyboard.press("Shift+ArrowRight");
+	await page.getByRole("button", { name: "Acme" }).click();
+	await page.getByRole("menuitem", { name: "Globex" }).click();
+	await expect(page.locator(".org")).toContainText("Globex");
+	const readsOf = () =>
+		api.asked.filter((a) => a.method === "GET" && a.org === "acme").length;
+	const before = readsOf();
+	held.open();
+	await expect.poll(() => writes().map((a) => a.org)).toEqual(["acme", "acme"]);
+	await page.waitForTimeout(300);
+	read.open();
+	await page.waitForTimeout(500);
+	expect(readsOf()).toBe(before);
+});
+
+test("only the newest answer about the session counts", async ({
+	page,
+	context,
+}) => {
+	let held = gate();
+	let hold = true;
+	let asked = 0;
+	await page.route("**/auth/session", async (route) => {
+		asked++;
+		const answer = api.me;
+		if (hold) {
+			hold = false;
+			await held.opened;
+		}
+		await route
+			.fulfill(answer ? { json: answer } : { status: 401, json: {} })
+			// It was given up.
+			.catch(() => {});
+	});
+	await open(page);
+	await expect(page.getByTestId("gate")).toContainText("Loading");
+	// Somebody signs in elsewhere, so it asks again.
+	const other = await anotherTab(context);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	expect(asked).toBe(2);
+	held.open();
+
+	held = gate();
+	hold = true;
+	await page.reload();
+	await expect.poll(() => asked).toBe(3);
+	await signOut(other);
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	const before = reads();
+	held.open();
+	await page.waitForTimeout(500);
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	// Not even for a moment: the other tab would put it right again.
+	expect(reads()).toBe(before);
+	await expect(card(page, "ROCK-1")).toHaveCount(0);
+});
+
+test("a draft does not stay for the next person", async ({ page }) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	await page.getByRole("textbox", { name: "Add comment" }).fill("My secret");
+	api.before = () => 403;
+	await focusWindow(page);
+	await expect(page.getByTestId("org-state")).toBeVisible();
+	api.before = () => undefined;
+	api.me = BEN;
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(page.getByRole("textbox", { name: "Add comment" })).toHaveValue(
+		"",
+	);
+});
+
+test("saving a title leaves the rest as it is, and asks before it replaces", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const title = ticket.getByLabel("Title");
+	const save = ticket.getByRole("button", { name: "Save" });
+	const [row] = api.orgs.acme.tickets;
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await title.fill("Build two tanks");
+	row.description = "Written elsewhere";
+	await refresh(page);
+	await save.click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Build two tanks",
+	);
+	await expect(ticket.getByText("Written elsewhere")).toBeVisible();
+	expect(writes().map((a) => a.body)).toEqual([{ title: "Build two tanks" }]);
+
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await title.fill("Build three tanks");
+	row.title = "Build no tank";
+	row.description = "Written elsewhere again";
+	await refresh(page);
+	await save.click();
+	await expect(ticket.getByRole("alert")).toContainText(
+		'The title was changed meanwhile. It is now "Build no tank".',
+	);
+	await expect(title).toHaveValue("Build three tanks");
+	expect(writes()).toHaveLength(1);
+	await save.click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Build three tanks",
+	);
+	expect(writes().at(-1)?.body).toEqual({ title: "Build three tanks" });
+	expect(row.description).toBe("Written elsewhere again");
+});
+
+test("your own save is not somebody else's change", async ({ page }) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const edit = ticket.getByRole("button", { name: "Edit", exact: true });
+	const heading = ticket.getByRole("heading", { level: 1 });
+	const text = gate();
+	const pick = gate();
+	api.before = async ({ method, body }) => {
+		if (method === "PATCH") await (body.title ? text : pick).opened;
+		return undefined;
+	};
+	await edit.click();
+	await ticket.getByLabel("Title").fill("One");
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("button", { name: "Saving" })).toBeDisabled();
+	// It waits, and holds back what the server says about tickets.
+	await ticket.getByRole("button", { name: "Priority" }).click();
+	await page.getByRole("menuitem", { name: "High", exact: true }).click();
+	text.open();
+	await expect(heading).toHaveText("One");
+	await edit.click();
+	await ticket.getByLabel("Title").fill("Two");
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("alert")).toHaveCount(0);
+	pick.open();
+	await expect(heading).toHaveText("Two");
+});
+
+test("what is typed while a comment is saved stays", async ({ page }) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const box = ticket.getByRole("textbox", { name: "Add comment" });
+	const add = ticket.getByRole("button", { name: "Add comment" });
+	const saving = ticket.getByRole("button", { name: "Saving" });
+	let answer = gate();
+	let status: number | undefined = 503;
+	api.before = async ({ method }) => {
+		if (method !== "POST") return undefined;
+		await answer.opened;
+		return status;
+	};
+	await box.fill("First");
+	await add.click();
+	await expect(saving).toBeDisabled();
+	await box.fill("Second");
+	answer.open();
+	await expect(ticket.getByRole("alert")).toBeVisible();
+	await expect(box).toHaveValue("Second");
+
+	answer = gate();
+	status = undefined;
+	await add.click();
+	await expect(saving).toBeDisabled();
+	await box.fill("Third");
+	answer.open();
+	await expect(page.getByTestId("comment")).toHaveText([/Second/]);
+	await expect(box).toHaveValue("Third");
+	await expect(ticket.getByRole("alert")).toHaveCount(0);
+});
+
+test("a refused comment is told even when its ticket is closed", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	const answer = gate();
+	api.before = async ({ method }) => {
+		if (method !== "POST") return undefined;
+		await answer.opened;
+		return 403;
+	};
+	await box.fill("Is it round?");
+	await page.getByRole("button", { name: "Add comment" }).click();
+	await page.getByRole("button", { name: "Close preview" }).click();
+	answer.open();
+	await expect(page.getByTestId("notice")).toHaveText(
+		"The comment was not saved. You don't have permission to do that.",
+	);
+	await card(page, "ROCK-1").click();
+	await expect(box).toHaveValue("Is it round?");
+});
+
+test("a move that counts on a refused one is not sent", async ({ page }) => {
+	await open(page);
+	const answer = gate();
+	api.before = async (asked) => {
+		if (!isMove(asked)) return undefined;
+		await answer.opened;
+		return writes().length === 1 ? 403 : undefined;
+	};
+	const [a, b] = [card(page, "ROCK-1"), card(page, "ROCK-2")];
+	await a.click();
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Place" }).click();
+	await page.getByRole("menuitem", { name: "Move to the bottom" }).click();
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-2", "ROCK-3", "ROCK-1"]);
+	await b.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-3", "ROCK-2", "ROCK-1"]);
+	answer.open();
+	await expect(page.getByTestId("notice")).toHaveText(
+		"ROCK-2 was not moved. An earlier move or deletion was not saved. You don't have permission to do that.",
+	);
+	expect(await keys(page, "To do")).toEqual(["ROCK-1", "ROCK-2", "ROCK-3"]);
+	expect(writes()).toHaveLength(1);
+	// The next one counts on what is there now.
+	await b.focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await expect.poll(() => writes().length).toBe(2);
+	await page.waitForTimeout(300);
+	expect(await keys(page, "To do")).toEqual(["ROCK-1", "ROCK-3", "ROCK-2"]);
+});
+
+test("a ticket that was archived meanwhile leaves the board when it answers", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-2`);
+	const ticket = page.getByTestId("ticket");
+	await expect(ticket).toBeVisible();
+	for (const row of api.orgs.acme.tickets.slice(0, 2))
+		row.archivedAt = "2026-12-01T09:00:00.000Z";
+	// The list, which leaves them out, does not come: only the answers tell.
+	const never = gate();
+	api.after = ({ method }) => (method === "GET" ? never.opened : undefined);
+	await ticket.getByRole("button", { name: "Priority" }).click();
+	await page.getByRole("menuitem", { name: "High", exact: true }).click();
+	await expect(card(page, "ROCK-2")).toHaveCount(0);
+	await expect(ticket).toHaveCount(0);
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect(card(page, "ROCK-1")).toHaveCount(0);
+	expect(writes()).toHaveLength(2);
+	expect(await keys(page, "To do")).toEqual(["ROCK-3"]);
+	never.open();
+});
+
+test("a refused rename keeps the name that was typed", async ({ page }) => {
+	await open(page);
+	await page.getByRole("button", { name: "Board actions" }).click();
+	await page.getByRole("menuitem", { name: "Rename" }).click();
+	const form = page.getByRole("dialog", { name: "Rename board" });
+	const answer = gate();
+	api.before = async ({ method }) => {
+		if (method !== "PATCH") return undefined;
+		await answer.opened;
+		return 409;
+	};
+	await form.getByLabel("Name").fill("Weather");
+	await form.getByRole("button", { name: "Rename" }).click();
+	await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+	await expect(form.getByLabel("Name")).toBeEditable();
+	// Closed now, it could not say how it went.
+	await page.keyboard.press("Escape");
+	answer.open();
+	await expect(form.getByRole("alert")).toHaveText("That name is taken.");
+	await expect(form.getByLabel("Name")).toHaveValue("Weather");
+	await expect(page.locator('.side [data-item="rock-board"]')).toHaveText(
+		"Rockets",
+	);
+});
+
+test("a permission taken away empties everything, also while a change waits", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-2`);
+	await expect(page.getByTestId("peek")).toBeVisible();
+	const held = gate();
+	api.before = async ({ org, method }) => {
+		if (org !== "acme") return undefined;
+		if (method === "GET") return 403;
+		await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await focusWindow(page);
+	await expect(page.getByTestId("org-state")).toContainText(
+		"You can't see this organization's boards",
+	);
+	await expect(page.getByTestId("peek")).toHaveCount(0);
+	await expect(page.getByTestId("notice")).toHaveCount(0);
+	const old = /Rockets|ROCK-|tank|parachute/;
+	await expect(page.locator("body")).not.toContainText(old);
+	await page.keyboard.press("Control+k");
+	await page.getByPlaceholder("Search everything").fill("ro");
+	await expect(page.getByRole("dialog")).not.toContainText(old);
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Acme" }).click();
+	await page.getByRole("menuitem", { name: "Globex" }).click();
+	await page.getByTestId("rail-resources").click();
+	await expect(page.getByTestId("side-row").last()).toContainText("Weather");
+	held.open();
+});
+
+test("Enter twice makes one ticket", async ({ page }) => {
+	await open(page);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	await form.getByLabel("Title").fill("Light the engine");
+	const answer = gate();
+	api.before = async ({ method }) => {
+		if (method === "POST") await answer.opened;
+		return undefined;
+	};
+	await form.locator("form").evaluate((element: HTMLFormElement) => {
+		element.requestSubmit();
+		element.requestSubmit();
+	});
+	await form.getByLabel("Title").press("Enter");
+	await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+	answer.open();
+	await expect(form).toHaveCount(0);
+	await page.waitForTimeout(300);
+	expect(writes()).toHaveLength(1);
+	expect(await keys(page, "To do")).toHaveLength(3);
+	expect(await keys(page, "Backlog")).toEqual(["ROCK-5"]);
+});
+
+test("a day long ago is explained when one leaves the field", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const due = ticket.getByLabel("Due");
+	for (const day of ["1899-12-31", "0002-01-15"]) {
+		await due.fill(day);
+		await expect(ticket.getByRole("alert")).toHaveCount(0);
+		await due.blur();
+		await expect(ticket.getByRole("alert")).toContainText("1900");
+		await due.fill("2027-01-15");
+		await expect(ticket.getByRole("alert")).toHaveCount(0);
+	}
+	await expect
+		.poll(() => writes().map((a) => a.body))
+		.toEqual([{ dueDate: "2027-01-15" }]);
+
+	// A ticket is not made without the day that was typed.
+	await page.goto(BOARD);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	await form.getByLabel("Title").fill("Light the engine");
+	await form.getByLabel("Due").fill("1899-12-31");
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await page.waitForTimeout(300);
+	await expect(
+		form.getByRole("button", { name: "Create ticket" }),
+	).toBeEnabled();
+	expect(writes()).toHaveLength(1);
+});
+
+test("a ticket is made, changed and deleted", async ({ page }) => {
+	await open(page);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	// The contract refuses this before it is sent, and that is no server fault.
+	await form.getByLabel("Title").fill("   ");
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect(form.getByRole("alert")).toHaveText(
+		"Something in it is missing or can't be saved.",
+	);
+	await form.getByLabel("Title").fill("Light the engine");
+	await form.getByLabel("Due").fill("2027-01-15");
+	// A refusal keeps the form and what is in it.
+	api.before = ({ method }) => (method === "POST" ? 400 : undefined);
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect(form.getByRole("alert")).toContainText("dueDate is before");
+	await expect(form.getByLabel("Title")).toHaveValue("Light the engine");
+	api.before = () => undefined;
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect(form).toHaveCount(0);
+
+	await card(page, "ROCK-5").click();
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await ticket.getByLabel("Title").fill("Light both engines");
+	// Refused, the form stays, with what was typed and why.
+	api.before = ({ method }) => (method === "PATCH" ? 503 : undefined);
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("alert")).toHaveText(
+		"The server gave no clear answer, so it is not known whether this was saved.",
+	);
+	await expect(ticket.getByLabel("Title")).toHaveValue("Light both engines");
+	api.before = () => undefined;
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Light both engines",
+	);
+
+	const pick = async (name: string, value: string) => {
+		await ticket.getByRole("button", { name }).click();
+		await page.getByRole("menuitem", { name: value, exact: true }).click();
+	};
+	await pick("Priority", "High");
+	await pick("Assignee", "Me");
+	await pick("Status", "In review");
+	await pick("Labels", "New label");
+	const label = page.getByRole("dialog", { name: "New label" });
+	await label.getByLabel("Name").fill("Fire");
+	await label.getByRole("button", { name: "Create label" }).click();
+	await expect(card(page, "ROCK-5")).toContainText("Fire");
+	await expect
+		.poll(() => api.orgs.acme.tickets.at(-1))
+		.toMatchObject({
+			title: "Light both engines",
+			priority: "high",
+			assigneeId: ME.id,
+			statusId: "rock-status-3",
+			dueDate: "2027-01-15",
+			labelIds: [api.orgs.acme.labels[0].id],
+		});
+
+	await ticket.getByRole("button", { name: "Delete ticket" }).click();
+	const sure = page.getByRole("dialog", { name: "Delete ROCK-5?" });
+	await sure.getByRole("button", { name: "Delete" }).click();
+	await expect(card(page, "ROCK-5")).toHaveCount(0);
+	await expect(ticket).toHaveCount(0);
+	await expect.poll(() => api.orgs.acme.tickets.length).toBe(4);
+});
+
+test("comments are written, changed and deleted by who wrote them", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	const add = page.getByRole("button", { name: "Add comment" });
+	const comments = page.getByTestId("comment");
+	await box.fill("Is it round?");
+	// Refused, it stays in the box.
+	api.before = ({ method }) => (method === "POST" ? 503 : undefined);
+	await add.click();
+	await expect(page.getByTestId("ticket").getByRole("alert")).toHaveText(
+		"The server gave no clear answer, so it is not known whether this was saved.",
+	);
+	await expect(comments).toHaveCount(0);
+	await expect(box).toHaveValue("Is it round?");
+	api.before = () => undefined;
+	await add.click();
+	await expect(comments).toHaveText([/Ann Archer.*Is it round\?/s]);
+	await comments.getByRole("button", { name: "Edit comment" }).click();
+	await comments.getByRole("textbox").fill("It is round.");
+	await comments.getByRole("button", { name: "Save comment" }).click();
+	await expect(comments).toHaveText([/edited.*It is round\./s]);
+	await comments.getByRole("button", { name: "Delete comment" }).click();
+	await page
+		.getByRole("dialog", { name: "Delete this comment?" })
+		.getByRole("button", { name: "Delete" })
+		.click();
+	await expect(comments).toHaveCount(0);
+	await expect.poll(() => api.orgs.acme.comments.length).toBe(0);
+});
+
+test("a board is renamed, archived and restored", async ({ page }) => {
+	await open(page);
+	const act = async (name: string) => {
+		await page.getByRole("button", { name: "Board actions" }).click();
+		await page.getByRole("menuitem", { name }).click();
+	};
+	await act("Rename");
+	const form = page.getByRole("dialog", { name: "Rename board" });
+	await form.getByLabel("Name").fill("Big rockets");
+	await form.getByRole("button", { name: "Rename" }).click();
+	const listed = page.locator('.side [data-item="rock-board"]');
+	await expect(listed).toHaveText("Big rockets");
+	await act("Archive");
+	await expect(page.getByText("This board is archived")).toBeVisible();
+	await expect(listed).toHaveCount(0);
+	await page.getByRole("button", { name: "Restore board" }).click();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	await expect(listed).toHaveCount(1);
+});
+
+test("no sample data, and no page that pretends to have a server", async ({
+	page,
+}) => {
+	for (const url of ["/", "/chat", "/workflows", "/apps", "/environments"]) {
+		await open(page, url);
+		await expect(page.locator(".work")).toContainText(
+			/No tickets are assigned to you|Not connected to live data yet/,
+		);
+		await expect(page.locator("body")).not.toContainText(
+			/Raisal|NEVR-|Nevr Labs|Homelab|Builder/,
+		);
+	}
+	await expect(page.getByTestId("rail-chat")).toHaveCount(0);
+	await expect(page.getByTestId("ask")).toHaveCount(0);
+});
+
+test("no sample name in the search, the palette or a tab kept from before", async ({
+	page,
+}) => {
+	const sample =
+		/Raisal|NEVR-|Nevr Labs|Homelab|Builder|general|s-421|standup/i;
+	await open(page, "/?item=search");
+	await expect(page.getByTestId("search-view")).toContainText("Rockets");
+	await expect(page.getByTestId("search-view")).not.toContainText(sample);
+	await page.keyboard.press("Control+k");
+	await expect(page.getByRole("dialog")).toContainText("Rockets");
+	await expect(page.getByRole("dialog")).not.toContainText(sample);
+	// Tabs are the desktop's, which keeps them over a reload.
+	await page.addInitScript(() => {
+		Object.assign(window, {
+			isTauri: true,
+			__TAURI_INTERNALS__: {
+				metadata: { currentWindow: { label: "main" } },
+				invoke: async () => {},
+			},
+		});
+		const urls = ["/chat?item=c-general", "/?item=s-421", "/apps?item=standup"];
+		sessionStorage.setItem(
+			"stellarc.tabs",
+			JSON.stringify({
+				activeId: 1,
+				tabs: urls.map((url, at) => ({ id: at + 1, url })),
+			}),
+		);
+	});
+	await open(page, "/chat?item=c-general");
+	await expect(page.getByTestId("tab").first()).toBeVisible();
+	await expect(page.locator(".work")).toContainText("Not connected to live");
+	await expect(page.locator("body")).not.toContainText(sample);
+});
+
+test("a change goes out for who made it, and not for who signed in elsewhere just now", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	// The browser has Ben's cookie, and nobody has told this tab yet.
+	api.me = BEN;
+	const late = gate();
+	api.after = ({ method }) => (method === "GET" ? late.opened : undefined);
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	// Nothing stays of what Ann had read.
+	await expect(page.getByTestId("org-state")).toContainText("Loading");
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-/);
+	late.open();
+	expect(api.orgs.acme.tickets[0].statusId).toBe("rock-status-1");
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-1", "ROCK-2", "ROCK-3"]);
+	// Ben is not told about what Ann did.
+	await expect(page.getByTestId("notice")).toHaveCount(0);
+});
+
+test("once somebody else is said to be signed in, nothing is sent, not even before the page starts over", async ({
+	page,
+	context,
+}) => {
+	await open(page);
+	const held = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect.poll(() => writes().length).toBe(1);
+	const other = await anotherTab(context);
+	// The page that starts over does not come yet.
+	const late = gate();
+	let asked = false;
+	await page.route("**/resources?*", async (route) => {
+		asked = true;
+		await late.opened;
+		await route.continue();
+	});
+	await other.evaluate((me) => {
+		new BroadcastChannel("stellarc.session").postMessage({ is: "in", me });
+	}, BEN);
+	await expect.poll(() => asked).toBe(true);
+	held.open();
+	await page.waitForTimeout(500);
+	expect(writes()).toHaveLength(1);
+	late.open();
+});
+
+test("a 401 signs nobody out while the session is fine, and is not asked about for ever", async ({
+	page,
+	context,
+}) => {
+	await open(page);
+	const other = await anotherTab(context);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const answer = gate();
+	let questions = 0;
+	await page.route("**/auth/session", async (route) => {
+		questions++;
+		await answer.opened;
+		await route.fallback();
+	});
+	api.before = () => 401;
+	// The boards and the labels are both refused, and share one question.
+	await focusWindow(page);
+	await expect.poll(() => questions).toBe(1);
+	await page.waitForTimeout(300);
+	answer.open();
+	await expect(page.getByTestId("stale")).toBeVisible();
+	await page.waitForTimeout(500);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	await expect(card(other, "ROCK-1")).toBeVisible();
+	expect(questions).toBe(1);
+});
+
+test("a title that somebody else changed while the save waited is not replaced", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const title = ticket.getByLabel("Title");
+	const [row] = api.orgs.acme.tickets;
+	const held = gate();
+	api.before = async ({ body }) => {
+		if (body.priority) await held.opened;
+		return undefined;
+	};
+	await ticket.getByRole("button", { name: "Priority" }).click();
+	await page.getByRole("menuitem", { name: "High", exact: true }).click();
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await title.fill("Build two tanks");
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("button", { name: "Saving" })).toBeDisabled();
+	// The answer about the priority brings it.
+	row.title = "Build no tank";
+	held.open();
+	await expect(ticket.getByRole("alert")).toContainText(
+		'The title was changed meanwhile. It is now "Build no tank".',
+	);
+	await expect(title).toHaveValue("Build two tanks");
+	expect(writes()).toHaveLength(1);
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Build two tanks",
+	);
+});
+
+test("a space at the end of a title is no change", async ({ page }) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await ticket.getByLabel("Title").fill("Build the tank ");
+	await ticket.getByRole("button", { name: "Save" }).click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toBeVisible();
+	await page.waitForTimeout(300);
+	expect(writes()).toEqual([]);
+});
+
+test("a long text in a clash leaves the form usable", async ({ page }) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	await ticket.getByLabel("Description").fill("Short");
+	api.orgs.acme.tickets[0].description = "A line of many\n".repeat(2000);
+	await refresh(page);
+	await ticket.getByRole("button", { name: "Save" }).click();
+	const alert = ticket.getByRole("alert");
+	await expect(alert).toContainText("The description was changed meanwhile");
+	await expect(alert.getByText("Save again to replace this")).toBeInViewport();
+	expect((await alert.boundingBox())?.height).toBeLessThan(250);
+	await alert.focus();
+	await expect(alert).toBeFocused();
+});
+
+test("what is being created can't be edited until the server has answered", async ({
+	page,
+}) => {
+	await open(page);
+	let answer = gate();
+	api.before = async ({ method }) => {
+		if (method !== "POST") return undefined;
+		await answer.opened;
+		return 409;
+	};
+	await page.getByRole("button", { name: "New ticket" }).click();
+	let form = page.getByRole("dialog", { name: "New ticket" });
+	const title = form.getByLabel("Title");
+	await title.fill("Light the engine");
+	await title.press("Enter");
+	await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+	for (const name of ["Title", "Description", "Start", "Due"])
+		await expect(form.getByLabel(name)).toBeDisabled();
+	for (const name of ["Status", "Priority", "Assignee", "Labels"]) {
+		const menu = form.getByRole("button", { name });
+		await expect(menu).toBeDisabled();
+		await menu.click({ force: true });
+		await expect(page.getByRole("menu")).toHaveCount(0);
+	}
+	answer.open();
+	await expect(form.getByRole("alert")).toBeVisible();
+	await expect(title).toHaveValue("Light the engine");
+	await expect(title).toBeFocused();
+	await page.keyboard.press("Escape");
+
+	answer = gate();
+	await page.goto("/resources?item=boards");
+	await page
+		.getByRole("main")
+		.getByRole("button", { name: "New board" })
+		.first()
+		.click();
+	form = page.getByRole("dialog", { name: "New board" });
+	await form.getByLabel("Name", { exact: true }).fill("Boats");
+	await form.getByRole("button", { name: "Create board" }).click();
+	await expect(form.getByLabel("Name", { exact: true })).toBeDisabled();
+	await expect(form.getByLabel("Ticket prefix")).toBeDisabled();
+	answer.open();
+	await expect(form.getByRole("alert")).toBeVisible();
+});
+
+test("a move made on a board that a refused one left wrong is not sent", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const move = gate();
+	const priority = gate();
+	api.before = async (asked) => {
+		if (asked.body.priority) await priority.opened;
+		if (!isMove(asked)) return undefined;
+		await move.opened;
+		return api.asked.filter(isMove).length === 1 ? 403 : undefined;
+	};
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Place" }).click();
+	await page.getByRole("menuitem", { name: "Move to the bottom" }).click();
+	await ticket.getByRole("button", { name: "Priority" }).click();
+	await page.getByRole("menuitem", { name: "High", exact: true }).click();
+	move.open();
+	await expect(page.getByTestId("notice")).toContainText(
+		"ROCK-1 was not moved",
+	);
+	await expect.poll(() => writes().length).toBe(2);
+	await card(page, "ROCK-2").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	priority.open();
+	await expect(page.getByTestId("notice")).toContainText(
+		"ROCK-2 was not moved. An earlier move or deletion was not saved.",
+	);
+	expect(api.asked.filter(isMove)).toHaveLength(1);
+	await expect
+		.poll(() => keys(page, "To do"))
+		.toEqual(["ROCK-1", "ROCK-2", "ROCK-3"]);
+	// All is answered: the board is right again.
+	await card(page, "ROCK-2").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await expect.poll(() => api.asked.filter(isMove).length).toBe(2);
+	await page.waitForTimeout(300);
+	expect(await keys(page, "To do")).toEqual(["ROCK-1", "ROCK-3", "ROCK-2"]);
+});
+
+test("a refused move stops no move on another board", async ({ page }) => {
+	api.board("acme", "Boats", "BOAT", STATUSES, { "To do": ["Row", "Sail"] });
+	await open(page);
+	const answer = gate();
+	api.before = async (asked) => {
+		if (!isMove(asked)) return undefined;
+		await answer.opened;
+		return api.asked.filter(isMove).length === 1 ? 403 : undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await page.locator('.side [data-item="boat-board"]').click();
+	await card(page, "BOAT-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	answer.open();
+	await expect.poll(() => api.asked.filter(isMove).length).toBe(2);
+	await page.waitForTimeout(300);
+	expect(await keys(page, "To do")).toEqual(["BOAT-2", "BOAT-1"]);
+	await expect(page.getByTestId("notice")).toContainText(
+		"ROCK-1 was not moved",
+	);
+});
+
+test("no permission stays no permission until everything was read again", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const denied = page.getByText("You can't see this organization's boards");
+	const held = gate();
+	// It hides the rows, and TanStack DB still holds them.
+	api.before = async ({ method }) => {
+		if (method === "GET") return 403;
+		await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await focusWindow(page);
+	await expect(denied).toBeVisible();
+	api.before = async ({ method }) => {
+		if (method === "GET") return 503;
+		await held.opened;
+		return undefined;
+	};
+	const before = reads();
+	await focusWindow(page);
+	await expect.poll(reads).toBeGreaterThan(before);
+	await page.waitForTimeout(300);
+	await expect(denied).toBeVisible();
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-/);
+	api.before = () => undefined;
+	held.open();
+	await focusWindow(page);
+	await expect(card(page, "ROCK-2")).toBeVisible();
+});
+
+test("a 403 to any read is one to all", async ({ page }) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const denied = page.getByText("You can't see this organization's boards");
+	// Another request has failed before it.
+	const late = gate();
+	api.before = async ({ path }) => {
+		if (path === "labels") return 500;
+		if (path !== "boards") return undefined;
+		await late.opened;
+		return 403;
+	};
+	await focusWindow(page);
+	await expect(page.getByTestId("stale")).toBeVisible();
+	late.open();
+	await expect(denied).toBeVisible();
+
+	api.before = () => undefined;
+	await focusWindow(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	api.before = ({ path }) => (path.endsWith("/comments") ? 403 : undefined);
+	await card(page, "ROCK-1").click();
+	await expect(denied).toBeVisible();
+	await expect(page.getByTestId("peek")).toHaveCount(0);
+});
+
+test("the address says which organization it is about", async ({
+	page,
+	context,
+}) => {
+	// The same key in both.
+	api.board("globex", "Rain", "ROCK", STATUSES, { "To do": ["Collect rain"] });
+	const heading = page.getByRole("heading", { level: 1 });
+	await open(page, "/resources?item=ROCK-1");
+	await expect(heading).toHaveText("Build the tank");
+	await expect(page).toHaveURL(/[?&]org=acme(&|$)/);
+	const link = page.url();
+	const go = async (tab: Page, from: string, to: string) => {
+		await tab.getByRole("button", { name: from }).click();
+		await tab.getByRole("menuitem", { name: to }).click();
+		await expect(tab.locator(".org")).toContainText(to);
+	};
+	const comment = page.getByRole("textbox", { name: "Add comment" });
+	await comment.fill("Half a thought");
+	await go(page, "Acme", "Globex");
+	await expect(page).toHaveURL(/[?&]org=globex(&|$)/);
+	await page.goBack();
+	await expect(heading).toHaveText("Build the tank");
+	await expect(comment).toHaveValue("Half a thought");
+	await expect(page.locator(".org")).toContainText("Acme");
+
+	// Another tab goes elsewhere: this one stays where it is.
+	const other = await context.newPage();
+	await api.serve(other);
+	await open(other);
+	await go(other, "Globex", "Acme");
+	await go(other, "Acme", "Globex");
+	await page.reload();
+	await expect(heading).toHaveText("Build the tank");
+	// An address that names none is about the last one.
+	await open(other, "/resources?item=ROCK-1");
+	await expect(other.getByRole("heading", { level: 1 })).toHaveText(
+		"Collect rain",
+	);
+	await open(other, link);
+	await expect(other.getByRole("heading", { level: 1 })).toHaveText(
+		"Build the tank",
+	);
+	// Every link on the page, and the way back from signing in.
+	for (const href of await page
+		.locator("#app a[href^='/']")
+		.evaluateAll((links) => links.map((a) => a.getAttribute("href"))))
+		expect(href).toMatch(/[?&]org=acme(&|$)/);
+	api.me = null;
+	await focusWindow(page);
+	const back = await page
+		.getByRole("link", { name: "Sign in" })
+		.getAttribute("href");
+	expect(decodeURIComponent(back ?? "")).toContain("org=acme");
+	expect(decodeURIComponent(back ?? "")).toContain("item=ROCK-1");
+});
+
+for (const org of ["initech", "123", "__proto__", ".."])
+	test(`an organization that one is not in is not replaced by another: ${org}`, async ({
+		page,
+	}) => {
+		await open(page, `/resources?org=${org}&item=ROCK-1`);
+		await expect(page.getByTestId("org-state")).toContainText(
+			"You're not in this organization",
+		);
+		await expect(page.locator("body")).not.toContainText(/Build the tank/);
+		expect(api.asked.filter((a) => a.org !== org)).toEqual([]);
+		await page.locator("button.org").click();
+		await page.getByRole("menuitem", { name: "Acme" }).click();
+		await page.getByTestId("rail-resources").click();
+		await expect(page.getByTestId("side-row").last()).toContainText("Rockets");
+	});
+
+test("a saved tab belongs to its organization", async ({ page }) => {
+	api.board("globex", "Rain", "ROCK", STATUSES, { "To do": ["Collect rain"] });
+	await page.addInitScript(() => {
+		Object.assign(window, {
+			isTauri: true,
+			__TAURI_INTERNALS__: {
+				metadata: { currentWindow: { label: "main" } },
+				invoke: async () => {},
+			},
+		});
+		const urls = [
+			"/resources?org=acme&item=ROCK-1",
+			"/resources?org=globex&item=ROCK-1",
+		];
+		sessionStorage.setItem(
+			"stellarc.tabs",
+			JSON.stringify({
+				activeId: 1,
+				tabs: urls.map((url, at) => ({ id: at + 1, url })),
+			}),
+		);
+	});
+	await open(page, "/resources?org=acme&item=ROCK-1");
+	const tabs = page.getByTestId("tab");
+	await expect(tabs).toHaveCount(2);
+	await expect(tabs.first()).toContainText("Build the tank");
+	await expect(tabs.last()).not.toContainText("Build the tank");
+	await expect(tabs.last()).toContainText("Globex");
+	await tabs.last().locator(".tab-btn").click();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Collect rain",
+	);
+});
+
+test("without an answer nobody knows whether it was saved", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	api.before = ({ method }) => (method === "GET" ? undefined : 0);
+	await card(page, "ROCK-2").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect(page.getByTestId("notice")).toHaveText(
+		"ROCK-2 was perhaps not moved. The server gave no clear answer, so it is not known whether this was saved.",
+	);
+	await page.getByRole("textbox", { name: "Add comment" }).fill("Hello");
+	await page.getByRole("button", { name: "Add comment" }).click();
+	await expect(page.getByTestId("ticket").getByRole("alert")).toHaveText(
+		"The server gave no clear answer, so it is not known whether this was saved.",
+	);
+});
+
+test("labels that a new ticket did not get are said to be missing", async ({
+	page,
+}) => {
+	api.orgs.acme.labels.push({
+		id: "fire",
+		name: "Fire",
+		color: null,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+	});
+	await open(page);
+	await page.getByRole("button", { name: "New ticket" }).click();
+	const form = page.getByRole("dialog", { name: "New ticket" });
+	await form.getByLabel("Title").fill("Light the engine");
+	await form.getByRole("button", { name: "Labels" }).click();
+	await page.getByRole("menuitem", { name: "Fire", exact: true }).click();
+	api.before = ({ method }) => (method === "PUT" ? 403 : undefined);
+	await form.getByRole("button", { name: "Create ticket" }).click();
+	await expect(page.getByTestId("notice")).toHaveText(
+		"Some labels were not saved. You don't have permission to do that.",
+	);
+	await expect(form).toHaveCount(0);
+});
+
+test("a new label is not attached to a ticket as somebody else", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Labels" }).click();
+	await page.getByRole("menuitem", { name: "New label" }).click();
+	const form = page.getByRole("dialog", { name: "New label" });
+	await form.getByLabel("Name").fill("Fire");
+	// Ann's label is made, and the answer is still on its way.
+	const held = gate();
+	api.after = ({ method }) => (method === "POST" ? held.opened : undefined);
+	await form.getByRole("button", { name: "Create label" }).click();
+	await expect.poll(() => api.orgs.acme.labels.length).toBe(1);
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	held.open();
+	await page.waitForTimeout(500);
+	expect(writes().map((a) => a.method)).toEqual(["POST"]);
+});
+
+test("when somebody else is signed in, the old page goes at once and does not come back by itself", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	await box.fill("Half a thought");
+	const answer = gate();
+	let down = true;
+	await page.route("**/auth/session", async (route) => {
+		await answer.opened;
+		await (down ? route.abort() : route.fallback());
+	});
+	api.me = BEN;
+	await focusWindow(page);
+	const old = /Rockets|ROCK-|tank|Half a thought/;
+	await expect(page.getByTestId("gate")).toContainText("Loading");
+	await expect(page.locator("body")).not.toContainText(old);
+	const before = api.asked.length;
+	answer.open();
+	await expect(page.getByText("The server can't be reached")).toBeVisible();
+	await page.waitForTimeout(300);
+	await expect(page.locator("body")).not.toContainText(old);
+	expect(api.asked).toHaveLength(before);
+	// It was Ann all along, and what she typed is still there.
+	down = false;
+	api.me = { ...ME, orgs: [{ id: "acme", name: "Acme" }] };
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(box).toHaveValue("Half a thought");
+});
+
+test("a change that was refused as somebody else's is told once the page is back", async ({
+	page,
+}) => {
+	await open(page);
+	api.before = (asked) => (isMove(asked) ? 412 : undefined);
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowRight");
+	await expect(page.getByTestId("notice")).toContainText(
+		"ROCK-1 was not moved",
+	);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	await page.waitForTimeout(300);
+	await expect(page.getByTestId("notice")).toBeVisible();
+	expect(await keys(page, "To do")).toEqual(["ROCK-1", "ROCK-2", "ROCK-3"]);
+});
+
+test("a session and boards that name different people are not asked for ever", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const before = api.sessions;
+	api.before = () => 412;
+	await focusWindow(page);
+	await expect(page.getByTestId("gate")).toContainText(
+		"The server can't be reached",
+	);
+	const asked = api.asked.length;
+	await page.waitForTimeout(500);
+	expect(api.sessions - before).toBe(1);
+	expect(api.asked).toHaveLength(asked);
+});
+
+test("a draft stays when the same person turns up in another tab", async ({
+	page,
+	context,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	await box.fill("Half a thought");
+	let down = true;
+	await page.route("**/auth/session", (route) =>
+		down ? route.abort() : route.fallback(),
+	);
+	const { me } = api;
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByText("The server can't be reached")).toBeVisible();
+	down = false;
+	api.me = me;
+	await anotherTab(context);
+	await expect(box).toHaveValue("Half a thought");
+});
+
+test("what was read before a permission was lost is not shown after it", async ({
+	page,
+}) => {
+	await open(page);
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	const denied = page.getByText("You can't see this organization's boards");
+	// The boards are read while that is still allowed. The answer is late.
+	const late = gate();
+	api.after = ({ path }) =>
+		path === "boards/rock-board/tickets" ? late.opened : undefined;
+	const isList = ({ path }: { path: string }) => path === "boards";
+	await focusWindow(page);
+	await expect
+		.poll(() => api.asked.filter((a) => a.path.endsWith("/tickets")).length)
+		.toBe(2);
+	api.before = ({ path }) => (path.endsWith("/comments") ? 403 : undefined);
+	await card(page, "ROCK-1").click();
+	await expect(denied).toBeVisible();
+	const lists = api.asked.filter(isList).length;
+	api.before = () => 403;
+	late.open();
+	await expect.poll(() => api.asked.filter(isList).length).toBe(lists + 1);
+	await page.waitForTimeout(300);
+	await expect(denied).toBeVisible();
+	await expect(page.locator("body")).not.toContainText(/Rockets|ROCK-/);
+});
+
+test("a form on My tickets stays when the last ticket is given to somebody else", async ({
+	page,
+}) => {
+	const [row] = api.orgs.acme.tickets;
+	row.assigneeId = ME.id;
+	await open(page, "/?item=mine");
+	await page
+		.getByTestId("my-tickets-view")
+		.getByRole("button", { name: "Add ticket" })
+		.click();
+	const title = page
+		.getByRole("dialog", { name: "New ticket" })
+		.getByLabel("Title");
+	await title.fill("Light the engine");
+	row.assigneeId = null;
+	await refresh(page);
+	await expect(page.getByText("No tickets are assigned to you")).toBeVisible();
+	await expect(title).toHaveValue("Light the engine");
+});
+
+test("a ticket or a comment that goes away while one writes in it says so", async ({
+	page,
+}) => {
+	const notice = page.getByTestId("notice");
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("textbox", { name: "Add comment" }).fill("Round");
+	await ticket.getByRole("button", { name: "Add comment" }).click();
+	const comment = page.getByTestId("comment");
+	await comment.getByRole("button", { name: "Edit comment" }).click();
+	await comment.getByRole("textbox").fill("Square");
+	api.orgs.acme.comments = [];
+	await focusWindow(page);
+	await expect(comment).toHaveCount(0);
+	await expect(notice).toHaveText(
+		"The comment is no longer there, so nothing more can be saved in it.",
+	);
+	await notice.getByRole("button", { name: "Close message" }).click();
+
+	await ticket.getByRole("button", { name: "Labels" }).click();
+	await page.getByRole("menuitem", { name: "New label" }).click();
+	await page.getByRole("dialog").getByLabel("Name").fill("Fire");
+	api.orgs.acme.tickets.shift();
+	await refresh(page);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(notice).toHaveText(
+		"ROCK-1 is no longer there, so nothing more can be saved in it.",
+	);
+	await notice.getByRole("button", { name: "Close message" }).click();
+
+	// Whoever deletes it knows.
+	await card(page, "ROCK-2").click();
+	await ticket.getByRole("button", { name: "Delete ticket" }).click();
+	await page
+		.getByRole("dialog")
+		.getByRole("button", { name: "Delete" })
+		.click();
+	await expect(card(page, "ROCK-2")).toHaveCount(0);
+	await refresh(page);
+	await expect(notice).toHaveCount(0);
+});
+
+test("a board's name that somebody else changed is not replaced unasked", async ({
+	page,
+}) => {
+	await open(page);
+	const [board] = api.orgs.acme.boards;
+	const form = page.getByRole("dialog", { name: "Rename board" });
+	const rename = async () => {
+		await page.getByRole("button", { name: "Board actions" }).click();
+		await page.getByRole("menuitem", { name: "Rename" }).click();
+	};
+	const save = form.getByRole("button", { name: "Rename" });
+	const listed = page.locator('.side [data-item="rock-board"]');
+	// Nothing was changed here, so nothing is sent.
+	await rename();
+	board.name = "Big rockets";
+	await refresh(page);
+	await save.click();
+	await expect(form).toHaveCount(0);
+	await expect(listed).toHaveText("Big rockets");
+	expect(writes()).toEqual([]);
+
+	// Somebody changes it while the new name waits for its turn.
+	const held = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-1").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await rename();
+	await form.getByLabel("Name").fill("Small rockets");
+	await save.click();
+	await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+	board.name = "Huge rockets";
+	await refresh(page);
+	held.open();
+	await expect(form.getByRole("alert")).toContainText(
+		'The name was changed meanwhile. It is now "Huge rockets".',
+	);
+	await expect(form.getByLabel("Name")).toHaveValue("Small rockets");
+	expect(writes()).toHaveLength(1);
+	await save.click();
+	await expect(form).toHaveCount(0);
+	await expect(listed).toHaveText("Small rockets");
+	expect(writes().at(-1)?.body).toEqual({ name: "Small rockets" });
+});
+
+test("a comment that was changed elsewhere is not replaced unasked", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	await page.getByRole("textbox", { name: "Add comment" }).fill("Round");
+	await page.getByRole("button", { name: "Add comment" }).click();
+	const comment = page.getByTestId("comment");
+	const edit = comment.getByRole("button", { name: "Edit comment" });
+	const save = comment.getByRole("button", { name: "Save comment" });
+	const box = comment.getByRole("textbox");
+	await expect(comment).toHaveCount(1);
+	const [row] = api.orgs.acme.comments;
+	const elsewhere = async (body: string) => {
+		row.body = body;
+		const answered = page.waitForResponse((r) => r.url().includes("/comments"));
+		await focusWindow(page);
+		await answered;
+		await page.waitForTimeout(200);
+	};
+	await edit.click();
+	await elsewhere("Rounder");
+	await save.click();
+	await expect(comment).toContainText("Rounder");
+	await expect(box).toHaveCount(0);
+	expect(writes()).toHaveLength(1);
+
+	const held = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-2").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await edit.click();
+	await box.fill("Square");
+	await comment.getByRole("button", { name: "Save comment" }).click();
+	await elsewhere("Oval");
+	held.open();
+	await expect(comment.getByRole("alert")).toContainText(
+		'The comment was changed meanwhile. It is now "Oval".',
+	);
+	await expect(box).toHaveValue("Square");
+	expect(writes()).toHaveLength(2);
+	await save.click();
+	await expect(box).toHaveCount(0);
+	await expect(comment).toContainText("Square");
+	expect(writes().at(-1)?.body).toEqual({ body: "Square" });
+});
+
+test("nor is it when its ticket was closed and opened again meanwhile", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	await page.getByRole("textbox", { name: "Add comment" }).fill("Round");
+	await page.getByRole("button", { name: "Add comment" }).click();
+	const comment = page.getByTestId("comment");
+	await expect(comment).toHaveCount(1);
+	const held = gate();
+	api.before = async (asked) => {
+		if (isMove(asked)) await held.opened;
+		return undefined;
+	};
+	await card(page, "ROCK-2").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	await comment.getByRole("button", { name: "Edit comment" }).click();
+	await comment.getByRole("textbox").fill("Square");
+	await comment.getByRole("button", { name: "Save comment" }).click();
+	await page.getByRole("button", { name: "Close preview" }).click();
+	await expect(comment).toHaveCount(0);
+	api.orgs.acme.comments[0].body = "Oval";
+	const answered = page.waitForResponse((r) => r.url().includes("/comments"));
+	await card(page, "ROCK-1").click();
+	await answered;
+	await page.waitForTimeout(200);
+	held.open();
+	await expect(comment.getByRole("alert")).toContainText(
+		'The comment was changed meanwhile. It is now "Oval".',
+	);
+	await expect(comment.getByRole("textbox")).toHaveValue("Square");
+	expect(api.orgs.acme.comments[0].body).toBe("Oval");
+	expect(writes()).toHaveLength(2);
+});
+
+test("a draft belongs to one organization, also when a ticket has the same id in another", async ({
+	page,
+}) => {
+	api.board("globex", "Rain", "ROCK", STATUSES, { "To do": ["Collect rain"] });
+	const [there] = api.orgs.globex.tickets.slice(-1);
+	there.id = api.orgs.acme.tickets[0].id;
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	await box.fill("Only for Acme");
+	await page.getByRole("button", { name: "Acme" }).click();
+	await page.getByRole("menuitem", { name: "Globex" }).click();
+	await page.getByTestId("rail-resources").click();
+	await page.locator('.side [data-item="rock-board"]').click();
+	await card(page, "ROCK-1").click();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Collect rain",
+	);
+	await expect(box).toHaveValue("");
+});
+
+for (const theme of ["dark", "light"]) {
+	test(`the new pages have no serious accessibility faults, ${theme}`, async ({
+		page,
+	}) => {
+		await page.addInitScript(
+			(value) => localStorage.setItem("stellarc.theme", value),
+			theme,
+		);
+		const check = async (what: string) => {
+			await page.evaluate(() =>
+				Promise.allSettled(
+					document
+						.getAnimations()
+						.filter(
+							(a) =>
+								a.effect?.getComputedTiming().endTime !==
+								Number.POSITIVE_INFINITY,
+						)
+						.map((a) => a.finished),
+				),
+			);
+			const { violations } = await new AxeBuilder({ page }).analyze();
+			expect(
+				violations
+					.filter((v) => ["critical", "serious"].includes(v.impact ?? ""))
+					.map((v) => `${v.id}: ${v.nodes[0]?.target.join(" ")}`),
+				what,
+			).toEqual([]);
+		};
+		await open(page, `${BOARD}&peek=ROCK-1`);
+		await page.getByRole("textbox", { name: "Add comment" }).fill("Hello");
+		await page.getByRole("button", { name: "Add comment" }).click();
+		await expect(page.getByTestId("comment")).toBeVisible();
+		await check("a board and an open ticket");
+		await page.getByRole("button", { name: "Delete ticket" }).click();
+		await expect(page.getByRole("dialog")).toBeVisible();
+		await check("asking before deleting");
+		await page.getByRole("button", { name: "Cancel" }).click();
+		await page.getByRole("button", { name: "New ticket" }).click();
+		await expect(page.getByLabel("Title")).toBeVisible();
+		await check("the form for a ticket");
+		await open(page, "/resources");
+		await expect(page.getByTestId("object-row")).toBeVisible();
+		await check("the list of boards");
+		api.me = null;
+		await open(page);
+		await expect(page.getByText("You're signed out")).toBeVisible();
+		await check("signed out");
+	});
+}

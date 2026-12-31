@@ -42,6 +42,12 @@ export class Conflict extends Schema.TaggedError<Conflict>()(
 	message,
 	{ httpApiStatus: 409 },
 ) {}
+/** `PRINCIPAL_HEADER` names somebody else than the request comes from. */
+export class OtherPerson extends Schema.TaggedError<OtherPerson>()(
+	"OtherPerson",
+	message,
+	{ httpApiStatus: 412 },
+) {}
 export class TooLarge extends Schema.TaggedError<TooLarge>()(
 	"TooLarge",
 	message,
@@ -65,6 +71,10 @@ export class Person extends Context.Service<Person, string>()(
 	"stellarc/tracker/Person",
 ) {}
 
+/** Whom a request is meant to come from, if it says so. A browser sends the
+ * cookie it has by then, and that may be somebody else's. */
+export const PRINCIPAL_HEADER = "x-stellarc-principal";
+
 /** In front of every endpoint below, before anything of the request is read:
  * `tickets:read` for a GET, `tickets:write` for the rest. */
 export class TrackerAccess extends HttpApiMiddleware.Service<
@@ -77,6 +87,7 @@ export class TrackerAccess extends HttpApiMiddleware.Service<
 		Forbidden,
 		NotFound,
 		Conflict,
+		OtherPerson,
 		TooLarge,
 		InternalError,
 		Unavailable,
