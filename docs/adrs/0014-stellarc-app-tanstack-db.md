@@ -42,7 +42,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    - **Kaneo is only read**, in one read-only transaction at one snapshot. A table
      that the login may not read stops the run: it is not an empty one. That holds
      for every table of Kaneo's own schema and of `kaneo_tables`, also for those that
-     are only counted: the login needs `SELECT` on all of them.
+     are only counted: the login needs `SELECT` on all of them, and no row level
+     security may hold for it.
    - **A run is all or nothing**: one transaction for all orgs of the run. If one of
      them may not be replaced, or fails, nothing is written. `--org` imports one alone.
    - **Idempotent: replaced until somebody works in the org.** A later run takes out

@@ -736,9 +736,18 @@ test("a table that is only counted must be readable too", async () => {
 	await source.unsafe(`GRANT SELECT (id) ON integration TO most;
 		REVOKE SELECT ON time_entry FROM most; GRANT INSERT ON time_entry TO most`);
 	await refused("integration, time_entry");
+	await source`GRANT SELECT ON integration, time_entry TO most`;
+
+	// Nor is it if rows are hidden from the login: they would be gone here.
+	await source.unsafe(`ALTER TABLE activity ENABLE ROW LEVEL SECURITY;
+		CREATE POLICY quiet ON activity USING (type <> 'comment')`);
+	await refused("activity");
+	await expect(
+		importKaneo({ source: most, target, map: MAP, dryRun: true }),
+	).rejects.toThrow("Kaneo's activity cannot be read");
 	expect(await dump(target)).toEqual(before);
 
-	await source`GRANT SELECT ON integration, time_entry TO most`;
+	await source`ALTER TABLE activity DISABLE ROW LEVEL SECURITY`;
 	const report = await importKaneo({ source: most, target, map: MAP });
 	expect(report.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
 }, 60_000);
@@ -1248,13 +1257,13 @@ test("a dry run tells the same and writes nothing", async () => {
 
 test("Kaneo refuses a write on the connection that the import reads with", async () => {
 	const { n, source, target, run } = await databases();
-	// The import itself asks for the boards, and with that for a write.
+	// The import itself asks for times as text, and with that for a write: this
+	// login finds another to_char before PostgreSQL's own.
 	await source.unsafe(`CREATE TABLE written (at timestamptz);
-		CREATE FUNCTION write() RETURNS boolean LANGUAGE plpgsql VOLATILE AS
-			$$ BEGIN INSERT INTO written VALUES (now()); RETURN true; END $$;
-		ALTER TABLE resource_grant ENABLE ROW LEVEL SECURITY;
-		CREATE POLICY read ON resource_grant USING (write());
+		CREATE FUNCTION public.to_char(at timestamp, form text) RETURNS text LANGUAGE plpgsql VOLATILE AS
+			$$ BEGIN INSERT INTO written VALUES (now()); RETURN pg_catalog.to_char(at, form); END $$;
 		CREATE ROLE reader LOGIN;
+		ALTER ROLE reader SET search_path = public, pg_catalog;
 		GRANT SELECT ON ALL TABLES IN SCHEMA public TO reader;
 		GRANT INSERT ON written TO reader`);
 	const reader = postgres({
@@ -1265,11 +1274,11 @@ test("Kaneo refuses a write on the connection that the import reads with", async
 	});
 	open.push(reader);
 	// The role may write there: only the import's own transaction says no.
-	expect(await reader`SELECT id FROM resource_grant`).toHaveLength(9);
-	expect(await source`SELECT at FROM written`).toHaveLength(9);
+	await reader`SELECT to_char(now()::timestamp, 'YYYY')`;
+	expect(await source`SELECT at FROM written`).toHaveLength(1);
 	const report = await importKaneo({ source: reader, target, map: MAP });
 	expect(report.orgs[0].error).toMatch(/read-only transaction/);
-	expect(await source`SELECT at FROM written`).toHaveLength(9);
+	expect(await source`SELECT at FROM written`).toHaveLength(1);
 	expect((await run()).orgs[0].error).toBeUndefined();
 }, 60_000);
 

@@ -1097,12 +1097,14 @@ export async function importKaneo(input: {
 		const [{ without }] =
 			await from`SELECT to_regclass('project_board') IS NULL AS without`;
 		// Also those that this login has no right on, which information_schema leaves
-		// out. A later Kaneo has the rows of its data tables in a schema of their
-		// own. The rows of a partition are counted with its table.
+		// out. One whose policies hold for this login may hide rows from it. A later
+		// Kaneo has the rows of its data tables in a schema of their own. The rows of
+		// a partition are counted with its table.
 		const tables = await from`SELECT nspname AS schema, relname AS name,
 				nspname = current_schema() AS main,
 				CASE WHEN nspname = current_schema() THEN '' ELSE nspname || '.' END || relname AS label,
-				has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AS readable
+				has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')
+					AND NOT row_security_active(c.oid) AS readable
 			FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
 			WHERE nspname IN (current_schema(), 'kaneo_tables')
 				AND relkind IN ('r', 'p') AND NOT relispartition
@@ -1117,7 +1119,7 @@ export async function importKaneo(input: {
 		];
 		if (unread.length)
 			throw new Error(
-				`Kaneo's ${unread.join(", ")} cannot be read: is it Kaneo's database, and may the login read every table?`,
+				`Kaneo's ${unread.join(", ")} cannot be read: is it Kaneo's database, and may the login read every row of every table?`,
 			);
 		if (without)
 			report.tables.push({
