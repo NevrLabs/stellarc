@@ -119,6 +119,11 @@ test("the operator names a directory and where this Kaneo is", async () => {
 		await expect(sourceOf(none, [])).rejects.toThrow(
 			"--files is not a directory",
 		);
+	// An older one takes some texts for links that are none.
+	for (const old of ["1.4.0", "1.4.3"])
+		await expect(sourceOf(root, [], old)).rejects.toThrow("needs Bun 1.4.4");
+	for (const version of ["1.4.4", "1.4.5", "1.5.0", "2.0.0"])
+		expect((await sourceOf(root, [], version)).root).toBe(root);
 });
 
 /** One pixel. */

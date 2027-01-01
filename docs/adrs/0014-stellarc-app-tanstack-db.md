@@ -87,7 +87,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      server's name. In Kaneo they are `/api/asset/<id>`, short or with its full address
      in front. An address is changed only where a link can be: as the destination of a
      Markdown link or picture, in `<...>`, in `src`, `href`, `url` or `data-url` of an
-     HTML tag, and bare in running text. Bun's Markdown parser says where that is, so
+     HTML tag, and bare in running text. Bun's Markdown parser says where that is (from
+     1.4.4 on, and `--files` refuses an older one), so
      code, the text of another link, an `alt` or a comment stay as they are, and nothing
      but the address changes. `--kaneo-url` says which address is this Kaneo's, and may
      be given again for an older one. A link to any other server, or to a file that did
