@@ -88,19 +88,24 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      in front. An address is changed only where a link can be: as the destination of a
      Markdown link or picture, in `<...>`, in `src`, `href`, `url` or `data-url` of an
      HTML tag, and bare in running text. Bun's Markdown parser says where that is (from
-     1.4.4 on, and `--files` refuses an older one), so
-     code, the text of another link, an `alt` or a comment stay as they are, and nothing
-     but the address changes. `--kaneo-url` says which address is this Kaneo's, and may
-     be given again for an older one. A link to any other server, or to a file that did
-     not come across, stays as it is. The report names the second kind, and every other
-     place with the address of one of these files that was left, for a person to look at.
-     An activity whose content is no text stays as it is, and is named too.
+     1.4.4 on, and `--files` refuses an older one), so code, the text of another link or
+     an `alt` stay as they are, and nothing but the address changes. A text with an HTML
+     comment, or with such an address in the label of a reference, stays whole.
+     `<https://...>` becomes `</orgs/...>`, which the web app shows as a link, though
+     other Markdown readers do not. `--kaneo-url` says which address is this Kaneo's, and
+     may be given again for an older one. A link to any other server, or to a file that
+     did not come across, stays as it is. The report names the second kind, and every
+     other place with the address of a file that Kaneo knows, for a person to look at;
+     it does not name every text that looks like one. An activity whose content is no
+     text stays as it is, and is named in the same way.
    - **A picture's size is in its link**, as `/orgs/:org/v1/files/:file#640x480`, so that
      a text has the right place for it before it is loaded. A browser never sends that
      part, so the route knows nothing of it. The import reads it from the first bytes
-     (`Bun.Image`), turned as the EXIF data of a photo says. It is a hint: the file is
-     somebody else's, and anybody who may write can edit the text. A broken header gives
-     none, nor does AVIF where the system has no codec for it, as on a plain Linux.
+     (`Bun.Image`), turned as the EXIF data of a photo says. It is a hint from what can
+     be read of the file, which is somebody else's: a damaged one may still have a size,
+     and anybody who may write can edit the text. One whose first bytes cannot be read
+     has none, nor has AVIF where the system has no codec for it, as on a plain Linux. A
+     link that already has a query or a fragment gets none.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
      Kaneo's last. Two boards that would have one key and one number stop the run.

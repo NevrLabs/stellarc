@@ -1126,7 +1126,7 @@ async function importOrg(
 				file && ours
 					? "links in texts lead to the file here now"
 					: file
-						? "look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code"
+						? "look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code, or in a text that is left whole"
 						: ours || known.has(asset)
 							? "links to a file that did not come across are as they were"
 							: undefined;
