@@ -871,6 +871,47 @@ for (const [where, width, peek] of [
 		}
 	});
 
+for (const [where, width, peek] of [
+	["in a window of 900 pixels", 900, ""],
+	["in a window of 700 pixels", 700, ""],
+	["beside the side panel at 1281 pixels", 1281, "&peek=ROCK-1"],
+	["beside the side panel where it is narrowest", 1081, "&peek=ROCK-1"],
+] as const)
+	test(`Filter and Display are there ${where}, by their icons`, async ({
+		page,
+	}) => {
+		for (const name of ["Bugs", "Mine this week", "Before the release", "Four"])
+			saved({ name });
+		await page.setViewportSize({ width, height: 800 });
+		await open(page, `${BOARD}&view=view-3${peek}`);
+		const bar = await page.locator(".viewbar").boundingBox();
+		for (const name of ["Filter", "Display"]) {
+			const button = page.getByRole("button", { name, exact: true });
+			await expect(button).toBeInViewport({ ratio: 1 });
+			const box = await button.boundingBox();
+			expect(box?.width).toBeLessThan(40);
+			expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
+				(bar?.x ?? 0) + (bar?.width ?? 0),
+			);
+			// The tabs scroll, and these don't.
+			await expect(page.locator(".vtabs").getByRole("button")).toHaveCount(0);
+			await button.hover();
+			await expect(
+				page.locator("[data-slot=tooltip-content]", { hasText: name }),
+			).toBeVisible();
+			await page.mouse.move(0, 0);
+		}
+		// A filter can be set, and changed again.
+		await filterBy(page, "High");
+		await page.keyboard.press("Escape");
+		await shown(page, ["ROCK-3", "ROCK-4"]);
+		await filterBy(page, "High");
+		await page.keyboard.press("Escape");
+		await shown(page, ALL);
+		await displayBy(page, "Newest first");
+		expect(search(page).display).toEqual({ order: "newest" });
+	});
+
 test("a group of the list folds, with its number, until the page is loaded again", async ({
 	page,
 }) => {

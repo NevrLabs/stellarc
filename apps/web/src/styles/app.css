@@ -2208,8 +2208,10 @@
 	.viewbar {
 		container-type: inline-size;
 	}
-	@container (max-width: 560px) {
-		.viewbar > .filterbar {
+	/* Short on room, Filter and Display are their icons. */
+	@container (max-width: 640px) {
+		.filterbar > .fchip,
+		.filterbar .roomy {
 			display: none;
 		}
 	}

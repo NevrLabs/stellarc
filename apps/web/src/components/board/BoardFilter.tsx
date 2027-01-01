@@ -11,6 +11,7 @@ import { Confirm } from "@/components/board/TicketBody";
 import { FormDialog } from "@/components/board/TicketPicks";
 import { Avatar, PersonName } from "@/components/objects/Person";
 import { parseUrl, useGo, useTabId } from "@/components/shell/nav";
+import { Tip } from "@/components/shell/Tip";
 import { Button } from "@/components/ui/button";
 import {
 	Command,
@@ -192,14 +193,16 @@ export function FilterPick({
 }) {
 	return (
 		<Popover>
-			<PopoverTrigger
-				render={
-					<Button variant="ghost" size="sm">
-						<Ico n="filter" sm />
-						Filter
-					</Button>
-				}
-			/>
+			<Tip label="Filter" side="bottom">
+				<PopoverTrigger
+					render={
+						<Button variant="ghost" size="sm" aria-label="Filter">
+							<Ico n="filter" sm />
+							<span className="roomy">Filter</span>
+						</Button>
+					}
+				/>
+			</Tip>
 			<PopoverContent align="end" className="w-64" aria-label="Filter">
 				{/* The list has its own space around it. */}
 				<div className="-m-2">
@@ -277,10 +280,13 @@ export function DisplayPick({
 		<Menu
 			variant="quiet"
 			align="end"
+			label="Display"
 			trigger={
 				<>
 					<Ico n="sliders-horizontal" sm />
-					Display
+					<span className="roomy" aria-hidden>
+						Display
+					</span>
 				</>
 			}
 		>
