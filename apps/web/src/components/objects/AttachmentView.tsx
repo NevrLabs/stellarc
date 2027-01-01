@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Ico } from "@/components/ui/icon";
 import { type Attachment, leadsTo } from "@/lib/attachments";
 import { orgStore } from "@/state/org";
-import { checkSession } from "@/state/session";
+import { checkSession, whoNow } from "@/state/session";
 
 /** A picture of this organization, or a link. A picture from anywhere else is not
  * loaded: its server would learn who reads this, and when. */
@@ -29,9 +29,11 @@ export function AttachmentView({
 	if (own && kind === "picture" && !failed) {
 		// It may be there, and of a kind that only a download shows, like HEIC.
 		const ask = async () => {
+			const by = whoNow();
 			const answer = await fetch(own).catch(() => undefined);
 			void answer?.body?.cancel();
-			if (answer?.status === 401) await checkSession(false);
+			// About somebody who left, it says nothing new.
+			if (answer?.status === 401 && by === whoNow()) await checkSession(false);
 			setFailed(answer?.ok ? "no picture" : "gone");
 		};
 		const { width, height } = real ?? size ?? {};

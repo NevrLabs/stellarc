@@ -450,6 +450,39 @@ test("a picture of this organization shows, and one from elsewhere is not asked 
 	await expect(preview.locator("img")).toHaveCount(0);
 });
 
+test("a file whose name begins with a bracket is no reference", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With a draft",
+		description: `[[Draft] report.pdf](${here}/doc), [[Draft]](${here}/all) and [[ROCK-1]], [[nothing]]`,
+	});
+	await open(page);
+	await card(page, "ROCK-4").hover();
+	await card(page, "ROCK-5").hover();
+	await expect(page.getByTestId("hover-card").locator("p")).toHaveText(
+		"[Draft] report.pdf , [Draft] and ROCK-1, nothing",
+	);
+	await card(page, "ROCK-5").click();
+	const text = page.getByTestId("ticket").locator(".body-text");
+	await expect(text).toHaveText(
+		"[Draft] report.pdf, [Draft] and ROCK-1, nothing",
+	);
+	for (const [name, file] of [
+		["[Draft] report.pdf", "doc"],
+		["[Draft]", "all"],
+	])
+		await expect(text.getByRole("link", { name, exact: true })).toHaveAttribute(
+			"href",
+			`${here}/${file}`,
+		);
+	await expect(text.locator('[data-ref="ROCK-1"]')).toBeVisible();
+});
+
 test("where a foreign picture leads is seen in the narrow drawer, however long its name", async ({
 	page,
 }) => {
@@ -548,6 +581,40 @@ test("a picture that is refused for want of a sign-in asks who is signed in", as
 	);
 	await visit(401);
 	await expect(page.getByText("Your sign-in has ended")).toBeVisible();
+});
+
+test("a picture that is refused late says nothing of who has signed in since", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With a picture",
+		description: "![one](/orgs/acme/v1/files/one)",
+	});
+	// The picture is refused, and why that is stays open for a while.
+	const held = gate();
+	let asked = 0;
+	api.before = async ({ path }) => {
+		if (!path.startsWith("files/")) return undefined;
+		// For Ben it is only missing.
+		if (api.me === BEN) return 404;
+		if (++asked === 2) await held.opened;
+		return 401;
+	};
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	await expect.poll(() => asked).toBe(2);
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(page.getByText("one is not available")).toBeVisible();
+	const before = api.sessions;
+	const late = page.waitForResponse((r) => r.url().endsWith("/files/one"));
+	held.open();
+	expect((await late).status()).toBe(401);
+	await page.waitForTimeout(300);
+	expect(api.sessions).toBe(before);
 });
 
 test("editing a text with pictures changes nothing in it but what is typed", async ({

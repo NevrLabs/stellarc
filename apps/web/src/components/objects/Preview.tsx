@@ -153,7 +153,7 @@ export function RefLink({ id, text }: { id: string; text?: string }) {
 }
 
 const RICH = new RegExp(
-	`(\\[\\[[^\\]]+\\]\\]|\`[^\`]+\`|${ATTACHMENT.source})`,
+	`(${ATTACHMENT.source}|\\[\\[[^\\]]+\\]\\]|\`[^\`]+\`)`,
 );
 /** Text with `[[id]]` links, `code`, pictures and files. Plain has only their
  * names, for cards. */
@@ -164,7 +164,8 @@ export function RichText({ text, plain }: { text: string; plain?: boolean }) {
 		// What fits is at every second place.
 		if (i % 2 === 0) return part;
 		if (part.startsWith("`")) return <code key={key}>{part.slice(1, -1)}</code>;
-		if (!part.startsWith("[[")) {
+		// The name of a file may begin with a bracket as well.
+		if (!/^\[\[[^\]]+\]\]$/.test(part)) {
 			const of = attachmentIn(part);
 			if (plain) return ` ${of.name} `;
 			return <AttachmentView key={key} of={of} text={part} />;
