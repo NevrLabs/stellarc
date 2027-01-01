@@ -1110,19 +1110,28 @@ async function importOrg(
 			UNION ALL SELECT 'activity', a.id, key || '-' || number || ' activity ' || a.id,
 					payload->>'content'
 				FROM activity a JOIN ticket t ON t.id = ticket_id WHERE a.org_id = ${org}
+					AND jsonb_typeof(payload->'content') = 'string'
+			-- What is no text there, only to name what it holds.
+			UNION ALL SELECT '', a.id, key || '-' || number || ' activity ' || a.id,
+					(payload->'content')::text
+				FROM activity a JOIN ticket t ON t.id = ticket_id WHERE a.org_id = ${org}
+					AND jsonb_typeof(payload->'content') <> 'string'
 		) texts WHERE body LIKE '%/api/asset/%' ORDER BY at DESC, ref`) {
-		const now = relinked(body, files?.addresses ?? [], (asset, ours) => {
+		const now = relinked(body, files?.addresses ?? [], (named, link) => {
+			const ours = link && at !== "";
+			// Where it is no link, an underscore behind it may belong to the text.
+			const asset = ours || known.has(named) ? named : named.replace(/_+$/, "");
 			const file = here.get(asset);
 			const what =
 				file && ours
 					? "links in texts lead to the file here now"
 					: file
-						? "links to a file that came across are as they were: they have an address that is not this Kaneo's (--kaneo-url)"
+						? "look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code"
 						: ours || known.has(asset)
 							? "links to a file that did not come across are as they were"
 							: undefined;
 			if (what) note(fileLine, what, `${ref} (${asset})`);
-			return file;
+			return ours ? file : undefined;
 		});
 		if (now === body) continue;
 		if (at === "activity")

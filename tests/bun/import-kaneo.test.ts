@@ -1484,6 +1484,11 @@ const PICTURE = Buffer.from(
 	"474946383961400020000000002c00000000400020000002024401003b",
 	"hex",
 ).toString("latin1");
+/** What activities of `ka` have for a content, and it is no text. */
+const KEPT = {
+	"a-e1": { url: "/api/asset/a-shot", n: [1, null] },
+	"a-e4": ["/api/asset/a-shot", "x"],
+};
 /** Ten files of `ka` and one of `kb`, with texts that link to them, and a directory
  * that holds what the storage would. */
 async function withFiles(source: Sql) {
@@ -1537,6 +1542,8 @@ async function withFiles(source: Sql) {
 	await source`UPDATE task SET description = ${`![](${at}/b-shot)`} WHERE id = 'b1-1'`;
 	await source`UPDATE activity SET content = ${`[file](${at}/a-doc)`} WHERE id = 'a-c1'`;
 	await source`UPDATE activity SET content = ${`was ${at}/a-shot`} WHERE id = 'a-e2'`;
+	for (const [id, content] of Object.entries(KEPT))
+		await source`UPDATE activity SET event_data = ${source.json({ content })} WHERE id = ${id}`;
 	await source`UPDATE board SET description = ${`${at}/a-shot`} WHERE id = 'a1'`;
 	await source`UPDATE milestone SET description = ${`${at}/a-shot`} WHERE id = 'a-m1'`;
 	await source`UPDATE project SET description = ${`${at}/a-shot`} WHERE id = 'a-p1'`;
@@ -1678,9 +1685,18 @@ test("files come across with their tickets, links lead to them, and what stays i
 				"ENG-1 (a-gone)",
 				"ENG-1 (b-shot)",
 			],
-			"links to a file that came across are as they were: they have an address that is not this Kaneo's (--kaneo-url)":
-				["ENG-1 (a-shot)"],
+			"look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code":
+				[
+					"ENG-1 (a-shot)",
+					"ENG-1 activity a-e1 (a-shot)",
+					"ENG-2 activity a-e4 (a-shot)",
+				],
 		});
+		// An object or a list is not made a text.
+		for (const [id, content] of Object.entries(KEPT)) {
+			const [row] = await target`SELECT payload FROM activity WHERE id = ${id}`;
+			expect(row.payload).toEqual({ content });
+		}
 		expect(printed(report)).toMatch(/asset -> file +10 +2 +8\n/);
 
 		// Who may read tickets gets it, by the address in the text.

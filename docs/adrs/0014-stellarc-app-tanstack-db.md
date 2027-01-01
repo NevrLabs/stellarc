@@ -47,7 +47,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    - **A run is all or nothing**: one transaction for all orgs of the run. If one of
      them may not be replaced, or fails, nothing is written. `--org` imports one alone.
    - **Idempotent: replaced until somebody works in the org.** A later run takes out
-     what the earlier one brought and imports afresh. Once an org has an event of the
+     what the earlier one brought and imports afresh, files included: a later run
+     without `--files` takes away those that an earlier one brought. Once an org has an event of the
      tracker's API it is refused, with the date of the first one; there is no
      merging. It is refused as well if it has a row that no import brought
      (`import_source` holds the Kaneo row's id, of a label its name), or if
@@ -76,14 +77,23 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      of more than 10 MB or of another size than Kaneo says is left out and named, as
      are those of repositories, of tickets that did not come across, and of a ticket
      that moved from a hidden board and left its files there. Without `--files` all of
-     them are. The dry run looks at the files too.
-   - **Links to those files lead here**, wherever they are in a text: to
-     `/orgs/:org/v1/files/:file`, without a server's name. In Kaneo they are
-     `/api/asset/<id>`, short or with its full address in front, in Markdown and in the
-     attributes of `<img>` and `<kaneo-attachment>`. `--kaneo-url` says which address is
-     this Kaneo's, and may be given again for an older one. A link to any other server,
-     or to a file that did not come across, stays as it is. The report names the second
-     kind, and every link to a file of this Kaneo's under an address that was not given.
+     them are. The dry run looks at the files too. After a ticket moved to another
+     org, a run for the old one alone does not name that ticket's files.
+   - **In this order**: the map of people from Stellarc Auth, the API with its
+     migrations, the web app, then no more changes in Kaneo and the files fetched one
+     last time, a dry run, the import, a look at what came, and only then let people
+     in. Kaneo stays on until somebody has read the list of links that were left.
+   - **Links to those files lead here**: to `/orgs/:org/v1/files/:file`, without a
+     server's name. In Kaneo they are `/api/asset/<id>`, short or with its full address
+     in front. An address is changed only where a link can be: as the destination of a
+     Markdown link or picture, in `<...>`, in `src`, `href`, `url` or `data-url` of an
+     HTML tag, and bare in running text. Bun's Markdown parser says where that is, so
+     code, the text of another link, an `alt` or a comment stay as they are, and nothing
+     but the address changes. `--kaneo-url` says which address is this Kaneo's, and may
+     be given again for an older one. A link to any other server, or to a file that did
+     not come across, stays as it is. The report names the second kind, and every other
+     place with the address of one of these files that was left, for a person to look at.
+     An activity whose content is no text stays as it is, and is named too.
    - **A picture's size is in its link**, as `/orgs/:org/v1/files/:file#640x480`, so that
      a text has the right place for it before it is loaded. A browser never sends that
      part, so the route knows nothing of it. The import reads it from the first bytes
