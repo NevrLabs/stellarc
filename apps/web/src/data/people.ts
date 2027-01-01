@@ -46,6 +46,8 @@ export function openPeople(author: Author, sample: boolean) {
 	const shown = new Map<string, number>();
 	let asking = false;
 
+	/** ponytail: of two questions at once, the older answer may come last and
+	 * count until the next refresh. Number the questions if that ever matters. */
 	const learn = (ids: string[], found: readonly Person[]) => {
 		const now = Date.now();
 		for (const id of ids) answered.set(id, now);

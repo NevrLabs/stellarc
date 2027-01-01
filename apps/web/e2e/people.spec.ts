@@ -138,6 +138,7 @@ for (const [what, status] of [
 	["a 503", 503],
 	["a 429", 429],
 	["no connection", 0],
+	["a 401 to who is still signed in", 401],
 ] as const)
 	test(`after ${what} it asks again, a little later`, async ({ page }) => {
 		assign("ben");
@@ -152,6 +153,8 @@ for (const [what, status] of [
 		expect(at).toHaveLength(3);
 		expect(at[1] - at[0]).toBeGreaterThan(1400);
 		expect(at[2] - at[1]).toBeGreaterThan(2900);
+		// Once to begin with, and after each 401.
+		expect(api.sessions).toBe(status === 401 ? 3 : 1);
 		await expect(page.getByTestId("notice")).toHaveCount(0);
 	});
 
@@ -180,6 +183,21 @@ test("more than 100 people are asked for one hundred after the other", async ({
 	expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 100, 50]);
 	expect(new Set(api.named.flatMap(({ ids }) => ids)).size).toBe(250);
 	expect(most).toBe(1);
+});
+
+test("whoever turns out to be signed out asks for no more names", async ({
+	page,
+}) => {
+	assign("ben");
+	api.beforeNames = () => {
+		api.me = null;
+		return 401;
+	};
+	await open(page);
+	await expect(page.getByText("You're signed out")).toBeVisible();
+	// A second try would be within 2.5 seconds.
+	await page.waitForTimeout(3000);
+	expect(api.named).toHaveLength(1);
 });
 
 for (const status of [400, 403])

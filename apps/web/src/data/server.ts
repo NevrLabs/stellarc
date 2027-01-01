@@ -81,7 +81,9 @@ const refusal = (error: unknown) => {
 			(READABLE.includes(tag) && message
 				? `${message}.`
 				: "The server can't be reached or has a problem."),
-		UNSURE.includes(tag) && (!response || BUSY.includes(response.status)),
+		// Who was signed out is refused by `ask` itself the next time, for good.
+		tag === "Unauthenticated" ||
+			(UNSURE.includes(tag) && (!response || BUSY.includes(response.status))),
 	);
 };
 
