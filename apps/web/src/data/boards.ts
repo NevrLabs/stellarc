@@ -35,6 +35,7 @@ import type {
 	Status,
 	Ticket,
 } from "@/fixtures/data";
+import type { Display, Filters } from "@/lib/board-filter";
 import { ago } from "@/lib/format";
 import type * as Api from "../../../../packages/contracts/src/tracker";
 
@@ -134,6 +135,37 @@ const toComment = (c: typeof Api.Comment.Type): Comment => ({
 	edited: c.updatedAt.getTime() !== c.createdAt.getTime(),
 });
 
+/** A view of a board that somebody saved, for everybody. */
+export interface SavedView {
+	id: string;
+	boardId: string;
+	label: string;
+	/** One of VIEW_KINDS, or what a later version saved. */
+	kind: string;
+	filter: Filters;
+	display: Display;
+	at: Date;
+}
+const toView = (v: typeof Api.View.Type): SavedView => ({
+	id: v.id,
+	boardId: v.boardId,
+	label: v.name,
+	kind: v.kind,
+	filter: Object.fromEntries(v.filters.map((f) => [f.field, [...f.values]])),
+	display: v.display,
+	at: v.createdAt,
+});
+/** As the contract has them. Before they are sent, it refuses what it doesn't
+ * know, so the types don't have to. */
+const fromView = ({ filter, display }: Pick<SavedView, "filter" | "display">) =>
+	({
+		filters: Object.entries(filter).map(([field, values]) => ({
+			field,
+			values,
+		})),
+		display,
+	}) as object;
+
 /** The order of the tickets in one status, as the server has it. */
 export const byPlace = (a: Ticket, b: Ticket) =>
 	a.position - b.position || (a.id < b.id ? -1 : 1);
@@ -199,6 +231,7 @@ export function openTracker(author: Author, sample = false) {
 	const statuses = table<Status>(sample ? statusesCollection : undefined);
 	const tickets = table<Ticket>(sample ? ticketsCollection : undefined);
 	const labels = table<Label>(sample ? labelsCollection : undefined);
+	const views = table<SavedView>();
 	const people = openPeople(author, sample);
 
 	/* ponytail: reads every ticket of every board, so search, links and "My
@@ -207,9 +240,10 @@ export function openTracker(author: Author, sample = false) {
 	const { state, refresh, follow } = source(async () => {
 		// Beside it: the boards don't wait for names.
 		people.refresh();
-		const [found, tags] = await Promise.all([
+		const [found, tags, kept] = await Promise.all([
 			read((c) => c.boards.list({ params: { org } })),
 			read((c) => c.labels.list({ params: { org } })),
+			read((c) => c.views.list({ params: { org } })),
 		]);
 		const parts = await Promise.all(
 			found.boards
@@ -229,13 +263,15 @@ export function openTracker(author: Author, sample = false) {
 		return () => {
 			boards.replace(found.boards.map(toBoard(org)));
 			labels.replace(tags.labels.map(toLabel));
+			views.replace(kept.views.map(toView));
 			statuses.replace(parts.flatMap((p) => p.statuses.map(toStatus)));
 			tickets.replace(parts.flatMap((p) => p.tickets.map(toTicket)));
 		};
 	});
 	const deny = () => {
 		outdateReads();
-		for (const each of [boards, labels, statuses, tickets]) each.replace([]);
+		for (const each of [boards, labels, views, statuses, tickets])
+			each.replace([]);
 		state.setState(({ loaded }) => ({ loaded, failed: "denied" }));
 	};
 	/** Who may not read one thing may read none of it. */
@@ -345,6 +381,7 @@ export function openTracker(author: Author, sample = false) {
 		statuses: statuses.collection,
 		tickets: tickets.collection,
 		labels: labels.collection,
+		views: views.collection,
 		state: sample ? new Store<SourceState>({ loaded: true }) : state,
 		refresh,
 		follow: sample ? () => () => {} : follow,
@@ -546,6 +583,55 @@ export function openTracker(author: Author, sample = false) {
 				labels.put([toLabel(label)]);
 				return label.id;
 			}),
+
+		createView: (
+			board: string,
+			{ label, kind, ...shows }: Omit<SavedView, "id" | "boardId" | "at">,
+		) =>
+			inTurn(author, async (tell) => {
+				const { view } = await tell((c) =>
+					c.views.create({
+						params: { org, board },
+						payload: { ...fromView(shows), name: label, kind } as never,
+					}),
+				);
+				views.put([toView(view)]);
+				return view.id;
+			}),
+		/** What it shows. The address keeps that until the server took it. */
+		changeView: (id: string, shows: Pick<SavedView, "filter" | "display">) =>
+			inTurn(author, async (tell) => {
+				const { view } = await tell((c) =>
+					c.views.update({
+						params: { org, view: id },
+						payload: fromView(shows) as never,
+					}),
+				);
+				views.put([toView(view)]);
+			}),
+		renameView: (id: string, name: string, from: string) =>
+			rewrite(
+				() => ({ title: views.rows.get(id)?.label ?? from }),
+				{ title: name, body: "" },
+				{ title: from, body: "" },
+				async (tell) => {
+					const { view } = await tell((c) =>
+						c.views.update({ params: { org, view: id }, payload: { name } }),
+					);
+					views.put([toView(view)]);
+				},
+				"name",
+			),
+		deleteView: ({ id, label }: SavedView) =>
+			change(
+				author,
+				`The view "${label}" was not deleted`,
+				() => views.collection.delete(id),
+				async (tell) => {
+					await tell((c) => c.views.delete({ params: { org, view: id } }));
+					views.put([], [id]);
+				},
+			),
 
 		/** The comments of one ticket, read while it is open. They are the same
 		 * ones when it is opened again: a change that still waits is compared with

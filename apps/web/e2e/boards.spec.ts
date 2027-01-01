@@ -832,9 +832,9 @@ test("every page of the tickets is read", async ({ page }) => {
 	for (let n = 0; n < 230; n++)
 		api.ticket("acme", board, "rock-status-2", { title: `More ${n}` });
 	await open(page);
-	await expect
-		.poll(async () => (await keys(page, "In progress")).length)
-		.toBe(230);
+	await expect(column(page, "In progress").locator(".col-h .n")).toHaveText(
+		"230",
+	);
 });
 
 test("every page of the comments is read", async ({ page }) => {

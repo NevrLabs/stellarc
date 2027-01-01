@@ -73,6 +73,51 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await expect(assignee).toContainText("Zoë Quinn");
 	await expect(ticket).toContainText("by Ann Archer");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
+
+	// A view with a filter, kept by the server, renamed and deleted.
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	await page.getByTestId("bview-list").click();
+	await page.getByRole("button", { name: "Filter", exact: true }).click();
+	await page.getByRole("option", { name: "To do" }).click();
+	await page.getByRole("option", { name: "Zoë Quinn" }).click();
+	await page.keyboard.press("Escape");
+	const rows = () =>
+		page
+			.locator(".lrow")
+			.evaluateAll((all) => all.map((row) => row.getAttribute("data-key")));
+	await expect.poll(rows).toEqual(["MOON-2"]);
+	await page.getByRole("button", { name: "View", exact: true }).click();
+	await page.getByRole("textbox", { name: "Name" }).fill("For Zoë");
+	await page.getByRole("button", { name: "Save view" }).click();
+	const tab = page.getByRole("tab", { name: "For Zoë" });
+	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await page.reload();
+	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await expect.poll(rows).toEqual(["MOON-2"]);
+	await page.getByRole("button", { name: "Remove filter: Assignee" }).click();
+	await expect.poll(rows).toEqual(["MOON-3", "MOON-2"]);
+	await page.getByRole("button", { name: "Save to view" }).click();
+	await expect(page.getByText("Not saved")).toHaveCount(0);
+	const act = async (name: string) => {
+		await page.getByRole("button", { name: "View actions" }).click();
+		await page.getByRole("menuitem", { name }).click();
+	};
+	await act("Rename");
+	await page.getByRole("textbox", { name: "Name" }).fill("To do next");
+	await page.getByRole("button", { name: "Rename", exact: true }).click();
+	const renamed = page.getByRole("tab", { name: "To do next" });
+	await expect(renamed).toBeVisible();
+	await page.reload();
+	await expect(renamed).toBeVisible();
+	await expect.poll(rows).toEqual(["MOON-3", "MOON-2"]);
+	await act("Delete");
+	await page.getByRole("button", { name: "Delete", exact: true }).click();
+	await expect(renamed).toHaveCount(0);
+	await page.reload();
+	await expect(page.getByTestId("bview-board")).toBeVisible();
+	await expect(renamed).toHaveCount(0);
+	await expect(page.getByTestId("notice")).toHaveCount(0);
 });
 
 test("a picture and a file of a ticket come from the real API, with the cookie", async ({

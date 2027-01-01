@@ -13,6 +13,7 @@ interface Org {
 	tickets: Row[];
 	labels: Row[];
 	comments: Row[];
+	views: Row[];
 }
 /** Somebody in an organization, as the server answers. */
 export interface Someone {
@@ -99,6 +100,7 @@ export class StandIn {
 			tickets: [],
 			labels: [],
 			comments: [],
+			views: [],
 		};
 		const at = this.orgs[org];
 		const board = {
@@ -293,6 +295,23 @@ export class StandIn {
 				at.labels.push(made);
 				return { txid: 1, label: made };
 			}
+			case "GET views":
+				return { views: at.views };
+			case "POST boards views": {
+				const view = {
+					id: `view-${++this.ids}`,
+					boardId: id,
+					...body,
+					...made,
+				};
+				at.views.push(view as unknown as Row);
+				return { txid: 1, view };
+			}
+			case "PATCH views":
+				return { txid: 1, view: Object.assign(row(at.views), body) };
+			case "DELETE views":
+				at.views = at.views.filter((v) => v.id !== id);
+				return { txid: 1, id };
 			case "GET tickets comments": {
 				const { rows, next } = page(
 					at.comments.filter((c) => c.ticketId === id),

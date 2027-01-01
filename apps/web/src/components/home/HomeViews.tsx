@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { NewTicket } from "@/components/board/BoardForms";
-import { byDue, ListGroup } from "@/components/board/BoardWorkspace";
+import { ListGroup } from "@/components/board/BoardWorkspace";
 import { RefLink } from "@/components/objects/Preview";
 import { Message } from "@/components/shell/Gate";
 import { useOpen } from "@/components/shell/nav";
@@ -14,6 +14,7 @@ import {
 	useSidebarItem,
 	useTickets,
 } from "@/data/queries";
+import { byDue } from "@/lib/board-filter";
 import { SAMPLE } from "@/lib/sample";
 
 const INBOX_FILTERS = ["All", "Agents", "People"] as const;

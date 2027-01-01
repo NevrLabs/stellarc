@@ -25,6 +25,7 @@ const TRIGGER_CLASS = {
 	pick: "pick",
 	icon: "ib",
 	button: buttonVariants(),
+	quiet: buttonVariants({ variant: "ghost", size: "sm" }),
 } as const;
 
 export function Menu({

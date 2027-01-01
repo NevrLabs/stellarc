@@ -2006,6 +2006,31 @@
 	.work.board-work {
 		grid-template-rows: 46px 44px minmax(0, 1fr);
 	}
+	.work.board-work:has(> .filters) {
+		grid-template-rows: 46px 44px auto minmax(0, 1fr);
+	}
+	.filters {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		padding: 7px 12px 7px 16px;
+		border-bottom: 1px solid var(--line);
+		min-width: 0;
+	}
+	.filters .fchip {
+		min-width: 0;
+	}
+	.fchip .t {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.undrawn {
+		flex: none;
+		height: var(--h);
+	}
 	.viewbar {
 		display: flex;
 		align-items: center;
@@ -2110,7 +2135,13 @@
 		align-items: center;
 		gap: 2px;
 		min-width: 0;
+		overflow: auto hidden;
+		scrollbar-width: none;
+	}
+	.vtab > span {
+		max-width: 120px;
 		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.vtab {
 		display: inline-flex;
