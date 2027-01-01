@@ -19,7 +19,14 @@ export type Source = {
 
 /** From what the operator gives: a directory, and each address that this Kaneo
  * has or had. With or without `/api`, as Kaneo itself takes its own. */
-export async function sourceOf(dir: string, urls: string[]): Promise<Source> {
+export async function sourceOf(
+	dir: string,
+	urls: string[],
+	version = Bun.version,
+): Promise<Source> {
+	// The Markdown parser of 1.4.0 takes some texts for links that are none.
+	if (!Bun.semver.satisfies(version, ">=1.4.4"))
+		throw new Error(`--files needs Bun 1.4.4 or later, and this is ${version}`);
 	const addresses = urls.map((value) => {
 		const url = URL.canParse(value) ? new URL(value) : undefined;
 		if (
