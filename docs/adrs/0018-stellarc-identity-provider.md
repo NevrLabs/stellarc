@@ -287,13 +287,15 @@ of Better Auth routes: OIDC and OAuth authorization-server metadata, JWKS,
 Better Auth, sign-up, its own sign-in route and sign-out included, is 404. On
 every route the request URL's origin must equal the configured origin. `/v1`
 bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. The token and sign-in forms are capped at 16 KiB
-and read in 5 s. At most 32 requests of Apps that have proven who they are may
-be in flight, 24 of them one client's; 8 of browsers with a session cookie signed
+and read in 5 s. At most 44 requests of Apps that have proven who they are may
+be in flight, 32 of them one client's; 12 more that ask for names, 8 of them one client's;
+8 of browsers with a session cookie signed
 here, 4 of them one session's; and 24 of everyone else. Signed-in browsers beyond
 their share take one of those 24, of which management gets at most 16; nobody else gets a place outside their own share. So
 strangers cannot stop the Gateway or the server asking, or a signed-in person getting
 the next token, and management leaves places for signing in. At most two transactions of management
 run at once, on half of the issuer's connections at most; the others wait up to 2 s for a turn, then get 429.
+Names have one such turn of their own, so one of the four connections is always left that neither can hold.
 The published documents take no place: all who ask at once share one read.
 
 The browser guards are route-specific. The `/v1` session routes and
@@ -404,10 +406,15 @@ separates them from a stalled issuer; it is not reserved HTTP capacity.
 **The breaker** counts one verdict per issuer wait. Three failures open it for
 5 s; then one request probes. A resolved decision resets the count: a grant,
 or the user's own refusal, and also a grant that arrives already expired and
-is treated as a refusal that is not cached. A JWKS reply does not. The breaker
+is treated as a refusal that is not cached. A JWKS reply does not, and a failed
+JWKS fetch is one failure, if a decision waited for it. The breaker
 refuses new issuer waits only: a call is served while it is open if its
 verification needs no key fetch and its answer is already cached or a decision
-for its key is already in flight, and such a call starts no wait.
+for its key is already in flight, and such a call starts no wait. Questions for
+names have places of their own and count for nothing here, but for an answer from
+another installation, which counts whoever asked. After an outage they may
+stay away until the next decision that isn't kept, a minute at most
+([ADR 0021](0021-browser-sign-in.md) §5).
 
 **Rechecks.** Every authorization after the admission asks the live decision
 again, outside the admission lock and within the bounds above:

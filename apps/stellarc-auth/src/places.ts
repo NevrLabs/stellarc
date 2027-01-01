@@ -5,7 +5,10 @@
  * connections; measure that before raising them. */
 const SHARES = {
 	/** A client that has proven who it is. */
-	app: { all: 32, one: 24 },
+	app: { all: 44, one: 32 },
+	/** The same client asking for names: apart, so that they take no decision's
+	 * place. For two servers at once, as the 32 above. */
+	names: { all: 12, one: 8 },
 	/** A browser with a session cookie this issuer signed. */
 	person: { all: 8, one: 4 },
 	/** `one` is all requests for people's routes together: the last 8 are for who

@@ -243,10 +243,14 @@ await check(async () => {
 		const [first] = fill(16, ...strangers);
 		assert.equal(take(...strangers), undefined, "24 of strangers alone");
 		assert.equal(take(...managers), undefined, "and then nobody else");
-		const [one] = fill(24, "app", "one");
-		assert.equal(take("app", "one"), undefined, "a 25th of one client");
-		const [two] = fill(8, "app", "two");
-		assert.equal(take("app", "two"), undefined, "a 33rd of all Apps");
+		const [one] = fill(32, "app", "one");
+		assert.equal(take("app", "one"), undefined, "a 33rd of one client");
+		const [two] = fill(12, "app", "two");
+		assert.equal(take("app", "two"), undefined, "a 45th of all Apps");
+		const [asked] = fill(8, "names", "one");
+		assert.equal(take("names", "one"), undefined, "its 9th for names");
+		const [others] = fill(4, "names", "two");
+		assert.equal(take("names", "two"), undefined, "a 13th for names");
 		const [ann] = fill(4, "person", "one");
 		assert.equal(take("person", "one"), undefined, "a 5th of one person");
 		const [bob] = fill(4, "person", "two");
@@ -255,10 +259,20 @@ await check(async () => {
 			strangers,
 			["app", "one"],
 			["app", "two"],
+			["names", "one"],
+			["names", "two"],
 			["person", "one"],
 			["person", "two"],
 		];
-		for (const [i, release] of [first, one, two, ann, bob].entries()) {
+		for (const [i, release] of [
+			first,
+			one,
+			two,
+			asked,
+			others,
+			ann,
+			bob,
+		].entries()) {
 			release();
 			release();
 			for (const other of everyone)
@@ -569,7 +583,13 @@ await check(async () => {
 	);
 
 	await scenario("one-client-at-its-limit-leaves-room-for-others", async () => {
-		const busy = many(24, () => stall(TOKEN, asGateway));
+		const kernelToken = await machine(kernel);
+		const names = (bearer: string) => () =>
+			stall("/v1/decisions/principals", {
+				authorization: `Bearer ${bearer}`,
+				"content-type": "application/json",
+			});
+		const busy = many(32, () => stall(TOKEN, asGateway));
 		try {
 			assert.deepEqual(await answered(busy, 0), []);
 			for (const refused of [
@@ -579,15 +599,28 @@ await check(async () => {
 				assert.equal(refused.headers.get("retry-after"), "1");
 				assert.equal(await why(refused, 429), "capacity");
 			}
+			// Names have places of their own, and the same client can use up those.
+			await exactly(8, names(gatewayToken), "one client's names");
+			busy.push(...many(8, names(gatewayToken)));
+			assert.deepEqual(await answered(busy, 0), []);
+			await exactly(4, names(kernelToken), "12 for all names");
 			await machine(kernel);
 			assert.equal(await stranger(), 400);
 			await exactly(
-				8,
+				12,
 				() => stall(TOKEN, { authorization: basic(kernel) }),
-				"32 for all Apps",
+				"44 for all Apps",
 			);
 		} finally {
 			await end(busy);
+		}
+		// The other way round.
+		const asked = many(8, names(gatewayToken));
+		try {
+			assert.deepEqual(await answered(asked, 0), []);
+			await expect(await decision(gatewayToken, aliceToken, "acme"), 200);
+		} finally {
+			await end(asked);
 		}
 	});
 
@@ -725,7 +758,7 @@ await check(async () => {
 			try {
 				for (const [who, headers, limit] of [
 					["browser", {}, 24],
-					["app", { authorization: `Bearer ${gatewayToken}` }, 24],
+					["app", { authorization: `Bearer ${gatewayToken}` }, 32],
 				] as [string, Named, number][]) {
 					const at = `/v1/ends/${who}`;
 					const slow = (signal?: AbortSignal) =>

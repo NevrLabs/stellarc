@@ -655,7 +655,7 @@ export async function stellarcAuthApp(
 			// asked for, not by the cookie: one of a session that has ended must
 			// still find the sign-in page.
 			const release = client
-				? take("app", client)
+				? take(found.route?.share ?? "app", client)
 				: (person && take("person", person)) ||
 					take(
 						"stranger",

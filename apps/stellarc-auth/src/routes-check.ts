@@ -147,6 +147,7 @@ const asked: Record<string, (held: Held) => unknown> = {
 	}),
 	"POST /v1/decisions/authorization": ({ token }) => ({ token, org: "acme" }),
 	"POST /v1/decisions/orgs": ({ session }) => ({ session }),
+	"POST /v1/decisions/principals": ({ session }) => ({ session, org: "acme" }),
 	"POST /v1/sessions": ({ token }) => ({ token }),
 };
 type Held = { token: string; session: string };
@@ -305,6 +306,16 @@ await check(async () => {
 		])
 			assert.ok(known.includes(name), `${name} is gone`);
 		assert.ok(people.length >= 12 && machines.length >= 5, "the walk is real");
+	});
+
+	// Another one there would take the places that names have.
+	await scenario("one-route-has-the-places-for-names", async () => {
+		assert.deepEqual(
+			routes
+				.filter(({ share }) => share)
+				.map((route) => [nameOf(route), route.caller, route.share]),
+			[["POST /v1/decisions/principals", "app", "names"]],
+		);
 	});
 
 	await scenario(

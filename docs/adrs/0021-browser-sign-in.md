@@ -12,7 +12,7 @@ sign out, and what has to be limited first.
 
 How this relates to earlier decisions:
 
-- **Amends ADR 0018** §8 (three new tables: app sessions, used token ids, settings), §10 (app sessions, three new routes, a
+- **Amends ADR 0018** §8 (three new tables: app sessions, used token ids, settings), §10 (app sessions, four new routes, a
   decision by session key, and lifetimes that are settings instead of fixed) and
   §12 (the boundaries below). Stellarc Auth's own
   cookie and browser checks get stricter (§3).
@@ -66,7 +66,7 @@ server stores nothing on disk.
 
 ### 2. Stellarc Auth answers for an app session
 
-These four routes need the App's machine token, take at most 64 KiB, and audit
+These five routes need the App's machine token, take at most 64 KiB, and audit
 a 401 or 403 like the other `/v1` routes: a repeat within a minute is counted in a
 later row, and a 401 for want of a place is not recorded (ADR 0018 §10). The session key must belong to the
 calling App.
@@ -80,6 +80,7 @@ to turn one into a whole sign-in.
 | `POST /v1/sessions` | Takes a user token, checked exactly as a decision checks it, expiry included. A token works here once. Returns a new session key, the person's id, when the session ends, and what signing out will end (§6). |
 | `POST /v1/decisions/authorization` | Takes `session` instead of `token`; both or neither is refused. Session, ban, membership and permissions are read in one snapshot, as today. `expires_at` is the session's end. |
 | `POST /v1/decisions/orgs` | Takes `session`. Returns the person's id, name and email, and the id and name of each org where they hold a permission in this App. The same snapshot and checks. |
+| `POST /v1/decisions/principals` | Takes `session` or `token`, and an org the person is in. Returns the id, name, picture and state of its members and agents: of the ids that are asked for, or of all, page by page. Any member may ask, whatever they may do. Never an address or a role. The same snapshot and checks. |
 | `POST /v1/sessions/end` | Takes `session`. Ends it (§4). |
 
 An app session is a row with the key's hash, the App's client, the session and the
@@ -102,8 +103,8 @@ within 63 seconds. "Within about a minute" below means this. All its calls to
 Stellarc Auth keep today's bounds: 3 seconds, 64 KiB, no redirects. `GET
 /auth/session` gives the page its person and orgs, and only takes the cookie.
 
-Outside apps must not learn a person's other orgs. ADR 0020 slice 4, which creates
-the first outside app, ships the refusal and its test.
+Outside apps must not learn a person's other orgs, nor who else is in one. ADR 0020
+slice 4, which creates the first outside app, ships both refusals and their tests.
 
 ### 3. When a cookie counts
 
@@ -204,6 +205,17 @@ keeps them out.
 - Waiting in the queue is not Stellarc Auth failing, and neither is a refused code,
   so they do not count towards the circuit breaker. While the breaker is open
   nothing is queued.
+- Names (`POST /v1/decisions/principals`) never stop a decision, so they share no places and
+  no turns with one: half as many places (4 here, 2 at the Gateway), a line of their own,
+  equally long, also while waiting for the keys, and 2 per person of their own. At
+  Stellarc Auth too they have places of their own, and one transaction at a time
+  ([ADR 0018][adr0018] §10). The keys, the App's token, the pinned installation and what
+  was refused are shared. They say nothing to the
+  breaker, neither that Stellarc Auth fails nor that it is back, and are not the one
+  request that tries again. Only an answer from another installation counts, whoever
+  asked. After an outage names may stay away until the next decision that isn't kept, a
+  minute at most while somebody uses the app.
+- A failed fetch of the keys is one failure, if a decision waited for it.
 - A flood of sign-ins by strangers can stop new sign-ins, not people already
   signed in: at Stellarc Auth too, where Apps and signed-in browsers have places of
   their own ([ADR 0018][adr0018] §10). Limits per address belong to the proxy in

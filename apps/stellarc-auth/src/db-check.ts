@@ -26,6 +26,7 @@ import {
 import {
 	LIMITS,
 	managed,
+	named,
 	openDatabase,
 	run,
 	SNAPSHOT,
@@ -692,6 +693,78 @@ await check(async () => {
 		},
 		20_000,
 	);
+
+	await scenario("nothing-managed-runs-on-a-restored-database", async () => {
+		const { sql, close } = await open();
+		let ran = 0;
+		const count = Effect.sync(() => ++ran);
+		const [{ sealed_table }] =
+			await owner`SELECT sealed_table FROM auth_instance`;
+		await owner`UPDATE auth_instance SET sealed_table = 0`;
+		try {
+			await assert.rejects(managed(sql, count), /was restored/);
+			assert.equal(ran, 0);
+		} finally {
+			await owner`UPDATE auth_instance SET sealed_table = ${sealed_table}`;
+		}
+		await managed(sql, count);
+		assert.equal(ran, 1);
+		await close();
+	});
+
+	await scenario("names-have-one-turn-and-not-the-managers", async () => {
+		const { sql, close } = await open();
+		let ran = 0;
+		const count = Effect.sync(() => ++ran);
+		/** Runs `work` while names have their turn. */
+		const whileNamed = async (work: () => Promise<void>) => {
+			const gate = Promise.withResolvers<void>();
+			const inside = Promise.withResolvers<void>();
+			const over = named(
+				sql,
+				Effect.promise(() => {
+					inside.resolve();
+					return gate.promise;
+				}),
+				SNAPSHOT,
+			);
+			try {
+				await Promise.race([inside.promise, over]);
+				await work();
+			} finally {
+				gate.resolve();
+				await over;
+			}
+		};
+		await whileNamed(async () => {
+			const since = Date.now();
+			const next = named(sql, count).catch((e) => e);
+			await Promise.all([managed(sql, count), managed(sql, count)]);
+			await transaction(sql, count);
+			assert.equal(ran, 3, "everything else goes on, and names wait");
+			// Too late for a turn: told so, and it never runs.
+			const late = await next;
+			assert.ok(late instanceof Refused);
+			assert.deepEqual(
+				[late.status, late.reason, late.detail],
+				[429, "capacity", { retry_after: 1 }],
+			);
+			between(Date.now() - since, 1_900, 2_800);
+		});
+		assert.equal(ran, 3);
+		await withoutTurns(() => named(sql, count));
+		assert.equal(ran, 4, "nor do they wait for managers");
+		// However one ends.
+		for (const [code, work, begin] of [
+			["22012", sql`SELECT 1/0`],
+			["25006", sql`UPDATE db_check SET n = 7 WHERE id = 1`, SNAPSHOT],
+			["42601", sql`SELECT 1`, "BEGIN nonsense"],
+		] as const)
+			assert.equal(await sqlState(() => named(sql, work, begin)), code);
+		await named(sql, count);
+		assert.equal(ran, 5);
+		await close();
+	});
 
 	await scenario("a-snapshot-is-one-moment-and-only-reads", async () => {
 		const { sql, close } = await open();
