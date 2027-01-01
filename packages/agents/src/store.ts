@@ -652,26 +652,10 @@ async function recordAttemptPushes(
 	row: Row,
 	pushes: ReadonlyArray<Push>,
 ) {
-	// Typed push items: the transcript and the org log agree, and the read
-	// surface joins on commit_sha.
-	const seen = new Set<string>();
-	let seq = await maxItemSeq(tx, taskId, attempt);
-	for (const p of pushes) {
-		const dedupe = `${p.commitSha}\n${p.ref}`;
-		if (seen.has(dedupe)) continue;
-		seen.add(dedupe);
-		seq += 1;
-		await tx`INSERT INTO agent_task_item(org,task_id,attempt,seq,kind,body,occurred_at)
-      VALUES (${n.org},${taskId},${attempt},${seq},'push',${tx.json({
-				commitSha: p.commitSha,
-				ref: p.ref,
-				remote: redactRemoteUrl(p.remote),
-				pushedAt: p.pushedAt,
-			} as never)},${new Date(p.pushedAt)})
-      ON CONFLICT DO NOTHING`;
-	}
-	// Rows + events.
+	// Row, transcript line and event: the read surface joins on commit_sha. A push
+	// that has its row is known, from this report or an earlier one.
 	const events = [];
+	let seq = await maxItemSeq(tx, taskId, attempt);
 	for (const p of pushes) {
 		const remote = redactRemoteUrl(p.remote);
 		const res =
@@ -679,6 +663,14 @@ async function recordAttemptPushes(
       VALUES (${n.org},${taskId},${attempt},${p.commitSha},${p.ref},${remote},${new Date(p.pushedAt)})
       ON CONFLICT (task_id, attempt, commit_sha, ref) DO NOTHING`;
 		if (res.count === 0) continue;
+		seq += 1;
+		await tx`INSERT INTO agent_task_item(org,task_id,attempt,seq,kind,body,occurred_at)
+      VALUES (${n.org},${taskId},${attempt},${seq},'push',${tx.json({
+				commitSha: p.commitSha,
+				ref: p.ref,
+				remote,
+				pushedAt: p.pushedAt,
+			} as never)},${new Date(p.pushedAt)})`;
 		// D12 attribution chain: the agent principal acted, on behalf of the
 		// task creator; the node merely reports it (D14). The future GitHub
 		// linkage joins on commitSha.
@@ -1027,6 +1019,17 @@ export class AgentStore {
 		private readonly sql: Sql,
 		private readonly leaseMs = DEFAULT_LEASE_MS,
 	) {}
+
+	private readonly started = performance.now();
+	/** Whether a lease that is over may end. Leases also run out while no plane is
+	 * there to renew them, so one that has just started first gives every machine
+	 * time to come back. Two leases, because nothing renews the wait for a cancelled
+	 * attempt: its report itself must arrive, and a try that hung as the last plane
+	 * went away is given up only after a lease, and the next follows a pause. Each
+	 * plane counts for itself: beside another it only waits longer. */
+	private settled() {
+		return performance.now() - this.started >= 2 * this.leaseMs;
+	}
 
 	// ── nodes ────────────────────────────────────────────────────────────────
 	createNode(org: string, actor: string, name: string) {
@@ -1584,7 +1587,7 @@ export class AgentStore {
 			// heartbeats; a node that went dark mid-park loses the held session,
 			// so expiry requeues (fresh attempt) like any platform fault.
 			const expired =
-				await tx`SELECT * FROM agent_task WHERE status IN ('claimed','running','needs_permission') AND lease_until < now() FOR UPDATE SKIP LOCKED`;
+				await tx`SELECT * FROM agent_task WHERE status IN ('claimed','running','needs_permission') AND lease_until < now() AND ${this.settled()}::boolean FOR UPDATE SKIP LOCKED`;
 			for (const r of expired)
 				await releaseTask(
 					tx,
@@ -1611,7 +1614,7 @@ export class AgentStore {
 				const [row] =
 					await tx`SELECT t.* FROM agent_task t JOIN agent a ON a.id=t.agent_id
         WHERE t.status='queued' AND a.node_id=${n.id} AND a.archived_at IS NULL
-        AND (t.stopping_until IS NULL OR t.stopping_until < now())
+        AND (t.stopping_until IS NULL OR (t.stopping_until < now() AND ${this.settled()}::boolean))
         ORDER BY t.created_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
 				if (!row) return null;
 				const blocked = await exhaustedBudgets(tx, row.org, row.agent_id);
@@ -1686,7 +1689,7 @@ export class AgentStore {
 				// Attempt continuity (NEVR-415; codes widened NEVR-462): a
 				// retry whose failure code is in RESUMABLE_FAILURE_CODES
 				// carries the resume CHAIN's transcript — the dead attempt
-				// plus every earlier attempt its resumed_from markers link —
+				// plus every earlier attempt that it goes back to —
 				// so the new session continues instead of cold-starting, and
 				// a consecutive platform fault does not lose the chain's
 				// first attempts (rework defect 1). The gate reads the
@@ -1695,10 +1698,10 @@ export class AgentStore {
 				let resume: TaskResume | undefined;
 				if (resumingFrom !== null) {
 					// Walk the chain backwards from the dead attempt through
-					// each attempt's resumed_from marker, stopping at the
+					// each attempt's link to the one it resumed, stopping at the
 					// chain's fresh root — an attempt that never resumed.
 					// Attempts outside the chain (an agent_error retry, a
-					// fresh start after a completion) have no marker, so their
+					// fresh start after a completion) have no link, so their
 					// stale context never rides a replay, and is not even
 					// read: a revoked machine may have left a lot of it.
 					const chain: ResumeItem[] = [];
@@ -1721,16 +1724,26 @@ export class AgentStore {
 						);
 						linked.add(cursor);
 						chain.unshift(...attemptItems);
-						const marker = attemptItems.find((i) => i.kind === "resumed_from");
-						const prior = marker
-							? Number(
-									(
-										(marker.body ?? {}) as {
-											resumedFromAttempt?: unknown;
-										}
-									).resumedFromAttempt,
-								)
-							: Number.NaN;
+						const line = attemptItems.find((i) => i.kind === "resumed_from");
+						// The upload with that line may have failed. The event of the
+						// claim has the same link, but finding it reads the org's
+						// whole log. The node sends the line and the user's message
+						// in one upload: with that message here, no line is missing.
+						const [event] =
+							cursor === 1 ||
+							attemptItems.some(
+								(i) =>
+									i.kind === "message" &&
+									(i.body as { role?: unknown } | null)?.role === "user",
+							)
+								? []
+								: await tx`SELECT payload FROM event WHERE org=${row.org}
+									AND plugin_type=${`${PLUGIN}:task-resumed`}
+									AND payload->>'id'=${row.id} AND payload->>'attempt'=${`${cursor}`}`;
+						const link = (line?.body ?? event?.payload ?? {}) as {
+							resumedFromAttempt?: unknown;
+						};
+						const prior = Number(link.resumedFromAttempt);
 						cursor =
 							Number.isInteger(prior) && prior >= 1 && prior < cursor
 								? prior
@@ -2042,8 +2055,14 @@ export class AgentStore {
 	}
 
 	finish(n: NodeRow, id: string, input: Finish) {
+		/** Whether this attempt has a lease, or the plane waits for it to stop. Only
+		 * then its end and what it used count, so a second report adds nothing. Nor
+		 * does the first one of an attempt that had lost its lease before the task
+		 * was cancelled in the queue. */
+		let open = false;
 		return this.byNode(n, "finish", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);
+			open = Boolean(row.lease_until || row.stopping_until);
 			// Pushes are recorded even on a cancelled task: a push the harness
 			// already made is a durable fact regardless of how the run ended
 			// (NEVR-199), and the finish that reports it may be the last one
@@ -2064,9 +2083,7 @@ export class AgentStore {
 				payload: Record<string, unknown>;
 				actor?: string;
 			}> = [...pushEvents];
-			// So is what it used, but once: without a lease, and with nobody
-			// waiting for it to stop, this attempt has been reported already.
-			if (input.usage && (row.lease_until || row.stopping_until)) {
+			if (input.usage && open) {
 				const merged = await upsertUsage(
 					tx,
 					n.org,
@@ -2080,8 +2097,16 @@ export class AgentStore {
 				if (event) events.push(event);
 			}
 			// A person ended this attempt, and its machine says that it stopped:
-			// the next one may start.
-			if (row.status === "cancelled" || row.stopping_until) {
+			// the next one may start. A denial shows in failure_code, not in
+			// permission_decision: telling an older node of it has cleared that.
+			// Any other failed row, e.g. an exhausted platform.lease_expired, gets
+			// the 409 below (NEVR-212 defect 2).
+			if (
+				row.status === "cancelled" ||
+				row.stopping_until ||
+				(row.status === "failed" &&
+					row.failure_code === "agent_error.permission_denied")
+			) {
 				await appendEvents(tx, n.org, `node:${n.id}`, events);
 				// Unless the turn ended by itself, as it can also after the cancel.
 				if (
@@ -2092,17 +2117,6 @@ export class AgentStore {
 				await tx`UPDATE agent_task SET stopping_until=NULL WHERE id=${id}`;
 				return task(row);
 			}
-			// A deny already failed the task; the node's late finish report for
-			// the held session is a no-op (the decision is the outcome). Narrow
-			// to deny (NEVR-212 defect 2): any OTHER failed row — e.g. an
-			// attempt-exhausted platform.lease_expired — keeps its legacy 409.
-			// Match on failure_code, not permission_decision: telling an older
-			// node of the deny has already cleared permission_decision.
-			if (
-				row.status === "failed" &&
-				row.failure_code === "agent_error.permission_denied"
-			)
-				return task(row);
 			if (
 				row.status !== "running" &&
 				row.status !== "claimed" &&
@@ -2142,10 +2156,12 @@ export class AgentStore {
 			return task(u);
 		}).pipe(
 			Effect.tap((t) =>
-				Metric.update(
-					Metric.withAttributes(tasksFinished, { status: t.status }),
-					1,
-				),
+				open
+					? Metric.update(
+							Metric.withAttributes(tasksFinished, { status: t.status }),
+							1,
+						)
+					: Effect.void,
 			),
 		);
 	}
