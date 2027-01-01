@@ -1790,7 +1790,8 @@
 	/* In a sentence a link needs its underline; beside a label it doesn't. */
 	:is(p, .msg, .txt) .ref,
 	.ref:hover,
-	.ref[aria-current] {
+	.ref[aria-current],
+	a.pic.none {
 		text-decoration: underline;
 		text-decoration-color: var(--line-strong);
 		text-underline-offset: 3px;
@@ -1923,6 +1924,34 @@
 	.body-text {
 		color: var(--dim);
 		line-height: 1.65;
+	}
+	/* A picture in a text. Its place is there before it is, and stays if it
+	 * doesn't come, so that nothing moves. */
+	.pic {
+		display: block;
+		aspect-ratio: 16 / 10;
+		max-height: 360px;
+		margin: 6px 0;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--raised);
+		overflow: hidden;
+	}
+	.pic > img {
+		width: 100%;
+		height: 100%;
+		object-fit: scale-down;
+	}
+	.pic.none {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		padding: 0 12px;
+		color: var(--faint);
+	}
+	a.pic.none {
+		color: var(--fg);
 	}
 	.linked {
 		display: flex;

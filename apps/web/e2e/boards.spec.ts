@@ -360,6 +360,97 @@ test("HTML that others wrote stays text", async ({ page }) => {
 	expect(await page.evaluate(() => Reflect.get(window, "hit"))).toBeUndefined();
 });
 
+/** One pixel. */
+const PIXEL = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	"base64",
+);
+
+test("a picture of this organization shows, and one from elsewhere is not asked for", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: `Look:\n![the tank](${here}/tank)\n![](https://evil.example/spy.png "a spy")\n\n![theirs](/orgs/globex/v1/files/rain) and\n<kaneo-attachment url="${here}/plan" filename="plan.pdf" mime-type="application/pdf" size="12 />`,
+	});
+	api.orgs.acme.comments.push({
+		id: "comment-1",
+		ticketId: t.id,
+		body: `![a hole](${here}/gone)![never came](/api/asset/abc)\nIs it there?`,
+		createdBy: "somebody",
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	});
+	const asked: string[] = [];
+	page.on("request", (r) => asked.push(r.url()));
+	const slow = gate();
+	await page.route("**/v1/files/**", async (route) => {
+		await slow.opened;
+		return route.request().url().endsWith("/tank")
+			? route.fulfill({ contentType: "image/png", body: PIXEL })
+			: route.fulfill({ status: 404, json: { _tag: "NotFound" } });
+	});
+	await open(page);
+	await card(page, "ROCK-5").click();
+	const ticket = page.getByTestId("ticket");
+	const image = ticket.getByRole("img", { name: "the tank" });
+	await expect(image).toBeAttached();
+	// Everything has its place before any picture is there, and keeps it.
+	const places = () =>
+		ticket
+			.locator("*")
+			.evaluateAll((all) =>
+				all
+					.filter((e) => !e.closest(".pic > *"))
+					.map((e) => JSON.stringify(e.getBoundingClientRect())),
+			);
+	const before = await places();
+	slow.open();
+	await expect
+		.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth))
+		.toBe(1);
+	const comment = page.getByTestId("comment");
+	await expect(comment.getByText("a hole is not available")).toBeVisible();
+	expect(await places()).toEqual(before);
+	await expect(comment.getByText("never came is not available")).toBeVisible();
+
+	// The address of one is a link: nothing was asked of its server.
+	await expect(
+		ticket.getByRole("link", { name: "a spy (evil.example)" }),
+	).toHaveAttribute("href", "https://evil.example/spy.png");
+	// A link keeps the line ends around it, which a picture has no use for.
+	expect(await ticket.locator("p").first().textContent()).toBe(
+		"Look:a spy (evil.example)\n\n![theirs](/orgs/globex/v1/files/rain) and\nplan.pdf",
+	);
+	expect(await comment.textContent()).toContain("not available\nIs it there?");
+	expect(asked.filter((url) => /evil|globex/.test(url))).toEqual([]);
+	expect(asked.filter((url) => url.endsWith("/plan"))).toEqual([]);
+	const file = ticket.getByRole("link", { name: "plan.pdf" });
+	await expect(file).toHaveAttribute("href", `${here}/plan`);
+	for (const link of await ticket.locator('a[target="_blank"]').all())
+		await expect(link).toHaveAttribute("rel", "noreferrer");
+	await expect(ticket).not.toContainText("kaneo-attachment");
+
+	const { violations } = await new AxeBuilder({ page })
+		.include('[data-testid="ticket"]')
+		.analyze();
+	expect(violations.map((v) => v.id)).toEqual([]);
+
+	// A card has the names only.
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	await card(page, "ROCK-4").hover();
+	await card(page, "ROCK-5").hover();
+	const preview = page.getByTestId("hover-card");
+	await expect(preview).toContainText("Look: the tank a spy");
+	await expect(preview).toContainText("plan.pdf");
+	await expect(preview.locator("img")).toHaveCount(0);
+});
+
 for (const names of [
 	["Idea", "Doing it", "Ω"],
 	["Constructor", "toString", "__proto__", "hasOwnProperty"],

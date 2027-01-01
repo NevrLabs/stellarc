@@ -7,6 +7,7 @@ import {
 	useRef,
 } from "react";
 import { TicketBody } from "@/components/board/TicketBody";
+import { AttachmentView } from "@/components/objects/AttachmentView";
 import { CopyButton } from "@/components/shell/CopyButton";
 import { parseUrl, urlOf, useGo, useOpen } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
@@ -18,6 +19,7 @@ import {
 import { Ico } from "@/components/ui/icon";
 import { type Entity, useEntities } from "@/data/entities";
 import { useSidebarItem, useTickets } from "@/data/queries";
+import { ATTACHMENT, attachmentIn } from "@/lib/attachments";
 import { SAMPLE } from "@/lib/sample";
 
 /*
@@ -150,13 +152,23 @@ export function RefLink({ id, text }: { id: string; text?: string }) {
 	);
 }
 
-/** Text with `[[id]]` links and `code`. Plain drops the links, for cards. */
+const RICH = new RegExp(
+	`(\\[\\[[^\\]]+\\]\\]|\`[^\`]+\`|${ATTACHMENT.source})`,
+);
+/** Text with `[[id]]` links, `code`, pictures and files. Plain has only their
+ * names, for cards. */
 export function RichText({ text, plain }: { text: string; plain?: boolean }) {
 	const entities = useEntities();
-	return text.split(/(\[\[[^\]]+\]\]|`[^`]+`)/).map((part, i) => {
+	return text.split(RICH).map((part, i) => {
 		const key = `${i}${part}`;
+		// What fits is at every second place.
+		if (i % 2 === 0) return part;
 		if (part.startsWith("`")) return <code key={key}>{part.slice(1, -1)}</code>;
-		if (!part.startsWith("[[")) return part;
+		if (!part.startsWith("[[")) {
+			const of = attachmentIn(part);
+			if (plain) return ` ${of.name} `;
+			return <AttachmentView key={key} of={of} text={part} />;
+		}
 		const id = part.slice(2, -2);
 		if (!plain) return <RefLink key={key} id={id} />;
 		return entities.get(id)?.short ?? entities.get(id)?.label ?? id;
