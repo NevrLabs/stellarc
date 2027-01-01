@@ -20,6 +20,7 @@ import {
 	kernelIssuer,
 } from "../../packages/domain/src/authz";
 import { ShapeEngine } from "../../packages/sync/src/index";
+import { TelemetryTest } from "../../packages/telemetry/src/index";
 import { disposablePostgres } from "../helpers/postgres";
 
 /**
@@ -39,12 +40,45 @@ const PEOPLE: Record<string, Record<string, string[]>> = {
 	rea: { acme: ["tickets:read"] },
 	sam: { acme: ["shape:read"] },
 	bob: { globex: BOTH },
+	// A guest: in the org, and allowed nothing.
+	gus: { acme: [] },
 };
+/** Who else Stellarc Auth would name in acme, and how it does. */
+const NAMED = [
+	{ id: "agent:bot", name: "Bot", image: null, active: true },
+	{
+		id: "user:ann",
+		name: "Ann Archer",
+		image: "https://pictures.test/ann.png",
+		active: true,
+	},
+	{ id: "user:cy", name: "Cy Gone", image: null, active: false },
+];
+/** What Stellarc Auth was asked, and what it answers names with instead. */
+const asked: { path: string; body: Record<string, unknown> }[] = [];
+let trouble: Response | undefined;
+
+/** The server's handler, with this to ask about who sends a request. */
+const serve = (
+	sql: typeof db.sql,
+	{ authorize, principals }: typeof Authz.Service,
+	telemetry?: ReturnType<typeof TelemetryTest>["layer"],
+) =>
+	foundationHandler(
+		sql,
+		new ShapeEngine(db.sql),
+		authorize,
+		undefined,
+		telemetry,
+		undefined,
+		principals,
+	);
 
 let db: Awaited<ReturnType<typeof disposablePostgres>>;
 let web: ReturnType<typeof foundationHandler>;
 let browser: ReturnType<typeof browserSignIn>;
 let issuer: ReturnType<typeof kernelIssuer>;
+let authz: typeof Authz.Service;
 let bearer: (person: string) => Promise<string>;
 const cookies = new Map<string, string>();
 
@@ -87,7 +121,9 @@ beforeAll(async () => {
 			const code = new URLSearchParams(String(init?.body)).get("code");
 			return Response.json({ access_token: code ?? machine });
 		}
-		const { session, token, org } = JSON.parse(String(init?.body));
+		const body = JSON.parse(String(init?.body));
+		const { session, token, org } = body;
+		asked.push({ path, body });
 		const expires_at = Math.floor(Date.now() / 1000) + 600;
 		if (path === "/v1/sessions")
 			return Response.json({
@@ -101,6 +137,22 @@ beforeAll(async () => {
 			? session.replace(/0+$/, "")
 			: String(decodeJwt(token).sub);
 		const permissions = PEOPLE[subject]?.[org];
+		if (permissions && path === "/v1/decisions/principals") {
+			if (trouble) return trouble.clone();
+			const { ids, after } = body;
+			return Response.json({
+				subject,
+				org,
+				principals: NAMED.filter(({ id }) => !ids || ids.includes(id))
+					.filter(({ id }) => ids || after || id !== "user:cy")
+					.filter(({ id }) => !after || id === "user:cy")
+					// It sends neither. If it ever did, it would go no further.
+					.map((one) => ({ ...one, email: "a@b.test", role: "owner" })),
+				next: ids || after ? null : "page-2",
+				expires_at,
+				instance,
+			});
+		}
 		return permissions
 			? Response.json({
 					subject,
@@ -112,10 +164,10 @@ beforeAll(async () => {
 			: Response.json({ error: "not_a_member" }, { status: 403 });
 	});
 	browser = browserSignIn(ORIGIN, config, issuer);
-	const authz = Effect.runSync(
+	authz = Effect.runSync(
 		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
 	);
-	web = foundationHandler(db.sql, new ShapeEngine(db.sql), authz.authorize);
+	web = serve(db.sql, authz);
 
 	const open = async (path: string, cookie = "") => {
 		const response = await browser.handle(
@@ -248,6 +300,7 @@ const bodies = (ids: Ids): Record<string, unknown> => ({
 	"labels.update": { color: "#ffffff" },
 	"comments.create": { body: "Fresh" },
 	"comments.update": { body: "changed" },
+	"principals.list": { ids: ["ann"] },
 });
 /** Every endpoint of the contract, deletes last. */
 const ENDPOINTS = Object.entries(TrackerApi.groups)
@@ -255,6 +308,9 @@ const ENDPOINTS = Object.entries(TrackerApi.groups)
 		Object.entries(endpoints).map(([name, { method, path }]) => ({
 			name: `${group}.${name}`,
 			method: method as string,
+			/** Any member may, whatever they may do. */
+			open: group === "principals",
+			writes: method !== "GET" && group !== "principals",
 			path: path.replace("/orgs/", ""),
 			ids: [...path.matchAll(/:(\w+)/g)].map(([, id]) => id as keyof Ids),
 		})),
@@ -361,10 +417,9 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 test("who may read may not write, and who may do neither gets nothing", async () => {
 	const own = await seed("ann", "acme");
 	const before = await held("acme");
-	const closed = foundationHandler(
+	const closed = serve(
 		db.sql,
-		new ShapeEngine(db.sql),
-		Effect.runSync(Authz.pipe(Effect.provide(AuthzLive))).authorize,
+		Effect.runSync(Authz.pipe(Effect.provide(AuthzLive))),
 	);
 	try {
 		for (const endpoint of ENDPOINTS) {
@@ -380,10 +435,9 @@ test("who may read may not write, and who may do neither gets nothing", async ()
 					)
 				).status;
 			const what = endpoint.name;
-			expect(await ask("rea"), what).toBe(
-				endpoint.method === "GET" ? 200 : 403,
-			);
-			expect(await ask("sam"), what).toBe(403);
+			expect(await ask("rea"), what).toBe(endpoint.writes ? 403 : 200);
+			for (const person of ["sam", "gus"])
+				expect(await ask(person), what).toBe(endpoint.open ? 200 : 403);
 			expect(await ask("nobody"), what).toBe(401);
 			// With no issuer, whoever asks: a person, or the operator's token.
 			expect(await ask("ann", {}, closed), what).toBe(401);
@@ -537,7 +591,7 @@ test("no way to write an address, a method or a header gets around the check", a
 				"x-forwarded-host": "evil.test",
 			},
 		);
-		expect(added.status).toBe(endpoint.method === "GET" ? 200 : 403);
+		expect(added.status).toBe(endpoint.writes ? 403 : 200);
 		silent(added.text, endpoint.name);
 		const two = `${cookies.get("ann")}; ${cookies.get("bob")}`;
 		const both = await call(
@@ -587,10 +641,7 @@ test("a request that names somebody else than it comes from is refused before an
 			throw new Error("asked the database");
 		},
 	}) as unknown as typeof db.sql;
-	const { authorize } = Effect.runSync(
-		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
-	);
-	const dry = foundationHandler(none, new ShapeEngine(db.sql), authorize);
+	const dry = serve(none, authz);
 	const as = (name: string) => ({ "x-stellarc-principal": name });
 	try {
 		for (const endpoint of ENDPOINTS) {
@@ -621,7 +672,9 @@ test("a request that names somebody else than it comes from is refused before an
 				if (endpoint.method !== "DELETE")
 					expect((await ask("ann", headers)).status, what).toBe(passed);
 			// Who may not ask at all learns nothing new.
-			expect((await ask("sam", as("ann"))).status, what).toBe(403);
+			expect((await ask("sam", as("ann"))).status, what).toBe(
+				endpoint.open ? 412 : 403,
+			);
 			expect((await ask("nobody", as("ann"))).status, what).toBe(401);
 		}
 	} finally {
@@ -674,16 +727,15 @@ test("who is refused costs no query, and the body is not read", async () => {
 			throw new Error("asked the database");
 		},
 	}) as unknown as typeof db.sql;
-	const { authorize } = Effect.runSync(
-		Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
-	);
-	const dry = foundationHandler(none, new ShapeEngine(db.sql), authorize);
+	const dry = serve(none, authz);
 	try {
 		for (const endpoint of ENDPOINTS)
 			for (const [person, status] of [
 				["sam", 403],
 				["nobody", 401],
 			] as const) {
+				// Whether she may is asked together with what the body says.
+				if (endpoint.open && person === "sam") continue;
 				const cookie = cookies.get(person);
 				const writes = endpoint.method !== "GET";
 				const request = new Request(`${ORIGIN}/orgs/${at(endpoint, own)}`, {
@@ -738,7 +790,7 @@ const EVENTS: Record<string, string> = {
 
 test("every write answers with its txid, and its event is in the same transaction", async () => {
 	const own = await seed("ann", "acme");
-	for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
+	for (const endpoint of ENDPOINTS.filter(({ writes }) => writes)) {
 		const [{ seq }] =
 			await db.sql`SELECT seq FROM org_event_counter WHERE org = 'acme'`;
 		// Its own, or the deletes before it would leave nothing to delete.
@@ -786,7 +838,7 @@ test("a failed write leaves neither row nor event, and does not say why", async 
 	// The event cannot be written, after the row was.
 	await db.sql`ALTER TABLE event ADD CONSTRAINT no_event CHECK (plugin_type NOT LIKE 'tracker:%') NOT VALID`;
 	try {
-		for (const endpoint of ENDPOINTS.filter(({ method }) => method !== "GET")) {
+		for (const endpoint of ENDPOINTS.filter(({ writes }) => writes)) {
 			const ids =
 				endpoint.name === "statuses.delete"
 					? { ...own, status: empty.id }
@@ -1224,6 +1276,156 @@ test("a long list comes in bounded pages that a move in between does not upset",
 	expect(first.comments).toHaveLength(PAGE);
 	const rest = await ok("rea", "GET", `${ticket}?cursor=${first.next}`);
 	expect([rest.comments.length, rest.next]).toEqual([1, null]);
+});
+
+test("any member learns who is in the org, once asked, and nothing more about them", async () => {
+	issuer.resetCaches();
+	const before = await held("acme");
+	const who = (person: string, body: unknown, org = "acme") =>
+		call(person, "POST", `${org}/v1/principals`, body);
+	const ann = {
+		id: "ann",
+		name: "Ann Archer",
+		picture: "https://pictures.test/ann.png",
+		active: true,
+	};
+	const cy = { id: "cy", name: "Cy Gone", picture: null, active: false };
+	const bot = { id: "agent:bot", name: "Bot", picture: null, active: true };
+	// One question, with no live decision before it: he may do nothing here.
+	asked.length = 0;
+	const first = await who("gus", { ids: ["cy", "ann", "agent:bot", "ann"] });
+	expect(first.status, first.text).toBe(200);
+	expect(first.body).toEqual({ principals: [bot, ann, cy], next: null });
+	expect(asked.map(({ path }) => path)).toEqual(["/v1/decisions/principals"]);
+	expect(asked[0].body.ids).toEqual(["agent:bot", "user:ann", "user:cy"]);
+	expect(first.headers.get("cache-control")).toBe("no-store");
+	expect(first.headers.get("x-stellarc-principal")).toBe("gus");
+	// What tickets hold besides people's ids is nobody's, and takes nobody along.
+	const others = [
+		"kaneo:unknown",
+		"kaneo:ann",
+		"github:some one",
+		"user:ann",
+		"service:x",
+		"agent:",
+		"",
+		"x".repeat(128),
+		"bob",
+	];
+	expect((await who("gus", { ids: [...others, "ann"] })).body).toEqual({
+		principals: [ann],
+		next: null,
+	});
+	expect(asked.at(-1)?.body.ids).toEqual(["user:ann", "user:bob"]);
+	// With none left, Stellarc Auth still says whether he may ask.
+	const none = { ids: ["kaneo:unknown"] };
+	expect((await who("gus", none)).body).toEqual({ principals: [], next: null });
+	expect((await who("gus", none, "globex")).status).toBe(403);
+	expect((await who("nobody", none)).status).toBe(401);
+
+	const page = (await who("gus", {})).body;
+	expect(page).toEqual({ principals: [bot, ann], next: "page-2" });
+	expect((await who("gus", { cursor: page.next })).body).toEqual({
+		principals: [cy],
+		next: null,
+	});
+	// By token, without a browser.
+	const script = {
+		authorization: await bearer("gus"),
+		cookie: undefined,
+		origin: undefined,
+		"sec-fetch-site": undefined,
+	};
+	const path = "acme/v1/principals";
+	const byToken = await ok("", "POST", path, { ids: ["ann"] }, script);
+	expect(byToken.principals).toEqual([ann]);
+
+	const many = Array.from({ length: 101 }, (_, i) => `p${i}`);
+	expect((await who("gus", { ids: many.slice(1) })).status).toBe(200);
+	for (const wrong of [
+		{ ids: many },
+		{ ids: [] },
+		{ ids: [7] },
+		{ ids: "ann" },
+		{ ids: ["ann"], cursor: "page-2" },
+		{ cursor: "no cursor" },
+		{ cursor: "" },
+		"{",
+	])
+		expect((await who("gus", wrong)).status, JSON.stringify(wrong)).toBe(400);
+	expect((await held("acme")) === before, "acme changed").toBe(true);
+});
+
+test("when Stellarc Auth can't say who somebody is, no name gets out and none is logged", async () => {
+	const logs = (["log", "warn", "error", "group"] as const).map((to) =>
+		spyOn(console, to),
+	);
+	try {
+		for (const [answer, status, tag] of [
+			[Response.json({}, { status: 503 }), 503, "Unavailable"],
+			[
+				Response.json({ error: "capacity" }, { status: 429 }),
+				503,
+				"Unavailable",
+			],
+			[Response.json({ principals: NAMED }), 503, "Unavailable"],
+			[
+				Response.json({ error: "session_not_live" }, { status: 401 }),
+				401,
+				"Unauthenticated",
+			],
+			[
+				Response.json({ error: "user_banned" }, { status: 403 }),
+				401,
+				"Unauthenticated",
+			],
+			[
+				Response.json({ error: "not_a_member" }, { status: 403 }),
+				403,
+				"Forbidden",
+			],
+			[
+				Response.json({ error: "invalid_cursor" }, { status: 400 }),
+				400,
+				"BadRequest",
+			],
+		] as const) {
+			issuer.resetCaches();
+			trouble = answer;
+			const said = await call("gus", "POST", "acme/v1/principals", {
+				cursor: "old",
+			});
+			expect([said.status, said.body._tag]).toEqual([status, tag]);
+			expect(said.text).not.toContain("Archer");
+			expect(said.headers.get("x-stellarc-principal")).toBeNull();
+			expect(said.headers.get("cache-control")).toBe("no-store");
+		}
+		trouble = undefined;
+		issuer.resetCaches();
+		const telemetry = TelemetryTest();
+		const traced = serve(db.sql, authz, telemetry.layer);
+		try {
+			const path = "acme/v1/principals";
+			const { text } = await call("gus", "POST", path, {}, {}, traced.handler);
+			expect(text).toContain("Ann Archer");
+			const spans = telemetry.spans.getFinishedSpans();
+			const kept = JSON.stringify([
+				logs.map(({ mock }) => mock.calls),
+				spans.map((s) => [s.name, s.attributes, s.events, s.status]),
+				telemetry.logs
+					.getFinishedLogRecords()
+					.map((l) => [l.body, l.attributes]),
+			]);
+			expect(kept).toContain("/orgs/:org/v1/principals");
+			expect(kept).not.toMatch(/Archer|Cy Gone|pictures\.test/);
+		} finally {
+			await traced.dispose();
+		}
+	} finally {
+		trouble = undefined;
+		issuer.resetCaches();
+		for (const log of logs) log.mockRestore();
+	}
 });
 
 test("the client derived from the contract creates, moves and lists", async () => {
