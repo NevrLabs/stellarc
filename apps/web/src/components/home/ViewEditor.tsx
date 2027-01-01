@@ -6,6 +6,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useNow } from "@/components/home/SessionActions";
 import { SessionRow } from "@/components/home/SessionRow";
 import { Button } from "@/components/ui/button";
 import {
@@ -247,6 +248,7 @@ export function ViewEditor({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const sessions = useSessions() ?? [];
+	const now = useNow();
 	const preset = presetOf(view.id);
 	const change = (part: Partial<SessionView>) => saveView({ ...view, ...part });
 	return (
@@ -293,7 +295,7 @@ export function ViewEditor({
 						<div>
 							{sessions.slice(0, 4).map((s) => (
 								<div className="srow" key={s.id}>
-									<SessionRow s={s} view={view} />
+									<SessionRow s={s} view={view} now={now} />
 								</div>
 							))}
 						</div>

@@ -33,7 +33,33 @@ export function startSession(
 	return id;
 }
 
+/** Done for now. A new message brings it back. */
+export function settleSession(id: string) {
+	sessionsCollection.update(id, (s) => {
+		s.settledAt = Date.now();
+		s.snoozedUntil = undefined;
+		s.snoozedAt = undefined;
+	});
+}
+
+export function snoozeSession(id: string, until: number) {
+	sessionsCollection.update(id, (s) => {
+		s.snoozedUntil = until;
+		s.snoozedAt = Date.now();
+	});
+}
+
+/** Back to Active, whether it was settled or snoozed. */
+export function reopenSession(id: string) {
+	sessionsCollection.update(id, (s) => {
+		s.settledAt = undefined;
+		s.snoozedUntil = undefined;
+		s.snoozedAt = undefined;
+	});
+}
+
 export function reply(id: string, text: string) {
+	reopenSession(id);
 	sessionsCollection.update(id, (s) => {
 		s.messages.push({ id: messageId(), from: "user", text });
 	});

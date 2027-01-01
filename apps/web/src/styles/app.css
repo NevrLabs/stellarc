@@ -931,8 +931,39 @@
 		border-radius: var(--radius-sm);
 		color: var(--dim);
 	}
-	a.srow + .srow {
+	.srow-w {
+		position: relative;
+	}
+	.srow-w + .srow-w {
 		margin-top: 1px;
+	}
+	/* Snooze and settle take the place of the status while you point at a row.
+	   A finger does not point: its tap opens the session, which has them too. */
+	.srow-acts {
+		position: absolute;
+		top: 2px;
+		right: 4px;
+		display: flex;
+		border-radius: var(--radius-sm);
+		background: var(--hover);
+		opacity: 0;
+		pointer-events: none;
+	}
+	.srow-w:has(:focus-visible, [data-popup-open]) .srow-acts {
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.srow-w:has(:focus-visible, [data-popup-open]):has(.srow-acts > *) .srow-state {
+		opacity: 0;
+	}
+	@media (hover: hover) {
+		.srow-w:hover .srow-acts {
+			opacity: 1;
+			pointer-events: auto;
+		}
+		.srow-w:hover:has(.srow-acts > *) .srow-state {
+			opacity: 0;
+		}
 	}
 	a.srow:hover {
 		background: var(--hover);
