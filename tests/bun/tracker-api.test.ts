@@ -229,12 +229,15 @@ const call = async (
 		}),
 	);
 	const text = await response.text();
+	// A file is none.
+	const type = response.headers.get("content-type") ?? "";
+	const json = text && type.startsWith("application/json");
 	return {
 		status: response.status,
 		headers: response.headers,
 		text,
 		// biome-ignore lint/suspicious/noExplicitAny: each test knows its answer
-		body: (text ? JSON.parse(text) : undefined) as any,
+		body: (json ? JSON.parse(text) : undefined) as any,
 	};
 };
 const ok = async (...args: Parameters<typeof call>) => {
@@ -264,6 +267,19 @@ const newTicket = async (person: string, org: string, status: string) => {
 	return ticket as typeof Ticket.Type;
 };
 
+/** Only an import makes files yet. The name says whose it is. */
+const newFile = async (
+	org: string,
+	ticket: string,
+	bytes: string | Buffer = "",
+	name = `of ${org} ${ticket}`,
+) => {
+	const id = crypto.randomUUID();
+	await db.sql`INSERT INTO file (id, org_id, ticket_id, name, bytes, created_by)
+		VALUES (${id}, ${org}, ${ticket}, ${name}, ${Buffer.from(bytes || name)}, 'x')`;
+	return id;
+};
+
 /** One of everything, by its name in the paths. */
 const seed = async (person: string, org: string) => {
 	const { board, statuses } = await newBoard(person, org);
@@ -284,6 +300,7 @@ const seed = async (person: string, org: string) => {
 		ticket: ticket.id,
 		label: label.id as string,
 		comment: comment.id as string,
+		file: await newFile(decodeURIComponent(org), ticket.id),
 	};
 };
 type Ids = Awaited<ReturnType<typeof seed>>;
@@ -329,6 +346,7 @@ const TABLES = [
 	"ticket_label",
 	"comment",
 	"ticket_number",
+	"file",
 ];
 /** Everything an org holds here, its events included. */
 const held = async (org: string) => {
@@ -383,7 +401,7 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 			expect(none.status).toBe(404);
 		}
 	}
-	expect(asked).toBe(21);
+	expect(asked).toBe(22);
 	// Their status, named in the body.
 	const mine = `acme/v1/boards/${own.board}/tickets`;
 	for (const [path, rest] of [
@@ -1493,4 +1511,146 @@ test("the client derived from the contract creates, moves and lists", async () =
 	);
 	expect(refused).toMatchObject({ _tag: "Forbidden" });
 	expect(Schema.isSchemaError(refused)).toBe(false);
+});
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+/** A file as a browser gets it. */
+const fetched = async (id: string, headers: Headers_ = {}) => {
+	const got = await call(
+		"rea",
+		"GET",
+		`acme/v1/files/${id}`,
+		undefined,
+		headers,
+	);
+	return { ...got, get: (name: string) => got.headers.get(name) ?? "" };
+};
+
+test("only what is a picture by its bytes is shown, and nothing in a file can run", async () => {
+	const { ticket } = await seed("ann", "acme");
+	const hex = (start: string) => Buffer.from(start.padEnd(40, "0"), "hex");
+	const html = "<!doctype html><script>alert(1)</script>";
+	for (const [bytes, name, type] of [
+		[PNG, "a.png", "image/png"],
+		[PNG, "a.html", "image/png"],
+		[hex("ffd8ffe0"), "a.jpg", "image/jpeg"],
+		[Buffer.from("GIF89a......"), "a.gif", "image/gif"],
+		[Buffer.from("RIFF....WEBPVP8 "), "a.webp", "image/webp"],
+		[hex("0000001c6674797061766966"), "a.avif", "image/avif"],
+		// Each calls itself a picture that is shown.
+		[html, "a.png", undefined],
+		[
+			'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+			"b.png",
+			undefined,
+		],
+		[`\n${PNG.toString("latin1")}`, "c.png", undefined],
+		[`GIF88a${html}`, "a.gif", undefined],
+		[`RIFF....WAVE${html}`, "a.webp", undefined],
+		["%PDF-1.7", "a.pdf", undefined],
+		["x", "a.png", undefined],
+	] as const) {
+		const id = await newFile("acme", ticket, bytes, name);
+		const { status, get } = await fetched(id);
+		const what = `${name} ${String(bytes).slice(0, 20)}`;
+		expect(status, what).toBe(200);
+		expect(get("content-type"), what).toBe(type ?? "application/octet-stream");
+		expect(get("content-disposition").split(";")[0], what).toBe(
+			type ? "inline" : "attachment",
+		);
+		expect(get("x-content-type-options")).toBe("nosniff");
+		expect(get("content-security-policy")).toBe(
+			"default-src 'none'; frame-ancestors 'none'; sandbox",
+		);
+		expect(get("content-length")).toBe(String(Buffer.from(bytes).length));
+	}
+});
+
+test("a file's name cannot break out of its header", async () => {
+	const { ticket } = await seed("ann", "acme");
+	for (const [name, plain, coded] of [
+		["a b.pdf", "a b.pdf", "a%20b.pdf"],
+		[
+			'a"; filename="x.exe',
+			"a_; filename=_x.exe",
+			"a%22%3B%20filename%3D%22x.exe",
+		],
+		[
+			"a\r\nset-cookie: x=1\r\n\r\n<b>",
+			"a__set-cookie: x=1____<b>",
+			"a__set-cookie%3A%20x%3D1____%3Cb%3E",
+		],
+		['a\\"b', "a__b", "a_%22b"],
+		["../../etc/passwd", ".._.._etc_passwd", ".._.._etc_passwd"],
+		["it's (1)*.txt", "it's (1)*.txt", "it%27s%20%281%29%2a.txt"],
+		["100%41.txt", "100_41.txt", "100%2541.txt"],
+		["漢字😀.png", "____.png", "%E6%BC%A2%E5%AD%97%F0%9F%98%80.png"],
+		// Shown as txe.pdf, if the writing could turn round.
+		["a\u202efdp.exe", "a_fdp.exe", "a_fdp.exe"],
+		["", "file", "file"],
+		["\u0001", "_", "_"],
+		[
+			`${"x".repeat(5_000)}.pdf`,
+			`${"x".repeat(196)}.pdf`,
+			`${"x".repeat(196)}.pdf`,
+		],
+		// Cut in the middle of a character.
+		[
+			`😀${"x".repeat(199)}`,
+			`_${"x".repeat(199)}`,
+			`%EF%BF%BD${"x".repeat(199)}`,
+		],
+	] as const) {
+		const id = await newFile("acme", ticket, "text", name);
+		const { status, get } = await fetched(id);
+		expect(status, name).toBe(200);
+		expect(get("content-disposition"), name).toBe(
+			`attachment; filename="${plain}"; filename*=UTF-8''${coded}`,
+		);
+		expect(get("set-cookie")).toBe("");
+	}
+});
+
+test("a browser keeps a file for one person, and asks each time", async () => {
+	const { ticket } = await seed("ann", "acme");
+	const id = await newFile("acme", ticket, PNG, "a.png");
+	const { get } = await fetched(id);
+	expect(get("cache-control")).toBe("private, no-cache");
+	const etag = get("etag");
+	expect(etag).toMatch(/^"[\w-]{43}"$/);
+	for (const known of [etag, `W/${etag}`, `"x", ${etag}`, "*"]) {
+		const again = await fetched(id, { "if-none-match": known });
+		expect([again.status, again.text]).toEqual([304, ""]);
+		for (const name of [
+			"cache-control",
+			"etag",
+			"content-disposition",
+			"x-content-type-options",
+			"content-security-policy",
+		])
+			expect(again.get(name) || name).toBe(get(name));
+	}
+	expect((await fetched(id, { "if-none-match": '"x"' })).status).toBe(200);
+	// All else is kept by nobody.
+	const list = await call("rea", "GET", "acme/v1/boards");
+	expect([list.status, list.headers.get("cache-control")]).toEqual([
+		200,
+		"no-store",
+	]);
+	// Knowing it opens nothing.
+	const path = `acme/v1/files/${id}`;
+	for (const [person, status] of [
+		["sam", 403],
+		["bob", 403],
+		["nobody", 401],
+	] as const) {
+		const headers = { "if-none-match": etag };
+		const refused = await call(person, "GET", path, undefined, headers);
+		expect(refused.status, person).toBe(status);
+		expect(refused.headers.get("cache-control")).toBe("no-store");
+		expect(refused.headers.get("etag")).toBeNull();
+	}
+	// The same id with other bytes, as after another import.
+	await db.sql`UPDATE file SET bytes = ${Buffer.concat([PNG, PNG])} WHERE id = ${id}`;
+	expect((await fetched(id, { "if-none-match": etag })).status).toBe(200);
 });

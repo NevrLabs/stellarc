@@ -4,11 +4,13 @@ import {
 	HttpApiEndpoint,
 	HttpApiGroup,
 	HttpApiMiddleware,
+	HttpApiSchema,
 } from "effect/http-api";
 import { CalendarDate, Color, Priority } from "../../domain/src/stellarc";
 
-/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels
- * and comments of one org, and who the people in them are. The server and its clients (`HttpApiClient`) share
+/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels,
+ * comments and files of one org, and who the people in them are. The server and
+ * its clients (`HttpApiClient`) share
  * this file, so it imports nothing that a browser cannot load.
  *
  * Every write answers with its `txid`, and one event with the same `txid` is in
@@ -457,6 +459,23 @@ const comments = HttpApiGroup.make("comments")
 		}),
 	);
 
+/** Where the texts of an org lead to one of its files. A picture has its size
+ * behind it, `#640x480`, so that its place is known before it is loaded. Anybody
+ * can edit that in a text, so it is a hint and no more. */
+export const filePath = (
+	org: string,
+	file: string,
+	size?: { width: number; height: number },
+) =>
+	`/orgs/${org}/v1/files/${file}${size ? `#${size.width}x${size.height}` : ""}`;
+const files = HttpApiGroup.make("files").add(
+	// For a browser to open or show, so it answers with the bytes themselves.
+	HttpApiEndpoint.get("get", "/orgs/:org/v1/files/:file", {
+		params: { org: Id, file: Id },
+		success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+	}),
+);
+
 const principals = HttpApiGroup.make("principals").add(
 	// A read, and a POST: a hundred ids are too long for an address.
 	HttpApiEndpoint.post("list", "/orgs/:org/v1/principals", {
@@ -494,6 +513,7 @@ export class TrackerApi extends HttpApi.make("tracker")
 	.add(tickets)
 	.add(labels)
 	.add(comments)
+	.add(files)
 	.middleware(TrackerAccess)
 	// After that line, which is for the groups before it.
 	.add(principals.middleware(PrincipalsAccess)) {}
