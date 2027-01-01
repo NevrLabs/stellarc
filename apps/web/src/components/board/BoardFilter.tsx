@@ -46,8 +46,14 @@ import { MAX_VALUES } from "../../../../../packages/contracts/src/tracker";
  * What is set is in the address until it is saved.
  */
 
-/** Shows the board that is open in another way. An address says only what is
- * different from the view itself, and of which version of it. */
+/** Whether what is set shows something else than the view itself. */
+export const differs = (set: Partial<Shows>, own: Shows) =>
+	!sameFilters(set.filter ?? own.filter, own.filter) ||
+	!sameDisplay(set.display ?? own.display, own.display);
+
+/** Shows the board that is open in another way, which the address then says. On a
+ * saved view it also says what looks like the view itself: the view may be another
+ * one by now, and then that is a change. `from` is the version it began from. */
 export function useSetShows(own: Shows & { version?: number }) {
 	const router = useRouter();
 	const go = useGo();
@@ -55,15 +61,20 @@ export function useSetShows(own: Shows & { version?: number }) {
 		const { href, state } = router.state.location;
 		const at = parseUrl(href);
 		const next = { filter: at.filter, display: at.display };
+		const keep = own.version !== undefined;
 		if (filter)
-			next.filter = sameFilters(filter, own.filter) ? undefined : filter;
+			next.filter =
+				keep || !sameFilters(filter, own.filter) ? filter : undefined;
 		if (display)
-			next.display = sameDisplay(display, own.display) ? undefined : display;
-		const began = at.filter || at.display ? at.from : own.version;
-		const from = next.filter || next.display ? began : undefined;
+			next.display =
+				keep || !sameDisplay(display, own.display) ? display : undefined;
+		const from = differs(at, own) ? at.from : own.version;
 		return go({ ...at, ...next, from }, { tab: state.tab });
 	};
 }
+
+/** The view as it was saved. */
+const UNSET = { filter: undefined, display: undefined, from: undefined };
 
 const FIELDS = new Map([
 	["status", { label: "Status", icon: "circle-dot" }],
@@ -351,6 +362,10 @@ export function FilterRow({
 	const router = useRouter();
 	const go = useGo();
 	const { optionOf } = useOptions(boardId, tickets);
+	const undo = () => {
+		const { href, state } = router.state.location;
+		go({ ...parseUrl(href), ...UNSET }, { tab: state.tab });
+	};
 	const save = async (view: SavedView) => {
 		const { filter, display, from } = parseUrl(router.state.location.href);
 		/** Puts the address right, unless it is another one by now. */
@@ -368,13 +383,18 @@ export function FilterRow({
 		tracker.saving.setState((ids) => new Set(ids).add(view.id));
 		try {
 			await tracker.changeView(view.id, { filter, display }, from);
-			await settle({ filter: undefined, display: undefined, from: undefined });
+			await settle(UNSET);
 		} catch (error) {
 			// What is there now is shown, and this is told, so the next press is meant.
 			if ((error as Refused).tag === "Changed") {
 				await tracker.refresh();
-				if (!tracker.state.state.failed)
-					await settle({ from: tracker.views.get(view.id)?.version });
+				const now = tracker.views.get(view.id);
+				if (!tracker.state.state.failed) {
+					// As wanted already, as after a save whose answer was lost.
+					if (now && !differs({ filter, display }, now))
+						return await settle(UNSET);
+					await settle({ from: now?.version });
+				}
 			}
 			tracker.lost(
 				`Your changes were not saved to the view "${view.label}"`,
@@ -437,7 +457,7 @@ export function FilterRow({
 						size="sm"
 						disabled={locked}
 						focusableWhenDisabled
-						onClick={() => onPick(saved)}
+						onClick={undo}
 					>
 						Undo changes
 					</Button>

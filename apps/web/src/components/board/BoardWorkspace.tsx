@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 import {
 	DisplayPick,
+	differs,
 	FilterPick,
 	FilterRow,
 	NewView,
@@ -940,7 +941,7 @@ export function BoardWorkspace({
 	};
 	const filter = setFilter ?? own.filter;
 	const display = setDisplay ?? own.display;
-	const changed = Boolean(setFilter || setDisplay);
+	const changed = differs({ filter, display }, own);
 	const filtered = Object.keys(filter).length > 0;
 
 	const now = {
