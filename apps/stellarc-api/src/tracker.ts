@@ -346,7 +346,7 @@ const fileResponse = (name: string, bytes: Buffer, known = "") => {
 		"content-security-policy":
 			"default-src 'none'; frame-ancestors 'none'; sandbox",
 	};
-	return known.includes(etag)
+	return known === "*" || known.includes(etag)
 		? HttpServerResponse.empty({ status: 304, headers })
 		: HttpServerResponse.uint8Array(bytes, {
 				contentType: picture ?? "application/octet-stream",

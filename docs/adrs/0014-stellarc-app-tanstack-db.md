@@ -88,8 +88,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      a text has the right place for it before it is loaded. A browser never sends that
      part, so the route knows nothing of it. The import reads it from the first bytes
      (`Bun.Image`), turned as the EXIF data of a photo says. It is a hint: the file is
-     somebody else's, and anybody who may write can edit the text. AVIF gets none,
-     because Bun reads it only where the system has a codec; nor does a broken header.
+     somebody else's, and anybody who may write can edit the text. A broken header gives
+     none, nor does AVIF where the system has no codec for it, as on a plain Linux.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
      Kaneo's last. Two boards that would have one key and one number stop the run.

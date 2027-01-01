@@ -76,7 +76,7 @@ export async function bytesOf(
 
 /** The size of a picture as a browser shows it, so a photo is turned as its EXIF
  * data says. None for what is no picture, for one whose first bytes are cut off or
- * say something absurd, and for AVIF, which Bun cannot read everywhere. It reads
+ * say something absurd, and for AVIF where the system has no codec for it. It reads
  * those first bytes only, and no pixels. */
 export async function sizeOf(bytes: Buffer) {
 	try {
@@ -92,19 +92,6 @@ export async function sizeOf(bytes: Buffer) {
  * `<kaneo-attachment url="...">`. None of it can be in an address, so what is
  * between two of them is all of one, whoever's it is. */
 const ENDS = /([\s"<>`]+)/;
-/** A word, parted where Markdown goes on from a text to its link. That sign can
- * also be in an address, so it parts neither an attribute nor an open link. */
-const parted = (word: string, quoted: boolean) => {
-	if (quoted || /^[\w-]+='/.test(word)) return [word];
-	const parts: string[] = [];
-	let open = false;
-	for (const part of word.split("](")) {
-		if (open) parts.push(`${parts.pop()}](${part}`);
-		else parts.push(part);
-		open = parts.length > 1 && !part.includes(")");
-	}
-	return parts;
-};
 /** One that leads to a file: what may be in front of it, its server if it names
  * one, the file, and what follows without being part of its name. */
 const LINK =
@@ -132,12 +119,35 @@ export function relinked(
 		// What follows an address stays, and there is room for one of it.
 		return before + (/^[?#]/.test(rest) ? path.split("#")[0] : path) + rest;
 	};
+	/** How many `[` are open. */
+	let depth = 0;
 	return text
 		.split(ENDS)
-		.map((word, i, all) =>
-			parted(word, all[i - 1] === '"' && all[i - 2].endsWith("="))
-				.map(lead)
-				.join("]("),
-		)
+		.map((word, i, all) => {
+			if (i % 2) {
+				if (/\n\s*\n/.test(word)) depth = 0;
+				return word;
+			}
+			const before = all[i - 1] ?? "";
+			const attribute =
+				(before === '"' && all[i - 2].endsWith("=")) || /^[\w-]+='/.test(word);
+			if (attribute || before.endsWith("<")) return lead(word);
+			// In Markdown a text goes on to its link with `](`. An address can have
+			// that in it too, so it parts nothing unless it ends such a text.
+			const parts: string[] = [];
+			let inLink = false;
+			for (const [n, part] of word.split("](").entries()) {
+				if (n && (inLink || !depth)) parts.push(`${parts.pop()}](${part}`);
+				else {
+					parts.push(part);
+					if (n) depth--;
+					inLink = n > 0;
+				}
+				if (part.includes(")")) inLink = false;
+				for (const [sign] of part.matchAll(/[[\]]/g))
+					depth = Math.max(0, depth + (sign === "[" ? 1 : -1));
+			}
+			return parts.map(lead).join("](");
+		})
 		.join("");
 }

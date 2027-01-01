@@ -1618,7 +1618,7 @@ test("a browser keeps a file for one person, and asks each time", async () => {
 	expect(get("cache-control")).toBe("private, no-cache");
 	const etag = get("etag");
 	expect(etag).toMatch(/^"[\w-]{43}"$/);
-	for (const known of [etag, `W/${etag}`, `"x", ${etag}`]) {
+	for (const known of [etag, `W/${etag}`, `"x", ${etag}`, "*"]) {
 		const again = await fetched(id, { "if-none-match": known });
 		expect([again.status, again.text]).toEqual([304, ""]);
 		expect(again.get("cache-control")).toBe("private, no-cache");
