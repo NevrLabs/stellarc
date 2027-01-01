@@ -291,5 +291,7 @@ export function source(read: () => Promise<() => void>) {
 			following.delete(refresh);
 		};
 	};
-	return { state, refresh, follow };
+	/** Whether it is shown anywhere. If not, it reads nothing new. */
+	const open = () => followers > 0;
+	return { state, refresh, follow, open };
 }

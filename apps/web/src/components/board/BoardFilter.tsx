@@ -368,8 +368,10 @@ export function FilterRow({
 	};
 	const save = async (view: SavedView) => {
 		const { filter, display, from } = parseUrl(router.state.location.href);
-		/** Puts the address right, unless it is another one by now. */
+		/** Puts the address right, unless it is another one by now. After a look at
+		 * another organization it can be the same and set anew. */
 		const settle = async (next: Partial<Target>) => {
+			if (!tracker.open()) return;
 			const { href, state } = router.state.location;
 			const at = parseUrl(href);
 			const now = [at.bview, at.filter, at.display, at.from];
@@ -389,7 +391,7 @@ export function FilterRow({
 			if ((error as Refused).tag === "Changed") {
 				await tracker.refresh();
 				const now = tracker.views.get(view.id);
-				if (!tracker.state.state.failed) {
+				if (tracker.open() && !tracker.state.state.failed) {
 					// As wanted already, as after a save whose answer was lost.
 					if (now && !differs({ filter, display }, now))
 						return await settle(UNSET);

@@ -244,7 +244,7 @@ export function openTracker(author: Author, sample = false) {
 	/* ponytail: reads every ticket of every board, so search, links and "My
 	 * tickets" work everywhere. Read a board when it is opened, once an
 	 * organization has tens of thousands. */
-	const { state, refresh, follow } = source(async () => {
+	const { state, refresh, follow, open } = source(async () => {
 		// Beside it: the boards don't wait for names.
 		people.refresh();
 		const [found, tags, kept] = await Promise.all([
@@ -395,6 +395,7 @@ export function openTracker(author: Author, sample = false) {
 		state: sample ? new Store<SourceState>({ loaded: true }) : state,
 		refresh,
 		follow: sample ? () => () => {} : follow,
+		open,
 
 		// Creating waits for the server: only it can give an id and a number, and
 		// the form keeps what was typed if it refuses.

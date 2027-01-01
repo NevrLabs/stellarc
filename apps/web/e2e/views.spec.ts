@@ -507,7 +507,10 @@ const warned = async (page: Page) => {
 const isSaved = async (page: Page) => {
 	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 	await expect(page.getByTestId("notice")).toHaveCount(0);
-	expect(search(page)).toEqual({ filter: null, display: null, from: null });
+	// What is set can look saved before it is out of the address.
+	await expect
+		.poll(() => search(page))
+		.toEqual({ filter: null, display: null, from: null });
 };
 /** Adds "Low" to the filter of the view. */
 const addLow = async (page: Page) => {
@@ -711,6 +714,82 @@ test("saving again after a lost answer finds it saved, and says nothing else", a
 	await isSaved(page);
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 	expect(view.filters).toEqual(values("high", "low"));
+	for (const name of ["Filter", "Display"])
+		await expect(page.getByRole("button", { name, exact: true })).toBeEnabled();
+});
+
+/** Opens another organization and comes back. */
+const lookAtGlobex = async (page: Page) => {
+	await page.getByRole("button", { name: /Acme/ }).first().click();
+	await page.getByRole("menuitem", { name: /Globex/ }).click();
+	await expect(page.locator(".org")).toContainText("Globex");
+	await page.goBack();
+	await expect(page.locator(".org")).toContainText("Acme");
+};
+
+test("an answer for before another organization was open takes nothing away", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	const sent = search(page);
+	const answer = gate();
+	api.after = async ({ method }) => {
+		if (method === "PATCH") await answer.opened;
+	};
+	await saveToView(page);
+	await expect.poll(() => view.display).toEqual({ order: "priority" });
+	changed(view, { display: { order: "due" } });
+	await lookAtGlobex(page);
+	await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
+	// Chosen anew, and the same as what was sent.
+	await filterBy(page, "Low", "Low");
+	await page.keyboard.press("Escape");
+	await displayBy(page, "Newest first");
+	await displayBy(page, "Priority");
+	await expect.poll(() => search(page)).toEqual(sent);
+	const answered = page.waitForResponse(
+		(r) => r.request().method() === "PATCH",
+	);
+	answer.open();
+	await answered;
+	await refreshed(page);
+	expect(search(page)).toEqual(sent);
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+	await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
+	await saveToView(page);
+	await warned(page);
+	expect(view.display).toEqual({ order: "due" });
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.display).toEqual({ order: "priority" });
+});
+
+test("a refusal for before another organization was open is told, and takes nothing away", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	const sent = search(page);
+	const first = held();
+	await saveToView(page);
+	await expect.poll(() => patches().length).toBe(1);
+	// Somebody else saves the same, which this page reads before it is left.
+	changed(view, { filters: values("high", "low") });
+	await refreshed(page);
+	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
+	changed(view, { filters: values("urgent") });
+	await lookAtGlobex(page);
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+	first.open();
+	await warned(page);
+	expect(search(page)).toEqual(sent);
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	expect(view.filters).toEqual(values("urgent"));
 });
 
 test("what is taken out after a look at another organization stays out", async ({
@@ -722,10 +801,7 @@ test("what is taken out after a look at another organization stays out", async (
 	const first = held();
 	await saveToView(page);
 	await expect.poll(() => patches().length).toBe(1);
-	await page.getByRole("button", { name: /Acme/ }).first().click();
-	await page.getByRole("menuitem", { name: /Globex/ }).click();
-	await expect(page.locator(".org")).toContainText("Globex");
-	await page.goBack();
+	await lookAtGlobex(page);
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 	await removeLow(page);
 	first.open();
@@ -791,6 +867,23 @@ test("on and off again is still a choice when somebody else changes the view", a
 	await page.getByRole("button", { name: "Undo changes" }).click();
 	await shown(page, ["ROCK-2"]);
 	await isSaved(page);
+});
+
+test("so is an order", async ({ page }) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	await displayBy(page, "Manual");
+	await isClean(page);
+	changed(view, { display: { order: "due" } });
+	await refreshed(page);
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+	expect(search(page).display).toEqual({ order: "manual" });
+	await saveToView(page);
+	await warned(page);
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.display).toEqual({ order: "manual" });
 });
 
 test("of two parts that are set, one that looks saved hides nothing of the other", async ({
