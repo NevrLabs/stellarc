@@ -1023,10 +1023,12 @@ export class AgentStore {
 	private readonly started = performance.now();
 	/** Whether a lease that is over may end. Leases also run out while no plane is
 	 * there to renew them, so one that has just started first gives every machine
-	 * a lease's time to come back. Each plane counts for itself: beside another it
-	 * only waits longer. */
+	 * time to come back. Two leases, because nothing renews the wait for a cancelled
+	 * attempt: its report itself must arrive, and a try that hung as the last plane
+	 * went away is given up only after a lease, and the next follows a pause. Each
+	 * plane counts for itself: beside another it only waits longer. */
 	private settled() {
-		return performance.now() - this.started >= this.leaseMs;
+		return performance.now() - this.started >= 2 * this.leaseMs;
 	}
 
 	// ── nodes ────────────────────────────────────────────────────────────────
@@ -1725,8 +1727,9 @@ export class AgentStore {
 						const line = attemptItems.find((i) => i.kind === "resumed_from");
 						// The upload with that line may have failed. The event of the
 						// claim has the same link.
-						// ponytail: reads the org's whole log, but only for a line that
-						// is missing; an index if that gets slow.
+						// ponytail: reads the org's whole log for each later attempt
+						// without that line, also if it began fresh and never had
+						// one; an index if that gets slow.
 						const [event] =
 							line || cursor === 1
 								? []
@@ -2048,8 +2051,10 @@ export class AgentStore {
 	}
 
 	finish(n: NodeRow, id: string, input: Finish) {
-		/** Without a lease, and with nobody waiting for it to stop, this attempt has
-		 * been reported already: what it used and its end count once. */
+		/** Whether this attempt has a lease, or the plane waits for it to stop. Only
+		 * then its end and what it used count, so a second report adds nothing. Nor
+		 * does the first one of an attempt that had lost its lease before the task
+		 * was cancelled in the queue. */
 		let open = false;
 		return this.byNode(n, "finish", async (tx) => {
 			const row = await this.owned(tx, n, id, input.attempt);

@@ -387,7 +387,8 @@ test("A7 lease expiry requeues a task whose node went dark; stale node cannot re
 	const client = new PlaneClient(p.url, token);
 	const first = await claim(client);
 	expect(first.task.attempt).toBe(1);
-	await new Promise((r) => setTimeout(r, 450));
+	// The plane, just started, ends none before two leases.
+	await new Promise((r) => setTimeout(r, 700));
 	const second = await claim(client);
 	expect(second.task.id).toBe(t.body.id);
 	expect(second.task.attempt).toBe(2);
@@ -1884,7 +1885,7 @@ test("R3 lease expiry under needs_permission settles the parked approval as 'pla
 		"needs_permission",
 	);
 	// The lease lapses; the next claim reaps it first.
-	await new Promise((r) => setTimeout(r, 450));
+	await new Promise((r) => setTimeout(r, 700));
 	const c2 = await claim(client);
 	expect(c2.task.attempt).toBe(2);
 	// The parked approval was settled by the PLANE (Paseo #8453 P2): the
@@ -2026,7 +2027,7 @@ test("R4 chained lease expiries keep the whole chain's context: attempt 3 replay
 
 	// The node went dark: the lease lapses, the next claim reaps attempt 2 as
 	// platform.lease_expired and resumes the CHAIN.
-	await new Promise((r) => setTimeout(r, 450));
+	await new Promise((r) => setTimeout(r, 700));
 	const c3 = await claim(client);
 	expect(c3.task.attempt).toBe(3);
 	const resume = c3.task.resume;

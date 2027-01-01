@@ -20,7 +20,7 @@ afterEach(async () => {
 	while (resources.length > 0) await resources.pop()?.();
 });
 
-async function plane({ load = false, policy = false } = {}) {
+async function plane({ load = false, policy = false, leaseMs = 3000 } = {}) {
 	const db = await disposablePostgres();
 	resources.push(db.close);
 	await migrate(db.sql);
@@ -29,7 +29,7 @@ async function plane({ load = false, policy = false } = {}) {
 		started = Date.now();
 		return agentsHttp(db.sql, {
 			operatorAuth: staticOperatorAuth(OPERATOR),
-			leaseMs: 3000,
+			leaseMs,
 		});
 	};
 	let agents = begin();
@@ -144,8 +144,9 @@ async function plane({ load = false, policy = false } = {}) {
 			await agents.dispose();
 			agents = begin();
 		},
-		/** Until the plane has been up for a lease: before that it ends none. */
-		settled: () => Bun.sleep(Math.max(0, started + 3100 - Date.now())),
+		/** Until the plane has been up for two leases: before that it ends none. */
+		settled: () =>
+			Bun.sleep(Math.max(0, started + 2 * leaseMs + 100 - Date.now())),
 		op,
 		box,
 		machine,
@@ -303,7 +304,7 @@ test("a cancel before the agent got the message does not lose it, nor tell of wo
 });
 
 test("a machine that never says it stopped holds the next message no longer than its lease", async () => {
-	const p = await plane();
+	const p = await plane({ leaseMs: 1500 });
 	const t = await p.start("echo one");
 	const first = await p.box.claim();
 	await t.act("cancel");
@@ -745,7 +746,7 @@ for (const [name, body, again] of [
 	["nothing", null, true],
 ] as const)
 	test(`after a cancel the machine reports ${name}: the message ${again ? "goes out again" : "was delivered"}`, async () => {
-		const p = await plane();
+		const p = await plane({ leaseMs: 1500 });
 		for (const order of ["report first", "message first", "cancelled twice"]) {
 			const t = await silent(p);
 			await t.cancel();
@@ -792,7 +793,7 @@ for (const [name, body, again] of [
 
 test("a cancelled attempt that nobody reported yet, and a budget that parks the task", async () => {
 	for (const reported of [false, true]) {
-		const p = await plane();
+		const p = await plane({ leaseMs: 1500 });
 		const t = await silent(p);
 		await t.report(
 			{
@@ -827,7 +828,7 @@ test("a cancelled attempt that nobody reported yet, and a budget that parks the 
 });
 
 test("a cancelled attempt whose machine is revoked goes out again on the next one", async () => {
-	const p = await plane();
+	const p = await plane({ leaseMs: 1500 });
 	const t = await silent(p);
 	await t.cancel();
 	await t.say("echo two");
@@ -847,7 +848,7 @@ test("a cancelled attempt whose machine is revoked goes out again on the next on
 test("a denied attempt had its message, also when somebody cancels after it", async () => {
 	for (const cancelled of [false, true])
 		for (const reported of [false, true]) {
-			const p = await plane();
+			const p = await plane({ leaseMs: 1500 });
 			const t = await silent(p);
 			await t.report(
 				{
@@ -882,7 +883,7 @@ test("a denied attempt had its message, also when somebody cancels after it", as
 
 test("a cancel while a task waits for its retry loses no message", async () => {
 	for (const parked of [false, true]) {
-		const p = await plane();
+		const p = await plane({ leaseMs: 1500 });
 		const t = await p.start("echo one");
 		await p.box.next();
 		await t.say("echo two");
@@ -1001,7 +1002,7 @@ test("a message to a task that waits for its budget goes out when that allows it
 });
 
 test("an attempt that dies before its first word does not lose the conversation", async () => {
-	const p = await plane();
+	const p = await plane({ leaseMs: 1500 });
 	const t = await p.start("echo blue");
 	await p.box.next();
 	await t.say("echo two");
@@ -1142,25 +1143,33 @@ test("0016 gives the tasks that were there their first message", async () => {
 
 for (const cancelled of [false, true])
 	test(`a report that waited for a plane that was away still counts${cancelled ? " after a cancel" : ""}`, async () => {
-		const p = await plane();
+		const p = await plane({ leaseMs: 2000 });
 		const t = await p.start("echo one");
-		await p.settled();
-		const first = await p.box.claim();
+		await p.box.claim();
 		const report = (path: string, body: object = {}) =>
 			p.box.client.call(`tasks/${t.id}/${path}`, { attempt: 1, ...body });
 		await report("start");
 		if (cancelled) {
-			await t.act("cancel");
+			expect((await t.act("cancel")).status).toBe(200);
+			expect(await t.status()).toBe("cancelled");
 			await t.say("echo two");
 		}
 		// It was away for longer than the lease.
-		await p.db
+		const [left] = await p.db
 			.sql`UPDATE agent_task SET lease_until=lease_until - interval '1 hour',
-			stopping_until=stopping_until - interval '1 hour'`;
+			stopping_until=stopping_until - interval '1 hour'
+			RETURNING status, lease_until < now() AS lease, stopping_until < now() AS stopping`;
+		expect(left).toEqual(
+			cancelled
+				? { status: "queued", lease: null, stopping: true }
+				: { status: "running", lease: true, stopping: null },
+		);
 		await p.restart();
 		expect(await p.box.claim()).toBeUndefined();
+		// A try that hung as the plane went away is given up only after a lease.
+		await Bun.sleep(2200);
+		expect(await p.box.claim()).toBeUndefined();
 		await report("finish", { outcome: "completed" });
-		expect(first?.attempt).toBe(1);
 		if (cancelled) expect((await p.box.claim())?.prompt).toBe("echo two");
 		else
 			expect((await t.read()).task).toMatchObject({
