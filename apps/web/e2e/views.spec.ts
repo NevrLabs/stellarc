@@ -310,25 +310,24 @@ test("Mine is sorted by due date until somebody wants it otherwise, and can be s
 test("a ticket moved on a filtered board lands beside what was seen", async ({
 	page,
 }) => {
-	// Between ROCK-1 and ROCK-3 there is ROCK-2, which is hidden.
-	await open(page, having({ priority: ["low", "high"] }));
-	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	// ROCK-1, the first one, is hidden.
+	await open(page, having({ priority: ["urgent", "high"] }));
+	await shown(page, ["ROCK-2", "ROCK-3", "ROCK-4"]);
 	await card(page, "ROCK-3").focus();
 	await page.keyboard.press("Shift+ArrowUp");
-	await inColumn(page, "To do", ["ROCK-3", "ROCK-1"]);
+	await inColumn(page, "To do", ["ROCK-3", "ROCK-2"]);
 	const moves = () =>
 		api.asked
 			.filter((a) => a.path.endsWith("/move"))
 			.map((a) => [a.body.statusId, a.body.position]);
-	await expect.poll(moves).toEqual([["rock-status-1", 0]]);
-	// Into a column after its last visible card, which is not its last one.
+	await expect.poll(moves).toEqual([["rock-status-1", 1]]);
 	await card(page, "ROCK-4").focus();
 	await page.keyboard.press("Shift+ArrowLeft");
-	await inColumn(page, "To do", ["ROCK-3", "ROCK-1", "ROCK-4"]);
+	await inColumn(page, "To do", ["ROCK-3", "ROCK-2", "ROCK-4"]);
 	await expect(card(page, "ROCK-4")).toBeFocused();
-	await expect.poll(moves).toContainEqual(["rock-status-1", 2]);
+	await expect.poll(moves).toContainEqual(["rock-status-1", 3]);
 	await page.getByRole("button", { name: "Clear filters" }).click();
-	await inColumn(page, "To do", ["ROCK-3", "ROCK-1", "ROCK-4", "ROCK-2"]);
+	await inColumn(page, "To do", ["ROCK-1", "ROCK-3", "ROCK-2", "ROCK-4"]);
 });
 
 test("on a sorted board a ticket changes its status, not its place", async ({
