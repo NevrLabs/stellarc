@@ -12,6 +12,7 @@ import {
 	statusesCollection,
 	ticketsCollection,
 } from "@/data/collections";
+import { openPeople } from "@/data/people";
 import {
 	type Author,
 	ask,
@@ -198,11 +199,14 @@ export function openTracker(author: Author, sample = false) {
 	const statuses = table<Status>(sample ? statusesCollection : undefined);
 	const tickets = table<Ticket>(sample ? ticketsCollection : undefined);
 	const labels = table<Label>(sample ? labelsCollection : undefined);
+	const people = openPeople(author, sample);
 
 	/* ponytail: reads every ticket of every board, so search, links and "My
 	 * tickets" work everywhere. Read a board when it is opened, once an
 	 * organization has tens of thousands. */
 	const { state, refresh, follow } = source(async () => {
+		// Beside it: the boards don't wait for names.
+		people.refresh();
 		const [found, tags] = await Promise.all([
 			read((c) => c.boards.list({ params: { org } })),
 			read((c) => c.labels.list({ params: { org } })),
@@ -334,6 +338,7 @@ export function openTracker(author: Author, sample = false) {
 
 	return {
 		org,
+		people,
 		/** Says to who works here that something was not saved. */
 		lost: (failed: string, error: unknown) => lost(author, failed, error),
 		boards: boards.collection,

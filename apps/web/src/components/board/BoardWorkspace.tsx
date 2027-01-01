@@ -8,6 +8,7 @@ import {
 import { flushSync } from "react-dom";
 import { BoardMenu, NewTicket } from "@/components/board/BoardForms";
 import { OwnerChip } from "@/components/objects/ObjectList";
+import { Avatar } from "@/components/objects/Person";
 import { HoverPreview, usePeek } from "@/components/objects/Preview";
 import { Message } from "@/components/shell/Gate";
 import { useOpen } from "@/components/shell/nav";
@@ -22,7 +23,6 @@ import {
 	useMe,
 	useObjects,
 	useOwners,
-	usePerson,
 } from "@/data/queries";
 import type { BoardViewId, Priority, Status, Ticket } from "@/fixtures/data";
 import { fmtDate, isoOf } from "@/lib/format";
@@ -49,7 +49,6 @@ export function Prio({ pri }: { pri: Priority }) {
 
 function Who({ t }: { t: Ticket }) {
 	const by = useEntities().get(t.key)?.by;
-	const person = usePerson();
 	if (!t.who) {
 		return (
 			<span className="av empty" title="Unassigned">
@@ -64,12 +63,7 @@ function Who({ t }: { t: Ticket }) {
 			</span>
 		);
 	}
-	const { name, initials } = person(t.who);
-	return (
-		<span className="av" title={name}>
-			{initials ?? <Ico n="user" sm />}
-		</span>
-	);
+	return <Avatar id={t.who} />;
 }
 
 /** A status by its id. */

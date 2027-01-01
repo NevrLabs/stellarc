@@ -14,6 +14,24 @@ interface Org {
 	labels: Row[];
 	comments: Row[];
 }
+/** Somebody in an organization, as the server answers. */
+export interface Someone {
+	id: string;
+	name: string;
+	picture: string | null;
+	active: boolean;
+}
+export const someone = (
+	id: string,
+	name: string,
+	more: Partial<Someone> = {},
+): Someone => ({ id, name, picture: null, active: true, ...more });
+/** A question for names: these, or everybody from there on. */
+interface Named {
+	org: string;
+	ids?: string[];
+	cursor?: string;
+}
 interface Asked {
 	method: string;
 	/** Without `/orgs/<org>/v1/`. */
@@ -31,6 +49,8 @@ const ERRORS: Record<number, [tag: string, message: string]> = {
 	403: ["Forbidden", "Access denied"],
 	409: ["Conflict", "That name is taken"],
 	500: ["InternalError", "Internal server error"],
+	// Not the server's own: a proxy in front of it says this.
+	429: ["TooManyRequests", "Slow down"],
 	503: ["Unavailable", "Service unavailable"],
 };
 
@@ -45,8 +65,16 @@ export class StandIn {
 		],
 	};
 	orgs: Record<string, Org> = {};
-	/** Everything it was asked, in order. */
+	/** Who is in each organization, in the order of the server's pages. */
+	people: Record<string, Someone[]> = {};
+	/** Everything it was asked, in order, but for names. */
 	asked: Asked[] = [];
+	/** What it was asked about names, in order. */
+	named: Named[] = [];
+	/** As `before`, for names. */
+	beforeNames: (
+		named: Named,
+	) => number | undefined | Promise<number | undefined> = () => undefined;
 	/** How often it was asked who is signed in. */
 	sessions = 0;
 	/** Decides about a request before it counts: a status refuses it, and 0 cuts
@@ -150,10 +178,12 @@ export class StandIn {
 			org,
 			body: request.postDataJSON() ?? {},
 		};
-		this.asked.push(asked);
 		// Whose cookie the browser sent, as it was then.
 		const { me } = this;
-		let status = await this.before(asked);
+		const named = asked.path === "principals" && { org, ...asked.body };
+		if (named) this.named.push(named);
+		else this.asked.push(asked);
+		let status = await (named ? this.beforeNames(named) : this.before(asked));
 		if (status === 0) return route.abort();
 		const as = await request.headerValue("x-stellarc-principal");
 		if (!me) status ??= 401;
@@ -167,7 +197,7 @@ export class StandIn {
 		const body = JSON.stringify(
 			this.act(asked, url.searchParams.get("cursor") ?? ""),
 		);
-		await this.after(asked);
+		if (!named) await this.after(asked);
 		await route
 			.fulfill({ contentType: "application/json", body })
 			// The page may be gone by now.
@@ -188,6 +218,20 @@ export class StandIn {
 			};
 		};
 		const made = { createdBy: ME.id, createdAt: AT, updatedAt: AT };
+		if (kind === "principals") {
+			const all = this.people[org] ?? [];
+			const { ids, cursor: from } = body as unknown as Named;
+			if (ids)
+				return {
+					principals: all.filter((one) => ids.includes(one.id)),
+					next: null,
+				};
+			const start = Number(from ?? 0);
+			return {
+				principals: all.slice(start, start + 100),
+				next: all.length > start + 100 ? String(start + 100) : null,
+			};
+		}
 		switch (`${method} ${kind}${part ? ` ${part}` : ""}`) {
 			case "GET boards":
 				return { boards: at.boards };

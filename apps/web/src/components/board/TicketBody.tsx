@@ -1,7 +1,7 @@
 import { useStore } from "@tanstack/react-store";
 import { type ReactNode, useEffect, useState } from "react";
+import { AssigneePick } from "@/components/board/AssigneePick";
 import {
-	AssigneePick,
 	DateInput,
 	IDLE,
 	LabelsPick,
@@ -10,6 +10,7 @@ import {
 	StatusPick,
 	useSave,
 } from "@/components/board/TicketPicks";
+import { Avatar, PersonName } from "@/components/objects/Person";
 import { RefLink, RichText } from "@/components/objects/Preview";
 import { useGo, useTabId } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -32,7 +33,7 @@ import {
 	type Tracker,
 	useTracker,
 } from "@/data/boards";
-import { useBoardTickets, useComments, useMe, usePerson } from "@/data/queries";
+import { useBoardTickets, useComments, useMe } from "@/data/queries";
 import { say } from "@/data/server";
 import type { Comment, Ticket } from "@/fixtures/data";
 import { ago } from "@/lib/format";
@@ -266,7 +267,6 @@ function PlacePick({ t }: { t: Ticket }) {
 
 function TicketFacts({ t }: { t: Ticket }) {
 	const tracker = useTracker();
-	const person = usePerson();
 	const column = useBoardTickets(t.boardId) ?? [];
 	const row = (label: string, value: ReactNode) => (
 		<div>
@@ -330,7 +330,14 @@ function TicketFacts({ t }: { t: Ticket }) {
 				/>,
 			)}
 			{row("Board", <RefLink id={t.boardId} />)}
-			{t.by && t.at && row("Created", `${when(t.at)} by ${person(t.by).name}`)}
+			{t.by &&
+				t.at &&
+				row(
+					"Created",
+					<>
+						{when(t.at)} by <PersonName id={t.by} />
+					</>,
+				)}
 		</dl>
 	);
 }
@@ -394,7 +401,6 @@ function CommentItem({
 	comments: ReturnType<Tracker["comments"]>;
 }) {
 	const me = useMe();
-	const { name, initials } = usePerson()(c.by);
 	const { draft, setDraft, busy, error, cancel, submit } = useRewrite(
 		c.id,
 		"The comment was not changed",
@@ -405,12 +411,12 @@ function CommentItem({
 	const [removing, setRemoving] = useState(false);
 	return (
 		<li className="comment" data-testid="comment">
-			<span className="av" aria-hidden="true">
-				{initials ?? <Ico n="user" sm />}
-			</span>
+			<Avatar id={c.by} beside />
 			<div>
 				<div className="comment-h">
-					<b>{name}</b>
+					<b>
+						<PersonName id={c.by} />
+					</b>
 					<span className="faint">
 						{when(c.at)}
 						{c.edited && ", edited"}

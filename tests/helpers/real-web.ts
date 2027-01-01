@@ -28,6 +28,11 @@ const ORIGIN = `https://localhost:${PORT}`;
 const AUTH = `https://127.0.0.1:${PORT}`;
 const READ = ["tickets:read"];
 const BOTH = [...READ, "tickets:write"];
+/** In acme, without signing in here. */
+const OTHERS = [
+	{ id: "cy", name: "Cyrus Gone", active: false },
+	{ id: "zoe", name: "Zoë Quinn", active: true },
+];
 const ORGS: Record<string, string> = { acme: "Acme", globex: "Globex" };
 const PEOPLE: Record<string, { name: string; orgs: Record<string, string[]> }> =
 	{
@@ -82,7 +87,7 @@ const issuer = kernelIssuer(config, async (input, init) => {
 		const code = new URLSearchParams(String(init?.body)).get("code");
 		return Response.json({ access_token: code ?? machine });
 	}
-	const { session, token, org } = JSON.parse(String(init?.body));
+	const { session, token, org, ids } = JSON.parse(String(init?.body));
 	const expires_at = Math.floor(Date.now() / 1000) + 3600;
 	if (path === "/v1/sessions")
 		return Response.json({
@@ -106,6 +111,22 @@ const issuer = kernelIssuer(config, async (input, init) => {
 	if (path === "/v1/sessions/end")
 		return Response.json({ ended: "all", instance });
 	const permissions = person.orgs[org];
+	if (permissions && path === "/v1/decisions/principals")
+		return Response.json({
+			subject,
+			org,
+			principals: [
+				...Object.entries(PEOPLE)
+					.filter(([, { orgs }]) => orgs[org])
+					.map(([id, { name }]) => ({ id, name, active: true })),
+				...(org === "acme" ? OTHERS : []),
+			]
+				.map((one) => ({ ...one, id: `user:${one.id}`, image: null }))
+				.filter(({ id }) => !ids || ids.includes(id)),
+			next: null,
+			expires_at,
+			instance,
+		});
 	return permissions
 		? Response.json({
 				subject,
@@ -120,7 +141,15 @@ const browser = browserSignIn(ORIGIN, config, issuer);
 const authz = Effect.runSync(
 	Authz.pipe(Effect.provide(authzIssuer(issuer, browser))),
 );
-const api = foundationHandler(sql, new ShapeEngine(sql), authz.authorize);
+const api = foundationHandler(
+	sql,
+	new ShapeEngine(sql),
+	authz.authorize,
+	undefined,
+	undefined,
+	undefined,
+	authz.principals,
+);
 
 const DIST = join(import.meta.dir, "../../apps/web/dist/client");
 Bun.serve({
