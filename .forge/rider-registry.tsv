@@ -19,8 +19,9 @@
 #   rider's own rows plus the transitives its refresh carries); every other
 #   lock row stays red.
 #
-# Vehicle: PR #528 (NEVR-1177 effect/v4 security fold; the #391 one-vehicle
-# ruling). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
+# Vehicle: PR #587 (NEVR-1296 the 12-24 fold set; the #391 one-vehicle
+# ruling; every fold vehicle targets main since #528 closed the
+# dev-targeting chain). Riders: NEVR-1208 (@base-ui/react double-trigger fold),
 # NEVR-1218 (better-auth 1.7.31 family + the @aws-sdk pair),
 # NEVR-1239 (knip 6.57.0 KNIP_VERSION lockstep + nodemailer 10.6.8),
 # NEVR-1252 (@tanstack/react-hotkeys 1.1.0 + hono-openapi 1.6.1),
@@ -29,7 +30,113 @@
 # 1.99.0 + oxc-parser 0.164.0 + the @aws-sdk pair 3.1195.0),
 # NEVR-1282 (the 12-23 set: hono 4.13.28 SECURITY + nodemailer 10.6.11
 # SECURITY + @agentclientprotocol/sdk 2.16.0 + the @aws-sdk pair 3.1196.0 +
-# @biomejs/biome 2.6.12 + lucide-react 1.95.0 + @vitejs/plugin-react 6.4.0).
+# @biomejs/biome 2.6.12 + lucide-react 1.95.0 + @vitejs/plugin-react 6.4.0),
+# NEVR-1296 (the 12-24 set: effect 4.2.2 x2 manifests + the
+# @effect/{platform-bun,sql-pg,opentelemetry} suite + the better-auth 1.7.32
+# family x3 manifests + 2 overrides + the TanStack tsdown pair + the
+# @aws-sdk pair 3.1197.0 + knip 6.58.0 KNIP_VERSION lockstep + lucide-react
+# 1.96.0),
+# NEVR-1311 (the 12-25 set: @agentclientprotocol/sdk 2.16.1 (v2-line
+# request-ID hardening; inert at our stable-surface seam) +
+# @hono/node-server 2.2.0 (the Node >=22.12.0 engines floor; no API
+# change) + croner 11.2.1 (patch; the scheduler's unnamed-job surface
+# untouched) + apps/web vite 8.4.6 (the 8.4 bugfix line; 8.5.0-beta.0
+# stays un-ridden)),
+# NEVR-1351 (the 12-28 set: knip 6.59.0 (KNIP_VERSION lockstep; the
+# Next.js client-only/server-only ignore and the Tauri/Stencil config
+# flags are knip-internal) + postgres 4.4.0 (x2 manifests; transaction
+# cancel() lands inert at our reserved-connection seam) + the
+# @fontsource-variable geist pair 6.0.1 (the v6 font-packaging major;
+# no surface beyond the existing CSS/woff2 imports),
+# NEVR-1362 (the 12-29 set: apps/web oxlint 1.99.0→1.100.0 (the
+# window's one unvehicled drift: 1.100.0 hit npm at 10:09Z on 12-28,
+# 5h42m after the #659 rotation's branch cut, so the rotation can never
+# carry it; the tree's one oxlint pin, an apps/web devDependency —
+# NEVR-1269's 1.98.0→1.99.0 triple rides quiet because main carries
+# its to side, so the 12-29 from side is main's 1.99.0)),
+# NEVR-1374 (the 12-30 set: the @aws-sdk pair 3.1196.0→3.1198.0 (the
+# standard weekly cadence; the from side is main's 3.1196.0 — the
+# rider's own staged 3.1197.0 superseded by this move) + turbo
+# 2.11.17→2.11.18 (#15478 invalidates affected workspaces when a Bun
+# artifact changes — the repo's exact Bun+turbo monorepo shape) +
+# oxc-parser 0.164.0→0.165.1 (the 0.165.0 BREAKING flags are the two
+# lexer-internal items #32231/#32125; the napi parseSync/parseAsync
+# surface is unchanged, and both guard harnesses ran green under
+# 0.165.1 — the row's run-the-guards condition)).
+# NEVR-1394 (the 12-31 set: @sentry/node 11.29.0→11.30.0 (the routine
+# v11 lockstep — core/effect/bundler-plugins and the opentelemetry
+# companions re-resolve off the pin in the refresh; release-body-read:
+# the astro trackClientIp and dataCollection.hostName deprecations touch
+# none of the three options the Sentry.init in instrument.ts sets) +
+# the @aws-sdk pair 3.1196.0→3.1199.0 (the standard weekly
+# client-endpoints cadence, superseding the 12-30 set's in-flight
+# 3.1198.0; the sigv4/xml codec perf work (#8511) and the bowser 2.15.0
+# floor (#8518) are lock-neutral — the lock already resolves bowser
+# 2.15.1)),
+# NEVR-1400 (the 12-31 (design) set: apps/web lucide-react 1.95.0→1.97.0
+# (the window's one unvehicled drift — the registry woke after two
+# fully-static windows and left the design lane exactly one row; the
+# from side is main's 1.95.0 — the rider's own staged 1.96.0 superseded
+# by this move; the 1.97.0 release is census-clean by construction:
+# three additive icons (users-plus + users-round-plus #3732,
+# trash-rotate-ccw #5215), a metadata/search-terms burst, the
+# subscript/superscript alignment fix #5483, and the @lucide/angular
+# class-binding fix #5504 (not our framework) — zero removed or renamed
+# icons, and Check/Search/X — the only icons apps/web renders through
+# TSX imports — untouched)),
+# NEVR-1405 (the 01-01 set: the effect suite 4.2.1→4.2.3 (effect x2
+# manifests + the @effect/{platform-bun,sql-pg,opentelemetry} suite,
+# one patch past NEVR-1296's staged 4.2.2 — 4.2.3 is release-body-read
+# pure patch, zero breaking-surface sections) + the @aws-sdk pair
+# 3.1196.0→3.1200.0 (the sixth consecutive weekly round-number the
+# chain absorbs, superseding the 12-31 set's in-flight 3.1199.0) + the
+# @fontsource-variable geist pair 5.3.1→6.0.2 (the third silent font
+# bump on the v6 packaging major already validated on this vehicle at
+# 6.0.1, superseding the 12-28 set's in-flight 6.0.1) + the ws lock
+# admission (Precision 2: the suite refresh re-resolves the
+# @effect/platform-node-shared subtree, and ws@8.23.4 is the
+# GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525 fix line for the lock's
+# in-range 8.23.2; if the refresh leaves ws unchanged the row rides
+# unused — admissions are substring-based)),
+# NEVR-1412 (the 01-01 (design) set: apps/web lucide-react
+# 1.95.0→1.98.0 (the window's one unvehicled drift — 1.98.0 hit npm at
+# 06:13:18Z on 12-31, hours after the 12-30 rider converted at the
+# loop's speed record; the vehicle's staged from side is the 12-31
+# (design) set's 1.97.0, superseded by this move — the base-relative
+# from side is main's 1.95.0; the release is census-clean by
+# construction: thirteen additive icons (text-margins,
+# smartphone-music, folder-off, banknote-arrow-bend-up-left,
+# clothes-iron, material-roll, material-roll-off,
+# arrows-out-vertical-in-horizontal, warehouse-arrow-down,
+# warehouse-arrow-up, warehouse-lock, warehouse-opened, warehouse-plug
+# — the last two closed from #5403's file list), the
+# metadata/search-terms chores, and the site fixes #5511/#5541/#5542
+# (the tar 8.1.0→8.2.3 dependabot bump rides lucide's own build lane —
+# lucide-react ships zero runtime deps and the root bun.lock carries
+# zero "tar" rows, so no tar row can enter the refresh — the admission
+# set is substrate-safe, never load-bearing) — zero removed or renamed
+# icons, and Check/Search/X — the only icons apps/web renders through
+# TSX imports — untouched), and the rebase-union effect row
+# (main's in-window #692 boards/server code added apps/web's
+# effect row at 4.2.1; unioned with the staged 01-01 suite's 4.2.3
+# the tree would carry two effect copies and apps/web's typecheck
+# reddens on the split type identity — the row joins the suite at
+# 4.2.3 for one resolution, the union's @stellarc/web/effect
+# scoped lock entry folding away, admitted by this rider's
+# base-diff triple (4.2.1→4.2.3) and its "effect lock row)),
+# NEVR-1424 (the 01-02 set: croner 11.2.0→11.2.2 (the memory +
+# scheduler-correctness patch: the shared frozen wildcard-year array
+# covers the kaneo-legacy scheduler's exact surface — six five-field
+# recurring jobs, one of them protect (the #588 pause/protect fix);
+# the rest of the timing-fix list lands inert at a constructor-only
+# seam) + turbo 2.11.17→2.11.19 (the lockfile-parsing perf arc:
+# Bun-lockfile entries with direct serde visitors #16048, this
+# repo's exact Bun+turbo monorepo shape; zero breaking sections) —
+# both re-targets of rows the rider already carries, superseding
+# NEVR-1311's croner triple and NEVR-1374's turbo triple),
+# Rotation-lane ownership (NEVR-1373): the patch lane's vehicle is #587
+# (this fold chain); the majors lane's vehicle is #562; there is no
+# third "rotate everything" branch.
 #
 # Re-derived at the NEVR-1282 landing: the superseded triples (NEVR-1269's
 # nodemailer 10.6.7→10.6.10 and @aws-sdk pair 3.1193.0→3.1195.0) are
@@ -39,6 +146,67 @@
 # count check once a later rider moves the same name on the unmerged
 # vehicle; each name is now admitted by this rider's base-diff triple —
 # the rider SET as of this landing, re-derived at every landing.
+# Re-derived at the NEVR-1296 landing: NEVR-1282's superseded triples
+# (lucide-react 1.94.0→1.95.0 and the @aws-sdk pair 3.1193.0→3.1196.0,
+# landed to main via #528) are removed — the base now carries their to
+# sides, so those rows go quiet; the moved names are re-admitted by
+# NEVR-1296's own base-diff triples, exactly the re-derivation NEVR-1282
+# performed on NEVR-1269's rows at its landing.
+# Re-derived at the NEVR-1351 refresh (in flight — the same move the
+# landings make): NEVR-1296's knip triple (6.57.0→6.58.0) is superseded
+# by the 12-28 set moving the same name on the unmerged vehicle and is
+# removed — the name is re-admitted by NEVR-1351's own base-diff triple
+# (6.57.0→6.59.0). NEVR-1296's @better-auth/drizzle-adapter triple stays
+# but rides quiet: the kaneo-sql strangler chain removed that row from
+# main's root manifest, so the rebased vehicle no longer moves it.
+# Re-derived at the NEVR-1374 refresh (in flight — the same move the
+# landings make): NEVR-1296's @aws-sdk pair triples (3.1196.0→3.1197.0)
+# are superseded by the 12-30 set moving the same names on the unmerged
+# vehicle and are removed — the names are re-admitted by NEVR-1374's own
+# base-diff triples (3.1196.0→3.1198.0), exactly the re-derivation
+# NEVR-1351 performed on NEVR-1296's knip triple at the 12-28 refresh.
+# Re-derived at the NEVR-1394 refresh (in flight — the same move the
+# landings make): NEVR-1374's @aws-sdk pair triples (3.1196.0→3.1198.0)
+# are superseded by the 12-31 set moving the same names on the unmerged
+# vehicle and are removed — the names are re-admitted by NEVR-1394's own
+# base-diff triples (3.1196.0→3.1199.0), exactly the re-derivation
+# NEVR-1374 performed on NEVR-1296's pair triples at the 12-30 refresh.
+# Re-derived at the NEVR-1400 refresh (in flight — the same move the
+# landings make): NEVR-1296's lucide triple (1.95.0→1.96.0) is
+# superseded by the 12-31 (design) set moving the same name on the
+# unmerged vehicle and is removed — the name is re-admitted by
+# NEVR-1400's own base-diff triple (1.95.0→1.97.0), exactly the
+# re-derivation NEVR-1394 performed on NEVR-1374's pair triples at the
+# 12-31 refresh.
+# Re-derived at the NEVR-1405 refresh (in flight — the same move the
+# landings make): NEVR-1296's effect-suite triples (4.2.1→4.2.2),
+# NEVR-1394's @aws-sdk pair triples (3.1196.0→3.1199.0), and NEVR-1351's
+# geist pair triples (5.3.1→6.0.1) are superseded by the 01-01 set
+# moving the same names on the unmerged vehicle and are removed — the
+# names are re-admitted by NEVR-1405's own base-diff triples
+# (4.2.1→4.2.3, 3.1196.0→3.1200.0, 5.3.1→6.0.2), exactly the
+# re-derivation NEVR-1400 performed on NEVR-1296's lucide triple at
+# the 12-31 refresh.
+# Re-derived at the NEVR-1412 refresh (in flight — the same move the
+# landings make): NEVR-1400's lucide triple (1.95.0→1.97.0) is
+# superseded by the 01-01 (design) set moving the same name on the
+# unmerged vehicle and is removed — the name is re-admitted by
+# NEVR-1412's own base-diff triple (1.95.0→1.98.0), exactly the
+# re-derivation NEVR-1405 performed on NEVR-1296's effect-suite
+# triples at the 01-01 refresh.
+# The rebase union's effect-coherence fold rides the same landing:
+# main's in-window apps/web effect row (4.2.1) joins the staged
+# suite at 4.2.3 — a single-resolution move registered by NEVR-1412's
+# triple (4.2.1→4.2.3) and "effect lock row, not a rotation of the
+# staged set.
+# Re-derived at the NEVR-1424 refresh (in flight — the same move the
+# landings make): NEVR-1311's croner triple (11.2.0→11.2.1) and
+# NEVR-1374's turbo triple (2.11.17→2.11.18) are superseded by the
+# 01-02 set moving the same names on the unmerged vehicle and are
+# removed — the names are re-admitted by NEVR-1424's own base-diff
+# triples (11.2.0→11.2.2, 2.11.17→2.11.19), exactly the re-derivation
+# NEVR-1412 performed on NEVR-1400's lucide triple at the 01-01
+# refresh.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -88,10 +256,7 @@ manifest	NEVR-1282	package.json	hono	4.13.27	4.13.28
 manifest	NEVR-1282	packages/contracts/package.json	hono	4.13.27	4.13.28
 manifest	NEVR-1282	package.json	nodemailer	10.6.7	10.6.11
 manifest	NEVR-1282	package.json	@agentclientprotocol/sdk	2.15.0	2.16.0
-manifest	NEVR-1282	package.json	@aws-sdk/client-s3	3.1193.0	3.1196.0
-manifest	NEVR-1282	package.json	@aws-sdk/s3-request-presigner	3.1193.0	3.1196.0
 manifest	NEVR-1282	package.json	@biomejs/biome	2.6.11	2.6.12
-manifest	NEVR-1282	apps/web/package.json	lucide-react	1.94.0	1.95.0
 manifest	NEVR-1282	apps/web/package.json	@vitejs/plugin-react	6.3.1	6.4.0
 lock	NEVR-1282	"hono":
 lock	NEVR-1282	"nodemailer
@@ -103,3 +268,91 @@ lock	NEVR-1282	"lucide-react"
 lock	NEVR-1282	"@stellarc/web/lucide-react"
 lock	NEVR-1282	"@vitejs/plugin-react"
 lock	NEVR-1282	"@rolldown/
+manifest	NEVR-1296	package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	apps/stellarc-gateway/package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	packages/contracts/package.json	better-auth	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/api-key	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/drizzle-adapter	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/oauth-provider	1.7.31	1.7.32
+manifest	NEVR-1296	package.json	@better-auth/core	1.7.31	1.7.32
+manifest	NEVR-1296	apps/web/package.json	@tanstack/react-router	1.171.0	1.172.1
+manifest	NEVR-1296	apps/web/package.json	@tanstack/react-start	1.170.1	1.170.3
+lock	NEVR-1296	"effect
+lock	NEVR-1296	"@effect/
+lock	NEVR-1296	"better-auth
+lock	NEVR-1296	"@better-auth/
+lock	NEVR-1296	"@tanstack/
+lock	NEVR-1296	"@aws-sdk/client-s3"
+lock	NEVR-1296	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1296	"@aws-sdk/middleware-sdk-s3"
+lock	NEVR-1296	"knip
+lock	NEVR-1296	"formatly
+lock	NEVR-1296	"get-tsconfig
+lock	NEVR-1296	"lucide-react"
+lock	NEVR-1296	"@stellarc/web/lucide-react"
+lock	NEVR-1296	"parse-standard-args
+lock	NEVR-1296	"@stellarc/web/@tanstack/react-router/@tanstack/router-core/seroval
+manifest	NEVR-1311	package.json	@agentclientprotocol/sdk	2.16.0	2.16.1
+manifest	NEVR-1311	package.json	@hono/node-server	2.1.13	2.2.0
+manifest	NEVR-1311	apps/web/package.json	vite	8.4.5	8.4.6
+lock	NEVR-1311	"@agentclientprotocol
+lock	NEVR-1311	"@hono/node-server
+lock	NEVR-1311	"croner
+lock	NEVR-1311	"vite
+lock	NEVR-1311	"rolldown
+lock	NEVR-1311	"@rolldown/
+lock	NEVR-1311	"@oxc-project/types
+manifest	NEVR-1351	package.json	knip	6.57.0	6.59.0
+manifest	NEVR-1351	package.json	postgres	4.3.0	4.4.0
+manifest	NEVR-1351	apps/stellarc-gateway/package.json	postgres	4.3.0	4.4.0
+lock	NEVR-1351	"knip
+lock	NEVR-1351	"postgres
+lock	NEVR-1351	"@fontsource-variable/geist
+manifest	NEVR-1362	apps/web/package.json	oxlint	1.99.0	1.100.0
+lock	NEVR-1362	"oxlint
+lock	NEVR-1362	"@oxlint/
+manifest	NEVR-1374	package.json	oxc-parser	0.164.0	0.165.1
+lock	NEVR-1374	"@aws-sdk/client-s3"
+lock	NEVR-1374	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1374	"@aws-sdk/
+lock	NEVR-1374	"@smithy/
+lock	NEVR-1374	"turbo
+lock	NEVR-1374	"@turbo/
+lock	NEVR-1374	"oxc-parser
+lock	NEVR-1374	"@oxc-parser/
+lock	NEVR-1374	"@oxc-project/
+manifest	NEVR-1394	package.json	@sentry/node	11.29.0	11.30.0
+lock	NEVR-1394	"@sentry/
+lock	NEVR-1394	"@aws-sdk/client-s3"
+lock	NEVR-1394	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1394	"@aws-sdk/
+lock	NEVR-1394	"@smithy/
+lock	NEVR-1400	"lucide-react"
+lock	NEVR-1400	"@stellarc/web/lucide-react"
+manifest	NEVR-1405	package.json	effect	4.2.1	4.2.3
+manifest	NEVR-1405	apps/stellarc-gateway/package.json	effect	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/platform-bun	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/opentelemetry	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@effect/sql-pg	4.2.1	4.2.3
+manifest	NEVR-1405	package.json	@aws-sdk/client-s3	3.1196.0	3.1200.0
+manifest	NEVR-1405	package.json	@aws-sdk/s3-request-presigner	3.1196.0	3.1200.0
+manifest	NEVR-1405	apps/web/package.json	@fontsource-variable/geist	5.3.1	6.0.2
+manifest	NEVR-1405	apps/web/package.json	@fontsource-variable/geist-mono	5.3.1	6.0.2
+lock	NEVR-1405	"effect
+lock	NEVR-1405	"@effect/
+lock	NEVR-1405	"@aws-sdk/client-s3"
+lock	NEVR-1405	"@aws-sdk/s3-request-presigner"
+lock	NEVR-1405	"@aws-sdk/
+lock	NEVR-1405	"@smithy/
+lock	NEVR-1405	"@fontsource-variable/geist
+lock	NEVR-1405	"ws
+manifest	NEVR-1412	apps/web/package.json	effect	4.2.1	4.2.3
+manifest	NEVR-1412	apps/web/package.json	lucide-react	1.95.0	1.98.0
+lock	NEVR-1412	"effect
+lock	NEVR-1412	"lucide-react"
+lock	NEVR-1412	"@stellarc/web/lucide-react"
+manifest	NEVR-1424	package.json	croner	11.2.0	11.2.2
+manifest	NEVR-1424	package.json	turbo	2.11.17	2.11.19
+lock	NEVR-1424	"croner
+lock	NEVR-1424	"turbo
+lock	NEVR-1424	"@turbo/
