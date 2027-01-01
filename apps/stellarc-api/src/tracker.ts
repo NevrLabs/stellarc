@@ -13,6 +13,7 @@ import { appendEvents, runTxn } from "../../../packages/agents/src/store";
 import {
 	BadRequest,
 	type Board,
+	Changed,
 	type Comment,
 	Conflict,
 	Forbidden,
@@ -280,11 +281,8 @@ const update = async (
 	if (Object.keys(given).length)
 		await db`UPDATE ${db(table)} SET ${db(given as Row)} WHERE id = ${id}`;
 };
-const touch = (
-	db: Db,
-	table: "board" | "ticket" | "comment" | "board_view",
-	id: string,
-) => db`UPDATE ${db(table)} SET updated_at = now() WHERE id = ${id}`;
+const touch = (db: Db, table: "board" | "ticket" | "comment", id: string) =>
+	db`UPDATE ${db(table)} SET updated_at = now() WHERE id = ${id}`;
 
 /** Puts `id` at an index among its siblings, which come in their order.
  * ponytail: numbers the whole list again, so a move costs what its column
@@ -785,15 +783,20 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, view: id }, payload }) =>
 				change(org, "view-updated", async (tx) => {
-					await find(tx, "board_view", org, id);
-					const { name, kind, filters, display } = payload;
+					const { updated_at: at } = await find(tx, "board_view", org, id);
+					const { name, kind, filters, display, ifVersion } = payload;
+					// In milliseconds, which is all that a client gets to see.
+					if (ifVersion && ifVersion.getTime() !== new Date(at ?? 0).getTime())
+						throw new Changed({ message: "It was changed meanwhile" });
 					await update(tx, "board_view", id, {
 						name,
 						kind,
 						filters: filters && tx.json(filters as never),
 						display: display && tx.json(display),
 					});
-					await touch(tx, "board_view", id);
+					// Its version: never the same twice, even in one millisecond.
+					await tx`UPDATE board_view SET updated_at =
+						greatest(now(), updated_at + interval '1 millisecond') WHERE id = ${id}`;
 					return view(tx, id);
 				}),
 			)
