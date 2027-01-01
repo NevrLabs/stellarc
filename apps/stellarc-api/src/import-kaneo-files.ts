@@ -78,7 +78,20 @@ export async function bytesOf(
  * Markdown with some HTML in it: `![](...)`, `<img src="...">`,
  * `<kaneo-attachment url="...">`. None of it can be in an address, so what is
  * between two of them is all of one, whoever's it is. */
-const ENDS = /([\s"<>`]+|\]\()/;
+const ENDS = /([\s"<>`]+)/;
+/** A word, parted where Markdown goes on from a text to its link. That sign can
+ * also be in an address, so it parts neither an attribute nor an open link. */
+const parted = (word: string, quoted: boolean) => {
+	if (quoted || /^[\w-]+='/.test(word)) return [word];
+	const parts: string[] = [];
+	let open = false;
+	for (const part of word.split("](")) {
+		if (open) parts.push(`${parts.pop()}](${part}`);
+		else parts.push(part);
+		open = parts.length > 1 && !part.includes(")");
+	}
+	return parts;
+};
 /** One that leads to a file: what may be in front of it, its server if it names
  * one, the file, and what follows without being part of its name. */
 const LINK =
@@ -92,19 +105,24 @@ export function relinked(
 	addresses: string[],
 	to: (id: string, ours: boolean) => string | undefined,
 ) {
+	const lead = (part: string) => {
+		if (!part.includes("/api/asset/")) return part;
+		const [all, before, address, id] = LINK.exec(part) ?? [];
+		const ours =
+			all !== undefined &&
+			(address === undefined ||
+				(URL.canParse(address) && addresses.includes(new URL(address).href)));
+		const rest = ours ? part.slice(all.length) : part;
+		for (const [, other] of rest.matchAll(ANY)) to(other, false);
+		const path = ours ? to(id, true) : undefined;
+		return path ? before + path + rest : part;
+	};
 	return text
 		.split(ENDS)
-		.map((part) => {
-			if (!part.includes("/api/asset/")) return part;
-			const [all, before, address, id] = LINK.exec(part) ?? [];
-			const ours =
-				all !== undefined &&
-				(address === undefined ||
-					(URL.canParse(address) && addresses.includes(new URL(address).href)));
-			const rest = ours ? part.slice(all.length) : part;
-			for (const [, other] of rest.matchAll(ANY)) to(other, false);
-			const path = ours ? to(id, true) : undefined;
-			return path ? before + path + rest : part;
-		})
+		.map((word, i, all) =>
+			parted(word, all[i - 1] === '"' && all[i - 2].endsWith("="))
+				.map(lead)
+				.join("]("),
+		)
 		.join("");
 }

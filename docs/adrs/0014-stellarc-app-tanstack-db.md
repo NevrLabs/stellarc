@@ -69,7 +69,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      fit, and every column without a place.
    - **Files come from a directory.** Whoever runs the import fills it with what is
      in Kaneo's file storage, each file at its `object_key`, with whatever tool copies
-     from there: the import has no client for it. `--files` names the directory. An
+     from there: the import has no client for it. `--files` names the directory, and
+     nothing may write to it while the import runs. An
      `object_key` is a text from a database, so none leads out of it, also not by a
      link, and none with `..` in it is followed at all. A file that is missing, empty,
      of more than 10 MB or of another size than Kaneo says is left out and named, as

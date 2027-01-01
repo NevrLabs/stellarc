@@ -212,6 +212,16 @@ test("a link to somewhere else is not touched, however much it looks alike", () 
 			expect(now).toBe(text);
 			expect(new Set(seen)).toEqual(new Set(["abc123 false"]));
 		}
+	// What ends a link in Markdown can be in the middle of another one.
+	const inner = `https://other.example/](${FULL}abc123`;
+	for (const text of [
+		`<img src="${inner}" alt="x">`,
+		`<img src='${inner}'>`,
+		`<kaneo-attachment url="${inner}" filename="x" />`,
+		`[a](${inner}))`,
+		`[a b](${inner}))`,
+	])
+		expect(relink(text).now).toBe(text);
 	// What is no link to a file is not even looked at.
 	for (const text of [
 		"https://kaneo.example/api/assets/abc123",
