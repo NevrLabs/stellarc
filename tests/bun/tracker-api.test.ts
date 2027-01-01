@@ -1621,10 +1621,22 @@ test("a browser keeps a file for one person, and asks each time", async () => {
 	for (const known of [etag, `W/${etag}`, `"x", ${etag}`, "*"]) {
 		const again = await fetched(id, { "if-none-match": known });
 		expect([again.status, again.text]).toEqual([304, ""]);
-		expect(again.get("cache-control")).toBe("private, no-cache");
-		expect(again.get("etag")).toBe(etag);
+		for (const name of [
+			"cache-control",
+			"etag",
+			"content-disposition",
+			"x-content-type-options",
+			"content-security-policy",
+		])
+			expect(again.get(name) || name).toBe(get(name));
 	}
 	expect((await fetched(id, { "if-none-match": '"x"' })).status).toBe(200);
+	// All else is kept by nobody.
+	const list = await call("rea", "GET", "acme/v1/boards");
+	expect([list.status, list.headers.get("cache-control")]).toEqual([
+		200,
+		"no-store",
+	]);
 	// Knowing it opens nothing.
 	const path = `acme/v1/files/${id}`;
 	for (const [person, status] of [

@@ -226,10 +226,18 @@ test("a link to this Kaneo leads to the new place, in every form that its editor
 		"a hard break after LINK\\\nhere",
 		'<img src="LINK" alt="a &quot;b&quot;" title="c.png" width="320">',
 		"<img alt='x' src='LINK'>",
-		'<a href="LINK">LINK</a>',
+		'<a href="LINK">a file</a>',
+		'<img\n\tsrc="LINK"\n\talt="shot\n.png"> and\n> <img alt="a"\n> src="LINK">',
+		"_LINK_",
+		"__LINK__ and ~~LINK~~ and ***LINK***",
+		"# LINK\n\n- LINK\n  1. LINK\n\n> LINK",
+		"| a | b |\n|---|---|\n| LINK | ![](LINK) |",
+		"[a](<LINK>) [b][c]\n\n[c]: LINK",
+		"<p>LINK</p>\n<ul><li>LINK<br>LINK</li></ul>",
 		// As it is written, without the quote after the size.
 		'\n<kaneo-attachment url="LINK" filename="a b.pdf" mime-type="application/pdf" size="12 />\n',
 		'<kaneo-attachment data-type="attachment-card" data-url="LINK" url="LINK"></kaneo-attachment>',
+		'<kaneo-attachment url="LINK" filename="a &amp; *b*.pdf" mime-type="x" size="12 />',
 		'<kaneo-embed url="LINK" mode="link" />',
 		"![x](LINK?download=1) ![y](LINK#top)",
 	]) {
@@ -301,27 +309,6 @@ test("a link to somewhere else is not touched, however much it looks alike", () 
 			expect(now).toBe(text);
 			expect(new Set(seen)).toEqual(new Set(["abc123 false"]));
 		}
-	// What ends a link in Markdown can be in the middle of another one.
-	const inner = `https://other.example/](${FULL}abc123`;
-	for (const text of [
-		`<img src="${inner}" alt="x">`,
-		`<img src='${inner}'>`,
-		`<kaneo-attachment url="${inner}" filename="x" />`,
-		`[a](${inner}))`,
-		`[a b](${inner}))`,
-		inner,
-		`<${inner}>`,
-		`[done] see ${inner}`,
-		`[a <${inner}> b](https://other.example)`,
-		`[ never closed\n\n${inner}`,
-		`[<img src="${inner}">](https://other.example)`,
-		`[a [b](${inner}) c](https://other.example)`,
-	])
-		expect(relink(text).now).toBe(text);
-	// Here it does end the text of a link, which began some words before.
-	expect(
-		relink(`[see https://other.example/](${FULL}a) [b [c] d](${FULL}a)`).now,
-	).toBe("[see https://other.example/](/new/a) [b [c] d](/new/a)");
 	// What is no link to a file is not even looked at.
 	for (const text of [
 		"https://kaneo.example/api/assets/abc123",
@@ -332,9 +319,122 @@ test("a link to somewhere else is not touched, however much it looks alike", () 
 		expect(relink(text)).toEqual({ now: text, seen: [] });
 });
 
+/** Each text as it is, as it has to be afterwards, and what the report hears. */
+const cases = (all: (readonly [string, string, ...string[]])[]) => {
+	for (const [text, after, ...heard] of all) {
+		const { now, seen } = relink(text);
+		expect(now).toBe(after);
+		expect(seen, text).toEqual(heard);
+	}
+};
+const same = (text: string, ...heard: string[]) =>
+	[text, text, ...(heard.length ? heard : ["abc123 false"])] as const;
+const ABC = `${FULL}abc123`;
+
+test("an address is changed only where a link can be", () => {
+	cases([
+		// It belongs to other.example, query and all: its brackets are balanced.
+		same(`[reference](https://other.example/search?q=(v1)](${ABC}))`),
+		same(`<img src="https://other.example/](${ABC}" alt="x">`),
+		same(`<img src='https://other.example/](${ABC}'>`),
+		same(`<https://other.example/](${ABC}>`),
+		same(`https://other.example/](${ABC}`),
+		same(`[a [b](https://other.example/](${ABC})) c](https://other.example)`),
+		same(`https://other.example/*x*${"/api/asset/abc123"}`),
+		// Code.
+		same("`/api/asset/abc123`"),
+		same(`Ask for \`\` a \` ${ABC} \`\`.`),
+		same("```\n/api/asset/abc123\n```"),
+		same(
+			`~~~sh\ncurl ${ABC}\n\n![x](${ABC})\n`,
+			"abc123 false",
+			"abc123 false",
+		),
+		same(`- a\n\n  \`\`\`\n  ${ABC}\n  \`\`\``),
+		same(`a\n\n    ${ABC}\n`),
+		same(`<code>${ABC}</code>`),
+		same(`<pre>\n\n![x](${ABC})\n\n</pre>`),
+		same(`\`<img src="${ABC}">\``),
+		same(`<kaneo-attachment url="\`" size="12 /><img src="${ABC}">\``),
+		// Code in code ends nothing, and begins nothing.
+		[`\`<code>\` ${ABC}`, "`<code>` /new/abc123", "abc123 true"],
+		same(`<code>\`</code>\` ${ABC}</code>`),
+		// A text that only names it.
+		[
+			`<img src="${ABC}" alt="${ABC}">`,
+			`<img src="/new/abc123" alt="${ABC}">`,
+			"abc123 true",
+			"abc123 false",
+		],
+		same(`<img alt=' src="${ABC}"' src="https://other.example/">`),
+		same(`<kaneo-mention id="u1" label="/api/asset/abc123">T</kaneo-mention>`),
+		[
+			`<kaneo-attachment url="${ABC}" filename="/api/asset/abc123" size="12 />`,
+			`<kaneo-attachment url="/new/abc123" filename="/api/asset/abc123" size="12 />`,
+			"abc123 true",
+			"abc123 false",
+		],
+		same(`<!-- ${ABC} -->`),
+		same(`[${ABC}](https://other.example/)`),
+		same(`[${ABC}.](${ABC}.)`, "abc123 false", "abc123 false"),
+		same(`<${ABC}">`),
+		same(`<a href="https://other.example/">${ABC}</a>`),
+		same(
+			`![${ABC}](https://other.example/a.png "${ABC}")`,
+			"abc123 false",
+			"abc123 false",
+		),
+		// Nothing leads there.
+		same(`[c]: ${ABC}`),
+		same(`<img src="${ABC}"`),
+		same(`{"url":"${ABC}"}`),
+		same(`foo${ABC}`),
+		same(`${ABC}[.png](https://other.example/)`),
+		same(`${ABC}<b>.png</b>`),
+		// Written in another way than it reads.
+		same(`[a](${FULL}abc\\-1)`, "abc false"),
+		same(`[a](${FULL}abc&#45;1)`, "abc false"),
+		same(`see ${FULL}abc\\-1 there`, "abc false"),
+	]);
+});
+
+test("an underscore is a part of an id, or it is not", () => {
+	cases([
+		[`_${ABC}_`, "_/new/abc123_", "abc123 true"],
+		["__/api/asset/abc123__", "__/new/abc123__", "abc123 true"],
+		// These really end in one.
+		[`see ${ABC}_ there`, "see /new/abc123_ there", "abc123_ true"],
+		[`![a](${ABC}_)`, "![a](/new/abc123_)", "abc123_ true"],
+		[`<img src="${ABC}__">`, '<img src="/new/abc123__">', "abc123__ true"],
+		[`**${ABC}_**`, "**/new/abc123_**", "abc123_ true"],
+		[`_see ![](${FULL}_a_b_)_`, "_see ![](/new/_a_b_)_", "_a_b_ true"],
+	]);
+});
+
+test("nothing but the address changes, whatever is around it", () => {
+	const around =
+		"\r\n# T  \r\n\r\n* a\r\n+ b\t\r\n\r\n&amp; \\_ \u00a0😀\ud83d <B>x</B>\0\r\n***\r\n1) x\r\n\r\n\r\n";
+	expect(relink(`${around}![x]( ${ABC}  "t" )${around}`).now).toBe(
+		`${around}![x]( /new/abc123  "t" )${around}`,
+	);
+});
+
 test("a long text is no work", () => {
 	const text = `${"a".repeat(3_000_000)}/api/asset/abc123 ${"/api/asset/".repeat(100_000)}`;
 	const start = performance.now();
 	expect(relink(text).now).toBe(text);
+	for (const part of [
+		"[",
+		"![](",
+		"<img src='",
+		"_a",
+		"`",
+		'<a b="',
+		"<kaneo-attachment ",
+		"(((",
+		"> ",
+		"</a>",
+	])
+		relink(`${part.repeat(200_000 / part.length)} ${ABC}`);
 	expect(performance.now() - start).toBeLessThan(3_000);
 });

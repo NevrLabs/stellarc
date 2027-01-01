@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
@@ -87,67 +88,137 @@ export async function sizeOf(bytes: Buffer) {
 	}
 }
 
-/** What ends an address in the texts that Kaneo's editor writes, which are
- * Markdown with some HTML in it: `![](...)`, `<img src="...">`,
- * `<kaneo-attachment url="...">`. None of it can be in an address, so what is
- * between two of them is all of one, whoever's it is. */
-const ENDS = /([\s"<>`]+)/;
-/** One that leads to a file: what may be in front of it, its server if it names
- * one, the file, and what follows without being part of its name. */
-const LINK =
-	/^((?:[\w-]+=')?[!*_~|([]*)([A-Za-z]+:\/\/.*?)?\/api\/asset\/([\w-]+)(?=$|[?#)\]'*~|\\]|[.,;:!]+(?:$|[)\]'*]))/;
-const ANY = /\/api\/asset\/([\w-]+)/g;
+const ASSET = "/api/asset/";
+/** A tag that the parser found: what it closes, or what it opens. */
+const TAG = /^<(?:\/([a-z][a-z\d-]*)\s*|([a-z][a-z\d-]*)(?:[\s/][\s\S]*)?)>$/i;
+const ATTRIBUTE = /\s([^\s=>"'/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+const block = (inner: string) => `\n${inner}\n`;
+/** What is no text stands between two NULs, which no text can have here. */
+const LINK = "\0>";
+const MARKUP = "\0 \0";
 
-/** The text with each link that `to` has an answer for leading there, and nothing
- * else changed. `ours` is false for a link that is not plainly to this Kaneo. */
+/** The text with each link to a file leading where `to` says, and nothing else
+ * changed: neither what only looks like a link, as in code, nor how it is written.
+ * `to` hears of every address of a file that is in the text. `ours` is true for a
+ * link to this Kaneo, and only those can change.
+ *
+ * Bun's Markdown parser says what is a link, but not where it stands. So it gets a
+ * copy in which each address has a number, and what it finds is looked up in the
+ * text by that, letter by letter. */
 export function relinked(
 	text: string,
 	addresses: string[],
 	to: (id: string, ours: boolean) => string | undefined,
 ) {
-	const lead = (part: string) => {
-		if (!part.includes("/api/asset/")) return part;
-		const [all, before, address, id] = LINK.exec(part) ?? [];
-		const ours =
-			all !== undefined &&
-			(address === undefined ||
-				(URL.canParse(address) && addresses.includes(new URL(address).href)));
-		const rest = ours ? part.slice(all.length) : part;
-		for (const [, other] of rest.matchAll(ANY)) to(other, false);
-		const path = ours ? to(id, true) : undefined;
-		if (!path) return part;
-		// What follows an address stays, and there is room for one of it.
-		return before + (/^[?#]/.test(rest) ? path.split("#")[0] : path) + rest;
-	};
-	/** How many `[` are open. */
-	let depth = 0;
-	return text
-		.split(ENDS)
-		.map((word, i, all) => {
-			if (i % 2) {
-				if (/\n\s*\n/.test(word)) depth = 0;
-				return word;
-			}
-			const before = all[i - 1] ?? "";
-			const attribute =
-				(before === '"' && all[i - 2].endsWith("=")) || /^[\w-]+='/.test(word);
-			if (attribute || before.endsWith("<")) return lead(word);
-			// In Markdown a text goes on to its link with `](`. An address can have
-			// that in it too, so it parts nothing unless it ends such a text.
-			const parts: string[] = [];
-			let inLink = false;
-			for (const [n, part] of word.split("](").entries()) {
-				if (n && (inLink || !depth)) parts.push(`${parts.pop()}](${part}`);
-				else {
-					parts.push(part);
-					if (n) depth--;
-					inLink = n > 0;
-				}
-				if (part.includes(")")) inLink = false;
-				for (const [sign] of part.matchAll(/[[\]]/g))
-					depth = Math.max(0, depth + (sign === "[" ? 1 : -1));
-			}
-			return parts.map(lead).join("](");
+	const at: number[] = [];
+	const key = randomUUID().replaceAll("-", "");
+	const copy = text
+		.replace(/\/api\/asset\/(?=[\w-])/g, (_, index) => {
+			at.push(index);
+			return `/api/asset${at.length - 1}x${key}/`;
 		})
-		.join("");
+		// Kaneo's editor forgets this quote.
+		.replace(/(<kaneo-attachment [^<>`]*size="\d+) \/>/g, '$1" />');
+	if (!at.length) return text;
+
+	const marked = `([a-z][a-z\\d+.-]*://\\S*?)?/api/asset(\\d+)x${key}/([\\w-]+)`;
+	const whole = new RegExp(`^${marked}(?=$|[?#])`, "i");
+	const word = new RegExp(
+		`^[\0(["'<|*~]*${marked}(?=[?#]|[\0.,;:!'")\\]>|*~]*$)`,
+		"i",
+	);
+	const links = new Map<number, { server: string; id: string }>();
+	const found = (match: RegExpExecArray | null) => {
+		if (match) links.set(+match[2], { server: match[1] ?? "", id: match[3] });
+	};
+
+	const plain = (marks: string) =>
+		marks.replace(new RegExp(`/api/asset\\d+x${key}/`, "g"), ASSET);
+	const inline = (inner: string) => MARKUP + inner + MARKUP;
+	const link = (inner: string, url: string) =>
+		`${LINK}${url}\0${
+			// Its text is no link of its own, unless it is this very address.
+			whole.test(url) && plain(inner) === plain(url)
+				? inner
+				: inner
+						.split("\0")
+						.map((part, i) => (i % 2 ? `\0${part}\0` : part && "x"))
+						.join("")
+		}${MARKUP}`;
+	const parts = Bun.markdown
+		.render(
+			copy,
+			{
+				text: (part) =>
+					TAG.test(part) ? `\0${part}\0` : /^<[!?]/.test(part) ? "x" : part,
+				codespan: () => "x",
+				code: () => "\n",
+				link: (inner, { href }) => link(inner, href),
+				image: (_, { src }) => link("", src),
+				emphasis: inline,
+				strong: inline,
+				strikethrough: inline,
+				heading: block,
+				paragraph: block,
+				listItem: block,
+				th: block,
+				td: block,
+			},
+			// As the editor does: what follows a tag is Markdown again.
+			{ noHtmlBlocks: true },
+		)
+		.split("\0");
+
+	// What is left as text, with an `x` for what is in code or in a link already.
+	let running = "";
+	let code = 0;
+	let label = 0;
+	for (const [i, part] of parts.entries()) {
+		if (i % 2 === 0) {
+			running += code || label ? part && "x" : part;
+			continue;
+		}
+		running += "\0";
+		if (part.startsWith(">")) {
+			if (!code) found(whole.exec(part.slice(1)));
+			continue;
+		}
+		const [, closes, opens] = TAG.exec(part) ?? [];
+		const name = closes ?? opens ?? "";
+		if (/^(?:br|p|div|li|t[dhr]|h[1-6])$/i.test(name)) running += "\n";
+		if (opens && !code)
+			for (const [, attribute, ...values] of part.matchAll(ATTRIBUTE))
+				if (/^(?:src|href|url|data-url)$/i.test(attribute))
+					found(whole.exec(values.find((value) => value !== undefined) ?? ""));
+		const step = closes ? -1 : 1;
+		if (/^(?:code|pre|script|style|textarea)$/i.test(name))
+			code = Math.max(0, code + step);
+		if (/^a$/i.test(name)) label = Math.max(0, label + step);
+	}
+	for (const one of running.split(/\s+/)) found(word.exec(one));
+
+	let now = "";
+	let done = 0;
+	for (const [i, start] of at.entries()) {
+		const { server, id } = links.get(i) ?? { server: "", id: "" };
+		const from = start - server.length;
+		const end = start + ASSET.length + id.length;
+		const ours =
+			id !== "" &&
+			from >= done &&
+			text.slice(from, end) === server + ASSET + id &&
+			(!server ||
+				(URL.canParse(server) && addresses.includes(new URL(server).href)));
+		const path = to(
+			ours ? id : (/^[\w-]+/.exec(text.slice(start + ASSET.length))?.[0] ?? ""),
+			ours,
+		);
+		if (!ours || !path) continue;
+		// What follows an address stays, and there is room for one of it.
+		now +=
+			text.slice(done, from) +
+			(/[?#]/.test(text[end] ?? "") ? path.split("#")[0] : path);
+		done = end;
+	}
+	return now + text.slice(done);
 }
