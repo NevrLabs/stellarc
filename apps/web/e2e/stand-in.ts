@@ -33,7 +33,7 @@ interface Named {
 	ids?: string[];
 	cursor?: string;
 }
-interface Asked {
+export interface Asked {
 	method: string;
 	/** Without `/orgs/<org>/v1/`. */
 	path: string;
@@ -92,6 +92,9 @@ export class StandIn {
 	/** Waits after a request counted and before it is answered. With 0 the
 	 * connection is cut then, so the answer is lost. */
 	after: (asked: Asked) => unknown = () => undefined;
+	/** Hears whether a request counted (200) or came with an old version (409),
+	 * also when the page has given up on it. */
+	decided: (asked: Asked, status: number) => void = () => {};
 	private ids = 0;
 
 	/** A board with these statuses; a ticket for each title, by status. */
@@ -210,11 +213,13 @@ export class StandIn {
 			const [_tag, message] = ERRORS[404];
 			return route.fulfill({ status: 404, json: { _tag, message } });
 		}
-		if (ifVersion && row?.updatedAt !== ifVersion)
+		if (ifVersion && row?.updatedAt !== ifVersion) {
+			this.decided(asked, 409);
 			return route.fulfill({
 				status: 409,
 				json: { _tag: "Changed", message: "It was changed meanwhile" },
 			});
+		}
 		// As text: a later change must not show in an answer already given.
 		const body = JSON.stringify(
 			this.act(
@@ -222,6 +227,7 @@ export class StandIn {
 				url.searchParams.get("cursor") ?? "",
 			),
 		);
+		if (!named) this.decided(asked, 200);
 		if (!named && (await this.after(asked)) === 0) return route.abort();
 		await route
 			.fulfill({ contentType: "application/json", body })

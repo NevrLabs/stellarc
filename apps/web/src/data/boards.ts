@@ -218,7 +218,7 @@ const PARTS = { title: "title", body: "description" } as const;
 class Uncompared extends Refused {
 	constructor(unsure = false) {
 		super(
-			"Changed",
+			unsure ? "Unavailable" : "Changed",
 			`${unsure ? "Perhaps not saved" : "Not saved yet"}, because it could not be compared with what is there now. Save again.`,
 		);
 	}
@@ -372,13 +372,13 @@ export function openTracker(author: Author, sample = false) {
 					(part) => is[part] !== was[part] && is[part] !== mine[part],
 				);
 				if (clash.length) {
-					const still = parts.filter(
-						(part) => unsure[part] !== undefined && !clash.includes(part),
-					);
+					// Only what the person was told about is known to them.
+					const untold = parts.filter((part) => !clash.includes(part));
+					const still = untold.filter((part) => unsure[part] !== undefined);
 					const next: Draft = {
 						...now,
 						...only(draft, parts),
-						from: { ...now, ...only(from, still) },
+						from: { ...now, ...only(from, untold) },
 						unsure: still.length ? only(unsure, still) : undefined,
 					};
 					throw Object.assign(new Clash(now, clash, name), { draft: next });

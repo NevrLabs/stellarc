@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { changed, gate, ME, StandIn } from "./stand-in";
+import { type Asked, changed, gate, ME, StandIn } from "./stand-in";
 
 /*
  * The build that people get: signing in, and boards that come from a server
@@ -1638,6 +1638,50 @@ test("a title that somebody else changed while the save waited is not replaced",
 	);
 });
 
+for (const theirs of ["B", " B "])
+	test(`a title that somebody else saved, too ("${theirs}"), is still theirs after a warning about the description`, async ({
+		page,
+	}) => {
+		const { row, form, box, save } = await editing(page, "title");
+		const body = page.getByLabel("Description");
+		const alert = form.getByRole("alert");
+		await box.fill("B");
+		await body.fill("Mine");
+		changed(row, { title: theirs, description: "Theirs" });
+		await save.click();
+		await expect(alert).toContainText("The description was changed meanwhile.");
+		await expect(alert).not.toContainText("The title");
+		await expect(alert).not.toContainText("earlier save");
+		await box.fill("C");
+		await save.click();
+		await expect(alert).toContainText(
+			`The title was changed meanwhile. It is now "${theirs}".`,
+		);
+		await expect(alert).not.toContainText("The description");
+		await expect(box).toHaveValue("C");
+		await expect(body).toHaveValue("Mine");
+		expect([row.title, row.description]).toEqual([theirs, "Theirs"]);
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect([row.title, row.description]).toEqual(["C", "Mine"]);
+	});
+
+test("a title that is as it was again replaces nobody else's after a warning about the description", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "title");
+	const before = await box.inputValue();
+	await box.fill("B");
+	await page.getByLabel("Description").fill("Mine");
+	changed(row, { title: "B", description: "Theirs" });
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText("The description was");
+	await box.fill(before);
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect([row.title, row.description]).toEqual(["B", "Mine"]);
+});
+
 test("a space at the end of a title is no change", async ({ page }) => {
 	await open(page, `${BOARD}&peek=ROCK-1`);
 	const ticket = page.getByTestId("ticket");
@@ -2708,22 +2752,25 @@ test("a lost answer that can't be looked up is still one that nobody knows", asy
 });
 
 /** Holds the first text that is sent. This page gives up on it after 20 seconds,
- * and it reaches the server when the gate opens. */
+ * and it reaches the server when told to. That tells what the server did. */
 const delayed = () => {
 	const late = gate();
-	const landed = gate();
-	let first = true;
-	api.before = async ({ method }) => {
-		if (method !== "PATCH" || !first) return undefined;
-		first = false;
+	let first: Asked | undefined;
+	const decided = new Promise<number>((done) => {
+		api.decided = (asked, status) => {
+			if (asked === first) done(status);
+		};
+	});
+	api.before = async (asked) => {
+		if (asked.method !== "PATCH" || first) return undefined;
+		first = asked;
 		await late.opened;
-		setTimeout(landed.open, 200);
 		return undefined;
 	};
 	return {
-		async arrives() {
+		arrives() {
 			late.open();
-			await landed.opened;
+			return decided;
 		},
 	};
 };
@@ -2823,7 +2870,7 @@ test("a save that arrives after two lost answers doesn't undo what was typed bac
 	expect(texts()).toBe(3);
 	const { updatedAt: then } = row;
 	expect(then).not.toBe(updatedAt);
-	await first.arrives();
+	expect(await first.arrives()).toBe(409);
 	expect([row.title, row.updatedAt]).toEqual([before, then]);
 });
 
@@ -2856,9 +2903,10 @@ test("a title that may still arrive is remembered when the description is warned
 	await body.fill("Mine, too");
 	await save.click();
 	const alert = form.getByRole("alert");
-	await expect(alert).toContainText("The description was changed meanwhile.");
-	await expect(alert).not.toContainText("The title");
-	await first.arrives();
+	await expect(alert).toHaveText(
+		'It is not known whether the earlier save arrived. Not saved yet. Save again to replace this.\nThe description was changed meanwhile. It is now "Theirs".',
+	);
+	expect(await first.arrives()).toBe(200);
 	expect(row.title).toBe("Mine");
 	await save.click();
 	await expect(alert).toContainText(
@@ -2897,6 +2945,8 @@ for (const also of [false, true])
 		await box.fill("Another");
 		await save.click();
 		await expect(alert).toContainText('It is now "The same".');
+		// Whatever became of the earlier save, this is what is there.
+		await expect(alert).not.toContainText("earlier save");
 		await expect(box).toHaveValue("Another");
 		expect(row.title).toBe("The same");
 		await save.click();
@@ -2960,7 +3010,7 @@ for (const status of [500, 403])
 		await page.getByRole("button", { name: "Close preview" }).click();
 		held.open();
 		await expect(page.getByTestId("notice")).toContainText(
-			`The ticket was perhaps not changed. ${status === 500 ? "Perhaps not saved, because it could not be compared" : "You don't have permission"}`,
+			`The ticket was perhaps not changed. ${status === 500 ? "Perhaps not saved, because it could not be compared" : "It is not known whether the earlier save arrived. You don't have permission"}`,
 		);
 	});
 
