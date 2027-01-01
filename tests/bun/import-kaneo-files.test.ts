@@ -309,8 +309,19 @@ test("a link to somewhere else is not touched, however much it looks alike", () 
 		`<kaneo-attachment url="${inner}" filename="x" />`,
 		`[a](${inner}))`,
 		`[a b](${inner}))`,
+		inner,
+		`<${inner}>`,
+		`[done] see ${inner}`,
+		`[a <${inner}> b](https://other.example)`,
+		`[ never closed\n\n${inner}`,
+		`[<img src="${inner}">](https://other.example)`,
+		`[a [b](${inner}) c](https://other.example)`,
 	])
 		expect(relink(text).now).toBe(text);
+	// Here it does end the text of a link, which began some words before.
+	expect(
+		relink(`[see https://other.example/](${FULL}a) [b [c] d](${FULL}a)`).now,
+	).toBe("[see https://other.example/](/new/a) [b [c] d](/new/a)");
 	// What is no link to a file is not even looked at.
 	for (const text of [
 		"https://kaneo.example/api/assets/abc123",
