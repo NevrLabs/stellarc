@@ -421,7 +421,8 @@ test("V6 a claim that waits behind the revoke does not even clear another machin
 	const other = await p.machine("other");
 	const id = await p.newTask(await p.agentOn(other.id));
 	await other.claim();
-	await new Promise((r) => setTimeout(r, 300));
+	// The plane, just started, ends none before two leases.
+	await new Promise((r) => setTimeout(r, 500));
 	const m = await p.machine("box");
 	const [revoked, claim] = await p.inOrder({ node: m.id }, [
 		m.revoke,

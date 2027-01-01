@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Metric } from "effect";
 import type { Sql, TransactionSql } from "postgres";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
@@ -387,7 +387,8 @@ test("A7 lease expiry requeues a task whose node went dark; stale node cannot re
 	const client = new PlaneClient(p.url, token);
 	const first = await claim(client);
 	expect(first.task.attempt).toBe(1);
-	await new Promise((r) => setTimeout(r, 450));
+	// The plane, just started, ends none before two leases.
+	await new Promise((r) => setTimeout(r, 700));
 	const second = await claim(client);
 	expect(second.task.id).toBe(t.body.id);
 	expect(second.task.attempt).toBe(2);
@@ -1884,7 +1885,7 @@ test("R3 lease expiry under needs_permission settles the parked approval as 'pla
 		"needs_permission",
 	);
 	// The lease lapses; the next claim reaps it first.
-	await new Promise((r) => setTimeout(r, 450));
+	await new Promise((r) => setTimeout(r, 700));
 	const c2 = await claim(client);
 	expect(c2.task.attempt).toBe(2);
 	// The parked approval was settled by the PLANE (Paseo #8453 P2): the
@@ -2026,7 +2027,7 @@ test("R4 chained lease expiries keep the whole chain's context: attempt 3 replay
 
 	// The node went dark: the lease lapses, the next claim reaps attempt 2 as
 	// platform.lease_expired and resumes the CHAIN.
-	await new Promise((r) => setTimeout(r, 450));
+	await new Promise((r) => setTimeout(r, 700));
 	const c3 = await claim(client);
 	expect(c3.task.attempt).toBe(3);
 	const resume = c3.task.resume;
@@ -2572,19 +2573,58 @@ async function reporting(leaseMs = 3000) {
 		client,
 		run: (fake = FAKE) => runOne(p, token, fake),
 		read: async () => (await p.op("GET", `tasks/${id}`)).body,
-		/** Everything that a report can change, except the transcript. */
+		/** Everything that a report can change. */
 		stored: async () => [
 			await p.db.sql`SELECT * FROM agent_task`,
 			await p.db.sql`SELECT * FROM agent_task_push`,
 			await p.db.sql`SELECT * FROM agent_task_usage`,
 			await p.db.sql`SELECT * FROM event ORDER BY seq`,
+			await p.db.sql`SELECT * FROM agent_task_item ORDER BY attempt, seq`,
+			finished(),
 		],
+		pushEvents: async () =>
+			(
+				await p.db
+					.sql`SELECT 1 FROM event WHERE plugin_type='agents:task_pushed'`
+			).length,
 	};
 }
 const down = () => new Response(null, { status: 502 });
+/** How many ends of attempts were counted. The registry belongs to the process. */
+const finished = () =>
+	Effect.runSync(Metric.snapshot)
+		.filter((m) => m.id === "stellarc_agent_tasks_finished_total")
+		.reduce(
+			(sum, m) => sum + Number((m.state as unknown as { count: number }).count),
+			0,
+		);
+const PUSHED = {
+	commitSha: "a".repeat(40),
+	ref: "refs/remotes/origin/main",
+	remote: "https://example.test/repo.git",
+	pushedAt: new Date().toISOString(),
+};
+const QUESTION = {
+	requestNo: 1,
+	sessionId: "s",
+	toolCallId: "c",
+	toolName: null,
+	title: null,
+	options: [],
+};
 
 test("F1 the same report again changes nothing", async () => {
-	for (const end of ["completed", "failed", "cancelled", "denied"] as const) {
+	const codes: Record<string, string> = {
+		failed: "platform.node_error",
+		refused: "agent_error.refusal",
+	};
+	for (const end of [
+		"completed",
+		"failed",
+		"refused",
+		"cancelled",
+		"denied",
+	] as const) {
 		const p = await reporting();
 		await claim(p.client);
 		const say = (path: string, body: object) =>
@@ -2592,36 +2632,31 @@ test("F1 the same report again changes nothing", async () => {
 		await say("start", {});
 		if (end === "cancelled") await p.op("POST", `tasks/${p.id}/cancel`);
 		if (end === "denied") {
-			await say("permission", {
-				request: {
-					requestNo: 1,
-					sessionId: "s",
-					toolCallId: "c",
-					toolName: null,
-					title: null,
-					options: [],
-				},
-			});
+			await say("permission", { request: QUESTION });
 			await p.decide(p.id, "deny");
 		}
 		const report = () =>
 			say("finish", {
-				outcome: end === "failed" ? "failed" : "completed",
-				...(end === "failed" ? { failureCode: "platform.node_error" } : {}),
+				outcome: codes[end] ? "failed" : "completed",
+				failureCode: codes[end],
 				usage: { tokensTotal: 1500 },
-				pushes: [
-					{
-						commitSha: "a".repeat(40),
-						ref: "refs/remotes/origin/main",
-						remote: "https://example.test/repo.git",
-						pushedAt: new Date().toISOString(),
-					},
-				],
+				pushes: [PUSHED, PUSHED],
 			});
+		const counted = finished();
 		await report();
 		const before = await p.stored();
 		expect(before[1], end).toHaveLength(1);
-		await report().catch((e) => expect(e.status, end).toBe(409));
+		expect(await p.pushEvents(), end).toBe(1);
+		expect(finished(), end).toBe(counted + 1);
+		// Only what a person ended is taken again.
+		const ended = end === "cancelled" || end === "denied";
+		expect(
+			await report().then(
+				() => "taken",
+				(e) => e.status,
+			),
+			end,
+		).toBe(ended ? "taken" : 409);
 		expect(await p.stored(), end).toEqual(before);
 	}
 });
@@ -2742,4 +2777,24 @@ test("F7 a report that is refused for its pushes arrives without them", async ()
 	const { task, pushes } = await p.read();
 	expect(task).toMatchObject({ status: "completed", attempt: 1 });
 	expect(pushes).toEqual([]);
+});
+
+test("F8 the pushes of a task that the plane before messages denied are told once", async () => {
+	const p = await reporting();
+	await claim(p.client);
+	const say = (path: string, body: object) =>
+		p.client.call(`tasks/${p.id}/${path}`, { attempt: 1, ...body });
+	await say("start", {});
+	await say("permission", { request: QUESTION });
+	await p.decide(p.id, "deny");
+	// It did not wait for the machine to stop.
+	await p.db.sql`UPDATE agent_task SET stopping_until=NULL`;
+	for (let i = 0; i < 2; i++) {
+		await say("finish", { outcome: "cancelled", pushes: [PUSHED] });
+		expect(await p.pushEvents()).toBe(1);
+	}
+	expect((await p.read()).task).toMatchObject({
+		status: "failed",
+		failureCode: "agent_error.permission_denied",
+	});
 });
