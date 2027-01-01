@@ -610,10 +610,19 @@ for (const [where, width, peek] of [
 			await open(page, `${BOARD}&view=${view}${peek}`);
 			const row = page.getByRole("tablist", { name: "Board views" });
 			await expect(row.getByRole("tab", { selected: true })).toBeVisible();
-			const { cut, named, from } = await row.evaluate((e) => {
+			const { cut, named, from, dotted } = await row.evaluate((e) => {
 				const box = e.getBoundingClientRect();
 				const on = e.querySelector("[aria-selected=true] > span");
 				return {
+					dotted: [...e.querySelectorAll(".vtab > span")]
+						.filter((name) => {
+							// A fraction of a pixel counts, and scrollWidth has none.
+							const text = document.createRange();
+							text.selectNodeContents(name);
+							const { width } = name.getBoundingClientRect();
+							return text.getBoundingClientRect().width > width + 0.001;
+						})
+						.map((name) => name.textContent),
 					from: e.scrollLeft,
 					cut: [...e.children].filter((tab) => {
 						const { left, right } = tab.getBoundingClientRect();
@@ -624,6 +633,11 @@ for (const [where, width, peek] of [
 			});
 			expect([view, from, cut]).toEqual([view, 0, 0]);
 			expect(named).toBeGreaterThan(25);
+			// The names of the saved views that are not open give way first.
+			if (width === 1440 && !peek)
+				expect(dotted).toEqual(
+					view === "view-3" ? ["Bugs", "Mine this week"] : [],
+				);
 		}
 	});
 

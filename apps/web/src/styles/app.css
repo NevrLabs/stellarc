@@ -2148,13 +2148,14 @@
 		background-repeat: no-repeat;
 	}
 	/* Short on room, names end in dots: first of the saved views, then of the
-	 * others, and of the open one last. */
+	 * others, and of the open one last. The numbers are far apart, because a
+	 * fraction of a pixel already costs a letter. */
 	.vtabs .vtab {
-		flex: 0 100 auto;
+		flex: 0 100000 auto;
 		min-width: 32px;
 	}
 	.vtabs .vtab.kept {
-		flex-shrink: 10000;
+		flex-shrink: 10000000000;
 	}
 	.vtabs .vtab.on {
 		flex-shrink: 1;
