@@ -61,6 +61,17 @@ test("every form that Kaneo's editor writes is a picture or a file with its name
 	}
 });
 
+test("an address in <...> is a link, as the import leaves it", () => {
+	const file = { kind: "file", name: HERE, url: HERE } as const;
+	for (const size of ["", "#64x32"])
+		expect(pieces(`see <${HERE}${size}> there`)).toEqual([
+			"see <",
+			file,
+			"> there",
+		]);
+	expect(leadsTo(HERE, "acme")?.own).toBe(HERE);
+});
+
 test("other text stays as it was written", () => {
 	for (const text of [
 		"Nothing of that",
