@@ -797,6 +797,20 @@ async function journey() {
 				"who they are, and their one organization",
 			);
 			assert(seen[1].includes(row), "their page shows the data");
+			const named = await page.evaluate(
+				([path, body]) =>
+					fetch(path, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body,
+					}).then((r) => r.text()),
+				[`/orgs/${ORG}/v1/principals`, JSON.stringify({ ids: [id, "nobody"] })],
+			);
+			assert.deepEqual(
+				JSON.parse(named).principals,
+				[{ id, name: id, picture: null, active: true }],
+				"their page learns who is in the organization",
+			);
 			await keepCookie(someone);
 
 			const verifier = secret();

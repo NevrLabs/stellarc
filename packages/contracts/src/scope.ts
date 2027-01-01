@@ -100,9 +100,9 @@ export const foundationScopeRoots = {
 	RouteScope
 >;
 
-// --- tracker (24) -------------------------------------------------------------------------
+// --- tracker (25) -------------------------------------------------------------------------
 // All of them hang off the org in the path, by one of two permissions
-// (`TrackerAccess`): there is no grant per board. An id below the org, in the
+// (`TrackerAccess`): there is no grant per board. `principals` is for every member. An id below the org, in the
 // path or in the body, is looked up in that org and is not found in any other
 // (`find` in apps/stellarc-api/src/tracker.ts).
 
@@ -131,6 +131,9 @@ export const trackerScopeRoots = {
 		delete: { ...inOrg, note: "Only by who wrote it." },
 	},
 	files: { get: inOrg },
+	principals: {
+		list: { ...inOrg, note: "Any member; Stellarc Auth decides who is one." },
+	},
 } satisfies {
 	[G in keyof typeof TrackerApi.groups]: Record<
 		keyof (typeof TrackerApi.groups)[G]["endpoints"],

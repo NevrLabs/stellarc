@@ -9,7 +9,8 @@ import {
 import { CalendarDate, Color, Priority } from "../../domain/src/stellarc";
 
 /** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels,
- * comments and files of one org. The server and its clients (`HttpApiClient`) share
+ * comments and files of one org, and who the people in them are. The server and
+ * its clients (`HttpApiClient`) share
  * this file, so it imports nothing that a browser cannot load.
  *
  * Every write answers with its `txid`, and one event with the same `txid` is in
@@ -76,24 +77,41 @@ export class Person extends Context.Service<Person, string>()(
  * cookie it has by then, and that may be somebody else's. */
 export const PRINCIPAL_HEADER = "x-stellarc-principal";
 
-/** In front of every endpoint below, before anything of the request is read:
- * `tickets:read` for a GET, `tickets:write` for the rest. */
+const error = [
+	BadRequest,
+	Unauthenticated,
+	Forbidden,
+	NotFound,
+	Conflict,
+	OtherPerson,
+	TooLarge,
+	InternalError,
+	Unavailable,
+] as const;
+/** In front of every endpoint below but `principals`, before anything of the
+ * request is read: `tickets:read` for a GET, `tickets:write` for the rest. */
 export class TrackerAccess extends HttpApiMiddleware.Service<
 	TrackerAccess,
 	{ provides: Person }
->()("stellarc/tracker/Access", {
-	error: [
-		BadRequest,
-		Unauthenticated,
-		Forbidden,
-		NotFound,
-		Conflict,
-		OtherPerson,
-		TooLarge,
-		InternalError,
-		Unavailable,
-	],
-}) {}
+>()("stellarc/tracker/Access", { error }) {}
+
+/** Asks Stellarc Auth who is in an org, as whoever sends the request. Stellarc Auth
+ * decides whether they may know when it is asked, so nobody asks it before that.
+ * Throws one of the errors above. */
+export class Looker extends Context.Service<
+	Looker,
+	(
+		org: string,
+		asked: { readonly ids?: readonly string[]; readonly cursor?: string },
+		signal: AbortSignal,
+	) => Promise<typeof PrincipalPage.Type>
+>()("stellarc/tracker/Looker") {}
+/** In front of `principals`: any member of the org may ask, whatever they may do
+ * there, and the rest of what `TrackerAccess` checks holds as well. */
+export class PrincipalsAccess extends HttpApiMiddleware.Service<
+	PrincipalsAccess,
+	{ provides: Looker }
+>()("stellarc/tracker/PrincipalsAccess", { error }) {}
 
 // --- what a request may hold ----------------------------------------------------
 
@@ -205,6 +223,18 @@ export const Comment = Struct({
 	updatedAt: Schema.Date,
 });
 
+/** Somebody in the org, and no more than this about them: never a role or an
+ * address. */
+const Principal = Struct({
+	/** As `createdBy` and `assigneeId` have it. An agent's is `agent:<id>`. */
+	id: Schema.String,
+	name: Schema.String,
+	/** An `https` address on any server, which may be no picture at all. */
+	picture: NullOr(Schema.String),
+	/** False for who was deactivated, and is in the org all the same. */
+	active: Schema.Boolean,
+});
+
 const txid = Schema.Int;
 const Deleted = Struct({ txid, id: Schema.String });
 const TicketWritten = Struct({ txid, ticket: Ticket });
@@ -216,6 +246,7 @@ const TicketWritten = Struct({ txid, ticket: Ticket });
 export const PAGE = 100;
 const query = { cursor: optionalKey(Id) };
 const next = NullOr(Schema.String);
+const PrincipalPage = Struct({ principals: Schema.Array(Principal), next });
 
 // --- the endpoints --------------------------------------------------------------
 
@@ -445,6 +476,37 @@ const files = HttpApiGroup.make("files").add(
 	}),
 );
 
+const principals = HttpApiGroup.make("principals").add(
+	// A read, and a POST: a hundred ids are too long for an address.
+	HttpApiEndpoint.post("list", "/orgs/:org/v1/principals", {
+		params: org,
+		payload: Struct({
+			/** Only these. Who is not in the org is not in the answer, and neither is
+			 * an id that is nobody's, such as an import's `kaneo:unknown`. */
+			ids: optionalKey(
+				Schema.Array(Schema.String).pipe(
+					Schema.check(Schema.isMinLength(1), Schema.isMaxLength(PAGE)),
+				),
+			),
+			/** Without `ids` it is everybody, a page at a time, in no order that
+			 * means anything. */
+			cursor: optionalKey(
+				Schema.String.pipe(
+					Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,1024}$/)),
+				),
+			),
+		}).pipe(
+			Schema.check(
+				Schema.makeFilter(
+					(asked: object) => !("ids" in asked && "cursor" in asked),
+					{ message: "Expected ids or a cursor, not both" },
+				),
+			),
+		),
+		success: PrincipalPage,
+	}),
+);
+
 export class TrackerApi extends HttpApi.make("tracker")
 	.add(boards)
 	.add(statuses)
@@ -452,4 +514,6 @@ export class TrackerApi extends HttpApi.make("tracker")
 	.add(labels)
 	.add(comments)
 	.add(files)
-	.middleware(TrackerAccess) {}
+	.middleware(TrackerAccess)
+	// After that line, which is for the groups before it.
+	.add(principals.middleware(PrincipalsAccess)) {}
