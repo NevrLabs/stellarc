@@ -1479,6 +1479,11 @@ test("the import waits for a write of the tracker's API, and not in a ring", asy
 	expect((await going)?.orgs[0].error).toBeUndefined();
 }, 60_000);
 
+/** A GIF of 64 by 32. */
+const PICTURE = Buffer.from(
+	"474946383961400020000000002c00000000400020000002024401003b",
+	"hex",
+).toString("latin1");
 /** Ten files of `ka` and one of `kb`, with texts that link to them, and a directory
  * that holds what the storage would. */
 async function withFiles(source: Sql) {
@@ -1503,7 +1508,7 @@ async function withFiles(source: Sql) {
 		["a-media", "", 8, { repo_id: "a-repo", board_id: null, task_id: null }],
 		// Of a ticket that came from a board that not everybody sees.
 		["a-moved", "a1-5", 8, { board_id: "a-hush" }],
-		["b-shot", "b1-1", 8, {}],
+		["b-shot", "b1-1", PICTURE.length, {}],
 	] as const) {
 		const row = {
 			id,
@@ -1520,6 +1525,7 @@ async function withFiles(source: Sql) {
 		};
 		await source`INSERT INTO asset ${source(row)}`;
 		if (id === "a-empty") await put(row.object_key, "");
+		else if (id === "b-shot") await put(row.object_key, PICTURE);
 		else if (id !== "a-gone" && id !== "a-up")
 			await put(row.object_key, `bytes ${id[0]}${id.length % 10}`);
 	}
@@ -1528,6 +1534,7 @@ async function withFiles(source: Sql) {
 	await source`UPDATE task SET description =
 		${`See ![a shot](${at}/a-shot) and ![gone](${at}/a-gone).\n<kaneo-attachment url="/api/asset/a-doc" filename="doc" mime-type="x" size="8 />\n![not ours](https://other.example/api/asset/zzz) ![alike](https://kaneo.example.evil/api/asset/a-shot) ![of kb](${at}/b-shot)`}
 		WHERE id = 'a1-1'`;
+	await source`UPDATE task SET description = ${`![](${at}/b-shot)`} WHERE id = 'b1-1'`;
 	await source`UPDATE activity SET content = ${`[file](${at}/a-doc)`} WHERE id = 'a-c1'`;
 	await source`UPDATE activity SET content = ${`was ${at}/a-shot`} WHERE id = 'a-e2'`;
 	await source`UPDATE board SET description = ${`${at}/a-shot`} WHERE id = 'a1'`;
@@ -1618,7 +1625,7 @@ test("files come across with their tickets, links lead to them, and what stays i
 				org_id: "org-b",
 				ticket_id: "b1-1",
 				name: "b-shot.png",
-				bytes: hex("bytes b6"),
+				bytes: hex(PICTURE),
 				import_source: "b-shot",
 				created_by: "person-1",
 				created_at,
@@ -1650,6 +1657,10 @@ test("files come across with their tickets, links lead to them, and what stays i
 			milestone: shot,
 			project: `In short\n\n${shot}`,
 		});
+		// A picture has its size there, for the place that it needs.
+		const [{ description }] =
+			await target`SELECT description FROM ticket WHERE id = 'b1-1'`;
+		expect(description).toBe("![](/orgs/org-b/v1/files/b-shot#64x32)");
 		expect(line.notes).toEqual({
 			"its id is taken here, or cannot be in an address: it has a new one": [
 				"a-doc",

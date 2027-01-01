@@ -3,7 +3,7 @@ import { Schema } from "effect";
 import type { Row, Sql, TransactionSql } from "postgres";
 import { filePath, Id } from "../../../packages/contracts/src/tracker";
 import { STELLARC_DOMAIN_TABLES } from "../../../packages/domain/src/stellarc";
-import { bytesOf, relinked, type Source } from "./import-kaneo-files";
+import { bytesOf, relinked, type Source, sizeOf } from "./import-kaneo-files";
 
 /**
  * The one-time import of a Kaneo database (ADR 0014, section 2): boards, tickets
@@ -1062,6 +1062,7 @@ async function importOrg(
 	);
 
 	const { rows: assets, line: fileLine } = await load("asset", "file");
+	/** Where a link to each of them leads now. */
 	const here = new Map<string, string>();
 	const fetched = async (row: Row) => {
 		if (row.repo_id) return "is of a repository: no table for those here yet";
@@ -1090,7 +1091,8 @@ async function importOrg(
 				created_by: person(row.created_by),
 			},
 		]);
-		here.set(row.id, made.get(row.id) as string);
+		const id = made.get(row.id) as string;
+		here.set(row.id, filePath(org, id, await sizeOf(found)));
 	}
 	// Only now is it known which files there are, and under which id.
 	const known = new Set(assets.map((row) => row.id));
@@ -1120,7 +1122,7 @@ async function importOrg(
 							? "links to a file that did not come across are as they were"
 							: undefined;
 			if (what) note(fileLine, what, `${ref} (${asset})`);
-			return file && filePath(org, file);
+			return file;
 		});
 		if (now === body) continue;
 		if (at === "activity")

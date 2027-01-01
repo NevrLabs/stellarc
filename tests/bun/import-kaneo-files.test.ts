@@ -15,6 +15,7 @@ import {
 	bytesOf,
 	MAX_BYTES,
 	relinked,
+	sizeOf,
 	sourceOf,
 } from "../../apps/stellarc-api/src/import-kaneo-files";
 
@@ -120,6 +121,85 @@ test("the operator names a directory and where this Kaneo is", async () => {
 		);
 });
 
+/** One pixel. */
+const PIXEL = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	"base64",
+);
+/** The JPEG, with EXIF data that says how to turn it. */
+const turned = (jpeg: Buffer, orientation: number) =>
+	Buffer.concat([
+		jpeg.subarray(0, 2),
+		Buffer.from("ffe100224578696600004d4d002a00000008", "hex"),
+		Buffer.from(`00010112000300000001000${orientation}000000000000`, "hex"),
+		jpeg.subarray(2),
+	]);
+
+test("the size of a picture is what a browser makes of it", async () => {
+	const wide = { width: 64, height: 32 };
+	const from = () => new Bun.Image(PIXEL).resize(64, 32);
+	const gif = Buffer.from(
+		"474946383961400020000000002c00000000400020000002024401003b",
+		"hex",
+	);
+	const png = await from().png().toBuffer();
+	const jpeg = await from().jpeg().toBuffer();
+	// With alpha or an animation, a WebP begins with its canvas: one less each way.
+	const canvas = Buffer.from("VP8X\n\0\0\0\0\0\0\0\x3f\0\0\x1f\0\0", "latin1");
+	const webp = await from().webp().toBuffer();
+	const extended = Buffer.concat([
+		webp.subarray(0, 12),
+		canvas,
+		webp.subarray(12),
+	]);
+	extended.writeUInt32LE(extended.length - 8, 4);
+	for (const [what, bytes] of Object.entries({
+		gif,
+		png,
+		jpeg,
+		webp,
+		lossless: await from().webp({ lossless: true }).toBuffer(),
+		extended,
+		"jpeg, upside down": turned(jpeg, 3),
+	}))
+		expect(await sizeOf(bytes), what).toEqual(wide);
+	for (const orientation of [5, 6, 7, 8])
+		expect(await sizeOf(turned(jpeg, orientation))).toEqual({
+			width: 32,
+			height: 64,
+		});
+
+	// A header that is cut off, at any byte, has the size or none.
+	for (const whole of [gif, png, turned(jpeg, 6), webp, extended])
+		for (let length = 0; length < whole.length; length++)
+			expect([
+				undefined,
+				{ width: 64, height: 32 },
+				...(whole[0] === 0xff ? [{ width: 32, height: 64 }] : []),
+			]).toContainEqual(await sizeOf(whole.subarray(0, length)));
+	// One that lies.
+	for (const [width, height] of [
+		[0, 32],
+		[0xffffffff, 32],
+		[0x7fffffff, 0x7fffffff],
+	] as const) {
+		const lie = Buffer.from(png);
+		lie.writeUInt32BE(width, 16);
+		lie.writeUInt32BE(height, 20);
+		expect(await sizeOf(lie), `${width}x${height}`).toBeUndefined();
+	}
+	for (const none of [
+		"",
+		"text",
+		"/etc/hostname",
+		"%PDF-1.7",
+		'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"/>',
+		// Of a kind that Bun has no codec for everywhere.
+		"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf",
+	])
+		expect(await sizeOf(Buffer.from(none, "latin1")), none).toBeUndefined();
+});
+
 const FULL = "https://kaneo.example/api/asset/";
 /** The link that is in `text`, led to the new place or not. */
 const relink = (text: string, addresses = ["https://kaneo.example/"]) => {
@@ -167,6 +247,15 @@ test("a link to this Kaneo leads to the new place, in every form that its editor
 		expect(relink(old).now).toBe(old);
 		expect(relink(old).seen).toContain("gone true");
 	}
+	// With the size behind it, unless there is something already.
+	for (const [link, led] of [
+		["/api/asset/a", "/new/a#64x32"],
+		["/api/asset/a#top", "/new/a#top"],
+		["/api/asset/a?download=1", "/new/a?download=1"],
+	])
+		expect(relinked(`![x](${link}).`, [], (id) => `/new/${id}#64x32`)).toBe(
+			`![x](${led}).`,
+		);
 	// Under each of its addresses.
 	expect(
 		relink("http://old.example/kaneo/api/asset/a", [

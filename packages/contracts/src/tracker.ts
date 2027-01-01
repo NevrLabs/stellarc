@@ -428,9 +428,15 @@ const comments = HttpApiGroup.make("comments")
 		}),
 	);
 
-/** Where the texts of an org lead to one of its files. */
-export const filePath = (org: string, file: string) =>
-	`/orgs/${org}/v1/files/${file}`;
+/** Where the texts of an org lead to one of its files. A picture has its size
+ * behind it, `#640x480`, so that its place is known before it is loaded. Anybody
+ * can edit that in a text, so it is a hint and no more. */
+export const filePath = (
+	org: string,
+	file: string,
+	size?: { width: number; height: number },
+) =>
+	`/orgs/${org}/v1/files/${file}${size ? `#${size.width}x${size.height}` : ""}`;
 const files = HttpApiGroup.make("files").add(
 	// For a browser to open or show, so it answers with the bytes themselves.
 	HttpApiEndpoint.get("get", "/orgs/:org/v1/files/:file", {
