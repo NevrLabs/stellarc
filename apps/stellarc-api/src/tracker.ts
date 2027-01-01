@@ -281,8 +281,20 @@ const update = async (
 	if (Object.keys(given).length)
 		await db`UPDATE ${db(table)} SET ${db(given as Row)} WHERE id = ${id}`;
 };
-const touch = (db: Db, table: "board" | "ticket" | "comment", id: string) =>
-	db`UPDATE ${db(table)} SET updated_at = now() WHERE id = ${id}`;
+/** After every change. `updated_at` is the version, too: never the same twice,
+ * even in one millisecond, which is all that a client gets to see. */
+const touch = (
+	db: Db,
+	table: "board" | "ticket" | "comment" | "board_view",
+	id: string,
+) =>
+	db`UPDATE ${db(table)} SET updated_at =
+		greatest(now(), updated_at + interval '1 millisecond') WHERE id = ${id}`;
+/** Refuses a change that was made from another version than the row's. */
+const expect = ({ updated_at: at }: Row, version?: Date) => {
+	if (version && version.getTime() !== new Date(at ?? 0).getTime())
+		throw new Changed({ message: "It was changed meanwhile" });
+};
 
 /** Puts `id` at an index among its siblings, which come in their order.
  * ponytail: numbers the whole list again, so a move costs what its column
@@ -425,8 +437,10 @@ export const trackerRoutes = (
 	};
 	/** A comment, for the one who wrote it. */
 	const own = async (tx: Db, org: string, id: string, person: string) => {
-		const { created_by: author } = await find(tx, "comment", org, id);
-		if (author !== person) throw new Forbidden({ message: "Access denied" });
+		const row = await find(tx, "comment", org, id);
+		if (row.created_by !== person)
+			throw new Forbidden({ message: "Access denied" });
+		return row;
 	};
 
 	const Boards = HttpApiBuilder.group(TrackerApi, "boards", (handlers) =>
@@ -611,7 +625,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, ticket: id }, payload }) =>
 				change(org, "ticket-updated", async (tx) => {
-					await find(tx, "ticket", org, id);
+					expect(await find(tx, "ticket", org, id), payload.ifVersion);
 					const { ticket: before } = await ticket(tx, id);
 					const { startDate, dueDate } = { ...before, ...payload };
 					inOrder(startDate, dueDate);
@@ -748,7 +762,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, comment: id }, payload }) =>
 				change(org, "comment-updated", async (tx, person) => {
-					await own(tx, org, id, person);
+					expect(await own(tx, org, id, person), payload.ifVersion);
 					await update(tx, "comment", id, { body: payload.body });
 					await touch(tx, "comment", id);
 					return comment(tx, id);
@@ -783,20 +797,15 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, view: id }, payload }) =>
 				change(org, "view-updated", async (tx) => {
-					const { updated_at: at } = await find(tx, "board_view", org, id);
-					const { name, kind, filters, display, ifVersion } = payload;
-					// In milliseconds, which is all that a client gets to see.
-					if (ifVersion && ifVersion.getTime() !== new Date(at ?? 0).getTime())
-						throw new Changed({ message: "It was changed meanwhile" });
+					expect(await find(tx, "board_view", org, id), payload.ifVersion);
+					const { name, kind, filters, display } = payload;
 					await update(tx, "board_view", id, {
 						name,
 						kind,
 						filters: filters && tx.json(filters as never),
 						display: display && tx.json(display),
 					});
-					// Its version: never the same twice, even in one millisecond.
-					await tx`UPDATE board_view SET updated_at =
-						greatest(now(), updated_at + interval '1 millisecond') WHERE id = ${id}`;
+					await touch(tx, "board_view", id);
 					return view(tx, id);
 				}),
 			)
