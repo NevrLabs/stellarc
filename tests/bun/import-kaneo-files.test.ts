@@ -18,6 +18,7 @@ import {
 	sizeOf,
 	sourceOf,
 } from "../../apps/stellarc-api/src/import-kaneo-files";
+import { FORMS } from "../helpers/file-forms";
 
 /** What the import of Kaneo's files makes of a directory and of a text. How it
  * goes with a database is in import-kaneo.test.ts. */
@@ -217,35 +218,7 @@ const relink = (text: string, addresses = ["https://kaneo.example/"]) => {
 };
 
 test("a link to this Kaneo leads to the new place, in every form that its editor writes", () => {
-	for (const text of [
-		"![a picture](LINK)",
-		"![image](LINK 'with a title')",
-		"[a file.pdf](LINK)",
-		"[LINK](LINK)",
-		"[![a](LINK)](LINK)",
-		"<LINK>",
-		"LINK",
-		"Look at LINK, or at (LINK). Or LINK?",
-		"**LINK**",
-		"| a | ![](LINK)| LINK |",
-		"a hard break after LINK\\\nhere",
-		'<img src="LINK" alt="a &quot;b&quot;" title="c.png" width="320">',
-		"<img alt='x' src='LINK'>",
-		'<a href="LINK">a file</a>',
-		'<img\n\tsrc="LINK"\n\talt="shot\n.png"> and\n> <img alt="a"\n> src="LINK">',
-		"_LINK_",
-		"__LINK__ and ~~LINK~~ and ***LINK***",
-		"# LINK\n\n- LINK\n  1. LINK\n\n> LINK",
-		"| a | b |\n|---|---|\n| LINK | ![](LINK) |",
-		"[a](<LINK>) [b][c]\n\n[c]: LINK",
-		"<p>LINK</p>\n<ul><li>LINK<br>LINK</li></ul>",
-		// As it is written, without the quote after the size.
-		'\n<kaneo-attachment url="LINK" filename="a b.pdf" mime-type="application/pdf" size="12 />\n',
-		'<kaneo-attachment data-type="attachment-card" data-url="LINK" url="LINK"></kaneo-attachment>',
-		'<kaneo-attachment url="LINK" filename="a &amp; *b*.pdf" mime-type="x" size="12 />',
-		'<kaneo-embed url="LINK" mode="link" />',
-		"![x](LINK?download=1) ![y](LINK#top)",
-	]) {
+	for (const { text } of FORMS) {
 		for (const link of [
 			`${FULL}abc123`,
 			"/api/asset/abc123",
