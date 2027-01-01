@@ -496,6 +496,10 @@
 	.winbar + .body {
 		padding-top: 0;
 	}
+	/* Without the shell around it: that is what didn't load. */
+	body > .work {
+		height: 100%;
+	}
 	:is(.work, .peek) {
 		border: 1px solid var(--line);
 		border-radius: 10px;

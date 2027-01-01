@@ -1,5 +1,11 @@
 import AxeBuilder from "@axe-core/playwright";
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import {
+	type BrowserContext,
+	expect,
+	type Page,
+	type Route,
+	test,
+} from "@playwright/test";
 import { gate, ME, StandIn } from "./stand-in";
 
 /*
@@ -70,6 +76,128 @@ const signOut = async (page: Page) => {
 	await page.getByRole("menuitem", { name: "Sign out" }).click();
 	await expect(page.getByText("You're signed out")).toBeVisible();
 };
+
+// --- scripts that don't arrive -----------------------------------------------------
+
+const LOST = "Part of Stellarc didn't load";
+/** Files of the app's own code: the first, and the one of a page opened later. */
+const MAIN = /\/assets\/index-[^/]*\.js$/;
+const LATER = /\/assets\/settings-[^/]*\.js$/;
+const toLater = (page: Page) => page.getByTestId("rail-settings").click();
+/** How often the page was loaded. */
+const loads = (page: Page) => {
+	const all: string[] = [];
+	page.on("request", (r) => {
+		if (r.isNavigationRequest() && r.frame() === page.mainFrame())
+			all.push(r.url());
+	});
+	return all;
+};
+
+for (const [what, lose] of [
+	["refused", (route: Route) => route.abort()],
+	["gone", (route: Route) => route.fulfill({ status: 404, body: "Not found" })],
+	// What some servers answer for a file they don't have.
+	["a page", (route: Route) => route.fulfill({ contentType: "text/html" })],
+] as const) {
+	test(`without the first script (${what}) the page says so, and can be loaded again`, async ({
+		page,
+	}) => {
+		const loaded = loads(page);
+		await page.addInitScript(() =>
+			localStorage.setItem("stellarc.theme", "light"),
+		);
+		await page.route(MAIN, lose);
+		await page.goto(BOARD);
+		await expect(page.getByRole("alert")).toContainText(LOST);
+		await expect(page.getByText("Loading")).toHaveCount(0);
+		await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+		await page.waitForTimeout(500);
+		expect(loaded).toHaveLength(1);
+		await page.unroute(MAIN);
+		await page.getByRole("button", { name: "Try again" }).click();
+		await expect(card(page, "ROCK-1")).toBeVisible();
+		await expect(page.getByText(LOST)).toBeHidden();
+		expect(loaded).toHaveLength(2);
+	});
+
+	test(`without a later script (${what}) its page says so, and nothing is loaded by itself`, async ({
+		page,
+	}) => {
+		const loaded = loads(page);
+		await open(page);
+		await page.route(LATER, lose);
+		await toLater(page);
+		await expect(page.getByRole("alert").getByText(LOST)).toBeVisible();
+		await expect(page.getByText("Something went wrong")).toHaveCount(0);
+		await page.waitForTimeout(500);
+		expect(loaded).toHaveLength(1);
+		// The rest of the app goes on.
+		await page.getByTestId("rail-resources").click();
+		await expect(page.getByTestId("gate")).toHaveCount(0);
+		await expect(page.getByText(LOST)).toBeHidden();
+		await toLater(page);
+		await expect(page.getByRole("alert").getByText(LOST)).toBeVisible();
+		await page.unroute(LATER);
+		await page.getByRole("button", { name: "Try again" }).click();
+		await expect(page.locator("main.work")).toContainText("Profile");
+		expect(loaded).toHaveLength(2);
+		expect(new URL(page.url()).pathname).toBe("/settings");
+	});
+}
+
+test("a page whose own script is lost says so when it is opened", async ({
+	page,
+}) => {
+	const loaded = loads(page);
+	await page.route(/\/assets\/resources-[^/]*\.js$/, (route) => route.abort());
+	await page.goto(BOARD);
+	await expect(page.getByRole("alert").getByText(LOST)).toBeVisible();
+	await page.waitForTimeout(500);
+	expect(loaded).toHaveLength(1);
+	// Or the one of everything around the pages.
+	await page.route(/\/assets\/AppShell-[^/]*\.js$/, (route) => route.abort());
+	await page.reload();
+	await expect(page.getByRole("alert").getByText(LOST)).toBeVisible();
+	expect(await page.locator("main.work").boundingBox()).toMatchObject({
+		width: 1440,
+		height: 900,
+	});
+});
+
+test("a script that is slow is not lost", async ({ page }) => {
+	const slow = gate();
+	await page.route(MAIN, async (route) => {
+		await slow.opened;
+		await route.fallback();
+	});
+	await page.goto(BOARD, { waitUntil: "commit" });
+	await page.waitForTimeout(4000);
+	await expect(page.getByText("Loading")).toBeVisible();
+	await expect(page.getByText(LOST)).toBeHidden();
+	slow.open();
+	await expect(card(page, "ROCK-1")).toBeVisible();
+	await expect(page.getByText(LOST)).toBeHidden();
+});
+
+test("an error in the app is not called a lost script", async ({ page }) => {
+	const broken = (route: Route) =>
+		route.fulfill({
+			contentType: "text/javascript",
+			body: "throw new Error('Boom');",
+		});
+	await open(page);
+	await page.route(LATER, broken);
+	await toLater(page);
+	await expect(page.getByText("Something went wrong")).toBeVisible();
+	await page.getByRole("button", { name: "Show Error" }).click();
+	await expect(page.getByText("Boom")).toBeVisible();
+	await expect(page.getByText(LOST)).toBeHidden();
+	await page.route(MAIN, broken);
+	await page.goto(BOARD);
+	await page.waitForTimeout(500);
+	await expect(page.getByText(LOST)).toBeHidden();
+});
 
 test("signed out, there is one page with a way to sign in", async ({
 	page,
