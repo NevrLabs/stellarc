@@ -178,6 +178,198 @@ test("a run cancelled before its prompt never gets it", async () => {
 	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
 });
 
+describe("a harness that does not stop", () => {
+	const hooks = {
+		heartbeatMs: 50,
+		graceMs: 300,
+		onStart: async () => {},
+		onPermissionRequest: async () => {},
+	};
+	const never = () => new Promise<void>(() => {});
+	/** Cancels the run once `word` is in the transcript, by default the prompt. */
+	const cancel = async (
+		prompt: string,
+		{ upload = async () => {}, word = "", graceMs = 300 } = {},
+	) => {
+		const workdir = await workRoot();
+		const log: string[] = [];
+		const sent = Promise.withResolvers<void>();
+		let cancelled = false;
+		const out: {
+			outcome: string;
+			stopReason?: string;
+			usage?: { tokensTotal?: number };
+		} = await Promise.race([
+			runTask(
+				{ ...TASK, prompt },
+				{
+					command: "sh",
+					args: [
+						"-c",
+						'echo $$ > pid; exec "$0" "$@"',
+						FAKE.command,
+						...FAKE.args,
+					],
+				},
+				{
+					...hooks,
+					graceMs,
+					workdir,
+					log: (m) => log.push(m),
+					onItems: async (batch) => {
+						if (!JSON.stringify(batch).includes(word)) return;
+						cancelled = true;
+						sent.resolve();
+						await upload();
+					},
+					heartbeat: async () => ({ cancelled }),
+				},
+			),
+			sent.promise
+				.then(() => Bun.sleep(2_500))
+				.then(() => ({ outcome: "still running" })),
+		]);
+		const pid = Number(await Bun.file(join(workdir, "pid")).text());
+		let alive = true;
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			alive = false;
+		}
+		const lost = log.some((m) => m.includes("upload given up"));
+		return {
+			outcome: out.outcome,
+			stopReason: out.stopReason,
+			tokens: out.usage?.tokensTotal,
+			alive,
+			lost,
+		};
+	};
+	const ended = {
+		outcome: "cancelled",
+		stopReason: "cancelled" as string | undefined,
+		tokens: undefined as number | undefined,
+		alive: false,
+		lost: false,
+	};
+
+	test("it is ended when it ignores the cancel", async () => {
+		expect(await cancel("deaf")).toEqual(ended);
+	});
+
+	test("it is ended when the last upload hangs", async () => {
+		expect(await cancel("hang", { upload: never })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("it gets its time to stop only once, also when the last upload hangs", async () => {
+		expect(await cancel("deaf", { upload: never, graceMs: 1_500 })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("a cancel ends the wait for the last upload of finished work", async () => {
+		expect(await cancel("echo", { upload: never, word: "Hello" })).toEqual({
+			...ended,
+			outcome: "completed",
+			stopReason: "end_turn",
+			lost: true,
+		});
+	});
+
+	test("what it used until the cancel is passed on", async () => {
+		expect(await cancel("hang spend")).toEqual({ ...ended, tokens: 1500 });
+	});
+
+	for (const stopReason of ["end_turn", "refusal"])
+		test(`a turn that ends with ${stopReason} after the cancel is reported so, as cancelled`, async () => {
+			expect(await cancel(`hang ${stopReason}`)).toEqual({
+				...ended,
+				stopReason,
+				tokens: 1500,
+			});
+		});
+
+	// It says one thing at a time, so that the prompt goes out on its own.
+	const slowly =
+		'"$0" "$@" | while read -r l; do printf "%s\\n" "$l"; sleep 0.6; done';
+
+	test("uploads that wait behind one that was given up are not sent", async () => {
+		let uploads = 0;
+		const late = Promise.withResolvers<void>();
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts", leaseMs: 200 },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				onItems: () => {
+					uploads++;
+					return late.promise;
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		late.resolve();
+		await Bun.sleep(50);
+		expect(uploads).toBe(1);
+	});
+
+	test("an upload that fails is logged also when more follow", async () => {
+		const log: string[] = [];
+		let uploads = 0;
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts" },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				log: (m) => log.push(m),
+				onItems: async () => {
+					if (++uploads === 1) throw new PlaneError(502, "");
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		expect(uploads).toBe(2);
+		expect(log.filter((m) => m.includes("502"))).toHaveLength(1);
+	});
+
+	test("finished work stays finished when its transcript never arrives", async () => {
+		const log: string[] = [];
+		const run = runTask({ ...TASK, leaseMs: 500 }, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			log: (m) => log.push(m),
+			onItems: never,
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		const out = await Promise.race([run, Bun.sleep(4_000)]);
+		expect(out?.outcome as string).toBe("completed");
+		expect(log).toContain("last upload given up");
+	});
+
+	test("a slow last upload loses nothing", async () => {
+		let arrived = false;
+		const out = await runTask(TASK, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			onItems: async () => {
+				await Bun.sleep(1_500);
+				arrived = true;
+			},
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		expect(out.outcome as string).toBe("completed");
+		expect(arrived).toBe(true);
+	});
+});
+
 describe("which request an answer belongs to", () => {
 	const nothing = { cancelled: false };
 	const granted = { cancelled: false, permission: "granted" as const };
@@ -1273,10 +1465,19 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		}, 30_000);
 
 		test("a start that the plane took renews the lease", async () => {
+			// Longer than the second that every read gets, but not than a third of
+			// the lease.
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "tail"),
+				`#!/bin/sh\nsleep 1.4; exec ${Bun.which("tail")} "$@"\n`,
+			);
+			await chmod(join(bin, "tail"), 0o755);
 			const { reports, head } = await run(REPO, `${PUSH}\nsleep 6`, {
 				leaseMs: 6000,
 				// None before the start is taken, and the first after it is late.
 				answers: Array(9).fill(() => new Promise<Response>(() => {})),
+				path: `${bin}:${process.env.PATH}`,
 			});
 			expect(reports[0].outcome).toBe("completed");
 			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);

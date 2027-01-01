@@ -295,6 +295,7 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0013_domain_issuer_ids",
 		"0014_ticket_numbers",
 		"0015_kaneo_import",
+		"0016_task_messages",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });

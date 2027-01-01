@@ -29,6 +29,10 @@ export interface HarnessSpec {
 	readonly env?: Readonly<Record<string, string>>;
 }
 
+/** How long a harness may take to stop once it was told to, and how long the
+ * last upload may keep it alive if nobody told it. */
+const GRACE_MS = 10_000;
+
 export interface RunHooks {
 	readonly onStart: (
 		nativeSessionId: string,
@@ -42,6 +46,8 @@ export interface RunHooks {
 		permission?: "granted" | "denied";
 	}>;
 	readonly heartbeatMs: number;
+	/** Only for tests, which cannot wait for `GRACE_MS`. */
+	readonly graceMs?: number;
 	readonly workdir: string;
 	/** Somebody else made `workdir`. If it is gone, fail: never start in an empty one. */
 	readonly workdirExists?: boolean;
@@ -321,9 +327,18 @@ function renderResumeItem(item: ResumeItem): string | null {
  * last, and the model reads the digest as context, not instruction. Pure —
  * unit-tested directly. */
 export function renderResumeDigest(resume: TaskResume): string {
-	const header = `## Prior attempt context (attempt ${resume.fromAttempt})
+	const omitted =
+		resume.omitted > 0
+			? ` (${resume.omitted} older item(s) omitted for length)`
+			: "";
+	const header =
+		resume.failureCode === null
+			? `## The conversation so far
 
-Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${resume.omitted > 0 ? ` (${resume.omitted} older item(s) omitted for length)` : ""}. Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
+You have worked on this before. What was said and done follows, oldest first${omitted}. The next message comes after it.`
+			: `## Prior attempt context (attempt ${resume.fromAttempt})
+
+Your previous attempt (attempt ${resume.fromAttempt}) was interrupted by a platform fault (${resume.failureCode}) — the runtime died under you; nothing you did failed. Its transcript follows, oldest first${omitted}. Continue the task from where the transcript ends; work that already succeeded (including pushes) does not need to be redone.`;
 	const lines = resume.items
 		.map(renderResumeItem)
 		.filter((line): line is string => line !== null);
@@ -351,8 +366,12 @@ const sha12 = (value: string) =>
  * prefix of a hash over a low-entropy env value is offline-brute-forceable;
  * receipts ship to the org log and the UI, which is broader visibility than
  * the agent record that already stores the full config. The config itself
- * never leaves the row. Pure — unit-tested directly. */
-export function contextReceipt(task: TaskDescriptor): ContextReceiptRow[] {
+ * never leaves the row. A harness that `loaded` its own session got only the
+ * new message: the rest is in there. Pure — unit-tested directly. */
+export function contextReceipt(
+	task: TaskDescriptor,
+	loaded = false,
+): ContextReceiptRow[] {
 	const rows: ContextReceiptRow[] = [];
 	const seeded = (
 		kind: ContextReceiptRow["kind"],
@@ -367,9 +386,9 @@ export function contextReceipt(task: TaskDescriptor): ContextReceiptRow[] {
 			delivery: "inline",
 			confidence: "seeded",
 		});
-	if (task.agent.instructions)
+	if (task.agent.instructions && !loaded)
 		seeded("instructions", "instructions", task.agent.instructions);
-	if (task.resume) {
+	if (task.resume && !loaded) {
 		const digest = renderResumeDigest(task.resume);
 		seeded(
 			"resume-digest",
@@ -469,9 +488,15 @@ export async function runTask(
 		) as unknown as ReadableStream<Uint8Array>,
 	);
 	const clientApp = acp.client({ name: "stellarc-node" });
-	clientApp.onNotification(acp.CLIENT_METHODS.session_update, (ctx) =>
-		folder.update(ctx.params.update),
-	);
+	/** The session that is being loaded, or could not be. A harness repeats all
+	 * of a session as it loads it, and we have that. */
+	let skipped: string | undefined;
+	let repeated = false;
+	clientApp.onNotification(acp.CLIENT_METHODS.session_update, (ctx) => {
+		const { sessionId: from, update } = ctx.params;
+		if (from !== skipped) folder.update(update);
+		else if (update.sessionUpdate.endsWith("_message_chunk")) repeated = true;
+	});
 	clientApp.onRequest(
 		acp.CLIENT_METHODS.session_request_permission,
 		async (ctx) => {
@@ -592,6 +617,7 @@ export async function runTask(
 	const conn = clientApp.connect(stream);
 	const agent = conn.agent;
 
+	let uploading = true;
 	let flushing = Promise.resolve();
 	const flush = (final = false) => {
 		const items = folder.take(final);
@@ -601,12 +627,22 @@ export async function runTask(
 			flushing = flushing
 				.catch((e) => {
 					if (taskIsLost(e)) throw e;
+					hooks.log?.(`transcript upload failed: ${e}`);
 				})
-				.then(() => hooks.onItems(items));
+				.then(() => (uploading ? hooks.onItems(items) : undefined));
 		return flushing;
 	};
+	const graceMs = hooks.graceMs ?? GRACE_MS;
+	const wait = (ms: number) =>
+		new Promise<void>((r) => {
+			// Without unref a machine that shuts down would wait for it.
+			setTimeout(r, ms).unref();
+		});
 	let sessionId: string | undefined;
 	let cancelled = false;
+	const { promise: told, resolve: tell } = Promise.withResolvers<void>();
+	const { promise: stopped, resolve: stop } =
+		Promise.withResolvers<RunOutcome>();
 	// Set when a deny verdict was delivered: the task is terminal, so any
 	// request still queued on parkGuard answers reject locally instead of
 	// parking against a failed row (which would 409).
@@ -646,11 +682,15 @@ export async function runTask(
 				settleParked(state.permission);
 			if (state.cancelled && !cancelled) {
 				cancelled = true;
+				tell();
 				settleParked("cancelled");
-				if (sessionId)
-					await agent.notify(acp.AGENT_METHODS.session_cancel, {
-						sessionId,
-					});
+				const end = () =>
+					stop({ outcome: "cancelled", stopReason: "cancelled" });
+				// Nothing to tell the harness yet, and it may never answer.
+				if (!sessionId) return end();
+				// Nor may it answer this, or even take it.
+				void wait(graceMs).then(end);
+				await agent.notify(acp.AGENT_METHODS.session_cancel, { sessionId });
 			}
 		} catch (error) {
 			hooks.log?.(`heartbeat failed: ${error}`);
@@ -659,13 +699,16 @@ export async function runTask(
 
 	const drive = (async (): Promise<RunOutcome> => {
 		try {
-			await agent.request(acp.AGENT_METHODS.initialize, {
-				protocolVersion: acp.PROTOCOL_VERSION,
-				clientCapabilities: {
-					fs: { readTextFile: false, writeTextFile: false },
+			const { agentCapabilities } = await agent.request(
+				acp.AGENT_METHODS.initialize,
+				{
+					protocolVersion: acp.PROTOCOL_VERSION,
+					clientCapabilities: {
+						fs: { readTextFile: false, writeTextFile: false },
+					},
 				},
-			});
-			const session = await agent.request(acp.AGENT_METHODS.session_new, {
+			);
+			const setup: acp.NewSessionRequest = {
 				cwd: hooks.workdir,
 				mcpServers: task.agent.mcpServers.map(
 					(s): acp.McpServer => ({
@@ -675,13 +718,36 @@ export async function runTask(
 						env: [...s.env],
 					}),
 				),
-			});
+			};
+			// Go on in the harness's own session if it still has it. Load, not
+			// resume: a load must repeat the conversation before it answers, so
+			// one that repeats nothing did not find it. The answer cannot tell:
+			// an agent may say null, and the SDK turns that into the {} of a
+			// good load.
+			const own = task.resume?.nativeSessionId;
+			let old: acp.LoadSessionResponse | null = null;
+			if (own && agentCapabilities?.loadSession) {
+				skipped = own;
+				old = await agent
+					.request(acp.AGENT_METHODS.session_load, { ...setup, sessionId: own })
+					.catch((error) => {
+						hooks.log?.(`session not loaded: ${error}`);
+						return null;
+					});
+				if (!repeated) old = null;
+				if (old) skipped = undefined;
+			}
+			const loaded = Boolean(old);
+			const session =
+				own && old
+					? { ...old, sessionId: own }
+					: await agent.request(acp.AGENT_METHODS.session_new, setup);
 			sessionId = session.sessionId;
 			// Receipt rides the start report (NEVR-624): composed here, pure over
 			// the descriptor — these are exactly the values the seed composition
 			// below embeds and the config newSession just consumed, so the same
 			// round trip that marks the attempt running records what it received.
-			await hooks.onStart(session.sessionId, contextReceipt(task));
+			await hooks.onStart(session.sessionId, contextReceipt(task, loaded));
 			if (task.agent.model) {
 				// BYO agents choose their own model; we only *request* one when the
 				// harness advertises a model selector (ACP config options).
@@ -715,8 +781,9 @@ export async function runTask(
 				});
 			}
 			const seed: string[] = [];
-			if (task.agent.instructions) seed.push(task.agent.instructions);
-			if (task.resume) seed.push(renderResumeDigest(task.resume));
+			if (task.agent.instructions && !loaded)
+				seed.push(task.agent.instructions);
+			if (task.resume && !loaded) seed.push(renderResumeDigest(task.resume));
 			seed.push(task.prompt);
 			// The WIRE prompt carries the digest; the STORED user message does
 			// not (rework defect 1). The digest is derived from prior
@@ -726,7 +793,8 @@ export async function runTask(
 			// real context. The transcript records only what a fresh attempt
 			// would re-receive: instructions plus the original prompt.
 			const recorded: string[] = [];
-			if (task.agent.instructions) recorded.push(task.agent.instructions);
+			if (task.agent.instructions && !loaded)
+				recorded.push(task.agent.instructions);
 			recorded.push(task.prompt);
 			folder.userPrompt(recorded.join("\n\n---\n\n"));
 			const text = seed.join("\n\n---\n\n");
@@ -736,7 +804,6 @@ export async function runTask(
 				sessionId: session.sessionId,
 				prompt: [{ type: "text", text }],
 			});
-			if (cancelled) return { outcome: "cancelled", stopReason: "cancelled" };
 			const uc = folder.sessionCost();
 			// ACP sdk 2.x dropped the unstable usage totals from the stable
 			// PromptResponse type; harnesses still send them on the wire.
@@ -764,11 +831,14 @@ export async function runTask(
 						costCurrency: uc?.currency,
 					}
 				: undefined;
-			const base = STOP[res.stopReason] ?? {
-				outcome: "failed" as const,
-				stopReason: res.stopReason,
-				failureCode: "agent_error.prompt_failed" as FailureCode,
-			};
+			const { stopReason } = res;
+			const base = cancelled
+				? { outcome: "cancelled" as const, stopReason }
+				: (STOP[stopReason] ?? {
+						outcome: "failed" as const,
+						stopReason,
+						failureCode: "agent_error.prompt_failed" as FailureCode,
+					});
 			return usage ? { ...base, usage } : base;
 		} catch (error) {
 			const message =
@@ -787,7 +857,7 @@ export async function runTask(
 		}
 	})();
 
-	let outcome = await Promise.race([drive, exited]);
+	let outcome = await Promise.race([drive, exited, stopped]);
 	// A crashing harness closes stdout before 'exit' fires, so the ACP call
 	// rejects first: give the exit a moment to win the attribution.
 	if (outcome.failureCode === "platform.protocol_error") {
@@ -798,15 +868,30 @@ export async function runTask(
 		if (exit) outcome = exit;
 	}
 	clearInterval(flushTimer);
-	clearInterval(beat);
-	await flush(true).catch((error) =>
-		hooks.log?.(`final flush failed: ${error}`),
-	);
+	const uploaded = flush(true)
+		.catch((error) => hooks.log?.(`final flush failed: ${error}`))
+		.then(() => {
+			uploading = false;
+		});
+	await Promise.race([uploaded, told, wait(graceMs)]);
 	child.kill("SIGTERM");
 	const killer = setTimeout(() => child.kill("SIGKILL"), 3000);
 	await Promise.race([exited, new Promise((r) => setTimeout(r, 3500))]);
 	clearTimeout(killer);
+	// The plane takes no transcript after the finish, so wait for a slow one, and
+	// keep the lease meanwhile: without it the plane gives the prompt out again.
+	// After a cancel it takes none anyway.
+	await Promise.race([uploaded, told, wait(task.leaseMs)]);
+	clearInterval(beat);
+	if (uploading) hooks.log?.("last upload given up");
+	uploading = false;
+	// A turn that ended by itself after all keeps its reason: the plane must know
+	// that the agent had the message.
 	return cancelled && outcome.outcome !== "completed"
-		? { outcome: "cancelled", stopReason: "cancelled" }
+		? {
+				outcome: "cancelled",
+				stopReason: outcome.stopReason ?? "cancelled",
+				usage: outcome.usage,
+			}
 		: outcome;
 }

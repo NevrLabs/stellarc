@@ -273,7 +273,11 @@ export async function executeClaimed(
 				renewed = Math.max(renewed, sent);
 			},
 			onItems: async (items: ReadonlyArray<Item>) => {
-				await plane.call(`tasks/${task.id}/items`, { ...base, items });
+				await plane.call(
+					`tasks/${task.id}/items`,
+					{ ...base, items },
+					AbortSignal.timeout(task.leaseMs),
+				);
 			},
 			heartbeat,
 			onPermissionRequest: async (request) => {
