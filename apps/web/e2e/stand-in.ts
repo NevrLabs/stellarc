@@ -42,10 +42,10 @@ interface Asked {
 }
 
 const AT = "2026-12-01T08:00:00.000Z";
-/** A view after a change, by whomever: the change gives it a new version. */
-export const changed = <A extends object>(view: A, fields: object): A => {
-	const { updatedAt } = view as unknown as { updatedAt: string };
-	return Object.assign(view, fields, {
+/** A row after a change, by whomever: the change gives it a new version. */
+export const changed = <A extends object>(row: A, fields: object = {}): A => {
+	const { updatedAt } = row as unknown as { updatedAt: string };
+	return Object.assign(row, fields, {
 		updatedAt: new Date(Date.parse(updatedAt) + 1000).toISOString(),
 	});
 };
@@ -204,10 +204,13 @@ export class StandIn {
 			return route.fulfill({ status, json: { _tag, message } });
 		}
 		const { ifVersion, ...fields } = asked.body;
-		const view = this.orgs[org].views.find(
-			(v) => asked.path === `views/${v.id}`,
-		);
-		if (ifVersion && view && view.updatedAt !== ifVersion)
+		const [kind, id, part] = asked.path.split("/");
+		const row = this.orgs[org][kind as keyof Org]?.find((r) => r.id === id);
+		if (id && !part && !row) {
+			const [_tag, message] = ERRORS[404];
+			return route.fulfill({ status: 404, json: { _tag, message } });
+		}
+		if (ifVersion && row?.updatedAt !== ifVersion)
 			return route.fulfill({
 				status: 409,
 				json: { _tag: "Changed", message: "It was changed meanwhile" },
@@ -280,15 +283,17 @@ export class StandIn {
 					ticket: this.ticket(org, board, String(statusId), fields),
 				};
 			}
+			case "GET tickets":
+				return { ticket: row(at.tickets) };
 			case "PATCH tickets":
-				return { txid: 1, ticket: Object.assign(row(at.tickets), body) };
+				return { txid: 1, ticket: changed(row(at.tickets), body) };
 			case "POST tickets move": {
 				const ticket = row(at.tickets);
 				const others = at.tickets
 					.filter((t) => t.statusId === body.statusId && t !== ticket)
 					.sort((a, b) => Number(a.position) - Number(b.position));
 				others.splice(Number(body.position), 0, ticket);
-				ticket.statusId = body.statusId;
+				changed(ticket, { statusId: body.statusId });
 				for (const [position, t] of others.entries()) t.position = position;
 				return { txid: 1, ticket };
 			}
@@ -297,7 +302,7 @@ export class StandIn {
 				const ticket = row(at.tickets) as Row & { labelIds: string[] };
 				ticket.labelIds = ticket.labelIds.filter((l) => l !== label);
 				if (method === "PUT") ticket.labelIds.push(label);
-				return { txid: 1, ticket };
+				return { txid: 1, ticket: changed(ticket) };
 			}
 			case "DELETE tickets":
 				at.tickets = at.tickets.filter((t) => t.id !== id);
@@ -349,12 +354,7 @@ export class StandIn {
 				return { txid: 1, comment };
 			}
 			case "PATCH comments":
-				return {
-					txid: 1,
-					comment: Object.assign(row(at.comments), body, {
-						updatedAt: "2026-12-01T09:00:00.000Z",
-					}),
-				};
+				return { txid: 1, comment: changed(row(at.comments), body) };
 			case "DELETE comments":
 				at.comments = at.comments.filter((c) => c.id !== id);
 				return { txid: 1, id };

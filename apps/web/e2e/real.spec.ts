@@ -74,6 +74,50 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await expect(ticket).toContainText("by Ann Archer");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
 
+	// Somebody else drags it and then writes in it, and this page hasn't heard of it.
+	const id = await page.evaluate(async () => {
+		const ask = async (path: string) =>
+			(await fetch(`/orgs/acme/v1/${path}`)).json();
+		const [board] = (await ask("boards")).boards;
+		const { tickets } = await ask(`boards/${board.id}/tickets`);
+		return tickets.find((t: { number: number }) => t.number === 2).id;
+	});
+	const elsewhere = (path: string, method: string, body: object) =>
+		page.evaluate(
+			async ([path, method, body]) =>
+				(
+					await fetch(`/orgs/acme/v1/tickets/${path}`, {
+						method,
+						headers: { "content-type": "application/json" },
+						body,
+					})
+				).status,
+			[path, method, JSON.stringify(body)],
+		);
+	const edit = ticket.getByRole("button", { name: "Edit", exact: true });
+	const title = ticket.getByLabel("Title");
+	const save = ticket.getByRole("button", { name: "Save", exact: true });
+	await edit.click();
+	await title.fill("Build a big dome");
+	expect(await elsewhere(id, "PATCH", { priority: "high" })).toBe(200);
+	await save.click();
+	await expect(title).toHaveCount(0);
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Build a big dome",
+	);
+	await edit.click();
+	await title.fill("Build two domes");
+	expect(await elsewhere(id, "PATCH", { title: "Build no dome" })).toBe(200);
+	await save.click();
+	await expect(ticket.getByRole("alert")).toContainText(
+		'The title was changed meanwhile. It is now "Build no dome".',
+	);
+	await expect(title).toHaveValue("Build two domes");
+	await save.click();
+	await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+		"Build two domes",
+	);
+
 	// A view with a filter, kept by the server, renamed and deleted.
 	await page.keyboard.press("Escape");
 	await expect(ticket).toHaveCount(0);

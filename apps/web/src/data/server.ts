@@ -34,7 +34,7 @@ type Client = Awaited<ReturnType<typeof connect>>;
 const clients = new Map<string, Promise<Client>>();
 
 /** After these it may have been saved, and the answer was lost. */
-const UNSURE = ["TimeoutError", "HttpClientError", "Unavailable"];
+export const UNSURE = ["TimeoutError", "HttpClientError", "Unavailable"];
 /** Refusals whose text the server wrote for people to read. */
 const READABLE = ["BadRequest", "Conflict", "TooLarge"];
 

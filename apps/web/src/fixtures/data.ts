@@ -126,6 +126,8 @@ export interface Ticket {
 	/** Who wrote it, and when. */
 	by?: string;
 	at?: Date;
+	/** Another one after every change, by anybody. */
+	version?: number;
 }
 
 export interface Status {
@@ -147,6 +149,7 @@ export interface Comment {
 	by: string;
 	at: Date;
 	edited: boolean;
+	version: number;
 }
 
 export interface Label {

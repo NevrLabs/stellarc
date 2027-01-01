@@ -23,11 +23,12 @@ import {
 	outdateReads,
 	pages,
 	placing,
-	type Refused,
+	Refused,
 	refusal,
 	type SourceState,
 	source,
 	type Tell,
+	UNSURE,
 } from "@/data/server";
 import type {
 	Comment,
@@ -127,6 +128,7 @@ const toTicket = (t: typeof Api.Ticket.Type): Ticket => ({
 	body: t.description,
 	by: t.createdBy,
 	at: t.createdAt,
+	version: t.updatedAt.getTime(),
 });
 const toComment = (c: typeof Api.Comment.Type): Comment => ({
 	id: c.id,
@@ -134,6 +136,7 @@ const toComment = (c: typeof Api.Comment.Type): Comment => ({
 	by: c.createdBy,
 	at: c.createdAt,
 	edited: c.updatedAt.getTime() !== c.createdAt.getTime(),
+	version: c.updatedAt.getTime(),
 });
 
 /** A view of a board that somebody saved, for everybody. */
@@ -192,6 +195,8 @@ export interface TicketText {
 	title: string;
 	body: string;
 }
+/** A text as the server has it, and which version that is. */
+type Written = Partial<TicketText> & { version?: number };
 /** What of the text differs from `from`. A space at the end is no change. */
 export function edited(draft: TicketText, from: TicketText) {
 	const changed: Partial<TicketText> = {};
@@ -201,6 +206,15 @@ export function edited(draft: TicketText, from: TicketText) {
 	return changed;
 }
 const PARTS = { title: "title", body: "description" } as const;
+/** It was changed meanwhile, and nobody knows whether that is about the text. */
+class Uncompared extends Refused {
+	constructor() {
+		super(
+			"Changed",
+			"Not saved yet, because it could not be compared with what is there now. Save again.",
+		);
+	}
+}
 /** Somebody else changed the same text meanwhile. */
 export class Clash extends Error {
 	readonly now: TicketText;
@@ -299,40 +313,64 @@ export function openTracker(author: Author, sample = false) {
 	};
 
 	/** Saves what differs from `from`, the text as it was when its form opened.
-	 * It is compared when its turn comes, with all the answers before it.
-	 * ponytail: a change that came after the last refresh is replaced unseen,
-	 * until the API can check a version. */
+	 * It is compared with what is `there` when its turn comes. If the server has
+	 * another version by then, that is read `again` and compared in the same way:
+	 * somebody may have written, or only moved the ticket.
+	 * ponytail: the names of boards and views are sent without a version, so a
+	 * change that came after the last refresh is replaced unseen. */
 	const rewrite = (
-		there: () => Partial<TicketText> | undefined,
+		there: () => Written | undefined,
 		draft: TicketText,
 		from: TicketText,
-		send: (tell: Tell, changed: Partial<TicketText>) => Promise<unknown>,
+		send: (
+			tell: Tell,
+			changed: Partial<TicketText>,
+			ifVersion: Date,
+		) => Promise<unknown>,
 		name?: string,
+		again?: () => Promise<Written>,
 	) =>
 		inTurn(author, async (tell) => {
 			const changed = edited(draft, from);
-			const { title = "", body = "" } = there() ?? from;
-			const now = { title, body };
-			const clash = (["title", "body"] as const).filter(
-				(part) =>
-					changed[part] !== undefined &&
-					now[part] !== from[part] &&
-					now[part] !== changed[part],
-			);
-			if (clash.length) throw new Clash(now, clash, name);
-			if (Object.keys(changed).length) await send(tell, changed);
-			return changed;
+			if (!Object.keys(changed).length) return changed;
+			let known = there();
+			for (let tries = 3; tries; tries--) {
+				known ??= await again?.().catch((error: Refused) => {
+					throw UNSURE.includes(error.tag) ? new Uncompared() : error;
+				});
+				const row: Written = known ?? from;
+				const { title = "", body = "", version = Number.NaN } = row;
+				const now = { title, body };
+				const clash = (["title", "body"] as const).filter(
+					(part) =>
+						changed[part] !== undefined &&
+						now[part] !== from[part] &&
+						now[part] !== changed[part],
+				);
+				if (clash.length) throw new Clash(now, clash, name);
+				try {
+					await send(tell, changed, new Date(version));
+					return changed;
+				} catch (error) {
+					if ((error as Refused).tag !== "Changed") throw error;
+					known = undefined;
+				}
+			}
+			throw new Uncompared();
 		});
 
 	const openComments = (ticket: string) => {
 		const comments = table<Comment>();
 		const params = { org, ticket };
-		const { state, refresh, follow } = source(async () => {
+		const list = async () => {
 			const all = await pages((query) =>
 				read((c) => c.comments.list({ params, query })),
 			);
-			return () =>
-				comments.replace(all.flatMap((p) => p.comments.map(toComment)));
+			return all.flatMap((p) => p.comments.map(toComment));
+		};
+		const { state, refresh, follow } = source(async () => {
+			const all = await list();
+			return () => comments.replace(all);
 		});
 		return {
 			all: comments.collection,
@@ -352,16 +390,22 @@ export function openTracker(author: Author, sample = false) {
 					() => comments.rows.get(id),
 					draft,
 					from,
-					async (tell) => {
+					async (tell, _, ifVersion) => {
 						const { comment } = await tell((c) =>
 							c.comments.update({
 								params: { org, comment: id },
-								payload: { body: draft.body },
+								payload: { body: draft.body, ifVersion },
 							}),
 						);
 						comments.put([toComment(comment)]);
 					},
 					"comment",
+					async () => {
+						const now = (await list()).find((c) => c.id === id);
+						if (!now) throw refusal({ _tag: "NotFound" });
+						comments.put([now]);
+						return now;
+					},
 				),
 			remove: (id: string) =>
 				change(
@@ -481,15 +525,23 @@ export function openTracker(author: Author, sample = false) {
 				() => tickets.rows.get(key),
 				draft,
 				from,
-				async (tell, changed) =>
+				async (tell, changed, ifVersion) =>
 					ticketAnswer(
 						await tell((c) =>
 							c.tickets.update({
 								params: { org, ticket: id },
-								payload: toFields(changed),
+								payload: { ...toFields(changed), ifVersion },
 							}),
 						),
 					),
+				undefined,
+				async () => {
+					const now = await read((c) =>
+						c.tickets.get({ params: { org, ticket: id } }),
+					);
+					ticketAnswer(now);
+					return toTicket(now.ticket);
+				},
 			),
 		updateTicket: (
 			{ key, id }: Ticket,

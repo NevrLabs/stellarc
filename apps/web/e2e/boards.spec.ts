@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { gate, ME, StandIn } from "./stand-in";
+import { changed, gate, ME, StandIn } from "./stand-in";
 
 /*
  * The build that people get: signing in, and boards that come from a server
@@ -38,7 +38,11 @@ const card = (page: Page, key: string) => page.locator(`[data-key="${key}"]`);
 const focusWindow = (page: Page) =>
 	page.evaluate(() => window.dispatchEvent(new Event("focus")));
 const reads = () => api.asked.filter((a) => a.method === "GET").length;
-const writes = () => api.asked.filter((a) => a.method !== "GET");
+/** What was sent to change something, but for the version it was made from. */
+const writes = () =>
+	api.asked
+		.filter((a) => a.method !== "GET")
+		.map(({ body: { ifVersion: _, ...body }, ...a }) => ({ ...a, body }));
 const isMove = ({ path }: { path: string }) => path.endsWith("/move");
 /** Reads everything again, and waits until it shows. */
 const refresh = async (page: Page) => {
@@ -2370,3 +2374,235 @@ for (const theme of ["dark", "light"]) {
 		await check("signed out");
 	});
 }
+
+/** Opens a text of ROCK-1 for editing: its title, its description, or a comment.
+ * Somebody else changes things with `changed`, and this page hasn't read it. */
+const editing = async (
+	page: Page,
+	what: "title" | "description" | "comment",
+) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const ticket = page.getByTestId("ticket");
+	const [row] = api.orgs.acme.tickets;
+	if (what !== "comment") {
+		await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+		return {
+			row,
+			field: what,
+			form: ticket.locator("form").first(),
+			box: ticket.getByLabel(what === "title" ? "Title" : "Description"),
+			save: ticket.getByRole("button", { name: "Save", exact: true }),
+		};
+	}
+	await ticket.getByRole("textbox", { name: "Add comment" }).fill("Round");
+	await ticket.getByRole("button", { name: "Add comment" }).click();
+	const form = page.getByTestId("comment");
+	await expect(form).toHaveCount(1);
+	// The page reads everything again after that.
+	await page.waitForTimeout(500);
+	await form.getByRole("button", { name: "Edit comment" }).click();
+	return {
+		row: api.orgs.acme.comments[0],
+		field: "body",
+		form,
+		box: form.getByRole("textbox"),
+		save: form.getByRole("button", { name: "Save comment" }),
+	};
+};
+const texts = () =>
+	writes().filter((a) => a.method === "PATCH" && !isMove(a)).length;
+/** Answers the one question that follows a refusal, and holds all others. */
+const onlyNext = (path: RegExp, then = () => {}) => {
+	const rest = gate();
+	let first = true;
+	api.before = async (asked) => {
+		if (asked.method !== "GET") return undefined;
+		if (first && path.test(asked.path)) {
+			first = false;
+			then();
+		} else await rest.opened;
+		return undefined;
+	};
+	return rest;
+};
+
+for (const what of ["title", "description", "comment"] as const) {
+	test(`a ${what} that somebody changed, which this page hasn't read, is not replaced unasked`, async ({
+		page,
+	}) => {
+		const { row, field, form, box, save } = await editing(page, what);
+		await box.fill("Mine");
+		// Told once, the next press is meant, but for a change that came since.
+		for (const theirs of ["Theirs", "Theirs again"]) {
+			changed(row, { [field]: theirs });
+			await save.click();
+			await expect(form.getByRole("alert")).toContainText(
+				`The ${what} was changed meanwhile. It is now "${theirs}".`,
+			);
+			await expect(box).toHaveValue("Mine");
+			expect(row[field]).toBe(theirs);
+			await page.waitForTimeout(300);
+		}
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(row[field]).toBe("Mine");
+	});
+
+	test(`a ${what} whose answer was lost is not saved again over somebody else's`, async ({
+		page,
+	}) => {
+		const { row, field, form, box, save } = await editing(page, what);
+		const offline = () => {
+			api.after = ({ method }) => (method === "PATCH" ? 0 : undefined);
+			api.before = ({ method }) => (method === "GET" ? 0 : undefined);
+		};
+		const online = () => {
+			api.after = () => undefined;
+			api.before = () => undefined;
+		};
+		await box.fill("Mine");
+		offline();
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText("it is not known");
+		expect(row[field]).toBe("Mine");
+		await expect(box).toHaveValue("Mine");
+		changed(row, { [field]: "Theirs" });
+		online();
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText('It is now "Theirs".');
+		expect(row[field]).toBe("Theirs");
+		await page.waitForTimeout(300);
+		// Lost again, and this time nobody else writes.
+		offline();
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText("it is not known");
+		online();
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(row[field]).toBe("Mine");
+	});
+
+	test(`a ${what} that can't be compared is not saved, and says so`, async ({
+		page,
+	}) => {
+		const { row, field, form, box, save } = await editing(page, what);
+		await box.fill("Mine");
+		changed(row, { [field]: "Theirs" });
+		api.before = ({ method }) => (method === "GET" ? 0 : undefined);
+		await save.click();
+		await expect(form.getByRole("alert")).toHaveText(
+			"Not saved yet, because it could not be compared with what is there now. Save again.",
+		);
+		await expect(box).toHaveValue("Mine");
+		api.before = () => undefined;
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText('It is now "Theirs".');
+		await expect(box).toHaveValue("Mine");
+		expect(row[field]).toBe("Theirs");
+	});
+
+	const itself = what === "comment" ? /comments$/ : /^tickets\/[^/]+$/;
+
+	test(`a ${what} can be saved again right after the warning`, async ({
+		page,
+	}) => {
+		const { row, field, form, box, save } = await editing(page, what);
+		await box.fill("Mine");
+		changed(row, { [field]: "Theirs" });
+		const rest = onlyNext(itself);
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText('It is now "Theirs".');
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(row[field]).toBe("Mine");
+		rest.open();
+	});
+
+	for (const late of [false, true])
+		test(`a ${what} is kept when what it is of was deleted${late ? " just after it was changed" : ""}`, async ({
+			page,
+		}) => {
+			const { row, form, box, save } = await editing(page, what);
+			const { tickets, comments } = api.orgs.acme;
+			const remove = () => {
+				if (what === "comment") api.orgs.acme.comments = [];
+				else api.orgs.acme.tickets = tickets.filter((t) => t !== row);
+			};
+			await box.fill("Mine");
+			if (late) changed(row);
+			else remove();
+			const rest = onlyNext(late ? itself : /^nothing$/, remove);
+			await save.click();
+			await expect(form.getByRole("alert")).toHaveText(
+				"It is no longer there.",
+			);
+			await expect(box).toHaveValue("Mine");
+			rest.open();
+			await expect(page.getByTestId("notice")).toContainText("no longer there");
+			// If it comes back, so does what was written.
+			Object.assign(api.orgs.acme, { tickets, comments });
+			await refresh(page);
+			await expect(box).toHaveValue("Mine");
+		});
+}
+
+test("a ticket that is dragged or labelled meanwhile disturbs nobody who writes in it", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "description");
+	await box.fill("Mine");
+	changed(row, { statusId: "rock-status-2", labelIds: [], priority: "high" });
+	const told: string[] = [];
+	await page.exposeFunction("told", (text: string) => told.push(text));
+	await page.evaluate(() =>
+		new MutationObserver(() => {
+			const alert = document.querySelector("[role=alert]")?.textContent;
+			if (alert) (window as unknown as { told(t: string): void }).told(alert);
+		}).observe(document.body, { childList: true, subtree: true }),
+	);
+	await save.click();
+	await expect(box).toHaveCount(0);
+	await expect(form).not.toContainText("meanwhile");
+	expect([row.description, row.statusId, row.priority, told]).toEqual([
+		"Mine",
+		"rock-status-2",
+		"high",
+		[],
+	]);
+	// Refused once, and sent again.
+	expect(texts()).toBe(2);
+	await expect(page.getByTestId("notice")).toHaveCount(0);
+});
+
+test("a title by me and a description by somebody else both stay, read or not", async ({
+	page,
+}) => {
+	const { row, box, save } = await editing(page, "title");
+	await box.fill("Mine");
+	changed(row, { description: "Theirs" });
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect([row.title, row.description]).toEqual(["Mine", "Theirs"]);
+	await expect(page.getByTestId("ticket")).toContainText("Theirs");
+});
+
+test("a ticket that changes all the time is tried a few times, and the text stays", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "title");
+	await box.fill("Mine");
+	api.before = ({ method }) => {
+		if (method === "PATCH") changed(row);
+		return undefined;
+	};
+	await save.click();
+	await expect(form.getByRole("alert")).toHaveText(
+		"Not saved yet, because it could not be compared with what is there now. Save again.",
+	);
+	await expect(box).toHaveValue("Mine");
+	expect(texts()).toBe(3);
+	api.before = () => undefined;
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect(row.title).toBe("Mine");
+});
