@@ -450,6 +450,7 @@ test("a new title leaves a ticket with who has it, deactivated or gone", async (
 		).toContainText(name);
 		expect(api.asked.filter((a) => a.method === "PATCH").at(-1)?.body).toEqual({
 			title: "Another title",
+			ifVersion: expect.any(String),
 		});
 		expect(api.orgs.acme.tickets[i].assigneeId).toBe(["cy", "gone"][i]);
 	}
