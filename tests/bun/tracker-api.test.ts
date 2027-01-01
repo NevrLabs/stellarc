@@ -293,6 +293,12 @@ const seed = async (person: string, org: string) => {
 		`${org}/v1/tickets/${ticket.id}/comments`,
 		{ body: `by ${person}` },
 	);
+	const { view } = await ok(
+		person,
+		"POST",
+		`${org}/v1/boards/${board.id}/views`,
+		{ name: "A view", kind: "list", filters: [], display: {} },
+	);
 	return {
 		org,
 		board: board.id,
@@ -300,6 +306,7 @@ const seed = async (person: string, org: string) => {
 		ticket: ticket.id,
 		label: label.id as string,
 		comment: comment.id as string,
+		view: view.id as string,
 		file: await newFile(decodeURIComponent(org), ticket.id),
 	};
 };
@@ -317,6 +324,13 @@ const bodies = (ids: Ids): Record<string, unknown> => ({
 	"labels.update": { color: "#ffffff" },
 	"comments.create": { body: "Fresh" },
 	"comments.update": { body: "changed" },
+	"views.create": {
+		name: `Fresh ${crypto.randomUUID()}`,
+		kind: "board",
+		filters: [{ field: "status", values: [ids.status] }],
+		display: { order: "due" },
+	},
+	"views.update": { name: "changed" },
 	"principals.list": { ids: ["ann"] },
 });
 /** Every endpoint of the contract, deletes last. */
@@ -347,6 +361,7 @@ const TABLES = [
 	"comment",
 	"ticket_number",
 	"file",
+	"board_view",
 ];
 /** Everything an org holds here, its events included. */
 const held = async (org: string) => {
@@ -401,7 +416,7 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 			expect(none.status).toBe(404);
 		}
 	}
-	expect(asked).toBe(22);
+	expect(asked).toBe(25);
 	// Their status, named in the body.
 	const mine = `acme/v1/boards/${own.board}/tickets`;
 	for (const [path, rest] of [
@@ -424,7 +439,7 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 	expect(page.tickets.map((t: { id: string }) => t.id)).not.toContain(
 		other.ticket,
 	);
-	for (const kind of ["boards", "labels"]) {
+	for (const kind of ["boards", "labels", "views"]) {
 		const list = await ok("ann", "GET", `acme/v1/${kind}`);
 		expect(JSON.stringify(list)).toContain(own.board);
 		expect(JSON.stringify(list)).not.toContain(other.board);
@@ -804,6 +819,9 @@ const EVENTS: Record<string, string> = {
 	"comments.create": "comment-created",
 	"comments.update": "comment-updated",
 	"comments.delete": "comment-deleted",
+	"views.create": "view-created",
+	"views.update": "view-updated",
+	"views.delete": "view-deleted",
 };
 
 test("every write answers with its txid, and its event is in the same transaction", async () => {
@@ -1014,6 +1032,10 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 	const tickets = `acme/v1/boards/${own.board}/tickets`;
 	const ticket = `acme/v1/tickets/${own.ticket}`;
 	const fresh = { statusId: own.status, title: "Fresh" };
+	const views = `acme/v1/boards/${own.board}/views`;
+	const view = `acme/v1/views/${own.view}`;
+	const saved = { name: "Fresh", kind: "list", filters: [], display: {} };
+	const due = { field: "due", values: ["week"] };
 	const bad: [string, string, unknown][] = [
 		["POST", "acme/v1/boards", {}],
 		["POST", "acme/v1/boards", { name: "  ", prefix: "T" }],
@@ -1040,6 +1062,29 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 		],
 		["POST", `${ticket}/move`, { statusId: own.status, position: 1.5 }],
 		["POST", `${ticket}/comments`, { body: "" }],
+		["POST", views, { ...saved, name: " " }],
+		["POST", views, { ...saved, kind: "agentwork" }],
+		["POST", views, { name: "Fresh", kind: "list" }],
+		["POST", views, { ...saved, display: { order: "random" } }],
+		["PATCH", view, {}],
+		["PATCH", view, { boardId: own.board }],
+		["PATCH", view, { display: { hideEmpty: "yes" } }],
+		// What it can't keep must not be lost in silence: it would show more.
+		["PATCH", view, { filters: [{ field: "milestone", values: ["x"] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: [] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: [7] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: ["a\0b"] }] }],
+		["PATCH", view, { filters: [due, due] }],
+		[
+			"PATCH",
+			view,
+			{ filters: [{ field: "label", values: Array(51).fill("x") }] },
+		],
+		[
+			"PATCH",
+			view,
+			{ filters: [{ field: "label", values: ["x".repeat(201)] }] },
+		],
 		["POST", tickets, "{"],
 		["GET", `${tickets}?cursor=%27`, undefined],
 		["GET", "acme/v1/tickets/a%00b", undefined],
@@ -1194,6 +1239,90 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 	expect(comments).toMatchObject([{ body: "Better", createdBy: "ann" }]);
 	await ok("ann", "DELETE", mine);
 	expect((await ok("rea", "GET", `${at}/comments`)).comments).toEqual([]);
+});
+
+test("a saved view is everybody's who may read the tickets, and outlives what it names", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	const { label } = await ok("ann", "POST", "acme/v1/labels", { name: "Old" });
+	const of = `acme/v1/boards/${board.id}/views`;
+	const filters = [
+		{ field: "status", values: [statuses[0].id, statuses[1].id] },
+		{ field: "label", values: [label.id] },
+		// Me, whoever looks. Nobody's id, and one that an import left.
+		{ field: "assignee", values: ["@me", "gone", "kaneo:unknown"] },
+	];
+	const display = { order: "priority", hideFinished: true };
+	const { view } = await ok("ann", "POST", of, {
+		name: "Mine",
+		kind: "list",
+		filters,
+		display,
+	});
+	expect(view).toMatchObject({
+		boardId: board.id,
+		name: "Mine",
+		kind: "list",
+		filters,
+		display,
+		createdBy: "ann",
+	});
+	const at = `acme/v1/views/${view.id}`;
+	const listed = async () =>
+		(await ok("rea", "GET", "acme/v1/views")).views.filter(
+			(v: { boardId: string }) => v.boardId === board.id,
+		);
+	expect(await listed()).toEqual([view]);
+
+	// What it names goes, and it stays as it was.
+	await ok("ann", "DELETE", `acme/v1/statuses/${statuses[0].id}`);
+	await ok("ann", "DELETE", `acme/v1/labels/${label.id}`);
+	expect(await listed()).toEqual([view]);
+	// Somebody else changes one thing of it, and the rest is not touched.
+	const { view: renamed } = await ok("ben", "PATCH", at, { name: "Ours" });
+	expect(renamed).toMatchObject({ name: "Ours", kind: "list", filters });
+	expect(renamed.createdBy).toBe("ann");
+	// One outdated value is taken out while another is still in it.
+	const fewer = filters.slice(0, 2);
+	const { view: changed } = await ok("ben", "PATCH", at, {
+		kind: "calendar",
+		filters: fewer,
+		display: {},
+	});
+	expect(changed).toMatchObject({
+		name: "Ours",
+		kind: "calendar",
+		filters: fewer,
+		display: {},
+	});
+	const { view: bare } = await ok("ben", "PATCH", at, { filters: [] });
+	expect(bare.filters).toEqual([]);
+
+	// A name once per board, and another board has its own.
+	const same = { name: "Ours", kind: "board", filters: [], display: {} };
+	const taken = await call("ann", "POST", of, same);
+	expect([taken.status, taken.body.message]).toEqual([
+		409,
+		"That name is taken",
+	]);
+	const other = await newBoard("ann", "acme");
+	await ok("ann", "POST", `acme/v1/boards/${other.board.id}/views`, same);
+
+	// The newest last. One that a later version left here is no trouble.
+	const { view: second } = await ok("ann", "POST", of, { ...same, name: "B" });
+	expect((await listed()).map((v: { id: string }) => v.id)).toEqual([
+		view.id,
+		second.id,
+	]);
+	await db.sql`UPDATE board_view SET kind = 'galaxy',
+		filters = '[{"field": "mood", "values": ["good"]}]', display = '{"order": "mood"}'
+		WHERE id = ${view.id}`;
+	expect((await listed())[0]).toMatchObject({
+		kind: "galaxy",
+		filters: [{ field: "mood", values: ["good"] }],
+		display: { order: "mood" },
+	});
+	await ok("ann", "DELETE", at);
+	expect(await listed()).toHaveLength(1);
 });
 
 test("an archived ticket is in no list and in no order, and still there by its id", async () => {
