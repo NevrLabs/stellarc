@@ -1325,6 +1325,81 @@ test("a saved view is everybody's who may read the tickets, and outlives what it
 	expect(await listed()).toHaveLength(1);
 });
 
+test("a saved view that was changed meanwhile is not replaced, if the request asks for that", async () => {
+	const own = await seed("ann", "acme");
+	const at = `acme/v1/views/${own.view}`;
+	const patch = (person: string, body: object, path = at) =>
+		call(person, "PATCH", path, body);
+	const version = async () =>
+		(
+			(await ok("ann", "GET", "acme/v1/views")).views as {
+				id: string;
+				updatedAt: string;
+			}[]
+		).find(({ id }) => id === own.view)?.updatedAt as string;
+	const first = await version();
+	const ours = await patch("ann", { name: "Ours", ifVersion: first });
+	expect([ours.status, ours.body.view.name]).toEqual([200, "Ours"]);
+	const second = await version();
+	expect(ours.body.view.updatedAt).toBe(second);
+
+	// Made from the one before, or from one that never was.
+	const before = await held("acme");
+	const later = new Date(Date.parse(second) + 1).toISOString();
+	for (const ifVersion of [first, later]) {
+		const { status, body } = await patch("ben", { kind: "board", ifVersion });
+		expect([status, body]).toEqual([
+			409,
+			{ _tag: "Changed", message: "It was changed meanwhile" },
+		]);
+	}
+	// The version alone is nothing to change, and nonsense is no version.
+	for (const body of [
+		{ ifVersion: second },
+		{ name: "x", ifVersion: "soon" },
+		{ name: "x", ifVersion: null },
+	])
+		expect((await patch("ann", body)).status).toBe(400);
+	expect(await held("acme")).toBe(before);
+	// Another org learns nothing by it: not even that there is such a view.
+	for (const ifVersion of [first, second]) {
+		const { status, body } = await patch(
+			"bob",
+			{ name: "x", ifVersion },
+			`globex/v1/views/${own.view}`,
+		);
+		expect([status, body._tag]).toEqual([404, "NotFound"]);
+	}
+	expect(await held("acme")).toBe(before);
+
+	// Who doesn't ask for it replaces what is there.
+	expect((await patch("ben", { kind: "board" })).status).toBe(200);
+	// Of two at once from the same version, one is refused.
+	const same = await version();
+	const both = await Promise.all(
+		["A", "B"].map((name) => patch("ann", { name, ifVersion: same })),
+	);
+	expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
+});
+
+test("every change of a saved view is another version, however fast they come", async () => {
+	const own = await seed("ann", "acme");
+	const change = async () =>
+		Date.parse(
+			(await ok("ann", "PATCH", `acme/v1/views/${own.view}`, { name: "Same" }))
+				.view.updatedAt,
+		);
+	// Also when the clock was put back, or the last change is from this moment.
+	for (const last of ["1 hour", "0"]) {
+		await db.sql`UPDATE board_view SET updated_at = now() + ${last}::interval WHERE id = ${own.view}`;
+		const [{ at }] =
+			await db.sql`SELECT updated_at AS at FROM board_view WHERE id = ${own.view}`;
+		const versions = [at.getTime()];
+		for (let n = 0; n < 20; n++) versions.push(await change());
+		expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
+	}
+});
+
 test("an archived ticket is in no list and in no order, and still there by its id", async () => {
 	const { board, statuses } = await newBoard("ann", "acme");
 	const [{ id: first }, { id: second }] = statuses;

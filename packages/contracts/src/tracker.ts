@@ -44,6 +44,10 @@ export class Conflict extends Schema.TaggedError<Conflict>()(
 	message,
 	{ httpApiStatus: 409 },
 ) {}
+/** It is no longer as it was when the change was made. Nothing was changed. */
+export class Changed extends Schema.TaggedError<Changed>()("Changed", message, {
+	httpApiStatus: 409,
+}) {}
 /** `PRINCIPAL_HEADER` names somebody else than the request comes from. */
 export class OtherPerson extends Schema.TaggedError<OtherPerson>()(
 	"OtherPerson",
@@ -83,6 +87,7 @@ const error = [
 	Forbidden,
 	NotFound,
 	Conflict,
+	Changed,
 	OtherPerson,
 	TooLarge,
 	InternalError,
@@ -158,7 +163,7 @@ const Day = CalendarDate.pipe(
 	),
 );
 const some = Schema.makeFilter(
-	(fields: object) => Object.keys(fields).length > 0,
+	(fields: object) => Object.keys(fields).some((key) => key !== "ifVersion"),
 	{ message: "Expected something to change" },
 );
 const { optionalKey, NullOr, Struct } = Schema;
@@ -554,6 +559,9 @@ const views = HttpApiGroup.make("views")
 				kind: optionalKey(Schema.Literals(VIEW_KINDS)),
 				filters: optionalKey(Filters),
 				display: optionalKey(Display),
+				/** The `updatedAt` that the change was made from. If the view has
+				 * another by now, it is refused with `Changed`. */
+				ifVersion: optionalKey(Schema.Date),
 			}).pipe(Schema.check(some)),
 			success: Struct({ txid, view: View }),
 		}),
