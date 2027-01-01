@@ -4,11 +4,12 @@ import {
 	HttpApiEndpoint,
 	HttpApiGroup,
 	HttpApiMiddleware,
+	HttpApiSchema,
 } from "effect/http-api";
 import { CalendarDate, Color, Priority } from "../../domain/src/stellarc";
 
-/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels
- * and comments of one org. The server and its clients (`HttpApiClient`) share
+/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels,
+ * comments and files of one org. The server and its clients (`HttpApiClient`) share
  * this file, so it imports nothing that a browser cannot load.
  *
  * Every write answers with its `txid`, and one event with the same `txid` is in
@@ -427,10 +428,22 @@ const comments = HttpApiGroup.make("comments")
 		}),
 	);
 
+/** Where the texts of an org lead to one of its files. */
+export const filePath = (org: string, file: string) =>
+	`/orgs/${org}/v1/files/${file}`;
+const files = HttpApiGroup.make("files").add(
+	// For a browser to open or show, so it answers with the bytes themselves.
+	HttpApiEndpoint.get("get", "/orgs/:org/v1/files/:file", {
+		params: { org: Id, file: Id },
+		success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+	}),
+);
+
 export class TrackerApi extends HttpApi.make("tracker")
 	.add(boards)
 	.add(statuses)
 	.add(tickets)
 	.add(labels)
 	.add(comments)
+	.add(files)
 	.middleware(TrackerAccess) {}

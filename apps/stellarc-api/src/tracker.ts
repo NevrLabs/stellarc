@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ByteSize, Cause, Effect, Layer } from "effect";
 import {
 	HttpRouter,
@@ -93,7 +94,8 @@ const access = (authorize: Authorize) =>
 			if (response.status === 415)
 				return errorResponse(new BadRequest({ message: "Expected JSON" }));
 			return HttpServerResponse.setHeaders(response, {
-				"cache-control": "no-store",
+				// Only a file says otherwise.
+				"cache-control": response.headers["cache-control"] ?? "no-store",
 				[PRINCIPAL_HEADER]: decision.principal,
 			});
 		}).pipe(
@@ -216,6 +218,54 @@ const statusOf = async (tx: Db, org: string, board: string, id: string) => {
 const inOrder = (start: string | null, due: string | null) => {
 	if (start && due && due < start)
 		throw new BadRequest({ message: "dueDate is before startDate" });
+};
+
+/** The pictures that a browser may show by itself, and how their bytes begin, in
+ * hex. What the file is called, and what it is said to be, count for nothing. */
+const PICTURES = Object.entries({
+	"image/png": /^89504e470d0a1a0a/,
+	"image/jpeg": /^ffd8ff/,
+	"image/gif": /^474946383[79]61/,
+	"image/webp": /^52494646.{8}57454250/,
+	"image/avif": /^.{8}6674797061766966/,
+});
+/** With a name that somebody typed: neither may it end the header or a part of
+ * it, nor make a file look like another kind (by turning the direction of the
+ * writing), nor name a directory. The end of a long one stays, for its kind. */
+const disposition = (how: "inline" | "attachment", typed: string) => {
+	// Through bytes, which half of a character does not survive.
+	const name = Buffer.from(typed.slice(-200))
+		.toString()
+		.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069/\\]/gu, "_")
+		.trim();
+	const plain = name.replace(/[^ -~]|["%]/g, "_") || "file";
+	const coded = encodeURIComponent(name || "file").replace(
+		/['()*]/g,
+		(sign) => `%${sign.charCodeAt(0).toString(16)}`,
+	);
+	return `${how}; filename="${plain}"; filename*=UTF-8''${coded}`;
+};
+/** A file of somebody's, so that nothing in it can run here. Everything that is
+ * no picture is a download. */
+const fileResponse = (name: string, bytes: Buffer, known = "") => {
+	const start = bytes.subarray(0, 16).toString("hex");
+	const picture = PICTURES.find(([, begins]) => begins.test(start))?.[0];
+	const etag = `"${createHash("sha256").update(bytes).digest("base64url")}"`;
+	const headers = {
+		// A browser may keep it, and asks each time whether it still may show it.
+		"cache-control": "private, no-cache",
+		etag,
+		"content-disposition": disposition(picture ? "inline" : "attachment", name),
+		"x-content-type-options": "nosniff",
+		"content-security-policy":
+			"default-src 'none'; frame-ancestors 'none'; sandbox",
+	};
+	return known.includes(etag)
+		? HttpServerResponse.empty({ status: 304, headers })
+		: HttpServerResponse.uint8Array(bytes, {
+				contentType: picture ?? "application/octet-stream",
+				headers,
+			});
 };
 
 export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
@@ -612,8 +662,25 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			),
 	);
 
+	const Files = HttpApiBuilder.group(TrackerApi, "files", (handlers) =>
+		handlers.handleRaw("get", ({ params: { org, file: id }, request }) =>
+			read(async () => {
+				const [file] = await sql<{ name: string; bytes: Buffer }[]>`
+					SELECT name, bytes FROM file WHERE org_id = ${org} AND id = ${id}`;
+				if (!file) throw new NotFound({ message: "Not found" });
+				return fileResponse(
+					file.name,
+					file.bytes,
+					request.headers["if-none-match"],
+				);
+			}),
+		),
+	);
+
 	return HttpApiBuilder.layer(TrackerApi).pipe(
-		Layer.provide(Layer.mergeAll(Boards, Statuses, Tickets, Labels, Comments)),
+		Layer.provide(
+			Layer.mergeAll(Boards, Statuses, Tickets, Labels, Comments, Files),
+		),
 		Layer.provide(access(authorize)),
 	);
 };

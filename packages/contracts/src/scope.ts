@@ -100,7 +100,7 @@ export const foundationScopeRoots = {
 	RouteScope
 >;
 
-// --- tracker (23) -------------------------------------------------------------------------
+// --- tracker (24) -------------------------------------------------------------------------
 // All of them hang off the org in the path, by one of two permissions
 // (`TrackerAccess`): there is no grant per board. An id below the org, in the
 // path or in the body, is looked up in that org and is not found in any other
@@ -130,6 +130,7 @@ export const trackerScopeRoots = {
 		update: { ...inOrg, note: "Only by who wrote it." },
 		delete: { ...inOrg, note: "Only by who wrote it." },
 	},
+	files: { get: inOrg },
 } satisfies {
 	[G in keyof typeof TrackerApi.groups]: Record<
 		keyof (typeof TrackerApi.groups)[G]["endpoints"],

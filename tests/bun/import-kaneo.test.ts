@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -16,6 +16,7 @@ import {
 	readMap,
 	said,
 } from "../../apps/stellarc-api/src/import-kaneo";
+import type { Source } from "../../apps/stellarc-api/src/import-kaneo-files";
 import { TrackerApi } from "../../packages/contracts/src/tracker";
 import { runMigration } from "../../packages/db/src/migrate";
 import { STELLARC_DOMAIN_TABLES } from "../../packages/domain/src/stellarc";
@@ -174,7 +175,7 @@ async function databases() {
 	await cluster.sql.unsafe(`CREATE DATABASE stellarc_${n} TEMPLATE stellarc`);
 	const source = connect(`kaneo_${n}`, "public");
 	const target = connect(`stellarc_${n}`, "stellarc");
-	const run = (more: { org?: string; dryRun?: boolean } = {}) =>
+	const run = (more: { org?: string; dryRun?: boolean; files?: Source } = {}) =>
 		importKaneo({ source, target, map: MAP, ...more });
 	return { n, source, target, run };
 }
@@ -294,6 +295,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		activity: [10, 9, 1],
 		task_follower: [4, 1, 3],
 		resource_grant: [9, 2, 7],
+		asset: [0, 0, 0],
 	});
 	expect(table(report, 1)).toMatchObject({
 		board: [1, 1, 0],
@@ -319,6 +321,7 @@ test("what has a place here comes across, and the rest is counted and named", as
 		activity: 9,
 		subscriber: 2,
 		grant: 2,
+		file: 0,
 		identity_import: 2,
 		ticket_number: 5,
 		org_event_counter: 2,
@@ -1476,8 +1479,242 @@ test("the import waits for a write of the tracker's API, and not in a ring", asy
 	expect((await going)?.orgs[0].error).toBeUndefined();
 }, 60_000);
 
+/** Ten files of `ka` and one of `kb`, with texts that link to them, and a directory
+ * that holds what the storage would. */
+async function withFiles(source: Sql) {
+	const root = await realpath(await mkdtemp(join(tmpdir(), "kaneo-files-")));
+	const put = async (key: string, bytes: string) => {
+		await mkdir(dirname(join(root, key)), { recursive: true });
+		await writeFile(join(root, key), bytes);
+	};
+	const key = (ticket: string, name: string) =>
+		`organization/k${ticket[0]}/board/${ticket.split("-")[0]}/task/${ticket}/descriptions/${name}`;
+	await source`INSERT INTO repo (id, organization_id, provider, owner, name, url)
+		VALUES ('a-repo', 'ka', 'github', 'o', 'n', 'u')`;
+	for (const [id, ticket, size, more] of [
+		["a-shot", "a1-1", 8, { filename: 'shot "1"\n.png' }],
+		["a-doc", "a1-2", 8, { surface: "comment", created_by: "u3" }],
+		["a-gone", "a1-2", 8, {}],
+		["a-empty", "a1-3", 8, {}],
+		["a-size", "a1-3", 9, {}],
+		["a-up", "a1-3", 8, { object_key: "organization/ka/../kb/x" }],
+		["a-trash", "a1-4", 8, {}],
+		["a-hush", "a-hush-1", 8, {}],
+		["a-media", "", 8, { repo_id: "a-repo", board_id: null, task_id: null }],
+		// Of a ticket that came from a board that not everybody sees.
+		["a-moved", "a1-5", 8, { board_id: "a-hush" }],
+		["b-shot", "b1-1", 8, {}],
+	] as const) {
+		const row = {
+			id,
+			organization_id: `k${id[0]}`,
+			board_id: ticket.replace(/-\d+$/, ""),
+			task_id: ticket,
+			object_key: key(ticket || "a-", `${id}.png`),
+			filename: `${id}.png`,
+			mime_type: "image/png",
+			size,
+			created_by: "u1",
+			created_at: "2026-03-10",
+			...more,
+		};
+		await source`INSERT INTO asset ${source(row)}`;
+		if (id === "a-empty") await put(row.object_key, "");
+		else if (id !== "a-gone" && id !== "a-up")
+			await put(row.object_key, `bytes ${id[0]}${id.length % 10}`);
+	}
+	await put("organization/kb/x", "of kb!!!");
+	const at = "https://kaneo.example/api/asset";
+	await source`UPDATE task SET description =
+		${`See ![a shot](${at}/a-shot) and ![gone](${at}/a-gone).\n<kaneo-attachment url="/api/asset/a-doc" filename="doc" mime-type="x" size="8 />\n![not ours](https://other.example/api/asset/zzz) ![alike](https://kaneo.example.evil/api/asset/a-shot) ![of kb](${at}/b-shot)`}
+		WHERE id = 'a1-1'`;
+	await source`UPDATE activity SET content = ${`[file](${at}/a-doc)`} WHERE id = 'a-c1'`;
+	await source`UPDATE activity SET content = ${`was ${at}/a-shot`} WHERE id = 'a-e2'`;
+	await source`UPDATE board SET description = ${`${at}/a-shot`} WHERE id = 'a1'`;
+	await source`UPDATE milestone SET description = ${`${at}/a-shot`} WHERE id = 'a-m1'`;
+	await source`UPDATE project SET description = ${`${at}/a-shot`} WHERE id = 'a-p1'`;
+	return {
+		put,
+		key,
+		files: { root, addresses: ["https://kaneo.example/"] },
+		done: () => rm(root, { recursive: true }),
+	};
+}
+
+test("files come across with their tickets, links lead to them, and what stays is named", async () => {
+	const { source, target, run } = await databases();
+	const { put, key, files, done } = await withFiles(source);
+	// Somebody else's file has the id of one of these.
+	await target.unsafe(`
+		INSERT INTO board (id, org_id, name, created_by, ticket_key) VALUES ('x', 'org-x', 'X', 'x', 'X');
+		INSERT INTO status (id, org_id, board_id, name) VALUES ('x', 'org-x', 'x', 'X');
+		INSERT INTO ticket (id, org_id, board_id, status_id, key, number, title, created_by)
+			VALUES ('x', 'org-x', 'x', 'x', 'X', 1, 'X', 'x');
+		INSERT INTO file (id, org_id, ticket_id, name, bytes, created_by) VALUES ('a-doc', 'org-x', 'x', 'x', 'x', 'x')`);
+	try {
+		const before = await dump(target);
+		const dry = await run({ dryRun: true, files });
+		expect(await dump(target)).toEqual(before);
+		const report = await run({ files });
+		expect(report.orgs.map(({ error }) => error)).toEqual([
+			undefined,
+			undefined,
+		]);
+		expect({ ...report, dryRun: true }).toEqual(dry);
+
+		const line = lineTo(report, "asset");
+		expect(counts(line)).toEqual([10, 2, 8]);
+		const ref = (ticket: string, id: string) =>
+			`"${key(ticket, `${id}.png`)}" (${id})`;
+		expect(line.why).toEqual({
+			"is not in the directory": [ref("a1-2", "a-gone")],
+			"is empty": [ref("a1-3", "a-empty")],
+			"has another size than Kaneo says": [ref("a1-3", "a-size")],
+			"its object_key leads out of the directory": [
+				'"organization/ka/../kb/x" (a-up)',
+			],
+			"its ticket did not come across": [
+				ref("a-hush-1", "a-hush"),
+				ref("a1-4", "a-trash"),
+			],
+			"is of a repository: no table for those here yet": [ref("a-", "a-media")],
+			"its ticket came across, but Kaneo has it on a board that did not": [
+				ref("a1-5", "a-moved"),
+			],
+		});
+		expect(counts(lineTo(report, "asset", 1))).toEqual([1, 1, 0]);
+		expect(line.noHome).toEqual({ surface: 1 });
+
+		const rows =
+			await target`SELECT id, org_id, ticket_id, name, bytes::text, import_source,
+			created_by, created_at FROM file WHERE org_id <> 'org-x' ORDER BY import_source`;
+		const doc = rows[0].id;
+		expect(doc).toMatch(/^[\da-f-]{36}$/);
+		const hex = (text: string) => `\\x${Buffer.from(text).toString("hex")}`;
+		const created_at = new Date("2026-03-10T00:00:00Z");
+		expect([...rows]).toEqual([
+			{
+				id: doc,
+				org_id: "org-a",
+				ticket_id: "a1-2",
+				name: "a-doc.png",
+				bytes: hex("bytes a5"),
+				import_source: "a-doc",
+				created_by: "kaneo:u3",
+				created_at,
+			},
+			{
+				id: "a-shot",
+				org_id: "org-a",
+				ticket_id: "a1-1",
+				name: 'shot "1"\n.png',
+				bytes: hex("bytes a6"),
+				import_source: "a-shot",
+				created_by: "person-1",
+				created_at,
+			},
+			{
+				id: "b-shot",
+				org_id: "org-b",
+				ticket_id: "b1-1",
+				name: "b-shot.png",
+				bytes: hex("bytes b6"),
+				import_source: "b-shot",
+				created_by: "person-1",
+				created_at,
+			},
+		]);
+
+		// Every text that had a link, and nothing else in it changed.
+		const shot = "/orgs/org-a/v1/files/a-shot";
+		const at = "https://kaneo.example/api/asset";
+		const texts = async () => {
+			const [row] = await target`SELECT
+				(SELECT description FROM ticket WHERE id = 'a1-1') AS ticket,
+				(SELECT body FROM comment WHERE id = 'a-c1') AS comment,
+				(SELECT payload FROM activity WHERE id = 'a-e2') AS activity,
+				(SELECT description FROM board WHERE id = 'a1') AS board,
+				(SELECT description FROM milestone WHERE id = 'a-m1') AS milestone,
+				(SELECT description FROM project WHERE id = 'a-p1') AS project`;
+			return row;
+		};
+		expect(await texts()).toEqual({
+			ticket: `See ![a shot](${shot}) and ![gone](${at}/a-gone).\n<kaneo-attachment url="/orgs/org-a/v1/files/${doc}" filename="doc" mime-type="x" size="8 />\n![not ours](https://other.example/api/asset/zzz) ![alike](https://kaneo.example.evil/api/asset/a-shot) ![of kb](${at}/b-shot)`,
+			comment: `[file](/orgs/org-a/v1/files/${doc})`,
+			activity: {
+				newAssigneeId: "person-2",
+				newAssignee: "Two",
+				content: `was ${shot}`,
+			},
+			board: shot,
+			milestone: shot,
+			project: `In short\n\n${shot}`,
+		});
+		expect(line.notes).toEqual({
+			"its id is taken here, or cannot be in an address: it has a new one": [
+				"a-doc",
+			],
+			"links in texts lead to the file here now": [
+				"ENG-1 (a-shot)",
+				"ENG-1 (a-doc)",
+				"project Launch (a-shot)",
+				"milestone First release (a-shot)",
+				"ENG-1 comment a-c1 (a-doc)",
+				"board Engineering (a-shot)",
+				"ENG-1 activity a-e2 (a-shot)",
+			],
+			"links to a file that did not come across are as they were": [
+				"ENG-1 (a-gone)",
+				"ENG-1 (b-shot)",
+			],
+			"links to a file that came across are as they were: they have an address that is not this Kaneo's (--kaneo-url)":
+				["ENG-1 (a-shot)"],
+		});
+		expect(printed(report)).toMatch(/asset -> file +10 +2 +8\n/);
+
+		// Who may read tickets gets it, by the address in the text.
+		const { web } = api(target);
+		const got = await web.handler(new Request(`https://kernel.test${shot}`));
+		expect([got.status, await got.text()]).toEqual([200, "bytes a6"]);
+		await web.dispose();
+
+		// Again, and with what was put right meanwhile.
+		const first = await plain(target);
+		await run({ files });
+		expect(await plain(target)).toEqual(first);
+		await put(key("a1-2", "a-gone.png"), "is there");
+		await put(key("a1-1", "a-shot.png"), "another!");
+		const again = await run({ files });
+		expect(counts(lineTo(again, "asset"))).toEqual([10, 3, 7]);
+		expect((await texts()).ticket).toContain(
+			"![gone](/orgs/org-a/v1/files/a-gone)",
+		);
+		const [{ bytes }] =
+			await target`SELECT bytes::text FROM file WHERE id = 'a-shot'`;
+		expect(bytes).toBe(hex("another!"));
+
+		// Without the directory all of them stay, and the links with them.
+		const without = await run();
+		expect(counts(lineTo(without, "asset"))).toEqual([10, 0, 10]);
+		expect(
+			lineTo(without, "asset").why[
+				"no directory with the files was given (--files): it stays in Kaneo"
+			],
+		).toHaveLength(6);
+		expect(
+			lineTo(without, "asset").notes[
+				"links to a file that did not come across are as they were"
+			],
+		).toContain("ENG-1 comment a-c1 (a-doc)");
+		expect((await texts()).comment).toBe(`[file](${at}/a-doc)`);
+		expect((await texts()).ticket).not.toContain("/orgs/");
+	} finally {
+		await done();
+	}
+}, 60_000);
+
 test("the command takes its databases from the environment", async () => {
-	const { n, target } = await databases();
+	const { n, source, target } = await databases();
 	const dir = await mkdtemp(join(tmpdir(), "import-kaneo-"));
 	const url = (name: string) =>
 		`postgresql://stellarc_owner:pw-not-shown@localhost/${name}?host=${encodeURIComponent(socket)}`;
@@ -1536,12 +1773,32 @@ test("the command takes its databases from the environment", async () => {
 		const boards = await target`SELECT DISTINCT org_id FROM board`;
 		expect(boards.map((row) => row.org_id)).toEqual(["org-a"]);
 
+		// The files' directory and Kaneo's address, or neither.
+		const { files, done } = await withFiles(source);
+		const at = ["--files", files.root];
+		const where = ["--kaneo-url", "https://kaneo.example/"];
+		for (const args of [at, where])
+			expect(await command(ANSWER, args)).toMatchObject({
+				code: 1,
+				out: "",
+				err: expect.stringContaining("--files <directory> --kaneo-url"),
+			});
+		const nowhere = await command(ANSWER, ["--files", "", ...where]);
+		expect(nowhere.err).toBe("error: --files is not a directory\n");
+		const all = await command(ANSWER, [
+			...[...at, ...where, "--kaneo-url", "http://old.example"],
+			...["--org", "acme"],
+		]);
+		expect(all).toMatchObject({ code: 0, err: "" });
+		expect(all.out).toMatch(/asset -> file +10 +2 +8\n/);
+		await done();
+
 		await target`INSERT INTO event (org, seq, plugin_type, actor, payload, schema_version, txid)
 			VALUES ('org-a', 1, 'tracker:label-created', 'person-1', '{}', 1, 1)`;
-		await target`ALTER TABLE status RENAME finished TO later`;
+		await target`ALTER TABLE file RENAME TO later`;
 		const early = await command(ANSWER, ["--org", "acme"]);
 		expect(early.err).toContain("has not all of Stellarc's tables");
-		await target`ALTER TABLE status RENAME later TO finished`;
+		await target`ALTER TABLE later RENAME TO file`;
 		const late = await command(ANSWER, ["--org", "acme"]);
 		expect(late.code).toBe(1);
 		expect(late.out).toContain("people work in it since");

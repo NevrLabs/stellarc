@@ -30,7 +30,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    the client is derived from the same `HttpApi` definition (`HttpApiClient`), so
    request and response types are shared, not duplicated.
 2. **Kaneo compatibility is a one-shot import**, not wire parity.
-   `bun apps/stellarc-api/src/import.ts kaneo --map <file> [--org <id or slug>] [--dry-run]`
+   `bun apps/stellarc-api/src/import.ts kaneo --map <file> [--files <directory> --kaneo-url <address>] [--org <id or slug>] [--dry-run]`
    reads the Kaneo database of `KANEO_DATABASE_URL` and writes that of
    `DATABASE_URL`. Requirements (built in NEVR-431, `apps/stellarc-api/src/import-kaneo.ts`):
    - **Orgs and people are Stellarc Auth's** (ADR 0021) and are imported there
@@ -67,6 +67,22 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      every table of Kaneo's own schema and of `kaneo_tables` (not the ledger of its
      migrations, in `drizzle`) and names every row that was left out or changed to
      fit, and every column without a place.
+   - **Files come from a directory.** Whoever runs the import fills it with what is
+     in Kaneo's file storage, each file at its `object_key`, with whatever tool copies
+     from there: the import has no client for it. `--files` names the directory. An
+     `object_key` is a text from a database, so none leads out of it, also not by a
+     link, and none with `..` in it is followed at all. A file that is missing, empty,
+     of more than 10 MB or of another size than Kaneo says is left out and named, as
+     are those of repositories, of tickets that did not come across, and of a ticket
+     that moved from a hidden board and left its files there. Without `--files` all of
+     them are. The dry run looks at the files too.
+   - **Links to those files lead here**, wherever they are in a text: to
+     `/orgs/:org/v1/files/:file`, without a server's name. In Kaneo they are
+     `/api/asset/<id>`, short or with its full address in front, in Markdown and in the
+     attributes of `<img>` and `<kaneo-attachment>`. `--kaneo-url` says which address is
+     this Kaneo's, and may be given again for an older one. A link to any other server,
+     or to a file that did not come across, stays as it is. The report names the second
+     kind, and every link to a file of this Kaneo's under an address that was not given.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
      Kaneo's last. Two boards that would have one key and one number stop the run.
@@ -91,14 +107,32 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | task in the trash | left out, counted |
    | project (outcome tracking), project_board | project (the summary goes before the description), project_board |
    | activity | comment (its type `comment`), activity (all others) |
+   | asset | file, with its bytes (migration `0018`). Those of repositories are left out: **no table yet** |
    | comment | left out: Kaneo moved its comments to activity and shows none of these |
    | resource_grant | grant, of one person on a board or a project. Those of teams, of people who are not in the organization, and on repos and tables, are left out |
    | board, project: what everybody in the organization may do (`org_privilege`) | `none`: left out. `view`, `edit`, `manage`: **no place yet**, named with the value |
    | board: `is_public` | **no place yet**, counted |
    | flag_type, task_flag, notification, project_milestone, project_ticket, project_update, project_repo, project_table_link, repo, repo_issue, repo_pull_request, task_repo_item_link, the alias tables | **no table yet**: counted |
    | integration, github_integration, github_user_grant, github_delegation_state, organization_github_installation | never copied: they hold tokens. Connect them again |
-   | time_entry, task_template, workflow_rule, data_table* , the tables in the schema `kaneo_tables` (the rows of the data tables), asset, external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
+   | time_entry, task_template, workflow_rule, data_table* , the tables in the schema `kaneo_tables` (the rows of the data tables), external_link | **phase 2**: to be imported as-is into `legacy_*` JSON tables, surfaced later. Counted until then |
    | device_code, verification, trial_grant, task_reminder_sent, user_notification_* | dropped (transient or re-derivable) |
+
+   **Files are in the database** (migration `0018`), one row each with the bytes in it,
+   up to 10 MB. So a file belongs to an org and a ticket by the same keys as everything
+   else, is in the same backup, and comes with the same all-or-nothing import, with no
+   second service to run. What is there to bring is 128 files with 5 MB. This is
+   reasonable up to about 5 GB in all: below that a dump and a restore still take
+   minutes, while every further GB makes each backup that much larger, though a file
+   never changes. Look at `pg_total_relation_size('file')`. What comes next is an object
+   storage that holds the bytes under the file's id, with the row, the route and its
+   checks left as they are. Uploading, when it is built, needs a limit per org first.
+
+   **A file is somebody else's**, so the route trusts neither its name nor its type. PNG,
+   JPEG, GIF, WebP and AVIF are shown, if the bytes begin like one; everything else, SVG
+   and HTML included, is a download. It asks for `tickets:read`, answers only in the
+   file's own org, and lets nothing in the file run (`nosniff`, a content security policy
+   with `sandbox`). A browser may keep a file but asks each time, so that the next person
+   at it, or one who lost the permission, does not get it from there.
 
 3. **New frontend: `apps/web`.** Built from the shell design in
    `/mnt/deepvault/dev/shell-mockups` (Graphite/Paper themes, one-row header,
@@ -183,7 +217,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
 1. **Schema**: Stellarc domain migrations (0004+) and Effect `Schema` models.
 2. **Import**: `import kaneo`, fixture test, idempotency test, negative control.
 3. **API**: `HttpApi` groups for board, status, ticket, label, comment, project, activity; txid on every mutation.
-   Built for the first five (`packages/contracts/src/tracker.ts`). Orgs and people
+   Built for the first five and for reading files (`packages/contracts/src/tracker.ts`). Orgs and people
    are Stellarc Auth's ([ADR 0021](0021-browser-sign-in.md)), so there is no org group. Known limit: `tickets:read` and
    `tickets:write` hold for every board of an org; the `grant` table is not asked yet.
 4. **apps/web scaffold**: TanStack Start (SPA mode) + shadcn base + tokens from the mockup; shell (header, tabs on desktop, rail, sidebar, Recent).

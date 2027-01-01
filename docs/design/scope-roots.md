@@ -32,8 +32,8 @@ org member, role, team, team-member, invitation, api-key.**
 ## Inventory (what the audit walks today)
 
 - **foundation (2)** — `health` (public), `shape` (org, `:org` path param).
-- **tracker (23)** — `packages/contracts/src/tracker.ts`: boards 3, statuses 4,
-  tickets 8, labels 4, comments 4. All of them are scope `org`, from the path.
+- **tracker (24)** — `packages/contracts/src/tracker.ts`: boards 3, statuses 4,
+  tickets 8, labels 4, comments 4, files 1. All of them are scope `org`, from the path.
   An id below the org, in the path or in the body, is looked up in that org, and
   one of another org answers exactly like one that does not exist. There is no
   permission per board yet: `tickets:read` and `tickets:write` hold for the

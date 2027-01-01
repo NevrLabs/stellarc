@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Schema } from "effect";
 import type { Row, Sql, TransactionSql } from "postgres";
-import { Id } from "../../../packages/contracts/src/tracker";
+import { filePath, Id } from "../../../packages/contracts/src/tracker";
 import { STELLARC_DOMAIN_TABLES } from "../../../packages/domain/src/stellarc";
+import { bytesOf, relinked, type Source } from "./import-kaneo-files";
 
 /**
  * The one-time import of a Kaneo database (ADR 0014, section 2): boards, tickets
@@ -14,7 +15,8 @@ import { STELLARC_DOMAIN_TABLES } from "../../../packages/domain/src/stellarc";
  * the Kaneo row's id, and one row of `identity_import` which Kaneo org an org
  * came from.
  *
- * ponytail: an org's rows are held in memory, and one import runs at a time.
+ * ponytail: an org's rows are held in memory, its files one after the other, and
+ * one import runs at a time.
  */
 
 type Tx = TransactionSql;
@@ -118,6 +120,14 @@ const SOURCES: Record<string, { of: string; columns: string }> = {
 		columns:
 			"id organization_id resource_type resource_id user_id team_id privilege created_at",
 	},
+	asset: {
+		// Of its ticket's org: a ticket that moved may have left the other behind.
+		of: `LEFT JOIN task t ON t.id = x.task_id LEFT JOIN board b ON b.id = t.board_id
+			WHERE coalesce(b.organization_id, x.organization_id) = $1`,
+		// What kind of file it is, its bytes say here.
+		columns:
+			"id organization_id board_id repo_id task_id object_key filename mime_type kind size created_by created_at",
+	},
 };
 
 /** Why a table is not imported. One that is in neither list says so. */
@@ -128,7 +138,7 @@ const NOT_IMPORTED = new Map(
 		"holds tokens or what goes with them: connect it again":
 			"integration github_integration github_user_grant github_delegation_state organization_github_installation",
 		"later (phase 2)":
-			"time_entry task_template workflow_rule data_table data_table_field data_table_row data_table_cell asset external_link",
+			"time_entry task_template workflow_rule data_table data_table_field data_table_row data_table_cell external_link",
 		"short-lived, or can be made again":
 			"device_code verification trial_grant task_reminder_sent user_notification_preference user_notification_org_rule user_notification_org_board",
 		"no table for it here yet":
@@ -360,7 +370,7 @@ async function bring(to: Tx, line: Line, rows: Row[]) {
 			if (sources.has(row.import_source)) here.set(row.import_source, row.id);
 			else leave(line, "another row here has its place already", ref(row));
 	}
-	line.created = here.size;
+	line.created += here.size;
 	return here;
 }
 
@@ -440,6 +450,7 @@ async function importOrg(
 	ext: string,
 	org: string,
 	users: Map<string, string>,
+	files?: Source,
 ) {
 	const lines: Line[] = [];
 	const strangers: Record<string, number> = {};
@@ -1050,6 +1061,76 @@ async function importOrg(
 		})),
 	);
 
+	const { rows: assets, line: fileLine } = await load("asset", "file");
+	const here = new Map<string, string>();
+	const fetched = async (row: Row) => {
+		if (row.repo_id) return "is of a repository: no table for those here yet";
+		if (!tickets.has(row.task_id)) return NO_TICKET;
+		// A ticket may have moved from a board that not everybody sees.
+		if (!boards.has(row.board_id))
+			return "its ticket came across, but Kaneo has it on a board that did not";
+		if (!files)
+			return "no directory with the files was given (--files): it stays in Kaneo";
+		return bytesOf(files.root, row.object_key, row.size);
+	};
+	for (const row of assets) {
+		const found = await fetched(row);
+		if (typeof found === "string") {
+			leave(fileLine, found, `${JSON.stringify(row.object_key)} (${row.id})`);
+			continue;
+		}
+		if (!row.created_by) note(fileLine, NO_MAKER, row.id);
+		const made = await bring(to, fileLine, [
+			{
+				id: row.id,
+				...same(row),
+				ticket_id: tickets.get(row.task_id),
+				name: row.filename,
+				bytes: `\\x${found.toString("hex")}`,
+				created_by: person(row.created_by),
+			},
+		]);
+		here.set(row.id, made.get(row.id) as string);
+	}
+	// Only now is it known which files there are, and under which id.
+	const known = new Set(assets.map((row) => row.id));
+	for (const { at, id, ref, body } of await to`SELECT * FROM (
+			SELECT 'board' AS at, id, 'board ' || name AS ref, description AS body
+				FROM board WHERE org_id = ${org}
+			UNION ALL SELECT 'milestone', id, 'milestone ' || name, description
+				FROM milestone WHERE org_id = ${org}
+			UNION ALL SELECT 'project', id, 'project ' || name, description
+				FROM project WHERE org_id = ${org}
+			UNION ALL SELECT 'ticket', id, key || '-' || number, description
+				FROM ticket WHERE org_id = ${org}
+			UNION ALL SELECT 'comment', c.id, key || '-' || number || ' comment ' || c.id, body
+				FROM comment c JOIN ticket t ON t.id = ticket_id WHERE c.org_id = ${org}
+			UNION ALL SELECT 'activity', a.id, key || '-' || number || ' activity ' || a.id,
+					payload->>'content'
+				FROM activity a JOIN ticket t ON t.id = ticket_id WHERE a.org_id = ${org}
+		) texts WHERE body LIKE '%/api/asset/%' ORDER BY at DESC, ref`) {
+		const now = relinked(body, files?.addresses ?? [], (asset, ours) => {
+			const file = here.get(asset);
+			const what =
+				file && ours
+					? "links in texts lead to the file here now"
+					: file
+						? "links to a file that came across are as they were: they have an address that is not this Kaneo's (--kaneo-url)"
+						: ours || known.has(asset)
+							? "links to a file that did not come across are as they were"
+							: undefined;
+			if (what) note(fileLine, what, `${ref} (${asset})`);
+			return file && filePath(org, file);
+		});
+		if (now === body) continue;
+		if (at === "activity")
+			await to`UPDATE activity SET payload =
+				jsonb_set(payload, '{content}', to_jsonb(${now}::text)) WHERE id = ${id}`;
+		else
+			await to`UPDATE ${to(at)} SET
+				${to(at === "comment" ? "body" : "description")} = ${now} WHERE id = ${id}`;
+	}
+
 	return { lines, strangers };
 }
 
@@ -1074,6 +1155,8 @@ export async function importKaneo(input: {
 	map: IdMap;
 	org?: string;
 	dryRun?: boolean;
+	/** Kaneo's files (`sourceOf`). Without them they stay there, and are named. */
+	files?: Source;
 }): Promise<Report> {
 	const { source, target, map, dryRun = false } = input;
 	const report: Report = { dryRun, orgs: [], missing: [], tables: [] };
@@ -1185,7 +1268,15 @@ export async function importKaneo(input: {
 				await to`DISCARD PLANS`;
 				Object.assign(
 					org,
-					await importOrg(from, to, catalog, org.ext, org.id, map.users),
+					await importOrg(
+						from,
+						to,
+						catalog,
+						org.ext,
+						org.id,
+						map.users,
+						input.files,
+					),
 				);
 				const gone = await from`SELECT t.id, o.name FROM task t
 					JOIN board b ON b.id = t.board_id
