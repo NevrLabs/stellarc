@@ -1374,7 +1374,8 @@ anybody. A plain address in a `name` is cut, as the first owner's name is theirs
 - **Apps of the platform only.** There are no others yet: the change that gives an app to an org refuses that app here
   ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §2).
 - An app asks with `principals` of `packages/core-auth/src/issuer-tokens.ts`. It keeps an answer for a minute at most, for that
-  looker, org and question alone, and stores none of it. Names never stop a decision
+  looker, org and question alone, and stores none of it. The server passes the question on for the web app, at
+  `POST /orgs/:org/v1/principals`, with people's ids as tickets have them: without `user:`. Names never stop a decision
   ([ADR 0021](../../docs/adrs/0021-browser-sign-in.md) §5): they have places and a database
   turn of their own (*Limits*).
 

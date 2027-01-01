@@ -16,26 +16,29 @@ import {
 	Conflict,
 	Forbidden,
 	type Label,
+	Looker,
 	NotFound,
 	OtherPerson,
 	PAGE,
 	Person,
 	PRINCIPAL_HEADER,
+	PrincipalsAccess,
 	type Status,
 	type Ticket,
 	TooLarge,
 	TrackerAccess,
 	TrackerApi,
 } from "../../../packages/contracts/src/tracker";
-import type { Authorize } from "../../../packages/domain/src/authz";
+import { parseActorRef } from "../../../packages/core-auth/src/identity";
+import type { Authorize, Principals } from "../../../packages/domain/src/authz";
 import { safeTxid } from "../../../packages/domain/src/index";
-import { errorResponse, refused } from "./errors";
+import { errorResponse, refusal, refused } from "./errors";
 
 /** The handlers of the tracker's data API (`packages/contracts/src/tracker.ts`).
  *
  * Who may do what is the org's to say, not a board's: `tickets:read` and
  * `tickets:write` hold for every board of the org. The `grant` table of 0008 is
- * not asked. */
+ * not asked. Who the people are is Stellarc Auth's to say, and is not stored. */
 
 /** Of its events: `tracker:ticket-moved`. */
 const NAMESPACE = "tracker";
@@ -64,55 +67,138 @@ const reason = (error: unknown) => {
 		: error;
 };
 
+type Named = { readonly name: string; readonly path: string };
+/** Around every endpoint: what goes wrong in it becomes one of our errors. */
+const guarded = <E, R>(
+	{ name: endpoint, path }: Named,
+	work: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+	Effect.annotateCurrentSpan("http.route", path).pipe(
+		Effect.andThen(work),
+		Effect.catchCause((cause) => {
+			const error = Cause.squash(cause);
+			const response = errorResponse(reason(error));
+			if (response.status !== 500) return Effect.succeed(response);
+			// Not its message: a driver's may quote what somebody wrote.
+			const { name, code } = (error ?? {}) as {
+				name?: string;
+				code?: string;
+			};
+			return Effect.as(
+				Effect.logError("tracker request failed", { endpoint, name, code }),
+				response,
+			);
+		}),
+	);
+/** Refuses a request that is meant to come from somebody else than it does. */
+const mistaken = (
+	headers: Readonly<Record<string, string | undefined>>,
+	person: string,
+) => {
+	const meant = headers[PRINCIPAL_HEADER];
+	return meant !== undefined && meant !== person
+		? errorResponse(new OtherPerson({ message: "Somebody else is signed in" }))
+		: undefined;
+};
+/** An answer as it goes to this person. */
+const answerTo = (
+	person: string,
+	response: HttpServerResponse.HttpServerResponse,
+) =>
+	response.status === 415
+		? errorResponse(new BadRequest({ message: "Expected JSON" }))
+		: HttpServerResponse.setHeaders(response, {
+				"cache-control": "no-store",
+				[PRINCIPAL_HEADER]: person,
+			});
+
 const access = (authorize: Authorize) =>
 	Layer.succeed(TrackerAccess, (answer, { endpoint }) =>
-		Effect.gen(function* () {
-			const { headers } = yield* HttpServerRequest.HttpServerRequest;
-			const { params } = yield* HttpRouter.RouteContext;
-			yield* Effect.annotateCurrentSpan("http.route", endpoint.path);
-			const decision = yield* Effect.promise(async (signal) =>
-				authorize(
-					params.org ?? "",
-					headers,
-					endpoint.method === "GET" ? "tickets:read" : "tickets:write",
-					signal,
-				),
-			);
-			// "ok" names nobody, and every row here is somebody's.
-			if (typeof decision === "string")
-				return refused(decision === "ok" ? "forbidden" : decision);
-			const meant = headers[PRINCIPAL_HEADER];
-			if (meant !== undefined && meant !== decision.principal)
-				return errorResponse(
-					new OtherPerson({ message: "Somebody else is signed in" }),
+		guarded(
+			endpoint,
+			Effect.gen(function* () {
+				const { headers } = yield* HttpServerRequest.HttpServerRequest;
+				const { params } = yield* HttpRouter.RouteContext;
+				const decision = yield* Effect.promise(async (signal) =>
+					authorize(
+						params.org ?? "",
+						headers,
+						endpoint.method === "GET" ? "tickets:read" : "tickets:write",
+						signal,
+					),
 				);
-			const response = yield* answer.pipe(
-				Effect.provideService(Person, decision.principal),
-				Effect.provideService(HttpServerRequest.MaxBodySize, MAX_BODY),
-			);
-			if (response.status === 415)
-				return errorResponse(new BadRequest({ message: "Expected JSON" }));
-			return HttpServerResponse.setHeaders(response, {
-				"cache-control": "no-store",
-				[PRINCIPAL_HEADER]: decision.principal,
-			});
-		}).pipe(
-			Effect.catchCause((cause) => {
-				const error = Cause.squash(cause);
-				const response = errorResponse(reason(error));
-				if (response.status !== 500) return Effect.succeed(response);
-				// Not its message: a driver's may quote what somebody wrote.
-				const { name, code } = (error ?? {}) as {
-					name?: string;
-					code?: string;
+				// "ok" names nobody, and every row here is somebody's.
+				if (typeof decision === "string")
+					return refused(decision === "ok" ? "forbidden" : decision);
+				const { principal } = decision;
+				return (
+					mistaken(headers, principal) ??
+					answerTo(
+						principal,
+						yield* answer.pipe(
+							Effect.provideService(Person, principal),
+							Effect.provideService(HttpServerRequest.MaxBodySize, MAX_BODY),
+						),
+					)
+				);
+			}),
+		),
+	);
+
+/** Boards, tickets and comments hold a person's id as a sign-in gives it, without
+ * a kind: `created_by` and `assignee_principal_id`, and what an import found on its
+ * map. Stellarc Auth names them by ref, `user:<id>`, and agents, whom a ticket
+ * can't hold, `agent:<id>`. These two lines are where one becomes the other. What
+ * else an import left, such as `kaneo:unknown`, is no ref and nobody's. */
+const AGENT = "agent:";
+const toRef = (id: string) => (id.startsWith(AGENT) ? id : `user:${id}`);
+const fromRef = (ref: string) => ref.replace(/^user:/, "");
+/** A ref of nobody, for when none of the ids is one: whether they may ask at all
+ * is Stellarc Auth's to say, so it is asked all the same. */
+const NOBODY = "node:none";
+
+const principalsAccess = (principals: Principals) =>
+	Layer.succeed(PrincipalsAccess, (answer, { endpoint }) =>
+		guarded(
+			endpoint,
+			Effect.gen(function* () {
+				const { headers } = yield* HttpServerRequest.HttpServerRequest;
+				const by = principals(headers);
+				if (typeof by === "string") return refused(by);
+				const other = mistaken(headers, by.principal);
+				if (other) return other;
+				const ask: typeof Looker.Service = async (
+					org,
+					{ ids, cursor },
+					signal,
+				) => {
+					const refs = ids?.map(toRef).filter((ref) => parseActorRef(ref));
+					const found = await by.ask(
+						org,
+						refs ? { ids: refs.length ? refs : [NOBODY] } : { after: cursor },
+						signal,
+					);
+					if (found === "invalid_cursor")
+						throw new BadRequest({
+							message: "That cursor is no good any more",
+						});
+					if (typeof found === "string") throw refusal(found);
+					return {
+						principals: found.principals.map(({ id, name, image, active }) => ({
+							id: fromRef(id),
+							name,
+							picture: image,
+							active,
+						})),
+						next: found.next,
+					};
 				};
-				return Effect.as(
-					Effect.logError("tracker request failed", {
-						endpoint: endpoint.name,
-						name,
-						code,
-					}),
-					response,
+				return answerTo(
+					by.principal,
+					yield* answer.pipe(
+						Effect.provideService(Looker, ask),
+						Effect.provideService(HttpServerRequest.MaxBodySize, MAX_BODY),
+					),
 				);
 			}),
 		),
@@ -218,7 +304,11 @@ const inOrder = (start: string | null, due: string | null) => {
 		throw new BadRequest({ message: "dueDate is before startDate" });
 };
 
-export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
+export const trackerRoutes = (
+	sql: Sql,
+	authorize: Authorize,
+	principals: Principals,
+) => {
 	const read = <A>(work: () => Promise<A>) => Effect.promise(work);
 	/** One write: one transaction, with its event in it.
 	 *
@@ -612,8 +702,20 @@ export const trackerRoutes = (sql: Sql, authorize: Authorize) => {
 			),
 	);
 
+	const People = HttpApiBuilder.group(TrackerApi, "principals", (handlers) =>
+		handlers.handle("list", ({ params: { org }, payload }) =>
+			Effect.flatMap(Looker, (ask) =>
+				Effect.promise((signal) => ask(org, payload, signal)),
+			),
+		),
+	);
+
 	return HttpApiBuilder.layer(TrackerApi).pipe(
-		Layer.provide(Layer.mergeAll(Boards, Statuses, Tickets, Labels, Comments)),
-		Layer.provide(access(authorize)),
+		Layer.provide(
+			Layer.mergeAll(Boards, Statuses, Tickets, Labels, Comments, People),
+		),
+		Layer.provide(
+			Layer.mergeAll(access(authorize), principalsAccess(principals)),
+		),
 	);
 };

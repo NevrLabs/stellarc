@@ -5880,6 +5880,8 @@ try {
 				authz.authorize,
 				undefined,
 				telemetry.layer,
+				undefined,
+				authz.principals,
 			);
 			/** Everything the traces and logs hold, as text. */
 			const kernelTraces = () =>
@@ -5903,6 +5905,7 @@ try {
 					path: string,
 					headers: Record<string, string> = {},
 					method = "GET",
+					sent?: string,
 				) {
 					const all: Record<string, string> = {
 						host: "kernel.test",
@@ -5915,6 +5918,7 @@ try {
 					const request = new Request(`${kernelOrigin}${path}`, {
 						method,
 						headers: all,
+						body: sent,
 					});
 					const response = path.startsWith("/auth")
 						? await browserSide.handle(request)
@@ -6025,6 +6029,42 @@ try {
 				);
 				await expect(await new Browser().read(), 401);
 				await expect(await new Browser().send("/auth/session"), 401);
+				// Who is in her org she may know all the same, as tickets name them.
+				const named = (who: Browser, org: string, asked: unknown, from = {}) =>
+					who.send(
+						`/orgs/${org}/v1/principals`,
+						{
+							origin: kernelOrigin,
+							"content-type": "application/json",
+							...from,
+						},
+						"POST",
+						JSON.stringify(asked),
+					);
+				const beaIs = { id: "bea", name: "bea", picture: null, active: true };
+				for (const [ids, principals] of [
+					[["bea", "kaneo:unknown", "made-up"], [beaIs]],
+					[["kaneo:unknown"], []],
+				])
+					assert.deepEqual(
+						await body(await expect(await named(dee, "globex", { ids }), 200)),
+						{ principals, next: null },
+					);
+				const all = await body(
+					await expect(await named(dee, "globex", {}), 200),
+				);
+				assert.ok(JSON.stringify(all.principals).includes('"dee"'));
+				await expect(await named(dee, "initech", { ids: ["bea"] }), 403);
+				await expect(
+					await named(new Browser(), "globex", { ids: ["bea"] }),
+					401,
+				);
+				for (const from of [
+					{ origin: authOrigin },
+					{ origin: "" },
+					{ "sec-fetch-site": "same-site" },
+				])
+					await expect(await named(dee, "globex", { ids: ["bea"] }, from), 403);
 
 				// A cookie counts only from this origin's own pages.
 				for (const site of ["same-site", "cross-site", "none", ""]) {
@@ -6446,6 +6486,7 @@ try {
 	assert.deepEqual([...named.keys()].sort(), [
 		"/v1/decisions/authorization",
 		"/v1/decisions/orgs",
+		"/v1/decisions/principals",
 		"/v1/sessions",
 		"/v1/sessions/end",
 	]);

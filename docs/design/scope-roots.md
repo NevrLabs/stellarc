@@ -32,12 +32,13 @@ org member, role, team, team-member, invitation, api-key.**
 ## Inventory (what the audit walks today)
 
 - **foundation (2)** — `health` (public), `shape` (org, `:org` path param).
-- **tracker (23)** — `packages/contracts/src/tracker.ts`: boards 3, statuses 4,
-  tickets 8, labels 4, comments 4. All of them are scope `org`, from the path.
+- **tracker (24)** — `packages/contracts/src/tracker.ts`: boards 3, statuses 4,
+  tickets 8, labels 4, comments 4, principals 1. All of them are scope `org`, from the path.
   An id below the org, in the path or in the body, is looked up in that org, and
   one of another org answers exactly like one that does not exist. There is no
   permission per board yet: `tickets:read` and `tickets:write` hold for the
-  whole org (`tests/bun/tracker-api.test.ts`).
+  whole org (`tests/bun/tracker-api.test.ts`). `principals`, who is in the org,
+  needs neither: any member may ask, and Stellarc Auth says who is one.
 - **identity (26)** — `packages/contracts/src/identity/http.ts`; contract-only
   (no handlers yet). All `/api/identity/orgs/:org/**` routes are scope `org`
   by the path-prefix law (audit R7); `active-org`, `list-organizations`,
