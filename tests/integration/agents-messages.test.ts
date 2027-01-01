@@ -1178,8 +1178,9 @@ for (const cancelled of [false, true])
 			});
 	});
 
-for (const [what, gone] of [
-	["the upload with the link failed", "line"],
+for (const [what, lost] of [
+	["the upload with the link failed", "upload"],
+	["only what the harness said before it arrived", "later"],
 	["only the transcript has the link", "event"],
 ] as const)
 	test(`the conversation goes back to its first attempt when ${what}`, async () => {
@@ -1188,13 +1189,19 @@ for (const [what, gone] of [
 		await p.box.next();
 		await t.say("echo two");
 		await p.box.next();
-		const { count } =
-			gone === "line"
-				? await p.db
-						.sql`DELETE FROM agent_task_item WHERE attempt=2 AND kind='resumed_from'`
-				: await p.db
-						.sql`DELETE FROM event WHERE plugin_type='agents:task-resumed'`;
-		expect(count).toBe(1);
+		if (lost === "event") {
+			const { count } = await p.db
+				.sql`DELETE FROM event WHERE plugin_type='agents:task-resumed'`;
+			expect(count).toBe(1);
+		} else {
+			// The link and the user's message go out in one upload.
+			if (lost === "later")
+				await p.db
+					.sql`UPDATE agent_task_item SET kind='harness_meta', body='{}' WHERE attempt=2 AND seq=0`;
+			const { count } = await p.db
+				.sql`DELETE FROM agent_task_item WHERE attempt=2 AND (kind='resumed_from' OR body->>'role'='user')`;
+			expect(count).toBe(lost === "later" ? 1 : 2);
+		}
 		await t.say("echo three");
 		const third = await p.box.claim();
 		expect(third?.resume?.fromAttempt).toBe(2);
@@ -1202,3 +1209,23 @@ for (const [what, gone] of [
 		expect(heard).toContain("Hello, blue");
 		expect(heard).toContain("Hello, two");
 	});
+
+test("an attempt that began fresh and has its transcript is not looked up in the log", async () => {
+	const p = await plane();
+	const t = await p.start("echo blue");
+	await p.box.next();
+	const spare = await p.machine("spare");
+	await p.op(`nodes/${p.box.id}/revoke`, {});
+	await p.op(`agents/${p.agent}/move`, { nodeId: spare.id });
+	await t.say("echo two");
+	expect((await spare.next()).resume).toBeUndefined();
+	// A wrong link: whoever looks follows it.
+	const { count } = await p.db
+		.sql`UPDATE event SET plugin_type='agents:task-resumed', payload=payload || '{"resumedFromAttempt":1}'
+			WHERE plugin_type='agents:task-claimed' AND payload->>'attempt'='2'`;
+	expect(count).toBe(1);
+	await t.say("echo three");
+	const heard = JSON.stringify((await spare.claim())?.resume?.items);
+	expect(heard).toContain("Hello, two");
+	expect(heard).not.toContain("Hello, blue");
+});

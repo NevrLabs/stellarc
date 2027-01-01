@@ -1726,12 +1726,16 @@ export class AgentStore {
 						chain.unshift(...attemptItems);
 						const line = attemptItems.find((i) => i.kind === "resumed_from");
 						// The upload with that line may have failed. The event of the
-						// claim has the same link.
-						// ponytail: reads the org's whole log for each later attempt
-						// without that line, also if it began fresh and never had
-						// one; an index if that gets slow.
+						// claim has the same link, but finding it reads the org's
+						// whole log. The node sends the line and the user's message
+						// in one upload: with that message here, no line is missing.
 						const [event] =
-							line || cursor === 1
+							cursor === 1 ||
+							attemptItems.some(
+								(i) =>
+									i.kind === "message" &&
+									(i.body as { role?: unknown } | null)?.role === "user",
+							)
 								? []
 								: await tx`SELECT payload FROM event WHERE org=${row.org}
 									AND plugin_type=${`${PLUGIN}:task-resumed`}
