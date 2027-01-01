@@ -23,7 +23,8 @@ import {
 	outdateReads,
 	pages,
 	placing,
-	Refused,
+	type Refused,
+	refusal,
 	type SourceState,
 	source,
 	type Tell,
@@ -388,6 +389,9 @@ export function openTracker(author: Author, sample = false) {
 		tickets: tickets.collection,
 		labels: labels.collection,
 		views: views.collection,
+		/** The ids of the views that are being saved. Here, because a page that is
+		 * left and opened again has to know it too. */
+		saving: new Store<ReadonlySet<string>>(new Set<string>()),
 		state: sample ? new Store<SourceState>({ loaded: true }) : state,
 		refresh,
 		follow: sample ? () => () => {} : follow,
@@ -606,21 +610,16 @@ export function openTracker(author: Author, sample = false) {
 			}),
 		/** The parts of it that were changed; the address keeps them until the
 		 * server took them. `from` is the version they were set on. If it is another
-		 * one by now, nothing is saved.
-		 * ponytail: of two who change the same part between two refreshes, the last
-		 * one wins, until the API can check a version. */
-		changeView: (id: string, set: Partial<Shows>, from?: number) =>
+		 * one by now, or none was given, nothing is saved. */
+		changeView: (id: string, set: Partial<Shows>, from = Number.NaN) =>
 			inTurn(author, async (tell) => {
-				const now = views.rows.get(id);
-				if (now && now.version !== from)
-					throw new Refused(
-						"Changed",
-						"It was changed meanwhile. Save again to use your changes, or undo them to see it as it is now.",
-					);
+				const ifVersion = new Date(from);
+				if (Number.isNaN(ifVersion.getTime()))
+					throw refusal({ _tag: "Changed" });
 				const { view } = await tell((c) =>
 					c.views.update({
 						params: { org, view: id },
-						payload: fromShows(set) as never,
+						payload: { ...fromShows(set), ifVersion } as never,
 					}),
 				);
 				views.put([toView(view)]);

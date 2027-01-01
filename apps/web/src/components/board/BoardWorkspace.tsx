@@ -1,3 +1,4 @@
+import { useStore } from "@tanstack/react-store";
 import {
 	type ComponentProps,
 	type DragEvent,
@@ -931,9 +932,8 @@ export function BoardWorkspace({
 
 	const mine = current?.id === "mine";
 	const own: Shows = saved ?? (mine ? MINE : PLAIN);
-	/** The view that is being saved. Until then, nothing else is set on it. */
-	const [saving, setSaving] = useState<string>();
-	const locked = saving === bview;
+	/** It is being saved. Until then, nothing else is set on it. */
+	const locked = useStore(tracker.saving, (ids) => ids.has(bview));
 	const setShows = useSetShows(own);
 	const show: typeof setShows = async (to) => {
 		if (!locked) await setShows(to);
@@ -1182,9 +1182,6 @@ export function BoardWorkspace({
 					saved={saved}
 					changed={changed}
 					locked={locked}
-					onLock={(on) =>
-						setSaving((now) => (on ? bview : now === bview ? undefined : now))
-					}
 					onPick={show}
 				/>
 			)}

@@ -89,7 +89,8 @@ export class StandIn {
 	 * the connection. */
 	before: (asked: Asked) => number | undefined | Promise<number | undefined> =
 		() => undefined;
-	/** Waits after a request counted and before it is answered. */
+	/** Waits after a request counted and before it is answered. With 0 the
+	 * connection is cut then, so the answer is lost. */
 	after: (asked: Asked) => unknown = () => undefined;
 	private ids = 0;
 
@@ -202,11 +203,23 @@ export class StandIn {
 			const [_tag, message] = ERRORS[status];
 			return route.fulfill({ status, json: { _tag, message } });
 		}
+		const { ifVersion, ...fields } = asked.body;
+		const view = this.orgs[org].views.find(
+			(v) => asked.path === `views/${v.id}`,
+		);
+		if (ifVersion && view && view.updatedAt !== ifVersion)
+			return route.fulfill({
+				status: 409,
+				json: { _tag: "Changed", message: "It was changed meanwhile" },
+			});
 		// As text: a later change must not show in an answer already given.
 		const body = JSON.stringify(
-			this.act(asked, url.searchParams.get("cursor") ?? ""),
+			this.act(
+				{ ...asked, body: fields },
+				url.searchParams.get("cursor") ?? "",
+			),
 		);
-		if (!named) await this.after(asked);
+		if (!named && (await this.after(asked)) === 0) return route.abort();
 		await route
 			.fulfill({ contentType: "application/json", body })
 			// The page may be gone by now.

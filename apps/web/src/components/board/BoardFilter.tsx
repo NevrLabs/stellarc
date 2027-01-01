@@ -334,7 +334,6 @@ export function FilterRow({
 	saved,
 	changed,
 	locked,
-	onLock,
 	onPick,
 }: {
 	boardId: string;
@@ -346,7 +345,6 @@ export function FilterRow({
 	changed: boolean;
 	/** It is being saved. */
 	locked: boolean;
-	onLock: (locked: boolean) => void;
 	onPick: (shows: Partial<Shows>) => void;
 }) {
 	const tracker = useTracker();
@@ -367,20 +365,26 @@ export function FilterRow({
 		};
 		// What went wrong the last time is being done again.
 		say("");
-		onLock(true);
+		tracker.saving.setState((ids) => new Set(ids).add(view.id));
 		try {
 			await tracker.changeView(view.id, { filter, display }, from);
 			await settle({ filter: undefined, display: undefined, from: undefined });
 		} catch (error) {
-			// Told now, so the next press is meant.
-			if ((error as Refused).tag === "Changed")
-				await settle({ from: tracker.views.get(view.id)?.version });
+			// What is there now is shown, and this is told, so the next press is meant.
+			if ((error as Refused).tag === "Changed") {
+				await tracker.refresh();
+				if (!tracker.state.state.failed)
+					await settle({ from: tracker.views.get(view.id)?.version });
+			}
 			tracker.lost(
 				`Your changes were not saved to the view "${view.label}"`,
 				error,
 			);
+		} finally {
+			tracker.saving.setState(
+				(ids) => new Set([...ids].filter((id) => id !== view.id)),
+			);
 		}
-		onLock(false);
 	};
 	return (
 		<section className="filters" aria-label="Filters">

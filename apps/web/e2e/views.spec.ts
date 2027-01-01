@@ -474,10 +474,23 @@ test("what is changed on a saved view is only yours until it is saved", async ({
 
 /** What was sent to change views. */
 const patches = () =>
-	api.asked.filter((a) => a.method === "PATCH").map((a) => a.body);
+	api.asked
+		.filter((a) => a.method === "PATCH")
+		.map(({ body: { ifVersion: _, ...fields } }) => fields);
 const saveToView = (page: Page) =>
 	page.getByRole("button", { name: "Save to view" }).click();
 
+const asDesktop = async (page: Page) => {
+	await page.addInitScript(() =>
+		Object.assign(window, {
+			isTauri: true,
+			__TAURI_INTERNALS__: {
+				metadata: { currentWindow: { label: "main" } },
+				invoke: async () => {},
+			},
+		}),
+	);
+};
 const values = (...values: string[]) => [{ field: "priority", values }];
 /** The saved view that most of these tests are about, with a filter. */
 const hot = () => saved({ name: "Hot", filters: values("high") });
@@ -509,23 +522,195 @@ test("saving sends only what was changed here, so nothing of somebody else's is 
 	const view = hot();
 	await open(page, `${BOARD}&view=${view.id}`);
 	await displayBy(page, "Priority");
-	// This page hasn't heard of it yet.
+	// This page hasn't heard of it yet, and does by asking.
 	changed(view, { filters: values("urgent") });
 	await saveToView(page);
-	await isSaved(page);
-	expect(patches()).toEqual([{ display: { order: "priority" } }]);
+	await warned(page);
+	expect(view.display).toEqual({});
 	await shown(page, ["ROCK-2"]);
-	// Heard of, it asks, and sends no filters either.
-	await displayBy(page, "Due date");
-	changed(view, { filters: values("low") });
-	await focusWindow(page);
-	await shown(page, ["ROCK-1"]);
+	await saveToView(page);
+	await isSaved(page);
+	expect(patches()).toEqual(Array(2).fill({ display: { order: "priority" } }));
+	expect(view.display).toEqual({ order: "priority" });
+	expect(view.filters).toEqual(values("urgent"));
+});
+
+test("what this page hasn't read yet is not replaced either, as often as it happens", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	for (const now of ["urgent", "medium"]) {
+		changed(view, { filters: values(now) });
+		await saveToView(page);
+		await warned(page);
+		expect(view.filters).toEqual(values(now));
+		expect(search(page).from).toBe(Date.parse(view.updatedAt));
+	}
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.filters).toEqual(values("high", "low"));
+});
+
+for (const version of ["an older", "no"])
+	test(`a view that can't be read again is refused again, with ${version} version`, async ({
+		page,
+	}) => {
+		const view = hot();
+		await open(page, `${BOARD}&view=${view.id}`);
+		await addLow(page);
+		if (version === "no") await open(page, page.url().replace(/&from=\d+/, ""));
+		const { from } = search(page);
+		changed(view, { filters: values("urgent") });
+		api.before = ({ method }) => (method === "GET" ? 0 : undefined);
+		for (let n = 0; n < 2; n++) {
+			await saveToView(page);
+			await warned(page);
+			expect([search(page).from, view.filters]).toEqual([
+				from,
+				values("urgent"),
+			]);
+		}
+		api.before = () => undefined;
+		await saveToView(page);
+		await warned(page);
+		expect(view.filters).toEqual(values("urgent"));
+		await saveToView(page);
+		await isSaved(page);
+		expect(view.filters).toEqual(values("high", "low"));
+	});
+
+test("an answer from before somebody else's change doesn't hide that change", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	const [answer, reads] = [gate(), gate()];
+	api.after = async ({ method }) => {
+		if (method === "PATCH") await answer.opened;
+	};
+	await saveToView(page);
+	await expect.poll(() => view.display).toEqual({ order: "priority" });
+	changed(view, { filters: values("urgent") });
+	await refreshed(page);
+	await shown(page, ["ROCK-2"]);
+	// The old answer comes, and before anything else is read I go on.
+	api.before = async ({ method }) => {
+		if (method === "GET") await reads.opened;
+		return undefined;
+	};
+	answer.open();
+	await isSaved(page);
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	await saveToView(page);
+	await expect.poll(() => patches().length).toBe(2);
+	reads.open();
+	await warned(page);
+	expect(view.filters).toEqual(values("urgent"));
+});
+
+test("a save whose answer is lost is not done again over somebody else's", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	// The server takes it, and then the connection is gone for a while.
+	api.after = ({ method }) => (method === "PATCH" ? 0 : undefined);
+	api.before = ({ method }) => (method === "GET" ? 0 : undefined);
+	await saveToView(page);
+	await expect(page.getByTestId("notice")).toContainText("perhaps not saved");
+	expect(view.filters).toEqual(values("high", "low"));
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	changed(view, { filters: values("urgent") });
+	api.after = () => undefined;
+	api.before = () => undefined;
 	await saveToView(page);
 	await warned(page);
+	expect(view.filters).toEqual(values("urgent"));
 	await saveToView(page);
 	await isSaved(page);
-	expect(patches().slice(1)).toEqual([{ display: { order: "due" } }]);
-	expect(view.filters).toEqual(values("low"));
+	expect(view.filters).toEqual(values("high", "low"));
+});
+
+/** Holds every change until the gate is opened. */
+const held = () => {
+	const first = gate();
+	api.before = async ({ method }) => {
+		if (method === "PATCH") await first.opened;
+		return undefined;
+	};
+	return first;
+};
+const isLocked = async (page: Page) => {
+	for (const name of ["Filter", "Display"])
+		await expect(
+			page.getByRole("button", { name, exact: true }),
+		).toBeDisabled();
+};
+
+for (const where of ["page", "tab of the desktop app"])
+	test(`a view is still being saved after a look at another ${where}`, async ({
+		page,
+	}) => {
+		const desktop = where !== "page";
+		if (desktop) await asDesktop(page);
+		const view = hot();
+		await open(page, `${BOARD}&view=${view.id}`);
+		await addLow(page);
+		const first = held();
+		await saveToView(page);
+		if (desktop) await page.getByTestId("newtab").click();
+		else await page.getByTestId("rail-home").click();
+		await expect(page.getByTestId("bview-board")).toHaveCount(0);
+		if (desktop) await page.getByTestId("tab").first().click();
+		else await page.goBack();
+		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+		await isLocked(page);
+		await expect(page.getByRole("button", { name: "Saving" })).toBeDisabled();
+		first.open();
+		await isSaved(page);
+		expect(view.filters).toEqual(values("high", "low"));
+		await filterBy(page, "Low");
+	});
+
+test("two views can be saved at once, and each waits for its own", async ({
+	page,
+}) => {
+	const view = hot();
+	const other = saved({ name: "Other", filters: values("urgent") });
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	const [first, second] = [gate(), gate()];
+	api.before = async ({ method, path }) => {
+		if (method === "PATCH")
+			await (path.endsWith(view.id) ? first : second).opened;
+		return undefined;
+	};
+	await saveToView(page);
+	await page.getByRole("tab", { name: "Other" }).click();
+	await shown(page, ["ROCK-2"]);
+	await displayBy(page, "Priority");
+	await saveToView(page);
+	await isLocked(page);
+	await page.getByRole("tab", { name: "Hot" }).click();
+	await shown(page, ["ROCK-3", "ROCK-4"]);
+	await isLocked(page);
+	first.open();
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	expect(view.filters).toEqual(values("high", "low"));
+	// The other one is still on its way.
+	await page.getByRole("tab", { name: "Other" }).click();
+	await isLocked(page);
+	second.open();
+	await expect.poll(() => other.display).toEqual({ order: "priority" });
+	await displayBy(page, "Due date");
 });
 
 for (const [what, between] of [
@@ -567,14 +752,14 @@ for (const [what, between] of [
 		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 		await saveToView(page);
 		await warned(page);
-		expect([patches(), view.filters]).toEqual([[], values("urgent")]);
+		expect(view.filters).toEqual(values("urgent"));
 		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 		// Once more in between, it is another change that nobody was told of.
 		changed(view, { name: "Hot", filters: values("medium") });
 		await refreshed(page);
 		await saveToView(page);
 		await warned(page);
-		expect(patches()).toEqual([]);
+		expect(view.filters).toEqual(values("medium"));
 		await saveToView(page);
 		await isSaved(page);
 		expect(view.filters).toEqual(values("high", "low"));
@@ -602,7 +787,7 @@ test("what is changed after somebody else's change is still asked about", async 
 	await page.waitForTimeout(300);
 	await saveToView(page);
 	await warned(page);
-	expect([patches(), view.display]).toEqual([[], { order: "due" }]);
+	expect(view.display).toEqual({ order: "due" });
 	// Being told moves nothing.
 	await page.waitForTimeout(300);
 	expect(await list.evaluate((e) => e.scrollTop)).toBe(900);
@@ -611,15 +796,7 @@ test("what is changed after somebody else's change is still asked about", async 
 test("a tab of the desktop app keeps what a change began from", async ({
 	page,
 }) => {
-	await page.addInitScript(() =>
-		Object.assign(window, {
-			isTauri: true,
-			__TAURI_INTERNALS__: {
-				metadata: { currentWindow: { label: "main" } },
-				invoke: async () => {},
-			},
-		}),
-	);
+	await asDesktop(page);
 	const view = hot();
 	await open(page, `${BOARD}&view=${view.id}`);
 	await addLow(page);
@@ -631,7 +808,7 @@ test("a tab of the desktop app keeps what a change began from", async ({
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 	await saveToView(page);
 	await warned(page);
-	expect(patches()).toEqual([]);
+	expect(view.filters).toEqual(values("urgent"));
 });
 
 test("a change can be undone to see what somebody else saved", async ({
@@ -670,12 +847,15 @@ test("a link with a change says which version it was made from", async ({
 		link,
 		link.replace(/&from=\d+/, ""),
 		link.replace(/&from=\d+/, "&from=soon"),
+		link.replace(/&from=\d+/, "&from=1e300"),
 	]) {
 		await open(page, url);
 		await saveToView(page);
 		await warned(page);
 	}
-	expect(patches()).toEqual([]);
+	// Without a version the server is not even asked.
+	expect(patches()).toHaveLength(1);
+	expect(view.filters).toEqual(values("urgent"));
 	await saveToView(page);
 	await isSaved(page);
 	expect(view.filters).toEqual(values("high", "low"));
@@ -700,7 +880,7 @@ test("one's own saves are no change by somebody else, but for an old address", a
 	);
 	await saveToView(page);
 	await warned(page);
-	expect(patches()).toHaveLength(2);
+	expect(view.filters).toEqual(values("high", "low"));
 });
 
 test("while a view is being saved nothing of it can be changed, and the focus stays", async ({
@@ -709,11 +889,7 @@ test("while a view is being saved nothing of it can be changed, and the focus st
 	const view = hot();
 	await open(page, `${BOARD}&view=${view.id}`);
 	await addLow(page);
-	const first = gate();
-	api.before = async ({ method }) => {
-		if (method === "PATCH") await first.opened;
-		return undefined;
-	};
+	const first = held();
 	await page.getByRole("button", { name: "Save to view" }).focus();
 	await page.keyboard.press("Enter");
 	const saving = page.getByRole("button", { name: "Saving" });
@@ -755,11 +931,7 @@ test("no ticket fits, and the view is being saved: showing all has to wait", asy
 	});
 	await open(page, `${BOARD}&view=${view.id}`);
 	await displayBy(page, "Priority");
-	const first = gate();
-	api.before = async ({ method }) => {
-		if (method === "PATCH") await first.opened;
-		return undefined;
-	};
+	const first = held();
 	await saveToView(page);
 	const show = page.getByRole("button", { name: "Show all tickets" });
 	await expect(show).toBeDisabled();
@@ -779,11 +951,7 @@ test("going back while a view is being saved leaves the address alone", async ({
 	await filterBy(page, "Low");
 	await page.keyboard.press("Escape");
 	await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
-	const first = gate();
-	api.before = async ({ method }) => {
-		if (method === "PATCH") await first.opened;
-		return undefined;
-	};
+	const first = held();
 	await saveToView(page);
 	await page.goBack();
 	await expect.poll(() => search(page).filter).toBeNull();
