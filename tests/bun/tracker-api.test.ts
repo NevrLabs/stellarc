@@ -1382,22 +1382,105 @@ test("a saved view that was changed meanwhile is not replaced, if the request as
 	expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
 });
 
-test("every change of a saved view is another version, however fast they come", async () => {
+test("the text of a ticket or a comment that was changed meanwhile is not replaced, if the request asks for that", async () => {
 	const own = await seed("ann", "acme");
-	const change = async () =>
-		Date.parse(
-			(await ok("ann", "PATCH", `acme/v1/views/${own.view}`, { name: "Same" }))
-				.view.updatedAt,
+	for (const [kind, id, field, others] of [
+		["ticket", own.ticket, "title", "ben"],
+		["ticket", own.ticket, "description", "ben"],
+		// Only its author may change it, so from two windows.
+		["comment", own.comment, "body", "ann"],
+	] as const) {
+		const patch = (person: string, body: object, org = "acme") =>
+			call(person, "PATCH", `${org}/v1/${kind}s/${id}`, body);
+		const version = async () =>
+			(
+				await db.sql`SELECT updated_at AS at FROM ${db.sql(kind)} WHERE id = ${id}`
+			)[0].at as Date;
+		const first = await version();
+		const ours = await patch("ann", { [field]: "Ours", ifVersion: first });
+		expect([ours.status, ours.body[kind][field]]).toEqual([200, "Ours"]);
+		const second = ours.body[kind].updatedAt as string;
+		expect(second).toBe((await version()).toISOString());
+
+		const before = await held("acme");
+		const later = new Date(Date.parse(second) + 1);
+		for (const ifVersion of [first, later]) {
+			const { status, body } = await patch(others, { [field]: "x", ifVersion });
+			expect([status, body]).toEqual([
+				409,
+				{ _tag: "Changed", message: "It was changed meanwhile" },
+			]);
+		}
+		for (const body of [
+			{ ifVersion: second },
+			{ [field]: "x", ifVersion: "soon" },
+			{ [field]: "x", ifVersion: null },
+		])
+			expect((await patch("ann", body)).status).toBe(400);
+		// Who may not change it learns nothing of its version.
+		for (const ifVersion of [first, second]) {
+			const other = await patch("bob", { [field]: "x", ifVersion }, "globex");
+			expect([other.status, other.body._tag]).toEqual([404, "NotFound"]);
+			if (kind !== "comment") continue;
+			const reader = await patch("ben", { body: "x", ifVersion });
+			expect([reader.status, reader.body._tag]).toEqual([403, "Forbidden"]);
+		}
+		expect(await held("acme")).toBe(before);
+
+		// Who doesn't ask for it replaces what is there.
+		expect((await patch("ann", { [field]: "Any" })).status).toBe(200);
+		const same = await version();
+		const both = await Promise.all(
+			["A", "B"].map((text) =>
+				patch("ann", { [field]: text, ifVersion: same }),
+			),
 		);
-	// Also when the clock was put back, or the last change is from this moment.
-	for (const last of ["1 hour", "0"]) {
-		await db.sql`UPDATE board_view SET updated_at = now() + ${last}::interval WHERE id = ${own.view}`;
-		const [{ at }] =
-			await db.sql`SELECT updated_at AS at FROM board_view WHERE id = ${own.view}`;
-		const versions = [at.getTime()];
-		for (let n = 0; n < 20; n++) versions.push(await change());
-		expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
+		expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
 	}
+});
+
+test("every change of a ticket, a comment or a view is another version, however fast they come", async () => {
+	const own = await seed("ann", "acme");
+	const ticket = `acme/v1/tickets/${own.ticket}`;
+	const label = `${ticket}/labels/${own.label}`;
+	// Also when the clock was put back, or the last change is from this moment.
+	for (const [kind, table, id, writes] of [
+		[
+			"ticket",
+			"ticket",
+			own.ticket,
+			[
+				["PATCH", ticket, { title: "Same" }],
+				["POST", `${ticket}/move`, { statusId: own.status, position: 0 }],
+				["PUT", label],
+				["DELETE", label],
+			],
+		],
+		[
+			"comment",
+			"comment",
+			own.comment,
+			[["PATCH", `acme/v1/comments/${own.comment}`, { body: "Same" }]],
+		],
+		[
+			"view",
+			"board_view",
+			own.view,
+			[["PATCH", `acme/v1/views/${own.view}`, { name: "Same" }]],
+		],
+	] as const)
+		for (const last of ["1 hour", "0"]) {
+			await db.sql`UPDATE ${db.sql(table)} SET updated_at = now() + ${last}::interval WHERE id = ${id}`;
+			const [{ at }] =
+				await db.sql`SELECT updated_at AS at FROM ${db.sql(table)} WHERE id = ${id}`;
+			const versions = [at.getTime()];
+			for (let n = 0; n < 20; n++)
+				for (const [method, path, body] of writes)
+					versions.push(
+						Date.parse((await ok("ann", method, path, body))[kind].updatedAt),
+					);
+			expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
+		}
 });
 
 test("an archived ticket is in no list and in no order, and still there by its id", async () => {

@@ -167,6 +167,9 @@ const some = Schema.makeFilter(
 	{ message: "Expected something to change" },
 );
 const { optionalKey, NullOr, Struct } = Schema;
+/** The `updatedAt` that a change was made from. If there is another by now, the
+ * change is refused with `Changed`. */
+const ifVersion = optionalKey(Schema.Date);
 
 export const VIEW_KINDS = [
 	"board",
@@ -430,9 +433,11 @@ const tickets = HttpApiGroup.make("tickets")
 	.add(
 		HttpApiEndpoint.patch("update", "/orgs/:org/v1/tickets/:ticket", {
 			params: ticket,
-			payload: Struct({ title: optionalKey(Title), ...details }).pipe(
-				Schema.check(some),
-			),
+			payload: Struct({
+				title: optionalKey(Title),
+				...details,
+				ifVersion,
+			}).pipe(Schema.check(some)),
 			success: TicketWritten,
 		}),
 	)
@@ -514,7 +519,7 @@ const comments = HttpApiGroup.make("comments")
 		// This and the next one: only by who wrote it.
 		HttpApiEndpoint.patch("update", "/orgs/:org/v1/comments/:comment", {
 			params: comment,
-			payload: Struct({ body: filled(LONG) }),
+			payload: Struct({ body: filled(LONG), ifVersion }),
 			success: Struct({ txid, comment: Comment }),
 		}),
 	)
@@ -555,9 +560,7 @@ const views = HttpApiGroup.make("views")
 				kind: optionalKey(Schema.Literals(VIEW_KINDS)),
 				filters: optionalKey(Filters),
 				display: optionalKey(Display),
-				/** The `updatedAt` that the change was made from. If the view has
-				 * another by now, it is refused with `Changed`. */
-				ifVersion: optionalKey(Schema.Date),
+				ifVersion,
 			}).pipe(Schema.check(some)),
 			success: Struct({ txid, view: View }),
 		}),
