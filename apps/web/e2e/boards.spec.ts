@@ -165,6 +165,27 @@ test("a page whose own script is lost says so when it is opened", async ({
 	});
 });
 
+test("once the app runs, a script that isn't ours takes nothing away", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const comment = page.getByRole("textbox", { name: "Add comment" });
+	await comment.fill("Half a thou");
+	await page.route("**/extension.js", (route) => route.abort());
+	await page.evaluate(
+		() =>
+			new Promise((failed) => {
+				const script = document.createElement("script");
+				script.type = "module";
+				script.src = "/extension.js";
+				script.onerror = failed;
+				document.head.append(script);
+			}),
+	);
+	await expect(comment).toHaveValue("Half a thou");
+	await expect(page.getByText(LOST)).toBeHidden();
+});
+
 test("a script that is slow is not lost", async ({ page }) => {
 	const slow = gate();
 	await page.route(MAIN, async (route) => {
@@ -172,6 +193,17 @@ test("a script that is slow is not lost", async ({ page }) => {
 		await route.fallback();
 	});
 	await page.goto(BOARD, { waitUntil: "commit" });
+	// Nor is it when something else is, whatever it says it is.
+	await page.route("**/other.png", (route) => route.abort());
+	await page.evaluate(
+		() =>
+			new Promise((failed) => {
+				const picture = new Image();
+				Object.assign(picture, { type: "module", onerror: failed });
+				picture.src = "/other.png";
+				document.head.append(picture);
+			}),
+	);
 	await page.waitForTimeout(4000);
 	await expect(page.getByText("Loading")).toBeVisible();
 	await expect(page.getByText(LOST)).toBeHidden();
@@ -181,6 +213,8 @@ test("a script that is slow is not lost", async ({ page }) => {
 });
 
 test("an error in the app is not called a lost script", async ({ page }) => {
+	const errors: string[] = [];
+	page.on("pageerror", (e) => errors.push(e.message));
 	const broken = (route: Route) =>
 		route.fulfill({
 			contentType: "text/javascript",
@@ -194,7 +228,10 @@ test("an error in the app is not called a lost script", async ({ page }) => {
 	await expect(page.getByText("Boom")).toBeVisible();
 	await expect(page.getByText(LOST)).toBeHidden();
 	await page.route(MAIN, broken);
+	errors.length = 0;
 	await page.goto(BOARD);
+	// The script came, and ran.
+	await expect.poll(() => errors).toEqual(["Boom"]);
 	await page.waitForTimeout(500);
 	await expect(page.getByText(LOST)).toBeHidden();
 });
