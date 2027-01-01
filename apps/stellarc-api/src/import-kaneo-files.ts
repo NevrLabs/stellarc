@@ -74,6 +74,19 @@ export async function bytesOf(
 	}
 }
 
+/** The size of a picture as a browser shows it, so a photo is turned as its EXIF
+ * data says. None for what is no picture, for one whose first bytes are cut off or
+ * say something absurd, and for AVIF, which Bun cannot read everywhere. It reads
+ * those first bytes only, and no pixels. */
+export async function sizeOf(bytes: Buffer) {
+	try {
+		const { width, height } = await new Bun.Image(bytes).metadata();
+		return { width, height };
+	} catch {
+		return undefined;
+	}
+}
+
 /** What ends an address in the texts that Kaneo's editor writes, which are
  * Markdown with some HTML in it: `![](...)`, `<img src="...">`,
  * `<kaneo-attachment url="...">`. None of it can be in an address, so what is
@@ -115,7 +128,9 @@ export function relinked(
 		const rest = ours ? part.slice(all.length) : part;
 		for (const [, other] of rest.matchAll(ANY)) to(other, false);
 		const path = ours ? to(id, true) : undefined;
-		return path ? before + path + rest : part;
+		if (!path) return part;
+		// What follows an address stays, and there is room for one of it.
+		return before + (/^[?#]/.test(rest) ? path.split("#")[0] : path) + rest;
 	};
 	return text
 		.split(ENDS)

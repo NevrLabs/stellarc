@@ -84,6 +84,12 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      this Kaneo's, and may be given again for an older one. A link to any other server,
      or to a file that did not come across, stays as it is. The report names the second
      kind, and every link to a file of this Kaneo's under an address that was not given.
+   - **A picture's size is in its link**, as `/orgs/:org/v1/files/:file#640x480`, so that
+     a text has the right place for it before it is loaded. A browser never sends that
+     part, so the route knows nothing of it. The import reads it from the first bytes
+     (`Bun.Image`), turned as the EXIF data of a photo says. It is a hint: the file is
+     somebody else's, and anybody who may write can edit the text. AVIF gets none,
+     because Bun reads it only where the system has a codec; nor does a broken header.
    - **Stable links.** Ids stay unless they are taken or cannot be in an address of
      the API, and every ticket keeps its key and number. New ones go on after
      Kaneo's last. Two boards that would have one key and one number stop the run.
