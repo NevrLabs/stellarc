@@ -16,6 +16,7 @@ interface ResourcesSearch {
 	view?: string;
 	filter?: Filters;
 	display?: Display;
+	from?: number;
 }
 
 export const Route = createFileRoute("/_app/resources")({
@@ -24,6 +25,7 @@ export const Route = createFileRoute("/_app/resources")({
 		view: typeof search.view === "string" ? search.view : undefined,
 		filter: readFilters(search.filter),
 		display: readDisplay(search.display),
+		from: typeof search.from === "number" ? search.from : undefined,
 	}),
 	component: ResourcesPage,
 });
@@ -32,10 +34,16 @@ function ResourcesPage() {
 	const {
 		item = appById("resources").item,
 		view = "board",
-		...given
+		filter,
+		display,
 	} = Route.useSearch();
 	return useEntities().get(item)?.kind === "Board" ? (
-		<BoardWorkspace boardId={item} bview={view} {...given} />
+		<BoardWorkspace
+			boardId={item}
+			bview={view}
+			filter={filter}
+			display={display}
+		/>
 	) : (
 		<ObjectPage view="resources" item={item} />
 	);

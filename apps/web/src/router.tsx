@@ -13,7 +13,7 @@ export function getRouter() {
 			return !(view === "home" && item.startsWith("s-"));
 		},
 		getScrollRestorationKey: ({ href, state }) =>
-			`${state.tab ?? 0} ${urlOf({ ...parseUrl(href), peek: undefined })}`,
+			`${state.tab ?? 0} ${urlOf({ ...parseUrl(href), from: undefined, peek: undefined })}`,
 		scrollToTopSelectors: [".work > .vp"],
 	});
 	return router;

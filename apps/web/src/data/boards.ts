@@ -35,12 +35,7 @@ import type {
 	Status,
 	Ticket,
 } from "@/fixtures/data";
-import {
-	type Display,
-	type Filters,
-	sameDisplay,
-	sameFilters,
-} from "@/lib/board-filter";
+import type { Display, Filters } from "@/lib/board-filter";
 import { ago } from "@/lib/format";
 import type * as Api from "../../../../packages/contracts/src/tracker";
 
@@ -150,6 +145,8 @@ export interface SavedView {
 	filter: Filters;
 	display: Display;
 	at: Date;
+	/** Another one after every change, by anybody. */
+	version: number;
 }
 const toView = (v: typeof Api.View.Type): SavedView => ({
 	id: v.id,
@@ -159,6 +156,7 @@ const toView = (v: typeof Api.View.Type): SavedView => ({
 	filter: Object.fromEntries(v.filters.map((f) => [f.field, [...f.values]])),
 	display: v.display,
 	at: v.createdAt,
+	version: v.updatedAt.getTime(),
 });
 /** What a view shows. */
 export type Shows = Pick<SavedView, "filter" | "display">;
@@ -594,7 +592,7 @@ export function openTracker(author: Author, sample = false) {
 
 		createView: (
 			board: string,
-			{ label, kind, ...shows }: Omit<SavedView, "id" | "boardId" | "at">,
+			{ label, kind, ...shows }: Pick<SavedView, "label" | "kind"> & Shows,
 		) =>
 			inTurn(author, async (tell) => {
 				const { view } = await tell((c) =>
@@ -607,34 +605,17 @@ export function openTracker(author: Author, sample = false) {
 				return view.id;
 			}),
 		/** The parts of it that were changed; the address keeps them until the
-		 * server took them. `begun` is what they were before, and refused is what
-		 * would replace a change by somebody else.
+		 * server took them. `from` is the version they were set on. If it is another
+		 * one by now, nothing is saved.
 		 * ponytail: of two who change the same part between two refreshes, the last
 		 * one wins, until the API can check a version. */
-		changeView: (id: string, set: Partial<Shows>, begun: Partial<Shows>) =>
+		changeView: (id: string, set: Partial<Shows>, from?: number) =>
 			inTurn(author, async (tell) => {
 				const now = views.rows.get(id);
-				const theirs: string[] = [];
-				if (
-					now &&
-					set.filter &&
-					begun.filter &&
-					!sameFilters(now.filter, begun.filter) &&
-					!sameFilters(now.filter, set.filter)
-				)
-					theirs.push("filters");
-				if (
-					now &&
-					set.display &&
-					begun.display &&
-					!sameDisplay(now.display, begun.display) &&
-					!sameDisplay(now.display, set.display)
-				)
-					theirs.push("display options");
-				if (theirs.length)
+				if (now && now.version !== from)
 					throw new Refused(
 						"Changed",
-						`Somebody else changed its ${theirs.join(" and ")} meanwhile. Save again to replace them, or undo your changes to see them.`,
+						"It was changed meanwhile. Save again to use your changes, or undo them to see it as it is now.",
 					);
 				const { view } = await tell((c) =>
 					c.views.update({

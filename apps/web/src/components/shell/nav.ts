@@ -44,6 +44,8 @@ export interface Target {
 	/** What is set on a board and not saved. Without them, the view's own. */
 	filter?: Filters;
 	display?: Display;
+	/** The version of a saved view that these were set on. */
+	from?: number;
 	/** Entity previewed beside the page. Part of the address, so it can be shared. */
 	peek?: string;
 }
@@ -54,6 +56,7 @@ const searchOf = ({
 	bview,
 	filter,
 	display,
+	from,
 	peek,
 	org = orgStore.state,
 }: Target) => ({
@@ -63,6 +66,7 @@ const searchOf = ({
 	...(bview && bview !== "board" && { view: bview }),
 	...(filter && { filter }),
 	...(display && { display }),
+	...(from && { from }),
 	...(peek && { peek }),
 });
 
@@ -77,7 +81,7 @@ export const orgIn = (org: unknown) =>
 export function parseUrl(url: string) {
 	const { pathname, search } = new URL(url, "http://shell");
 	const app = appAt(pathname);
-	const { item, view, filter, display, peek, org } = defaultParseSearch(
+	const { item, view, filter, display, from, peek, org } = defaultParseSearch(
 		search,
 	) as Record<string, unknown>;
 	return {
@@ -87,6 +91,7 @@ export function parseUrl(url: string) {
 		bview: typeof view === "string" ? view : "board",
 		filter: readFilters(filter),
 		display: readDisplay(display),
+		from: typeof from === "number" ? from : undefined,
 		peek: typeof peek === "string" ? peek : undefined,
 	} satisfies Target;
 }

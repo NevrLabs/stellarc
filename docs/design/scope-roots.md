@@ -37,8 +37,9 @@ org member, role, team, team-member, invitation, api-key.**
   scope `org`, from the path.
   An id below the org, in the path or in the body, is looked up in that org, and
   one of another org answers exactly like one that does not exist. The ids in the
-  filters of a saved view are kept but not looked up: clients only compare them
-  with tickets they already have. There is no
+  filters of a saved view are kept, and the API does not look them up. The web app
+  compares them with the tickets it has, and may ask for a person's name by the
+  ordinary `principals` route. There is no
   permission per board yet: `tickets:read` and `tickets:write` hold for the
   whole org (`tests/bun/tracker-api.test.ts`). `principals`, who is in the org,
   needs neither: any member may ask, and Stellarc Auth says who is one.

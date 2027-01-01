@@ -178,8 +178,10 @@ export const FILTER_FIELDS = [
 	"due",
 ] as const;
 export const ORDERS = ["manual", "priority", "due", "newest"] as const;
+/** How many values one filter can have. */
+export const MAX_VALUES = 50;
 export const FilterValues = Schema.Array(filled(200)).pipe(
-	Schema.check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+	Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_VALUES)),
 );
 /** A ticket has to fit every filter, by any of its values. Clients do the
  * filtering, and know what the values mean: ids, or words like `@me`. Nobody checks

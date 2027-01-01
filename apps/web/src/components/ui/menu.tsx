@@ -1,3 +1,4 @@
+import { Button } from "@base-ui/react/button";
 import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { cn } from "cn";
 import type { ComponentProps, ReactNode } from "react";
@@ -35,6 +36,7 @@ export function Menu({
 	align = "start",
 	side = "bottom",
 	label,
+	disabled,
 }: {
 	trigger: ReactNode;
 	variant?: keyof typeof TRIGGER_CLASS;
@@ -43,9 +45,15 @@ export function Menu({
 	side?: "bottom" | "right";
 	/** Names a trigger that only shows an icon or initials. */
 	label?: string;
+	/** It keeps the focus. */
+	disabled?: boolean;
 }) {
 	const button = (
-		<BaseMenu.Trigger className={TRIGGER_CLASS[variant]}>
+		<BaseMenu.Trigger
+			className={TRIGGER_CLASS[variant]}
+			disabled={disabled}
+			render={<Button focusableWhenDisabled />}
+		>
 			{trigger}
 			{label && <span className="sr-only">{label}</span>}
 		</BaseMenu.Trigger>

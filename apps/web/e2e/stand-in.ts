@@ -42,6 +42,13 @@ interface Asked {
 }
 
 const AT = "2026-12-01T08:00:00.000Z";
+/** A view after a change, by whomever: the change gives it a new version. */
+export const changed = <A extends object>(view: A, fields: object): A => {
+	const { updatedAt } = view as unknown as { updatedAt: string };
+	return Object.assign(view, fields, {
+		updatedAt: new Date(Date.parse(updatedAt) + 1000).toISOString(),
+	});
+};
 const ERRORS: Record<number, [tag: string, message: string]> = {
 	412: ["OtherPerson", "Somebody else is signed in"],
 	404: ["NotFound", "Not found"],
@@ -308,7 +315,7 @@ export class StandIn {
 				return { txid: 1, view };
 			}
 			case "PATCH views":
-				return { txid: 1, view: Object.assign(row(at.views), body) };
+				return { txid: 1, view: changed(row(at.views), body) };
 			case "DELETE views":
 				at.views = at.views.filter((v) => v.id !== id);
 				return { txid: 1, id };

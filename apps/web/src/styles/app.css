@@ -2267,6 +2267,9 @@
 		place-items: center;
 		color: var(--faint);
 	}
+	:is(.filterbar, .filters) [aria-disabled="true"] {
+		opacity: 0.5;
+	}
 	.fchip .x:hover {
 		background: var(--hover);
 		color: var(--fg);

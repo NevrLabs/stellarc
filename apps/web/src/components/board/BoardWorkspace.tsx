@@ -13,7 +13,6 @@ import {
 	FilterPick,
 	FilterRow,
 	NewView,
-	useBegun,
 	useSetShows,
 	ViewMenu,
 } from "@/components/board/BoardFilter";
@@ -158,9 +157,9 @@ function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 const ROWS = 30;
 /** Drawing a ticket costs about a millisecond, so a long list is drawn as far as
  * somebody has looked. Returns how much that is, and what keeps the place of the
- * rest, which are about `height` high, with a button for who doesn't scroll.
- * `keep` is drawn in any case. */
-function useDrawn(count: number, height: number, keep = -1) {
+ * rest, which are about `height` high, with a button for who doesn't scroll. It
+ * is named after the list, `of`. `keep` is drawn in any case. */
+function useDrawn(count: number, height: number, of: ReactNode, keep = -1) {
 	const [limit, setLimit] = useState(ROWS);
 	const end = useRef<HTMLDivElement>(null);
 	const drawn = Math.min(count, Math.max(limit, keep + 1));
@@ -192,6 +191,7 @@ function useDrawn(count: number, height: number, keep = -1) {
 				}}
 			>
 				Show {Math.min(ROWS, count - drawn)} more
+				<span className="sr-only"> in {of}</span>
 			</Button>
 		</div>
 	);
@@ -212,7 +212,7 @@ export function ListGroup({
 }) {
 	const entities = useEntities();
 	const [folded, setFolded] = useKept(`${useTabId()}/folded/${id}`, false);
-	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 40);
+	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 40, head);
 	return (
 		<div>
 			<div className="lgroup-h">
@@ -287,11 +287,13 @@ const ARROWS: Record<string, [column: number, row: number]> = {
 
 /** The cards of a column. `keep` has the focus, or had it last. */
 function Cards({
+	name,
 	cards,
 	keep,
 	before,
 	children,
 }: {
+	name: string;
 	cards: Ticket[];
 	keep?: string;
 	/** What is above a card, also above the first that is not drawn yet. */
@@ -301,6 +303,7 @@ function Cards({
 	const [drawn, rest] = useDrawn(
 		cards.length,
 		100,
+		name,
 		cards.findIndex((t) => t.key === keep),
 	);
 	return (
@@ -460,6 +463,7 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 							</button>
 						</div>
 						<Cards
+							name={s.label}
 							cards={cs}
 							keep={moved}
 							before={(t) => line && others[over.index] === t && line}
@@ -601,7 +605,7 @@ function BoardTimeline({ tickets, statuses }: ViewProps) {
 	const rows = dated.filter(
 		(t) => dayIdx(t.due) >= 0 && dayIdx(t.start) < days,
 	);
-	const [drawn, rest] = useDrawn(rows.length, 40);
+	const [drawn, rest] = useDrawn(rows.length, 40, "the timeline");
 
 	const monthLabel = (i: number) =>
 		day(i).getDate() === 1
@@ -927,11 +931,16 @@ export function BoardWorkspace({
 
 	const mine = current?.id === "mine";
 	const own: Shows = saved ?? (mine ? MINE : PLAIN);
-	const show = useSetShows(own);
+	/** The view that is being saved. Until then, nothing else is set on it. */
+	const [saving, setSaving] = useState<string>();
+	const locked = saving === bview;
+	const setShows = useSetShows(own);
+	const show: typeof setShows = async (to) => {
+		if (!locked) await setShows(to);
+	};
 	const filter = setFilter ?? own.filter;
 	const display = setDisplay ?? own.display;
-	const set = { filter: setFilter, display: setDisplay };
-	const begun = useBegun(saved, set);
+	const changed = Boolean(setFilter || setDisplay);
 	const filtered = Object.keys(filter).length > 0;
 
 	const now = {
@@ -1009,6 +1018,8 @@ export function BoardWorkspace({
 					action={
 						<Button
 							variant="outline"
+							disabled={locked}
+							focusableWhenDisabled
 							onClick={() =>
 								show({ filter: {}, display: { order: display.order } })
 							}
@@ -1142,6 +1153,7 @@ export function BoardWorkspace({
 								boardId={boardId}
 								tickets={all}
 								filter={filter}
+								locked={locked}
 								onPick={(filter) => show({ filter })}
 							/>
 							<DisplayPick
@@ -1154,26 +1166,28 @@ export function BoardWorkspace({
 											? "groups"
 											: undefined
 								}
+								locked={locked}
 								onPick={(display) => show({ display })}
 							/>
 						</>
 					)}
 				</div>
 			</div>
-			{current &&
-				!archived &&
-				(filtered || (saved && (setFilter || setDisplay))) && (
-					<FilterRow
-						boardId={boardId}
-						tickets={all}
-						key={saved?.id}
-						filter={filter}
-						saved={saved}
-						set={set}
-						begun={begun}
-						onPick={show}
-					/>
-				)}
+			{current && !archived && (filtered || (saved && changed)) && (
+				<FilterRow
+					boardId={boardId}
+					tickets={all}
+					key={saved?.id}
+					filter={filter}
+					saved={saved}
+					changed={changed}
+					locked={locked}
+					onLock={(on) =>
+						setSaving((now) => (on ? bview : now === bview ? undefined : now))
+					}
+					onPick={show}
+				/>
+			)}
 			{keeping && (
 				<NewView
 					boardId={boardId}

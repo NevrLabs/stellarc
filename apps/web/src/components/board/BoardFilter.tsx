@@ -1,16 +1,11 @@
 import { useRouter } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
-import {
-	type ComponentProps,
-	type ReactNode,
-	useEffect,
-	useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { Prio, Sti } from "@/components/board/BoardWorkspace";
 import { Confirm } from "@/components/board/TicketBody";
 import { FormDialog } from "@/components/board/TicketPicks";
 import { Avatar, PersonName } from "@/components/objects/Person";
-import { parseUrl, useGo, useTabId } from "@/components/shell/nav";
+import { parseUrl, type Target, useGo } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +39,7 @@ import {
 	sameFilters,
 } from "@/lib/board-filter";
 import { PRIORITY_LABELS } from "@/lib/icons";
-import { useKept } from "@/state/tabs";
+import { MAX_VALUES } from "../../../../../packages/contracts/src/tracker";
 
 /*
  * What a board shows: filters, order, and the views that people save of them.
@@ -52,8 +47,8 @@ import { useKept } from "@/state/tabs";
  */
 
 /** Shows the board that is open in another way. An address says only what is
- * different from the view itself. */
-export function useSetShows(own: Shows) {
+ * different from the view itself, and of which version of it. */
+export function useSetShows(own: Shows & { version?: number }) {
 	const router = useRouter();
 	const go = useGo();
 	return ({ filter, display }: Partial<Shows>) => {
@@ -64,24 +59,10 @@ export function useSetShows(own: Shows) {
 			next.filter = sameFilters(filter, own.filter) ? undefined : filter;
 		if (display)
 			next.display = sameDisplay(display, own.display) ? undefined : display;
-		return go({ ...at, ...next }, { tab: state.tab });
+		const began = at.filter || at.display ? at.from : own.version;
+		const from = next.filter || next.display ? began : undefined;
+		return go({ ...at, ...next, from }, { tab: state.tab });
 	};
-}
-
-const NOTHING: Partial<Shows> = {};
-/** Of the parts of a saved view that are `set` to something else here: what they
- * were when that began. */
-export function useBegun(view: SavedView | undefined, set: Partial<Shows>) {
-	const kept = useKept(`${useTabId()}/begun/${view?.id}`, NOTHING);
-	const [{ filter, display }, keep] = kept;
-	useEffect(() => {
-		if (view && (!filter !== !set.filter || !display !== !set.display))
-			keep({
-				filter: set.filter && (filter ?? view.filter),
-				display: set.display && (display ?? view.display),
-			});
-	});
-	return kept;
 }
 
 const FIELDS = new Map([
@@ -184,19 +165,27 @@ export function FilterPick({
 	boardId,
 	tickets,
 	filter,
+	locked,
 	onPick,
 }: {
 	boardId: string;
 	tickets: Ticket[];
 	filter: Filters;
+	locked: boolean;
 	onPick: (filter: Filters) => void;
 }) {
 	return (
 		<Popover>
 			<Tip label="Filter" side="bottom">
 				<PopoverTrigger
+					disabled={locked}
 					render={
-						<Button variant="ghost" size="sm" aria-label="Filter">
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label="Filter"
+							focusableWhenDisabled
+						>
 							<Ico n="filter" sm />
 							<span className="roomy">Filter</span>
 						</Button>
@@ -224,7 +213,7 @@ function FilterList({
 	tickets,
 	filter,
 	onPick,
-}: ComponentProps<typeof FilterPick>) {
+}: Omit<ComponentProps<typeof FilterPick>, "locked">) {
 	const { options, optionOf } = useOptions(boardId, tickets);
 	const fields = new Set([...options.keys(), ...Object.keys(filter)]);
 	return (
@@ -234,18 +223,23 @@ function FilterList({
 			<CommandList className="max-h-100">
 				{[...fields].map((field) => {
 					const set = Object.hasOwn(filter, field) ? filter[field] : [];
+					const full = set.length >= MAX_VALUES;
 					const all = options.get(field) ?? [];
 					const gone = set
 						.filter((value) => !all.some((o) => o.value === value))
 						.map((value) => optionOf(field, value));
 					return (
-						<CommandGroup key={field} heading={fieldOf(field).label}>
+						<CommandGroup
+							key={field}
+							heading={`${fieldOf(field).label}${full ? `: no more than ${MAX_VALUES}` : ""}`}
+						>
 							{[...all, ...gone].map(({ value, name, icon, shown }) => (
 								<CommandItem
 									key={value}
 									value={`${field}:${value}`}
 									label={name}
 									keywords={[fieldOf(field).label]}
+									disabled={full && !set.includes(value)}
 									data-checked={set.includes(value)}
 									aria-checked={set.includes(value)}
 									onSelect={() => onPick(toggled(filter, field, value))}
@@ -266,6 +260,7 @@ export function DisplayPick({
 	display,
 	ordered,
 	columns,
+	locked,
 	onPick,
 }: {
 	display: Display;
@@ -273,6 +268,7 @@ export function DisplayPick({
 	ordered: boolean;
 	/** What of it can be empty, if anything. */
 	columns?: "columns" | "groups";
+	locked: boolean;
 	onPick: (display: Display) => void;
 }) {
 	const order = display.order ?? "manual";
@@ -281,6 +277,7 @@ export function DisplayPick({
 			variant="quiet"
 			align="end"
 			label="Display"
+			disabled={locked}
 			trigger={
 				<>
 					<Ico n="sliders-horizontal" sm />
@@ -335,8 +332,9 @@ export function FilterRow({
 	tickets,
 	filter,
 	saved,
-	set,
-	begun: [begun, begin],
+	changed,
+	locked,
+	onLock,
 	onPick,
 }: {
 	boardId: string;
@@ -344,46 +342,45 @@ export function FilterRow({
 	filter: Filters;
 	/** The view that is open, if somebody saved it. */
 	saved?: SavedView;
-	/** What is not shown as it was saved. */
-	set: Partial<Shows>;
-	begun: ReturnType<typeof useBegun>;
+	/** It is not shown as it was saved. */
+	changed: boolean;
+	/** It is being saved. */
+	locked: boolean;
+	onLock: (locked: boolean) => void;
 	onPick: (shows: Partial<Shows>) => void;
 }) {
 	const tracker = useTracker();
 	const router = useRouter();
 	const go = useGo();
 	const { optionOf } = useOptions(boardId, tickets);
-	const [saving, setSaving] = useState(false);
 	const save = async (view: SavedView) => {
-		// What went wrong the last time is being done again.
-		say("");
-		setSaving(true);
-		try {
-			await tracker.changeView(view.id, set, begun);
-			// What was changed since goes on from here.
-			begin(set);
+		const { filter, display, from } = parseUrl(router.state.location.href);
+		/** Puts the address right, unless it is another one by now. */
+		const settle = async (next: Partial<Target>) => {
 			const { href, state } = router.state.location;
 			const at = parseUrl(href);
-			const same = {
-				filter: set.filter && sameFilters(at.filter ?? {}, set.filter),
-				display: set.display && sameDisplay(at.display ?? {}, set.display),
-			};
-			if (at.bview === view.id)
-				go(
-					{
-						...at,
-						filter: same.filter ? undefined : at.filter,
-						display: same.display ? undefined : at.display,
-					},
-					{ tab: state.tab, replace: true },
-				);
+			const now = [at.bview, at.filter, at.display, at.from];
+			if (
+				JSON.stringify(now) === JSON.stringify([view.id, filter, display, from])
+			)
+				await go({ ...at, ...next }, { tab: state.tab, replace: true });
+		};
+		// What went wrong the last time is being done again.
+		say("");
+		onLock(true);
+		try {
+			await tracker.changeView(view.id, { filter, display }, from);
+			await settle({ filter: undefined, display: undefined, from: undefined });
 		} catch (error) {
 			// Told now, so the next press is meant.
 			if ((error as Refused).tag === "Changed")
-				begin(tracker.views.get(view.id) ?? NOTHING);
-			tracker.lost(`The view "${view.label}" was not changed`, error);
+				await settle({ from: tracker.views.get(view.id)?.version });
+			tracker.lost(
+				`Your changes were not saved to the view "${view.label}"`,
+				error,
+			);
 		}
-		setSaving(false);
+		onLock(false);
 	};
 	return (
 		<section className="filters" aria-label="Filters">
@@ -410,6 +407,7 @@ export function FilterRow({
 							type="button"
 							className="x"
 							aria-label={`Remove filter: ${label}`}
+							aria-disabled={locked}
 							onClick={() => onPick({ filter: others })}
 						>
 							<Ico n="x" sm />
@@ -426,21 +424,27 @@ export function FilterRow({
 					Clear filters
 				</Button>
 			)}
-			{saved && (set.filter || set.display) && (
+			{saved && changed && (
 				<>
 					<span className="sp" />
 					<span className="faint">Not saved</span>
-					<Button variant="ghost" size="sm" onClick={() => onPick(saved)}>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={locked}
+						focusableWhenDisabled
+						onClick={() => onPick(saved)}
+					>
 						Undo changes
 					</Button>
 					<Button
 						variant="outline"
 						size="sm"
-						disabled={saving}
+						disabled={locked}
 						focusableWhenDisabled
 						onClick={() => save(saved)}
 					>
-						{saving ? "Saving" : "Save to view"}
+						{locked ? "Saving" : "Save to view"}
 					</Button>
 				</>
 			)}

@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { gate, ME, StandIn, someone } from "./stand-in";
+import { changed, gate, ME, StandIn, someone } from "./stand-in";
 
 /*
  * What a board shows: its views, filters, order, and the views that people save.
@@ -84,7 +84,11 @@ const search = (page: Page) => {
 	const { searchParams } = new URL(page.url());
 	const read = (name: string) =>
 		JSON.parse(searchParams.get(name) ?? "null") as unknown;
-	return { filter: read("filter"), display: read("display") };
+	return {
+		filter: read("filter"),
+		display: read("display"),
+		from: read("from"),
+	};
 };
 /** Chooses or takes out values in the Filter list, which stays open. */
 const filterBy = async (page: Page, ...names: string[]) => {
@@ -217,6 +221,7 @@ test("a filter is in the address: a link shows the same, and Back works", async 
 	expect(search(page)).toEqual({
 		filter: { priority: ["high", "urgent"] },
 		display: { order: "priority" },
+		from: null,
 	});
 	const link = page.url();
 	await page.goBack();
@@ -395,7 +400,7 @@ test("a view is saved, and is there after a reload", async ({ page }) => {
 		display: { order: "priority" },
 	});
 	// The view knows it, so the address doesn't say it.
-	expect(search(page)).toEqual({ filter: null, display: null });
+	expect(search(page)).toEqual({ filter: null, display: null, from: null });
 	await page.reload();
 	await expect(tab).toHaveAttribute("aria-selected", "true");
 	await expect(page.getByTestId("list-body")).toBeVisible();
@@ -434,11 +439,11 @@ test("what is changed on a saved view is only yours until it is saved", async ({
 	});
 	await open(page, `${BOARD}&view=${view.id}`);
 	await shown(page, ["ROCK-3", "ROCK-4"]);
-	await expect(page.getByText("Not saved")).toHaveCount(0);
+	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 	await filterBy(page, "Urgent");
 	await page.keyboard.press("Escape");
 	await shown(page, ["ROCK-2", "ROCK-3", "ROCK-4"]);
-	await expect(page.getByText("Not saved")).toBeVisible();
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
 	// What is set here does not go along to the other views.
 	await expect(page.getByTestId("bview-list")).toHaveAttribute(
 		"href",
@@ -456,12 +461,12 @@ test("what is changed on a saved view is only yours until it is saved", async ({
 	// Refused, it stays set and not saved.
 	api.before = ({ method }) => (method === "PATCH" ? 403 : undefined);
 	await page.getByRole("button", { name: "Save to view" }).click();
-	await expect(page.getByText(/"Hot" was not changed/)).toBeVisible();
+	await expect(page.getByText(/not saved to the view "Hot"/)).toBeVisible();
 	await shown(page, ALL);
-	await expect(page.getByText("Not saved")).toBeVisible();
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
 	api.before = () => undefined;
 	await page.getByRole("button", { name: "Save to view" }).click();
-	await expect(page.getByText("Not saved")).toHaveCount(0);
+	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 	await shown(page, ALL);
 	expect(view.filters).toEqual([]);
 	expect(search(page).filter).toBeNull();
@@ -473,99 +478,380 @@ const patches = () =>
 const saveToView = (page: Page) =>
 	page.getByRole("button", { name: "Save to view" }).click();
 
-test("saving sends only what was changed here, so nothing of somebody else's is undone", async ({
-	page,
-}) => {
-	const view = saved({
-		name: "Hot",
-		filters: [{ field: "priority", values: ["high"] }],
-	});
-	const theirs = (values: string[]) =>
-		Object.assign(view, { filters: [{ field: "priority", values }] });
-	await open(page, `${BOARD}&view=${view.id}`);
-	await displayBy(page, "Priority");
-	// This page hasn't heard of it yet.
-	theirs(["urgent"]);
-	await saveToView(page);
-	await expect(page.getByText("Not saved")).toHaveCount(0);
-	expect(patches()).toEqual([{ display: { order: "priority" } }]);
-	await shown(page, ["ROCK-2"]);
-	// Heard of, another part is still no reason to ask.
-	await displayBy(page, "Due date");
-	theirs(["low"]);
-	await focusWindow(page);
-	await shown(page, ["ROCK-1"]);
-	await saveToView(page);
-	await expect(page.getByText("Not saved")).toHaveCount(0);
-	expect(patches()[1]).toEqual({ display: { order: "due" } });
+const values = (...values: string[]) => [{ field: "priority", values }];
+/** The saved view that most of these tests are about, with a filter. */
+const hot = () => saved({ name: "Hot", filters: values("high") });
+/** Told after the first press, when the view is not as it was. */
+const WARNING =
+	'Your changes were not saved to the view "Hot". It was changed meanwhile. Save again to use your changes, or undo them to see it as it is now.';
+const warned = async (page: Page) => {
+	await expect(page.getByTestId("notice")).toHaveText(WARNING);
+	await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "Save to view" }),
+	).toBeEnabled();
+};
+const isSaved = async (page: Page) => {
+	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 	await expect(page.getByTestId("notice")).toHaveCount(0);
-	expect(view.filters).toEqual([{ field: "priority", values: ["low"] }]);
-});
-
-test("what somebody else changed meanwhile is replaced only by a second press", async ({
-	page,
-}) => {
-	const view = saved({
-		name: "Hot",
-		filters: [{ field: "priority", values: ["high"] }],
-	});
-	const mine = [{ field: "priority", values: ["high", "low"] }];
-	const theirs = [{ field: "priority", values: ["urgent"] }];
-	await open(page, `${BOARD}&view=${view.id}`);
+	expect(search(page)).toEqual({ filter: null, display: null, from: null });
+};
+/** Adds "Low" to the filter of the view. */
+const addLow = async (page: Page) => {
 	await filterBy(page, "Low");
 	await page.keyboard.press("Escape");
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
-	view.filters = theirs as never;
-	await refreshed(page);
-	// Looking at something else in between does not make it forgotten.
-	await page.getByTestId("bview-list").click();
-	await page.goBack();
+};
+
+test("saving sends only what was changed here, so nothing of somebody else's is undone", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	// This page hasn't heard of it yet.
+	changed(view, { filters: values("urgent") });
 	await saveToView(page);
-	const notice = page.getByTestId("notice");
-	await expect(notice).toContainText(
-		'The view "Hot" was not changed. Somebody else changed its filters meanwhile.',
+	await isSaved(page);
+	expect(patches()).toEqual([{ display: { order: "priority" } }]);
+	await shown(page, ["ROCK-2"]);
+	// Heard of, it asks, and sends no filters either.
+	await displayBy(page, "Due date");
+	changed(view, { filters: values("low") });
+	await focusWindow(page);
+	await shown(page, ["ROCK-1"]);
+	await saveToView(page);
+	await warned(page);
+	await saveToView(page);
+	await isSaved(page);
+	expect(patches().slice(1)).toEqual([{ display: { order: "due" } }]);
+	expect(view.filters).toEqual(values("low"));
+});
+
+for (const [what, between] of [
+	["nothing else", async () => {}],
+	[
+		"Back and Forward",
+		async (page: Page) => {
+			await page.goBack();
+			await shown(page, ["ROCK-2"]);
+			await page.goForward();
+		},
+	],
+	["a reload", async (page: Page) => page.reload()],
+	[
+		"the side panel",
+		async (page: Page) => {
+			await card(page, "ROCK-3").click();
+			await expect(page.getByTestId("peek")).toBeVisible();
+		},
+	],
+	[
+		"another view",
+		async (page: Page) => {
+			await page.getByTestId("bview-list").click();
+			await shown(page, ALL);
+			await page.goBack();
+		},
+	],
+] as const)
+	test(`what somebody else changed meanwhile is replaced only by a second press, after ${what}`, async ({
+		page,
+	}) => {
+		const view = hot();
+		await open(page, `${BOARD}&view=${view.id}`);
+		await addLow(page);
+		changed(view, { filters: values("urgent") });
+		await refreshed(page);
+		await between(page);
+		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+		await saveToView(page);
+		await warned(page);
+		expect([patches(), view.filters]).toEqual([[], values("urgent")]);
+		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+		// Once more in between, it is another change that nobody was told of.
+		changed(view, { name: "Hot", filters: values("medium") });
+		await refreshed(page);
+		await saveToView(page);
+		await warned(page);
+		expect(patches()).toEqual([]);
+		await saveToView(page);
+		await isSaved(page);
+		expect(view.filters).toEqual(values("high", "low"));
+	});
+
+test("what is changed after somebody else's change is still asked about", async ({
+	page,
+}) => {
+	for (let n = 0; n < 60; n++)
+		api.ticket("acme", board, "rock-status-1", {
+			title: `More ${n}`,
+			priority: "high",
+		});
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Newest first");
+	changed(view, { display: { order: "due" } });
+	await refreshed(page);
+	// The first change began before that, and this is one more.
+	await displayBy(page, "Priority");
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	const list = page.locator(".work > .vp");
+	await list.evaluate((e) => e.scrollTo(0, 900));
+	await page.waitForTimeout(300);
+	await saveToView(page);
+	await warned(page);
+	expect([patches(), view.display]).toEqual([[], { order: "due" }]);
+	// Being told moves nothing.
+	await page.waitForTimeout(300);
+	expect(await list.evaluate((e) => e.scrollTop)).toBe(900);
+});
+
+test("a tab of the desktop app keeps what a change began from", async ({
+	page,
+}) => {
+	await page.addInitScript(() =>
+		Object.assign(window, {
+			isTauri: true,
+			__TAURI_INTERNALS__: {
+				metadata: { currentWindow: { label: "main" } },
+				invoke: async () => {},
+			},
+		}),
 	);
-	expect([patches(), view.filters]).toEqual([[], theirs]);
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	await page.getByTestId("newtab").click();
+	await expect(page.getByTestId("tab")).toHaveCount(2);
+	changed(view, { filters: values("urgent") });
+	await refreshed(page);
+	await page.getByTestId("tab").first().click();
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 	await saveToView(page);
-	await expect(page.getByText("Not saved")).toHaveCount(0);
-	await expect(notice).toHaveCount(0);
-	expect(view.filters).toEqual(mine);
+	await warned(page);
+	expect(patches()).toEqual([]);
+});
 
-	// To take theirs instead.
-	await filterBy(page, "Urgent");
-	await page.keyboard.press("Escape");
-	view.filters = theirs as never;
+test("a change can be undone to see what somebody else saved", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	changed(view, { filters: values("urgent") });
 	await refreshed(page);
 	await page.getByRole("button", { name: "Undo changes" }).click();
 	await shown(page, ["ROCK-2"]);
-	expect(patches()).toHaveLength(1);
+	expect(search(page)).toEqual({ filter: null, display: null, from: null });
+	// From here on, it is this version that is changed.
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.filters).toEqual(values("urgent", "low"));
 });
 
-test("one's own saves are no change by somebody else", async ({ page }) => {
-	const view = saved({ name: "Hot", filters: [] });
+test("a link with a change says which version it was made from", async ({
+	page,
+}) => {
+	const view = hot();
 	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	const link = page.url();
+	expect(search(page).from).toBe(Date.parse(view.updatedAt));
+	// The second change is made from the same one.
+	await displayBy(page, "Priority");
+	expect(search(page).from).toBe(Date.parse(view.updatedAt));
+	changed(view, { filters: values("urgent") });
+	// Opened after that, by anybody. Without a version, or with nonsense, too.
+	for (const url of [
+		link,
+		link.replace(/&from=\d+/, ""),
+		link.replace(/&from=\d+/, "&from=soon"),
+	]) {
+		await open(page, url);
+		await saveToView(page);
+		await warned(page);
+	}
+	expect(patches()).toEqual([]);
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.filters).toEqual(values("high", "low"));
+});
+
+test("one's own saves are no change by somebody else, but for an old address", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	await saveToView(page);
+	await isSaved(page);
+	await displayBy(page, "Priority");
+	await saveToView(page);
+	await isSaved(page);
+	expect(patches()).toHaveLength(2);
+	// Made from the view before both.
+	await open(
+		page,
+		`${having({ priority: ["urgent"] }, undefined, view.id)}&from=${Date.parse("2026-12-01T08:00:00.000Z")}`,
+	);
+	await saveToView(page);
+	await warned(page);
+	expect(patches()).toHaveLength(2);
+});
+
+test("while a view is being saved nothing of it can be changed, and the focus stays", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
 	const first = gate();
 	api.before = async ({ method }) => {
 		if (method === "PATCH") await first.opened;
 		return undefined;
 	};
-	await filterBy(page, "High");
-	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Save to view" }).focus();
+	await page.keyboard.press("Enter");
+	const saving = page.getByRole("button", { name: "Saving" });
+	await expect(saving).toBeFocused();
+	await page.keyboard.press("Enter");
+	for (const name of [
+		"Filter",
+		"Display",
+		"Remove filter: Priority",
+		"Undo changes",
+	]) {
+		const button = page.getByRole("button", { name, exact: true });
+		await expect(button).toBeDisabled();
+		// It can still have the focus, and does nothing.
+		await button.focus();
+		await expect(button).toBeFocused();
+		await page.keyboard.press("Enter");
+		await button.click({ force: true });
+	}
+	await expect(page.getByRole("option")).toHaveCount(0);
+	await expect(page.getByRole("menuitem")).toHaveCount(0);
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	first.open();
+	await isSaved(page);
+	expect(patches()).toHaveLength(1);
+	expect(view.filters).toEqual(values("high", "low"));
+	await displayBy(page, "Priority");
 	await saveToView(page);
+	await isSaved(page);
+	expect(view.display).toEqual({ order: "priority" });
+});
+
+test("no ticket fits, and the view is being saved: showing all has to wait", async ({
+	page,
+}) => {
+	const view = saved({
+		name: "Hot",
+		filters: [{ field: "status", values: ["gone"] }],
+	});
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	const first = gate();
+	api.before = async ({ method }) => {
+		if (method === "PATCH") await first.opened;
+		return undefined;
+	};
+	await saveToView(page);
+	const show = page.getByRole("button", { name: "Show all tickets" });
+	await expect(show).toBeDisabled();
+	await show.click({ force: true });
+	first.open();
+	await isSaved(page);
+	await show.click();
+	await expect.poll(async () => (await all(page)).length).toBe(6);
+});
+
+test("going back while a view is being saved leaves the address alone", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
 	await filterBy(page, "Low");
 	await page.keyboard.press("Escape");
-	first.open();
-	await expect.poll(() => patches().length).toBe(1);
-	// The newer change was not saved with it, and is still here.
-	await expect(page.getByText("Not saved")).toBeVisible();
-	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
+	const first = gate();
+	api.before = async ({ method }) => {
+		if (method === "PATCH") await first.opened;
+		return undefined;
+	};
 	await saveToView(page);
-	await expect(page.getByText("Not saved")).toHaveCount(0);
-	expect(view.filters).toEqual([
-		{ field: "priority", values: ["high", "low"] },
-	]);
-	await expect(page.getByTestId("notice")).toHaveCount(0);
+	await page.goBack();
+	await expect.poll(() => search(page).filter).toBeNull();
+	const before = search(page);
+	expect(before.display).toEqual({ order: "priority" });
+	first.open();
+	await expect.poll(() => view.filters).toEqual(values("high", "low"));
+	await refreshed(page);
+	expect(search(page)).toEqual(before);
+	// It was made from the version before.
+	await saveToView(page);
+	await warned(page);
+});
+
+for (const [what, status] of [
+	["refused", 403],
+	["not answered", 0],
+] as const)
+	test(`a save that is ${what} can be tried again`, async ({ page }) => {
+		const view = hot();
+		await open(page, `${BOARD}&view=${view.id}`);
+		await addLow(page);
+		api.before = ({ method }) => (method === "PATCH" ? status : undefined);
+		await saveToView(page);
+		await expect(page.getByTestId("notice")).toContainText(
+			/^Your changes were (perhaps )?not saved to the view "Hot"\./,
+		);
+		await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+		for (const name of ["Filter", "Display", "Undo changes", "Save to view"])
+			await expect(
+				page.getByRole("button", { name, exact: true }),
+			).toBeEnabled();
+		api.before = () => undefined;
+		await saveToView(page);
+		await isSaved(page);
+		expect(view.filters).toEqual(values("high", "low"));
+	});
+
+test("a filter takes no more values than can be kept, and says so", async ({
+	page,
+}) => {
+	for (let n = 1; n <= 51; n++)
+		api.orgs.acme.labels.push({
+			id: `label-${n}`,
+			name: `Label ${n}.`,
+			color: null,
+			createdBy: ME.id,
+			createdAt: "2026-12-01T08:00:00.000Z",
+		});
+	const some = Array.from({ length: 49 }, (_, n) => `label-${n + 1}`);
+	await open(page, having({ label: some }));
+	const option = (name: string) =>
+		page.getByRole("option", { name, exact: true });
+	await filterBy(page, "Hull");
+	await shown(page, ["ROCK-1"]);
+	await expect(page.getByText("Label: no more than 50")).toBeVisible();
+	await expect(option("Fuel")).toBeDisabled();
+	await option("Fuel").click({ force: true });
+	await shown(page, ["ROCK-1"]);
+	expect((search(page).filter as { label: string[] }).label).toHaveLength(50);
+	// Another field has room, and one can always be taken out.
+	await option("High").click();
+	await shown(page, []);
+	await option("High").click();
+	await option("Label 1.").click();
+	await expect(page.getByText("no more than 50")).toHaveCount(0);
+	await option("Fuel").click();
+	await shown(page, ["ROCK-1", "ROCK-4"]);
 });
 
 test("a broken filter in the address is none, and takes nothing away", async ({
@@ -587,7 +873,7 @@ test("a broken filter in the address is none, and takes nothing away", async ({
 	]) {
 		await open(page, having(filter, { order: "mood" }, view.id));
 		await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
-		await expect(page.getByText("Not saved")).toHaveCount(0);
+		await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 	}
 	await open(page, having({}, undefined, view.id));
 	await expect(chips(page)).toHaveCount(0);
@@ -681,7 +967,9 @@ test("more of a long list can be asked for with the keyboard", async ({
 		await open(page, `${BOARD}&view=${view}`);
 		const all = page.locator(rows);
 		const before = await all.count();
-		await page.getByRole("button", { name: "Show 20 more" }).focus();
+		await page
+			.getByRole("button", { name: "Show 20 more in In review" })
+			.focus();
 		await page.keyboard.press("Enter");
 		await expect(all).toHaveCount(before + 20);
 		await expect(page.getByRole("button", { name: /^Show \d/ })).toHaveCount(0);
@@ -752,7 +1040,7 @@ test("a saved view outlives a deleted status, and can be cleaned up", async ({
 			{ field: "assignee", values: ["@none"] },
 		]);
 
-	await expect(page.getByText("Not saved")).toHaveCount(0);
+	await expect(page.getByText("Not saved", { exact: true })).toHaveCount(0);
 
 	// With nothing but what is gone, it shows nothing rather than everything.
 	view.filters = [{ field: "status", values: ["rock-status-gone"] }] as never;
