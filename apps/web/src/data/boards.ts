@@ -28,6 +28,7 @@ import {
 	type SourceState,
 	source,
 	type Tell,
+	UNSURE,
 } from "@/data/server";
 import type {
 	Comment,
@@ -198,27 +199,27 @@ export interface TicketText {
 export type Draft = TicketText & {
 	/** As it was when the form opened, or when a warning told what is there. */
 	from: TicketText;
-	/** What was sent when the answer was lost: the server may have it or not. */
-	sent?: Partial<TicketText>;
+	/** The parts that were sent without an answer, and with which version. The
+	 * server may have them, and as long as it has that version they may arrive. */
+	unsure?: Partial<Record<keyof TicketText, number>>;
 };
 /** A text as the server has it, and which version that is. */
 type Written = Partial<TicketText> & { version?: number };
-/** What of the text differs from `from`, or from what may be there since. A space
- * at the end is no change. */
-export function edited({ title, body, from, sent = {} }: Draft) {
-	const changed: Partial<TicketText> = {};
-	if (title.trim() !== from.title.trim() || sent.title !== undefined)
-		changed.title = title.trim();
-	if (body !== from.body || sent.body !== undefined) changed.body = body;
-	return changed;
-}
+/** For comparing. A space at the end of a title is no change. */
+const plain = ({ title, body }: TicketText): TicketText => ({
+	title: title.trim(),
+	body,
+});
+/** Only these parts. */
+const only = <T extends object>(all: T, parts: (keyof T)[]) =>
+	Object.fromEntries(parts.map((part) => [part, all[part]])) as Partial<T>;
 const PARTS = { title: "title", body: "description" } as const;
 /** It was changed meanwhile, and nobody knows whether that is about the text. */
 class Uncompared extends Refused {
 	constructor(unsure = false) {
 		super(
 			"Changed",
-			`${unsure ? "It is not known whether this was saved" : "Not saved yet"}, because it could not be compared with what is there now. Save again.`,
+			`${unsure ? "Perhaps not saved" : "Not saved yet"}, because it could not be compared with what is there now. Save again.`,
 		);
 	}
 }
@@ -322,7 +323,8 @@ export function openTracker(author: Author, sample = false) {
 	/** Saves what differs from `from`, the text as it was when its form opened.
 	 * It is compared with what is `there` when its turn comes. If the server has
 	 * another version by then, that is read `again` and compared in the same way:
-	 * somebody may have written, or only moved the ticket.
+	 * somebody may have written, or only moved the ticket. A refusal may carry the
+	 * `draft` to go on with.
 	 * ponytail: the names of boards and views are sent without a version, so a
 	 * change that came after the last refresh is replaced unseen. */
 	const rewrite = (
@@ -337,48 +339,64 @@ export function openTracker(author: Author, sample = false) {
 		again?: () => Promise<Written>,
 	) =>
 		inTurn(author, async (tell) => {
-			const { from, sent } = draft;
-			const changed = edited(draft);
-			const parts = Object.keys(changed) as (keyof TicketText)[];
+			const { from, unsure = {} } = draft;
+			const [mine, was] = [plain(draft), plain(from)];
+			const parts = (["title", "body"] as const).filter(
+				(part) => mine[part] !== was[part] || unsure[part] !== undefined,
+			);
 			if (!parts.length) return;
+			let left = parts;
 			// After a lost answer this page may be wrong about what is there.
-			let known = sent ? undefined : there();
+			let known = draft.unsure ? undefined : there();
 			for (let tries = 3; tries; tries--) {
-				if (!known && again) {
-					const row = await again().catch((error: Refused) => {
+				const read = !known && again;
+				if (read)
+					known = await read().catch((error: Refused) => {
 						// Without a tag it is not about the server.
 						throw ["", "Forbidden", "NotFound"].includes(error.tag)
 							? error
-							: new Uncompared(Boolean(sent));
+							: new Uncompared(Boolean(draft.unsure));
 					});
-					// Saved already. Not if it is another text than the one whose answer
-					// was lost: that may still arrive, and only a new version stops it.
-					if (
-						parts.every(
-							(part) =>
-								row[part] === changed[part] &&
-								(sent?.[part] ?? row[part]) === row[part],
-						)
-					)
-						return;
-					known = row;
-				}
 				const row: Written = known ?? from;
 				const { title = "", body = "", version = Number.NaN } = row;
 				const now = { title, body };
-				const clash = parts.filter(
-					(part) =>
-						![from[part], changed[part], sent?.[part]].includes(now[part]),
+				const is = plain(now);
+				// What is there already is saved, unless an older text may still arrive:
+				// only a newer version stops that, so it is sent again.
+				if (read)
+					left = parts.filter(
+						(part) => mine[part] !== is[part] || unsure[part] === version,
+					);
+				if (!left.length) return;
+				const clash = left.filter(
+					(part) => is[part] !== was[part] && is[part] !== mine[part],
 				);
-				if (clash.length) throw new Clash(now, clash, name);
+				if (clash.length) {
+					const still = parts.filter(
+						(part) => unsure[part] !== undefined && !clash.includes(part),
+					);
+					const next: Draft = {
+						...now,
+						...only(draft, parts),
+						from: { ...now, ...only(from, still) },
+						unsure: still.length ? only(unsure, still) : undefined,
+					};
+					throw Object.assign(new Clash(now, clash, name), { draft: next });
+				}
 				try {
-					return await send(tell, changed, new Date(version));
+					return await send(tell, only(mine, left), new Date(version));
 				} catch (error) {
-					if ((error as Refused).tag !== "Changed") throw error;
+					const { tag } = error as Refused;
+					if (UNSURE.includes(tag)) {
+						const sent = Object.fromEntries(left.map((p) => [p, version]));
+						const next: Draft = { ...draft, unsure: { ...unsure, ...sent } };
+						throw Object.assign(error as Refused, { draft: next });
+					}
+					if (tag !== "Changed") throw error;
 					known = undefined;
 				}
 			}
-			throw new Uncompared();
+			throw new Uncompared(Boolean(draft.unsure));
 		});
 
 	const openComments = (ticket: string) => {

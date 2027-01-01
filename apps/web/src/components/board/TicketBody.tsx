@@ -1,5 +1,5 @@
 import { useStore } from "@tanstack/react-store";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AssigneePick } from "@/components/board/AssigneePick";
 import {
 	DateInput,
@@ -26,15 +26,9 @@ import { Ico } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { Textarea } from "@/components/ui/textarea";
-import {
-	Clash,
-	type Draft,
-	edited,
-	type Tracker,
-	useTracker,
-} from "@/data/boards";
+import { type Draft, type Tracker, useTracker } from "@/data/boards";
 import { useBoardTickets, useComments, useMe } from "@/data/queries";
-import { type Refused, say, UNSURE } from "@/data/server";
+import { Refused, say, UNSURE } from "@/data/server";
 import type { Comment, Ticket } from "@/fixtures/data";
 import { ago } from "@/lib/format";
 import { keptStore, useKept } from "@/state/tabs";
@@ -94,24 +88,36 @@ const LOCKED = {
 function useDraft<T>(id: string, failed: string) {
 	const key = `${useTabId()}/draft/${useTracker().org}/${id}`;
 	const [draft, setDraft] = useKept<T | undefined>(key, undefined);
-	const saving = useKept(`${key}/saving`, IDLE);
-	/** Changes the draft as it is by then, if it is still there. */
-	const revise = (to: (now: T) => T | undefined) =>
-		keptStore.setState((kept) => {
-			const now = kept[key] as T | undefined;
-			return now === undefined ? kept : { ...kept, [key]: to(now) };
-		});
+	const [saving, setSaving] = useKept(`${key}/saving`, IDLE);
+	/** This save. By the time of its answer somebody else may be signed in, who
+	 * writes in the same place. Then the answer changes nothing here. */
+	const own = useRef(IDLE);
+	const isOwn = () => keptStore.state[`${key}/saving`] === own.current;
+	const save = useSave(
+		[
+			saving,
+			(next) => {
+				if (!next.busy && !isOwn()) return;
+				own.current = next;
+				setSaving(next);
+			},
+		],
+		failed,
+	);
 	return {
 		draft,
 		setDraft,
-		revise,
-		...useSave(saving, failed),
+		...save,
 		cancel() {
 			setDraft(undefined);
-			saving[1](IDLE);
+			setSaving(IDLE);
 		},
-		/** The server took this draft. What was typed since then stays. */
-		taken: (sent: T) => revise((now) => (now === sent ? undefined : now)),
+		/** The draft that was sent got its answer, and this is what is left of it.
+		 * What was typed since then stays. */
+		answered(sent: T, next?: T) {
+			if (isOwn() && keptStore.state[key] === sent)
+				keptStore.setState((kept) => ({ ...kept, [key]: next }));
+		},
 	};
 }
 
@@ -122,20 +128,24 @@ function useRewrite(
 	failed: string,
 	send: (draft: Draft) => Promise<unknown>,
 ) {
-	const { revise, taken, save, ...form } = useDraft<Draft>(id, failed);
+	const { answered, save, ...form } = useDraft<Draft>(id, failed);
 	const { draft } = form;
 	const submit = async () => {
 		if (!draft) return;
 		try {
 			await send(draft);
-			taken(draft);
+			answered(draft);
 		} catch (error) {
-			const mine = edited(draft);
-			if (error instanceof Clash)
-				revise(() => ({ ...error.now, ...mine, from: error.now }));
-			else if (UNSURE.includes((error as Refused).tag))
-				revise(() => ({ ...draft, sent: mine }));
-			throw error;
+			const {
+				tag,
+				message,
+				draft: next,
+			} = error as Refused & { draft?: Draft };
+			if (next) answered(draft, next);
+			// An earlier save may have arrived, whatever was wrong with this one.
+			throw draft.unsure && !UNSURE.includes(tag)
+				? new Refused("Unavailable", message)
+				: error;
 		}
 	};
 	return { ...form, submit: () => save(submit) };
@@ -488,7 +498,7 @@ function Comments({ t }: { t: Ticket }) {
 	useEffect(() => comments.follow(), [comments]);
 	const { loaded, failed } = useStore(comments.state);
 	const all = useComments(comments);
-	const { draft, setDraft, busy, error, save, taken } = useDraft<string>(
+	const { draft, setDraft, busy, error, save, answered } = useDraft<string>(
 		`${t.id}/comment`,
 		"The comment was not saved",
 	);
@@ -513,7 +523,7 @@ function Comments({ t }: { t: Ticket }) {
 						onSave={(body) =>
 							save(async () => {
 								await comments.add(body);
-								taken(body);
+								answered(body);
 							})
 						}
 					/>

@@ -2612,12 +2612,17 @@ for (const what of ["title", "description", "comment"] as const) {
 			return { ...all, before };
 		};
 
-		test(`a ${what} that is typed back after a lost answer (${then}) is saved like that`, async ({
+		test(`a ${what} that is typed back after a lost answer (${then}) is saved after a warning`, async ({
 			page,
 		}) => {
-			const { row, field, box, save, before } = await lose(page);
+			const { row, field, form, box, save, before } = await lose(page);
 			if (read) await refresh(page);
 			await box.fill(before);
+			await save.click();
+			// Nobody can know whose that is.
+			await expect(form.getByRole("alert")).toContainText('It is now "Mine".');
+			await expect(box).toHaveValue(before);
+			expect(row[field]).toBe("Mine");
 			await save.click();
 			await expect(box).toHaveCount(0);
 			expect(row[field]).toBe(before);
@@ -2691,19 +2696,273 @@ test("a lost answer that can't be looked up is still one that nobody knows", asy
 	api.after = ({ method }) => (method === "PATCH" ? 0 : undefined);
 	api.before = ({ method }) => (method === "GET" ? 0 : undefined);
 	for (const why of [
-		"The server gave no clear answer",
-		"could not be compared",
+		"The server gave no clear answer, so it is not known whether this was saved.",
+		"Perhaps not saved, because it could not be compared",
 	]) {
 		await save.click();
 		const alert = form.getByRole("alert");
 		await expect(alert).toContainText(why);
-		await expect(alert).toContainText(
-			/it is not known whether this was saved/i,
-		);
 		await expect(box).toHaveValue("Mine");
 	}
 	expect([texts(), row.title]).toEqual([1, "Mine"]);
 });
+
+/** Holds the first text that is sent. This page gives up on it after 20 seconds,
+ * and it reaches the server when the gate opens. */
+const delayed = () => {
+	const late = gate();
+	const landed = gate();
+	let first = true;
+	api.before = async ({ method }) => {
+		if (method !== "PATCH" || !first) return undefined;
+		first = false;
+		await late.opened;
+		setTimeout(landed.open, 200);
+		return undefined;
+	};
+	return {
+		async arrives() {
+			late.open();
+			await landed.opened;
+		},
+	};
+};
+const UNKNOWN = { timeout: 25_000 };
+const edit = (page: Page) =>
+	page
+		.getByTestId("ticket")
+		.getByRole("button", { name: "Edit", exact: true })
+		.click();
+
+for (const saving of [false, true])
+	test(`an answer for who was here before changes nothing in a text of who is here now${saving ? ", while it is saved" : ""}`, async ({
+		page,
+	}) => {
+		const { row, form, box, save } = await editing(page, "title");
+		await box.fill("Ann's");
+		const [hers, his] = [gate(), gate()];
+		api.before = async ({ method, body }) => {
+			if (method === "PATCH")
+				await (body.title === "Ann's" ? hers : his).opened;
+			return undefined;
+		};
+		api.after = ({ body }) => (body.title === "Ann's" ? 0 : undefined);
+		await save.click();
+		await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+		api.me = BEN;
+		await focusWindow(page);
+		await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+		await edit(page);
+		await box.fill("Ben's");
+		if (saving) await save.click();
+		hers.open();
+		await expect.poll(() => row.title).toBe("Ann's");
+		await page.waitForTimeout(500);
+		await expect(box).toHaveValue("Ben's");
+		await expect(page.getByTestId("ticket").getByRole("alert")).toHaveCount(0);
+		await expect(page.getByTestId("notice")).toHaveCount(0);
+		if (saving)
+			await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+		else await save.click();
+		his.open();
+		// It is another text than the one he began with.
+		await expect(form.getByRole("alert")).toContainText('It is now "Ann\'s".');
+		await expect(box).toHaveValue("Ben's");
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(row.title).toBe("Ben's");
+	});
+
+test("a comment of who was here before doesn't take the same one of who is here now", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const box = page.getByRole("textbox", { name: "Add comment" });
+	const held = gate();
+	api.before = async ({ method }) => {
+		if (method === "POST") await held.opened;
+		return undefined;
+	};
+	await box.fill("Yes");
+	await page.getByRole("button", { name: "Add comment" }).click();
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(box).toHaveValue("");
+	await box.fill("Yes");
+	held.open();
+	await expect.poll(() => api.orgs.acme.comments.length).toBe(1);
+	await page.waitForTimeout(500);
+	await expect(box).toHaveValue("Yes");
+});
+
+test("a save that arrives after two lost answers doesn't undo what was typed back", async ({
+	page,
+}) => {
+	test.setTimeout(60_000);
+	const { row, form, box, save } = await editing(page, "title");
+	const before = await box.inputValue();
+	const { updatedAt } = row;
+	const first = delayed();
+	await box.fill("Mine");
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText(
+		"it is not known",
+		UNKNOWN,
+	);
+	// The second one never gets there.
+	const { before: held } = api;
+	api.before = ({ method }) => (method === "PATCH" ? 0 : undefined);
+	await box.fill(before);
+	await save.click();
+	await expect.poll(texts).toBe(2);
+	await expect(form.getByRole("alert")).toContainText("it is not known");
+	api.before = held;
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect(texts()).toBe(3);
+	const { updatedAt: then } = row;
+	expect(then).not.toBe(updatedAt);
+	await first.arrives();
+	expect([row.title, row.updatedAt]).toEqual([before, then]);
+});
+
+test("a title that may still arrive is remembered when the description is warned about", async ({
+	page,
+}) => {
+	test.setTimeout(60_000);
+	const { row, form, box, save } = await editing(page, "title");
+	const body = page.getByLabel("Description");
+	const before = await box.inputValue();
+	// This page knows of that, so the title is sent with its version.
+	await form.getByRole("button", { name: "Cancel" }).click();
+	changed(row, {});
+	await refresh(page);
+	await edit(page);
+	const first = delayed();
+	await box.fill("Mine");
+	// Somebody else was quicker with the description, so it is sent twice.
+	const { before: held } = api;
+	let refusals = 0;
+	api.before = (asked) =>
+		asked.method === "PATCH" && !refusals++ ? undefined : held(asked);
+	changed(row, { description: "Theirs" });
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText(
+		"it is not known",
+		UNKNOWN,
+	);
+	await box.fill(before);
+	await body.fill("Mine, too");
+	await save.click();
+	const alert = form.getByRole("alert");
+	await expect(alert).toContainText("The description was changed meanwhile.");
+	await expect(alert).not.toContainText("The title");
+	await first.arrives();
+	expect(row.title).toBe("Mine");
+	await save.click();
+	await expect(alert).toContainText(
+		'The title was changed meanwhile. It is now "Mine".',
+	);
+	expect([row.title, row.description]).toEqual(["Mine", "Theirs"]);
+	await expect(box).toHaveValue(before);
+	await expect(body).toHaveValue("Mine, too");
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect([row.title, row.description]).toEqual([before, "Mine, too"]);
+});
+
+for (const also of [false, true])
+	test(`my text that never arrived, and that somebody else saved${also ? " with another description" : ""}, is not replaced unasked`, async ({
+		page,
+	}) => {
+		const { row, form, box, save } = await editing(page, "title");
+		const body = page.getByLabel("Description");
+		const alert = form.getByRole("alert");
+		await box.fill("The same");
+		api.before = ({ method }) => (method === "PATCH" ? 0 : undefined);
+		await save.click();
+		await expect(alert).toContainText("it is not known");
+		api.before = () => undefined;
+		changed(row, {
+			title: "The same",
+			...(also && { description: "Theirs" }),
+		});
+		if (also) {
+			await body.fill("Mine");
+			await save.click();
+			await expect(alert).toContainText("The description was changed");
+			await expect(alert).not.toContainText("The title");
+		}
+		await box.fill("Another");
+		await save.click();
+		await expect(alert).toContainText('It is now "The same".');
+		await expect(box).toHaveValue("Another");
+		expect(row.title).toBe("The same");
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(row.title).toBe("Another");
+		if (also) expect(row.description).toBe("Mine");
+	});
+
+test("a space at the end of a title is no change, whoever wrote it", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "title");
+	changed(row, { title: `${row.title} ` });
+	await box.fill("Mine");
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect(row.title).toBe("Mine");
+	// What is there is shown as it is, and what I typed stays as I typed it.
+	await page.waitForTimeout(300);
+	await edit(page);
+	await box.fill(" Mine, too ");
+	changed(row, { title: " Theirs " });
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText('It is now " Theirs ".');
+	await expect(box).toHaveValue(" Mine, too ");
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect(row.title).toBe("Mine, too");
+});
+
+test("only the description is sent when only that was changed", async ({
+	page,
+}) => {
+	const { row, box, save } = await editing(page, "description");
+	const { updatedAt } = row;
+	await box.fill("Mine");
+	await save.click();
+	await expect(box).toHaveCount(0);
+	expect(writes().map((a) => a.body)).toEqual([
+		{ description: "Mine", ifVersion: updatedAt },
+	]);
+});
+
+for (const status of [500, 403])
+	test(`a save that perhaps arrived is told like that when its form is gone (${status})`, async ({
+		page,
+	}) => {
+		const { form, box, save } = await editing(page, "title");
+		await box.fill("Mine");
+		api.after = ({ method }) => (method === "PATCH" ? 0 : undefined);
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText("it is not known");
+		const held = gate();
+		api.before = async ({ method, path }) => {
+			if (method !== "GET" || !/^tickets\/[^/]+$/.test(path)) return undefined;
+			await held.opened;
+			return status;
+		};
+		await save.click();
+		await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+		await page.getByRole("button", { name: "Close preview" }).click();
+		held.open();
+		await expect(page.getByTestId("notice")).toContainText(
+			`The ticket was perhaps not changed. ${status === 500 ? "Perhaps not saved, because it could not be compared" : "You don't have permission"}`,
+		);
+	});
 
 test("a description that somebody wrote while my title was saved is not replaced unseen", async ({
 	page,
@@ -2718,8 +2977,11 @@ test("a description that somebody wrote while my title was saved is not replaced
 		return undefined;
 	};
 	await save.click();
+	const before = await body.inputValue();
 	await body.focus();
 	await page.keyboard.type("Typed meanwhile");
+	await expect(body).toHaveValue(before);
+	await expect(body).toBeDisabled();
 	sent.open();
 	await expect(form.getByRole("alert")).toContainText('It is now "Theirs".');
 	await expect(box).toHaveValue("Mine");
@@ -2822,6 +3084,24 @@ test("a title by me and a description by somebody else both stay, read or not", 
 	await expect(box).toHaveCount(0);
 	expect([row.title, row.description]).toEqual(["Mine", "Theirs"]);
 	await expect(page.getByTestId("ticket")).toContainText("Theirs");
+});
+
+test("a text that perhaps arrived is told like that after a few tries", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "title");
+	await box.fill("Mine");
+	api.before = ({ method }) => (method === "PATCH" ? 0 : undefined);
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText("it is not known");
+	api.before = ({ method }) => {
+		if (method === "PATCH") changed(row);
+		return undefined;
+	};
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText("Perhaps not saved");
+	expect(texts()).toBe(4);
+	await expect(box).toHaveValue("Mine");
 });
 
 test("a ticket that changes all the time is tried a few times, and the text stays", async ({
