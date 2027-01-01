@@ -28,7 +28,6 @@ import {
 	type SourceState,
 	source,
 	type Tell,
-	UNSURE,
 } from "@/data/server";
 import type {
 	Comment,
@@ -195,23 +194,31 @@ export interface TicketText {
 	title: string;
 	body: string;
 }
+/** A text in a form. */
+export type Draft = TicketText & {
+	/** As it was when the form opened, or when a warning told what is there. */
+	from: TicketText;
+	/** What was sent when the answer was lost: the server may have it or not. */
+	sent?: Partial<TicketText>;
+};
 /** A text as the server has it, and which version that is. */
 type Written = Partial<TicketText> & { version?: number };
-/** What of the text differs from `from`. A space at the end is no change. */
-export function edited(draft: TicketText, from: TicketText) {
+/** What of the text differs from `from`, or from what may be there since. A space
+ * at the end is no change. */
+export function edited({ title, body, from, sent = {} }: Draft) {
 	const changed: Partial<TicketText> = {};
-	if (draft.title.trim() !== from.title.trim())
-		changed.title = draft.title.trim();
-	if (draft.body !== from.body) changed.body = draft.body;
+	if (title.trim() !== from.title.trim() || sent.title !== undefined)
+		changed.title = title.trim();
+	if (body !== from.body || sent.body !== undefined) changed.body = body;
 	return changed;
 }
 const PARTS = { title: "title", body: "description" } as const;
 /** It was changed meanwhile, and nobody knows whether that is about the text. */
 class Uncompared extends Refused {
-	constructor() {
+	constructor(unsure = false) {
 		super(
 			"Changed",
-			"Not saved yet, because it could not be compared with what is there now. Save again.",
+			`${unsure ? "It is not known whether this was saved" : "Not saved yet"}, because it could not be compared with what is there now. Save again.`,
 		);
 	}
 }
@@ -320,8 +327,7 @@ export function openTracker(author: Author, sample = false) {
 	 * change that came after the last refresh is replaced unseen. */
 	const rewrite = (
 		there: () => Written | undefined,
-		draft: TicketText,
-		from: TicketText,
+		draft: Draft,
 		send: (
 			tell: Tell,
 			changed: Partial<TicketText>,
@@ -331,26 +337,42 @@ export function openTracker(author: Author, sample = false) {
 		again?: () => Promise<Written>,
 	) =>
 		inTurn(author, async (tell) => {
-			const changed = edited(draft, from);
-			if (!Object.keys(changed).length) return changed;
-			let known = there();
+			const { from, sent } = draft;
+			const changed = edited(draft);
+			const parts = Object.keys(changed) as (keyof TicketText)[];
+			if (!parts.length) return;
+			// After a lost answer this page may be wrong about what is there.
+			let known = sent ? undefined : there();
 			for (let tries = 3; tries; tries--) {
-				known ??= await again?.().catch((error: Refused) => {
-					throw UNSURE.includes(error.tag) ? new Uncompared() : error;
-				});
+				if (!known && again) {
+					const row = await again().catch((error: Refused) => {
+						// Without a tag it is not about the server.
+						throw ["", "Forbidden", "NotFound"].includes(error.tag)
+							? error
+							: new Uncompared(Boolean(sent));
+					});
+					// Saved already. Not if it is another text than the one whose answer
+					// was lost: that may still arrive, and only a new version stops it.
+					if (
+						parts.every(
+							(part) =>
+								row[part] === changed[part] &&
+								(sent?.[part] ?? row[part]) === row[part],
+						)
+					)
+						return;
+					known = row;
+				}
 				const row: Written = known ?? from;
 				const { title = "", body = "", version = Number.NaN } = row;
 				const now = { title, body };
-				const clash = (["title", "body"] as const).filter(
+				const clash = parts.filter(
 					(part) =>
-						changed[part] !== undefined &&
-						now[part] !== from[part] &&
-						now[part] !== changed[part],
+						![from[part], changed[part], sent?.[part]].includes(now[part]),
 				);
 				if (clash.length) throw new Clash(now, clash, name);
 				try {
-					await send(tell, changed, new Date(version));
-					return changed;
+					return await send(tell, changed, new Date(version));
 				} catch (error) {
 					if ((error as Refused).tag !== "Changed") throw error;
 					known = undefined;
@@ -385,11 +407,10 @@ export function openTracker(author: Author, sample = false) {
 					comments.put([toComment(comment)]);
 				}),
 			gone: (id: string) => !comments.rows.has(id),
-			edit: (id: string, draft: TicketText, from: TicketText) =>
+			edit: (id: string, draft: Draft) =>
 				rewrite(
 					() => comments.rows.get(id),
 					draft,
-					from,
 					async (tell, _, ifVersion) => {
 						const { comment } = await tell((c) =>
 							c.comments.update({
@@ -485,8 +506,7 @@ export function openTracker(author: Author, sample = false) {
 		renameBoard: (board: string, name: string, from: string) =>
 			rewrite(
 				() => ({ title: boards.rows.get(board)?.label ?? from }),
-				{ title: name, body: "" },
-				{ title: from, body: "" },
+				{ title: name, body: "", from: { title: from, body: "" } },
 				async (tell) => {
 					const answer = await tell((c) =>
 						c.boards.update({ params: { org, board }, payload: { name } }),
@@ -520,11 +540,10 @@ export function openTracker(author: Author, sample = false) {
 		/** Whether the server has it no more, as far as this person may know. */
 		gone: (key: string) =>
 			!tickets.rows.has(key) && state.state.failed !== "denied",
-		rewriteTicket: ({ key, id }: Ticket, draft: TicketText, from: TicketText) =>
+		rewriteTicket: ({ key, id }: Ticket, draft: Draft) =>
 			rewrite(
 				() => tickets.rows.get(key),
 				draft,
-				from,
 				async (tell, changed, ifVersion) =>
 					ticketAnswer(
 						await tell((c) =>
@@ -680,8 +699,7 @@ export function openTracker(author: Author, sample = false) {
 		renameView: (id: string, name: string, from: string) =>
 			rewrite(
 				() => ({ title: views.rows.get(id)?.label ?? from }),
-				{ title: name, body: "" },
-				{ title: from, body: "" },
+				{ title: name, body: "", from: { title: from, body: "" } },
 				async (tell) => {
 					const { view } = await tell((c) =>
 						c.views.update({ params: { org, view: id }, payload: { name } }),

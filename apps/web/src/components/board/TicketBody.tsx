@@ -28,13 +28,13 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { Textarea } from "@/components/ui/textarea";
 import {
 	Clash,
+	type Draft,
 	edited,
-	type TicketText,
 	type Tracker,
 	useTracker,
 } from "@/data/boards";
 import { useBoardTickets, useComments, useMe } from "@/data/queries";
-import { say } from "@/data/server";
+import { type Refused, say, UNSURE } from "@/data/server";
 import type { Comment, Ticket } from "@/fixtures/data";
 import { ago } from "@/lib/format";
 import { keptStore, useKept } from "@/state/tabs";
@@ -81,6 +81,14 @@ export function Confirm({
 	);
 }
 
+/** For a field while its text is saved. Disabled by itself, it would lose the
+ * focus. */
+const LOCKED = {
+	readOnly: true,
+	"aria-disabled": true,
+	className: "opacity-50",
+};
+
 /** Text being changed. It is kept outside the page until the server took it, so
  * neither a refusal nor a closed drawer loses it. */
 function useDraft<T>(id: string, failed: string) {
@@ -103,34 +111,30 @@ function useDraft<T>(id: string, failed: string) {
 			saving[1](IDLE);
 		},
 		/** The server took this draft. What was typed since then stays. */
-		taken: (sent: T, since: (now: T) => T = (now) => now) =>
-			revise((now) => (now === sent ? undefined : since(now))),
+		taken: (sent: T) => revise((now) => (now === sent ? undefined : now)),
 	};
 }
 
-/** With the text as it was when Edit was pressed. */
-type Rewritten = TicketText & { from: TicketText };
-/** A draft that changes a text which is there already. */
+/** A draft that changes a text which is there already. While it is saved nothing
+ * can be typed in it (LOCKED), so the answer is about what it shows. */
 function useRewrite(
 	id: string,
 	failed: string,
-	send: (text: TicketText, from: TicketText) => Promise<Partial<TicketText>>,
+	send: (draft: Draft) => Promise<unknown>,
 ) {
-	const { revise, taken, save, ...form } = useDraft<Rewritten>(id, failed);
+	const { revise, taken, save, ...form } = useDraft<Draft>(id, failed);
 	const { draft } = form;
 	const submit = async () => {
 		if (!draft) return;
-		const { from } = draft;
 		try {
-			const changed = await send(draft, from);
-			taken(draft, (now) => ({ ...now, from: { ...from, ...changed } }));
+			await send(draft);
+			taken(draft);
 		} catch (error) {
+			const mine = edited(draft);
 			if (error instanceof Clash)
-				revise((typed) => ({
-					...error.now,
-					...edited(typed, from),
-					from: error.now,
-				}));
+				revise(() => ({ ...error.now, ...mine, from: error.now }));
+			else if (UNSURE.includes((error as Refused).tag))
+				revise(() => ({ ...draft, sent: mine }));
 			throw error;
 		}
 	};
@@ -158,7 +162,7 @@ function TicketTextForm({ t }: { t: Ticket }) {
 	const { draft, setDraft, busy, error, cancel, submit } = useRewrite(
 		`${t.id}/text`,
 		"The ticket was not changed",
-		(text, from) => tracker.rewriteTicket(t, text, from),
+		(draft) => tracker.rewriteTicket(t, draft),
 	);
 	const saved = tracker.savedText(t);
 	if (!draft) {
@@ -200,6 +204,7 @@ function TicketTextForm({ t }: { t: Ticket }) {
 					pattern=".*\S.*"
 					autoComplete="off"
 					autoFocus
+					{...(busy && LOCKED)}
 					value={draft.title}
 					onChange={(e) => setDraft({ ...draft, title: e.target.value })}
 				/>
@@ -210,6 +215,7 @@ function TicketTextForm({ t }: { t: Ticket }) {
 					id="edit-body"
 					maxLength={50_000}
 					rows={6}
+					{...(busy && LOCKED)}
 					value={draft.body}
 					onChange={(e) => setDraft({ ...draft, body: e.target.value })}
 				/>
@@ -346,6 +352,7 @@ function CommentForm({
 	draft,
 	action,
 	busy,
+	locked,
 	error,
 	onChange,
 	onSave,
@@ -354,6 +361,8 @@ function CommentForm({
 	draft: string;
 	action: string;
 	busy: boolean;
+	/** Nothing can be typed while it is saved. */
+	locked?: boolean;
 	error: string;
 	onChange: (text: string) => void;
 	onSave: (text: string) => void;
@@ -371,6 +380,7 @@ function CommentForm({
 				aria-label={action}
 				placeholder="Write a comment"
 				maxLength={50_000}
+				{...(busy && locked && LOCKED)}
 				value={draft}
 				onChange={(e) => onChange(e.target.value)}
 			/>
@@ -404,7 +414,7 @@ function CommentItem({
 	const { draft, setDraft, busy, error, cancel, submit } = useRewrite(
 		c.id,
 		"The comment was not changed",
-		(text, from) => comments.edit(c.id, text, from),
+		(draft) => comments.edit(c.id, draft),
 	);
 	useGone(comments, c.id, "The comment", draft !== undefined);
 	const saved = { title: "", body: c.body };
@@ -451,6 +461,7 @@ function CommentItem({
 						draft={draft.body}
 						action="Save comment"
 						busy={busy}
+						locked
 						error={error}
 						onChange={(body) => setDraft({ ...draft, body })}
 						onCancel={cancel}
