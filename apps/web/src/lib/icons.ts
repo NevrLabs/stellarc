@@ -167,8 +167,9 @@ export const ICONS: Record<string, LucideIcon> = {
 	type: Type,
 };
 
-/** How a status is drawn, by its name: icon and class. Any other name is drawn
- * as a plain dot; nothing but the drawing depends on this. */
+/** How a status is drawn, by its name: icon and class. A finished one is drawn
+ * as "done", whatever its name, and any other name as a plain dot; nothing but
+ * the drawing depends on this. */
 export const STATUS_LOOKS = new Map([
 	["backlog", ["circle-dashed", "backlog"]],
 	["to do", ["circle-dashed", "todo"]],

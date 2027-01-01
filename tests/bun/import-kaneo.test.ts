@@ -354,7 +354,11 @@ test("what has a place here comes across, and the rest is counted and named", as
 		position: 1,
 		import_source: "a1-progress",
 		created_at: "2026-01-01T01:00:00+00:00",
+		finished: false,
 	});
+	expect(one("status", "a1-done").finished).toBe(true);
+	expect(one("status", "a1:planned").finished).toBe(false);
+	expect(lineTo(report, "column").noHome).not.toHaveProperty("is_final");
 	expect(one("milestone", "a-m1")).toEqual({
 		id: "a-m1",
 		org_id: "org-a",
@@ -626,6 +630,151 @@ test("what has a place here comes across, and the rest is counted and named", as
 	expect(printed(report)).toContain("Organization Acme (acme, ka), here org-a");
 	for (const text of [printed(report), JSON.stringify([report, rows])])
 		expect(text).not.toContain(SECRET);
+}, 60_000);
+
+test("a status is finished if Kaneo says so, whatever it is called", async () => {
+	const { source, target, run } = await databases();
+	await source`UPDATE "column" SET name = 'Shipped' WHERE id = 'a1-done'`;
+	await source`UPDATE "column" SET is_final = false WHERE id = 'a2-done'`;
+	// Without a column, Kaneo goes by the status itself.
+	await source`DELETE FROM "column" WHERE id = 'a3-done'`;
+	for (const [id, status] of [
+		["a1-10", "canceled"],
+		["a1-11", "duplicate"],
+		["a1-13", "triage"],
+		["a3-1", "done"],
+	])
+		await source`UPDATE task SET status = ${status}, column_id = NULL WHERE id = ${id}`;
+	const report = await run();
+	const finished = await target`SELECT board_id || ' ' || name AS at FROM status
+		WHERE finished AND org_id = 'org-a' ORDER BY at`;
+	expect(finished.map(({ at }) => at)).toEqual([
+		"a1 Canceled",
+		"a1 Duplicate",
+		"a1 Shipped",
+		"a3 Done",
+		"a4 Done",
+	]);
+	expect(printed(report)).toContain(
+		"    2 finished, as in Kaneo: ENG Shipped, NIL Done\n",
+	);
+	expect(lineTo(report, "task.status").notes).toEqual({
+		"finished, as in Kaneo": ["ENG Canceled", "ENG Duplicate", "OLD Done"],
+	});
+
+	// Somebody changes their mind there, and imports again.
+	await source`UPDATE "column" SET is_final = NOT is_final WHERE id IN ('a1-done', 'a1-progress')`;
+	await run();
+	expect([
+		...(await target`SELECT name FROM status
+			WHERE finished AND board_id = 'a1' ORDER BY name`),
+	]).toEqual([
+		{ name: "Canceled" },
+		{ name: "Duplicate" },
+		{ name: "In Progress" },
+	]);
+}, 60_000);
+
+test("the rows of Kaneo's data tables are counted, and must be readable", async () => {
+	const { n, source, target, run } = await databases();
+	// As a later Kaneo keeps them.
+	await source.unsafe(`CREATE SCHEMA kaneo_tables;
+		CREATE TABLE kaneo_tables.t_one (id text); INSERT INTO kaneo_tables.t_one VALUES ('1'), ('2');
+		CREATE TABLE kaneo_tables."l_odd ""one" (id text);
+		CREATE ROLE counter LOGIN;
+		GRANT SELECT ON ALL TABLES IN SCHEMA public TO counter;
+		GRANT SELECT ON kaneo_tables.t_one TO counter`);
+	const report = await run();
+	const reason = "of the data tables: later (phase 2)";
+	expect(
+		report.tables.filter(({ table: name }) => name.startsWith("kaneo_tables.")),
+	).toEqual([
+		{ table: 'kaneo_tables.l_odd "one', rows: 0, reason },
+		{ table: "kaneo_tables.t_one", rows: 2, reason },
+	]);
+	expect(printed(report)).toMatch(/ {2}kaneo_tables\.t_one +2 {2}of the data/);
+
+	const before = await dump(target);
+	const counter = postgres({
+		host: socket,
+		username: "counter",
+		database: `kaneo_${n}`,
+		max: 1,
+	});
+	open.push(counter);
+	const refused = (names: string) =>
+		expect(importKaneo({ source: counter, target, map: MAP })).rejects.toThrow(
+			`Kaneo's ${names} cannot be read`,
+		);
+	await refused('kaneo_tables.l_odd "one, kaneo_tables.t_one');
+	await source`GRANT USAGE ON SCHEMA kaneo_tables TO counter`;
+	await refused('kaneo_tables.l_odd "one');
+	expect(await dump(target)).toEqual(before);
+}, 60_000);
+
+test("a table that is only counted must be readable too", async () => {
+	const { n, source, target, run } = await databases();
+	await run();
+	const before = await dump(target);
+	expect(before.ticket.length).toBeGreaterThan(0);
+	await source.unsafe(`CREATE ROLE most LOGIN;
+		GRANT SELECT ON ALL TABLES IN SCHEMA public TO most;
+		REVOKE SELECT ON integration FROM most`);
+	const most = postgres({
+		host: socket,
+		username: "most",
+		database: `kaneo_${n}`,
+		max: 1,
+	});
+	open.push(most);
+	const refused = (names: string) =>
+		expect(importKaneo({ source: most, target, map: MAP })).rejects.toThrow(
+			`Kaneo's ${names} cannot be read`,
+		);
+	await refused("integration");
+	// Some of its columns, or another right than to read it, is not enough.
+	await source.unsafe(`GRANT SELECT (id) ON integration TO most;
+		REVOKE SELECT ON time_entry FROM most; GRANT INSERT ON time_entry TO most`);
+	await refused("integration, time_entry");
+	await source`GRANT SELECT ON integration, time_entry TO most`;
+
+	// Nor is it if rows are hidden from the login: they would be gone here.
+	await source.unsafe(`ALTER TABLE activity ENABLE ROW LEVEL SECURITY;
+		CREATE POLICY quiet ON activity USING (type <> 'comment')`);
+	await refused("activity");
+	await expect(
+		importKaneo({ source: most, target, map: MAP, dryRun: true }),
+	).rejects.toThrow("Kaneo's activity cannot be read");
+	expect(await dump(target)).toEqual(before);
+
+	await source`ALTER TABLE activity DISABLE ROW LEVEL SECURITY`;
+	const report = await importKaneo({ source: most, target, map: MAP });
+	expect(report.orgs.map(({ error }) => error)).toEqual([undefined, undefined]);
+}, 60_000);
+
+test("every table is counted once, by its schema", async () => {
+	const { source, run } = await databases();
+	await source.unsafe(`CREATE SCHEMA kaneo_tables;
+		CREATE TABLE kaneo_tables.integration (id text);
+		CREATE TABLE kaneo_tables.task (id text); INSERT INTO kaneo_tables.task VALUES ('1'), ('2');
+		CREATE TABLE kaneo_tables.parts (id text) PARTITION BY LIST (id);
+		CREATE TABLE kaneo_tables.parts_a PARTITION OF kaneo_tables.parts FOR VALUES IN ('a');
+		INSERT INTO kaneo_tables.parts VALUES ('a');
+		CREATE TABLE "constructor" (id text)`);
+	const { tables } = await run({ dryRun: true });
+	const names = tables.map(({ table: name }) => name);
+	expect(new Set(names).size).toBe(names.length);
+	expect(
+		tables
+			.filter(({ table: name }) => /^kaneo_|^integration$|^con/.test(name))
+			.map(({ table: name, rows }) => [name, rows]),
+	).toEqual([
+		["constructor", 0],
+		["integration", 1],
+		["kaneo_tables.integration", 0],
+		["kaneo_tables.parts", 1],
+		["kaneo_tables.task", 2],
+	]);
 }, 60_000);
 
 test("a later run leaves what a first one would", async () => {
@@ -936,6 +1085,11 @@ test("a table that the login may not read is not taken for an empty one", async 
 		reason: "this Kaneo does not have it",
 	});
 	expect((await dump(target)).activity).toHaveLength(before.activity.length);
+	// Without any other it is no Kaneo that this import knows, and one of that name
+	// among the data tables is another.
+	await source.unsafe(`CREATE SCHEMA kaneo_tables;
+		ALTER TABLE task_follower SET SCHEMA kaneo_tables`);
+	await expect(run()).rejects.toThrow("Kaneo's task_follower cannot be read");
 }, 60_000);
 
 test("a run that waits for another reads the later Kaneo", async () => {
@@ -1103,13 +1257,13 @@ test("a dry run tells the same and writes nothing", async () => {
 
 test("Kaneo refuses a write on the connection that the import reads with", async () => {
 	const { n, source, target, run } = await databases();
-	// The import itself asks for the boards, and with that for a write.
+	// The import itself asks for times as text, and with that for a write: this
+	// login finds another to_char before PostgreSQL's own.
 	await source.unsafe(`CREATE TABLE written (at timestamptz);
-		CREATE FUNCTION write() RETURNS boolean LANGUAGE plpgsql VOLATILE AS
-			$$ BEGIN INSERT INTO written VALUES (now()); RETURN true; END $$;
-		ALTER TABLE resource_grant ENABLE ROW LEVEL SECURITY;
-		CREATE POLICY read ON resource_grant USING (write());
+		CREATE FUNCTION public.to_char(at timestamp, form text) RETURNS text LANGUAGE plpgsql VOLATILE AS
+			$$ BEGIN INSERT INTO written VALUES (now()); RETURN pg_catalog.to_char(at, form); END $$;
 		CREATE ROLE reader LOGIN;
+		ALTER ROLE reader SET search_path = public, pg_catalog;
 		GRANT SELECT ON ALL TABLES IN SCHEMA public TO reader;
 		GRANT INSERT ON written TO reader`);
 	const reader = postgres({
@@ -1120,11 +1274,11 @@ test("Kaneo refuses a write on the connection that the import reads with", async
 	});
 	open.push(reader);
 	// The role may write there: only the import's own transaction says no.
-	expect(await reader`SELECT id FROM resource_grant`).toHaveLength(9);
-	expect(await source`SELECT at FROM written`).toHaveLength(9);
+	await reader`SELECT to_char(now()::timestamp, 'YYYY')`;
+	expect(await source`SELECT at FROM written`).toHaveLength(1);
 	const report = await importKaneo({ source: reader, target, map: MAP });
 	expect(report.orgs[0].error).toMatch(/read-only transaction/);
-	expect(await source`SELECT at FROM written`).toHaveLength(9);
+	expect(await source`SELECT at FROM written`).toHaveLength(1);
 	expect((await run()).orgs[0].error).toBeUndefined();
 }, 60_000);
 
@@ -1384,6 +1538,10 @@ test("the command takes its databases from the environment", async () => {
 
 		await target`INSERT INTO event (org, seq, plugin_type, actor, payload, schema_version, txid)
 			VALUES ('org-a', 1, 'tracker:label-created', 'person-1', '{}', 1, 1)`;
+		await target`ALTER TABLE status RENAME finished TO later`;
+		const early = await command(ANSWER, ["--org", "acme"]);
+		expect(early.err).toContain("has not all of Stellarc's tables");
+		await target`ALTER TABLE status RENAME later TO finished`;
 		const late = await command(ANSWER, ["--org", "acme"]);
 		expect(late.code).toBe(1);
 		expect(late.out).toContain("people work in it since");

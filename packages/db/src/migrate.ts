@@ -50,6 +50,10 @@ const MIGRATIONS = [
 		version: "0016_task_messages",
 		file: "../migrations/0016_task_messages.sql",
 	},
+	{
+		version: "0017_finished_statuses",
+		file: "../migrations/0017_finished_statuses.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */

@@ -69,10 +69,8 @@ function Who({ t }: { t: Ticket }) {
 /** A status by its id. */
 export function Sti({ s: id }: { s: string }) {
 	const status = useTicketNames().statuses.get(id);
-	const [icon, look] = STATUS_LOOKS.get(status?.label.toLowerCase() ?? "") ?? [
-		"circle-dot",
-		"other",
-	];
+	const name = status?.finished ? "done" : status?.label.toLowerCase();
+	const [icon, look] = STATUS_LOOKS.get(name ?? "") ?? ["circle-dot", "other"];
 	return (
 		<span
 			className={`sti sti-${look}`}

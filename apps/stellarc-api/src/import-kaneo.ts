@@ -29,7 +29,8 @@ export type Line = {
 	leftOut: number;
 	/** Why rows were left out, and which. */
 	why: Record<string, string[]>;
-	/** What is not as it was in Kaneo in rows that did come across. */
+	/** What is not as it was in Kaneo in rows that did come across, and which
+	 * statuses are finished. */
 	notes: Record<string, string[]>;
 	/** Columns without a place here, and how many rows had something in them. */
 	noHome: Record<string, number>;
@@ -75,7 +76,7 @@ const SOURCES: Record<string, { of: string; columns: string }> = {
 	},
 	column: {
 		of: OF_BOARD,
-		columns: "id board_id name slug position color created_at",
+		columns: "id board_id name slug position color is_final created_at",
 	},
 	milestone: {
 		of: OF_BOARD,
@@ -186,6 +187,9 @@ const LINKS =
 	"ticket_relation ticket_label project_board subscriber grant".split(" ");
 /** The statuses that Kaneo has without a column, in its order. */
 const NO_COLUMN = ["triage", "planned", "canceled", "duplicate"];
+/** Those that close a ticket in Kaneo where no column says whether they do. */
+const CLOSED = ["done", "canceled", "duplicate"];
+const FINISHED = "finished, as in Kaneo";
 
 /** Whoever Kaneo does not name: it never does for a board, a milestone, a label or
  * a relation. No id of Stellarc Auth's has a colon in it. */
@@ -578,6 +582,7 @@ async function importOrg(
 			color: null,
 			// Behind the columns.
 			position: LAST + NO_COLUMN.indexOf(ticket.status),
+			is_final: CLOSED.includes(ticket.status),
 			created_at: allBoards.find((row) => row.id === ticket.board_id)
 				?.created_at,
 		});
@@ -597,6 +602,7 @@ async function importOrg(
 		name: row.name,
 		color: color(line, row),
 		position: row.position,
+		finished: row.is_final,
 	});
 	const columnRows = columns.map(statusRow(columnLine));
 	const extraRows = extras.map((row) => ({
@@ -605,6 +611,14 @@ async function importOrg(
 	}));
 	fitNames(columnLine, [...columnRows, ...extraRows]);
 	countUp([...columnRows, ...extraRows], "board_id");
+	for (const [line, rows] of [
+		[columnLine, columnRows],
+		[extraLine, extraRows],
+	] as const)
+		for (const row of rows.filter((one) => one.finished)) {
+			const board = boardRows.find((one) => one.id === row.board_id);
+			note(line, FINISHED, `${board?.ticket_key} ${row.name}`);
+		}
 	const statuses = new Map([
 		...(await bring(to, columnLine, columnRows)),
 		...(await bring(to, extraLine, extraRows)),
@@ -1079,16 +1093,33 @@ export async function importKaneo(input: {
 				standard: row.column_default ?? "NULL",
 			});
 		}
-		// One that this login may not read is not in the catalog, and is not empty.
 		// Kaneo's own release line left the migration of project_board out.
 		const [{ without }] =
 			await from`SELECT to_regclass('project_board') IS NULL AS without`;
-		const unread = Object.keys(SOURCES).filter(
-			(table) => !catalog.has(table) && !(without && table === "project_board"),
-		);
+		// Also those that this login has no right on, which information_schema leaves
+		// out. One whose policies hold for this login may hide rows from it. A later
+		// Kaneo has the rows of its data tables in a schema of their own. The rows of
+		// a partition are counted with its table.
+		const tables = await from`SELECT nspname AS schema, relname AS name,
+				nspname = current_schema() AS main,
+				CASE WHEN nspname = current_schema() THEN '' ELSE nspname || '.' END || relname AS label,
+				has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')
+					AND NOT row_security_active(c.oid) AS readable
+			FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
+			WHERE nspname IN (current_schema(), 'kaneo_tables')
+				AND relkind IN ('r', 'p') AND NOT relispartition
+			ORDER BY main DESC, relname`;
+		const unread = [
+			...Object.keys(SOURCES).filter(
+				(table) =>
+					!tables.some(({ main, name }) => main && name === table) &&
+					!(without && table === "project_board"),
+			),
+			...tables.filter(({ readable }) => !readable).map(({ label }) => label),
+		];
 		if (unread.length)
 			throw new Error(
-				`Kaneo's ${unread.join(", ")} cannot be read: is it Kaneo's database, and may the login read every table?`,
+				`Kaneo's ${unread.join(", ")} cannot be read: is it Kaneo's database, and may the login read every row of every table?`,
 			);
 		if (without)
 			report.tables.push({
@@ -1108,14 +1139,15 @@ export async function importKaneo(input: {
 					? `--org ${input.org} fits two organizations: ${orgs.map((one) => `${one.name} (${one.slug}, ${one.id})`).join(" and ")}`
 					: `Kaneo has no organization ${input.org}`,
 			);
-		for (const table of catalog.keys()) {
-			if (SOURCES[table]) continue;
+		for (const { schema, name, main, label } of tables) {
+			if (main && Object.hasOwn(SOURCES, name)) continue;
 			const [{ rows }] = await from.unsafe(
-				`SELECT count(*)::int AS rows FROM ${quoted(table)}`,
+				`SELECT count(*)::int AS rows FROM ${quoted(schema)}.${quoted(name)}`,
 			);
-			const reason =
-				NOT_IMPORTED.get(table) ?? "this import does not know the table";
-			report.tables.push({ table, rows, reason });
+			const reason = main
+				? (NOT_IMPORTED.get(name) ?? "this import does not know the table")
+				: "of the data tables: later (phase 2)";
+			report.tables.push({ table: label, rows, reason });
 		}
 		for (const { id: ext, name, slug, boards, tickets } of orgs) {
 			const id = map.orgs.get(ext);

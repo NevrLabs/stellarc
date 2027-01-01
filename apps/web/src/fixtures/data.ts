@@ -137,6 +137,8 @@ export interface Status {
 	color?: string;
 	/** Not a column of the board: the Backlog view lists it. */
 	offBoard?: boolean;
+	/** Its tickets are finished, whatever it is called. */
+	finished?: boolean;
 }
 
 export interface Comment {
@@ -662,7 +664,7 @@ export const fixtures = {
 		{ id: "todo", label: "To do", order: 1 },
 		{ id: "progress", label: "In progress", order: 2 },
 		{ id: "review", label: "In review", order: 3 },
-		{ id: "done", label: "Done", order: 4 },
+		{ id: "done", label: "Done", order: 4, finished: true },
 	] as Status[],
 
 	tickets: [

@@ -56,6 +56,7 @@ const status = {
 	color: "#34d399",
 	position: 1,
 	import_source: "kaneo:column_77",
+	finished: true,
 	created_at: TS("2026-11-02T10:01:00Z"),
 };
 
@@ -296,6 +297,7 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0014_ticket_numbers",
 		"0015_kaneo_import",
 		"0016_task_messages",
+		"0017_finished_statuses",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -327,6 +329,30 @@ test("0015 runs on a database that has tickets", async () => {
 			{ id: "t2", archived_at: null },
 		]);
 		expect(await old.sql`SELECT id FROM ticket_relation`).toHaveLength(2);
+	} finally {
+		await old.close();
+	}
+}, 30_000);
+
+test("0017 runs on a database that has statuses, and they are not finished", async () => {
+	const old = await disposablePostgres();
+	try {
+		await runMigration(old.sql);
+		// As 0015 left it.
+		await old.sql.unsafe(`
+			DELETE FROM stellarc_migration WHERE version = '0017_finished_statuses';
+			ALTER TABLE status DROP COLUMN finished;
+			INSERT INTO board (id, org_id, name, created_by, ticket_key) VALUES ('b', 'o', 'B', 'x', 'B');
+			INSERT INTO status (id, org_id, board_id, name) VALUES ('s', 'o', 'b', 'Done')`);
+		await runMigration(old.sql);
+		const read = async () => [
+			...(await old.sql`SELECT name, finished FROM status`),
+		];
+		expect(await read()).toEqual([{ name: "Done", finished: false }]);
+		// A later start leaves what was set since.
+		await old.sql`UPDATE status SET finished = true`;
+		await runMigration(old.sql);
+		expect(await read()).toEqual([{ name: "Done", finished: true }]);
 	} finally {
 		await old.close();
 	}
