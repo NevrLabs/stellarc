@@ -1685,7 +1685,7 @@ test("files come across with their tickets, links lead to them, and what stays i
 				"ENG-1 (a-gone)",
 				"ENG-1 (b-shot)",
 			],
-			"look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code":
+			"look at these: the address of a file that came across is as it was, for it is of another server than --kaneo-url says, or where no link can be, as in code, or in a text that is left whole":
 				[
 					"ENG-1 (a-shot)",
 					"ENG-1 activity a-e1 (a-shot)",
@@ -1719,6 +1719,11 @@ test("files come across with their tickets, links lead to them, and what stays i
 		const [{ bytes }] =
 			await target`SELECT bytes::text FROM file WHERE id = 'a-shot'`;
 		expect(bytes).toBe(hex("another!"));
+
+		// Without the directory none is left of this org, and another keeps its own.
+		await run({ org: "ka" });
+		const owners = await target`SELECT org_id FROM file ORDER BY org_id`;
+		expect(owners.map((row) => row.org_id)).toEqual(["org-b", "org-x"]);
 
 		// Without the directory all of them stay, and the links with them.
 		const without = await run();

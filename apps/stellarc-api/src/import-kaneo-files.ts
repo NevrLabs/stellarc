@@ -99,6 +99,9 @@ const ASSET = "/api/asset/";
 /** A tag that the parser found: what it closes, or what it opens. */
 const TAG = /^<(?:\/([a-z][a-z\d-]*)\s*|([a-z][a-z\d-]*)(?:[\s/][\s\S]*)?)>$/i;
 const ATTRIBUTE = /\s([^\s=>"'/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+/** An address in the label of a reference, `[...]:`. That has 999 signs at most,
+ * and no bracket without a backslash. */
+const IN_LABEL = /\/api\/asset\/(?:\\[\s\S]|[^[\]\\]){0,999}\]:/;
 const block = (inner: string) => `\n${inner}\n`;
 /** What is no text stands between two NULs, which no text can have here. */
 const LINK = "\0>";
@@ -117,6 +120,13 @@ export function relinked(
 	addresses: string[],
 	to: (id: string, ours: boolean) => string | undefined,
 ) {
+	// The parser ends a comment at an empty line, and a number in a label breaks its
+	// reference. Both are rare, so such a text is left for a person, all of it.
+	if (text.includes("<!--") || IN_LABEL.test(text)) {
+		for (const [, id] of text.matchAll(/\/api\/asset\/([\w-]+)/g))
+			to(id, false);
+		return text;
+	}
 	const at: number[] = [];
 	const key = randomUUID().replaceAll("-", "");
 	const copy = text

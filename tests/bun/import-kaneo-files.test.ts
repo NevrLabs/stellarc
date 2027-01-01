@@ -403,6 +403,30 @@ test("an address is changed only where a link can be", () => {
 	]);
 });
 
+test("a text with a comment, or with an address in the label of a reference, stays as it is", () => {
+	const old = "![old screenshot](/api/asset/abc123)";
+	const label = "[See /api/asset/abc123 here]";
+	const [once, twice] = [["abc123 false"], ["abc123 false", "abc123 false"]];
+	cases([
+		same(`<!-- Temporarily disabled\n\n${old}\n\n-->`, ...once),
+		// Also what is around it, and one that is not closed.
+		same(`${old} <!-- x --> ${ABC}`, ...twice),
+		same(`${old}\n\n<!-- x`, ...once),
+		same(`<!-- x --> ${FULL}gone_`, "gone_ false"),
+		same(`${label}\n\n${label}: https://other.example/manual`, ...twice),
+		same(`[x][a\\] ${ABC}\n\\[b]\n\n> [a\\] ${ABC}\n> \\[b]: /x`, ...twice),
+		// No comment, and nothing that is shown.
+		same(`<?x ${ABC} ?>`, ...once),
+		// Any other reference is a link like all.
+		[
+			`[manual][1] ${old}\n\n[1]: ${ABC}\n[2]: /x`,
+			"[manual][1] ![old screenshot](/new/abc123)\n\n[1]: /new/abc123\n[2]: /x",
+			"abc123 true",
+			"abc123 true",
+		],
+	]);
+});
+
 test("an underscore is a part of an id, or it is not", () => {
 	cases([
 		[`_${ABC}_`, "_/new/abc123_", "abc123 true"],
