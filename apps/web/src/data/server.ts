@@ -40,11 +40,16 @@ const READABLE = ["BadRequest", "Conflict", "TooLarge"];
 
 export class Refused extends Error {
 	readonly tag: string;
-	constructor(tag: string, message: string) {
+	/** The same question may be answered in a while. */
+	readonly passing: boolean;
+	constructor(tag: string, message: string, passing = false) {
 		super(message);
 		this.tag = tag;
+		this.passing = passing;
 	}
 }
+/** What a busy server answers, or a proxy that can't reach it. */
+const BUSY = [429, 502, 503, 504];
 const WHY = new Map([
 	...UNSURE.map(
 		(tag) =>
@@ -60,9 +65,15 @@ const WHY = new Map([
 ]);
 const refusal = (error: unknown) => {
 	if (error instanceof Refused) return error;
-	const { _tag: tag = "", message = "" } = (error ?? {}) as {
+	const {
+		_tag: tag = "",
+		message = "",
+		response,
+	} = (error ?? {}) as {
 		_tag?: string;
 		message?: string;
+		/** Of an `HttpClientError`. Without one there was no connection. */
+		response?: { status: number };
 	};
 	return new Refused(
 		tag,
@@ -70,6 +81,7 @@ const refusal = (error: unknown) => {
 			(READABLE.includes(tag) && message
 				? `${message}.`
 				: "The server can't be reached or has a problem."),
+		UNSURE.includes(tag) && (!response || BUSY.includes(response.status)),
 	);
 };
 

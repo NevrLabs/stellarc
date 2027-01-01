@@ -134,8 +134,12 @@ test("somebody deactivated keeps their name, with a mark", async ({ page }) => {
 	);
 });
 
-for (const status of [503, 429])
-	test(`after a ${status} it asks again, a little later`, async ({ page }) => {
+for (const [what, status] of [
+	["a 503", 503],
+	["a 429", 429],
+	["no connection", 0],
+] as const)
+	test(`after ${what} it asks again, a little later`, async ({ page }) => {
 		assign("ben");
 		const at: number[] = [];
 		api.beforeNames = () => {
@@ -177,6 +181,29 @@ test("more than 100 people are asked for one hundred after the other", async ({
 	expect(new Set(api.named.flatMap(({ ids }) => ids)).size).toBe(250);
 	expect(most).toBe(1);
 });
+
+for (const status of [400, 403])
+	test(`a hundred people refused with a ${status} are asked for once, and the next hundred get their names`, async ({
+		page,
+	}) => {
+		const [board] = api.orgs.acme.boards as unknown as [
+			{ id: string; prefix: string },
+		];
+		for (let n = 0; n < 150; n++) {
+			api.people.acme.push(someone(`p${n}`, `Person ${n}`));
+			api.ticket("acme", board, "rock-status-1", {
+				title: `Part ${n}`,
+				assigneeId: `p${n}`,
+			});
+		}
+		api.beforeNames = ({ ids }) => (ids?.includes("p0") ? status : undefined);
+		await open(page);
+		await expect(face(page, "ROCK-153")).toHaveAttribute("title", "Person 149");
+		await expect(face(page, "ROCK-4")).toHaveAttribute("title", "Someone else");
+		// A second try would be within 2.5 seconds.
+		await page.waitForTimeout(3000);
+		expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 50]);
+	});
 
 test("a picture covers the initials once it is there, and tells nobody where it is shown", async ({
 	page,
@@ -288,9 +315,10 @@ test("a ticket is given to anyone in the organization, found by name", async ({
 	const options = list.getByRole("option");
 	// You and nobody first. No agent, and nobody deactivated.
 	await expect(options).toHaveText([
-		/Me\s*Ann Archer/,
-		"Nobody",
-		/Ben Boyd/,
+		/Me\s*Ann Archer$/,
+		// Said as well as drawn.
+		/Nobody\s*Assigned now/,
+		/Ben Boyd$/,
 		/Zoë Quinn/,
 	]);
 	await expect(list.getByRole("combobox")).toBeFocused();
@@ -310,6 +338,8 @@ test("a ticket is given to anyone in the organization, found by name", async ({
 	await expect(options.nth(2)).toContainText("Zoë Quinn");
 	await expect(options.nth(2)).toHaveAttribute("data-checked", "true");
 	await expect(options).toHaveCount(4);
+	const marked = list.getByRole("option", { name: "Assigned now" });
+	await expect(marked).toHaveText([/Zoë Quinn/]);
 	await page.keyboard.type("nobody by that name");
 	await expect(list.getByRole("status")).toHaveText("No matches");
 	await page.keyboard.press("Escape");
@@ -324,6 +354,90 @@ test("a ticket is given to anyone in the organization, found by name", async ({
 	await options.click();
 	await expect(assignee).toContainText("Ann Archer");
 	await expect.poll(() => changed()?.body).toMatchObject({ assigneeId: ME.id });
+	await picker(page);
+	await expect(marked).toHaveText([/Me\s*Ann Archer/]);
+});
+
+test("whoever is deactivated or leaves while the list is open can't be chosen any more", async ({
+	page,
+}) => {
+	const mia = someone("mia", "Mia Moss");
+	api.people.acme.push(mia);
+	assign("mia");
+	await page.clock.install();
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const options = (await picker(page)).getByRole("option");
+	await expect(options).toHaveText([
+		/Me/,
+		/Nobody/,
+		/Mia Moss/,
+		/Ben Boyd/,
+		/Zoë Quinn/,
+	]);
+	mia.active = false;
+	api.people.acme[1].active = false;
+	api.people.acme = api.people.acme.filter(({ id }) => id !== "zoe");
+	// By then names are asked for again.
+	await page.clock.fastForward("06:00");
+	// Who has the ticket stays.
+	await expect(options).toHaveText([
+		/Me/,
+		/Nobody/,
+		/Mia Moss \(deactivated\)/,
+	]);
+});
+
+test("a page of people that comes after the list was closed changes nothing", async ({
+	page,
+}) => {
+	assign("ben");
+	const late = gate();
+	let asked = false;
+	await page.route("**/principals", async (route) => {
+		if (route.request().postDataJSON().ids) return route.fallback();
+		asked = true;
+		await late.opened;
+		await route.fulfill({
+			json: { principals: [someone("ben", "Old Name")], next: null },
+		});
+	});
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	await expect(face(page, "ROCK-1")).toHaveAttribute("title", "Ben Boyd");
+	const list = await picker(page);
+	await expect.poll(() => asked).toBe(true);
+	await page.keyboard.press("Escape");
+	await expect(list).toHaveCount(0);
+	const answer = page.waitForResponse("**/principals");
+	late.open();
+	await (await answer).finished();
+	await page.waitForTimeout(300);
+	await expect(face(page, "ROCK-1")).toHaveAttribute("title", "Ben Boyd");
+});
+
+test("a new title leaves a ticket with who has it, deactivated or gone", async ({
+	page,
+}) => {
+	assign("cy", "gone");
+	for (const [i, key, name] of [
+		[0, "ROCK-1", "Cyrus Gone (deactivated)"],
+		[1, "ROCK-2", "Someone else"],
+	] as const) {
+		await open(page, `${BOARD}&peek=${key}`);
+		const ticket = page.getByTestId("ticket");
+		await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+		await ticket.getByLabel("Title").fill("Another title");
+		await ticket.getByRole("button", { name: "Save" }).click();
+		await expect(ticket.getByRole("heading", { level: 1 })).toHaveText(
+			"Another title",
+		);
+		await expect(
+			ticket.getByRole("button", { name: "Assignee" }),
+		).toContainText(name);
+		expect(api.asked.filter((a) => a.method === "PATCH").at(-1)?.body).toEqual({
+			title: "Another title",
+		});
+		expect(api.orgs.acme.tickets[i].assigneeId).toBe(["cy", "gone"][i]);
+	}
 });
 
 test("somebody deactivated stays where they are assigned, and can't be chosen", async ({
@@ -417,6 +531,26 @@ test("the list of people says when it can't be read, and goes on by itself", asy
 	failing = false;
 	await expect(list.getByRole("option")).toHaveCount(4, { timeout: 12_000 });
 	await expect(list.getByRole("status")).toHaveText("");
+});
+
+test("a page of people that is refused is not asked for again, and the list says so", async ({
+	page,
+}) => {
+	for (let n = 0; n < 200; n++)
+		api.people.acme.push(someone(`p${n}`, `Person ${n}`));
+	api.beforeNames = ({ cursor }) => (cursor ? 400 : undefined);
+	await open(page, `${BOARD}&peek=ROCK-1`);
+	const list = await picker(page);
+	await expect(list.getByRole("option")).toHaveCount(52);
+	await page.keyboard.type("person 199");
+	await expect(list.getByRole("status")).toHaveText(
+		"People can't be loaded right now.",
+	);
+	await page.waitForTimeout(3000);
+	expect(api.named.filter(({ cursor }) => cursor)).toHaveLength(1);
+	// Whoever was read can still be chosen.
+	await list.getByRole("combobox").fill("ben");
+	await expect(list.getByRole("option")).toHaveText([/Ben Boyd/]);
 });
 
 test("a new ticket can be for somebody else", async ({ page }) => {

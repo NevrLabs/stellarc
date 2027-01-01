@@ -1,3 +1,4 @@
+import { useStore } from "@tanstack/react-store";
 import { type ReactNode, useEffect, useState } from "react";
 import { Avatar, PersonName } from "@/components/objects/Person";
 import { Tip } from "@/components/shell/Tip";
@@ -63,17 +64,26 @@ const plain = (text: string) =>
 /** A ticket is for a person, and an agent's id says what it is: `agent:<id>`. */
 const assignable = ({ id, active }: Person) => active && !id.includes(":");
 
-/** Reads people a page at a time, and only until there are `enough`.
+/** For who can't see the check mark. */
+const ASSIGNED = <span className="sr-only">Assigned now</span>;
+
+/** Reads people a page at a time, and only until there are `enough`. Only their
+ * order is kept here: who they are, and whether they can be chosen, may change.
  * ponytail: a name that nobody has is looked for in every page. Let Stellarc Auth
  * search by name once an organization has tens of thousands. */
 function useMembers(enough: (members: Person[]) => boolean) {
 	const { people } = useTracker();
-	const [{ members, next }, setRead] = useState<{
-		members: Person[];
+	const known = useStore(people.known, (all) => all);
+	const [{ ids, next }, setRead] = useState<{
+		ids: string[];
 		next?: string | null;
-	}>({ members: [] });
-	const [failing, setFailing] = useState(false);
-	const reading = next !== null && !enough(members);
+	}>({ ids: [] });
+	const [failing, setFailing] = useState<"for now" | "for good">();
+	const members = ids
+		.map((id) => known.get(id))
+		.filter((one) => one != null)
+		.filter(assignable);
+	const reading = next !== null && failing !== "for good" && !enough(members);
 	useEffect(() => {
 		if (!reading) return;
 		let here = true;
@@ -81,17 +91,18 @@ function useMembers(enough: (members: Person[]) => boolean) {
 			.page(
 				next,
 				() => here,
-				() => setFailing(true),
+				() => setFailing("for now"),
 			)
 			.then((page) => {
-				if (!here || !page) return;
-				setFailing(false);
+				if (!here) return;
+				if (!page) return setFailing("for good");
+				setFailing(undefined);
 				// In order within a page, and the next one below: nothing moves.
 				const more = page.principals
-					.filter(assignable)
-					.sort((a, b) => a.name.localeCompare(b.name));
+					.toSorted((a, b) => a.name.localeCompare(b.name))
+					.map(({ id }) => id);
 				setRead((read) => ({
-					members: [...read.members, ...more],
+					ids: [...read.ids, ...more],
 					next: page.next,
 				}));
 			});
@@ -104,6 +115,7 @@ function useMembers(enough: (members: Person[]) => boolean) {
 
 function Members({ value, onPick }: PickProps) {
 	const me = useMe();
+	const { known } = useTracker().people;
 	const now = usePerson(value);
 	const [query, setQuery] = useState("");
 	const [rows, setRows] = useState(ROWS);
@@ -130,6 +142,7 @@ function Members({ value, onPick }: PickProps) {
 				<Avatar id={me.id} beside />
 				Me
 				<span className="min-w-0 truncate text-faint">{me.name}</span>
+				{value === me.id && ASSIGNED}
 			</CommandItem>,
 		);
 	if (fits("Nobody"))
@@ -143,6 +156,7 @@ function Members({ value, onPick }: PickProps) {
 			>
 				<span className="av empty" />
 				Nobody
+				{value === null && ASSIGNED}
 			</CommandItem>,
 		);
 	// Who has it now, also if they couldn't be picked any more.
@@ -159,10 +173,11 @@ function Members({ value, onPick }: PickProps) {
 				<span className="min-w-0 truncate">
 					<PersonName id={value} />
 				</span>
+				{ASSIGNED}
 			</CommandItem>,
 		);
 	const note = failing
-		? "People can't be loaded right now. Trying again."
+		? `People can't be loaded right now.${failing === "for now" ? " Trying again." : ""}`
 		: reading
 			? query
 				? "Looking for more people"
@@ -192,7 +207,10 @@ function Members({ value, onPick }: PickProps) {
 								key={id}
 								value={`id:${id}`}
 								label={name}
-								onSelect={() => onPick(id)}
+								onSelect={() => {
+									const one = known.state.get(id);
+									if (one && assignable(one)) onPick(id);
+								}}
 							>
 								<Avatar id={id} beside />
 								<span className="min-w-0 truncate">{name}</span>

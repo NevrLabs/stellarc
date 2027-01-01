@@ -3,7 +3,7 @@
  * the server passes them on. A page asks for the ids that it shows.
  */
 import { Store } from "@tanstack/store";
-import { type Author, ask } from "@/data/server";
+import { type Author, ask, type Refused } from "@/data/server";
 import {
 	PAGE,
 	type Principal,
@@ -17,17 +17,19 @@ const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** Asks until there is an answer, while somebody `waits` for it: again after 2
  * seconds, then 4, up to a minute. Never quite so, or everyone whom a busy
- * server sent away would come back at the same moment. */
+ * server sent away would come back at the same moment. It is null if asking
+ * again won't help. */
 async function insist<A>(
 	waits: () => boolean,
 	question: () => Promise<A>,
-	onFailure?: () => void,
-): Promise<A | undefined> {
+	onRetry?: () => void,
+): Promise<A | null | undefined> {
 	for (let wait = 2000; waits(); wait = Math.min(wait * 2, 60_000)) {
 		try {
 			return await question();
-		} catch {
-			onFailure?.();
+		} catch (error) {
+			if (!(error as Refused).passing) return null;
+			onRetry?.();
 			await pause(wait * (0.75 + Math.random() / 2));
 		}
 	}
@@ -76,7 +78,13 @@ export function openPeople(author: Author, sample: boolean) {
 				() =>
 					ask(author, (c) => c.principals.list({ params, payload: { ids } })),
 			);
-			if (answer) learn(ids, answer.principals);
+			// Refused, they stay as they were known, if they were. Like after an
+			// answer, it is a while until they are asked for again.
+			const found =
+				answer === null
+					? ids.flatMap((id) => known.state.get(id) ?? [])
+					: answer?.principals;
+			if (found) learn(ids, found);
 		}
 		asking = false;
 	};
@@ -98,7 +106,7 @@ export function openPeople(author: Author, sample: boolean) {
 		page: (
 			cursor: string | undefined,
 			waits: () => boolean,
-			onFailure: () => void,
+			onRetry: () => void,
 		) =>
 			insist(
 				waits,
@@ -107,10 +115,11 @@ export function openPeople(author: Author, sample: boolean) {
 					const answer = await ask(author, (c) =>
 						c.principals.list({ params, payload: cursor ? { cursor } : {} }),
 					);
-					learn([], answer.principals);
+					// Too late, it may be older than what was learned meanwhile.
+					if (waits()) learn([], answer.principals);
 					return answer;
 				},
-				onFailure,
+				onRetry,
 			),
 	};
 }
