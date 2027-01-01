@@ -225,7 +225,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
 2. **Import**: `import kaneo`, fixture test, idempotency test, negative control.
 3. **API**: `HttpApi` groups for board, status, ticket, label, comment, project, activity; txid on every mutation.
    Built for the first five and for reading files (`packages/contracts/src/tracker.ts`). Orgs and people
-   are Stellarc Auth's ([ADR 0021](0021-browser-sign-in.md)), so there is no org group. Known limit: `tickets:read` and
+   are Stellarc Auth's ([ADR 0021](0021-browser-sign-in.md)), so there is no org group:
+   `principals` only passes on who is in the org, for names. Known limit: `tickets:read` and
    `tickets:write` hold for every board of an org; the `grant` table is not asked yet.
 4. **apps/web scaffold**: TanStack Start (SPA mode) + shadcn base + tokens from the mockup; shell (header, tabs on desktop, rail, sidebar, Recent).
 5. **Collections (phase A)**: query-db-collection per resource; optimistic insert/update/delete; WS invalidation.

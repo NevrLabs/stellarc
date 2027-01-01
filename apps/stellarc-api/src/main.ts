@@ -186,6 +186,7 @@ export const api = Effect.gen(function* () {
 				pg`SELECT 1`,
 				telemetry,
 				memoMap,
+				authz.principals,
 			),
 		),
 		(http) => Effect.promise(() => http.dispose()),
