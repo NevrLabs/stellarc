@@ -22,7 +22,7 @@ import { OwnerChip } from "@/components/objects/ObjectList";
 import { Avatar } from "@/components/objects/Person";
 import { HoverPreview, usePeek } from "@/components/objects/Preview";
 import { Message } from "@/components/shell/Gate";
-import { useOpen } from "@/components/shell/nav";
+import { useOpen, useTabId } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
 import { Menu, MenuItem } from "@/components/ui/menu";
@@ -55,6 +55,7 @@ import {
 	STATUS_LOOKS,
 } from "@/lib/icons";
 import { SAMPLE } from "@/lib/sample";
+import { useKept } from "@/state/tabs";
 
 /* ---------------- shared ticket atoms (mockup class-for-class) ---------------- */
 
@@ -184,22 +185,36 @@ function useDrawn(count: number, height: number, keep = -1) {
 }
 
 export function ListGroup({
+	id,
 	head,
 	cards,
 	onAdd,
 }: {
+	/** Names it among all groups, to remember that it is folded. */
+	id: string;
 	head: React.ReactNode;
 	cards: Ticket[];
 	onAdd: () => void;
 }) {
 	const entities = useEntities();
-	const [drawn, rest] = useDrawn(cards.length, 40);
+	const [folded, setFolded] = useKept(`${useTabId()}/folded/${id}`, false);
+	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 40);
 	return (
 		<div>
 			<div className="lgroup-h">
-				<Ico n="chevron-down" sm />
-				{head}
-				<span className="n">{cards.length}</span>
+				<button
+					type="button"
+					className="fold"
+					aria-expanded={!folded}
+					onClick={(e) => {
+						flushSync(() => setFolded(!folded));
+						// Without its tickets, a long group ends above what is in view.
+						e.currentTarget.scrollIntoView({ block: "nearest" });
+					}}
+				>
+					<Ico n={folded ? "chevron-right" : "chevron-down"} sm />
+					{head} <span className="n">{cards.length}</span>
+				</button>
 				<button
 					type="button"
 					className="ib"
@@ -234,6 +249,7 @@ export function ListGroup({
 /* ---------------- view projections ---------------- */
 
 interface ViewProps {
+	board: string;
 	/** The ones to show, in the order to show them in. */
 	tickets: Ticket[];
 	/** Every one of the board, in its own order. */
@@ -442,7 +458,7 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 	);
 }
 
-function BoardList({ tickets, columns, onAdd }: ViewProps) {
+function BoardList({ board, tickets, columns, onAdd }: ViewProps) {
 	return (
 		<div className="list" data-testid="list-body">
 			<div className="lhead">
@@ -457,6 +473,7 @@ function BoardList({ tickets, columns, onAdd }: ViewProps) {
 			{columns.map((s) => (
 				<ListGroup
 					key={s.id}
+					id={`${board}/${s.id}`}
 					head={
 						<>
 							<Sti s={s.id} />
@@ -473,7 +490,7 @@ function BoardList({ tickets, columns, onAdd }: ViewProps) {
 
 /** What waits to be started, by priority: the statuses that are kept off the
  * board, or else the board's first one. */
-function BoardBacklog({ tickets, statuses, onAdd }: ViewProps) {
+function BoardBacklog({ board, tickets, statuses, onAdd }: ViewProps) {
 	const off = statuses.filter((s) => s.offBoard);
 	const waiting = off.length ? off : statuses.slice(0, 1);
 	const b = tickets.filter((t) => waiting.some((s) => s.id === t.status));
@@ -506,6 +523,7 @@ function BoardBacklog({ tickets, statuses, onAdd }: ViewProps) {
 				return cs.length ? (
 					<ListGroup
 						key={p}
+						id={`${board}/${p}`}
 						head={
 							<>
 								<Prio pri={p} />
@@ -807,12 +825,13 @@ function BoardAgentWork({ tickets }: ViewProps) {
 	);
 }
 
-function BoardMine({ tickets, onAdd }: ViewProps) {
+function BoardMine({ board, tickets, onAdd }: ViewProps) {
 	const { id } = useMe();
 	const mine = tickets.filter((t) => t.who === id);
 	return (
 		<div className="list" data-testid="mine-body">
 			<ListGroup
+				id={`${board}/mine`}
 				head={<span>Assigned to me</span>}
 				cards={mine}
 				onAdd={() => onAdd()}
@@ -868,7 +887,7 @@ export function BoardWorkspace({
 	const me = useMe();
 	const tabs = useRef<HTMLDivElement>(null);
 	const isSaved = Boolean(saved);
-	// In a narrow window some tabs are out of sight, and this one must not be.
+	// Where even the icons don't fit, some are out of sight. Not this one.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: when it is another
 	useEffect(() => {
 		tabs.current
@@ -907,6 +926,7 @@ export function BoardWorkspace({
 	);
 
 	const view: ViewProps = {
+		board: boardId,
 		tickets,
 		all,
 		statuses,
@@ -917,7 +937,7 @@ export function BoardWorkspace({
 	/** What is set stays when somebody looks at it in another way. What is set on
 	 * a saved view belongs to that one. */
 	const tab = (id: string, kept?: boolean) => ({
-		className: `vtab ${id === bview ? "on" : ""}`,
+		className: `vtab ${kept ? "kept" : ""} ${id === bview ? "on" : ""}`,
 		role: "tab",
 		"aria-selected": id === bview,
 		"data-testid": `bview-${id}`,

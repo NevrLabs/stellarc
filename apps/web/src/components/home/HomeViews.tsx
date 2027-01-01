@@ -59,12 +59,14 @@ export function MyTicketsView() {
 			{SAMPLE || mine.length ? (
 				<div className="list" data-testid="my-tickets-view">
 					<ListGroup
+						id="mine"
 						head={<span>Assigned to me</span>}
 						cards={mine}
 						onAdd={() => setAdding(true)}
 					/>
 					{SAMPLE && (
 						<ListGroup
+							id="review"
 							head={
 								<>
 									<Ico n="git-pull-request" sm />

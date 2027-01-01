@@ -2137,6 +2137,28 @@
 		min-width: 0;
 		overflow: auto hidden;
 		scrollbar-width: none;
+		/* A shade at an edge that hides more. The covers scroll along, and lie over
+		 * it at the very beginning and end. */
+		background:
+			linear-gradient(to right, var(--view) 50%, transparent) local 0 / 32px 100%,
+			linear-gradient(to left, var(--view) 50%, transparent) local 100% / 32px
+				100%,
+			linear-gradient(to right, var(--line-strong), transparent) 0 / 12px 100%,
+			linear-gradient(to left, var(--line-strong), transparent) 100% / 12px 100%;
+		background-repeat: no-repeat;
+	}
+	/* Short on room, names end in dots: first of the saved views, then of the
+	 * others, and of the open one last. */
+	.vtabs .vtab {
+		flex: 0 100 auto;
+		min-width: 32px;
+	}
+	.vtabs .vtab.kept {
+		flex-shrink: 10000;
+	}
+	.vtabs .vtab.on {
+		flex-shrink: 1;
+		min-width: 58px;
 	}
 	.vtab > span {
 		max-width: 120px;
@@ -2477,7 +2499,19 @@
 		border-bottom: 1px solid var(--line);
 		font-weight: 500;
 	}
-	.lgroup-h > svg:first-child {
+	.fold {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		text-align: left;
+	}
+	.fold:focus-visible {
+		outline-offset: -2px;
+	}
+	:is(.lgroup-h, .fold) > svg:first-child {
 		color: var(--faint);
 	}
 	.lgroup-h .n {

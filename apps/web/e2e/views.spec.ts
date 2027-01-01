@@ -595,6 +595,95 @@ test("many saved views leave room, and every one can be reached", async ({
 	).toBeInViewport({ ratio: 1 });
 });
 
+for (const [where, width, peek] of [
+	["at 1440 pixels", 1440, ""],
+	["at 1280 pixels", 1280, ""],
+	["beside the side panel", 1440, "&peek=ROCK-1"],
+] as const)
+	test(`no tab is cut ${where}, and the open one keeps its name`, async ({
+		page,
+	}) => {
+		for (const name of ["Bugs", "Mine this week", "Before the release", "Four"])
+			saved({ name });
+		await page.setViewportSize({ width, height: 900 });
+		for (const view of ["board", "calendar", "view-2", "view-3"]) {
+			await open(page, `${BOARD}&view=${view}${peek}`);
+			const row = page.getByRole("tablist", { name: "Board views" });
+			await expect(row.getByRole("tab", { selected: true })).toBeVisible();
+			const { cut, named, from } = await row.evaluate((e) => {
+				const box = e.getBoundingClientRect();
+				const on = e.querySelector("[aria-selected=true] > span");
+				return {
+					from: e.scrollLeft,
+					cut: [...e.children].filter((tab) => {
+						const { left, right } = tab.getBoundingClientRect();
+						return left < box.left - 1 || right > box.right + 1;
+					}).length,
+					named: on?.clientWidth ?? 0,
+				};
+			});
+			expect([view, from, cut]).toEqual([view, 0, 0]);
+			expect(named).toBeGreaterThan(25);
+		}
+	});
+
+test("a group of the list folds, with its number, until the page is loaded again", async ({
+	page,
+}) => {
+	await open(page, `${BOARD}&view=list`);
+	const group = page.getByRole("button", { name: "To do 3" });
+	await expect(group).toHaveAttribute("aria-expanded", "true");
+	await group.focus();
+	await page.keyboard.press("Enter");
+	await expect(group).toHaveAttribute("aria-expanded", "false");
+	await expect(group).toBeFocused();
+	await shown(page, ["ROCK-6", "ROCK-4", "ROCK-5"]);
+	// Each on its own, and by another view or ticket it is not forgotten.
+	await page.getByTestId("bview-backlog").click();
+	await shown(page, ["ROCK-6"]);
+	await page.getByRole("button", { name: "Medium 1" }).click();
+	await shown(page, []);
+	await page.getByTestId("bview-list").click();
+	await shown(page, ["ROCK-6", "ROCK-4", "ROCK-5"]);
+	// It is nobody else's: no address, and nothing for a saved view.
+	expect(page.url()).toMatch(/view=list$/);
+	expect(api.asked.filter((a) => a.method !== "GET")).toEqual([]);
+	await group.click();
+	await shown(page, ALL);
+	await group.click();
+	await page.reload();
+	await shown(page, ALL);
+});
+
+test("a long group that is folded from its middle stays in sight, and opens again", async ({
+	page,
+}) => {
+	for (let n = 0; n < 200; n++)
+		api.ticket("acme", board, "rock-status-1", { title: `More ${n}` });
+	for (let n = 0; n < 60; n++)
+		api.ticket("acme", board, "rock-status-3", { title: `Late ${n}` });
+	await open(page, `${BOARD}&view=list`);
+	const group = page.getByRole("button", { name: "To do 203" });
+	await page.locator(".work > .vp").evaluate((e) => e.scrollTo(0, 4000));
+	await expect(group).toBeInViewport();
+	await group.click();
+	await expect(group).toBeInViewport({ ratio: 1 });
+	await group.click();
+	await expect(card(page, "ROCK-1")).toBeInViewport();
+	// The rest still comes when somebody scrolls there.
+	await expect
+		.poll(
+			async () => {
+				await page
+					.locator(".work > .vp")
+					.evaluate((e) => e.scrollBy(0, e.clientHeight));
+				return page.locator(".lrow").count();
+			},
+			{ intervals: [50] },
+		)
+		.toBe(266);
+});
+
 test("somebody else's view comes and goes without a reload", async ({
 	page,
 }) => {
