@@ -124,6 +124,16 @@
 # 4.2.3 for one resolution, the union's @stellarc/web/effect
 # scoped lock entry folding away, admitted by this rider's
 # base-diff triple (4.2.1→4.2.3) and its "effect lock row)),
+# NEVR-1424 (the 01-02 set: croner 11.2.0→11.2.2 (the memory +
+# scheduler-correctness patch: the shared frozen wildcard-year array
+# covers the kaneo-legacy scheduler's exact surface — six five-field
+# recurring jobs, one of them protect (the #588 pause/protect fix);
+# the rest of the timing-fix list lands inert at a constructor-only
+# seam) + turbo 2.11.17→2.11.19 (the lockfile-parsing perf arc:
+# Bun-lockfile entries with direct serde visitors #16048, this
+# repo's exact Bun+turbo monorepo shape; zero breaking sections) —
+# both re-targets of rows the rider already carries, superseding
+# NEVR-1311's croner triple and NEVR-1374's turbo triple),
 # Rotation-lane ownership (NEVR-1373): the patch lane's vehicle is #587
 # (this fold chain); the majors lane's vehicle is #562; there is no
 # third "rotate everything" branch.
@@ -189,6 +199,14 @@
 # suite at 4.2.3 — a single-resolution move registered by NEVR-1412's
 # triple (4.2.1→4.2.3) and "effect lock row, not a rotation of the
 # staged set.
+# Re-derived at the NEVR-1424 refresh (in flight — the same move the
+# landings make): NEVR-1311's croner triple (11.2.0→11.2.1) and
+# NEVR-1374's turbo triple (2.11.17→2.11.18) are superseded by the
+# 01-02 set moving the same names on the unmerged vehicle and are
+# removed — the names are re-admitted by NEVR-1424's own base-diff
+# triples (11.2.0→11.2.2, 2.11.17→2.11.19), exactly the re-derivation
+# NEVR-1412 performed on NEVR-1400's lucide triple at the 01-01
+# refresh.
 manifest	NEVR-1208	apps/web/package.json	@base-ui/react	1.9.0	1.10.0
 manifest	NEVR-1218	apps/web/package.json	better-auth	1.7.30	1.7.31
 manifest	NEVR-1218	apps/stellarc-gateway/package.json	better-auth	1.7.30	1.7.31
@@ -276,7 +294,6 @@ lock	NEVR-1296	"parse-standard-args
 lock	NEVR-1296	"@stellarc/web/@tanstack/react-router/@tanstack/router-core/seroval
 manifest	NEVR-1311	package.json	@agentclientprotocol/sdk	2.16.0	2.16.1
 manifest	NEVR-1311	package.json	@hono/node-server	2.1.13	2.2.0
-manifest	NEVR-1311	package.json	croner	11.2.0	11.2.1
 manifest	NEVR-1311	apps/web/package.json	vite	8.4.5	8.4.6
 lock	NEVR-1311	"@agentclientprotocol
 lock	NEVR-1311	"@hono/node-server
@@ -294,7 +311,6 @@ lock	NEVR-1351	"@fontsource-variable/geist
 manifest	NEVR-1362	apps/web/package.json	oxlint	1.99.0	1.100.0
 lock	NEVR-1362	"oxlint
 lock	NEVR-1362	"@oxlint/
-manifest	NEVR-1374	package.json	turbo	2.11.17	2.11.18
 manifest	NEVR-1374	package.json	oxc-parser	0.164.0	0.165.1
 lock	NEVR-1374	"@aws-sdk/client-s3"
 lock	NEVR-1374	"@aws-sdk/s3-request-presigner"
@@ -335,3 +351,8 @@ manifest	NEVR-1412	apps/web/package.json	lucide-react	1.95.0	1.98.0
 lock	NEVR-1412	"effect
 lock	NEVR-1412	"lucide-react"
 lock	NEVR-1412	"@stellarc/web/lucide-react"
+manifest	NEVR-1424	package.json	croner	11.2.0	11.2.2
+manifest	NEVR-1424	package.json	turbo	2.11.17	2.11.19
+lock	NEVR-1424	"croner
+lock	NEVR-1424	"turbo
+lock	NEVR-1424	"@turbo/

@@ -57,7 +57,7 @@
 		"@valibot/to-json-schema": "1.8.1",
 		"bcryptjs": "3.0.3",
 		"better-auth": "1.7.32",
-		"croner": "11.2.1",
+		"croner": "11.2.2",
 		"dotenv-mono": "1.5.1",
 		"effect": "4.2.3",
 		"hono": "4.13.28",
@@ -88,7 +88,7 @@
 		"@types/react-dom": "19.3.0",
 		"knip": "6.59.0",
 		"oxc-parser": "0.165.1",
-		"turbo": "2.11.18",
+		"turbo": "2.11.19",
 		"typescript": "7.1.2",
 		"vitest": "5.1.2",
 		"yaml": "2.9.1"
