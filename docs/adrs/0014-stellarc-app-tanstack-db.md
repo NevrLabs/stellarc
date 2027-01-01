@@ -90,7 +90,8 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
      HTML tag, and bare in running text. Bun's Markdown parser says where that is (from
      1.4.4 on, and `--files` refuses an older one), so code, the text of another link or
      an `alt` stay as they are, and nothing but the address changes. A text with an HTML
-     comment, or with such an address in the label of a reference, stays whole.
+     comment, with a `<textarea>`, `<script>` or `<style>`, or with such an address in
+     the label of a reference, stays whole.
      `<https://...>` becomes `</orgs/...>`, which the web app shows as a link, though
      other Markdown readers do not. `--kaneo-url` says which address is this Kaneo's, and
      may be given again for an older one. A link to any other server, or to a file that

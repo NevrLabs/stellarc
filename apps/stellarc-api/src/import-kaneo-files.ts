@@ -120,9 +120,10 @@ export function relinked(
 	addresses: string[],
 	to: (id: string, ours: boolean) => string | undefined,
 ) {
-	// The parser ends a comment at an empty line, and a number in a label breaks its
-	// reference. Both are rare, so such a text is left for a person, all of it.
-	if (text.includes("<!--") || IN_LABEL.test(text)) {
+	// The parser ends a comment at an empty line, finds tags in what is raw text for a
+	// browser, and a number in a label breaks its reference. All of it is rare, so such
+	// a text is left for a person, whole.
+	if (/<(?:!--|textarea|script|style)/i.test(text) || IN_LABEL.test(text)) {
 		for (const [, id] of text.matchAll(/\/api\/asset\/([\w-]+)/g))
 			to(id, false);
 		return text;
@@ -208,8 +209,7 @@ export function relinked(
 				if (/^(?:src|href|url|data-url)$/i.test(attribute))
 					found(whole.exec(values.find((value) => value !== undefined) ?? ""));
 		const step = closes ? -1 : 1;
-		if (/^(?:code|pre|script|style|textarea)$/i.test(name))
-			code = Math.max(0, code + step);
+		if (/^(?:code|pre)$/i.test(name)) code = Math.max(0, code + step);
 		if (/^a$/i.test(name)) label = Math.max(0, label + step);
 	}
 	for (const one of running.split(/\s+/)) found(word.exec(one));
