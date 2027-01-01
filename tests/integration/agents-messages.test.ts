@@ -349,6 +349,31 @@ test("after a denial a person can go on, once the machine has stopped", async ()
 	expect(await t.heard()).toBe("Hello, instead");
 });
 
+test("a question that stays open for longer than a lease keeps its attempt", async () => {
+	const p = await plane({ policy: true, leaseMs: 2000 });
+	const t = await p.start("perm-park");
+	await p.settled();
+	const first = await p.box.claim();
+	if (!first) throw new Error("nothing to claim");
+	const running = p.box.run(first);
+	await until(async () => (await t.status()) === "needs_permission");
+	// Nobody answers for more than two leases.
+	const answered = Date.now() + 4500;
+	while (Date.now() < answered) {
+		expect(await p.box.claim()).toBeUndefined();
+		await Bun.sleep(50);
+	}
+	const { permissionRequestId: requestId } = (await t.read()).task;
+	expect(
+		(await t.act("permission", { requestId, decision: "grant" })).status,
+	).toBe(200);
+	expect((await running).outcome).toBe("completed");
+	expect((await t.read()).task).toMatchObject({
+		status: "completed",
+		attempt: 1,
+	});
+});
+
 test("a retry says the message again, and every message has its own tries", async () => {
 	const p = await plane();
 	const t = await p.start("crash", 2);
