@@ -144,7 +144,8 @@ async function plane({ load = false, policy = false, leaseMs = 3000 } = {}) {
 			await agents.dispose();
 			agents = begin();
 		},
-		/** Until the plane has been up for two leases: before that it ends none. */
+		/** Until the plane has been up for two leases: before that it ends none, and
+		 * a test that a lease is held shows nothing. */
 		settled: () =>
 			Bun.sleep(Math.max(0, started + 2 * leaseMs + 100 - Date.now())),
 		op,
@@ -228,8 +229,9 @@ test("a harness that cannot load its session, or has lost it, gets the conversat
 });
 
 test("messages sent while the agent works wait for it, and go out together", async () => {
-	const p = await plane();
+	const p = await plane({ leaseMs: 1500 });
 	const t = await p.start("echo one");
+	await p.settled();
 	const first = await p.box.claim();
 	if (!first) throw new Error("nothing to claim");
 	expect((await t.say("echo two")).status).toBe("claimed");
@@ -306,11 +308,11 @@ test("a cancel before the agent got the message does not lose it, nor tell of wo
 test("a machine that never says it stopped holds the next message no longer than its lease", async () => {
 	const p = await plane({ leaseMs: 1500 });
 	const t = await p.start("echo one");
+	await p.settled();
 	const first = await p.box.claim();
 	await t.act("cancel");
 	await t.say("echo two");
 	expect(await p.box.claim()).toBeUndefined();
-	await p.settled();
 	await p.db
 		.sql`UPDATE agent_task SET stopping_until=now() - interval '1 second' WHERE id=${t.id}`;
 	const second = await p.box.claim();
@@ -573,6 +575,7 @@ test("a cancelled prompt is never said twice in one session", async () => {
 test("work that is done is not given out again while its last upload hangs", async () => {
 	const p = await plane();
 	const t = await p.start("echo one");
+	await p.settled();
 	const first = await p.box.claim();
 	if (!first) throw new Error("nothing to claim");
 	// The lease is three seconds.
@@ -585,6 +588,11 @@ test("work that is done is not given out again while its last upload hangs", asy
 	void run.then(() => {
 		running = false;
 	});
+	// The machine gives the upload up after a lease as well, just as the lease ends.
+	// So that this is not left to chance, it ends a second earlier, unless renewed.
+	await until(async () => (await t.status()) === "running");
+	await p.db
+		.sql`UPDATE agent_task SET lease_until=lease_until - interval '1 second' WHERE id=${t.id}`;
 	const again: unknown[] = [];
 	while (running) {
 		const task = await p.box.claim();
@@ -643,6 +651,7 @@ test("a cancel before the next attempt does not bring back finished work", async
 test("finished work that is cancelled while its last upload hangs does not come back", async () => {
 	const p = await plane({ load: true });
 	const t = await p.start("echo one");
+	await p.settled();
 	const first = await p.box.claim();
 	if (!first) throw new Error("nothing to claim");
 	p.net.slowItems = 40_000;
@@ -652,6 +661,9 @@ test("finished work that is cancelled while its last upload hangs does not come 
 	// The agent has its prompt, and needs no time for it.
 	await Bun.sleep(500);
 	expect((await t.act("cancel")).body.status).toBe("cancelled");
+	// The same second as above: only a heartbeat tells the machine of the cancel in time.
+	await p.db
+		.sql`UPDATE agent_task SET stopping_until=stopping_until - interval '1 second' WHERE id=${t.id}`;
 	await t.say("echo two");
 	const { nativeSessionId } = (await t.read()).task;
 	let second: TaskDescriptor | undefined;

@@ -99,12 +99,13 @@ queued ──claim──▶ claimed ──start──▶ running ──finish─
   for a running attempt, whose next heartbeat renews it. But nothing renews the wait
   for a cancelled one: its report itself must arrive, and a try that hung as the old
   plane went away is given up only after a lease, and the next one follows after up
-  to 5 seconds. So after a start, the work of a node that is really gone waits up to
-  two leases longer. Each plane counts from its own start, so this holds with
-  several on one database if every node can reach any of them. It does not cover a
-  plane that stays up but cannot reach its database or be reached itself. A node
-  that went dark cannot report on a re-claimed attempt (`409`): reports are keyed
-  `(task, attempt, node)`.
+  to 5 seconds. Because of that pause, two leases are enough only from a lease of
+  about 5 seconds up; the server uses 60. So after a start, the work of a node that
+  is really gone waits up to two leases longer. Each plane counts from its own start,
+  so this holds with several on one database if every node can reach any of them. It
+  does not cover a plane that stays up but cannot reach its database or be reached
+  itself. A node that went dark cannot report on a re-claimed attempt (`409`):
+  reports are keyed `(task, attempt, node)`.
 - **Revoke:** `POST /orgs/:org/v1/nodes/:node/revoke` ends a node for good and
   releases what it holds with `platform.node_revoked`, like an expired lease.
   Every node request locks the node's row in the transaction of its change, so a
