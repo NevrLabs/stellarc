@@ -835,6 +835,17 @@ test("every page of the tickets is read", async ({ page }) => {
 	await expect(column(page, "In progress").locator(".col-h .n")).toHaveText(
 		"230",
 	);
+	// The last card is drawn once somebody has scrolled there.
+	await card(page, "ROCK-5").hover();
+	await expect
+		.poll(
+			async () => {
+				await page.mouse.wheel(0, 800);
+				return card(page, "ROCK-234").isVisible();
+			},
+			{ intervals: [50], timeout: 15000 },
+		)
+		.toBe(true);
 });
 
 test("every page of the comments is read", async ({ page }) => {

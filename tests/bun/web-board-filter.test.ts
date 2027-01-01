@@ -69,20 +69,32 @@ test("what is gone or unknown fits nothing, and the rest still counts", () => {
 	expect(shows({}, { due: ["someday"] })).toBe(false);
 });
 
-test("only what can be one is read from an address", () => {
-	for (const bad of [undefined, null, 7, "status"])
-		expect([readFilters(bad), readDisplay(bad)]).toEqual([
-			undefined,
-			undefined,
-		]);
-	expect(
-		readFilters({ status: ["a"], label: [], due: "week", priority: [1] }),
-	).toEqual({ status: ["a"] });
+test("an address counts only if all of its filter can be read", () => {
+	const none = [undefined, null, 7, "status", ["status"], [], { status: 3 }];
+	for (const bad of [
+		...none,
+		{ status: ["a"], label: [] },
+		{ status: ["a"], priority: [1] },
+		{ status: [" "] },
+		{ status: ["x".repeat(201)] },
+		{ status: Array(51).fill("x") },
+	])
+		expect(readFilters(bad), JSON.stringify(bad)).toBeUndefined();
 	// An empty one is a choice: a saved view without its filters.
 	expect(readFilters({})).toEqual({});
+	const most = { status: Array(50).fill("x".repeat(200)) };
+	expect(readFilters(most)).toEqual(most);
+	// A later version's. It fits nothing, and can be taken out.
+	expect(readFilters({ mood: ["good"] })).toEqual({ mood: ["good"] });
+});
+
+test("of display options the readable ones count, if there is any", () => {
+	for (const bad of [undefined, null, 7, [], { order: "mood" }, { x: true }])
+		expect(readDisplay(bad), JSON.stringify(bad)).toBeUndefined();
+	expect(readDisplay({})).toEqual({});
 	expect(
-		readDisplay({ order: "mood", hideFinished: true, hideEmpty: "yes", x: 1 }),
-	).toEqual({ hideFinished: true });
+		readDisplay({ order: "mood", hideFinished: false, hideEmpty: "yes" }),
+	).toEqual({ hideFinished: false });
 });
 
 test("the same filters are the same in any order", () => {

@@ -13,7 +13,7 @@ import {
 	FilterPick,
 	FilterRow,
 	NewView,
-	type Shows,
+	useBegun,
 	useSetShows,
 	ViewMenu,
 } from "@/components/board/BoardFilter";
@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { BOARD_VIEWS, shapeOf } from "@/data/board-views";
-import { useTracker } from "@/data/boards";
+import { type Shows, useTracker } from "@/data/boards";
 import { useEntities, useTicketNames } from "@/data/entities";
 import {
 	useBoardStatuses,
@@ -158,7 +158,8 @@ function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 const ROWS = 30;
 /** Drawing a ticket costs about a millisecond, so a long list is drawn as far as
  * somebody has looked. Returns how much that is, and what keeps the place of the
- * rest, which are about `height` high. `keep` is drawn in any case. */
+ * rest, which are about `height` high, with a button for who doesn't scroll.
+ * `keep` is drawn in any case. */
 function useDrawn(count: number, height: number, keep = -1) {
 	const [limit, setLimit] = useState(ROWS);
 	const end = useRef<HTMLDivElement>(null);
@@ -179,7 +180,20 @@ function useDrawn(count: number, height: number, keep = -1) {
 			ref={end}
 			className="undrawn"
 			style={{ "--h": `${(count - drawn) * height}px` } as React.CSSProperties}
-		/>
+		>
+			<Button
+				variant="ghost"
+				size="sm"
+				onClick={() => {
+					const list = end.current?.parentElement;
+					flushSync(() => setLimit(drawn + ROWS));
+					// The first new one: the button may be gone, and the focus with it.
+					list?.querySelectorAll<HTMLElement>("[data-key]")[drawn]?.focus();
+				}}
+			>
+				Show {Math.min(ROWS, count - drawn)} more
+			</Button>
+		</div>
 	);
 	return [drawn, rest] as const;
 }
@@ -275,10 +289,13 @@ const ARROWS: Record<string, [column: number, row: number]> = {
 function Cards({
 	cards,
 	keep,
+	before,
 	children,
 }: {
 	cards: Ticket[];
 	keep?: string;
+	/** What is above a card, also above the first that is not drawn yet. */
+	before: (t: Ticket) => ReactNode;
 	children: (t: Ticket) => ReactNode;
 }) {
 	const [drawn, rest] = useDrawn(
@@ -288,7 +305,13 @@ function Cards({
 	);
 	return (
 		<>
-			{cards.slice(0, drawn).map(children)}
+			{cards.slice(0, drawn).map((t) => (
+				<Fragment key={t.key}>
+					{before(t)}
+					{children(t)}
+				</Fragment>
+			))}
+			{rest && before(cards[drawn])}
 			{rest}
 		</>
 	);
@@ -340,8 +363,10 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 	};
 
 	/** Where a dragged ticket would go: after the cards whose middle is above, or
-	 * where it is sorted. */
+	 * where it is sorted. Nowhere from where the cards are not drawn yet. */
 	const indexAt = (e: DragEvent<HTMLElement>, status: string) => {
+		const rest = e.currentTarget.querySelector(".undrawn");
+		if (rest && rest.getBoundingClientRect().top <= e.clientY) return;
 		if (order && held) {
 			const others = inColumn(status).filter((c) => c.key !== held.key);
 			return [...others, held].sort(order).indexOf(held);
@@ -358,8 +383,9 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 	};
 	const dragOver = (e: DragEvent<HTMLElement>, status: string) => {
 		if (!held) return;
-		e.preventDefault();
 		const index = indexAt(e, status);
+		if (index === undefined) return setOver(undefined);
+		e.preventDefault();
 		if (over?.status !== status || over.index !== index)
 			setOver({ status, index });
 	};
@@ -415,7 +441,8 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 						onDrop={(e) => {
 							if (!held) return;
 							e.preventDefault();
-							move(held, s, indexAt(e, s.id));
+							const index = indexAt(e, s.id);
+							if (index !== undefined) move(held, s, index);
 							letGo();
 						}}
 					>
@@ -432,22 +459,23 @@ function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 								<Ico n="plus" sm />
 							</button>
 						</div>
-						<Cards cards={cs} keep={moved}>
+						<Cards
+							cards={cs}
+							keep={moved}
+							before={(t) => line && others[over.index] === t && line}
+						>
 							{(t) => (
-								<Fragment key={t.key}>
-									{line && others[over.index] === t && line}
-									<Card
-										t={t}
-										draggable
-										aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
-										onDragStart={(e) => {
-											e.dataTransfer.effectAllowed = "move";
-											e.dataTransfer.setData("text/plain", t.key);
-											setHeld(t);
-										}}
-										onDragEnd={letGo}
-									/>
-								</Fragment>
+								<Card
+									t={t}
+									draggable
+									aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+									onDragStart={(e) => {
+										e.dataTransfer.effectAllowed = "move";
+										e.dataTransfer.setData("text/plain", t.key);
+										setHeld(t);
+									}}
+									onDragEnd={letGo}
+								/>
 							)}
 						</Cards>
 						{line && over.index >= others.length && line}
@@ -902,7 +930,8 @@ export function BoardWorkspace({
 	const show = useSetShows(own);
 	const filter = setFilter ?? own.filter;
 	const display = setDisplay ?? own.display;
-	const changed = Boolean(setFilter || setDisplay);
+	const set = { filter: setFilter, display: setDisplay };
+	const begun = useBegun(saved, set);
 	const filtered = Object.keys(filter).length > 0;
 
 	const now = {
@@ -1131,16 +1160,20 @@ export function BoardWorkspace({
 					)}
 				</div>
 			</div>
-			{current && !archived && (filtered || (saved && changed)) && (
-				<FilterRow
-					boardId={boardId}
-					tickets={all}
-					shows={{ filter, display }}
-					saved={saved}
-					changed={changed}
-					onPick={show}
-				/>
-			)}
+			{current &&
+				!archived &&
+				(filtered || (saved && (setFilter || setDisplay))) && (
+					<FilterRow
+						boardId={boardId}
+						tickets={all}
+						key={saved?.id}
+						filter={filter}
+						saved={saved}
+						set={set}
+						begun={begun}
+						onPick={show}
+					/>
+				)}
 			{keeping && (
 				<NewView
 					boardId={boardId}

@@ -121,6 +121,13 @@ const saveAs = async (page: Page, name: string) => {
 };
 const focusWindow = (page: Page) =>
 	page.evaluate(() => window.dispatchEvent(new Event("focus")));
+/** Reads everything again, and waits until it shows. */
+const refreshed = async (page: Page) => {
+	const answered = page.waitForResponse((r) => r.url().includes("/tickets"));
+	await focusWindow(page);
+	await answered;
+	await page.waitForTimeout(200);
+};
 
 test("every view shows the tickets that fit, and a filter stays between views", async ({
 	page,
@@ -458,6 +465,229 @@ test("what is changed on a saved view is only yours until it is saved", async ({
 	await shown(page, ALL);
 	expect(view.filters).toEqual([]);
 	expect(search(page).filter).toBeNull();
+});
+
+/** What was sent to change views. */
+const patches = () =>
+	api.asked.filter((a) => a.method === "PATCH").map((a) => a.body);
+const saveToView = (page: Page) =>
+	page.getByRole("button", { name: "Save to view" }).click();
+
+test("saving sends only what was changed here, so nothing of somebody else's is undone", async ({
+	page,
+}) => {
+	const view = saved({
+		name: "Hot",
+		filters: [{ field: "priority", values: ["high"] }],
+	});
+	const theirs = (values: string[]) =>
+		Object.assign(view, { filters: [{ field: "priority", values }] });
+	await open(page, `${BOARD}&view=${view.id}`);
+	await displayBy(page, "Priority");
+	// This page hasn't heard of it yet.
+	theirs(["urgent"]);
+	await saveToView(page);
+	await expect(page.getByText("Not saved")).toHaveCount(0);
+	expect(patches()).toEqual([{ display: { order: "priority" } }]);
+	await shown(page, ["ROCK-2"]);
+	// Heard of, another part is still no reason to ask.
+	await displayBy(page, "Due date");
+	theirs(["low"]);
+	await focusWindow(page);
+	await shown(page, ["ROCK-1"]);
+	await saveToView(page);
+	await expect(page.getByText("Not saved")).toHaveCount(0);
+	expect(patches()[1]).toEqual({ display: { order: "due" } });
+	await expect(page.getByTestId("notice")).toHaveCount(0);
+	expect(view.filters).toEqual([{ field: "priority", values: ["low"] }]);
+});
+
+test("what somebody else changed meanwhile is replaced only by a second press", async ({
+	page,
+}) => {
+	const view = saved({
+		name: "Hot",
+		filters: [{ field: "priority", values: ["high"] }],
+	});
+	const mine = [{ field: "priority", values: ["high", "low"] }];
+	const theirs = [{ field: "priority", values: ["urgent"] }];
+	await open(page, `${BOARD}&view=${view.id}`);
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	view.filters = theirs as never;
+	await refreshed(page);
+	// Looking at something else in between does not make it forgotten.
+	await page.getByTestId("bview-list").click();
+	await page.goBack();
+	await saveToView(page);
+	const notice = page.getByTestId("notice");
+	await expect(notice).toContainText(
+		'The view "Hot" was not changed. Somebody else changed its filters meanwhile.',
+	);
+	expect([patches(), view.filters]).toEqual([[], theirs]);
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	await saveToView(page);
+	await expect(page.getByText("Not saved")).toHaveCount(0);
+	await expect(notice).toHaveCount(0);
+	expect(view.filters).toEqual(mine);
+
+	// To take theirs instead.
+	await filterBy(page, "Urgent");
+	await page.keyboard.press("Escape");
+	view.filters = theirs as never;
+	await refreshed(page);
+	await page.getByRole("button", { name: "Undo changes" }).click();
+	await shown(page, ["ROCK-2"]);
+	expect(patches()).toHaveLength(1);
+});
+
+test("one's own saves are no change by somebody else", async ({ page }) => {
+	const view = saved({ name: "Hot", filters: [] });
+	await open(page, `${BOARD}&view=${view.id}`);
+	const first = gate();
+	api.before = async ({ method }) => {
+		if (method === "PATCH") await first.opened;
+		return undefined;
+	};
+	await filterBy(page, "High");
+	await page.keyboard.press("Escape");
+	await saveToView(page);
+	await filterBy(page, "Low");
+	await page.keyboard.press("Escape");
+	first.open();
+	await expect.poll(() => patches().length).toBe(1);
+	// The newer change was not saved with it, and is still here.
+	await expect(page.getByText("Not saved")).toBeVisible();
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
+	await saveToView(page);
+	await expect(page.getByText("Not saved")).toHaveCount(0);
+	expect(view.filters).toEqual([
+		{ field: "priority", values: ["high", "low"] },
+	]);
+	await expect(page.getByTestId("notice")).toHaveCount(0);
+});
+
+test("a broken filter in the address is none, and takes nothing away", async ({
+	page,
+}) => {
+	const view = saved({
+		name: "Hot",
+		filters: [{ field: "priority", values: ["high", "low"] }],
+		display: { order: "priority" },
+	});
+	for (const filter of [
+		{ status: 3 },
+		["status"],
+		{ status: [] },
+		{ priority: ["low"], status: 3 },
+		{ priority: [""] },
+		{ priority: ["x".repeat(201)] },
+		{ priority: Array(51).fill("low") },
+	]) {
+		await open(page, having(filter, { order: "mood" }, view.id));
+		await shown(page, ["ROCK-3", "ROCK-1", "ROCK-4"]);
+		await expect(page.getByText("Not saved")).toHaveCount(0);
+	}
+	await open(page, having({}, undefined, view.id));
+	await expect(chips(page)).toHaveCount(0);
+	await expect.poll(async () => (await all(page)).length).toBe(6);
+});
+
+test("a filter for somebody who left finds what is still theirs", async ({
+	page,
+}) => {
+	api.people.acme.push(someone("dan", "Dan Dole", { active: false }));
+	// Ben is not in the organization any more, and Dan can't sign in.
+	api.people.acme = api.people.acme.filter((one) => one.id !== "ben");
+	api.orgs.acme.tickets[3].assigneeId = "dan";
+	const view = saved({
+		name: "To hand over",
+		filters: [{ field: "assignee", values: ["ben", "dan"] }],
+	});
+	await open(page, `${BOARD}&view=${view.id}`);
+	await shown(page, ["ROCK-3", "ROCK-4"]);
+	await expect(chips(page)).toHaveText([
+		"Assignee: Someone else, Dan Dole (deactivated)",
+	]);
+});
+
+/** Nothing is ever near: what isn't drawn stays so until it is asked for. */
+const neverNear = (page: Page) =>
+	page.addInitScript(() => {
+		window.IntersectionObserver = class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		} as never;
+	});
+
+test("where cards are not drawn yet, none can be dropped", async ({ page }) => {
+	for (let n = 0; n < 50; n++)
+		api.ticket("acme", board, "rock-status-3", { title: `More ${n}` });
+	await neverNear(page);
+	await open(page);
+	const long = column(page, "In review");
+	const drawn = long.locator("[data-key]");
+	await expect(drawn).toHaveCount(30);
+	const rest = long.locator(".undrawn");
+	const moves = () =>
+		api.asked
+			.filter((a) => a.path.endsWith("/move"))
+			.map((a) => a.body.position);
+	/** Drags ROCK-5 by way of a place where it may go, to `y` below the last card
+	 * that is drawn. */
+	const dragTo = async (y: number, lines: number) => {
+		await card(page, "ROCK-5").hover();
+		await page.mouse.down();
+		const over = async (x: number, y: number, lines: number) => {
+			// Only the second move over the same thing counts as being over it.
+			await page.mouse.move(x, y);
+			await page.mouse.move(x + 1, y + 1, { steps: 3 });
+			await expect(page.locator(".dropline")).toHaveCount(lines);
+		};
+		const first = await drawn.nth(1).boundingBox();
+		if (!first) throw new Error("no card");
+		await over(first.x + 20, first.y + 60, 1);
+		const end = await rest.evaluate((e, y) => {
+			const view = e.closest(".vp") as HTMLElement;
+			view.scrollBy(0, e.getBoundingClientRect().top + y - 500);
+			const { x, top } = e.getBoundingClientRect();
+			return { x, top };
+		}, y);
+		await over(end.x + 20, end.top + y, lines);
+		await page.mouse.up();
+	};
+	await dragTo(40, 0);
+	await dragTo(1500, 0);
+	await page.waitForTimeout(300);
+	expect(moves()).toEqual([]);
+	await inColumn(page, "Done", ["ROCK-5"]);
+	// On the lower half of the last card it is between that and the next.
+	await dragTo(-30, 1);
+	await expect.poll(moves).toEqual([30]);
+});
+
+test("more of a long list can be asked for with the keyboard", async ({
+	page,
+}) => {
+	for (let n = 0; n < 50; n++)
+		api.ticket("acme", board, "rock-status-3", { title: `More ${n}` });
+	await neverNear(page);
+	for (const [view, rows] of [
+		["board", "section[aria-label='In review'] [data-key]"],
+		["list", ".lrow"],
+	]) {
+		await open(page, `${BOARD}&view=${view}`);
+		const all = page.locator(rows);
+		const before = await all.count();
+		await page.getByRole("button", { name: "Show 20 more" }).focus();
+		await page.keyboard.press("Enter");
+		await expect(all).toHaveCount(before + 20);
+		await expect(page.getByRole("button", { name: /^Show \d/ })).toHaveCount(0);
+		// The first new one has the focus, and not the page's beginning.
+		await expect(page.locator("[data-key]:focus")).toContainText("More 30");
+	}
 });
 
 test("a saved view is renamed and deleted, and a refusal brings it back", async ({

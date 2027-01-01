@@ -2030,6 +2030,9 @@
 	.undrawn {
 		flex: none;
 		height: var(--h);
+		padding-top: 6px;
+		overflow: hidden;
+		text-align: center;
 	}
 	.viewbar {
 		display: flex;

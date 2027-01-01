@@ -23,7 +23,7 @@ import {
 	outdateReads,
 	pages,
 	placing,
-	type Refused,
+	Refused,
 	type SourceState,
 	source,
 	type Tell,
@@ -35,7 +35,12 @@ import type {
 	Status,
 	Ticket,
 } from "@/fixtures/data";
-import type { Display, Filters } from "@/lib/board-filter";
+import {
+	type Display,
+	type Filters,
+	sameDisplay,
+	sameFilters,
+} from "@/lib/board-filter";
 import { ago } from "@/lib/format";
 import type * as Api from "../../../../packages/contracts/src/tracker";
 
@@ -155,16 +160,19 @@ const toView = (v: typeof Api.View.Type): SavedView => ({
 	display: v.display,
 	at: v.createdAt,
 });
+/** What a view shows. */
+export type Shows = Pick<SavedView, "filter" | "display">;
 /** As the contract has them. Before they are sent, it refuses what it doesn't
  * know, so the types don't have to. */
-const fromView = ({ filter, display }: Pick<SavedView, "filter" | "display">) =>
-	({
+const fromShows = ({ filter, display }: Partial<Shows>): object => ({
+	...(filter && {
 		filters: Object.entries(filter).map(([field, values]) => ({
 			field,
 			values,
 		})),
-		display,
-	}) as object;
+	}),
+	...(display && { display }),
+});
 
 /** The order of the tickets in one status, as the server has it. */
 export const byPlace = (a: Ticket, b: Ticket) =>
@@ -592,19 +600,46 @@ export function openTracker(author: Author, sample = false) {
 				const { view } = await tell((c) =>
 					c.views.create({
 						params: { org, board },
-						payload: { ...fromView(shows), name: label, kind } as never,
+						payload: { ...fromShows(shows), name: label, kind } as never,
 					}),
 				);
 				views.put([toView(view)]);
 				return view.id;
 			}),
-		/** What it shows. The address keeps that until the server took it. */
-		changeView: (id: string, shows: Pick<SavedView, "filter" | "display">) =>
+		/** The parts of it that were changed; the address keeps them until the
+		 * server took them. `begun` is what they were before, and refused is what
+		 * would replace a change by somebody else.
+		 * ponytail: of two who change the same part between two refreshes, the last
+		 * one wins, until the API can check a version. */
+		changeView: (id: string, set: Partial<Shows>, begun: Partial<Shows>) =>
 			inTurn(author, async (tell) => {
+				const now = views.rows.get(id);
+				const theirs: string[] = [];
+				if (
+					now &&
+					set.filter &&
+					begun.filter &&
+					!sameFilters(now.filter, begun.filter) &&
+					!sameFilters(now.filter, set.filter)
+				)
+					theirs.push("filters");
+				if (
+					now &&
+					set.display &&
+					begun.display &&
+					!sameDisplay(now.display, begun.display) &&
+					!sameDisplay(now.display, set.display)
+				)
+					theirs.push("display options");
+				if (theirs.length)
+					throw new Refused(
+						"Changed",
+						`Somebody else changed its ${theirs.join(" and ")} meanwhile. Save again to replace them, or undo your changes to see them.`,
+					);
 				const { view } = await tell((c) =>
 					c.views.update({
 						params: { org, view: id },
-						payload: fromView(shows) as never,
+						payload: fromShows(set) as never,
 					}),
 				);
 				views.put([toView(view)]);

@@ -2,9 +2,11 @@
  * Which tickets of a board a view shows, and in which order. The server keeps
  * filters (packages/contracts/src/tracker.ts) and does not know what they mean.
  */
+import { Schema } from "effect";
 import type { Ticket } from "@/fixtures/data";
 import { isoOf } from "@/lib/format";
 import { PRIORITY_LABELS } from "@/lib/icons";
+import { FilterValues } from "../../../../packages/contracts/src/tracker";
 
 /** By field, its values: a ticket has to fit every field, by any value. */
 export type Filters = Record<string, string[]>;
@@ -62,7 +64,8 @@ const WORDS = new Map<string, (t: Ticket, now: Now) => string[]>([
 	["label", (t) => (t.labels.length ? t.labels : [NONE])],
 	["due", dueWords],
 ]);
-/** What is not known, or is gone, fits no ticket. */
+/** What is not known fits no ticket, and neither does a status or label that is
+ * gone. Somebody who left fits the tickets that are still theirs. */
 export const fits = (t: Ticket, filters: Filters, now: Now) =>
 	Object.entries(filters).every(([field, values]) =>
 		WORDS.get(field)?.(t, now).some((word) => values.includes(word)),
@@ -84,29 +87,26 @@ export const sorting = new Map<
 
 // --- in an address, where anybody can write anything ------------------------------
 
-const entriesOf = (value: unknown) =>
-	typeof value === "object" && value !== null ? Object.entries(value) : [];
+const isObject = (value: unknown) =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+const readable = Schema.is(FilterValues);
 
-export function readFilters(value: unknown): Filters | undefined {
-	if (typeof value !== "object" || value === null) return;
-	return Object.fromEntries(
-		entriesOf(value).filter(
-			([, values]) =>
-				Array.isArray(values) &&
-				values.length > 0 &&
-				values.every((v) => typeof v === "string"),
-		),
-	);
-}
+/** Nothing, unless all of it can be read: with a part of it, more tickets would
+ * show than somebody asked for. */
+export const readFilters = (value: unknown) =>
+	isObject(value) && Object.values(value as object).every(readable)
+		? (value as Filters)
+		: undefined;
+/** What can be read of it. Nothing, if that is nothing of what is there. */
 export function readDisplay(value: unknown): Display | undefined {
-	if (typeof value !== "object" || value === null) return;
-	return Object.fromEntries(
-		entriesOf(value).filter(([key, v]) =>
-			key === "order"
-				? ORDERS.has(v)
-				: ["hideFinished", "hideEmpty"].includes(key) && v === true,
-		),
+	if (!isObject(value)) return;
+	const all = Object.entries(value as object);
+	const known = all.filter(([key, v]) =>
+		key === "order"
+			? ORDERS.has(v)
+			: ["hideFinished", "hideEmpty"].includes(key) && typeof v === "boolean",
 	);
+	return all.length && !known.length ? undefined : Object.fromEntries(known);
 }
 
 const flat = (filters: Filters) =>

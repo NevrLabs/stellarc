@@ -36,7 +36,9 @@ org member, role, team, team-member, invitation, api-key.**
   tickets 8, labels 4, comments 4, views 4, files 1, principals 1. All of them are
   scope `org`, from the path.
   An id below the org, in the path or in the body, is looked up in that org, and
-  one of another org answers exactly like one that does not exist. There is no
+  one of another org answers exactly like one that does not exist. The ids in the
+  filters of a saved view are kept but not looked up: clients only compare them
+  with tickets they already have. There is no
   permission per board yet: `tickets:read` and `tickets:write` hold for the
   whole org (`tests/bun/tracker-api.test.ts`). `principals`, who is in the org,
   needs neither: any member may ask, and Stellarc Auth says who is one.

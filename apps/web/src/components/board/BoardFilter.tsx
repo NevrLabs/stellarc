@@ -1,11 +1,16 @@
 import { useRouter } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	useEffect,
+	useState,
+} from "react";
 import { Prio, Sti } from "@/components/board/BoardWorkspace";
 import { Confirm } from "@/components/board/TicketBody";
 import { FormDialog } from "@/components/board/TicketPicks";
 import { Avatar, PersonName } from "@/components/objects/Person";
-import { parseUrl, useGo } from "@/components/shell/nav";
+import { parseUrl, useGo, useTabId } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import {
 	Command,
@@ -23,8 +28,9 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
-import { Clash, type SavedView, useTracker } from "@/data/boards";
+import { Clash, type SavedView, type Shows, useTracker } from "@/data/boards";
 import { useBoardStatuses, useLabels, useMe } from "@/data/queries";
+import { type Refused, say } from "@/data/server";
 import type { Priority, Ticket } from "@/fixtures/data";
 import {
 	type Display,
@@ -37,13 +43,12 @@ import {
 	sameFilters,
 } from "@/lib/board-filter";
 import { PRIORITY_LABELS } from "@/lib/icons";
+import { useKept } from "@/state/tabs";
 
 /*
  * What a board shows: filters, order, and the views that people save of them.
  * What is set is in the address until it is saved.
  */
-
-export type Shows = Pick<SavedView, "filter" | "display">;
 
 /** Shows the board that is open in another way. An address says only what is
  * different from the view itself. */
@@ -60,6 +65,22 @@ export function useSetShows(own: Shows) {
 			next.display = sameDisplay(display, own.display) ? undefined : display;
 		return go({ ...at, ...next }, { tab: state.tab });
 	};
+}
+
+const NOTHING: Partial<Shows> = {};
+/** Of the parts of a saved view that are `set` to something else here: what they
+ * were when that began. */
+export function useBegun(view: SavedView | undefined, set: Partial<Shows>) {
+	const kept = useKept(`${useTabId()}/begun/${view?.id}`, NOTHING);
+	const [{ filter, display }, keep] = kept;
+	useEffect(() => {
+		if (view && (!filter !== !set.filter || !display !== !set.display))
+			keep({
+				filter: set.filter && (filter ?? view.filter),
+				display: set.display && (display ?? view.display),
+			});
+	});
+	return kept;
 }
 
 const FIELDS = new Map([
@@ -306,43 +327,57 @@ const NAMED = 3;
 export function FilterRow({
 	boardId,
 	tickets,
-	shows,
+	filter,
 	saved,
-	changed,
+	set,
+	begun: [begun, begin],
 	onPick,
 }: {
 	boardId: string;
 	tickets: Ticket[];
-	shows: Shows;
+	filter: Filters;
 	/** The view that is open, if somebody saved it. */
 	saved?: SavedView;
-	/** It is not shown as it was saved. */
-	changed: boolean;
+	/** What is not shown as it was saved. */
+	set: Partial<Shows>;
+	begun: ReturnType<typeof useBegun>;
 	onPick: (shows: Partial<Shows>) => void;
 }) {
 	const tracker = useTracker();
 	const router = useRouter();
 	const go = useGo();
 	const { optionOf } = useOptions(boardId, tickets);
-	const { filter } = shows;
+	const [saving, setSaving] = useState(false);
 	const save = async (view: SavedView) => {
+		// What went wrong the last time is being done again.
+		say("");
+		setSaving(true);
 		try {
-			await tracker.changeView(view.id, shows);
-			// Unless something else is shown or set by now.
+			await tracker.changeView(view.id, set, begun);
+			// What was changed since goes on from here.
+			begin(set);
 			const { href, state } = router.state.location;
 			const at = parseUrl(href);
-			if (
-				at.bview === view.id &&
-				sameFilters(at.filter ?? view.filter, filter) &&
-				sameDisplay(at.display ?? view.display, shows.display)
-			)
+			const same = {
+				filter: set.filter && sameFilters(at.filter ?? {}, set.filter),
+				display: set.display && sameDisplay(at.display ?? {}, set.display),
+			};
+			if (at.bview === view.id)
 				go(
-					{ ...at, filter: undefined, display: undefined },
+					{
+						...at,
+						filter: same.filter ? undefined : at.filter,
+						display: same.display ? undefined : at.display,
+					},
 					{ tab: state.tab, replace: true },
 				);
 		} catch (error) {
+			// Told now, so the next press is meant.
+			if ((error as Refused).tag === "Changed")
+				begin(tracker.views.get(view.id) ?? NOTHING);
 			tracker.lost(`The view "${view.label}" was not changed`, error);
 		}
+		setSaving(false);
 	};
 	return (
 		<section className="filters" aria-label="Filters">
@@ -385,15 +420,21 @@ export function FilterRow({
 					Clear filters
 				</Button>
 			)}
-			{saved && changed && (
+			{saved && (set.filter || set.display) && (
 				<>
 					<span className="sp" />
 					<span className="faint">Not saved</span>
 					<Button variant="ghost" size="sm" onClick={() => onPick(saved)}>
 						Undo changes
 					</Button>
-					<Button variant="outline" size="sm" onClick={() => save(saved)}>
-						Save to view
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={saving}
+						focusableWhenDisabled
+						onClick={() => save(saved)}
+					>
+						{saving ? "Saving" : "Save to view"}
 					</Button>
 				</>
 			)}
