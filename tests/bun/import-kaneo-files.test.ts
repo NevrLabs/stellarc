@@ -403,7 +403,7 @@ test("an address is changed only where a link can be", () => {
 	]);
 });
 
-test("a text with a comment, or with an address in the label of a reference, stays as it is", () => {
+test("a text with a comment, with raw text, or with an address in the label of a reference, stays as it is", () => {
 	const old = "![old screenshot](/api/asset/abc123)";
 	const label = "[See /api/asset/abc123 here]";
 	const [once, twice] = [["abc123 false"], ["abc123 false", "abc123 false"]];
@@ -415,6 +415,13 @@ test("a text with a comment, or with an address in the label of a reference, sta
 		same(`<!-- x --> ${FULL}gone_`, "gone_ false"),
 		same(`${label}\n\n${label}: https://other.example/manual`, ...twice),
 		same(`[x][a\\] ${ABC}\n\\[b]\n\n> [a\\] ${ABC}\n> \\[b]: /x`, ...twice),
+		// Raw text, where only its own tag ends it, whatever else is closed in it.
+		same(
+			`<textarea></code><img src="/api/asset/abc123"></textarea>`,
+			"abc123 false",
+		),
+		same(`<SCRIPT>\n</pre> ${old}\n\n</SCRIPT> ${ABC}`, ...twice),
+		same(`${old}\n<style media="x"></code>${ABC}</style>`, ...twice),
 		// No comment, and nothing that is shown.
 		same(`<?x ${ABC} ?>`, ...once),
 		// Any other reference is a link like all.
