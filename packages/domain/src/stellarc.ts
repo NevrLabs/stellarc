@@ -5,7 +5,7 @@ import { Schema } from "effect";
  *
  * One class per table in packages/db/migrations/0008_stellarc_domain.sql (and
  * board.ticket_key of 0014, ticket.archived_at of 0015 and status.finished of
- * 0016),
+ * 0017),
  * field-for-field and constraint-for-constraint: the property names ARE the
  * column names (these model database rows, not API DTOs — the HttpApi layer
  * maps them to its own camelCase contracts). Timestamps are `Schema.Date`

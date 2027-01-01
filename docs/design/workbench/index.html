@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stellarc workbench and machines, mockup</title>
+<!-- Views: #agents #newagent #models #machines #add #session #picker. Sample data only. Colours are the apps/web tokens. -->
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--chrome:#030303;--view:#0a0a0a;--raised:#151515;--card:#0f0f0f;--hover:#171717;--active:#212121;--line:#1c1c1c;--card-line:#262626;--strong:#333;--fg:#f0f0f0;--dim:#a1a1a1;--faint:#8a8a8a;--accent:#9ba2ff;--wash:rgba(139,147,255,.14);--ok:#4cc38a;--warn:#e5b545;--err:#f0645f;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;background:var(--chrome);color:var(--fg);font:13px/1.5 Geist,system-ui,sans-serif;letter-spacing:-.006em;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+h1,h2,h3,p{margin:0}
+.mono{font:11.5px/1.5 "Geist Mono",ui-monospace,monospace;letter-spacing:0}
+.dim{color:var(--dim)}.faint{color:var(--faint)}.okc{color:var(--ok)}.warnc{color:var(--warn)}.errc{color:var(--err)}
+.sp{flex:1}.r{display:flex;align-items:center;gap:8px;min-width:0}
+.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+svg{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.dot{width:8px;height:8px;border-radius:9px;background:var(--faint);flex:none}.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.err{background:var(--err)}.dot.run{background:var(--accent)}.dot.off{background:none;border:1.5px solid var(--faint)}
+.btn{height:28px;padding:0 10px;border-radius:8px;background:var(--raised);border:1px solid var(--card-line);display:inline-flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap}.btn:hover{background:var(--active)}
+.btn.pri{background:var(--fg);color:#030303;border-color:var(--fg)}.btn.ghost{background:none;border-color:transparent;color:var(--dim)}
+.chip{height:20px;padding:0 8px;border-radius:99px;background:var(--raised);border:1px solid var(--card-line);display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--dim);white-space:nowrap}
+.top{height:42px;display:flex;align-items:center;gap:8px;padding:0 12px}
+.tab{height:30px;padding:0 12px;border-radius:8px;color:var(--dim);display:flex;align-items:center;gap:8px;max-width:220px}.tab.on{background:var(--active);color:var(--fg)}
+.body{height:calc(100vh - 42px);display:grid;grid-template-columns:88px 240px 1fr}
+.rail{display:flex;flex-direction:column;gap:4px;padding:6px}
+.rail button{height:50px;border-radius:8px;color:var(--dim);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11px}.rail button svg{width:17px;height:17px}.rail .on{background:var(--active);color:var(--fg)}
+.side{background:var(--view);border:1px solid var(--line);border-right:0;border-radius:12px 0 0 0;padding:10px 8px;overflow:auto}
+.side h2{font-size:14px;font-weight:600;padding:2px 8px 8px;display:flex;align-items:center}
+.side h3{font-size:11.5px;font-weight:500;color:var(--faint);padding:12px 8px 4px;display:flex;align-items:center;gap:6px}
+.side .it{width:100%;min-height:28px;padding:4px 8px;border-radius:8px;color:var(--dim);display:flex;align-items:center;gap:8px}.side .it:hover{background:var(--hover)}.side .it.on{background:var(--active);color:var(--fg)}
+.side .it small{color:var(--faint);font-size:11.5px}
+main{background:var(--view);border:1px solid var(--line);border-right:0;min-width:0;display:none;height:100%;overflow:hidden}
+.hdr{height:42px;border-bottom:1px solid var(--line);padding:0 14px;display:flex;align-items:center;gap:8px}
+h1{font-size:13px;font-weight:600}
+/* machines */
+.mach{display:grid;grid-template-columns:minmax(0,1fr) 424px;height:calc(100% - 42px)}
+.list{overflow:auto}.detail{border-left:1px solid var(--line);overflow:auto;padding:14px 16px 24px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line)}
+.stats div{padding:10px 14px}.stats b{display:block;font-size:17px;font-weight:600;line-height:1.35}.stats span{color:var(--faint);font-size:11.5px}
+.row{width:100%;display:grid;grid-template-columns:minmax(170px,1.2fr) 112px minmax(150px,1.2fr) 118px;gap:12px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line)}
+.row.head{color:var(--faint);font-size:11.5px;padding:6px 14px}.row:not(.head):hover{background:var(--hover)}.row.on{background:var(--active)!important}
+.row .nm{font-weight:500}.chips{display:flex;flex-wrap:wrap;gap:4px}
+.bar{height:4px;border-radius:9px;background:var(--card-line);overflow:hidden}.bar i{display:block;height:100%;background:var(--accent);border-radius:9px}.bar i.ok{background:var(--ok)}.bar i.warn{background:var(--warn)}.bar i.err{background:var(--err)}
+.sec{margin-top:18px}.sec>h2{font-size:12px;font-weight:600;margin-bottom:6px;display:flex;align-items:center;gap:8px}
+.box{border:1px solid var(--card-line);border-radius:8px;background:var(--card)}.box>*+*{border-top:1px solid var(--line)}
+.ln{padding:8px 10px;display:flex;align-items:center;gap:8px;min-width:0;width:100%}
+.note{border:1px solid var(--card-line);background:var(--raised);border-radius:8px;padding:8px 10px;display:flex;align-items:center;gap:8px;margin-top:12px}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--raised);border:1px solid var(--card-line);border-radius:8px;padding:2px}.seg button{height:26px;border-radius:6px;text-align:center;color:var(--dim)}.seg .on{background:var(--active);color:var(--fg);font-weight:500}
+.quota{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 10px 9px 26px}
+.quota div{font-size:11.5px;color:var(--dim)}
+/* session */
+.sess{display:grid;grid-template-columns:minmax(0,1fr) 440px;height:calc(100% - 42px)}
+.chat{display:flex;flex-direction:column;min-width:0;min-height:0}.log{flex:1;overflow:auto;padding:22px 24px 8px}.log>*,.comp{max-width:740px;margin-left:auto;margin-right:auto}
+.log p{margin:0 0 14px;line-height:1.6;font-size:14px}.me{background:var(--raised);border:1px solid var(--card-line);border-radius:12px;padding:9px 13px;margin-left:auto!important;margin-right:max(0px,calc(50% - 370px))!important;max-width:540px!important;width:fit-content;margin-bottom:18px!important;font-size:14px}
+.work{color:var(--dim);margin-bottom:14px!important}.work .ln{padding:3px 0}
+.ask{border:1px solid var(--strong);border-radius:12px;background:var(--card);padding:12px;margin-bottom:14px!important}.ask pre{margin:8px 0 10px;padding:8px 10px;background:var(--chrome);border-radius:8px;overflow:auto}
+.compw{padding:0 24px 16px}.comp{position:relative;border:1px solid var(--strong);border-radius:14px;background:var(--raised);padding:12px}
+.comp .ph{color:var(--faint);font-size:14px;min-height:40px}.comp .btn{background:none;border-color:transparent;color:var(--dim);padding:0 8px}.comp .btn:hover,.comp .btn.on{background:var(--active);color:var(--fg)}
+.send{width:30px;height:30px;border-radius:99px;background:var(--fg);color:#030303;display:grid;place-items:center}
+.pop{position:absolute;left:104px;bottom:46px;width:430px;background:var(--raised);border:1px solid var(--strong);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:6px;display:none}
+.pop .o{width:100%;display:grid;grid-template-columns:14px 1fr auto;gap:8px;align-items:center;padding:7px 8px;border-radius:8px}.pop .o:hover,.pop .o.on{background:var(--active)}.pop .o small{display:block;color:var(--dim);font-size:11.5px}.pop .o[disabled]{opacity:.6;cursor:default}
+.diff{border-left:1px solid var(--line);overflow:auto}.diff .f{padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.diff pre{margin:0;padding:6px 0;border-bottom:1px solid var(--line)}.diff pre span{display:block;padding:0 12px;white-space:pre-wrap}.a{background:rgba(76,195,138,.12)}.d{background:rgba(240,100,95,.12)}
+/* add dialog */
+.veil{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;place-items:center}.dlg{width:560px;background:var(--view);border:1px solid var(--strong);border-radius:14px;padding:18px}
+.dlg h2{font-size:15px;font-weight:600}.step{margin-top:16px}.step>b{font-weight:500;display:block;margin-bottom:6px}.code{background:var(--chrome);border:1px solid var(--card-line);border-radius:8px;padding:9px 10px;display:flex;gap:8px;align-items:center}
+.r2 .row{grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) minmax(112px,.9fr) minmax(100px,.8fr) 100px}
+.sub .row{grid-template-columns:minmax(140px,1.2fr) 104px minmax(96px,1fr) minmax(112px,1fr) 104px}
+.gh{padding:12px 14px 5px;font-weight:600;font-size:12px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line)}.gh span{font-weight:400;color:var(--faint)}
+.flow{margin-top:14px}.flow>div{border:1px solid var(--card-line);border-radius:8px;background:var(--card);padding:10px 12px}.flow>i{display:block;width:1px;height:14px;background:var(--strong);margin-left:20px}
+.flow h3{font-size:11.5px;font-weight:500;color:var(--faint);margin-bottom:4px;display:flex;align-items:center;gap:6px}.flow .seg{margin-top:8px;grid-template-columns:1fr 1fr}
+.opt{width:100%;border:1px solid var(--card-line);border-radius:8px;padding:10px 12px;display:grid;grid-template-columns:18px 1fr;gap:10px;margin-top:8px}.opt.on{border-color:var(--accent);background:var(--wash)}.opt b{font-weight:500}.opt small{display:block;color:var(--dim);font-size:12px}
+.ag,.nm-only{display:none}body[data-v=agents] #a,body[data-v=newagent] #a,body[data-v=models] #g{display:block}
+body[data-v=agents] .ag,body[data-v=newagent] .ag{display:block}body[data-v=agents] .en,body[data-v=newagent] .en{display:none}
+body[data-v=newagent] .veil.na{display:grid}
+body[data-v=machines] #m,body[data-v=add] #m,body[data-v=session] #s,body[data-v=picker] #s{display:block}
+body[data-v=add] .veil.am{display:grid}body[data-v=picker] .pop{display:block}
+body:not([data-v=picker]) .se-new,body[data-v=picker] :is(.se-run,.log,.diff){display:none}
+body[data-v=picker] .sess{grid-template-columns:1fr}body[data-v=picker] .chat{justify-content:center;padding-top:220px}body[data-v=picker] .comp{width:740px}
+body[data-v=session] .cur{background:var(--active);color:var(--fg)}.row.on .chip{background:var(--raised)}
+.se{display:none}body[data-v=session] .se,body[data-v=picker] .se{display:block}body[data-v=session] .en,body[data-v=picker] .en{display:none}
+</style>
+</head>
+<body data-v="machines">
+<div class="top">
+  <b style="width:76px;text-align:center">NL</b>
+  <button class="tab" data-go="session"><svg data-i="message-square-text"></svg><span class="cut">Preserve partial transcript</span></button>
+  <button class="tab" data-go="agents"><svg data-i="bot"></svg>Agents</button><button class="tab" data-go="models"><svg data-i="sparkles"></svg>Models</button><button class="tab" data-go="machines"><svg data-i="server"></svg>Machines</button>
+  <span class="sp"></span><button class="btn ghost" aria-label="Search"><svg data-i="search"></svg></button><button class="btn ghost" aria-label="Inbox"><svg data-i="inbox"></svg></button><span class="chip">RW</span>
+</div>
+<div class="body">
+  <nav class="rail" aria-label="Apps">
+    <button data-go="session" data-r="s"><svg data-i="bot"></svg>Home</button>
+    <button data-go="agents" data-r="a"><svg data-i="users"></svg>Agents</button>
+    <button><svg data-i="message-square-text"></svg>Chat</button>
+    <button><svg data-i="layers"></svg>Resources</button>
+    <button><svg data-i="gantt"></svg>Workflows</button>
+    <button data-go="machines" data-r="m"><svg data-i="server"></svg>Environments</button>
+    <span class="sp"></span><button><svg data-i="settings"></svg>Settings</button>
+  </nav>
+
+  <aside class="side">
+    <div class="en">
+      <h2>Environments</h2>
+      <h3>Gateways</h3>
+      <button class="it"><svg data-i="wrench"></svg>Tools</button>
+      <button class="it" data-s="models" data-go="models"><svg data-i="sparkles"></svg>Models</button>
+      <h3>Infrastructure</h3>
+      <button class="it" data-s="machines" data-go="machines"><svg data-i="server"></svg>Machines<span class="sp"></span><small>4</small></button>
+      <button class="it"><svg data-i="archive"></svg>Storage backends</button>
+      <button class="it"><svg data-i="cpu"></svg>Database backends</button>
+      <h3>Delivery</h3>
+      <button class="it"><svg data-i="arrow-up-right"></svg>Deployments</button>
+    </div>
+    <div class="ag">
+      <h2>Agents</h2>
+      <button class="it on"><svg data-i="bot"></svg>All agents<span class="sp"></span><small>6</small></button>
+      <button class="it"><svg data-i="sliders-horizontal"></svg>Profiles<span class="sp"></span><small>4</small></button>
+      <h3>Owner</h3>
+      <button class="it"><svg data-i="users"></svg>Nevr Labs<span class="sp"></span><small>3</small></button>
+      <button class="it"><svg data-i="user"></svg>Personal<span class="sp"></span><small>3</small></button>
+    </div>
+    <div class="se">
+      <h2>Sessions<span class="sp"></span><button data-go="picker" aria-label="New session"><svg data-i="plus"></svg></button></h2>
+      <h3>Active<span class="sp"></span>3</h3>
+      <button class="it cur" data-go="session"><span class="dot warn"></span><span class="cut">Preserve partial transcript</span><span class="sp"></span><small class="warnc">Approval</small></button>
+      <button class="it"><span class="dot err"></span><span class="cut">Review the agents directory</span><span class="sp"></span><small class="errc">Failed</small></button>
+      <button class="it"><span class="dot off"></span><span class="cut">Deps to latest</span><span class="sp"></span><small>1h</small></button>
+      <h3>Working<span class="sp"></span>2</h3>
+      <button class="it"><span class="dot run"></span><span class="cut">Port agent features to v4</span><span class="sp"></span><small>6m</small></button>
+      <button class="it"><span class="dot run"></span><span class="cut">Restore drill</span><span class="sp"></span><small>22m</small></button>
+      <h3><svg data-i="chevron-down"></svg>Snoozed<span class="sp"></span>1</h3>
+      <button class="it"><svg data-i="clock"></svg><span class="cut">Rotate the backup disks</span><span class="sp"></span><small>3h</small></button>
+      <h3><svg data-i="chevron-right"></svg>Settled<span class="sp"></span>14</h3>
+    </div>
+  </aside>
+
+  <!-- AGENTS -->
+  <main id="a">
+    <div class="hdr"><h1>All agents</h1><span class="sp"></span><button class="btn"><svg data-i="filter"></svg>Filter</button><button class="btn pri" data-go="newagent"><svg data-i="plus"></svg>New agent</button></div>
+    <div class="mach">
+      <div class="list r2">
+        <div class="row head"><span>Agent</span><span>Machine</span><span>Profile</span><span>Model</span><span>Owner</span></div>
+        <div class="gh">Managed<span>Stellarc holds the profile, so these can run anywhere</span></div>
+        <button class="row on"><span class="r nm"><span class="dot run"></span>Builder</span><span>Any machine<br><span class="faint">Arclet</span></span><span>Backend engineer</span><span>Claude Opus</span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span></button>
+        <button class="row"><span class="r nm"><span class="dot ok"></span>Reviewer</span><span>Any machine<br><span class="faint">Claude Code</span></span><span>Code reviewer</span><span>Claude Opus</span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span></button>
+        <button class="row"><span class="r nm"><span class="dot ok"></span>Scout</span><span>build-farm-01<br><span class="faint">OpenCode</span></span><span>Researcher</span><span>GLM</span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span></button>
+        <div class="gh">Your own<span>keep their own tools, memory and model</span></div>
+        <button class="row"><span class="r nm"><span class="dot ok"></span>Talos</span><span>talos-tower<br><span class="mono faint">hermes acp</span></span><span class="faint">Its own</span><span class="faint">Its own</span><span class="r dim"><svg data-i="user"></svg>Raisal</span></button>
+        <button class="row"><span class="r nm"><span class="dot off"></span>Claw</span><span>macbook-pro<br><span class="mono faint">openclaw acp</span></span><span class="faint">Its own</span><span class="faint">Its own</span><span class="r dim"><svg data-i="user"></svg>Raisal</span></button>
+        <div class="gh">Built in<span>come with a subscription you connect</span></div>
+        <button class="row"><span class="r nm"><span class="dot ok"></span>Claude Code</span><span>Chosen per session</span><span class="faint">Default</span><span>Claude Max</span><span class="r dim"><svg data-i="user"></svg>Raisal</span></button>
+      </div>
+      <section class="detail" aria-label="Builder">
+        <div class="r"><h2 style="font-size:17px;font-weight:600">Builder</h2><span class="sp"></span><button class="btn pri"><svg data-i="play"></svg>Start session</button><button class="btn" aria-label="More"><svg data-i="more-horizontal"></svg></button></div>
+        <p class="dim" style="margin-top:2px">Takes a ticket to a pull request. Owned by Nevr Labs.</p>
+        <div class="flow">
+          <div><h3><svg data-i="bot"></svg>Agent</h3><div class="r"><b style="font-weight:500">Managed by Stellarc</b><span class="sp"></span><span class="dim">Runtime: Arclet</span></div></div><i></i>
+          <div><h3><svg data-i="server"></svg>Machine</h3><div class="r"><b style="font-weight:500">Any machine</b><span class="sp"></span><span class="dim">2 of 4 can take it now</span></div><div class="seg"><button class="on">Any machine</button><button>One machine</button></div><p class="faint" style="margin-top:6px">A session stays on the machine it started on.</p></div><i></i>
+          <div><h3><svg data-i="sliders-horizontal"></svg>Profile</h3><div class="r"><b style="font-weight:500">Backend engineer</b><span class="sp"></span><button class="btn">Change</button></div><div class="chips" style="margin-top:8px"><span class="chip">14 tools</span><span class="chip">3 skills</span><span class="chip">Shared memory</span><span class="chip">Asks before writes</span></div></div><i></i>
+          <div><h3><svg data-i="sparkles"></svg>Model</h3><div class="r"><b style="font-weight:500">Claude Opus</b><span class="sp"></span><button class="btn" data-go="models">See routing</button></div><p class="faint" style="margin-top:4px">2 sources, in order of priority. Now on Team Claude.</p></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MODELS -->
+  <main id="g">
+    <div class="hdr"><h1>Models</h1><div class="seg" style="width:220px;margin-left:8px"><button class="on">All</button><button>Nevr Labs</button><button>Personal</button></div><span class="sp"></span><button class="btn pri"><svg data-i="plus"></svg>Connect a subscription</button></div>
+    <div class="mach">
+      <div class="list sub">
+        <div class="row head"><span>Subscription or key</span><span>Owner</span><span>5-hour limit</span><span>Weekly limit</span><span>Status</span></div>
+        <button class="row"><span><span class="nm">Team Claude</span><br><span class="faint">Claude, 5 models</span></span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span><span><span class="r">88%</span><span class="bar" style="display:block"><i class="warn" style="width:88%"></i></span></span><span><span class="r">41%</span><span class="bar" style="display:block"><i class="ok" style="width:41%"></i></span></span><span class="r"><span class="dot run"></span>In use</span></button>
+        <button class="row"><span><span class="nm">Claude Max</span><br><span class="faint">Claude, 5 models</span></span><span class="r dim"><svg data-i="user"></svg>Raisal</span><span><span class="r">72%</span><span class="bar" style="display:block"><i class="ok" style="width:72%"></i></span></span><span><span class="r">31%</span><span class="bar" style="display:block"><i class="ok" style="width:31%"></i></span></span><span class="r"><span class="dot ok"></span>Ready</span></button>
+        <button class="row"><span><span class="nm">GLM coding plan</span><br><span class="faint">GLM, 3 models</span></span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span><span><span class="r errc">100%</span><span class="bar" style="display:block"><i class="err" style="width:100%"></i></span></span><span><span class="r">64%</span><span class="bar" style="display:block"><i class="ok" style="width:64%"></i></span></span><span class="r"><span class="dot err"></span>Back in 40m</span></button>
+        <button class="row"><span><span class="nm">Anthropic API key</span><br><span class="faint">Claude, pay per use</span></span><span class="r dim"><svg data-i="users"></svg>Nevr Labs</span><span class="faint">No limit</span><span>$18 of $100<span class="bar" style="display:block"><i class="ok" style="width:18%"></i></span></span><span class="r"><span class="dot ok"></span>Ready</span></button>
+        <div class="gh" style="margin-top:14px">Models<span>what agents can pick</span></div>
+        <button class="row on"><span class="nm">Claude Opus</span><span class="dim">2 sources</span><span class="dim">Priority</span><span class="dim">Builder, Reviewer</span><span class="r"><span class="dot ok"></span>Ready</span></button>
+        <button class="row"><span class="nm">GLM</span><span class="dim">1 source</span><span class="dim">Priority</span><span class="dim">Scout</span><span class="r"><span class="dot err"></span>Waiting</span></button>
+      </div>
+      <section class="detail" aria-label="Claude Opus">
+        <h2 style="font-size:17px;font-weight:600">Claude Opus</h2>
+        <p class="dim" style="margin-top:2px">Used by 2 agents. 412 requests today.</p>
+        <div class="sec"><h2>How to choose a source</h2><div class="seg"><button class="on">Priority</button><button>Round robin</button><button>Most left</button></div><p class="faint" style="margin-top:6px">Uses the first one that has room, from the top. Agents of Nevr Labs never use a personal subscription.</p></div>
+        <div class="sec"><h2>Sources</h2><div class="box">
+          <div class="ln"><span class="dim" style="width:12px">1</span><span class="dot run"></span><b style="font-weight:500">Team Claude</b><span class="sp"></span><span class="warnc">88% used</span></div>
+          <div class="ln"><span class="dim" style="width:12px">2</span><span class="dot ok"></span><b style="font-weight:500">Anthropic API key</b><span class="sp"></span><span class="dim">Pay per use</span></div>
+        </div></div>
+        <div class="sec"><h2>When a source runs out</h2><div class="box">
+          <div class="ln"><span>Switch to the next one</span><span class="sp"></span><span class="chip" style="color:var(--ok)">On</span></div>
+          <div class="ln"><span>Ask before pay per use</span><span class="sp"></span><span class="chip" style="color:var(--ok)">On</span></div>
+          <div class="ln"><span>Nothing left: snooze the session until reset</span><span class="sp"></span><span class="chip" style="color:var(--ok)">On</span></div>
+        </div></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MACHINES -->
+  <main id="m">
+    <div class="hdr"><h1>Machines</h1><span class="sp"></span><button class="btn"><svg data-i="filter"></svg>Filter</button><button class="btn pri" data-go="add"><svg data-i="plus"></svg>Add machine</button></div>
+    <div class="mach">
+      <div class="list">
+        <div class="stats"><div><b>3 of 4</b><span>online</span></div><div><b>7 of 18</b><span>slots in use, 39%</span></div><div><b class="warnc">3</b><span>tasks waiting</span></div><div><b class="warnc">1</b><span>runtime signed out</span></div></div>
+        <div class="row head"><span>Machine</span><span>Who can use it</span><span>Runtimes</span><span>Slots in use</span></div>
+        <button class="row on"><span><span class="r nm"><span class="dot ok"></span>talos-tower</span><span class="faint">Linux, seen 4s ago</span></span><span class="r dim"><svg data-i="users"></svg>Everyone</span><span class="chips"><span class="chip"><i class="dot ok"></i>hermes</span><span class="chip"><i class="dot ok"></i>claude-code</span><span class="chip"><i class="dot warn"></i>codex</span></span><span><span class="r"><span>5 of 8</span><span class="sp"></span><span class="dim">63%</span></span><span class="bar" style="display:block"><i style="width:63%"></i></span></span></button>
+        <button class="row"><span><span class="r nm"><span class="dot ok"></span>zephyr-m16</span><span class="faint">WSL, seen 9s ago</span></span><span class="r dim"><svg data-i="user"></svg>Only Raisal</span><span class="chips"><span class="chip"><i class="dot ok"></i>hermes</span><span class="chip"><i class="dot ok"></i>antigravity</span></span><span><span class="r"><span>1 of 4</span><span class="sp"></span><span class="dim">25%</span></span><span class="bar" style="display:block"><i style="width:25%"></i></span></span></button>
+        <button class="row"><span><span class="r nm"><span class="dot warn"></span>build-farm-01</span><span class="faint">Linux, disk 91% full</span></span><span class="r dim"><svg data-i="users"></svg>3 people</span><span class="chips"><span class="chip"><i class="dot ok"></i>hermes</span></span><span><span class="r"><span>1 of 6</span><span class="sp"></span><span class="dim">17%</span></span><span class="bar" style="display:block"><i style="width:17%"></i></span></span></button>
+        <button class="row"><span><span class="r nm"><span class="dot off"></span>macbook-pro</span><span class="faint">macOS, offline for 2h</span></span><span class="r dim"><svg data-i="user"></svg>Only Raisal</span><span class="chips"><span class="chip"><i class="dot"></i>claude-code</span></span><span><span class="r warnc">3 waiting</span><span class="faint" style="font-size:11.5px">start when it is back</span></span></button>
+      </div>
+
+      <section class="detail" aria-label="talos-tower">
+        <div class="r"><span class="dot ok"></span><h2 style="font-size:17px;font-weight:600">talos-tower</h2><span class="sp"></span><button class="btn"><svg data-i="pause"></svg>Pause</button><button class="btn" aria-label="More"><svg data-i="more-horizontal"></svg></button></div>
+        <p class="dim" style="margin-top:2px">Debian 12, 16 cores, 64 GB. Owned by Nevr Labs.</p>
+        <div class="note"><svg data-i="clock"></svg><span>Update to 0.4.2 starts when its 5 tasks finish</span><span class="sp"></span><button class="btn ghost" style="padding:0 6px">Cancel</button></div>
+
+        <div class="sec"><h2>Runtimes<span class="faint" style="font-weight:400">found by the daemon</span></h2><div class="box">
+          <div><div class="ln"><span class="dot ok"></span><b style="font-weight:500">hermes</b><span class="mono faint">0.22.5</span><span class="sp"></span><span class="dim">3 running</span></div></div>
+          <div><div class="ln"><span class="dot ok"></span><b style="font-weight:500">claude-code</b><span class="mono faint">2.4.0</span><span class="sp"></span><span class="dim">2 running</span></div>
+            </div>
+          <div class="ln"><span class="dot ok"></span><b style="font-weight:500">opencode</b><span class="mono faint">1.4.2</span><span class="sp"></span><span class="dim">idle</span></div>
+          <div class="ln"><span class="dot warn"></span><b style="font-weight:500">codex</b><span class="mono faint">0.144.0</span><span class="sp"></span><span class="warnc">Signed out</span><button class="btn">How to sign in</button></div>
+        </div></div>
+
+        <div class="sec"><h2>Running now<span class="faint" style="font-weight:400">5 of 8 slots</span></h2><div class="box">
+          <button class="ln" data-go="session"><span class="dot warn"></span><span class="cut">Preserve partial transcript</span><span class="sp"></span><span class="faint">Builder, needs an answer</span></button>
+          <button class="ln"><span class="dot run"></span><span class="cut">Review auth import</span><span class="sp"></span><span class="faint">Reviewer, 7m</span></button>
+          <button class="ln"><span class="dim">Show 3 more</span></button>
+        </div></div>
+
+        <div class="sec"><h2>Who can use it</h2><div class="seg"><button>Only the owner</button><button>Specific people</button><button class="on">Everyone</button></div>
+          <p class="faint" style="margin-top:6px">Whatever runs here runs as this machine's user. Only the owner can change this.</p></div>
+
+        <div class="sec"><h2>Health</h2><div class="box">
+          <div class="ln"><span style="width:62px">CPU</span><span class="bar sp"><i class="ok" style="width:41%"></i></span><span class="dim" style="width:34px;text-align:right">41%</span></div>
+          <div class="ln"><span style="width:62px">Memory</span><span class="bar sp"><i class="ok" style="width:58%"></i></span><span class="dim" style="width:34px;text-align:right">58%</span></div>
+          <div class="ln"><span style="width:62px">Disk</span><span class="bar sp"><i class="warn" style="width:77%"></i></span><span class="dim" style="width:34px;text-align:right">77%</span></div>
+        </div></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- SESSION -->
+  <main id="s">
+    <div class="hdr"><h1 class="cut se-run">Preserve partial transcript</h1><h1 class="se-new">New session</h1><span class="chip se-run"><i class="dot warn"></i>Needs your answer</span><span class="sp"></span><button class="btn ghost se-run"><svg data-i="terminal"></svg>Terminal</button><button class="btn se-run"><svg data-i="git-pull-request"></svg>Create PR</button></div>
+    <div class="sess">
+      <div class="chat">
+        <div class="log">
+          <div class="me">When a run is interrupted we lose the end of the transcript. Fix NEVR-229.</div>
+          <div class="work"><div class="ln"><svg data-i="chevron-right"></svg>Worked for 12m 40s<span class="faint">14 steps</span></div></div>
+          <p>Found it. The runner marks the attempt as cancelled before it writes the buffered items, so the last few never reach the server. I'm moving the write ahead of the status change.</p>
+          <div class="work">
+            <div class="ln"><svg data-i="file-text"></svg><span>Edited</span><span class="mono">runner.ts</span><span class="okc mono">+48</span><span class="errc mono">-11</span></div>
+            <div class="ln"><svg data-i="terminal"></svg><span>Ran</span><span class="mono">bun test runner</span><span class="okc">14 passed</span></div>
+          </div>
+          <div class="ask"><div class="r"><span class="dot warn"></span><b style="font-weight:500">Allow this command on talos-tower?</b></div><pre class="mono">git push origin fix/partial-transcript</pre><div class="r"><button class="btn pri">Allow once</button><button class="btn">Decline</button></div></div>
+        </div>
+        <div class="compw"><div class="comp">
+          <div class="ph se-run">Ask for changes, or send a follow-up</div><div class="ph se-new">What should Builder work on?</div>
+          <div class="r" style="gap:2px"><button class="btn"><svg data-i="bot"></svg>Builder</button><span class="btn se-run" title="A session stays on the machine it started on"><span class="dot ok"></span>talos-tower</span><button class="btn se-new on"><span class="dot ok"></span>talos-tower<svg data-i="chevron-down"></svg></button><button class="btn"><svg data-i="git-branch"></svg><span class="se-run">fix/partial-transcript</span><span class="se-new">stellarc, main</span></button><button class="btn">Ask first<svg data-i="chevron-down"></svg></button><span class="sp"></span><button class="send" aria-label="Send"><svg data-i="arrow-up-right" style="transform:rotate(-45deg)"></svg></button></div>
+          <div class="pop" role="listbox" aria-label="Machine for a new session">
+            <div class="faint" style="padding:4px 8px 6px;font-size:11.5px">Run this session on</div>
+            <button class="o"><span class="dot run"></span><span>Any free machine<small>Picks one that has hermes and a free slot</small></span></button>
+            <button class="o on"><span class="dot ok"></span><span>talos-tower<small>3 slots free, has this repo</small></span><svg data-i="circle-check"></svg></button>
+            <button class="o"><span class="dot ok"></span><span>zephyr-m16<small>3 slots free, copies the repo first</small></span></button>
+            <button class="o"><span class="dot warn"></span><span>build-farm-01<small>5 slots free, disk 91% full</small></span></button>
+            <button class="o" disabled><span class="dot off"></span><span>macbook-pro<small>Does not have hermes</small></span></button>
+          </div>
+        </div></div>
+      </div>
+      <aside class="diff" aria-label="Changes">
+        <div class="f"><b style="font-weight:600">Changes</b><span class="faint">3 files</span><span class="sp"></span><span class="okc mono">+121</span><span class="errc mono">-13</span></div>
+        <div class="f mono"><svg data-i="chevron-down"></svg><span class="cut">apps/stellarc-node/src/runner.ts</span><span class="sp"></span><span class="okc">+48</span><span class="errc">-11</span></div>
+        <pre class="mono"><span class="faint">  const stop = async () =&gt; {</span><span class="d">-   await report("cancelled");</span><span class="d">-   await flushItems(attempt);</span><span class="a">+   await flushItems(attempt);</span><span class="a">+   await report("cancelled");</span><span class="faint">  };</span></pre>
+        <div class="f mono"><svg data-i="chevron-right"></svg><span class="cut">src/transcript.ts</span><span class="sp"></span><span class="okc">+9</span><span class="errc">-2</span></div>
+        <div class="f mono"><svg data-i="chevron-right"></svg><span class="cut">tests/runner-interrupt.test.ts</span><span class="sp"></span><span class="okc">+64</span></div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div class="veil am"><div class="dlg" role="dialog" aria-label="Add machine">
+  <div class="r"><h2>Add machine</h2><span class="sp"></span><button data-go="machines" aria-label="Close"><svg data-i="x"></svg></button></div>
+  <div class="step"><b>1. Run this on the machine</b><div class="code mono"><span>curl -fsSL https://stellarc.example/install | sh</span><span class="sp"></span><button class="btn"><svg data-i="copy"></svg>Copy</button></div><p class="dim" style="margin-top:6px">When it asks for a code, enter <span class="mono" style="color:var(--fg)">K7QM-42XD</span>. It works once and expires in 10 minutes.</p></div>
+  <div class="step"><b>2. Check that it is the right one</b><div class="box"><div class="ln"><span class="dot ok"></span><b style="font-weight:500">fxbuilder</b><span class="dim">Ubuntu 26.04, 12 cores, 32 GB</span></div><div class="ln"><span class="dim">Found</span><span class="chip"><i class="dot ok"></i>hermes 0.22.5</span><span class="chip"><i class="dot ok"></i>opencode 1.4.2</span><span class="chip"><i class="dot warn"></i>codex, signed out</span></div></div></div>
+  <div class="step"><b>3. Who can use it</b><div class="seg"><button class="on">Only me</button><button>Specific people</button><button>Everyone</button></div></div>
+  <div class="r" style="margin-top:18px"><span class="sp"></span><button class="btn" data-go="machines">Cancel</button><button class="btn pri" data-go="machines">Add fxbuilder</button></div>
+</div></div>
+
+<div class="veil na"><div class="dlg" role="dialog" aria-label="New agent">
+  <div class="r"><h2>New agent</h2><span class="sp"></span><button data-go="agents" aria-label="Close"><svg data-i="x"></svg></button></div>
+  <button class="opt on"><svg data-i="bot" style="margin-top:3px"></svg><span><b>Managed by Stellarc</b><small>You set the tools, memory and model here. Runs on any machine, or one you pick.</small></span></button>
+  <button class="opt"><svg data-i="terminal" style="margin-top:3px"></svg><span><b>Your own agent</b><small>Hermes, OpenClaw or any ACP command. Lives on one machine and keeps its own tools, memory and model.</small></span></button>
+  <div class="step"><b>Runtime</b><div class="chips"><span class="chip" style="color:var(--fg);border-color:var(--accent)">Arclet</span><span class="chip">Claude Code</span><span class="chip">Codex</span><span class="chip">OpenCode</span><span class="chip">Antigravity</span></div></div>
+  <div class="step"><b>Machine</b><div class="seg" style="grid-template-columns:1fr 1fr"><button class="on">Any machine</button><button>One machine</button></div></div>
+  <div class="step"><b>Owner</b><div class="seg" style="grid-template-columns:1fr 1fr"><button>Personal</button><button class="on">Nevr Labs</button></div></div>
+  <div class="r" style="margin-top:18px"><span class="sp"></span><button class="btn" data-go="agents">Cancel</button><button class="btn pri" data-go="agents">Next: profile</button></div>
+</div></div>
+
+<script src="../shell/icons.js"></script>
+<script>
+document.querySelectorAll("svg[data-i]").forEach((s)=>{s.setAttribute("viewBox","0 0 24 24");s.setAttribute("aria-hidden","true");s.innerHTML=ICONS[s.dataset.i]});
+const APP={agents:"a",newagent:"a",models:"m",machines:"m",add:"m",session:"s",picker:"s"};
+const PAGE={newagent:"agents",add:"machines",picker:"session"};
+const show=()=>{const h=location.hash.slice(1),v=APP[h]?h:"agents",page=PAGE[v]??v;document.body.dataset.v=v;
+document.querySelectorAll(".rail [data-r]").forEach((b)=>b.classList.toggle("on",b.dataset.r===APP[v]));
+document.querySelectorAll(".tab,.en [data-s]").forEach((b)=>b.classList.toggle("on",(b.dataset.s??b.dataset.go)===page))};
+document.addEventListener("click",(e)=>{const b=e.target.closest("[data-go]");if(!b)return;location.hash=b.dataset.go});
+addEventListener("hashchange",show);show();
+</script>
+</body>
+</html>

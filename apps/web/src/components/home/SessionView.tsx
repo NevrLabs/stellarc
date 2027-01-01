@@ -8,6 +8,7 @@ import {
 } from "react";
 import { RunDetail } from "@/components/agents/RunDetail";
 import { Composer } from "@/components/home/Composer";
+import { SessionActions, useNow } from "@/components/home/SessionActions";
 import { Facts, RefLink, RichText } from "@/components/objects/Preview";
 import { useGo, useOpen, useTabId } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -268,6 +269,7 @@ export function SessionView({
 	const entity = useEntities().get(id);
 	const sent = useRef(false);
 	const open = useOpen();
+	const now = useNow();
 
 	if (!session || !entity) {
 		return (
@@ -301,6 +303,7 @@ export function SessionView({
 				<span className="owner">
 					<RefLink id={session.agentId} text={entity.by} />
 				</span>
+				<SessionActions s={session} now={now} />
 				<nav className="seg" aria-label="Session views">
 					<a
 						className={context ? "" : "on"}

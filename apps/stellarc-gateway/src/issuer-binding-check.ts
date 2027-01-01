@@ -932,12 +932,22 @@ await check(async () => {
 				// Our own token, the same way.
 				const issuer = cold();
 				const ask = (token: string) => status(issuer.admit(token, "acme"));
+				// Whoever needs one meanwhile waits for the same, so the other id comes
+				// with an answer that was on its way already.
+				assert.equal(await ask(alice), "yes");
+				rewrite = (path, body) =>
+					path === DECISION ? { ...body, instance: OTHER } : body;
+				const changed = holdNext(DECISION);
+				const other = ask(dora);
+				await changed.made;
+				rewrite = undefined;
+				issuer.resetCaches();
+				received.length = 0;
 				const answer = holdNext(TOKEN);
 				const waiting = ask(alice);
 				await answer.made;
-				await copied(async () => {
-					assert.equal(await ask(dora), UNAVAILABLE);
-				});
+				changed.arrive();
+				assert.equal(await other, UNAVAILABLE);
 				answer.arrive();
 				assert.equal(await waiting, "yes");
 				assert.deepEqual(

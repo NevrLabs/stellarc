@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	open,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -12,6 +19,7 @@ import {
 	PlaneError,
 	runNode,
 } from "./main";
+import { collectPushes, snapshotPushState } from "./pushes";
 import { type RunHooks, runTask, TranscriptFolder } from "./runner";
 
 /**
@@ -168,6 +176,198 @@ test("a run cancelled before its prompt never gets it", async () => {
 	});
 	expect(out.outcome as string).toBe("cancelled");
 	expect(JSON.stringify(items)).not.toContain("Hello, PONG");
+});
+
+describe("a harness that does not stop", () => {
+	const hooks = {
+		heartbeatMs: 50,
+		graceMs: 300,
+		onStart: async () => {},
+		onPermissionRequest: async () => {},
+	};
+	const never = () => new Promise<void>(() => {});
+	/** Cancels the run once `word` is in the transcript, by default the prompt. */
+	const cancel = async (
+		prompt: string,
+		{ upload = async () => {}, word = "", graceMs = 300 } = {},
+	) => {
+		const workdir = await workRoot();
+		const log: string[] = [];
+		const sent = Promise.withResolvers<void>();
+		let cancelled = false;
+		const out: {
+			outcome: string;
+			stopReason?: string;
+			usage?: { tokensTotal?: number };
+		} = await Promise.race([
+			runTask(
+				{ ...TASK, prompt },
+				{
+					command: "sh",
+					args: [
+						"-c",
+						'echo $$ > pid; exec "$0" "$@"',
+						FAKE.command,
+						...FAKE.args,
+					],
+				},
+				{
+					...hooks,
+					graceMs,
+					workdir,
+					log: (m) => log.push(m),
+					onItems: async (batch) => {
+						if (!JSON.stringify(batch).includes(word)) return;
+						cancelled = true;
+						sent.resolve();
+						await upload();
+					},
+					heartbeat: async () => ({ cancelled }),
+				},
+			),
+			sent.promise
+				.then(() => Bun.sleep(2_500))
+				.then(() => ({ outcome: "still running" })),
+		]);
+		const pid = Number(await Bun.file(join(workdir, "pid")).text());
+		let alive = true;
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			alive = false;
+		}
+		const lost = log.some((m) => m.includes("upload given up"));
+		return {
+			outcome: out.outcome,
+			stopReason: out.stopReason,
+			tokens: out.usage?.tokensTotal,
+			alive,
+			lost,
+		};
+	};
+	const ended = {
+		outcome: "cancelled",
+		stopReason: "cancelled" as string | undefined,
+		tokens: undefined as number | undefined,
+		alive: false,
+		lost: false,
+	};
+
+	test("it is ended when it ignores the cancel", async () => {
+		expect(await cancel("deaf")).toEqual(ended);
+	});
+
+	test("it is ended when the last upload hangs", async () => {
+		expect(await cancel("hang", { upload: never })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("it gets its time to stop only once, also when the last upload hangs", async () => {
+		expect(await cancel("deaf", { upload: never, graceMs: 1_500 })).toEqual({
+			...ended,
+			lost: true,
+		});
+	});
+
+	test("a cancel ends the wait for the last upload of finished work", async () => {
+		expect(await cancel("echo", { upload: never, word: "Hello" })).toEqual({
+			...ended,
+			outcome: "completed",
+			stopReason: "end_turn",
+			lost: true,
+		});
+	});
+
+	test("what it used until the cancel is passed on", async () => {
+		expect(await cancel("hang spend")).toEqual({ ...ended, tokens: 1500 });
+	});
+
+	for (const stopReason of ["end_turn", "refusal"])
+		test(`a turn that ends with ${stopReason} after the cancel is reported so, as cancelled`, async () => {
+			expect(await cancel(`hang ${stopReason}`)).toEqual({
+				...ended,
+				stopReason,
+				tokens: 1500,
+			});
+		});
+
+	// It says one thing at a time, so that the prompt goes out on its own.
+	const slowly =
+		'"$0" "$@" | while read -r l; do printf "%s\\n" "$l"; sleep 0.6; done';
+
+	test("uploads that wait behind one that was given up are not sent", async () => {
+		let uploads = 0;
+		const late = Promise.withResolvers<void>();
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts", leaseMs: 200 },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				onItems: () => {
+					uploads++;
+					return late.promise;
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		late.resolve();
+		await Bun.sleep(50);
+		expect(uploads).toBe(1);
+	});
+
+	test("an upload that fails is logged also when more follow", async () => {
+		const log: string[] = [];
+		let uploads = 0;
+		const out = await runTask(
+			{ ...TASK, prompt: "prompts" },
+			{ command: "sh", args: ["-c", slowly, FAKE.command, ...FAKE.args] },
+			{
+				...hooks,
+				workdir: await workRoot(),
+				log: (m) => log.push(m),
+				onItems: async () => {
+					if (++uploads === 1) throw new PlaneError(502, "");
+				},
+				heartbeat: async () => ({ cancelled: false }),
+			},
+		);
+		expect(out.outcome as string).toBe("completed");
+		expect(uploads).toBe(2);
+		expect(log.filter((m) => m.includes("502"))).toHaveLength(1);
+	});
+
+	test("finished work stays finished when its transcript never arrives", async () => {
+		const log: string[] = [];
+		const run = runTask({ ...TASK, leaseMs: 500 }, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			log: (m) => log.push(m),
+			onItems: never,
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		const out = await Promise.race([run, Bun.sleep(4_000)]);
+		expect(out?.outcome as string).toBe("completed");
+		expect(log).toContain("last upload given up");
+	});
+
+	test("a slow last upload loses nothing", async () => {
+		let arrived = false;
+		const out = await runTask(TASK, FAKE, {
+			...hooks,
+			workdir: await workRoot(),
+			onItems: async () => {
+				await Bun.sleep(1_500);
+				arrived = true;
+			},
+			heartbeat: async () => ({ cancelled: false }),
+		});
+		expect(out.outcome as string).toBe("completed");
+		expect(arrived).toBe(true);
+	});
 });
 
 describe("which request an answer belongs to", () => {
@@ -388,12 +588,21 @@ describe("which request an answer belongs to", () => {
 
 describe("node ↔ plane protocol (fake plane)", () => {
 	// biome-ignore lint/suspicious/noExplicitAny: wire bodies in test doubles
-	const calls: Array<{ path: string; body: any }> = [];
+	const calls: Array<{ path: string; body: any; at?: number }> = [];
 	const claimQueue: (typeof TASK)[] = [];
 	let heartbeatCancelled = false;
 	let revoked = false;
 	let lost = false;
 	let slow = 0;
+	/** The statuses that the next reports get; then they are taken. */
+	let refuse: number[] = [];
+	/** How long a report is on its way. */
+	let delay = 0;
+	/** How long the answer to a start takes. */
+	let starting = 0;
+	/** The answers to the next heartbeats; then they get the usual one. */
+	let beats: Array<() => Response | Promise<Response>> = [];
+	const failing = () => new Response("no", { status: 500 });
 	let server: ReturnType<typeof Bun.serve>;
 	let url = "";
 
@@ -405,7 +614,7 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			async fetch(req) {
 				const path = new URL(req.url).pathname.replace(/^\/v1\/node\//, "");
 				const body = await req.json().catch(() => ({}));
-				calls.push({ path, body });
+				calls.push({ path, body, at: Date.now() });
 				if (revoked && path !== "tasks/t1/start")
 					return new Response("revoked", { status: 401 });
 				switch (path) {
@@ -415,15 +624,25 @@ describe("node ↔ plane protocol (fake plane)", () => {
 						return claimQueue.length > 0
 							? Response.json({ task: claimQueue.shift() })
 							: new Response(null, { status: 204 });
-					case "tasks/t1/start":
-					case "tasks/t1/items":
-					case "tasks/t1/finish":
+					case "tasks/t1/finish": {
+						await Bun.sleep(delay);
+						const status = refuse.shift();
+						if (status) return new Response("no", { status });
 						return Response.json({ ok: true });
-					case "tasks/t1/heartbeat":
+					}
+					case "tasks/t1/start":
+						await Bun.sleep(starting);
+						return Response.json({ ok: true });
+					case "tasks/t1/items":
+						return Response.json({ ok: true });
+					case "tasks/t1/heartbeat": {
+						const next = beats.shift();
+						if (next) return next();
 						await Bun.sleep(slow);
 						calls.push({ path: "answered", body });
 						if (lost) return new Response("not yours", { status: 409 });
 						return Response.json({ cancelled: heartbeatCancelled });
+					}
 					default:
 						return new Response("nope", { status: 404 });
 				}
@@ -612,6 +831,62 @@ describe("node ↔ plane protocol (fake plane)", () => {
 		]);
 	});
 
+	for (const [what, seconds, answers, starts] of [
+		["one heartbeat hangs", 1.2, [() => new Promise<Response>(() => {})], true],
+		[
+			"an older heartbeat says that the task is lost, after a newer one failed",
+			2.3,
+			[
+				() => Bun.sleep(1800).then(() => new Response("", { status: 409 })),
+				failing,
+			],
+			false,
+		],
+		[
+			"every heartbeat fails for a whole lease",
+			3.3,
+			[failing, failing, failing],
+			false,
+		],
+	] as const)
+		test(`${what} while the workspace is prepared: the agent ${starts ? "starts once" : "never starts"}`, async () => {
+			calls.length = 0;
+			beats = [...answers];
+			const s = await program(
+				`sleep ${seconds}; echo '{"path":"'$PWD'/ws","env":{}}'`,
+			);
+			const seen = {
+				command: "sh",
+				args: [
+					"-c",
+					`echo once >> ${s.dir}/started; exec "$0" "$@"`,
+					FAKE.command,
+					...FAKE.args,
+				],
+			};
+			const finish = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				{ ...(await config({ fake: seen })), workspaces: s },
+				{ ...TASK, leaseMs: 3000 },
+			);
+			beats = [];
+			const started = Bun.file(join(s.dir, "started"));
+			expect(await started.text().catch(() => "")).toBe(starts ? "once\n" : "");
+			expect(finish).toMatchObject(
+				starts
+					? { outcome: "completed" }
+					: { failureCode: "platform.node_error" },
+			);
+			// One that hangs is given up after a lease. The next ones went out
+			// meanwhile.
+			const paths = calls.map((c) => c.path);
+			expect(
+				paths
+					.slice(0, paths.indexOf(`tasks/t1/${starts ? "start" : "finish"}`))
+					.filter((p) => p === "tasks/t1/heartbeat").length,
+			).toBeGreaterThanOrEqual(2);
+		}, 20_000);
+
 	test("a task lost while the workspace is prepared stops that too", async () => {
 		calls.length = 0;
 		lost = true;
@@ -748,6 +1023,603 @@ describe("node ↔ plane protocol (fake plane)", () => {
 			runNode({ ...(await config({ fake: FAKE })), workspaces: s }),
 		).rejects.toThrow("storage: not on btrfs -> do this");
 		expect(calls).toEqual([]);
+	});
+
+	describe("the report of an attempt's end", () => {
+		const reports = () =>
+			calls.filter((c) => c.path === "tasks/t1/finish").length;
+		/** No agent is needed: that there is none has to be reported too. */
+		const report = async (
+			statuses: number[],
+			options?: Parameters<typeof executeClaimed>[4],
+		) => {
+			calls.length = 0;
+			refuse = statuses;
+			const ended = await executeClaimed(
+				new PlaneClient(url, "test-token"),
+				await config({}),
+				{ ...TASK, leaseMs: 4500 },
+				() => {},
+				options,
+			).then(
+				() => "taken",
+				(e) => e.status,
+			);
+			return [ended, reports()];
+		};
+
+		for (const status of [400, 401, 403, 409, 413])
+			test(`a ${status} is final`, async () => {
+				expect(await report([status])).toEqual([status, 1]);
+			});
+		// A proxy may say 404 while the plane restarts.
+		for (const status of [404, 408, 429, 500, 503])
+			test(`after a ${status} it is sent again`, async () => {
+				expect(await report([status])).toEqual(["taken", 2]);
+			});
+
+		test("a plane that never takes it does not hold the slot for ever", async () => {
+			const [ended, tries] = await report(Array(99).fill(500), {
+				reportMs: 4500,
+			});
+			expect(ended).toBe(500);
+			expect(tries).toBe(3);
+			// It kept its lease until then, and no longer.
+			const beats = () =>
+				calls.filter((c) => c.path === "tasks/t1/heartbeat").length;
+			const before = beats();
+			expect(before).toBeGreaterThan(0);
+			await Bun.sleep(2000);
+			expect(beats()).toBe(before);
+		}, 20_000);
+
+		test("a machine that already shuts down gives it one more chance", async () => {
+			const signal = AbortSignal.abort();
+			expect(await report([503], { signal })).toEqual(["taken", 2]);
+			expect(await report([503, 503], { signal })).toEqual([503, 2]);
+		});
+
+		test("a slow answer has the whole lease, also while the machine shuts down", async () => {
+			delay = 2500;
+			try {
+				const signal = AbortSignal.abort();
+				expect(await report([], { signal })).toEqual(["taken", 1]);
+			} finally {
+				delay = 0;
+			}
+		});
+
+		test("shutting down does not wait for a plane that stays away, and says what was lost", async () => {
+			calls.length = 0;
+			refuse = Array(99).fill(503);
+			claimQueue.push({ ...TASK, leaseMs: 4500 });
+			const ctl = new AbortController();
+			const log: string[] = [];
+			const node = runNode(await config({}), {
+				signal: ctl.signal,
+				log: (m) => log.push(m),
+			});
+			while (reports() === 0) await Bun.sleep(20);
+			ctl.abort();
+			const ended = await Promise.race([
+				node.then(() => "ended"),
+				Bun.sleep(4500),
+			]);
+			expect(ended).toBe("ended");
+			expect(log.join("\n")).toContain(
+				"task t1 report failed: Error: plane 503",
+			);
+		});
+
+		test("the lease is kept while the pushes are collected", async () => {
+			calls.length = 0;
+			refuse = [];
+			const bin = await workRoot();
+			// Once the agent ran, it hangs until the deadline.
+			await writeFile(
+				join(bin, "git"),
+				"#!/bin/sh\n[ ! -e ran ] || exec sleep 9\n",
+			);
+			await chmod(join(bin, "git"), 0o755);
+			const cfg = await config({
+				fake: {
+					command: "sh",
+					args: ["-c", 'touch ran; exec "$0" "$@"', FAKE.command, ...FAKE.args],
+				},
+			});
+			await mkdir(join(cfg.workRoot, "acme/byo/t1/.git"), { recursive: true });
+			const path = process.env.PATH;
+			process.env.PATH = `${bin}:${path}`;
+			delay = 800;
+			try {
+				await executeClaimed(new PlaneClient(url, "test-token"), cfg, {
+					...TASK,
+					leaseMs: 3000,
+				});
+			} finally {
+				process.env.PATH = path;
+				delay = 0;
+			}
+			// One came as the read ended, not only a third of a lease later.
+			const paths = calls.map((c) => c.path);
+			expect(paths.slice(paths.lastIndexOf("tasks/t1/items"))).toContain(
+				"tasks/t1/heartbeat",
+			);
+		}, 20_000);
+	});
+
+	describe("pushes, and a git folder that never answers", () => {
+		const LOGS = ".git/logs/refs/remotes/origin";
+		const LOG = `${LOGS}/main`;
+		const PUSH = `git commit -q --allow-empty -m x
+			git update-ref --create-reflog -m "update by push" refs/remotes/origin/main HEAD`;
+		const pushAt = (seconds: string) =>
+			`(export GIT_COMMITTER_DATE="${seconds} +0000"; ${PUSH})`;
+		const OLD = pushAt("1000000000");
+		const EMPTY = `git init -q .
+			git config user.name a; git config user.email a@example.test
+			git remote add origin https://example.test/repo.git`;
+		// Its push has a later time than the run: only the size tells that it was
+		// there before.
+		const REPO = `${EMPTY}\n${pushAt("$(($(date +%s) + 3600))")}`;
+		// Nobody ever writes to the FIFO, so whoever opens it waits.
+		const STUCK = `mkfifo .git/stuck
+			printf '[include]\\n\\tpath = stuck\\n' >> .git/config`;
+		/** The real program with one slot: a task whose folder is made by `before`
+		 * and whose agent does `during`, and then another task. */
+		const run = async (
+			before: string,
+			during: string,
+			{
+				leaseMs = 15_000,
+				cancelled = false,
+				answers = [] as typeof beats,
+				startMs = 0,
+				path = process.env.PATH,
+				preload = "",
+			} = {},
+		) => {
+			calls.length = 0;
+			refuse = [];
+			heartbeatCancelled = cancelled;
+			beats = [...answers];
+			starting = startMs;
+			const cfg = {
+				...(await config({
+					fake: {
+						command: "sh",
+						args: [
+							"-ec",
+							`touch started\n${during}\nexec "$0" "$@"`,
+							FAKE.command,
+							...FAKE.args,
+						],
+					},
+				})),
+				// A colon separates paths in some of git's variables.
+				workRoot: join(await workRoot(), "a:b"),
+			};
+			const folder = join(cfg.workRoot, "acme/byo/t1");
+			await mkdir(folder, { recursive: true });
+			expect(
+				await Bun.spawn(["sh", "-ec", before], { cwd: folder }).exited,
+			).toBe(0);
+			const file = join(cfg.workRoot, "node.json");
+			await writeFile(file, JSON.stringify(cfg));
+			const first = join(cfg.workRoot, "first.ts");
+			await writeFile(first, preload);
+			const task = { ...TASK, leaseMs };
+			claimQueue.push(task, {
+				...task,
+				agent: { ...task.agent, harness: "none" },
+			});
+			const main = join(import.meta.dir, "main.ts");
+			const node = Bun.spawn(
+				[process.execPath, "--preload", first, main, file],
+				{ stdout: "pipe", env: { ...process.env, PATH: path } },
+			);
+			const seen = (what: string) =>
+				calls.filter((c) => c.path === `tasks/t1/${what}`);
+			const end = Date.now() + 16_000;
+			while (seen("finish").length < 2 && Date.now() < end) await Bun.sleep(50);
+			const paths = calls.map((c) => c.path);
+			const sofar = seen("heartbeat").length;
+			await Bun.sleep(1500);
+			const later = seen("heartbeat").length - sofar;
+			// Opening it like this fails if nobody waits at the other end.
+			const reader = await open(
+				join(folder, ".git/stuck"),
+				constants.O_WRONLY | constants.O_NONBLOCK,
+			).then(
+				(f) => f.close().then(() => true),
+				() => false,
+			);
+			node.kill("SIGTERM");
+			const exited = await Promise.race([
+				node.exited.then(() => true),
+				Bun.sleep(3000).then(() => false),
+			]);
+			node.kill("SIGKILL");
+			claimQueue.length = 0;
+			heartbeatCancelled = false;
+			beats = [];
+			starting = 0;
+			// Not to its end: a child that git left behind may still have it open.
+			const log = await Promise.race([
+				new Response(node.stdout).text(),
+				Bun.sleep(3000).then(() => "the log did not end"),
+			]);
+			return {
+				started: existsSync(join(folder, "started")),
+				/** What was pushed last, in the repository of that name. */
+				head: (repo = ".") =>
+					Bun.$`git rev-parse HEAD`
+						.cwd(join(folder, repo))
+						.text()
+						.then((sha) => sha.trim()),
+				reports: seen("finish").map((c) => c.body),
+				/** How long after the claim the first report came. */
+				took:
+					(seen("finish")[0]?.at ?? Number.NaN) -
+					(calls.find((c) => c.path === "claim")?.at ?? 0),
+				/** The heartbeats before the first report. */
+				beats: paths
+					.slice(0, paths.indexOf("tasks/t1/finish"))
+					.filter((p) => p === "tasks/t1/heartbeat").length,
+				left: { later, reader, exited },
+				log,
+			};
+		};
+
+		for (const [when, before, during] of [
+			["after the run", ":", `${REPO}\n${STUCK}`],
+			// Mended, the folder can be read again and has its old push.
+			[
+				"before it, from an earlier attempt",
+				`${REPO}\n${STUCK}`,
+				`sed -i /stuck/d .git/config\n${PUSH}`,
+			],
+		])
+			test(`git hangs ${when}: the work is reported without pushes`, async () => {
+				const { reports, beats, left, log } = await run(before, during, {
+					leaseMs: 6000,
+				});
+				expect(reports).toMatchObject([
+					{ outcome: "completed" },
+					{ failureCode: "platform.harness_unavailable" },
+				]);
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+				// It took a third of the lease, not all of it.
+				expect(beats).toBeLessThanOrEqual(1);
+				expect(left).toEqual({ later: 0, reader: false, exited: true });
+			}, 30_000);
+
+		test("a child that git leaves behind holds nothing up", async () => {
+			const bin = await workRoot();
+			await writeFile(join(bin, "git"), "#!/bin/sh\nsleep 25 &\n");
+			await chmod(join(bin, "git"), 0o755);
+			const { reports, left, log } = await run(":", "mkdir .git", {
+				leaseMs: 3000,
+				path: `${bin}:${process.env.PATH}`,
+			});
+			expect(reports[0]).toMatchObject({ outcome: "completed" });
+			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+			expect(left).toEqual({ later: 0, reader: false, exited: true });
+		}, 30_000);
+
+		test("a file system that never answers holds nothing up", async () => {
+			const { reports, left, log } = await run(REPO, PUSH, {
+				leaseMs: 3000,
+				preload: `const fs = require("node:fs/promises"), { lstat } = fs;
+					fs.lstat = (p) => p.includes("/logs/") ? new Promise(() => {}) : lstat(p);`,
+			});
+			expect(reports).toHaveLength(2);
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+			expect(left.exited).toBe(true);
+		}, 30_000);
+
+		test("a cancel during the read before the run: the agent never starts", async () => {
+			const { reports, started } = await run(`${REPO}\n${STUCK}`, ":", {
+				leaseMs: 3000,
+				cancelled: true,
+			});
+			expect(started).toBe(false);
+			expect(reports[0]).toMatchObject({ failureCode: "platform.node_error" });
+		}, 30_000);
+
+		for (const missing of ["git", "tail"])
+			test(`without ${missing} nothing is reported as pushed, and the log says so`, async () => {
+				const bin = await workRoot();
+				for (const program of ["sh", "touch", "git", "tail"])
+					if (program !== missing)
+						await symlink(Bun.which(program) ?? "", join(bin, program));
+				const during = missing === "git" ? ":" : PUSH;
+				const { reports, log } = await run(REPO, during, { path: bin });
+				expect(reports[0].outcome).toBe("completed");
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: .*not found/);
+			}, 30_000);
+
+		test("a push of the run is reported, one from before it is not", async () => {
+			const { reports, log, head } = await run(REPO, PUSH);
+			expect(reports[0]).toMatchObject({
+				outcome: "completed",
+				pushes: [
+					{
+						commitSha: await head(),
+						ref: "refs/remotes/origin/main",
+						remote: "https://example.test/repo.git",
+					},
+				],
+			});
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).not.toContain("unknown");
+		}, 30_000);
+
+		test("pushes from a linked worktree and from a submodule are reported", async () => {
+			const { reports, log, head } = await run(
+				// Their .git is a file. The hidden folder itself is not looked at.
+				`mkdir .m; (cd .m; ${REPO}; git worktree add -q ../w)
+				git init -q .
+				git -c protocol.file.allow=always submodule --quiet add "$PWD/.m" s
+				cd s; git config user.name a; git config user.email a@example.test`,
+				`test -f w/.git; test -f s/.git
+				(cd w; ${PUSH}); (cd s; ${PUSH})`,
+			);
+			expect(
+				reports[0].pushes
+					?.map((p: { commitSha: string }) => p.commitSha)
+					.sort(),
+			).toEqual([await head("w"), await head("s")].sort());
+			expect(log).not.toContain("unknown");
+		}, 30_000);
+
+		// Put back during the run, each has its old push again.
+		for (const [what, make] of Object.entries({
+			"a FIFO": `mkfifo ${LOG}`,
+			"a folder": `mkdir ${LOG}`,
+			"nothing, below a file": `rmdir ${LOGS}; touch ${LOGS}`,
+		}))
+			test(`a reflog that is ${what} before the run is not an empty one`, async () => {
+				const { reports, log } = await run(
+					`${REPO}\nmv ${LOG} .git/old; ${make}`,
+					`rm -r ${LOGS}; mkdir ${LOGS}; mv .git/old ${LOG}\n${PUSH}`,
+				);
+				expect(reports[0].outcome).toBe("completed");
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: Error/);
+			}, 30_000);
+
+		test("after `git gc` cut a reflog, its new push is reported", async () => {
+			const { reports, log, head } = await run(
+				`${EMPTY}\n${OLD}\n${OLD}\n${OLD}`,
+				// In a new file, one in the first second of the run would count as old.
+				`tail -n 1 ${LOG} > .git/kept; mv .git/kept ${LOG}; sleep 1.1\n${PUSH}`,
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).toMatch(
+				/pushes to \S*\/main in .* from before the run, not reported: \d/,
+			);
+		}, 30_000);
+
+		test("an old push of a repository that replaced another one is not reported", async () => {
+			const { reports, log } = await run(
+				// The hidden folder is not looked at.
+				`${REPO}\nmkdir .m; cd .m; ${EMPTY}\n${OLD}\n${OLD}`,
+				"rm -rf .git; mv .m/.git .git",
+			);
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(
+				/pushes to \S*\/main in .* from before the run, not reported: \d/,
+			);
+		}, 30_000);
+
+		const cancel = () => Response.json({ cancelled: true });
+		const deny = () =>
+			Response.json({ cancelled: false, permission: "denied" });
+		const slowly = () =>
+			Bun.sleep(1900).then(() => Response.json({ cancelled: false }));
+		for (const [what, leaseMs, answers, startMs, within] of [
+			["was not renewed", 12_000, Array(9).fill(failing), 8500, 12_400],
+			[
+				"ended by a cancel",
+				12_000,
+				[failing, ...Array(9).fill(cancel)],
+				8500,
+				12_400,
+			],
+			["ended by a denial", 12_000, Array(9).fill(deny), 8500, 12_400],
+			// It counts from when the heartbeat was sent, after two seconds.
+			[
+				"was renewed by a slow answer",
+				6000,
+				[slowly, ...Array(9).fill(failing)],
+				7000,
+				8600,
+			],
+		] as const)
+			test(`a lease that ${what} leaves the read less time`, async () => {
+				const { reports, took, log } = await run(":", `${REPO}\n${STUCK}`, {
+					leaseMs,
+					answers: [...answers],
+					startMs,
+				});
+				expect(reports[0].pushes).toBeUndefined();
+				expect(log).toMatch(/pushes in .* unknown: TimeoutError/);
+				expect(took).toBeLessThan(within);
+			}, 30_000);
+
+		test("a push is reported also if no renewal is known any more", async () => {
+			const { reports, head } = await run(REPO, PUSH, {
+				leaseMs: 3000,
+				answers: Array(9).fill(failing),
+				startMs: 3200,
+			});
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+		}, 30_000);
+
+		test("a start that the plane took renews the lease", async () => {
+			// Longer than the second that every read gets, but not than a third of
+			// the lease.
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "tail"),
+				`#!/bin/sh\nsleep 1.4; exec ${Bun.which("tail")} "$@"\n`,
+			);
+			await chmod(join(bin, "tail"), 0o755);
+			const { reports, head } = await run(REPO, `${PUSH}\nsleep 6`, {
+				leaseMs: 6000,
+				// None before the start is taken, and the first after it is late.
+				answers: Array(9).fill(() => new Promise<Response>(() => {})),
+				path: `${bin}:${process.env.PATH}`,
+			});
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+		}, 30_000);
+
+		describe("which entries of a reflog are new", () => {
+			const SINCE = 2_000_000_000;
+			/** An entry so many seconds after the run began. */
+			const at = (seconds: number, message = "update by push") =>
+				`(export GIT_COMMITTER_DATE="${SINCE + seconds} +0000"
+				git commit -q --allow-empty -m x
+				git update-ref --create-reflog -m "${message}" refs/remotes/origin/main HEAD)`;
+			const LONG = "x".repeat(300);
+			for (const [what, before, during, found, old, other] of [
+				["the same file, in the first second", at(0), at(0), [0], 0],
+				["a ref that was not there", ":", at(0), [0], 0],
+				[
+					"a ref that had no reflog",
+					`${at(0)}; rm ${LOG}`,
+					`${at(0)}; ${at(1)}`,
+					[0, 1],
+					0,
+				],
+				[
+					"another repository, with an old push in the first second",
+					`${at(-9)}; ${at(-9)}; mkdir .m; (cd .m; ${EMPTY}; ${at(-5, LONG)}; ${at(0)})`,
+					"rm -rf .git; mv .m/.git .git",
+					[],
+					1,
+				],
+				[
+					"a ref that was made again and has a longer reflog",
+					at(-9, LONG.slice(200)),
+					`git update-ref -d refs/remotes/origin/main; ${at(5)}; ${at(5)}`,
+					[5, 5],
+					0,
+				],
+				[
+					"another file of the same size",
+					at(-9),
+					`rm ${LOG}; ${at(5)}`,
+					[5],
+					0,
+				],
+				[
+					"`git gc` that writes the file anew, and it grows",
+					`${at(-9)}; ${at(-8)}`,
+					`git gc -q; ${at(5)}`,
+					[5],
+					2,
+				],
+				[
+					"a file that was cut",
+					`${at(-9)}; ${at(-9)}; ${at(-9)}`,
+					`: > ${LOG}; ${at(0)}; ${at(5)}`,
+					[5],
+					1,
+				],
+				// These two change what was noted: a number is used again now and then.
+				["a file with another number", at(-9), at(0), [], 2, "ino"],
+				["one with the same number again", at(-9), at(0), [], 2, "birthtimeMs"],
+			] as [string, string, string, number[], number, string?][])
+				test(what, async () => {
+					const dir = await workRoot();
+					const sh = async (script: string) =>
+						expect(
+							await Bun.spawn(["sh", "-ec", script], { cwd: dir }).exited,
+						).toBe(0);
+					const log: string[] = [];
+					const signal = AbortSignal.timeout(20_000);
+					const say = (m: string) => log.push(m);
+					await sh(`${EMPTY}\n${before}`);
+					const baseline = await snapshotPushState(dir, signal, say);
+					for (const noted of baseline?.get(dir)?.values() ?? [])
+						if (other) Object.assign(noted, { [other]: 1 });
+					await sh(during);
+					const pushes = await collectPushes(dir, baseline, SINCE, signal, say);
+					expect(
+						pushes.map((p) => Date.parse(p.pushedAt) / 1000 - SINCE),
+					).toEqual(found);
+					expect(log.join("\n").match(/not reported: (\d+)/)?.[1] ?? "0").toBe(
+						`${old}`,
+					);
+				}, 30_000);
+		});
+
+		test("the output of a child that git leaves behind is closed at the deadline", async () => {
+			const bin = await workRoot();
+			await writeFile(
+				join(bin, "git"),
+				`#!/bin/sh
+				trap "" PIPE; cd ${bin}
+				(while [ ! -e go ]; do sleep 0.1; done
+				echo x || touch stdout; echo x >&2 || touch stderr; touch done) &`,
+			);
+			await chmod(join(bin, "git"), 0o755);
+			await mkdir(join(bin, ".git"));
+			const path = process.env.PATH;
+			process.env.PATH = `${bin}:${path}`;
+			try {
+				await snapshotPushState(bin, AbortSignal.timeout(500), () => {});
+			} finally {
+				process.env.PATH = path;
+			}
+			await Bun.sleep(300);
+			await writeFile(join(bin, "go"), "");
+			while (!existsSync(join(bin, "done"))) await Bun.sleep(50);
+			expect(existsSync(join(bin, "stdout"))).toBe(true);
+			expect(existsSync(join(bin, "stderr"))).toBe(true);
+		}, 20_000);
+
+		test("a reflog that grows a lot is read", async () => {
+			const { reports, head } = await run(
+				REPO,
+				`awk '{ sub("update by push", "fetch"); for (i = 0; i < 80000; i++) print }' ${LOG} > .git/long
+				[ $(wc -c < .git/long) -gt 9000000 ]; cat .git/long >> ${LOG}
+				${PUSH}`,
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head() }]);
+			expect(reports[0].pushes).toHaveLength(1);
+		}, 30_000);
+
+		test("a repository that cannot be read costs the others nothing", async () => {
+			const { reports, log, head } = await run(
+				// A stuck one on either side, whichever is read first.
+				`mkdir -p a b/.git c d; (cd c; ${REPO})
+				for r in a d; do (cd $r; ${REPO}\n${STUCK}); done`,
+				`(cd c; ${PUSH})`,
+				{ leaseMs: 6000 },
+			);
+			expect(reports[0].pushes).toMatchObject([{ commitSha: await head("c") }]);
+			expect(reports[0].pushes).toHaveLength(1);
+			expect(log).toMatch(/pushes in \S*\/a unknown/);
+			expect(log).toMatch(/pushes in \S*\/b unknown/);
+		}, 30_000);
+
+		test("a broken repository is not taken for the one around it", async () => {
+			const { reports, log } = await run(REPO, "mkdir -p x/.git");
+			expect(reports[0].outcome).toBe("completed");
+			expect(reports[0].pushes).toBeUndefined();
+			expect(log).toMatch(/pushes in \S*\/x unknown/);
+		}, 30_000);
 	});
 
 	test("runNode long-polls claims, runs the task, drains on abort", async () => {

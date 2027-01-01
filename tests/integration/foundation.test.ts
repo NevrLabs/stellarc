@@ -493,7 +493,7 @@ test("T06 migration exports its applied version through the caller trace", async
 		);
 		expect(applied).toHaveLength(1);
 		expect(applied[0].attributes["stellarc.migration.version"]).toBe(
-			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry,0011_issuer_binding,0012_permission_request_id,0013_domain_issuer_ids,0014_ticket_numbers,0015_kaneo_import,0016_finished_statuses",
+			"0001_foundation,0002_identity,0003_agents,0004_budgets,0005_pushes,0006_permissions,0007_resumed_from,0008_stellarc_domain,0009_context_receipt,0010_app_registry,0011_issuer_binding,0012_permission_request_id,0013_domain_issuer_ids,0014_ticket_numbers,0015_kaneo_import,0016_task_messages,0017_finished_statuses",
 		);
 		expect(applied[0].spanContext().traceId).toBe(
 			spans.find((span) => span.name === "migration.caller")?.spanContext()

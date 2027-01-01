@@ -27,7 +27,8 @@ STELLARC_NODE_TOKEN=stln_... bun apps/stellarc-node/src/main.ts
 # 4. operator: create an agent on that node and give it work
 curl -XPOST $PLANE/orgs/$ORG/v1/agents ... -d '{"name":"builder","nodeId":"node_…","harness":"hermes"}'
 curl -XPOST $PLANE/orgs/$ORG/v1/tasks  ... -d '{"agentId":"agt_…","prompt":"…","subjectRef":"kaneo:KFL-1"}'
-curl $PLANE/orgs/$ORG/v1/tasks/task_…    # status + transcript items
+curl $PLANE/orgs/$ORG/v1/tasks/task_…    # status + messages + transcript items
+curl -XPOST $PLANE/orgs/$ORG/v1/tasks/task_…/messages ... -d '{"text":"One more thing: …"}'
 ```
 
 `null` means "use the built-in launcher" (`hermes` → `hermes acp`,
@@ -49,7 +50,7 @@ prepare a project, then say in `node.json` which agent works on which project:
 "workspaces": { "projects": { "builder": "shop" } }
 ```
 
-- A retry of a task continues in the same copy, after ending whatever the earlier attempt left running there. An
+- A retry of a task, or its next message, continues in the same copy, after ending whatever the earlier attempt left running there. An
   agent that is not listed keeps its empty folder.
 - The daemon does not start if `stellarc-workspaces check` finds something that would break
   this, or if other users can read the token in `node.json`, and says what.

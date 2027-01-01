@@ -140,6 +140,8 @@ export type Route = {
 	/** The media types a body may have, instead of `application/json`; a form's
 	 * is not looked at unless this names it. */
 	types?: readonly Lowercase<string>[];
+	/** For an app's route: the places it takes (`places.ts`), when not the app's own. */
+	share?: "names";
 	/** The audit kind of a refusal here, one of an area's `events`. */
 	deny: string;
 	/** What the path alone says a refusal is about, before the caller is known.

@@ -296,7 +296,8 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0013_domain_issuer_ids",
 		"0014_ticket_numbers",
 		"0015_kaneo_import",
-		"0016_finished_statuses",
+		"0016_task_messages",
+		"0017_finished_statuses",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -333,13 +334,13 @@ test("0015 runs on a database that has tickets", async () => {
 	}
 }, 30_000);
 
-test("0016 runs on a database that has statuses, and they are not finished", async () => {
+test("0017 runs on a database that has statuses, and they are not finished", async () => {
 	const old = await disposablePostgres();
 	try {
 		await runMigration(old.sql);
 		// As 0015 left it.
 		await old.sql.unsafe(`
-			DELETE FROM stellarc_migration WHERE version = '0016_finished_statuses';
+			DELETE FROM stellarc_migration WHERE version = '0017_finished_statuses';
 			ALTER TABLE status DROP COLUMN finished;
 			INSERT INTO board (id, org_id, name, created_by, ticket_key) VALUES ('b', 'o', 'B', 'x', 'B');
 			INSERT INTO status (id, org_id, board_id, name) VALUES ('s', 'o', 'b', 'Done')`);

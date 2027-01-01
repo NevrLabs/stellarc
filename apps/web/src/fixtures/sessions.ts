@@ -40,6 +40,13 @@ export interface Session {
 	machineId?: string;
 	/** The page it was started from; `ref` if that page is one entity's. */
 	about?: { label: string; icon: string; target: Target; ref?: string };
+	/** When a session with status "err" failed. */
+	failedAt?: number;
+	/** Hidden until then. See lib/session-lifecycle.ts. */
+	snoozedUntil?: number;
+	snoozedAt?: number;
+	/** Done for now. */
+	settledAt?: number;
 	/** A command waiting for a yes or no. Shown in full, never shortened. */
 	approval?: string;
 	messages: Message[];
@@ -177,6 +184,7 @@ export const sessions: Session[] = [
 		agentId: "a-reviewer",
 		actsAs: "team-design",
 		status: "err",
+		failedAt: Date.now() - 12 * 60_000,
 		at: 4,
 		when: "12m",
 		repoId: "repo-stellarc",
@@ -268,6 +276,55 @@ export const sessions: Session[] = [
 				id: "s-scout-3",
 				from: "agent",
 				text: "Three releases matter this week. The write-up is in [[art-report]], and I added two ideas to [[art-roadmap]].",
+			},
+		],
+	},
+	{
+		id: "s-disks",
+		title: "Rotate the backup disks",
+		agentId: "a-talos",
+		actsAs: "nevr",
+		status: "ok",
+		at: 1,
+		when: "5h",
+		snoozedUntil: Date.now() + 3 * 60 * 60_000,
+		snoozedAt: Date.now(),
+		machineId: "m-talos",
+		messages: [
+			{
+				id: "s-disks-1",
+				from: "user",
+				text: "Tell me when the new disks are in and ready to swap.",
+			},
+			{
+				id: "s-disks-2",
+				from: "agent",
+				text: "Both disks passed their long test. Swap the old pair on [[m-talos]] when you are next to it, then tell me and I'll start the copy.",
+			},
+		],
+	},
+	{
+		id: "s-links",
+		title: "Fix broken links in the docs",
+		agentId: "a-builder",
+		actsAs: "team-eng",
+		status: "ok",
+		at: 0,
+		when: "2d",
+		settledAt: Date.now() - 24 * 60 * 60_000,
+		repoId: "repo-stellarc",
+		branch: "fix/docs-links",
+		machineId: "m-farm",
+		messages: [
+			{
+				id: "s-links-1",
+				from: "user",
+				text: "Find and fix the broken links in the docs.",
+			},
+			{
+				id: "s-links-2",
+				from: "agent",
+				text: "Fixed 9 links. The pull request is merged.",
 			},
 		],
 	},

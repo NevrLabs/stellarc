@@ -287,13 +287,15 @@ of Better Auth routes: OIDC and OAuth authorization-server metadata, JWKS,
 Better Auth, sign-up, its own sign-in route and sign-out included, is 404. On
 every route the request URL's origin must equal the configured origin. `/v1`
 bodies are JSON of at most 64 KiB, or a route's own limit up to 1 MiB, read in 10 s. The token and sign-in forms are capped at 16 KiB
-and read in 5 s. At most 32 requests of Apps that have proven who they are may
-be in flight, 24 of them one client's; 8 of browsers with a session cookie signed
+and read in 5 s. At most 44 requests of Apps that have proven who they are may
+be in flight, 32 of them one client's; 12 more that ask for names, 8 of them one client's;
+8 of browsers with a session cookie signed
 here, 4 of them one session's; and 24 of everyone else. Signed-in browsers beyond
 their share take one of those 24, of which management gets at most 16; nobody else gets a place outside their own share. So
 strangers cannot stop the Gateway or the server asking, or a signed-in person getting
 the next token, and management leaves places for signing in. At most two transactions of management
 run at once, on half of the issuer's connections at most; the others wait up to 2 s for a turn, then get 429.
+Names have one such turn of their own, so one of the four connections is always left that neither can hold.
 The published documents take no place: all who ask at once share one read.
 
 The browser guards are route-specific. The `/v1` session routes and
@@ -353,16 +355,24 @@ a bearer ([issuer-tokens.ts][issuer-tokens], [README][gateway-readme]).
    Chat path the path's org must equal the selected one.
 3. **Decide.** Ask the live decision and require the action's permission. The
    reply's `subject` and `org` must equal the token's `sub` and the selected
-   org. The Gateway's machine token is held until 30 s before its `exp`.
+   org. The Gateway keeps its machine token. From 30 s before the `exp` another is
+   fetched, and the old one is used meanwhile until 5 s before; after that, or once
+   it was refused, questions wait. Whoever needs a token joins the one fetch within
+   its 3 s. It has no permit, goes on when they leave, and is one failure at the
+   breaker however many decisions waited. If nobody did it is none, unless it
+   brings another installation's token. While the old token works, at most one
+   fetch starts every 3 s.
    Answers live in memory, matched by token (`jti`, `sub` and `sid` together)
    and org: up to 1,024 grants, even empty ones, each until the earlier of
    `expires_at` and 60 s after it arrived, and apart from them up to 1,024 of the
    user's own refusals (six named reasons) for 10 s. `not_a_member` is remembered
    for that org, the other five for the token in every org. An issuer fault is 503 `issuer_unavailable`, never
    the caller's 403, and is never cached. A 401 that is not about the user's
-   token is about the Gateway's own machine token: at most one more attempt is
-   made, within the same budget, with a token another call has already cached
-   or, failing that, a freshly fetched one. Token claims are never a fallback.
+   token is about the Gateway's own machine token, which is dropped: at most two
+   more attempts are made, within the same budget, each with a token another call
+   has already cached or, failing that, a freshly fetched one. Two, because when a
+   key is replaced at once the next token may have been signed with it as well.
+   Token claims are never a fallback.
 4. **Map to a principal**, inside the admission lock and after all network
    I/O: a human `gw_principal` named `sa_<hash(org, sub)>` with the origin
    marker `stellarc-auth`, written with a `principal.create` audit row.
@@ -396,10 +406,15 @@ separates them from a stalled issuer; it is not reserved HTTP capacity.
 **The breaker** counts one verdict per issuer wait. Three failures open it for
 5 s; then one request probes. A resolved decision resets the count: a grant,
 or the user's own refusal, and also a grant that arrives already expired and
-is treated as a refusal that is not cached. A JWKS reply does not. The breaker
+is treated as a refusal that is not cached. A JWKS reply does not, and a failed
+JWKS fetch is one failure, if a decision waited for it. The breaker
 refuses new issuer waits only: a call is served while it is open if its
 verification needs no key fetch and its answer is already cached or a decision
-for its key is already in flight, and such a call starts no wait.
+for its key is already in flight, and such a call starts no wait. Questions for
+names have places of their own and count for nothing here, but for an answer from
+another installation, which counts whoever asked. After an outage they may
+stay away until the next decision that isn't kept, a minute at most
+([ADR 0021](0021-browser-sign-in.md) §5).
 
 **Rechecks.** Every authorization after the admission asks the live decision
 again, outside the admission lock and within the bounds above:
@@ -689,7 +704,10 @@ Each item ends with what it blocks or gates.
   place may never come back, a shared read may never end, and a background read may be
   cut off. Every isolate also counts for itself. The Worker entry must keep both the
   request and the background reads alive (`ctx.waitUntil`), and a check there must show
-  it. **Gate: running Stellarc Auth on Workers.**
+  it. The same holds for the Gateway and the servers, whose client for Stellarc Auth
+  ([issuer-tokens.ts][issuer-tokens]) shares its fetches too. Nobody joins one of the
+  App's own token after its 3 s, so one that was cut off holds up nobody for longer.
+  **Gate: running Stellarc Auth, the Gateway or a server on Workers.**
 - **Account recovery.** Built for a platform owner: whoever has the database
   owner's login makes one named person an owner who can sign in
   ([recover-owner.ts][recover-owner], [README][auth-readme], *A locked-out owner*);

@@ -47,8 +47,12 @@ const MIGRATIONS = [
 		file: "../migrations/0015_kaneo_import.sql",
 	},
 	{
-		version: "0016_finished_statuses",
-		file: "../migrations/0016_finished_statuses.sql",
+		version: "0016_task_messages",
+		file: "../migrations/0016_task_messages.sql",
+	},
+	{
+		version: "0017_finished_statuses",
+		file: "../migrations/0017_finished_statuses.sql",
 	},
 ] as const;
 
