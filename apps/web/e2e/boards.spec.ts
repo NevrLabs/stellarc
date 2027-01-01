@@ -975,7 +975,8 @@ test("a ticket is made, changed and deleted", async ({ page }) => {
 		await page.getByRole("menuitem", { name: value, exact: true }).click();
 	};
 	await pick("Priority", "High");
-	await pick("Assignee", "Me");
+	await ticket.getByRole("button", { name: "Assignee" }).click();
+	await page.getByRole("option", { name: "Me" }).click();
 	await pick("Status", "In review");
 	await pick("Labels", "New label");
 	const label = page.getByRole("dialog", { name: "New label" });

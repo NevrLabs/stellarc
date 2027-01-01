@@ -223,7 +223,7 @@ export const Comment = Struct({
 
 /** Somebody in the org, and no more than this about them: never a role or an
  * address. */
-const Principal = Struct({
+export const Principal = Struct({
 	/** As `createdBy` and `assigneeId` have it. An agent's is `agent:<id>`. */
 	id: Schema.String,
 	name: Schema.String,

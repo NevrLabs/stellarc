@@ -6,7 +6,7 @@
 import { eq, useLiveQuery } from "@tanstack/react-db";
 import { useStore } from "@tanstack/react-store";
 import type { Store } from "@tanstack/store";
-import { useCallback } from "react";
+import { useEffect } from "react";
 
 import { byPlace, type Tracker, useTracker } from "@/data/boards";
 import {
@@ -39,17 +39,30 @@ export const initialsOf = (name: string) =>
 		.join("")
 		.toUpperCase();
 
-/** What to call a person. The server names nobody but you yet: a list of the
- * organization's members belongs here, and nowhere else. */
-export function usePerson() {
+interface Called {
+	/** Nothing until it is known. */
+	name?: string;
+	initials?: string;
+	picture?: string;
+	deactivated?: boolean;
+}
+/** What to call somebody: decided here, and nowhere else. Whoever isn't in the
+ * organization has no name here, like an author from before an import. */
+export function usePerson(id: string | null): Called {
 	const me = useMe();
-	return useCallback(
-		(id: string): { name: string; initials?: string } => {
-			if (id === me.id) return { name: me.name, initials: initialsOf(me.name) };
-			return SAMPLE ? { name: id, initials: id } : { name: "Someone else" };
-		},
-		[me],
-	);
+	const { people } = useTracker();
+	const found = useStore(people.known, (all) => all.get(id ?? ""));
+	useEffect(() => (id ? people.show(id) : undefined), [people, id]);
+	if (!id) return { name: "Nobody" };
+	if (SAMPLE && id !== me.id) return { name: id, initials: id };
+	const name = id === me.id ? me.name : found?.name;
+	if (!name) return found === undefined ? {} : { name: "Someone else" };
+	return {
+		name,
+		initials: initialsOf(name),
+		picture: found?.picture ?? undefined,
+		deactivated: found?.active === false,
+	};
 }
 
 export function useOrgs(): Org[] | undefined {

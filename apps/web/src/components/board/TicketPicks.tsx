@@ -12,13 +12,7 @@ import { Ico } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { useTracker } from "@/data/boards";
-import {
-	useBoardStatuses,
-	useLabels,
-	useMe,
-	usePerson,
-	useStatuses,
-} from "@/data/queries";
+import { useBoardStatuses, useLabels, useStatuses } from "@/data/queries";
 import type { Priority } from "@/fixtures/data";
 import { PRIORITY_LABELS } from "@/lib/icons";
 
@@ -109,36 +103,6 @@ export function PriorityPick({
 					{PRIORITY_LABELS[p]}
 				</MenuItem>
 			))}
-		</Pick>
-	);
-}
-
-/** You or nobody, until the server can list an organization's members. */
-export function AssigneePick({
-	value,
-	onPick,
-}: {
-	value: string | null;
-	onPick: (person: string | null) => void;
-}) {
-	const me = useMe();
-	const person = usePerson();
-	return (
-		<Pick
-			label="Assignee"
-			shown={
-				<>
-					<Ico n="user" sm />
-					<span className="t">{value ? person(value).name : "Nobody"}</span>
-				</>
-			}
-		>
-			<MenuItem selected={value === me.id} onClick={() => onPick(me.id)}>
-				Me
-			</MenuItem>
-			<MenuItem selected={value === null} onClick={() => onPick(null)}>
-				Nobody
-			</MenuItem>
 		</Pick>
 	);
 }
