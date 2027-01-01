@@ -2208,11 +2208,18 @@
 	.viewbar {
 		container-type: inline-size;
 	}
-	/* Short on room, Filter and Display are their icons. */
+	/* Short on room, Filter and Display are their icons, and the tabs are close. */
 	@container (max-width: 640px) {
 		.filterbar > .fchip,
 		.filterbar .roomy {
 			display: none;
+		}
+		.filterbar {
+			gap: 0;
+		}
+		.vtabs .vtab:not(.on) {
+			min-width: 26px;
+			padding: 0 6px;
 		}
 	}
 	@container (max-width: 860px) {
