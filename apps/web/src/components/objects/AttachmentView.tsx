@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Ico } from "@/components/ui/icon";
 import { type Attachment, leadsTo } from "@/lib/attachments";
 import { orgStore } from "@/state/org";
+import { checkSession } from "@/state/session";
 
 /** A picture of this organization, or a link. A picture from anywhere else is not
  * loaded: its server would learn who reads this, and when. */
@@ -30,6 +31,7 @@ export function AttachmentView({
 		const ask = async () => {
 			const answer = await fetch(own).catch(() => undefined);
 			void answer?.body?.cancel();
+			if (answer?.status === 401) await checkSession(false);
 			setFailed(answer?.ok ? "no picture" : "gone");
 		};
 		const { width, height } = real ?? size ?? {};
@@ -52,19 +54,19 @@ export function AttachmentView({
 			</a>
 		);
 	}
+	// A line of its own, as the picture would have.
+	if (to.lost || failed === "gone")
+		return <span className="lost">{name} is not available</span>;
 	const [before] = /^\n*/.exec(text) ?? [];
 	const [after] = /\n*$/.exec(text) ?? [];
 	return (
 		<>
 			{before}
-			{to.lost || failed === "gone" ? (
-				<span className="faint">{name} is not available</span>
-			) : (
-				<a className="ref" {...link}>
-					<Ico n={own ? "file-text" : "globe"} sm />
-					<span>{to.host ? `${name} (${to.host})` : name}</span>
-				</a>
-			)}
+			<a className="ref" {...link}>
+				<Ico n={own ? "file-text" : "globe"} sm />
+				<span>{name}</span>
+				{to.host && <span className="host"> ({to.host})</span>}
+			</a>
 			{after}
 		</>
 	);

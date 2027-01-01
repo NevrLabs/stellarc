@@ -422,7 +422,10 @@ test("a picture of this organization shows, and one from elsewhere is not asked 
 	expect(await ticket.locator("p").first().textContent()).toBe(
 		"Look:a spy (evil.example)\n\n![theirs](/orgs/globex/v1/files/rain) and\nplan.pdf",
 	);
-	expect(await comment.textContent()).toContain("not available\nIs it there?");
+	// Two that are missing have a line each.
+	expect(await comment.locator("p").innerText()).toBe(
+		"a hole is not available\nnever came is not available\nIs it there?",
+	);
 	expect(asked.filter((url) => /evil|globex/.test(url))).toEqual([]);
 	expect(asked.filter((url) => url.endsWith("/plan"))).toEqual([]);
 	const file = ticket.getByRole("link", { name: "plan.pdf" });
@@ -445,6 +448,148 @@ test("a picture of this organization shows, and one from elsewhere is not asked 
 	await expect(preview).toContainText("Look: the tank a spy");
 	await expect(preview).toContainText("plan.pdf");
 	await expect(preview.locator("img")).toHaveCount(0);
+});
+
+test("where a foreign picture leads is seen in the narrow drawer, however long its name", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const long = "a picture of the tank ".repeat(12).trim();
+	const server = `${"kaneo.example.".repeat(10)}evil.example`;
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "From elsewhere",
+		description: `![${long}](https://evil.example/a.png)\n\n![${long}](https://${server}/b.png)\n\n![short](https://evil.example/c.png)`,
+	});
+	api.orgs.acme.comments.push({
+		id: "comment-1",
+		ticketId: t.id,
+		body: `![${long}](https://evil.example/d.png)`,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	});
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	const links = page.getByTestId("ticket").locator('a[target="_blank"]');
+	await expect(links).toHaveCount(4);
+	// Nothing in the drawer is wider than it is.
+	const drawer = await page.getByTestId("peek").boundingBox();
+	const right = (drawer?.x ?? 0) + (drawer?.width ?? 0) - 18;
+	const hosts = ["evil.example", server, "evil.example", "evil.example"];
+	for (const [i, host] of hosts.entries()) {
+		const said = links.nth(i).getByText(`(${host})`, { exact: true });
+		await expect(said).toBeVisible();
+		// All of it: nothing of its text is outside its box, or the box outside.
+		const seen = await said.evaluate((e) => {
+			const range = document.createRange();
+			range.selectNodeContents(e);
+			const box = e.getBoundingClientRect();
+			const link = (e.parentElement as Element).getBoundingClientRect();
+			return [...range.getClientRects()].every(
+				(r) =>
+					r.right <= Math.min(box.right, link.right) + 0.5 &&
+					r.bottom <= Math.max(box.bottom, link.bottom) + 0.5,
+			)
+				? box.right
+				: Number.POSITIVE_INFINITY;
+		});
+		expect(seen).toBeLessThanOrEqual(right + 0.5);
+	}
+	// On one line, if there is room for it.
+	expect((await links.nth(0).boundingBox())?.height).toBe(
+		(await links.nth(2).boundingBox())?.height,
+	);
+	// It is the name that is cut, and a short one is not.
+	const cut = (i: number) =>
+		links
+			.nth(i)
+			.locator("span")
+			.first()
+			.evaluate((e) => e.scrollWidth > e.clientWidth);
+	expect([await cut(0), await cut(2)]).toEqual([true, false]);
+});
+
+test("a picture that is refused for want of a sign-in asks who is signed in", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: `![one](${here}/one)![two](${here}/two)`,
+	});
+	await open(page);
+	await expect(card(page, "ROCK-5")).toBeVisible();
+	const ticket = page.getByTestId("ticket");
+	const visit = async (status: number) => {
+		api.before = ({ path }) => (path.startsWith("files/") ? status : undefined);
+		await card(page, "ROCK-5").click();
+	};
+	const lost = ticket.getByText("is not available");
+	// Any other refusal says nothing of the sign-in.
+	const before = api.sessions;
+	await visit(403);
+	await expect(lost).toHaveCount(2);
+	expect(api.sessions).toBe(before);
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	// Still signed in, after all.
+	await visit(401);
+	await expect(lost).toHaveCount(2);
+	expect(api.sessions).toBeGreaterThan(before);
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+
+	await page.route("**/auth/session", (route) =>
+		route.fulfill({ status: 401, json: { error: "sign_in_required" } }),
+	);
+	await visit(401);
+	await expect(page.getByText("Your sign-in has ended")).toBeVisible();
+});
+
+test("editing a text with pictures changes nothing in it but what is typed", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	const text = `Look:\n\n![a  b](${here}/tank#64x32 'x')\n\n<img\n\tsrc='${here}/tank#64x32' alt="&lt;b&gt; ">\n\n<kaneo-attachment url="${here}/plan" filename="a &amp; b.pdf" mime-type="application/pdf" size="12 />\n\n  ![never](/api/asset/abc) ![](https://evil.example/a.png)  end`;
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: text,
+	}) as { id: string; description: string };
+	const comment = {
+		id: "comment-1",
+		ticketId: t.id,
+		body: text,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	};
+	api.orgs.acme.comments.push(comment);
+	api.before = ({ path }) => (path.startsWith("files/") ? 404 : undefined);
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	const body = ticket.getByLabel("Description");
+	await expect(body).toHaveValue(text);
+	await body.press("Control+End");
+	await body.pressSequentially("!");
+	await ticket.getByRole("button", { name: "Save", exact: true }).click();
+	await expect.poll(() => t.description).toBe(`${text}!`);
+
+	const said = page.getByTestId("comment");
+	await said.getByRole("button", { name: "Edit comment" }).click();
+	const box = said.getByRole("textbox");
+	await expect(box).toHaveValue(text);
+	await box.press("Control+End");
+	await box.pressSequentially("!");
+	await said.getByRole("button", { name: "Save comment" }).click();
+	await expect.poll(() => comment.body).toBe(`${text}!`);
 });
 
 test("a picture has the place that fits it, before it is loaded", async ({
