@@ -106,8 +106,8 @@ test("a picture and a file of a ticket come from the real API, with the cookie",
 	await expect
 		.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth))
 		.toBe(300);
-	// It is called a picture, and is none: a download, in the place it had.
-	await expect(page.locator("a.pic.none", { hasText: "a page" })).toBeVisible();
+	// It is called a picture, and is none: a download.
+	await expect(page.locator("a.ref", { hasText: "a page" })).toBeVisible();
 
 	const shown = page.waitForEvent("popup");
 	await page.getByRole("link", { name: "a canvas" }).click();

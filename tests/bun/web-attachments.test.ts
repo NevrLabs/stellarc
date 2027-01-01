@@ -49,6 +49,8 @@ test("every form that Kaneo's editor writes is a picture or a file with its name
 		],
 		[`[c.pdf](${HERE})`, file("c.pdf")],
 		[HERE, file(HERE)],
+		// The size that an import puts behind it is not for reading.
+		[`${HERE}#64x32`, file(HERE)],
 	] as const) {
 		expect(pieces(text)).toEqual(["", of, ""]);
 		expect(pieces(`before\n${text}\nafter`)).toEqual(
@@ -72,8 +74,8 @@ test("other text stays as it was written", () => {
 });
 
 test("only a file of this organization is its own, and nothing but http leads away", () => {
-	expect(leadsTo(HERE, "acme")).toEqual({ own: HERE });
-	expect(leadsTo(`${HERE}?download=1#top`, "acme")).toEqual({ own: HERE });
+	for (const url of [HERE, `${HERE}?download=1#top`])
+		expect(leadsTo(url, "acme")?.own).toBe(HERE);
 	expect(leadsTo("HTTPS://Other.example/a b.png", "acme")).toEqual({
 		href: "https://other.example/a%20b.png",
 		host: "other.example",
@@ -91,6 +93,41 @@ test("only a file of this organization is its own, and nothing but http leads aw
 		"",
 	])
 		expect(leadsTo(url, "acme"), url).toBeUndefined();
+});
+
+test("a link says how large its picture is, if it says something sensible", () => {
+	const size = (behind: string) => {
+		const to = leadsTo(`${HERE}${behind}`, "acme");
+		expect(to?.own, behind).toBe(HERE);
+		return to?.size;
+	};
+	expect(size("#640x480")).toEqual({ width: 640, height: 480 });
+	expect(size("#1x99999")).toEqual({ width: 1, height: 99999 });
+	for (const none of [
+		"",
+		"#",
+		"#top",
+		"#0x480",
+		"#640x0",
+		"#640",
+		"#640x",
+		"#x480",
+		"#-640x480",
+		"#6.4x4.8",
+		"#1e3x480",
+		"#0640x480",
+		"#640x480x2",
+		"#640x480;width:9999px",
+		"#100000x480",
+		`#${"9".repeat(400)}x480`,
+		"#٦٤٠x٤٨٠",
+		"?x#640 480",
+	])
+		expect(size(none), none).toBeUndefined();
+	// Only for what is here.
+	expect(leadsTo("https://other.example/a.png#640x480", "acme")?.size).toBe(
+		undefined,
+	);
 });
 
 test("a long text is no work", () => {

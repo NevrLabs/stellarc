@@ -399,23 +399,19 @@ test("a picture of this organization shows, and one from elsewhere is not asked 
 	const ticket = page.getByTestId("ticket");
 	const image = ticket.getByRole("img", { name: "the tank" });
 	await expect(image).toBeAttached();
-	// Everything has its place before any picture is there, and keeps it.
-	const places = () =>
-		ticket
-			.locator("*")
-			.evaluateAll((all) =>
-				all
-					.filter((e) => !e.closest(".pic > *"))
-					.map((e) => JSON.stringify(e.getBoundingClientRect())),
-			);
-	const before = await places();
+	// Without a size it has a frame, which is there before the picture is.
+	const frame = ticket.locator(".pic").first();
+	const place = await frame.boundingBox();
+	expect((place?.width ?? 0) / (place?.height ?? 1)).toBeCloseTo(1.6, 1);
 	slow.open();
 	await expect
 		.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth))
 		.toBe(1);
+	expect(await frame.boundingBox()).toEqual(place);
+	// One that is missing is a line of the text.
 	const comment = page.getByTestId("comment");
 	await expect(comment.getByText("a hole is not available")).toBeVisible();
-	expect(await places()).toEqual(before);
+	await expect(comment.locator(".pic")).toHaveCount(0);
 	await expect(comment.getByText("never came is not available")).toBeVisible();
 
 	// The address of one is a link: nothing was asked of its server.
@@ -449,6 +445,76 @@ test("a picture of this organization shows, and one from elsewhere is not asked 
 	await expect(preview).toContainText("Look: the tank a spy");
 	await expect(preview).toContainText("plan.pdf");
 	await expect(preview.locator("img")).toHaveCount(0);
+});
+
+test("a picture has the place that fits it, before it is loaded", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	// What each is, what its link says, and the place that it gets.
+	const given = [
+		["icon", [64, 64], "#64x64", [64, 64], [64, 64]],
+		["wide", [1280, 800], "#1280x800", [576, 360], [576, 360]],
+		["banner", [1200, 300], "#1200x300", [576, 144], [576, 144]],
+		["phone", [390, 844], "#390x844", [166.4, 360], [166.4, 360]],
+		// Somebody edited these: the picture is right, as soon as it is there.
+		["small", [200, 100], "#1x1", [1, 1], [200, 100]],
+		["tall", [200, 100], "#1x99999", [0, 0], [200, 100]],
+		// No size, so the frame.
+		["huge", [200, 100], "#999999x1", [576, 360], [576, 360]],
+		["odd", [200, 100], "#2px;x1", [576, 360], [576, 360]],
+	] as const;
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With sizes",
+		description: given
+			.map(([name, , size]) => `![${name}](/orgs/acme/v1/files/${name}${size})`)
+			.join("\n"),
+	});
+	await page.goto("/");
+	const bodies = await page.evaluate(
+		(sizes) =>
+			sizes.map(([width, height]) => {
+				const canvas = document.createElement("canvas");
+				Object.assign(canvas, { width, height });
+				return canvas.toDataURL().split(",")[1];
+			}),
+		given.map(([, size]) => size),
+	);
+	const slow = gate();
+	await page.route("**/v1/files/**", async (route) => {
+		await slow.opened;
+		const name = new URL(route.request().url()).pathname.split("/").pop();
+		const body = bodies[given.findIndex(([of]) => of === name)];
+		return route.fulfill({
+			contentType: "image/png",
+			body: Buffer.from(body, "base64"),
+		});
+	});
+	await page.goto("/resources?org=acme&item=ROCK-5");
+	const places = page.getByTestId("ticket").locator(".pic");
+	await expect(places).toHaveCount(given.length);
+	const sizes = () =>
+		places.evaluateAll((all) =>
+			all.map((e) => {
+				const { width, height } = e.getBoundingClientRect();
+				return [width, height].map((n) => Math.round(n));
+			}),
+		);
+	const whole = (size: readonly number[]) => size.map((n) => Math.round(n));
+	expect(await sizes()).toEqual(given.map(([, , , before]) => whole(before)));
+	slow.open();
+	await expect
+		.poll(sizes)
+		.toEqual(given.map(([, , , , after]) => whole(after)));
+	// In the drawer there is less room: all of it is still there, and in shape.
+	await page.goto(`${BOARD}&org=acme&peek=ROCK-5`);
+	await expect(places).toHaveCount(given.length);
+	const [icon, wide] = await sizes();
+	expect(icon).toEqual([64, 64]);
+	expect(wide[0]).toBeLessThan(500);
+	expect(wide[0] / wide[1]).toBeCloseTo(1.6, 1);
 });
 
 for (const names of [
