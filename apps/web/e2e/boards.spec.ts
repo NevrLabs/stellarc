@@ -421,6 +421,33 @@ test("a finished status looks finished, whatever it is called", async ({
 	await expect(look("To do")).toHaveClass("sti sti-todo");
 });
 
+test("a canceled status has a gray cross, and no other finished one", async ({
+	page,
+}) => {
+	const names = ["Canceled", "CANCELLED", "Duplicate", "Not canceled", "Done"];
+	api.board("acme", "Ships", "SHIP", names);
+	for (const s of api.orgs.acme.statuses) s.finished = true;
+	api.board("acme", "Boats", "BOAT", ["Canceled"]);
+	const look = (name: string) => column(page, name).locator(".sti").first();
+	await open(page, "/resources?item=ship-board");
+	for (const name of names) {
+		const cross = /^cancel/i.test(name);
+		await expect(look(name)).toHaveClass(
+			cross ? "sti sti-canceled" : "sti sti-done",
+		);
+		// Told apart by shape too, and not by colour alone.
+		await expect(
+			look(name).locator(cross ? ".lucide-circle-x" : ".lucide-circle-check"),
+		).toBeVisible();
+	}
+	const color = (name: string) =>
+		look(name).evaluate((e) => getComputedStyle(e).color);
+	expect(await color("Canceled")).not.toBe(await color("Done"));
+	// It is not finished, so its name says nothing.
+	await open(page, "/resources?item=boat-board");
+	await expect(look("Canceled")).toHaveClass("sti sti-other");
+});
+
 test("a view with a name that every object has is an unknown view", async ({
 	page,
 }) => {
