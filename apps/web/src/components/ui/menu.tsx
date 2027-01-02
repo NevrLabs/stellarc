@@ -36,6 +36,7 @@ export function Menu({
 	align = "start",
 	side = "bottom",
 	label,
+	tip = true,
 	disabled,
 }: {
 	trigger: ReactNode;
@@ -45,6 +46,8 @@ export function Menu({
 	side?: "bottom" | "right";
 	/** Names a trigger that only shows an icon or initials. */
 	label?: string;
+	/** Whether to show that name in a tooltip, which covers what is below. */
+	tip?: boolean;
 	/** It keeps the focus. */
 	disabled?: boolean;
 }) {
@@ -61,7 +64,7 @@ export function Menu({
 	return (
 		<BaseMenu.Root>
 			{label ? (
-				<Tooltip>
+				<Tooltip disabled={!tip}>
 					<TooltipTrigger render={button} />
 					<TooltipContent side={side}>{label}</TooltipContent>
 				</Tooltip>

@@ -164,7 +164,7 @@ export const PANES = {
 		max: RAIL.sidebar,
 		start: RAIL.labels,
 	},
-	side: { label: "sidebar", min: 200, max: 360, start: 240 },
+	side: { label: "sidebar", min: 200, max: 360, start: 220 },
 } as const;
 export type Pane = keyof typeof PANES;
 

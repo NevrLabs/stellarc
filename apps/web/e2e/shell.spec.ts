@@ -637,7 +637,7 @@ test("narrow windows: nothing is cut off or hidden under the drawer", async ({
 	// Narrower still: the drawer takes the page's place until it is closed.
 	await page.setViewportSize({ width: 900, height: 900 });
 	await expect(page.getByTestId("thread")).toBeHidden();
-	expect((await peek.boundingBox())?.x).toBe(292);
+	expect((await peek.boundingBox())?.x).toBe(272);
 	await page.keyboard.press("Escape");
 	await expect(page.getByTestId("thread")).toBeVisible();
 });
@@ -658,7 +658,7 @@ test("sidebar: Inbox on top, actions in the header, the rest at the bottom", asy
 	expect(await cut).toEqual([]);
 	const side = page.getByRole("complementary", { name: "Home sidebar" });
 	await expect(side.getByTestId("side-row")).toHaveText(["Inbox3"]);
-	expect((await side.boundingBox())?.width).toBe(240);
+	expect((await side.boundingBox())?.width).toBe(220);
 	expect((await side.getByTestId("side-row").boundingBox())?.height).toBe(28);
 	const colour = (selector: string) =>
 		page.locator(selector).evaluate((el) => {

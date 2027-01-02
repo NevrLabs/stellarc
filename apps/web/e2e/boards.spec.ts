@@ -1411,7 +1411,7 @@ test("a refused rename keeps the name that was typed", async ({ page }) => {
 	await expect(form.getByRole("alert")).toHaveText("That name is taken.");
 	await expect(form.getByLabel("Name")).toHaveValue("Weather");
 	await expect(page.locator('.side [data-item="rock-board"]')).toHaveText(
-		"Rockets",
+		"Rockets3",
 	);
 });
 
@@ -1617,7 +1617,7 @@ test("a board is renamed, archived and restored", async ({ page }) => {
 	await form.getByLabel("Name").fill("Big rockets");
 	await form.getByRole("button", { name: "Rename" }).click();
 	const listed = page.locator('.side [data-item="rock-board"]');
-	await expect(listed).toHaveText("Big rockets");
+	await expect(listed).toHaveText("Big rockets3");
 	await act("Archive");
 	await expect(page.getByText("This board is archived")).toBeVisible();
 	await expect(listed).toHaveCount(0);
@@ -2353,7 +2353,7 @@ test("a board's name that somebody else changed is not replaced unasked", async 
 	await refresh(page);
 	await save.click();
 	await expect(form).toHaveCount(0);
-	await expect(listed).toHaveText("Big rockets");
+	await expect(listed).toHaveText("Big rockets3");
 	expect(writes()).toEqual([]);
 
 	// Somebody changes it while the new name waits for its turn.
@@ -2378,7 +2378,7 @@ test("a board's name that somebody else changed is not replaced unasked", async 
 	expect(writes()).toHaveLength(1);
 	await save.click();
 	await expect(form).toHaveCount(0);
-	await expect(listed).toHaveText("Small rockets");
+	await expect(listed).toHaveText("Small rockets3");
 	expect(writes().at(-1)?.body).toEqual({ name: "Small rockets" });
 });
 

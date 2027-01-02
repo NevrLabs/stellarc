@@ -1385,7 +1385,7 @@ test("where cards are not drawn yet, none can be dropped", async ({ page }) => {
 	expect(moves()).toEqual([]);
 	await inColumn(page, "Done", ["ROCK-5"]);
 	// On the lower half of the last card it is between that and the next.
-	await dragTo(-30, 1);
+	await dragTo(-20, 1);
 	await expect.poll(moves).toEqual([30]);
 });
 
@@ -1532,6 +1532,8 @@ test("many saved views leave room, and every one can be reached", async ({
 			name: `View number ${n} with quite a long name`,
 			kind: "calendar",
 		});
+	// At 1440 pixels two names this long have no room.
+	await page.setViewportSize({ width: 2000, height: 900 });
 	await open(page);
 	await expect(page.getByRole("tab", { name: /^View number/ })).toHaveCount(2);
 	await page.getByRole("button", { name: "4 more" }).click();
@@ -1569,6 +1571,7 @@ for (const [where, width, peek] of [
 				return {
 					dotted: [...e.querySelectorAll(".vtab > span")]
 						.filter((name) => {
+							if (name.clientWidth <= 1) return false;
 							// A fraction of a pixel counts, and scrollWidth has none.
 							const text = document.createRange();
 							text.selectNodeContents(name);
@@ -1586,13 +1589,147 @@ for (const [where, width, peek] of [
 			});
 			expect([view, from, cut]).toEqual([view, 0, 0]);
 			expect(named).toBeGreaterThan(25);
-			// The names of the saved views that are not open give way first.
-			if (width === 1440 && !peek)
-				expect(dotted).toEqual(
-					view === "view-3" ? ["Bugs", "Mine this week"] : [],
-				);
+			// Short on room, the saved views are in the menu, not cut.
+			if (!peek) expect(dotted).toEqual([]);
+			if (peek) await expect(row.locator(".kept:not(.on)")).toHaveCount(0);
+		}
+		if (!peek) return;
+		// Every saved view can be reached from there.
+		for (const name of [
+			"Bugs",
+			"Mine this week",
+			"Before the release",
+			"Four",
+		]) {
+			await page.getByRole("button", { name: / more$/ }).click();
+			await page.getByRole("menuitem", { name, exact: true }).click();
+			await expect(
+				page.getByRole("tab", { name, exact: true }),
+			).toHaveAttribute("aria-selected", "true");
+			await expect(page.getByTestId("peek")).toBeHidden();
+			await open(page, `${BOARD}${peek}`);
 		}
 	});
+
+test("saved views leave for the menu before a view is cut, and come back", async ({
+	page,
+}) => {
+	for (const name of ["Bugs", "Mine this week"]) saved({ name });
+	Object.assign(board, { name: "Rockets that we build for other people" });
+	await page.setViewportSize({ width: 1800, height: 900 });
+	await open(page);
+	const kept = page.locator(".vtabs .kept");
+	await expect(kept).toHaveCount(2);
+	const seen = new Set<number>();
+	for (let width = 1800; width >= 820; width -= 35) {
+		await page.setViewportSize({ width, height: 900 });
+		// Measured twice: it must not go back and forth.
+		const [now, later] = await page.locator(".vtabs").evaluate(async (e) => {
+			const look = () => ({
+				kept: e.querySelectorAll(".kept").length,
+				cut: e.scrollWidth - e.clientWidth,
+				dotted: [...e.querySelectorAll(".vtab > span")]
+					.filter((n) => n.clientWidth > 1 && n.scrollWidth > n.clientWidth)
+					.map((n) => n.textContent),
+			});
+			const frames = async (n: number) => {
+				for (let i = 0; i < n; i++)
+					await new Promise((done) => requestAnimationFrame(done));
+			};
+			await frames(4);
+			const first = look();
+			await frames(4);
+			return [first, look()];
+		});
+		expect(later, `at ${width}`).toEqual(now);
+		expect([width, now.cut, now.dotted]).toEqual([width, 0, []]);
+		seen.add(now.kept);
+	}
+	expect([...seen]).toEqual([2, 0]);
+	await page.setViewportSize({ width: 1800, height: 900 });
+	await expect(kept).toHaveCount(2);
+});
+
+for (const [where, width, peek] of [
+	["at 1440 pixels", 1440, ""],
+	["in a wide window", 1800, ""],
+	["beside the side panel", 1440, "&peek=ROCK-1"],
+	["in a window of 900 pixels", 900, ""],
+	["in a window of 700 pixels", 700, ""],
+] as const)
+	test(`no tooltip covers what is said about a view ${where}`, async ({
+		page,
+	}) => {
+		saved({
+			name: "Urgent",
+			filters: [
+				{ field: "priority", values: ["urgent", "high"] },
+				{ field: "assignee", values: ["@me", "ben"] },
+			],
+		});
+		await page.setViewportSize({ width, height: 900 });
+		await open(page, `${BOARD}&view=view-1${peek}`);
+		await displayBy(page, "Newest first");
+		const row = page.getByRole("region", { name: "Filters" });
+		const said = [
+			row.getByText("Not saved"),
+			row.getByRole("button", { name: "Undo changes" }),
+			row.getByRole("button", { name: "Save to view" }),
+		];
+		const tip = page.locator("[data-slot=tooltip-content]");
+		for (const name of ["Filter", "Display"]) {
+			await page.getByRole("button", { name, exact: true }).hover();
+			await expect(tip.filter({ hasText: name })).toBeVisible();
+			// Until it is where it stays, and the one before is gone.
+			await page.waitForTimeout(300);
+			await expect(tip).toHaveCount(1);
+			const over = await tip.boundingBox();
+			if (!over) throw new Error("no tooltip");
+			for (const what of said) {
+				const box = await what.boundingBox();
+				if (!box) throw new Error("not there");
+				expect(
+					over.x >= box.x + box.width ||
+						over.x + over.width <= box.x ||
+						over.y >= box.y + box.height ||
+						over.y + over.height <= box.y,
+					`${name} beside ${JSON.stringify(box)}, at ${JSON.stringify(over)}`,
+				).toBe(true);
+				await what.click({ trial: true });
+				await page.getByRole("button", { name, exact: true }).hover();
+			}
+		}
+		// This one is above them, so it has none while they are there.
+		await page.getByRole("button", { name: "View actions" }).hover();
+		await page.waitForTimeout(300);
+		await expect(tip).toHaveCount(0);
+		await said[1].click();
+		await expect(row.getByText("Not saved")).toHaveCount(0);
+		await page.getByRole("button", { name: "View actions" }).hover();
+		await expect(tip).toHaveText("View actions");
+	});
+
+test("a card says what is late, and shows three labels; the board counts what is not finished", async ({
+	page,
+}) => {
+	for (const name of ["Hull", "Fuel", "Nose", "Fins"]) {
+		const id = `label-${name.toLowerCase()}`;
+		const { labels, tickets } = api.orgs.acme;
+		if (!labels.some((l) => l.id === id))
+			labels.push({ ...labels[0], id, name });
+		(tickets[1] as unknown as { labelIds: string[] }).labelIds.push(id);
+	}
+	await open(page);
+	await expect(card(page, "ROCK-1").locator(".due")).toHaveText("Late Dec 29");
+	// Due today, and finished.
+	await expect(card(page, "ROCK-4").locator(".due")).toHaveText("Dec 30");
+	await expect(card(page, "ROCK-5").locator(".due")).toHaveText("Dec 28");
+	await expect(card(page, "ROCK-2").locator(".tag")).toHaveCount(3);
+	await expect(card(page, "ROCK-2").locator(".tags")).toContainText("+1");
+	await expect(page.locator('.side [data-item="rock-board"] .n')).toHaveText(
+		"5",
+	);
+});
 
 for (const [where, width, peek] of [
 	["in a window of 900 pixels", 900, ""],

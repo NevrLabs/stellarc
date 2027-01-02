@@ -452,7 +452,6 @@ export function FilterRow({
 			)}
 			{saved && changed && (
 				<>
-					<span className="sp" />
 					<span className="faint">Not saved</span>
 					<Button
 						variant="ghost"
@@ -530,7 +529,14 @@ export function NewView({
 }
 
 /** Rename and delete, beside the tabs of a board's views. */
-export function ViewMenu({ view }: { view: SavedView }) {
+export function ViewMenu({
+	view,
+	changed,
+}: {
+	view: SavedView;
+	/** That it is not saved is said right below. */
+	changed: boolean;
+}) {
 	const tracker = useTracker();
 	const go = useGo();
 	/** The name as it was when Rename was pressed, while the form is open. */
@@ -541,6 +547,7 @@ export function ViewMenu({ view }: { view: SavedView }) {
 			<Menu
 				variant="icon"
 				label="View actions"
+				tip={!changed}
 				trigger={<Ico n="more-horizontal" sm />}
 			>
 				<MenuItem onClick={() => setFrom(view.label)}>

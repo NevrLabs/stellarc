@@ -5,6 +5,7 @@ import {
 	Fragment,
 	type ReactNode,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
@@ -107,14 +108,39 @@ export function Sti({ s: id }: { s: string }) {
 	);
 }
 
-/** The first label, and how many more there are. */
+const TAGS = 3;
+/** The first labels, each with its colour, and how many more there are. */
 function Tags({ t }: { t: Ticket }) {
 	const { labels } = useTicketNames();
-	const names = t.labels.flatMap((id) => labels.get(id)?.label ?? []);
+	const all = t.labels.flatMap((id) => labels.get(id) ?? []);
 	return (
-		<span className="tags" title={names.join(", ") || undefined}>
-			{names.length > 0 && <span className="chip">{names[0]}</span>}
-			{names.length > 1 && <span className="chip">+{names.length - 1}</span>}
+		<span
+			className="tags"
+			title={all.map((l) => l.label).join(", ") || undefined}
+		>
+			{all.slice(0, TAGS).map((l) => (
+				<span
+					className="tag"
+					key={l.id}
+					style={{ "--c": l.color } as React.CSSProperties}
+				>
+					{l.label}
+				</span>
+			))}
+			{all.length > TAGS && <span>+{all.length - TAGS}</span>}
+		</span>
+	);
+}
+
+/** When it is due, and that this has passed, unless it is finished. */
+function Due({ t }: { t: Ticket }) {
+	const { statuses } = useTicketNames();
+	if (!t.due) return <span className="due" />;
+	const late = t.due < todayIso() && !statuses.get(t.status)?.finished;
+	return (
+		<span className={`due ${late ? "late" : ""}`}>
+			{late && "Late "}
+			{fmtDate(t.due)}
 		</span>
 	);
 }
@@ -133,22 +159,20 @@ function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 	return (
 		<TicketLink t={t} className={`card ${t.live ? "is-live" : ""}`} {...props}>
 			<div className="c1">
-				<span className="k">{t.key}</span>
-				<Who t={t} />
-			</div>
-			<span className="ti">{t.title}</span>
-			<div className="f">
 				<Prio pri={t.pri} />
-				<Tags t={t} />
+				<span className="k">{t.key}</span>
 				{t.live ? (
 					<span className="live">
 						<span className="st run" />
 						{t.live}
 					</span>
-				) : t.due ? (
-					<span className="due">{fmtDate(t.due)}</span>
-				) : null}
+				) : (
+					<Due t={t} />
+				)}
+				<Who t={t} />
 			</div>
+			<span className="ti">{t.title}</span>
+			<Tags t={t} />
 			{t.live && <span className="runbar" />}
 		</TicketLink>
 	);
@@ -214,7 +238,7 @@ export function ListGroup({
 }) {
 	const entities = useEntities();
 	const [folded, setFolded] = useKept(`${useTabId()}/folded/${id}`, false);
-	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 40, head);
+	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 32, head);
 	return (
 		<div>
 			<div className="lgroup-h">
@@ -253,7 +277,7 @@ export function ListGroup({
 						</span>
 					) : null}
 					<Tags t={t} />
-					<span className="due">{t.due ? fmtDate(t.due) : ""}</span>
+					<Due t={t} />
 					<Who t={t} />
 				</TicketLink>
 			))}
@@ -304,7 +328,7 @@ function Cards({
 }) {
 	const [drawn, rest] = useDrawn(
 		cards.length,
-		100,
+		90,
 		name,
 		cards.findIndex((t) => t.key === keep),
 	);
@@ -874,7 +898,7 @@ function BoardMine({ board, tickets, onAdd }: ViewProps) {
 	);
 }
 
-/* ---------------- workspace: crumbs + toolbar + viewbar + body ---------------- */
+/* ---------------- workspace: one row of name, views and actions + body ---------------- */
 
 const FILTER_CHIPS: Partial<Record<BoardViewId, [string, string][]>> = {
 	agentwork: [["bot", "Assignee is any agent"]],
@@ -884,8 +908,53 @@ const FILTER_CHIPS: Partial<Record<BoardViewId, [string, string][]>> = {
 /** What a view shows that nobody set anything on. */
 const PLAIN: Shows = { filter: {}, display: {} };
 const MINE: Shows = { filter: {}, display: { order: "due" } };
-/** How many saved views get a tab. The rest is in a menu. */
+/** How many saved views get a tab, if there is room. The rest is in a menu. */
 const SAVED_TABS = 2;
+
+/** Whether a name in the board's bar is cut, or of a saved view only its icon is
+ * left. Cut where every long name is doesn't count. */
+const isCut = (bar: HTMLElement) =>
+	[...bar.querySelectorAll(".vtabs")].some(
+		(tabs) => tabs.scrollWidth > tabs.clientWidth,
+	) ||
+	[...bar.querySelectorAll(".crumbs > b, .vtab > span")].some((name) => {
+		if (name.clientWidth <= 1)
+			return name.parentElement?.matches(".kept:not(.on)");
+		// A fraction of a pixel counts, and scrollWidth has none.
+		const text = document.createRange();
+		text.selectNodeContents(name);
+		const longest = Number.parseFloat(getComputedStyle(name).maxWidth);
+		return (
+			Math.min(text.getBoundingClientRect().width, longest || 9999) >
+			name.getBoundingClientRect().width + 0.01
+		);
+	});
+
+/** Whether the bar has no room for saved views as tabs. Without them nothing is
+ * cut, which says nothing about them: that stays until the bar is wider than it
+ * was then, or `holds` something else. */
+function useCrowded(holds: string) {
+	const bar = useRef<HTMLDivElement>(null);
+	const [seen, setSeen] = useState({ holds, width: 0, cutAt: -1 });
+	const crowded = seen.holds === holds && seen.width <= seen.cutAt;
+	useLayoutEffect(() => {
+		const at = bar.current;
+		if (!at) return;
+		const measure = () => {
+			const width = at.clientWidth;
+			const cut = !crowded && isCut(at);
+			setSeen((was) => {
+				const known = was.holds === holds ? was.cutAt : -1;
+				return { holds, width, cutAt: cut ? width : known };
+			});
+		};
+		measure();
+		const resized = new ResizeObserver(measure);
+		resized.observe(at);
+		return () => resized.disconnect();
+	}, [holds, crowded]);
+	return [bar, crowded] as const;
+}
 
 export function BoardWorkspace({
 	boardId,
@@ -987,7 +1056,12 @@ export function BoardWorkspace({
 			...(!kept && !saved && { filter: setFilter, display: setDisplay }),
 		}),
 	});
-	const tabbed = views.filter((v, i) => i < SAVED_TABS || v === saved);
+	const [bar, crowded] = useCrowded(
+		JSON.stringify([bview, board?.label, views.map((v) => v.label)]),
+	);
+	const tabbed = views.filter(
+		(v, i) => v === saved || (i < SAVED_TABS && !crowded),
+	);
 	const others = views.filter((v) => !tabbed.includes(v));
 	const body = () => {
 		if (archived)
@@ -1054,10 +1128,8 @@ export function BoardWorkspace({
 
 	return (
 		<main className="work board-work">
-			<div className="toolbar">
+			<div className="toolbar viewbar" ref={bar}>
 				<div className="crumbs">
-					<span>Boards</span>
-					<Ico n="chevron-right" sm />
 					<b>{board?.label ?? boardId}</b>
 					{SAMPLE ? (
 						<button type="button" className="ib star" aria-label="Favorite">
@@ -1068,25 +1140,7 @@ export function BoardWorkspace({
 					)}
 				</div>
 				{owner && <OwnerChip owner={owner} />}
-				<span className="sp" />
-				<Button
-					variant="default"
-					disabled={archived || !statuses.length}
-					onClick={() => setAdding({})}
-				>
-					<Ico n="plus" sm />
-					New ticket
-				</Button>
-			</div>
-			{adding && (
-				<NewTicket
-					board={boardId}
-					status={adding.status}
-					who={mine ? me.id : null}
-					onClose={() => setAdding(undefined)}
-				/>
-			)}
-			<div className="viewbar">
+				<span className="vsep" />
 				<div
 					className="vtabs"
 					role="tablist"
@@ -1128,7 +1182,7 @@ export function BoardWorkspace({
 						))}
 					</Menu>
 				)}
-				{saved && <ViewMenu key={saved.id} view={saved} />}
+				{saved && <ViewMenu key={saved.id} view={saved} changed={changed} />}
 				{current && !archived && (
 					<button
 						type="button"
@@ -1173,7 +1227,25 @@ export function BoardWorkspace({
 						</>
 					)}
 				</div>
+				<Button
+					variant="default"
+					aria-label="New ticket"
+					title="New ticket"
+					disabled={archived || !statuses.length}
+					onClick={() => setAdding({})}
+				>
+					<Ico n="plus" sm />
+					<span className="roomy">New ticket</span>
+				</Button>
 			</div>
+			{adding && (
+				<NewTicket
+					board={boardId}
+					status={adding.status}
+					who={mine ? me.id : null}
+					onClose={() => setAdding(undefined)}
+				/>
+			)}
 			{current && !archived && (filtered || (saved && changed)) && (
 				<FilterRow
 					boardId={boardId}

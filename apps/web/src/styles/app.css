@@ -2008,10 +2008,11 @@
 		min-height: 0;
 	}
 	.work.board-work {
-		grid-template-rows: 46px 44px minmax(0, 1fr);
+		container-type: inline-size;
+		grid-template-rows: 44px minmax(0, 1fr);
 	}
 	.work.board-work:has(> .filters) {
-		grid-template-rows: 46px 44px auto minmax(0, 1fr);
+		grid-template-rows: 44px auto minmax(0, 1fr);
 	}
 	.filters {
 		display: flex;
@@ -2021,6 +2022,21 @@
 		padding: 7px 12px 7px 16px;
 		border-bottom: 1px solid var(--line);
 		min-width: 0;
+	}
+	/* Right of these is the room below Filter and Display, where their tooltips
+	 * are: what is said here stays readable. */
+	.board-work > .filters {
+		padding-right: 290px;
+	}
+	@container (max-width: 1328px) {
+		.board-work > .filters {
+			padding-right: 200px;
+		}
+	}
+	@container (max-width: 668px) {
+		.board-work > .filters {
+			padding-right: 124px;
+		}
 	}
 	.filters .fchip {
 		min-width: 0;
@@ -2176,9 +2192,10 @@
 	.vtab {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		height: 28px;
-		padding: 0 9px;
+		padding: 0 6px;
+		font-size: 12.5px;
 		border-radius: var(--radius-sm);
 		color: var(--dim);
 		white-space: nowrap;
@@ -2210,9 +2227,38 @@
 	/* Short on room (the preview drawer is open): only the current view keeps
 	 * its visible name. The names stay readable to screen readers. */
 	.viewbar {
-		container-type: inline-size;
+		gap: 6px;
 	}
-	@container (max-width: 860px) {
+	.viewbar > .vsep {
+		margin: 0 2px;
+	}
+	/* First the saved views go into the menu (useCrowded), then the board's name
+	 * ends in dots, which the sidebar has too. The views are cut last. */
+	.viewbar > .crumbs {
+		flex: 0 1000000 auto;
+		min-width: 28px;
+	}
+	.viewbar > .crumbs > b {
+		max-width: 200px;
+	}
+	/* One row for all of it: Filter, Display, "+ View" and the owner are icons
+	 * unless the window is wide, so that the views keep their names. */
+	@container (max-width: 1328px) {
+		.filterbar .roomy {
+			display: none;
+		}
+		.vtab.add > span {
+			position: absolute;
+			width: 1px;
+			clip-path: inset(50%);
+		}
+		.viewbar > .chip {
+			gap: 0;
+			padding: 0 4px;
+			font-size: 0;
+		}
+	}
+	@container (max-width: 1028px) {
 		.vtab:not(.on) > span {
 			position: absolute;
 			width: 1px;
@@ -2234,10 +2280,22 @@
 		min-width: 0;
 		flex: none;
 	}
-	/* Short on room, Filter and Display are their icons, and the tabs are close. */
-	@container (max-width: 640px) {
+	/* The preview drawer is open: the tabs are close. */
+	@container (max-width: 788px) {
+		.viewbar > .vsep {
+			display: none;
+		}
+		.vtabs {
+			gap: 1px;
+		}
+		.vtabs .vtab:not(.on) {
+			min-width: 26px;
+		}
+	}
+	/* Short on room, New ticket is an icon too. */
+	@container (max-width: 668px) {
 		.filterbar > .fchip,
-		.filterbar .roomy {
+		.viewbar > button > .roomy {
 			display: none;
 		}
 		.filterbar {
@@ -2246,6 +2304,29 @@
 		.vtabs .vtab:not(.on) {
 			min-width: 26px;
 			padding: 0 6px;
+		}
+	}
+	/* The least there is: the drawer is open and the other panes are wide. */
+	@container (max-width: 480px) {
+		.viewbar {
+			gap: 2px;
+			padding: 0 6px;
+		}
+		.viewbar > .chip,
+		.vtabs > .vsep {
+			display: none;
+		}
+		.vtabs .vtab:not(.on) {
+			min-width: 24px;
+			padding: 0 5px;
+		}
+	}
+	/* Of its name only a part of a letter would be left. */
+	@container (max-width: 400px) {
+		.viewbar > .crumbs > b {
+			position: absolute;
+			width: 1px;
+			clip-path: inset(50%);
 		}
 	}
 	.fchip {
@@ -2312,6 +2393,16 @@
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
+	.due.late {
+		padding: 0 5px;
+		border-radius: 4px;
+		/* On its own ground, to be as readable on a card that is selected. */
+		background: color-mix(in srgb, var(--err) 6%, var(--card));
+		box-shadow: inset 0 0 0 1px
+			color-mix(in srgb, var(--err) 30%, transparent);
+		color: var(--err);
+		font-weight: 500;
+	}
 	.k {
 		font-family: var(--font-mono);
 		font-size: 11.5px;
@@ -2322,7 +2413,7 @@
 	.av {
 		width: 20px;
 		height: 20px;
-		border-radius: 6px;
+		border-radius: 50%;
 		display: grid;
 		place-items: center;
 		font-size: 9px;
@@ -2367,7 +2458,9 @@
 		color: var(--faint);
 		font-size: 12px;
 	}
+	/* Squared, like in the inbox: people are round. */
 	.av.bot {
+		border-radius: 6px;
 		background: var(--accent-wash);
 		color: var(--accent);
 		box-shadow: inset 0 0 0 1px var(--accent-line);
@@ -2403,6 +2496,9 @@
 	.prio-urgent {
 		color: var(--urgent);
 	}
+	.prio-high {
+		color: var(--warn);
+	}
 	.sti {
 		display: inline-grid;
 		place-items: center;
@@ -2424,15 +2520,15 @@
 		display: grid;
 		grid-auto-flow: column;
 		grid-auto-columns: minmax(264px, 1fr);
-		gap: 10px;
-		padding: 14px 16px 20px;
+		gap: 8px;
+		padding: 10px 12px 12px;
 		min-height: 100%;
 		align-items: stretch;
 	}
 	.board > section {
 		background: var(--col);
 		border-radius: var(--radius-lg);
-		padding: 2px 6px 8px;
+		padding: 0 6px 8px;
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
@@ -2440,9 +2536,10 @@
 	.col-h {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		height: 36px;
-		padding: 0 4px 0 6px;
+		gap: 7px;
+		height: 32px;
+		margin-bottom: -8px; /* The first card's own space is enough. */
+		padding: 0 2px 0 6px;
 		font-weight: 500;
 	}
 	.col-h .n {
@@ -2460,11 +2557,11 @@
 		background: var(--card);
 		border: 1px solid var(--card-line);
 		border-radius: var(--radius-md);
-		padding: 10px 12px;
-		margin-top: 6px;
+		padding: 8px;
+		margin-top: 8px;
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: 1px;
 		box-shadow: var(--card-shadow);
 	}
 	.card:hover {
@@ -2473,21 +2570,36 @@
 	.card .c1 {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		height: 20px;
+		gap: 5px;
+		height: 16px;
+	}
+	.card .c1 :is(.k, .due, .live) {
+		font-size: 11px;
+		line-height: 16px;
+	}
+	.card .c1 :is(.due, .live) {
+		margin-left: auto;
+	}
+	.card .prio {
+		width: 14px;
+		margin-left: -1px;
+	}
+	.card .prio svg {
+		width: 14px;
+		height: 14px;
+	}
+	.card .av {
+		width: 18px;
+		height: 18px;
+		margin: -1px 0;
+		font-size: 8px;
 	}
 	.card .ti {
-		line-height: 1.4;
+		font-weight: 500;
+		line-height: 17px;
 	}
-	.card .f {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-height: 22px;
-	}
-	.card .f .live,
-	.card .f .due {
-		margin-left: auto;
+	.card .tags:empty {
+		display: none;
 	}
 	.card.is-live {
 		border-color: var(--accent-line);
@@ -2513,7 +2625,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		height: 36px;
+		height: 32px;
 		padding: 0 12px 0 14px;
 		background: var(--list-head);
 		border-bottom: 1px solid var(--line);
@@ -2545,9 +2657,9 @@
 	}
 	.lhead {
 		display: grid;
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 52px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 80px 20px;
 		gap: 10px;
-		height: 30px;
+		height: 28px;
 		align-items: center;
 		padding: 0 16px 0 18px;
 		color: var(--faint);
@@ -2559,10 +2671,10 @@
 	}
 	.lrow {
 		display: grid;
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto auto 52px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto auto 80px 20px;
 		align-items: center;
 		gap: 10px;
-		height: 40px;
+		height: 32px;
 		padding: 0 16px 0 18px;
 		border-bottom: 1px solid var(--line);
 	}
@@ -2575,10 +2687,10 @@
 		text-overflow: ellipsis;
 	}
 	.lrow .due {
-		text-align: right;
+		justify-self: end;
 	}
 	.lrow:not(:has(.live)) {
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 52px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 80px 20px;
 	}
 	.bl-note {
 		display: flex;
@@ -3085,7 +3197,7 @@
 	}
 	/* Names other people chose: any length, one line. */
 	:is(.col-h, .lgroup-h, .pick) .t,
-	.tags .chip,
+	.tag,
 	.lrow .k {
 		min-width: 0;
 		overflow: hidden;
@@ -3097,13 +3209,24 @@
 	}
 	.tags {
 		display: flex;
-		gap: 4px;
+		gap: 9px;
 		min-width: 0;
+		color: var(--dim);
+		font-size: 11px;
+		line-height: 14px;
 	}
-	.tags .chip {
-		display: block;
+	.tag {
 		max-width: 140px;
-		line-height: 18px;
+	}
+	/* A label with a colour of its own shows it. The name says which it is. */
+	.tag::before {
+		content: "";
+		display: inline-block;
+		width: 7px;
+		height: 7px;
+		margin-right: 4px;
+		border-radius: 50%;
+		background: var(--c, var(--faint));
 	}
 	:is(.card .ti, .entity h1, .hcard > b, .hcard p, .body-text, .notice) {
 		overflow-wrap: anywhere;
