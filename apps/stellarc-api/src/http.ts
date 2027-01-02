@@ -8,7 +8,7 @@ import {
 import { HttpApiBuilder } from "effect/http-api";
 import type { Sql } from "postgres";
 import { FoundationApi } from "../../../packages/contracts/src/api";
-import type { Authorize } from "../../../packages/domain/src/authz";
+import type { Authorize, Principals } from "../../../packages/domain/src/authz";
 import type { ShapeEngine } from "../../../packages/sync/src/index";
 import { errorResponse, refused } from "./errors";
 import { trackerRoutes } from "./tracker";
@@ -86,6 +86,8 @@ export function foundationHandler(
 	// Share one memo map across every build of `telemetry` (handler + fixture
 	// server runtime): OTel metric readers reject a second MeterProvider bind.
 	memoMap?: Layer.MemoMap,
+	// Without it nobody learns who is in an org.
+	principals: Principals = () => "unavailable",
 ) {
 	const group = HttpApiBuilder.group(FoundationApi, "foundation", (handlers) =>
 		handlers
@@ -153,7 +155,7 @@ export function foundationHandler(
 		Layer.provide(group),
 	);
 	return HttpRouter.toWebHandler(
-		Layer.mergeAll(apiRoutes, trackerRoutes(sql, authorize)).pipe(
+		Layer.mergeAll(apiRoutes, trackerRoutes(sql, authorize, principals)).pipe(
 			Layer.provide(HttpServer.layerServices),
 			// provideMerge, not provide: the telemetry services (Tracer, Logger,
 			// metrics) must remain in the final context — the request middleware's

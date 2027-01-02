@@ -2,8 +2,12 @@ import { createHash } from "node:crypto";
 import { Context, Layer } from "effect";
 import {
 	type BrowserSession,
+	claimedSubject,
 	issuerTokens,
+	type PrincipalPage,
+	type PrincipalQuestion,
 } from "../../core-auth/src/issuer-tokens";
+import type { Denied } from "../../core-auth/src/store";
 
 export type AuthzRefusal = "unauthenticated" | "forbidden" | "unavailable";
 /** The issuer with the kernel's limits (ADR 0021 §5). The Gateway keeps its own. */
@@ -42,10 +46,26 @@ export type Authorize = (
 	signal?: AbortSignal,
 ) => AuthzResult | Promise<AuthzResult>;
 
+/** Who is in an org, for whoever sends a request. That the issuer answers says
+ * that they are in it, so there is no `authorize` before this. What needs no
+ * question is refused at once. */
+export type Principals = (headers: Readonly<Record<string, string>>) =>
+	| AuthzRefusal
+	| {
+			/** Whose request it says it is. A token's is true once `ask` answered. */
+			readonly principal: string;
+			readonly ask: (
+				org: string,
+				question: PrincipalQuestion,
+				signal?: AbortSignal,
+			) => Promise<PrincipalPage | AuthzRefusal | "invalid_cursor">;
+	  };
+
 export class Authz extends Context.Service<
 	Authz,
 	{
 		readonly authorize: Authorize;
+		readonly principals: Principals;
 		/** The `/auth` routes, when browsers can sign in here. */
 		readonly signIn?: (request: Request) => Promise<Response>;
 	}
@@ -53,10 +73,19 @@ export class Authz extends Context.Service<
 
 /** No issuer configured: every domain request is refused. No token or
  * environment switch can enable the test principal in production. */
+const noIssuer = (headers: Readonly<Record<string, string>>): AuthzRefusal =>
+	headers.authorization ? "forbidden" : "unauthenticated";
 export const AuthzLive = Layer.succeed(Authz, {
-	authorize: (_org, headers) =>
-		headers.authorization ? "forbidden" : "unauthenticated",
+	authorize: (_org, headers) => noIssuer(headers),
+	principals: noIssuer,
 });
+
+const refusalOf = ({ status }: Denied): AuthzRefusal =>
+	status === 401
+		? "unauthenticated"
+		: status === 503
+			? "unavailable"
+			: "forbidden";
 
 /** The kernel as one of Stellarc Auth's Apps. The org is always the one in the
  * request's path, and the issuer's org id is the kernel's: compared as is, with
@@ -65,7 +94,7 @@ export const AuthzLive = Layer.succeed(Authz, {
 export const authzIssuer = (
 	issuer: Pick<
 		ReturnType<typeof issuerTokens>,
-		"admit" | "admitSession" | "ending"
+		"admit" | "admitSession" | "ending" | "principals"
 	>,
 	browser?: {
 		readonly held: (
@@ -74,25 +103,51 @@ export const authzIssuer = (
 		) => BrowserSession | AuthzRefusal | undefined;
 		readonly handle: (request: Request) => Promise<Response>;
 	},
-) =>
-	Layer.succeed(Authz, {
+) => {
+	/** The credential that a request came with. */
+	const carried = (
+		headers: Readonly<Record<string, string>>,
+		changes: boolean,
+	) => {
+		const session = browser?.held(headers, changes);
+		if (typeof session === "string") return session;
+		const token = /^Bearer +(\S+)$/i.exec(headers.authorization ?? "")?.[1];
+		if (session) return { session };
+		return token ? { token } : "unauthenticated";
+	};
+	return Layer.succeed(Authz, {
 		signIn: browser?.handle,
+		principals: (headers) => {
+			// It changes nothing, and is a POST: only this origin's pages may send it.
+			const by = carried(headers, true);
+			if (typeof by === "string") return by;
+			return {
+				principal: by.session?.subject ?? claimedSubject(by.token ?? "") ?? "",
+				ask: (org, question, signal) =>
+					issuer
+						.principals(
+							by.session ?? { token: by.token ?? "" },
+							org,
+							question,
+							signal,
+						)
+						.catch((denied: Denied) =>
+							denied.reason === "invalid_cursor"
+								? denied.reason
+								: refusalOf(denied),
+						),
+			};
+		},
 		authorize: async (org, headers, permission, signal) => {
-			const session = browser?.held(headers, !permission.endsWith(":read"));
-			if (typeof session === "string") return session;
-			const token = /^Bearer +(\S+)$/i.exec(headers.authorization ?? "")?.[1];
-			if (!session && !token) return "unauthenticated";
+			const by = carried(headers, !permission.endsWith(":read"));
+			if (typeof by === "string") return by;
+			const { session, token } = by;
 			// Taken before asking, so no sign-out falls in between.
 			const ended = session && issuer.ending(session.key);
 			const person = session
 				? await issuer.admitSession(session, org, signal)
 				: await issuer.admit(token ?? "", org, signal);
-			if (person.failure)
-				return person.failure.status === 401
-					? "unauthenticated"
-					: person.failure.status === 503
-						? "unavailable"
-						: "forbidden";
+			if (person.failure) return refusalOf(person.failure);
 			return person.permissions.includes(permission)
 				? {
 						principal: person.subject,
@@ -104,3 +159,4 @@ export const authzIssuer = (
 				: "forbidden";
 		},
 	});
+};

@@ -4,8 +4,8 @@ import { Schema } from "effect";
  * Stellarc working-domain row models (NEVR-430, ADR 0014 §Decision 1).
  *
  * One class per table in packages/db/migrations/0008_stellarc_domain.sql (and
- * board.ticket_key of 0014, ticket.archived_at of 0015 and status.finished of
- * 0017),
+ * board.ticket_key of 0014, ticket.archived_at of 0015, status.finished of 0017
+ * and file of 0018),
  * field-for-field and constraint-for-constraint: the property names ARE the
  * column names (these model database rows, not API DTOs — the HttpApi layer
  * maps them to its own camelCase contracts). Timestamps are `Schema.Date`
@@ -217,7 +217,20 @@ export class Grant extends Schema.Class<Grant>("Grant")({
 	created_at: Timestamp,
 }) {}
 
-/** Every 0008 table, for catalog assertions and the Kaneo import walker. */
+/** A picture or another file of a ticket. Its name is as somebody typed it, and
+ * says nothing of what the bytes are. */
+export class File extends Schema.Class<File>("File")({
+	id: Schema.String,
+	org_id: Schema.String,
+	ticket_id: Schema.String,
+	name: Schema.String,
+	bytes: Schema.Uint8Array,
+	import_source: ImportSource,
+	created_by: Schema.String,
+	created_at: Timestamp,
+}) {}
+
+/** Every 0008 table and `file`, for catalog assertions and the Kaneo import walker. */
 export const STELLARC_DOMAIN_TABLES = [
 	"board",
 	"status",
@@ -232,4 +245,5 @@ export const STELLARC_DOMAIN_TABLES = [
 	"activity",
 	"subscriber",
 	"grant",
+	"file",
 ] as const;

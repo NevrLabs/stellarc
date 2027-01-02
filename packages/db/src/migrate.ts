@@ -54,6 +54,11 @@ const MIGRATIONS = [
 		version: "0017_finished_statuses",
 		file: "../migrations/0017_finished_statuses.sql",
 	},
+	{ version: "0018_files", file: "../migrations/0018_files.sql" },
+	{
+		version: "0019_board_views",
+		file: "../migrations/0019_board_views.sql",
+	},
 ] as const;
 
 /** Owner-only provisioning; the runtime principal must already exist. */

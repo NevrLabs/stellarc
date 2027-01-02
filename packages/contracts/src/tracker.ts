@@ -4,11 +4,13 @@ import {
 	HttpApiEndpoint,
 	HttpApiGroup,
 	HttpApiMiddleware,
+	HttpApiSchema,
 } from "effect/http-api";
 import { CalendarDate, Color, Priority } from "../../domain/src/stellarc";
 
-/** The tracker's data API (ADR 0014 step 3): boards, statuses, tickets, labels
- * and comments of one org. The server and its clients (`HttpApiClient`) share
+/** The tracker's data API (ADR 0014 step 3): boards, their saved views, statuses,
+ * tickets, labels, comments and files of one org, and who the people in them are.
+ * The server and its clients (`HttpApiClient`) share
  * this file, so it imports nothing that a browser cannot load.
  *
  * Every write answers with its `txid`, and one event with the same `txid` is in
@@ -42,6 +44,10 @@ export class Conflict extends Schema.TaggedError<Conflict>()(
 	message,
 	{ httpApiStatus: 409 },
 ) {}
+/** It is no longer as it was when the change was made. Nothing was changed. */
+export class Changed extends Schema.TaggedError<Changed>()("Changed", message, {
+	httpApiStatus: 409,
+}) {}
 /** `PRINCIPAL_HEADER` names somebody else than the request comes from. */
 export class OtherPerson extends Schema.TaggedError<OtherPerson>()(
 	"OtherPerson",
@@ -75,24 +81,42 @@ export class Person extends Context.Service<Person, string>()(
  * cookie it has by then, and that may be somebody else's. */
 export const PRINCIPAL_HEADER = "x-stellarc-principal";
 
-/** In front of every endpoint below, before anything of the request is read:
- * `tickets:read` for a GET, `tickets:write` for the rest. */
+const error = [
+	BadRequest,
+	Unauthenticated,
+	Forbidden,
+	NotFound,
+	Conflict,
+	Changed,
+	OtherPerson,
+	TooLarge,
+	InternalError,
+	Unavailable,
+] as const;
+/** In front of every endpoint below but `principals`, before anything of the
+ * request is read: `tickets:read` for a GET, `tickets:write` for the rest. */
 export class TrackerAccess extends HttpApiMiddleware.Service<
 	TrackerAccess,
 	{ provides: Person }
->()("stellarc/tracker/Access", {
-	error: [
-		BadRequest,
-		Unauthenticated,
-		Forbidden,
-		NotFound,
-		Conflict,
-		OtherPerson,
-		TooLarge,
-		InternalError,
-		Unavailable,
-	],
-}) {}
+>()("stellarc/tracker/Access", { error }) {}
+
+/** Asks Stellarc Auth who is in an org, as whoever sends the request. Stellarc Auth
+ * decides whether they may know when it is asked, so nobody asks it before that.
+ * Throws one of the errors above. */
+export class Looker extends Context.Service<
+	Looker,
+	(
+		org: string,
+		asked: { readonly ids?: readonly string[]; readonly cursor?: string },
+		signal: AbortSignal,
+	) => Promise<typeof PrincipalPage.Type>
+>()("stellarc/tracker/Looker") {}
+/** In front of `principals`: any member of the org may ask, whatever they may do
+ * there, and the rest of what `TrackerAccess` checks holds as well. */
+export class PrincipalsAccess extends HttpApiMiddleware.Service<
+	PrincipalsAccess,
+	{ provides: Looker }
+>()("stellarc/tracker/PrincipalsAccess", { error }) {}
 
 // --- what a request may hold ----------------------------------------------------
 
@@ -139,10 +163,58 @@ const Day = CalendarDate.pipe(
 	),
 );
 const some = Schema.makeFilter(
-	(fields: object) => Object.keys(fields).length > 0,
+	(fields: object) => Object.keys(fields).some((key) => key !== "ifVersion"),
 	{ message: "Expected something to change" },
 );
 const { optionalKey, NullOr, Struct } = Schema;
+/** The `updatedAt` that a change was made from. If there is another by now, the
+ * change is refused with `Changed`. */
+const ifVersion = optionalKey(Schema.Date);
+
+export const VIEW_KINDS = [
+	"board",
+	"list",
+	"timeline",
+	"backlog",
+	"calendar",
+] as const;
+export const FILTER_FIELDS = [
+	"status",
+	"priority",
+	"assignee",
+	"label",
+	"due",
+] as const;
+export const ORDERS = ["manual", "priority", "due", "newest"] as const;
+/** A ticket has to fit every filter, by any of its values. Clients do the
+ * filtering, and know what the values mean: ids, or words like `@me`. Nobody checks
+ * here that there is such a status or person, because there may be none tomorrow:
+ * then the value fits no ticket. */
+const Filters = Schema.Array(
+	Struct({
+		field: Schema.Literals(FILTER_FIELDS),
+		values: Schema.Array(filled(200)).pipe(
+			Schema.check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+		),
+	}),
+).pipe(
+	Schema.check(
+		Schema.makeFilter(
+			(filters: readonly { readonly field: string }[]) =>
+				new Set(filters.map(({ field }) => field)).size === filters.length,
+			{ message: "Expected each field once" },
+		),
+	),
+);
+const switches = {
+	hideFinished: optionalKey(Schema.Boolean),
+	hideEmpty: optionalKey(Schema.Boolean),
+};
+/** What is not named is as it is without a saved view. */
+const Display = Struct({
+	order: optionalKey(Schema.Literals(ORDERS)),
+	...switches,
+});
 
 // --- what an answer holds -------------------------------------------------------
 
@@ -203,6 +275,33 @@ export const Comment = Struct({
 	createdAt: Schema.Date,
 	updatedAt: Schema.Date,
 });
+/** Wider than what can be saved, so that a client can still read all of them when
+ * one comes from a later version. What it doesn't know fits no ticket. */
+export const View = Struct({
+	id: Schema.String,
+	boardId: Schema.String,
+	name: Schema.String,
+	kind: Schema.String,
+	filters: Schema.Array(
+		Struct({ field: Schema.String, values: Schema.Array(Schema.String) }),
+	),
+	display: Struct({ order: optionalKey(Schema.String), ...switches }),
+	createdBy: Schema.String,
+	createdAt: Schema.Date,
+	updatedAt: Schema.Date,
+});
+
+/** Somebody in the org, and no more than this about them: never a role or an
+ * address. */
+const Principal = Struct({
+	/** As `createdBy` and `assigneeId` have it. An agent's is `agent:<id>`. */
+	id: Schema.String,
+	name: Schema.String,
+	/** An `https` address on any server, which may be no picture at all. */
+	picture: NullOr(Schema.String),
+	/** False for who was deactivated, and is in the org all the same. */
+	active: Schema.Boolean,
+});
 
 const txid = Schema.Int;
 const Deleted = Struct({ txid, id: Schema.String });
@@ -215,6 +314,7 @@ const TicketWritten = Struct({ txid, ticket: Ticket });
 export const PAGE = 100;
 const query = { cursor: optionalKey(Id) };
 const next = NullOr(Schema.String);
+const PrincipalPage = Struct({ principals: Schema.Array(Principal), next });
 
 // --- the endpoints --------------------------------------------------------------
 
@@ -224,6 +324,7 @@ const status = { org: Id, status: Id };
 const ticket = { org: Id, ticket: Id };
 const label = { org: Id, label: Id };
 const comment = { org: Id, comment: Id };
+const view = { org: Id, view: Id };
 
 const boards = HttpApiGroup.make("boards")
 	.add(
@@ -332,9 +433,11 @@ const tickets = HttpApiGroup.make("tickets")
 	.add(
 		HttpApiEndpoint.patch("update", "/orgs/:org/v1/tickets/:ticket", {
 			params: ticket,
-			payload: Struct({ title: optionalKey(Title), ...details }).pipe(
-				Schema.check(some),
-			),
+			payload: Struct({
+				title: optionalKey(Title),
+				...details,
+				ifVersion,
+			}).pipe(Schema.check(some)),
 			success: TicketWritten,
 		}),
 	)
@@ -416,7 +519,7 @@ const comments = HttpApiGroup.make("comments")
 		// This and the next one: only by who wrote it.
 		HttpApiEndpoint.patch("update", "/orgs/:org/v1/comments/:comment", {
 			params: comment,
-			payload: Struct({ body: filled(LONG) }),
+			payload: Struct({ body: filled(LONG), ifVersion }),
 			success: Struct({ txid, comment: Comment }),
 		}),
 	)
@@ -427,10 +530,104 @@ const comments = HttpApiGroup.make("comments")
 		}),
 	);
 
+/** The saved views of boards: everybody's who may read the tickets, and for
+ * everybody to change who may write them. */
+const views = HttpApiGroup.make("views")
+	.add(
+		// Of every board of the org, the oldest first.
+		HttpApiEndpoint.get("list", "/orgs/:org/v1/views", {
+			params: org,
+			success: Struct({ views: Schema.Array(View) }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.post("create", "/orgs/:org/v1/boards/:board/views", {
+			params: board,
+			payload: Struct({
+				name: Name,
+				kind: Schema.Literals(VIEW_KINDS),
+				filters: Filters,
+				display: Display,
+			}),
+			success: Struct({ txid, view: View }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.patch("update", "/orgs/:org/v1/views/:view", {
+			params: view,
+			payload: Struct({
+				name: optionalKey(Name),
+				kind: optionalKey(Schema.Literals(VIEW_KINDS)),
+				filters: optionalKey(Filters),
+				display: optionalKey(Display),
+				ifVersion,
+			}).pipe(Schema.check(some)),
+			success: Struct({ txid, view: View }),
+		}),
+	)
+	.add(
+		HttpApiEndpoint.delete("delete", "/orgs/:org/v1/views/:view", {
+			params: view,
+			success: Deleted,
+		}),
+	);
+
+/** Where the texts of an org lead to one of its files. A picture has its size
+ * behind it, `#640x480`, so that its place is known before it is loaded. Anybody
+ * can edit that in a text, so it is a hint and no more. */
+export const filePath = (
+	org: string,
+	file: string,
+	size?: { width: number; height: number },
+) =>
+	`/orgs/${org}/v1/files/${file}${size ? `#${size.width}x${size.height}` : ""}`;
+const files = HttpApiGroup.make("files").add(
+	// For a browser to open or show, so it answers with the bytes themselves.
+	HttpApiEndpoint.get("get", "/orgs/:org/v1/files/:file", {
+		params: { org: Id, file: Id },
+		success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+	}),
+);
+
+const principals = HttpApiGroup.make("principals").add(
+	// A read, and a POST: a hundred ids are too long for an address.
+	HttpApiEndpoint.post("list", "/orgs/:org/v1/principals", {
+		params: org,
+		payload: Struct({
+			/** Only these. Who is not in the org is not in the answer, and neither is
+			 * an id that is nobody's, such as an import's `kaneo:unknown`. */
+			ids: optionalKey(
+				Schema.Array(Schema.String).pipe(
+					Schema.check(Schema.isMinLength(1), Schema.isMaxLength(PAGE)),
+				),
+			),
+			/** Without `ids` it is everybody, a page at a time, in no order that
+			 * means anything. */
+			cursor: optionalKey(
+				Schema.String.pipe(
+					Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,1024}$/)),
+				),
+			),
+		}).pipe(
+			Schema.check(
+				Schema.makeFilter(
+					(asked: object) => !("ids" in asked && "cursor" in asked),
+					{ message: "Expected ids or a cursor, not both" },
+				),
+			),
+		),
+		success: PrincipalPage,
+	}),
+);
+
 export class TrackerApi extends HttpApi.make("tracker")
 	.add(boards)
 	.add(statuses)
 	.add(tickets)
 	.add(labels)
 	.add(comments)
-	.middleware(TrackerAccess) {}
+	.add(views)
+	.add(files)
+	.middleware(TrackerAccess)
+	// After that line, which is for the groups before it.
+	.add(principals.middleware(PrincipalsAccess)) {}

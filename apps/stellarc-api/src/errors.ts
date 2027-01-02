@@ -1,6 +1,7 @@
 import { HttpServerResponse } from "effect/http";
 import {
 	BadRequest,
+	Changed,
 	Conflict,
 	NotFound,
 	OtherPerson,
@@ -14,6 +15,7 @@ const OURS = [
 	[BadRequest, 400],
 	[NotFound, 404],
 	[Conflict, 409],
+	[Changed, 409],
 	[OtherPerson, 412],
 	[TooLarge, 413],
 ] as const;
@@ -84,11 +86,13 @@ export function errorResponse(
 	);
 }
 
+/** What `errorResponse` makes the answer to a refusal from. */
+export const refusal = (decision: AuthzRefusal) => ({
+	_tag: {
+		unauthenticated: "Unauthenticated",
+		forbidden: "Forbidden",
+		unavailable: "Unavailable",
+	}[decision],
+});
 export const refused = (decision: AuthzRefusal) =>
-	errorResponse({
-		_tag: {
-			unauthenticated: "Unauthenticated",
-			forbidden: "Forbidden",
-			unavailable: "Unavailable",
-		}[decision],
-	});
+	errorResponse(refusal(decision));

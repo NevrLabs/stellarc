@@ -6,6 +6,7 @@ import {
 	Activity,
 	Board,
 	Comment,
+	File,
 	Grant,
 	Label,
 	Milestone,
@@ -187,6 +188,17 @@ const grant = {
 	created_at: TS("2026-11-02T10:12:00Z"),
 };
 
+const file = {
+	id: "file_1",
+	org_id: ORG,
+	ticket_id: ticket.id,
+	name: "a picture.png",
+	bytes: Buffer.from("89504e47", "hex"),
+	import_source: "kaneo:asset_5",
+	created_by: P1,
+	created_at: TS("2026-11-02T10:13:00Z"),
+};
+
 let sql: Sql;
 
 beforeAll(async () => {
@@ -210,7 +222,10 @@ async function insert(
 ) {
 	const keys = Object.keys(row);
 	const params = keys.map((k) =>
-		typeof row[k] === "object" && row[k] !== null && !(row[k] instanceof Date)
+		typeof row[k] === "object" &&
+		row[k] !== null &&
+		!(row[k] instanceof Date) &&
+		!Buffer.isBuffer(row[k])
 			? sqlJSON(row[k])
 			: row[k],
 	);
@@ -298,6 +313,8 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0015_kaneo_import",
 		"0016_task_messages",
 		"0017_finished_statuses",
+		"0018_files",
+		"0019_board_views",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -530,6 +547,14 @@ test("round-trips one row per table through the Effect Schema", async () => {
 			],
 			dates: [],
 		},
+		{
+			table: "file",
+			schema: File,
+			row: file,
+			where: "id = $1",
+			params: [file.id],
+			dates: [],
+		},
 	] as const;
 
 	for (const c of cases) {
@@ -561,9 +586,46 @@ test("no row can point at another org's row", async () => {
 		["ticket", { ...ticket, id: "ticket_x", number: 9001 }],
 		["comment", { ...comment, id: "comment_x" }],
 		["milestone", { ...milestone, id: "milestone_x", name: "x" }],
+		["file", { ...file, id: "file_x" }],
 	] as const)
 		await expect(
 			insert(table, { ...row, org_id: "org_other" }),
 			table,
 		).rejects.toThrow(/foreign key/);
+}, 30000);
+
+test("a file has between one byte and 10 MB, and goes away with its ticket", async () => {
+	await ensureTicketFixture();
+	for (const bytes of [Buffer.alloc(0), Buffer.alloc(10 * 1024 * 1024 + 1)])
+		await expect(
+			insert("file", { ...file, id: "file_size", bytes }),
+		).rejects.toThrow(/file_bytes_check/);
+	await insert("ticket", { ...ticket, id: "ticket_f", number: 9002 });
+	await insert("file", { ...file, id: "file_f", ticket_id: "ticket_f" });
+	await sql`DELETE FROM ticket WHERE id = 'ticket_f'`;
+	expect(await sql`SELECT id FROM file WHERE id = 'file_f'`).toHaveLength(0);
+}, 30000);
+
+test("a saved view is of a board in its own org, one of a name there, and goes away with it", async () => {
+	await ensureTicketFixture();
+	const view = {
+		id: "view_1",
+		org_id: ORG,
+		board_id: board.id,
+		name: "Mine",
+		kind: "list",
+		created_by: P1,
+	};
+	await expect(
+		insert("board_view", { ...view, org_id: "org_other" }),
+	).rejects.toThrow(/foreign key/);
+	const [made] = await insert("board_view", view);
+	expect(made).toMatchObject({ filters: [], display: {} });
+	await expect(insert("board_view", { ...view, id: "view_2" })).rejects.toThrow(
+		/board_view_board_id_name_key/,
+	);
+	await insert("board", { ...board, id: "board_v", name: "With a view" });
+	await insert("board_view", { ...view, id: "view_3", board_id: "board_v" });
+	await sql`DELETE FROM board WHERE id = 'board_v'`;
+	expect(await sql`SELECT id FROM board_view`).toHaveLength(1);
 }, 30000);
