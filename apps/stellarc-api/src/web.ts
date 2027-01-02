@@ -43,13 +43,15 @@ export function webFiles(dir: string) {
 		const path = join(dir, name);
 		const headers: Record<string, string> = {
 			"x-content-type-options": "nosniff",
-			// Only these have a hash of what is in them in their name.
-			"cache-control": name.startsWith("assets/")
-				? "public, max-age=31536000, immutable"
-				: "no-cache",
+			// Or the servers of people's pictures would learn this address.
+			"referrer-policy": "no-referrer",
+			"cache-control": "no-cache",
 		};
 		if (name.endsWith(".html"))
 			headers["content-security-policy"] = policyOf(readFileSync(path, "utf8"));
+		// Only these have a hash of what is in them in their name.
+		else if (name.startsWith("assets/"))
+			headers["cache-control"] = "public, max-age=31536000, immutable";
 		files.set(`/${name}`, () => new Response(Bun.file(path), { headers }));
 	}
 	const start = files.get("/index.html");

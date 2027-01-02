@@ -26,6 +26,7 @@ const FILES = {
 	"web/index.html": page("start"),
 	"web/resources/index.html": page("resources"),
 	"web/assets/app-1a2b.js": "export {};",
+	"web/assets/x.html": page("x"),
 	"web/robots.txt": "User-agent: *",
 	// Never served: the server answers there itself.
 	"web/health": "a file",
@@ -94,6 +95,8 @@ test("a page is its own file, or else the start page, and is never kept", async 
 		["/resources", "resources"],
 		["/resources/", "resources"],
 		["/nowhere/at/all", "start"],
+		// Not kept for long, though it is beside files that are.
+		["/assets/x.html", "x"],
 		// A name that only begins like one of the server's.
 		["/orgsandmore", "start"],
 	]) {
@@ -132,6 +135,14 @@ test("a file is served as what it is, and kept for long only if its name is a ha
 	expect(robots.headers.get("cache-control")).toBe("no-cache");
 	const head = await get("/assets/app-1a2b.js", "*/*", "HEAD");
 	expect([head.status, await head.text()]).toEqual([200, ""]);
+});
+
+test("no other server learns from a file where it was shown", async () => {
+	for (const path of ["/", "/assets/app-1a2b.js", "/nowhere/at/all"])
+		expect([path, (await get(path)).headers.get("referrer-policy")]).toEqual([
+			path,
+			"no-referrer",
+		]);
 });
 
 test("a script that is gone is not answered with a page", async () => {
