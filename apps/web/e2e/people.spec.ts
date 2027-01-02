@@ -86,7 +86,7 @@ test("a page asks once for all it shows, and everybody has a name everywhere", a
 	const comments = page.getByTestId("comment");
 	await expect(comments.nth(0)).toContainText("Ben Boyd");
 	// An author whom an import didn't know.
-	await expect(comments.nth(1)).toContainText("Someone else");
+	await expect(comments.nth(1)).toContainText("Deleted user");
 	// Only who is new on the page.
 	expect(api.named.slice(1)).toEqual([{ org: "acme", ids: ["kaneo:unknown"] }]);
 });
@@ -115,7 +115,7 @@ test("the board doesn't wait for names, and nothing moves when they come", async
 	const before = await places();
 	expect(before.length).toBeGreaterThan(10);
 	// Not known is not the same as unknown.
-	await expect(page.locator("body")).not.toContainText("Someone else");
+	await expect(page.locator("body")).not.toContainText("Deleted user");
 	names.open();
 	await expect(page.getByTestId("comment")).toContainText("Ben Boyd");
 	expect(await places()).toEqual(before);
@@ -217,7 +217,7 @@ for (const status of [400, 403])
 		api.beforeNames = ({ ids }) => (ids?.includes("p0") ? status : undefined);
 		await open(page);
 		await expect(face(page, "ROCK-153")).toHaveAttribute("title", "Person 149");
-		await expect(face(page, "ROCK-4")).toHaveAttribute("title", "Someone else");
+		await expect(face(page, "ROCK-4")).toHaveAttribute("title", "Deleted user");
 		// A second try would be within 2.5 seconds.
 		await page.waitForTimeout(3000);
 		expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 50]);
@@ -290,7 +290,7 @@ test("no name goes along to another organization", async ({ page }) => {
 	first.open();
 	// The same id, and what this organization calls it.
 	await expect(face(page, "WEAT-1")).toHaveAttribute("title", "Z. Quinn");
-	await expect(face(page, "WEAT-2")).toHaveAttribute("title", "Someone else");
+	await expect(face(page, "WEAT-2")).toHaveAttribute("title", "Deleted user");
 	late.open();
 	await page.waitForTimeout(300);
 	await expect(page.locator("body")).not.toContainText(/Ben Boyd|Cyrus|Zoë/);
@@ -438,7 +438,7 @@ test("a new title leaves a ticket with who has it, deactivated or gone", async (
 	assign("cy", "gone");
 	for (const [i, key, name] of [
 		[0, "ROCK-1", "Cyrus Gone (deactivated)"],
-		[1, "ROCK-2", "Someone else"],
+		[1, "ROCK-2", "Deleted user"],
 	] as const) {
 		await open(page, `${BOARD}&peek=${key}`);
 		const ticket = page.getByTestId("ticket");

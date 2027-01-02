@@ -56,7 +56,7 @@ export function usePerson(id: string | null): Called {
 	if (!id) return { name: "Nobody" };
 	if (SAMPLE && id !== me.id) return { name: id, initials: id };
 	const name = id === me.id ? me.name : found?.name;
-	if (!name) return found === undefined ? {} : { name: "Someone else" };
+	if (!name) return found === undefined ? {} : { name: "Deleted user" };
 	return {
 		name,
 		initials: initialsOf(name),
