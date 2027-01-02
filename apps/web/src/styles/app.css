@@ -1785,11 +1785,18 @@
 	.ref > svg {
 		color: var(--faint);
 	}
-	.ref > span:last-child {
+	.ref > span:is(:last-child, :has(+ .host)) {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Where a link leads is never cut: a name that is too long is. */
+	.ref > .host:last-child {
+		flex: none;
+		max-width: calc(100% - 24px);
+		overflow-wrap: anywhere;
+		white-space: normal;
 	}
 	/* In a sentence a link needs its underline; beside a label it doesn't. */
 	:is(p, .msg, .txt) .ref,
@@ -1901,6 +1908,8 @@
 	}
 	.entity {
 		display: grid;
+		/* Not as wide as its longest line: that is cut. */
+		grid-template-columns: minmax(0, 1fr);
 		gap: 18px;
 		padding: 18px;
 		font-size: 13px;
@@ -1927,6 +1936,30 @@
 	.body-text {
 		color: var(--dim);
 		line-height: 1.65;
+	}
+	/* A picture in a text, in its own size up to 576 by 360. Its place is there
+	 * before it is, so that nothing moves. Without a size that is all of it. */
+	.pic {
+		--w: 576;
+		--h: 360;
+		display: block;
+		aspect-ratio: var(--w) / var(--h);
+		width: min(100%, 576px, var(--w) * 1px, 360px * var(--w) / var(--h));
+		margin: 6px 0;
+		border-radius: min(var(--radius-md), 10%);
+		box-shadow: 0 0 0 1px var(--line);
+		background: var(--raised);
+		overflow: hidden;
+	}
+	.pic > img {
+		width: 100%;
+		height: 100%;
+		object-fit: scale-down;
+	}
+	.lost {
+		display: block;
+		margin: 6px 0;
+		color: var(--faint);
 	}
 	.linked {
 		display: flex;

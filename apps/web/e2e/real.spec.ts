@@ -86,3 +86,61 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await expect(ticket).toContainText("by Ann Archer");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
 });
+
+test("a picture and a file of a ticket come from the real API, with the cookie", async ({
+	page,
+}) => {
+	await page.goto("/resources");
+	await page.getByRole("link", { name: "Sign in" }).click();
+	await page.getByRole("link", { name: "Ann Archer" }).click();
+	await expect(page).toHaveURL("/resources?org=acme");
+	await page.evaluate(async () => {
+		const call = async (path: string, method: string, body: unknown) => {
+			const r = await fetch(`/orgs/acme/v1/${path}`, {
+				method,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			return r.json();
+		};
+		const { board, statuses } = await call("boards", "POST", {
+			name: "Gallery",
+			prefix: "PIC",
+		});
+		const { ticket } = await call(`boards/${board.id}/tickets`, "POST", {
+			statusId: statuses[0].id,
+			title: "A picture",
+		});
+		const canvas = document.createElement("canvas");
+		const png = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+		const put = async (name: string, body: BodyInit | null) => {
+			const r = await fetch(
+				`/test/file?org=acme&ticket=${ticket.id}&name=${encodeURIComponent(name)}`,
+				{ method: "POST", body },
+			);
+			return `/orgs/acme/v1/files/${await r.text()}`;
+		};
+		const page = "<script>document.title = 'ran'</script>";
+		await call(`tickets/${ticket.id}`, "PATCH", {
+			description: `![a canvas](${await put("canvas.png", png)})
+![a page](${await put("page.png", page)})
+[notes "1".html](${await put('notes "1".html', page)})`,
+		});
+	});
+	await page.goto("/resources?org=acme&item=PIC-1");
+	const image = page.getByRole("img", { name: "a canvas" });
+	await expect
+		.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth))
+		.toBe(300);
+	// It is called a picture, and is none: a download.
+	await expect(page.locator("a.ref", { hasText: "a page" })).toBeVisible();
+
+	const shown = page.waitForEvent("popup");
+	await page.getByRole("link", { name: "a canvas" }).click();
+	const tab = await shown;
+	await expect(tab.locator("img")).toBeAttached();
+	await tab.close();
+	const saved = page.context().waitForEvent("download");
+	await page.getByRole("link", { name: 'notes "1".html' }).click();
+	expect((await saved).suggestedFilename()).toMatch(/^notes .1.\.html$/);
+});

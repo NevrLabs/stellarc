@@ -18,6 +18,7 @@ import {
 	sizeOf,
 	sourceOf,
 } from "../../apps/stellarc-api/src/import-kaneo-files";
+import { FORMS } from "../helpers/file-forms";
 
 /** What the import of Kaneo's files makes of a directory and of a text. How it
  * goes with a database is in import-kaneo.test.ts. */
@@ -245,6 +246,8 @@ test("a link to this Kaneo leads to the new place, in every form that its editor
 		'<kaneo-attachment url="LINK" filename="a &amp; *b*.pdf" mime-type="x" size="12 />',
 		'<kaneo-embed url="LINK" mode="link" />',
 		"![x](LINK?download=1) ![y](LINK#top)",
+		// And those that the web app has to show.
+		...FORMS.map((form) => form.text),
 	]) {
 		for (const link of [
 			`${FULL}abc123`,

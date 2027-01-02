@@ -173,6 +173,15 @@ Bun.serve({
 				{ headers: { "content-type": "text/html" } },
 			);
 		}
+		// Only an import makes files yet, and here there is none: a test sends one.
+		if (pathname === "/test/file") {
+			const id = crypto.randomUUID();
+			const given = Object.fromEntries(searchParams);
+			await sql`INSERT INTO file (id, org_id, ticket_id, name, bytes, created_by)
+				VALUES (${id}, ${given.org}, ${given.ticket}, ${given.name},
+					${Buffer.from(await request.arrayBuffer())}, 'ann')`;
+			return new Response(id);
+		}
 		if (pathname.startsWith("/auth/")) return browser.handle(request);
 		if (pathname.startsWith("/orgs/") || pathname === "/health")
 			return api.handler(request);
