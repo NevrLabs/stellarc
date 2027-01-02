@@ -217,10 +217,46 @@ for (const status of [400, 403])
 		api.beforeNames = ({ ids }) => (ids?.includes("p0") ? status : undefined);
 		await open(page);
 		await expect(face(page, "ROCK-153")).toHaveAttribute("title", "Person 149");
-		await expect(face(page, "ROCK-4")).toHaveAttribute("title", "Deleted user");
+		// They are there, and nobody said otherwise.
+		await expect(face(page, "ROCK-4")).toBeVisible();
+		await expect(face(page, "ROCK-4")).not.toHaveAttribute("title");
 		// A second try would be within 2.5 seconds.
 		await page.waitForTimeout(3000);
 		expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 50]);
+	});
+
+for (const status of [400, 403])
+	test(`after a ${status} everybody is called what they were, and nobody new is gone`, async ({
+		page,
+	}) => {
+		await page.clock.install();
+		assign("ben", "gone");
+		comment("zoe", "Round");
+		await open(page);
+		const ben = face(page, "ROCK-1");
+		const gone = face(page, "ROCK-2");
+		const author = page.getByTestId("comment");
+		await expect(ben).toHaveAttribute("title", "Ben Boyd");
+		// The server answered that nobody has this id.
+		await expect(gone).toHaveAttribute("title", "Deleted user");
+		api.beforeNames = () => status;
+		await card(page, "ROCK-1").click();
+		const named = (from = 0) => api.named.slice(from).flatMap(({ ids }) => ids);
+		await expect.poll(() => named()).toContain("zoe");
+		const before = api.named.length;
+		await page.clock.fastForward("06:00");
+		// Ben, too, has been asked for again by now, and refused.
+		await expect.poll(() => named(before)).toContain("ben");
+		const asked = api.named.length;
+		await page.waitForTimeout(3000);
+		expect(api.named).toHaveLength(asked);
+		await expect(ben).toHaveAttribute("title", "Ben Boyd");
+		await expect(gone).toHaveAttribute("title", "Deleted user");
+		await expect(author).toContainText("Name not loaded yet");
+		await expect(author).not.toContainText("Deleted user");
+		api.beforeNames = () => undefined;
+		await page.clock.fastForward("06:00");
+		await expect(author).toContainText("Zoë Quinn");
 	});
 
 test("a picture covers the initials once it is there, and tells nobody where it is shown", async ({
