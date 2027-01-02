@@ -16,6 +16,8 @@ CI runs that lane plus the four-viewport Playwright smoke (`bun run e2e`), the
 new UI's browser tests (`web-e2e`) and the additive gates — `ui-knip`, `ui-typecheck-budget`, `ui-design-contracts`,
 `scope-audit`, `design-doc-lint` — in `.github/workflows/ci.yml`.
 
+To run the tracker, the web app and its API at one address: `deploy/TRACKER.md`.
+
 ## What this branch is
 
 The Stellarc v2 foundation — control plane, gateway, identity, the BYO-agent

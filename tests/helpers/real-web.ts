@@ -9,11 +9,12 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { foundationHandler } from "../../apps/stellarc-api/src/http";
 import { browserSignIn } from "../../apps/stellarc-api/src/sign-in";
+import { webFiles } from "../../apps/stellarc-api/src/web";
 import { migrate } from "../../packages/db/src/migrate";
 import {
 	Authz,
@@ -151,7 +152,7 @@ const api = foundationHandler(
 	authz.principals,
 );
 
-const DIST = join(import.meta.dir, "../../apps/web/dist/client");
+const web = webFiles(join(import.meta.dir, "../../apps/web/dist/client"));
 Bun.serve({
 	port: PORT,
 	idleTimeout: 60,
@@ -184,10 +185,7 @@ Bun.serve({
 		if (pathname.startsWith("/auth/")) return browser.handle(request);
 		if (pathname.startsWith("/orgs/") || pathname === "/health")
 			return api.handler(request);
-		const path = join(DIST, normalize(pathname));
-		for (const file of [path, join(path, "index.html")])
-			if (await Bun.file(file).exists()) return new Response(Bun.file(file));
-		return new Response("Not found", { status: 404 });
+		return web(request) ?? new Response("Not found", { status: 404 });
 	},
 });
 console.log(`${ORIGIN} is up`);
