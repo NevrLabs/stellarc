@@ -229,12 +229,15 @@ const call = async (
 		}),
 	);
 	const text = await response.text();
+	// A file is none.
+	const type = response.headers.get("content-type") ?? "";
+	const json = text && type.startsWith("application/json");
 	return {
 		status: response.status,
 		headers: response.headers,
 		text,
 		// biome-ignore lint/suspicious/noExplicitAny: each test knows its answer
-		body: (text ? JSON.parse(text) : undefined) as any,
+		body: (json ? JSON.parse(text) : undefined) as any,
 	};
 };
 const ok = async (...args: Parameters<typeof call>) => {
@@ -264,6 +267,19 @@ const newTicket = async (person: string, org: string, status: string) => {
 	return ticket as typeof Ticket.Type;
 };
 
+/** Only an import makes files yet. The name says whose it is. */
+const newFile = async (
+	org: string,
+	ticket: string,
+	bytes: string | Buffer = "",
+	name = `of ${org} ${ticket}`,
+) => {
+	const id = crypto.randomUUID();
+	await db.sql`INSERT INTO file (id, org_id, ticket_id, name, bytes, created_by)
+		VALUES (${id}, ${org}, ${ticket}, ${name}, ${Buffer.from(bytes || name)}, 'x')`;
+	return id;
+};
+
 /** One of everything, by its name in the paths. */
 const seed = async (person: string, org: string) => {
 	const { board, statuses } = await newBoard(person, org);
@@ -277,6 +293,12 @@ const seed = async (person: string, org: string) => {
 		`${org}/v1/tickets/${ticket.id}/comments`,
 		{ body: `by ${person}` },
 	);
+	const { view } = await ok(
+		person,
+		"POST",
+		`${org}/v1/boards/${board.id}/views`,
+		{ name: "A view", kind: "list", filters: [], display: {} },
+	);
 	return {
 		org,
 		board: board.id,
@@ -284,6 +306,8 @@ const seed = async (person: string, org: string) => {
 		ticket: ticket.id,
 		label: label.id as string,
 		comment: comment.id as string,
+		view: view.id as string,
+		file: await newFile(decodeURIComponent(org), ticket.id),
 	};
 };
 type Ids = Awaited<ReturnType<typeof seed>>;
@@ -300,6 +324,13 @@ const bodies = (ids: Ids): Record<string, unknown> => ({
 	"labels.update": { color: "#ffffff" },
 	"comments.create": { body: "Fresh" },
 	"comments.update": { body: "changed" },
+	"views.create": {
+		name: `Fresh ${crypto.randomUUID()}`,
+		kind: "board",
+		filters: [{ field: "status", values: [ids.status] }],
+		display: { order: "due" },
+	},
+	"views.update": { name: "changed" },
 	"principals.list": { ids: ["ann"] },
 });
 /** Every endpoint of the contract, deletes last. */
@@ -329,6 +360,8 @@ const TABLES = [
 	"ticket_label",
 	"comment",
 	"ticket_number",
+	"file",
+	"board_view",
 ];
 /** Everything an org holds here, its events included. */
 const held = async (org: string) => {
@@ -383,7 +416,7 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 			expect(none.status).toBe(404);
 		}
 	}
-	expect(asked).toBe(21);
+	expect(asked).toBe(25);
 	// Their status, named in the body.
 	const mine = `acme/v1/boards/${own.board}/tickets`;
 	for (const [path, rest] of [
@@ -406,7 +439,7 @@ test("another org's things are neither read, listed, changed nor deleted, and lo
 	expect(page.tickets.map((t: { id: string }) => t.id)).not.toContain(
 		other.ticket,
 	);
-	for (const kind of ["boards", "labels"]) {
+	for (const kind of ["boards", "labels", "views"]) {
 		const list = await ok("ann", "GET", `acme/v1/${kind}`);
 		expect(JSON.stringify(list)).toContain(own.board);
 		expect(JSON.stringify(list)).not.toContain(other.board);
@@ -786,6 +819,9 @@ const EVENTS: Record<string, string> = {
 	"comments.create": "comment-created",
 	"comments.update": "comment-updated",
 	"comments.delete": "comment-deleted",
+	"views.create": "view-created",
+	"views.update": "view-updated",
+	"views.delete": "view-deleted",
 };
 
 test("every write answers with its txid, and its event is in the same transaction", async () => {
@@ -996,6 +1032,10 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 	const tickets = `acme/v1/boards/${own.board}/tickets`;
 	const ticket = `acme/v1/tickets/${own.ticket}`;
 	const fresh = { statusId: own.status, title: "Fresh" };
+	const views = `acme/v1/boards/${own.board}/views`;
+	const view = `acme/v1/views/${own.view}`;
+	const saved = { name: "Fresh", kind: "list", filters: [], display: {} };
+	const due = { field: "due", values: ["week"] };
 	const bad: [string, string, unknown][] = [
 		["POST", "acme/v1/boards", {}],
 		["POST", "acme/v1/boards", { name: "  ", prefix: "T" }],
@@ -1022,6 +1062,29 @@ test("a request is checked and bounded, and a refusal has the shared shape", asy
 		],
 		["POST", `${ticket}/move`, { statusId: own.status, position: 1.5 }],
 		["POST", `${ticket}/comments`, { body: "" }],
+		["POST", views, { ...saved, name: " " }],
+		["POST", views, { ...saved, kind: "agentwork" }],
+		["POST", views, { name: "Fresh", kind: "list" }],
+		["POST", views, { ...saved, display: { order: "random" } }],
+		["PATCH", view, {}],
+		["PATCH", view, { boardId: own.board }],
+		["PATCH", view, { display: { hideEmpty: "yes" } }],
+		// What it can't keep must not be lost in silence: it would show more.
+		["PATCH", view, { filters: [{ field: "milestone", values: ["x"] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: [] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: [7] }] }],
+		["PATCH", view, { filters: [{ field: "due", values: ["a\0b"] }] }],
+		["PATCH", view, { filters: [due, due] }],
+		[
+			"PATCH",
+			view,
+			{ filters: [{ field: "label", values: Array(51).fill("x") }] },
+		],
+		[
+			"PATCH",
+			view,
+			{ filters: [{ field: "label", values: ["x".repeat(201)] }] },
+		],
 		["POST", tickets, "{"],
 		["GET", `${tickets}?cursor=%27`, undefined],
 		["GET", "acme/v1/tickets/a%00b", undefined],
@@ -1176,6 +1239,248 @@ test("boards, statuses, labels and comments do what they are for", async () => {
 	expect(comments).toMatchObject([{ body: "Better", createdBy: "ann" }]);
 	await ok("ann", "DELETE", mine);
 	expect((await ok("rea", "GET", `${at}/comments`)).comments).toEqual([]);
+});
+
+test("a saved view is everybody's who may read the tickets, and outlives what it names", async () => {
+	const { board, statuses } = await newBoard("ann", "acme");
+	const { label } = await ok("ann", "POST", "acme/v1/labels", { name: "Old" });
+	const of = `acme/v1/boards/${board.id}/views`;
+	const filters = [
+		{ field: "status", values: [statuses[0].id, statuses[1].id] },
+		{ field: "label", values: [label.id] },
+		// Me, whoever looks. Nobody's id, and one that an import left.
+		{ field: "assignee", values: ["@me", "gone", "kaneo:unknown"] },
+	];
+	const display = { order: "priority", hideFinished: true };
+	const { view } = await ok("ann", "POST", of, {
+		name: "Mine",
+		kind: "list",
+		filters,
+		display,
+	});
+	expect(view).toMatchObject({
+		boardId: board.id,
+		name: "Mine",
+		kind: "list",
+		filters,
+		display,
+		createdBy: "ann",
+	});
+	const at = `acme/v1/views/${view.id}`;
+	const listed = async () =>
+		(await ok("rea", "GET", "acme/v1/views")).views.filter(
+			(v: { boardId: string }) => v.boardId === board.id,
+		);
+	expect(await listed()).toEqual([view]);
+
+	// What it names goes, and it stays as it was.
+	await ok("ann", "DELETE", `acme/v1/statuses/${statuses[0].id}`);
+	await ok("ann", "DELETE", `acme/v1/labels/${label.id}`);
+	expect(await listed()).toEqual([view]);
+	// Somebody else changes one thing of it, and the rest is not touched.
+	const { view: renamed } = await ok("ben", "PATCH", at, { name: "Ours" });
+	expect(renamed).toMatchObject({ name: "Ours", kind: "list", filters });
+	expect(renamed.createdBy).toBe("ann");
+	// One outdated value is taken out while another is still in it.
+	const fewer = filters.slice(0, 2);
+	const { view: changed } = await ok("ben", "PATCH", at, {
+		kind: "calendar",
+		filters: fewer,
+		display: {},
+	});
+	expect(changed).toMatchObject({
+		name: "Ours",
+		kind: "calendar",
+		filters: fewer,
+		display: {},
+	});
+	const { view: bare } = await ok("ben", "PATCH", at, { filters: [] });
+	expect(bare.filters).toEqual([]);
+
+	// A name once per board, and another board has its own.
+	const same = { name: "Ours", kind: "board", filters: [], display: {} };
+	const taken = await call("ann", "POST", of, same);
+	expect([taken.status, taken.body.message]).toEqual([
+		409,
+		"That name is taken",
+	]);
+	const other = await newBoard("ann", "acme");
+	await ok("ann", "POST", `acme/v1/boards/${other.board.id}/views`, same);
+
+	// The newest last. One that a later version left here is no trouble.
+	const { view: second } = await ok("ann", "POST", of, { ...same, name: "B" });
+	expect((await listed()).map((v: { id: string }) => v.id)).toEqual([
+		view.id,
+		second.id,
+	]);
+	await db.sql`UPDATE board_view SET kind = 'galaxy',
+		filters = '[{"field": "mood", "values": ["good"]}]', display = '{"order": "mood"}'
+		WHERE id = ${view.id}`;
+	expect((await listed())[0]).toMatchObject({
+		kind: "galaxy",
+		filters: [{ field: "mood", values: ["good"] }],
+		display: { order: "mood" },
+	});
+	await ok("ann", "DELETE", at);
+	expect(await listed()).toHaveLength(1);
+});
+
+test("a saved view that was changed meanwhile is not replaced, if the request asks for that", async () => {
+	const own = await seed("ann", "acme");
+	const at = `acme/v1/views/${own.view}`;
+	const patch = (person: string, body: object, path = at) =>
+		call(person, "PATCH", path, body);
+	const version = async () =>
+		(
+			(await ok("ann", "GET", "acme/v1/views")).views as {
+				id: string;
+				updatedAt: string;
+			}[]
+		).find(({ id }) => id === own.view)?.updatedAt as string;
+	const first = await version();
+	const ours = await patch("ann", { name: "Ours", ifVersion: first });
+	expect([ours.status, ours.body.view.name]).toEqual([200, "Ours"]);
+	const second = await version();
+	expect(ours.body.view.updatedAt).toBe(second);
+
+	// Made from the one before, or from one that never was.
+	const before = await held("acme");
+	const later = new Date(Date.parse(second) + 1).toISOString();
+	for (const ifVersion of [first, later]) {
+		const { status, body } = await patch("ben", { kind: "board", ifVersion });
+		expect([status, body]).toEqual([
+			409,
+			{ _tag: "Changed", message: "It was changed meanwhile" },
+		]);
+	}
+	// The version alone is nothing to change, and nonsense is no version.
+	for (const body of [
+		{ ifVersion: second },
+		{ name: "x", ifVersion: "soon" },
+		{ name: "x", ifVersion: null },
+	])
+		expect((await patch("ann", body)).status).toBe(400);
+	expect(await held("acme")).toBe(before);
+	// Another org learns nothing by it: not even that there is such a view.
+	for (const ifVersion of [first, second]) {
+		const { status, body } = await patch(
+			"bob",
+			{ name: "x", ifVersion },
+			`globex/v1/views/${own.view}`,
+		);
+		expect([status, body._tag]).toEqual([404, "NotFound"]);
+	}
+	expect(await held("acme")).toBe(before);
+
+	// Who doesn't ask for it replaces what is there.
+	expect((await patch("ben", { kind: "board" })).status).toBe(200);
+	// Of two at once from the same version, one is refused.
+	const same = await version();
+	const both = await Promise.all(
+		["A", "B"].map((name) => patch("ann", { name, ifVersion: same })),
+	);
+	expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
+});
+
+test("the text of a ticket or a comment that was changed meanwhile is not replaced, if the request asks for that", async () => {
+	const own = await seed("ann", "acme");
+	for (const [kind, id, field, others] of [
+		["ticket", own.ticket, "title", "ben"],
+		["ticket", own.ticket, "description", "ben"],
+		// Only its author may change it, so from two windows.
+		["comment", own.comment, "body", "ann"],
+	] as const) {
+		const patch = (person: string, body: object, org = "acme") =>
+			call(person, "PATCH", `${org}/v1/${kind}s/${id}`, body);
+		const version = async () =>
+			(
+				await db.sql`SELECT updated_at AS at FROM ${db.sql(kind)} WHERE id = ${id}`
+			)[0].at as Date;
+		const first = await version();
+		const ours = await patch("ann", { [field]: "Ours", ifVersion: first });
+		expect([ours.status, ours.body[kind][field]]).toEqual([200, "Ours"]);
+		const second = ours.body[kind].updatedAt as string;
+		expect(second).toBe((await version()).toISOString());
+
+		const before = await held("acme");
+		const later = new Date(Date.parse(second) + 1);
+		for (const ifVersion of [first, later]) {
+			const { status, body } = await patch(others, { [field]: "x", ifVersion });
+			expect([status, body]).toEqual([
+				409,
+				{ _tag: "Changed", message: "It was changed meanwhile" },
+			]);
+		}
+		for (const body of [
+			{ ifVersion: second },
+			{ [field]: "x", ifVersion: "soon" },
+			{ [field]: "x", ifVersion: null },
+		])
+			expect((await patch("ann", body)).status).toBe(400);
+		// Who may not change it learns nothing of its version.
+		for (const ifVersion of [first, second]) {
+			const other = await patch("bob", { [field]: "x", ifVersion }, "globex");
+			expect([other.status, other.body._tag]).toEqual([404, "NotFound"]);
+			if (kind !== "comment") continue;
+			const reader = await patch("ben", { body: "x", ifVersion });
+			expect([reader.status, reader.body._tag]).toEqual([403, "Forbidden"]);
+		}
+		expect(await held("acme")).toBe(before);
+
+		// Who doesn't ask for it replaces what is there.
+		expect((await patch("ann", { [field]: "Any" })).status).toBe(200);
+		const same = await version();
+		const both = await Promise.all(
+			["A", "B"].map((text) =>
+				patch("ann", { [field]: text, ifVersion: same }),
+			),
+		);
+		expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
+	}
+});
+
+test("every change of a ticket, a comment or a view is another version, however fast they come", async () => {
+	const own = await seed("ann", "acme");
+	const ticket = `acme/v1/tickets/${own.ticket}`;
+	const label = `${ticket}/labels/${own.label}`;
+	// Also when the clock was put back, or the last change is from this moment.
+	for (const [kind, table, id, writes] of [
+		[
+			"ticket",
+			"ticket",
+			own.ticket,
+			[
+				["PATCH", ticket, { title: "Same" }],
+				["POST", `${ticket}/move`, { statusId: own.status, position: 0 }],
+				["PUT", label],
+				["DELETE", label],
+			],
+		],
+		[
+			"comment",
+			"comment",
+			own.comment,
+			[["PATCH", `acme/v1/comments/${own.comment}`, { body: "Same" }]],
+		],
+		[
+			"view",
+			"board_view",
+			own.view,
+			[["PATCH", `acme/v1/views/${own.view}`, { name: "Same" }]],
+		],
+	] as const)
+		for (const last of ["1 hour", "0"]) {
+			await db.sql`UPDATE ${db.sql(table)} SET updated_at = now() + ${last}::interval WHERE id = ${id}`;
+			const [{ at }] =
+				await db.sql`SELECT updated_at AS at FROM ${db.sql(table)} WHERE id = ${id}`;
+			const versions = [at.getTime()];
+			for (let n = 0; n < 20; n++)
+				for (const [method, path, body] of writes)
+					versions.push(
+						Date.parse((await ok("ann", method, path, body))[kind].updatedAt),
+					);
+			expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
+		}
 });
 
 test("an archived ticket is in no list and in no order, and still there by its id", async () => {
@@ -1493,4 +1798,146 @@ test("the client derived from the contract creates, moves and lists", async () =
 	);
 	expect(refused).toMatchObject({ _tag: "Forbidden" });
 	expect(Schema.isSchemaError(refused)).toBe(false);
+});
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+/** A file as a browser gets it. */
+const fetched = async (id: string, headers: Headers_ = {}) => {
+	const got = await call(
+		"rea",
+		"GET",
+		`acme/v1/files/${id}`,
+		undefined,
+		headers,
+	);
+	return { ...got, get: (name: string) => got.headers.get(name) ?? "" };
+};
+
+test("only what is a picture by its bytes is shown, and nothing in a file can run", async () => {
+	const { ticket } = await seed("ann", "acme");
+	const hex = (start: string) => Buffer.from(start.padEnd(40, "0"), "hex");
+	const html = "<!doctype html><script>alert(1)</script>";
+	for (const [bytes, name, type] of [
+		[PNG, "a.png", "image/png"],
+		[PNG, "a.html", "image/png"],
+		[hex("ffd8ffe0"), "a.jpg", "image/jpeg"],
+		[Buffer.from("GIF89a......"), "a.gif", "image/gif"],
+		[Buffer.from("RIFF....WEBPVP8 "), "a.webp", "image/webp"],
+		[hex("0000001c6674797061766966"), "a.avif", "image/avif"],
+		// Each calls itself a picture that is shown.
+		[html, "a.png", undefined],
+		[
+			'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+			"b.png",
+			undefined,
+		],
+		[`\n${PNG.toString("latin1")}`, "c.png", undefined],
+		[`GIF88a${html}`, "a.gif", undefined],
+		[`RIFF....WAVE${html}`, "a.webp", undefined],
+		["%PDF-1.7", "a.pdf", undefined],
+		["x", "a.png", undefined],
+	] as const) {
+		const id = await newFile("acme", ticket, bytes, name);
+		const { status, get } = await fetched(id);
+		const what = `${name} ${String(bytes).slice(0, 20)}`;
+		expect(status, what).toBe(200);
+		expect(get("content-type"), what).toBe(type ?? "application/octet-stream");
+		expect(get("content-disposition").split(";")[0], what).toBe(
+			type ? "inline" : "attachment",
+		);
+		expect(get("x-content-type-options")).toBe("nosniff");
+		expect(get("content-security-policy")).toBe(
+			"default-src 'none'; frame-ancestors 'none'; sandbox",
+		);
+		expect(get("content-length")).toBe(String(Buffer.from(bytes).length));
+	}
+});
+
+test("a file's name cannot break out of its header", async () => {
+	const { ticket } = await seed("ann", "acme");
+	for (const [name, plain, coded] of [
+		["a b.pdf", "a b.pdf", "a%20b.pdf"],
+		[
+			'a"; filename="x.exe',
+			"a_; filename=_x.exe",
+			"a%22%3B%20filename%3D%22x.exe",
+		],
+		[
+			"a\r\nset-cookie: x=1\r\n\r\n<b>",
+			"a__set-cookie: x=1____<b>",
+			"a__set-cookie%3A%20x%3D1____%3Cb%3E",
+		],
+		['a\\"b', "a__b", "a_%22b"],
+		["../../etc/passwd", ".._.._etc_passwd", ".._.._etc_passwd"],
+		["it's (1)*.txt", "it's (1)*.txt", "it%27s%20%281%29%2a.txt"],
+		["100%41.txt", "100_41.txt", "100%2541.txt"],
+		["漢字😀.png", "____.png", "%E6%BC%A2%E5%AD%97%F0%9F%98%80.png"],
+		// Shown as txe.pdf, if the writing could turn round.
+		["a\u202efdp.exe", "a_fdp.exe", "a_fdp.exe"],
+		["", "file", "file"],
+		["\u0001", "_", "_"],
+		[
+			`${"x".repeat(5_000)}.pdf`,
+			`${"x".repeat(196)}.pdf`,
+			`${"x".repeat(196)}.pdf`,
+		],
+		// Cut in the middle of a character.
+		[
+			`😀${"x".repeat(199)}`,
+			`_${"x".repeat(199)}`,
+			`%EF%BF%BD${"x".repeat(199)}`,
+		],
+	] as const) {
+		const id = await newFile("acme", ticket, "text", name);
+		const { status, get } = await fetched(id);
+		expect(status, name).toBe(200);
+		expect(get("content-disposition"), name).toBe(
+			`attachment; filename="${plain}"; filename*=UTF-8''${coded}`,
+		);
+		expect(get("set-cookie")).toBe("");
+	}
+});
+
+test("a browser keeps a file for one person, and asks each time", async () => {
+	const { ticket } = await seed("ann", "acme");
+	const id = await newFile("acme", ticket, PNG, "a.png");
+	const { get } = await fetched(id);
+	expect(get("cache-control")).toBe("private, no-cache");
+	const etag = get("etag");
+	expect(etag).toMatch(/^"[\w-]{43}"$/);
+	for (const known of [etag, `W/${etag}`, `"x", ${etag}`, "*"]) {
+		const again = await fetched(id, { "if-none-match": known });
+		expect([again.status, again.text]).toEqual([304, ""]);
+		for (const name of [
+			"cache-control",
+			"etag",
+			"content-disposition",
+			"x-content-type-options",
+			"content-security-policy",
+		])
+			expect(again.get(name) || name).toBe(get(name));
+	}
+	expect((await fetched(id, { "if-none-match": '"x"' })).status).toBe(200);
+	// All else is kept by nobody.
+	const list = await call("rea", "GET", "acme/v1/boards");
+	expect([list.status, list.headers.get("cache-control")]).toEqual([
+		200,
+		"no-store",
+	]);
+	// Knowing it opens nothing.
+	const path = `acme/v1/files/${id}`;
+	for (const [person, status] of [
+		["sam", 403],
+		["bob", 403],
+		["nobody", 401],
+	] as const) {
+		const headers = { "if-none-match": etag };
+		const refused = await call(person, "GET", path, undefined, headers);
+		expect(refused.status, person).toBe(status);
+		expect(refused.headers.get("cache-control")).toBe("no-store");
+		expect(refused.headers.get("etag")).toBeNull();
+	}
+	// The same id with other bytes, as after another import.
+	await db.sql`UPDATE file SET bytes = ${Buffer.concat([PNG, PNG])} WHERE id = ${id}`;
+	expect((await fetched(id, { "if-none-match": etag })).status).toBe(200);
 });

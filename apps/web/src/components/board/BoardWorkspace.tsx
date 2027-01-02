@@ -26,7 +26,13 @@ import {
 } from "@/data/queries";
 import type { BoardViewId, Priority, Status, Ticket } from "@/fixtures/data";
 import { fmtDate, isoOf } from "@/lib/format";
-import { PRIORITY_ICONS, PRIORITY_LABELS, STATUS_LOOKS } from "@/lib/icons";
+import {
+	CANCELED,
+	CANCELED_LOOK,
+	PRIORITY_ICONS,
+	PRIORITY_LABELS,
+	STATUS_LOOKS,
+} from "@/lib/icons";
 import { SAMPLE } from "@/lib/sample";
 
 /* ---------------- shared ticket atoms (mockup class-for-class) ---------------- */
@@ -64,7 +70,10 @@ function Who({ t }: { t: Ticket }) {
 export function Sti({ s: id }: { s: string }) {
 	const status = useTicketNames().statuses.get(id);
 	const name = status?.finished ? "done" : status?.label.toLowerCase();
-	const [icon, look] = STATUS_LOOKS.get(name ?? "") ?? ["circle-dot", "other"];
+	const [icon, look] =
+		status?.finished && CANCELED.test(status.label)
+			? CANCELED_LOOK
+			: (STATUS_LOOKS.get(name ?? "") ?? ["circle-dot", "other"]);
 	return (
 		<span
 			className={`sti sti-${look}`}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ByteSize, Cause, Effect, Layer } from "effect";
 import {
 	HttpRouter,
@@ -12,6 +13,7 @@ import { appendEvents, runTxn } from "../../../packages/agents/src/store";
 import {
 	BadRequest,
 	type Board,
+	Changed,
 	type Comment,
 	Conflict,
 	Forbidden,
@@ -28,6 +30,7 @@ import {
 	TooLarge,
 	TrackerAccess,
 	TrackerApi,
+	type View,
 } from "../../../packages/contracts/src/tracker";
 import { parseActorRef } from "../../../packages/core-auth/src/identity";
 import type { Authorize, Principals } from "../../../packages/domain/src/authz";
@@ -108,7 +111,8 @@ const answerTo = (
 	response.status === 415
 		? errorResponse(new BadRequest({ message: "Expected JSON" }))
 		: HttpServerResponse.setHeaders(response, {
-				"cache-control": "no-store",
+				// Only a file says otherwise.
+				"cache-control": response.headers["cache-control"] ?? "no-store",
 				[PRINCIPAL_HEADER]: person,
 			});
 
@@ -212,7 +216,7 @@ type Row = Record<string, string | null>;
  * there asks for the org again: an import may move the id to another meanwhile. */
 const find = async (
 	db: Db,
-	table: "board" | "status" | "ticket" | "label" | "comment",
+	table: "board" | "status" | "ticket" | "label" | "comment" | "board_view",
 	org: string,
 	id: string,
 ): Promise<Row> => {
@@ -252,6 +256,11 @@ const comments = (db: Db, where: Fragment, limit = 1) => db<
 	SELECT id, ticket_id AS "ticketId", body, created_by AS "createdBy",
 		created_at AS "createdAt", updated_at AS "updatedAt"
 	FROM comment WHERE ${where} ORDER BY id LIMIT ${limit}`;
+const views = (db: Db, where: Fragment) => db<(typeof View.Type)[]>`
+	SELECT id, board_id AS "boardId", name, kind, filters, display,
+		created_by AS "createdBy", created_at AS "createdAt",
+		updated_at AS "updatedAt"
+	FROM board_view WHERE ${where} ORDER BY created_at, id`;
 
 /** Up to a page of rows, from one more than that. */
 const paged = <A extends { readonly id: string }>(rows: readonly A[]) => ({
@@ -272,8 +281,20 @@ const update = async (
 	if (Object.keys(given).length)
 		await db`UPDATE ${db(table)} SET ${db(given as Row)} WHERE id = ${id}`;
 };
-const touch = (db: Db, table: "board" | "ticket" | "comment", id: string) =>
-	db`UPDATE ${db(table)} SET updated_at = now() WHERE id = ${id}`;
+/** After every change. `updated_at` is the version, too: never the same twice,
+ * even in one millisecond, which is all that a client gets to see. */
+const touch = (
+	db: Db,
+	table: "board" | "ticket" | "comment" | "board_view",
+	id: string,
+) =>
+	db`UPDATE ${db(table)} SET updated_at =
+		greatest(now(), updated_at + interval '1 millisecond') WHERE id = ${id}`;
+/** Refuses a change that was made from another version than the row's. */
+const expect = ({ updated_at: at }: Row, version?: Date) => {
+	if (version && version.getTime() !== new Date(at ?? 0).getTime())
+		throw new Changed({ message: "It was changed meanwhile" });
+};
 
 /** Puts `id` at an index among its siblings, which come in their order.
  * ponytail: numbers the whole list again, so a move costs what its column
@@ -302,6 +323,54 @@ const statusOf = async (tx: Db, org: string, board: string, id: string) => {
 const inOrder = (start: string | null, due: string | null) => {
 	if (start && due && due < start)
 		throw new BadRequest({ message: "dueDate is before startDate" });
+};
+
+/** The pictures that a browser may show by itself, and how their bytes begin, in
+ * hex. What the file is called, and what it is said to be, count for nothing. */
+const PICTURES = Object.entries({
+	"image/png": /^89504e470d0a1a0a/,
+	"image/jpeg": /^ffd8ff/,
+	"image/gif": /^474946383[79]61/,
+	"image/webp": /^52494646.{8}57454250/,
+	"image/avif": /^.{8}6674797061766966/,
+});
+/** With a name that somebody typed: neither may it end the header or a part of
+ * it, nor make a file look like another kind (by turning the direction of the
+ * writing), nor name a directory. The end of a long one stays, for its kind. */
+const disposition = (how: "inline" | "attachment", typed: string) => {
+	// Through bytes, which half of a character does not survive.
+	const name = Buffer.from(typed.slice(-200))
+		.toString()
+		.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069/\\]/gu, "_")
+		.trim();
+	const plain = name.replace(/[^ -~]|["%]/g, "_") || "file";
+	const coded = encodeURIComponent(name || "file").replace(
+		/['()*]/g,
+		(sign) => `%${sign.charCodeAt(0).toString(16)}`,
+	);
+	return `${how}; filename="${plain}"; filename*=UTF-8''${coded}`;
+};
+/** A file of somebody's, so that nothing in it can run here. Everything that is
+ * no picture is a download. */
+const fileResponse = (name: string, bytes: Buffer, known = "") => {
+	const start = bytes.subarray(0, 16).toString("hex");
+	const picture = PICTURES.find(([, begins]) => begins.test(start))?.[0];
+	const etag = `"${createHash("sha256").update(bytes).digest("base64url")}"`;
+	const headers = {
+		// A browser may keep it, and asks each time whether it still may show it.
+		"cache-control": "private, no-cache",
+		etag,
+		"content-disposition": disposition(picture ? "inline" : "attachment", name),
+		"x-content-type-options": "nosniff",
+		"content-security-policy":
+			"default-src 'none'; frame-ancestors 'none'; sandbox",
+	};
+	return known === "*" || known.includes(etag)
+		? HttpServerResponse.empty({ status: 304, headers })
+		: HttpServerResponse.uint8Array(bytes, {
+				contentType: picture ?? "application/octet-stream",
+				headers,
+			});
 };
 
 export const trackerRoutes = (
@@ -362,10 +431,16 @@ export const trackerRoutes = (
 		const [row] = await comments(db, db`id = ${id}`);
 		return { comment: row };
 	};
+	const view = async (db: Db, id: string) => {
+		const [row] = await views(db, db`id = ${id}`);
+		return { view: row };
+	};
 	/** A comment, for the one who wrote it. */
 	const own = async (tx: Db, org: string, id: string, person: string) => {
-		const { created_by: author } = await find(tx, "comment", org, id);
-		if (author !== person) throw new Forbidden({ message: "Access denied" });
+		const row = await find(tx, "comment", org, id);
+		if (row.created_by !== person)
+			throw new Forbidden({ message: "Access denied" });
+		return row;
 	};
 
 	const Boards = HttpApiBuilder.group(TrackerApi, "boards", (handlers) =>
@@ -550,7 +625,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, ticket: id }, payload }) =>
 				change(org, "ticket-updated", async (tx) => {
-					await find(tx, "ticket", org, id);
+					expect(await find(tx, "ticket", org, id), payload.ifVersion);
 					const { ticket: before } = await ticket(tx, id);
 					const { startDate, dueDate } = { ...before, ...payload };
 					inOrder(startDate, dueDate);
@@ -687,7 +762,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, comment: id }, payload }) =>
 				change(org, "comment-updated", async (tx, person) => {
-					await own(tx, org, id, person);
+					expect(await own(tx, org, id, person), payload.ifVersion);
 					await update(tx, "comment", id, { body: payload.body });
 					await touch(tx, "comment", id);
 					return comment(tx, id);
@@ -702,6 +777,62 @@ export const trackerRoutes = (
 			),
 	);
 
+	const Views = HttpApiBuilder.group(TrackerApi, "views", (handlers) =>
+		handlers
+			.handle("list", ({ params: { org } }) =>
+				read(async () => ({
+					views: await views(sql, sql`org_id = ${org}`),
+				})),
+			)
+			.handle("create", ({ params: { org, board: of }, payload }) =>
+				change(org, "view-created", async (tx, person) => {
+					await find(tx, "board", org, of);
+					const id = crypto.randomUUID();
+					await tx`
+						INSERT INTO board_view(id, org_id, board_id, name, kind, filters, display, created_by)
+						VALUES (${id}, ${org}, ${of}, ${payload.name}, ${payload.kind},
+							${tx.json(payload.filters as never)}, ${tx.json(payload.display)}, ${person})`;
+					return view(tx, id);
+				}),
+			)
+			.handle("update", ({ params: { org, view: id }, payload }) =>
+				change(org, "view-updated", async (tx) => {
+					expect(await find(tx, "board_view", org, id), payload.ifVersion);
+					const { name, kind, filters, display } = payload;
+					await update(tx, "board_view", id, {
+						name,
+						kind,
+						filters: filters && tx.json(filters as never),
+						display: display && tx.json(display),
+					});
+					await touch(tx, "board_view", id);
+					return view(tx, id);
+				}),
+			)
+			.handle("delete", ({ params: { org, view: id } }) =>
+				change(org, "view-deleted", async (tx) => {
+					await find(tx, "board_view", org, id);
+					await tx`DELETE FROM board_view WHERE id = ${id}`;
+					return { id };
+				}),
+			),
+	);
+
+	const Files = HttpApiBuilder.group(TrackerApi, "files", (handlers) =>
+		handlers.handleRaw("get", ({ params: { org, file: id }, request }) =>
+			read(async () => {
+				const [file] = await sql<{ name: string; bytes: Buffer }[]>`
+					SELECT name, bytes FROM file WHERE org_id = ${org} AND id = ${id}`;
+				if (!file) throw new NotFound({ message: "Not found" });
+				return fileResponse(
+					file.name,
+					file.bytes,
+					request.headers["if-none-match"],
+				);
+			}),
+		),
+	);
+
 	const People = HttpApiBuilder.group(TrackerApi, "principals", (handlers) =>
 		handlers.handle("list", ({ params: { org }, payload }) =>
 			Effect.flatMap(Looker, (ask) =>
@@ -712,7 +843,16 @@ export const trackerRoutes = (
 
 	return HttpApiBuilder.layer(TrackerApi).pipe(
 		Layer.provide(
-			Layer.mergeAll(Boards, Statuses, Tickets, Labels, Comments, People),
+			Layer.mergeAll(
+				Boards,
+				Statuses,
+				Tickets,
+				Labels,
+				Comments,
+				Views,
+				Files,
+				People,
+			),
 		),
 		Layer.provide(
 			Layer.mergeAll(access(authorize), principalsAccess(principals)),
