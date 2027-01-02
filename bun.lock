@@ -14,7 +14,7 @@
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-pg": "4.2.1",
         "@electric-sql/client": "1.5.28",
-        "@hono/bun": "1.0.3",
+        "@hono/bun": "1.0.4",
         "@hono/node-server": "2.1.13",
         "@hono/node-ws": "1.3.2",
         "@hono/standard-validator": "0.4.3",
@@ -43,7 +43,7 @@
         "croner": "11.2.0",
         "dotenv-mono": "1.5.1",
         "effect": "4.2.1",
-        "hono": "5.0.6",
+        "hono": "5.0.8",
         "hono-openapi": "1.7.0",
         "ioredis": "6.2.0",
         "jose": "6.3.1",
@@ -264,7 +264,7 @@
       "version": "0.0.0",
       "dependencies": {
         "better-auth": "1.7.32",
-        "hono": "5.0.6",
+        "hono": "5.0.8",
       },
     },
     "packages/contracts/src/legacy/permissions": {
@@ -522,7 +522,7 @@
 
     "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@5.3.1", "", {}, "sha512-v56FPkAweNYp/9XlfU2pTs+8nDAKDuP8VGyXty/95BDJjEuGftAY7sWQ58C7iQF2MXM4rL2zGlpzPDIEGJWebw=="],
 
-    "@hono/bun": ["@hono/bun@1.0.3", "", { "peerDependencies": { "hono": ">=4.13.9 || ^5.0.0-0" } }, "sha512-1wbXG+EUJw7q96U/KOLudYF3Qd8FAvmteh/p7oFofEYcpuOD7Y3B0l6alafU4+58ubtEldIW+gMDNGBIQ+VEQQ=="],
+    "@hono/bun": ["@hono/bun@1.0.4", "", { "peerDependencies": { "hono": ">=4.13.9 || ^5.0.0-0" } }, "sha512-Qp7RoXhCnz8/ASlCFSBcKQrnFgMEnnWYDYBwpYUZxnStadSueleN7DZ+B5YWjwwwJ0cZfl+LUJERiJokMvuLGg=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.13", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw=="],
 
@@ -1766,7 +1766,7 @@
 
     "highlight.js": ["highlight.js@11.12.0", "", {}, "sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg=="],
 
-    "hono": ["hono@5.0.6", "", {}, "sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ=="],
+    "hono": ["hono@5.0.8", "", {}, "sha512-aqbUkZnz3AJIBk7bjIOivW3rsoYTgU0lQkP7u9HoPLu3z773Qtiiz93mZ7sd4fhYv/s84uubDV9m29fkLy/LVg=="],
 
     "hono-openapi": ["hono-openapi@1.7.0", "", { "dependencies": { "@hono/standard-validator": "^0.4.0", "@standard-community/standard-json": "^0.4.1", "@standard-community/standard-openapi": "^0.2.13", "@standard-schema/spec": "^1.0.0", "@types/json-schema": "^7.0.15", "openapi-types": "^12.1.3" }, "peerDependencies": { "hono": "^4.11.2 || ^5.0.0" } }, "sha512-rwG4FxZTaTh8CHg3kkDzI9ZM1g4vV43Uxm/PDwQH8os5SNOMXPzI5nmCStV6no2PM7XcGrwOg6SzVyNQHoqcnw=="],
 

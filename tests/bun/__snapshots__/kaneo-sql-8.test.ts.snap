@@ -1143,13 +1143,13 @@ exports[`K2 a board's live connection is for who may see the board 1`] = `
     401,
   ],
   "ann": [
-    200,
+    101,
     404,
     401,
   ],
   "ben": [
-    200,
-    200,
+    101,
+    101,
     401,
   ],
   "eve": [
