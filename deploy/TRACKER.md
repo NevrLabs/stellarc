@@ -50,7 +50,8 @@ docker compose --env-file <file> -f deploy/tracker.compose.yml up -d --build
 - Migrations run at every start, before it answers anything. If one fails, or the
   database can't be reached, it says why in its log, stops, and is started again.
 - To update, get the new version and run the same command. People who have the app
-  open keep the old pages until they load it again.
+  open keep the old pages until they load it again. Each build leaves about 1.6 GB
+  behind: `docker builder prune` deletes that, and what other builds on this host left.
 - There is no way back for a migration. Back up the database before an update.
 
 Without Docker: `bun run --cwd apps/web build`, then `bun apps/stellarc-api/src/main.ts`
