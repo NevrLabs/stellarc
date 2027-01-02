@@ -519,7 +519,7 @@ test("HTML that others wrote stays text", async ({ page }) => {
 	await expect(card(page, "ROCK-5")).toContainText(evil);
 	await card(page, "ROCK-5").click();
 	await expect(page.getByTestId("comment")).toContainText(`</iframe>${evil}`);
-	await expect(page.getByTestId("comment")).toContainText("Someone else");
+	await expect(page.getByTestId("comment")).toContainText("Deleted user");
 	await expect(page.locator("#app :is(img, iframe, script)")).toHaveCount(0);
 	await expect(page.locator('a[href^="javascript" i]')).toHaveCount(0);
 	expect(await page.evaluate(() => Reflect.get(window, "hit"))).toBeUndefined();
@@ -1167,7 +1167,8 @@ test("a ticket is made, changed and deleted", async ({ page }) => {
 		await page.getByRole("menuitem", { name: value, exact: true }).click();
 	};
 	await pick("Priority", "High");
-	await pick("Assignee", "Me");
+	await ticket.getByRole("button", { name: "Assignee" }).click();
+	await page.getByRole("option", { name: "Me" }).click();
 	await pick("Status", "In review");
 	await pick("Labels", "New label");
 	const label = page.getByRole("dialog", { name: "New label" });

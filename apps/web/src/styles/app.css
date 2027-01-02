@@ -2229,6 +2229,42 @@
 		color: var(--dim);
 		flex: none;
 	}
+	.av {
+		position: relative;
+		overflow: hidden;
+	}
+	.av img {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		opacity: 0;
+	}
+	.av img[data-loaded] {
+		background: var(--active);
+		opacity: 1;
+	}
+	/* Deactivated: an outline, and no colour. */
+	.av.off {
+		background: none;
+		box-shadow: inset 0 0 0 1px var(--line-strong);
+	}
+	.av.off img {
+		filter: grayscale(1);
+	}
+	.name-wait {
+		display: inline-block;
+		width: 84px;
+		height: 8px;
+		border-radius: 4px;
+		background: var(--active);
+	}
+	.pick-note:not(:empty) {
+		padding: 6px 10px;
+		color: var(--faint);
+		font-size: 12px;
+	}
 	.av.bot {
 		background: var(--accent-wash);
 		color: var(--accent);
