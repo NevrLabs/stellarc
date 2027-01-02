@@ -59,7 +59,11 @@ const picker = async (page: Page) => {
 		.getByTestId("ticket")
 		.getByRole("button", { name: "Assignee" })
 		.click();
-	return page.getByRole("dialog", { name: "Assignee" });
+	const list = page.getByRole("dialog", { name: "Assignee" });
+	// The search box takes focus a moment after the list opens; anything typed
+	// before that lands nowhere.
+	await expect(list.getByRole("combobox")).toBeFocused();
+	return list;
 };
 
 test("a page asks once for all it shows, and everybody has a name everywhere", async ({
@@ -613,6 +617,9 @@ test("a new ticket can be for somebody else", async ({ page }) => {
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	await form.getByRole("button", { name: "Assignee" }).click();
+	await expect(
+		page.getByRole("dialog", { name: "Assignee" }).getByRole("combobox"),
+	).toBeFocused();
 	await page.keyboard.type("ben");
 	await expect(page.getByRole("option")).toHaveText([/Ben Boyd/]);
 	// Enter chooses, and doesn't send the form.

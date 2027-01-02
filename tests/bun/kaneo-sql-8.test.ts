@@ -78,9 +78,10 @@ const plain = (text: string) =>
 		.replace(/"expires_in":604800\b/g, '"expires_in":604799')
 		.replace(/\b9(?:\.\d+){3}\b/g, "<ip>")
 		.replace(/((?:[?&]|\\u0026)(?:state|code_challenge)=)[^&"\\\s]*/g, "$1…")
-		// With a digit in it, or as long as Better Auth's ids, or Kaneo's.
+		// With a digit in it, or as long as Better Auth's ids, or Kaneo's — and a
+		// device code by its name, since a random one may have no digit in it.
 		.replace(
-			/(?<![\w-])(?:(?=[\w-]*\d)[\w-]{24,}|(?:kaneo_)?(?=[A-Z]*[a-z])(?:[A-Za-z]{32}){1,2}|[a-z]{24})(?![\w-])/g,
+			/(?<![\w-])(?:(?=[\w-]*\d)[\w-]{24,}|(?:kaneo_)?(?=[A-Z]*[a-z])(?:[A-Za-z]{32}){1,2}|[a-z]{24})(?![\w-])|(?<="device_code":")[A-Za-z0-9_-]{16,}(?=")/g,
 			(value) => called(value, "id"),
 		);
 /** What was said since the last time. */
@@ -90,7 +91,7 @@ let address = 0;
 /** A browser, which keeps its cookies. */
 const browser = (auth: () => Auth = () => open) => {
 	const jar = new Map<string, string>();
-	const go = async (
+	const send = async (
 		who: string | null,
 		method: string,
 		path: string,
@@ -131,24 +132,50 @@ const browser = (auth: () => Auth = () => open) => {
 		}
 		const text = await res.text();
 		const to = res.headers.get("location");
-		lines.push(
-			plain(
-				`${who ?? "-"} ${method} ${path}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`,
-			),
-			plain(`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`),
-			...cookies.map((cookie) => `  cookie ${cookie}`),
-		);
 		let json: unknown;
 		try {
 			json = JSON.parse(text);
 		} catch {}
 		return {
-			status: res.status,
-			text,
-			to: to ?? "",
-			// biome-ignore lint/suspicious/noExplicitAny: whatever the route answers
-			json: json as any,
+			// Written out when the turn comes, so the placeholders are numbered in
+			// the order the requests were made, not the order the answers arrived.
+			record: () => [
+				plain(
+					`${who ?? "-"} ${method} ${path}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`,
+				),
+				plain(`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`),
+				...cookies.map((cookie) => `  cookie ${cookie}`),
+			],
+			answer: {
+				status: res.status,
+				text,
+				to: to ?? "",
+				// biome-ignore lint/suspicious/noExplicitAny: whatever the route answers
+				json: json as any,
+			},
 		};
+	};
+	let turn = Promise.resolve();
+	const go = async (
+		who: string | null,
+		method: string,
+		path: string,
+		body?: unknown,
+		headers: Record<string, string> = {},
+	) => {
+		const after = turn;
+		let done!: () => void;
+		turn = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		try {
+			const { record, answer } = await send(who, method, path, body, headers);
+			await after;
+			lines.push(...record());
+			return answer;
+		} finally {
+			done();
+		}
 	};
 	return { jar, go };
 };
@@ -1671,4 +1698,12 @@ test("K2 a board's live connection is for who may see the board", async () => {
 		seen[who ?? "-"] = list;
 	}
 	expect(seen).toMatchSnapshot();
+});
+
+test("a device code is a placeholder also when it has no digit in it", () => {
+	names.clear();
+	const code = "JULLnudSnxGySQaDOqFMYHJPymYqyzCHzklLtroG";
+	expect(plain(`{"device_code":"${code}","id":"${"a".repeat(32)}"}`)).toBe(
+		'{"device_code":"<id 1>","id":"<id 2>"}',
+	);
 });

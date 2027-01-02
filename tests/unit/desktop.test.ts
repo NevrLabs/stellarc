@@ -205,7 +205,11 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 	);
 	const changed = result.stdout
 		.split("\n")
-		.filter((line) => line.trim().length > 0);
+		.filter((line) => line.trim().length > 0)
+		// The browser harness and its stand-in server under e2e/ are the tests'
+		// own plumbing, not the mirror: the freeze is the app's source and its
+		// screenshots.
+		.filter((file) => !file.startsWith("apps/stellarc-ui/e2e/"));
 	if (changed.length === 0) return; // freeze fully intact — the standing rule.
 
 	// NEVR-832 standing exception (first trigger: NEVR-955). The freeze
