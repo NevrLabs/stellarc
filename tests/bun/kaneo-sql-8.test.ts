@@ -1715,16 +1715,27 @@ test("a device code is a placeholder also when it has no digit in it", () => {
 
 test("two browsers record their requests in the order they were made", async () => {
 	said();
+	// The first answer is held until the second answer is ready (and its
+	// handler has had a turn to hand it back), so an arrival-order recorder
+	// would record the second first.
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	const slow = {
 		...open,
 		handler: async (request: Request) => {
-			if (request.url.includes("slow=1"))
-				await new Promise((resolve) => setTimeout(resolve, 60));
-			return open.handler(request);
+			const response = await open.handler(request);
+			if (request.url.includes("slow=1")) {
+				await held;
+				return response;
+			}
+			setTimeout(release, 20);
+			return response;
 		},
 	};
 	const first = browser(() => slow);
-	const second = browser();
+	const second = browser(() => slow);
 	const answers = await Promise.all([
 		first.go(null, "GET", "/get-session?slow=1"),
 		second.go(null, "GET", "/get-session?fast=1"),

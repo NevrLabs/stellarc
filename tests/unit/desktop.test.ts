@@ -453,16 +453,24 @@ test("T02 the workflow's file list catches a frozen file renamed into the harnes
 	const line = readFileSync(join(ROOT, ".github/workflows/desktop.yml"), "utf8")
 		.split("\n")
 		.find((l) => l.includes("mapfile -t changed"));
-	expect(line).toBeTruthy();
-	const out = spawnSync(
-		"bash",
-		["-c", `${line}\nprintf '%s\\n' "\${changed[@]}"`],
-		{ cwd: root, encoding: "utf8", env: { ...process.env, base } },
-	);
-	expect(out.status, out.stderr).toBe(0);
+	if (!line)
+		throw new Error("T02: the mapfile line is missing from desktop.yml");
+	// The command inside the workflow's process substitution, run as is. No
+	// mapfile: Bash 3.2 (stock macOS) has none.
+	const command = line.slice(line.indexOf("< <(") + 4, line.lastIndexOf(")"));
+	expect(command).toContain("git diff");
+	// grep exits 1 when it filters everything out; the workflow ignores that
+	// inside the process substitution, so the status is not the assertion.
+	const out = spawnSync("bash", ["-c", command], {
+		cwd: root,
+		encoding: "utf8",
+		env: { ...process.env, base },
+	});
 	const changed = out.stdout.split("\n").filter((l) => l.length > 0);
-	expect(changed).toContain("apps/stellarc-ui/e2e/fork-manifest.json");
-	expect(changed).not.toContain("apps/stellarc-ui/e2e/fixtures.ts");
+	expect(changed, out.stderr).toContain(
+		"apps/stellarc-ui/e2e/fork-manifest.json",
+	);
+	expect(changed, out.stderr).not.toContain("apps/stellarc-ui/e2e/fixtures.ts");
 });
 
 function makeDesktopSandbox(): string {
