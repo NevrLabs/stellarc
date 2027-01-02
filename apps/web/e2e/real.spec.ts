@@ -1,5 +1,17 @@
 import { expect, test } from "@playwright/test";
 
+/** What the page's content policy (apps/stellarc-api/src/web.ts) refused: the
+ * browser says it in the console. */
+const refused: string[] = [];
+test.beforeEach(({ page }) => {
+	refused.length = 0;
+	page.on("console", (message) => {
+		if (message.text().includes("Content Security Policy"))
+			refused.push(message.text());
+	});
+});
+test.afterEach(() => expect(refused).toEqual([]));
+
 /*
  * The whole way, on the real API and a real PostgreSQL (tests/helpers/real-web.ts). Only
  * Stellarc Auth is a stand-in, whose sign-in page asks for no password.

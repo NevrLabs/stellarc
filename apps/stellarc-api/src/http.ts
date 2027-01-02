@@ -95,6 +95,11 @@ export function foundationHandler(
 				(healthQuery ?? Effect.tryPromise(() => sql`SELECT 1`)).pipe(
 					Effect.as(HttpServerResponse.jsonUnsafe({ status: "ok" })),
 					Effect.catch((error) => Effect.succeed(errorResponse(error))),
+					// A database that hangs is as good as none.
+					Effect.timeoutOrElse({
+						duration: "3 seconds",
+						orElse: () => Effect.succeed(refused("unavailable")),
+					}),
 				),
 			)
 			.handleRaw("shape", ({ params, request }) =>

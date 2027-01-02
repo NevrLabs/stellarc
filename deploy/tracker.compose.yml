@@ -1,0 +1,23 @@
+# The tracker on one Linux host, behind a proxy that does TLS. See deploy/TRACKER.md.
+name: stellarc-tracker
+
+services:
+  tracker:
+    build:
+      context: ..
+      dockerfile: deploy/tracker.Dockerfile
+    restart: unless-stopped
+    # Unlike the default, it deletes old lines.
+    logging: { driver: local }
+    # Only this host: browsers come through the proxy.
+    ports: ["127.0.0.1:${PORT:-3000}:3000"]
+    # For a database on this same host: host.docker.internal.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+      KERNEL_ORIGIN: ${KERNEL_ORIGIN:?}
+      KERNEL_STELLARC_AUTH_ORIGIN: ${KERNEL_STELLARC_AUTH_ORIGIN:?}
+      KERNEL_STELLARC_AUTH_AUDIENCE: ${KERNEL_STELLARC_AUTH_AUDIENCE:?}
+      KERNEL_STELLARC_AUTH_CLIENT_ID: ${KERNEL_STELLARC_AUTH_CLIENT_ID:?}
+      KERNEL_STELLARC_AUTH_CLIENT_SECRET: ${KERNEL_STELLARC_AUTH_CLIENT_SECRET:?}
+      KERNEL_STELLARC_AUTH_INSTANCE: ${KERNEL_STELLARC_AUTH_INSTANCE:?}

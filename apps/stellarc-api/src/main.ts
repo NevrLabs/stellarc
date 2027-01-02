@@ -43,6 +43,7 @@ import {
 	kaneoDatabaseUrl,
 } from "./kaneo";
 import { browserOrigin, browserSignIn, withoutCors } from "./sign-in";
+import { webFiles } from "./web";
 
 /** Stellarc-owned tables live in their own schema so they can share a
  * database with the lifted Kaneo domain (whose `user`/`session` tables
@@ -132,6 +133,14 @@ const KANEO_PATH = /^\/api(\/|$)/;
 export const api = Effect.gen(function* () {
 	const config = yield* AppConfig;
 	const authz = yield* Authz;
+	const webDir = process.env.WEB_DIR;
+	const web = yield* Effect.try({
+		try: () => (webDir ? webFiles(webDir) : undefined),
+		catch: (cause) =>
+			new Error(
+				`WEB_DIR can't be served: ${cause instanceof Error ? cause.message : String(cause)}`,
+			),
+	});
 	const pg = yield* PgClient.PgClient;
 	yield* pg`SELECT 1`;
 	// Existing spike transactions retain their postgres.js adapter until the Effect conversion.
@@ -183,7 +192,9 @@ export const api = Effect.gen(function* () {
 				sql,
 				new ShapeEngine(sql),
 				authz.authorize,
-				pg`SELECT 1`,
+				// /health asks through `sql`, as the routes do. Effect's client, when
+				// it gives up, would first wait for a hanging database to cancel.
+				undefined,
 				telemetry,
 				memoMap,
 				authz.principals,
@@ -290,9 +301,10 @@ export const api = Effect.gen(function* () {
 					if (authz.signIn && /^\/auth(\/|$)/.test(path))
 						return authz.signIn(request);
 					// Only Kaneo's own surface (/api/*) is routed to the domain;
-					// everything else stays with the fail-closed foundation API.
+					// everything else is the web app's, if it is served here, or stays
+					// with the fail-closed foundation API.
 					if (!kaneoEnabled || !KANEO_PATH.test(path))
-						return http.handler(request);
+						return web?.(request) ?? http.handler(request);
 					const domain = kaneo as Domain | null;
 					if (!domain)
 						return Response.json(
