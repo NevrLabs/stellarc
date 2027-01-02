@@ -2,7 +2,7 @@ import { Store } from "@tanstack/store";
 
 export type Theme = "dark" | "light";
 
-const THEME_KEY = "stellarc.theme";
+export const THEME_KEY = "stellarc.theme";
 
 // Always starts dark, matching the prerendered document; the saved choice is
 // loaded after hydration (ThemeSync), or React would reject the markup (#418).
