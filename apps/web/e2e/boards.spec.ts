@@ -1666,6 +1666,46 @@ for (const theirs of ["B", " B "])
 		expect([row.title, row.description]).toEqual(["C", "Mine"]);
 	});
 
+for (const theirs of ["B", " B "])
+	test(`a title that the server has already ("${theirs}") is not sent with the description`, async ({
+		page,
+	}) => {
+		const { row, form, box, save } = await editing(page, "title");
+		await box.fill("B");
+		await page.getByLabel("Description").fill("Mine");
+		changed(row, { title: theirs, description: "Theirs" });
+		const { updatedAt } = row;
+		await save.click();
+		await expect(form.getByRole("alert")).toContainText("The description was");
+		await save.click();
+		await expect(box).toHaveCount(0);
+		expect(writes().at(-1)?.body).toEqual({
+			description: "Mine",
+			ifVersion: updatedAt,
+		});
+		expect([row.title, row.description]).toEqual([theirs, "Mine"]);
+	});
+
+for (const since of [false, true])
+	test(`a title that this page has read already ${since ? "and that was changed since is not taken for saved" : "is not sent"}`, async ({
+		page,
+	}) => {
+		const { row, form, box, save } = await editing(page, "title");
+		await box.fill("B");
+		changed(row, { title: "B" });
+		await refresh(page);
+		if (since) changed(row, { title: "C" });
+		await save.click();
+		if (since) {
+			await expect(form.getByRole("alert")).toContainText('It is now "C".');
+			await expect(box).toHaveValue("B");
+			await save.click();
+		}
+		await expect(box).toHaveCount(0);
+		expect(row.title).toBe("B");
+		expect(texts()).toBe(since ? 1 : 0);
+	});
+
 test("a title that is as it was again replaces nobody else's after a warning about the description", async ({
 	page,
 }) => {
@@ -2219,6 +2259,23 @@ test("a ticket or a comment that goes away while one writes in it says so", asyn
 	await expect(card(page, "ROCK-2")).toHaveCount(0);
 	await refresh(page);
 	await expect(notice).toHaveCount(0);
+});
+
+test("a board's name that this page has read already is sent, because it may have changed since", async ({
+	page,
+}) => {
+	await open(page);
+	const [board] = api.orgs.acme.boards;
+	const form = page.getByRole("dialog", { name: "Rename board" });
+	await page.getByRole("button", { name: "Board actions" }).click();
+	await page.getByRole("menuitem", { name: "Rename" }).click();
+	await form.getByLabel("Name").fill("Small rockets");
+	board.name = "Small rockets";
+	await refresh(page);
+	board.name = "Big rockets";
+	await form.getByRole("button", { name: "Rename" }).click();
+	await expect(form).toHaveCount(0);
+	expect(board.name).toBe("Small rockets");
 });
 
 test("a board's name that somebody else changed is not replaced unasked", async ({
@@ -3152,6 +3209,31 @@ test("a text that perhaps arrived is told like that after a few tries", async ({
 	await expect(form.getByRole("alert")).toContainText("Perhaps not saved");
 	expect(texts()).toBe(4);
 	await expect(box).toHaveValue("Mine");
+});
+
+test("an earlier save that is settled is not told as perhaps when the form is gone", async ({
+	page,
+}) => {
+	const { row, form, box, save } = await editing(page, "title");
+	await box.fill("Mine");
+	api.after = ({ method }) => (method === "PATCH" ? 0 : undefined);
+	await save.click();
+	await expect(form.getByRole("alert")).toContainText("it is not known");
+	changed(row, { title: "Theirs" });
+	await box.fill("Mine, too");
+	const held = gate();
+	api.before = async ({ method }) => {
+		if (method === "GET") await held.opened;
+		return undefined;
+	};
+	await save.click();
+	await expect(form.getByRole("button", { name: "Saving" })).toBeDisabled();
+	await page.getByRole("button", { name: "Close preview" }).click();
+	held.open();
+	await expect(page.getByTestId("notice")).toHaveText(
+		'The ticket was not changed. Not saved yet. Save again to replace this.\nThe title was changed meanwhile. It is now "Theirs".',
+	);
+	expect(row.title).toBe("Theirs");
 });
 
 test("a ticket that changes all the time is tried a few times, and the text stays", async ({

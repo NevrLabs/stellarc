@@ -142,13 +142,11 @@ function useRewrite(
 				draft: next,
 			} = error as Refused & { draft?: Draft };
 			if (next) answered(draft, next);
-			if (!draft.unsure || UNSURE.includes(tag)) throw error;
+			if (!(next ?? draft).unsure || UNSURE.includes(tag)) throw error;
 			// An earlier save may have arrived, whatever was wrong with this one.
 			throw new Refused(
 				"Unavailable",
-				(next ?? draft).unsure
-					? `It is not known whether the earlier save arrived. ${message}`
-					: message,
+				`It is not known whether the earlier save arrived. ${message}`,
 			);
 		}
 	};

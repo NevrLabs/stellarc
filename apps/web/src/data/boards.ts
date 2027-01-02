@@ -345,7 +345,6 @@ export function openTracker(author: Author, sample = false) {
 				(part) => mine[part] !== was[part] || unsure[part] !== undefined,
 			);
 			if (!parts.length) return;
-			let left = parts;
 			// After a lost answer this page may be wrong about what is there.
 			let known = draft.unsure ? undefined : there();
 			for (let tries = 3; tries; tries--) {
@@ -361,13 +360,18 @@ export function openTracker(author: Author, sample = false) {
 				const { title = "", body = "", version = Number.NaN } = row;
 				const now = { title, body };
 				const is = plain(now);
-				// What is there already is saved, unless an older text may still arrive:
-				// only a newer version stops that, so it is sent again.
-				if (read)
-					left = parts.filter(
-						(part) => mine[part] !== is[part] || unsure[part] === version,
-					);
-				if (!left.length) return;
+				// What is there already is not sent, unless an older text may still
+				// arrive: only a newer version stops that.
+				const left = parts.filter(
+					(part) => mine[part] !== is[part] || unsure[part] === version,
+				);
+				if (!left.length) {
+					if (read) return;
+					// This page may be behind, so it asks before it counts as saved. A
+					// name can't be read again, and is sent.
+					known = undefined;
+					continue;
+				}
 				const clash = left.filter(
 					(part) => is[part] !== was[part] && is[part] !== mine[part],
 				);
