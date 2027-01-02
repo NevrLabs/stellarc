@@ -138,6 +138,20 @@ test("T01b desktop:build pre-bakes the tauri config before the CLI parses -c (re
 	expect(script).toContain("-c target/tauri.conf.build.json");
 });
 
+/**
+ * The harness under apps/stellarc-ui/e2e/ that is not the frozen mirror: the
+ * stand-in server, the specs and their tooling. The screenshot baselines and
+ * fork-manifest.json are not harness and stay in the list.
+ */
+function frozenUiChanges(files: string[]): string[] {
+	return files.filter(
+		(file) =>
+			!/^apps\/stellarc-ui\/e2e\/(?:fixtures\.ts|.*\.spec\.ts|tools\/.*)$/.test(
+				file,
+			),
+	);
+}
+
 test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pins-only security fold", () => {
 	// Judge the frozen tree against the PR's BASE branch head, not the
 	// dev fork point (NEVR-247): GitHub sets GITHUB_BASE_REF on
@@ -203,13 +217,13 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 		],
 		{ cwd: ROOT, encoding: "utf8" },
 	);
-	const changed = result.stdout
-		.split("\n")
-		.filter((line) => line.trim().length > 0)
-		// The browser harness and its stand-in server under e2e/ are the tests'
-		// own plumbing, not the mirror: the freeze is the app's source and its
-		// screenshots.
-		.filter((file) => !file.startsWith("apps/stellarc-ui/e2e/"));
+	// The browser harness under e2e/ — its stand-in server, its specs and its
+	// tooling — is the tests' own plumbing. The screenshot baselines
+	// (e2e/__screenshots__/) and e2e/fork-manifest.json stay frozen with the
+	// app's source.
+	const changed = frozenUiChanges(
+		result.stdout.split("\n").filter((line) => line.trim().length > 0),
+	);
 	if (changed.length === 0) return; // freeze fully intact — the standing rule.
 
 	// NEVR-832 standing exception (first trigger: NEVR-955). The freeze
@@ -380,6 +394,25 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 			`bun.lock moved a row outside the ${row.name} fold and the registered riders (${riders}): ${line.trim()}`,
 		).toBe(true);
 	}
+});
+
+test("T02 the harness under e2e/ is open; screenshots and fork-manifest.json stay frozen", () => {
+	expect(
+		frozenUiChanges([
+			"apps/stellarc-ui/e2e/fixtures.ts",
+			"apps/stellarc-ui/e2e/frozen.spec.ts",
+			"apps/stellarc-ui/e2e/responsive.spec.ts",
+			"apps/stellarc-ui/e2e/tools/capture-fork-baselines.mts",
+		]),
+	).toEqual([]);
+	expect(
+		frozenUiChanges([
+			"apps/stellarc-ui/e2e/__screenshots__/mobile/org-shell.png",
+		]),
+	).toEqual(["apps/stellarc-ui/e2e/__screenshots__/mobile/org-shell.png"]);
+	expect(frozenUiChanges(["apps/stellarc-ui/e2e/fork-manifest.json"])).toEqual([
+		"apps/stellarc-ui/e2e/fork-manifest.json",
+	]);
 });
 
 function makeDesktopSandbox(): string {
