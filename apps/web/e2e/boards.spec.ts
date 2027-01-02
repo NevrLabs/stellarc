@@ -918,6 +918,8 @@ for (const names of [
 		await page.keyboard.press("Shift+ArrowRight");
 		await expect.poll(() => keys(page, names[1])).toEqual(["ODD-1"]);
 		for (const view of ["list", "backlog", "timeline", "calendar", "mine"]) {
+			if (view === "mine")
+				await page.getByRole("button", { name: /^Views/ }).click();
 			await page.getByTestId(`bview-${view}`).click();
 			await expect(page.getByTestId(`${view}-body`)).toBeVisible();
 		}
@@ -971,11 +973,15 @@ test("a canceled status has a gray cross, and no other finished one", async ({
 		);
 		// Told apart by shape too, and not by colour alone.
 		await expect(
-			look(name).locator(cross ? ".lucide-circle-x" : ".lucide-circle-check"),
+			look(name).locator(
+				cross ? ".lucide-circle-x" : "[data-testid=column-done-icon]",
+			),
 		).toBeVisible();
 	}
 	const color = (name: string) =>
-		look(name).evaluate((e) => getComputedStyle(e).color);
+		look(name)
+			.locator("svg")
+			.evaluate((e) => getComputedStyle(e).color);
 	expect(await color("Canceled")).not.toBe(await color("Done"));
 	// It is not finished, so its name says nothing.
 	await open(page, "/resources?item=boat-board");
@@ -997,9 +1003,9 @@ test("every page of the tickets is read", async ({ page }) => {
 	for (let n = 0; n < 230; n++)
 		api.ticket("acme", board, "rock-status-2", { title: `More ${n}` });
 	await open(page);
-	await expect(column(page, "In progress").locator(".col-h .n")).toHaveText(
-		"230",
-	);
+	await expect(
+		column(page, "In progress").getByTestId("board-column-count"),
+	).toHaveText("230");
 	// The last card is drawn once somebody has scrolled there.
 	await card(page, "ROCK-5").hover();
 	await expect
@@ -1067,7 +1073,7 @@ test("nor are the labels of a new ticket", async ({ page, context }) => {
 			createdAt: "2026-12-01T08:00:00.000Z",
 		});
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	for (const name of ["Fire", "Water"]) {
@@ -1100,7 +1106,7 @@ test("nor are they when this tab finds out by itself who is signed in now", asyn
 		createdAt: "2026-12-01T08:00:00.000Z",
 	});
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	await form.getByRole("button", { name: "Labels" }).click();
@@ -1411,7 +1417,7 @@ test("a refused rename keeps the name that was typed", async ({ page }) => {
 	await expect(form.getByRole("alert")).toHaveText("That name is taken.");
 	await expect(form.getByLabel("Name")).toHaveValue("Weather");
 	await expect(page.locator('.side [data-item="rock-board"]')).toHaveText(
-		"Rockets3",
+		"Rockets",
 	);
 });
 
@@ -1450,7 +1456,7 @@ test("a permission taken away empties everything, also while a change waits", as
 
 test("Enter twice makes one ticket", async ({ page }) => {
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	const answer = gate();
@@ -1492,7 +1498,7 @@ test("a day long ago is explained when one leaves the field", async ({
 
 	// A ticket is not made without the day that was typed.
 	await page.goto(BOARD);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	await form.getByLabel("Due").fill("1899-12-31");
@@ -1506,7 +1512,7 @@ test("a day long ago is explained when one leaves the field", async ({
 
 test("a ticket is made, changed and deleted", async ({ page }) => {
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	// The contract refuses this before it is sent, and that is no server fault.
 	await form.getByLabel("Title").fill("   ");
@@ -1617,7 +1623,7 @@ test("a board is renamed, archived and restored", async ({ page }) => {
 	await form.getByLabel("Name").fill("Big rockets");
 	await form.getByRole("button", { name: "Rename" }).click();
 	const listed = page.locator('.side [data-item="rock-board"]');
-	await expect(listed).toHaveText("Big rockets3");
+	await expect(listed).toHaveText("Big rockets");
 	await act("Archive");
 	await expect(page.getByText("This board is archived")).toBeVisible();
 	await expect(listed).toHaveCount(0);
@@ -1833,7 +1839,7 @@ test("what is being created can't be edited until the server has answered", asyn
 		await answer.opened;
 		return 409;
 	};
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	let form = page.getByRole("dialog", { name: "New ticket" });
 	const title = form.getByLabel("Title");
 	await title.fill("Light the engine");
@@ -2126,7 +2132,7 @@ test("labels that a new ticket did not get are said to be missing", async ({
 		createdAt: "2026-12-01T08:00:00.000Z",
 	});
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	await form.getByRole("button", { name: "Labels" }).click();
@@ -2353,7 +2359,7 @@ test("a board's name that somebody else changed is not replaced unasked", async 
 	await refresh(page);
 	await save.click();
 	await expect(form).toHaveCount(0);
-	await expect(listed).toHaveText("Big rockets3");
+	await expect(listed).toHaveText("Big rockets");
 	expect(writes()).toEqual([]);
 
 	// Somebody changes it while the new name waits for its turn.
@@ -2378,7 +2384,7 @@ test("a board's name that somebody else changed is not replaced unasked", async 
 	expect(writes()).toHaveLength(1);
 	await save.click();
 	await expect(form).toHaveCount(0);
-	await expect(listed).toHaveText("Small rockets3");
+	await expect(listed).toHaveText("Small rockets");
 	expect(writes().at(-1)?.body).toEqual({ name: "Small rockets" });
 });
 
@@ -2523,7 +2529,7 @@ for (const theme of ["dark", "light"]) {
 		await expect(page.getByRole("dialog")).toBeVisible();
 		await check("asking before deleting");
 		await page.getByRole("button", { name: "Cancel" }).click();
-		await page.getByRole("button", { name: "New ticket" }).click();
+		await page.getByRole("button", { name: "Create ticket" }).click();
 		await expect(page.getByLabel("Title")).toBeVisible();
 		await check("the form for a ticket");
 		await open(page, "/resources");

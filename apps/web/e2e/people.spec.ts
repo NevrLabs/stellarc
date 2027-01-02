@@ -606,7 +606,7 @@ test("a page of people that is refused is not asked for again, and the list says
 
 test("a new ticket can be for somebody else", async ({ page }) => {
 	await open(page);
-	await page.getByRole("button", { name: "New ticket" }).click();
+	await page.getByRole("button", { name: "Create ticket" }).click();
 	const form = page.getByRole("dialog", { name: "New ticket" });
 	await form.getByLabel("Title").fill("Light the engine");
 	await form.getByRole("button", { name: "Assignee" }).click();

@@ -126,6 +126,7 @@ export interface Ticket {
 	/** Who wrote it, and when. */
 	by?: string;
 	at?: Date;
+	changed?: Date;
 }
 
 export interface Status {

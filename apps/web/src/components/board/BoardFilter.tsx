@@ -1,12 +1,12 @@
 import { useRouter } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
+import { ArrowDownAZ, ArrowUpAZ, Eye, Filter, Layers } from "lucide-react";
 import { type ComponentProps, type ReactNode, useState } from "react";
-import { Prio, Sti } from "@/components/board/BoardWorkspace";
+import { BoardSti, Prio, Sti } from "@/components/board/BoardWorkspace";
 import { Confirm } from "@/components/board/TicketBody";
 import { FormDialog } from "@/components/board/TicketPicks";
 import { Avatar, PersonName } from "@/components/objects/Person";
 import { parseUrl, type Target, useGo } from "@/components/shell/nav";
-import { Tip } from "@/components/shell/Tip";
 import { Button } from "@/components/ui/button";
 import {
 	Command,
@@ -18,16 +18,20 @@ import {
 } from "@/components/ui/command";
 import { Ico } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { PriorityIcon } from "@/components/ui/kaneo/icons";
+import { avatarClass } from "@/components/ui/kaneo/task-card";
+import { ActiveFilterChip, ToolbarButton } from "@/components/ui/kaneo/toolbar";
 import { Menu, MenuGroup, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import { shapeOf } from "@/data/board-views";
 import { Clash, type SavedView, type Shows, useTracker } from "@/data/boards";
 import { useBoardStatuses, useLabels, useMe } from "@/data/queries";
 import { type Refused, say } from "@/data/server";
-import type { Priority, Ticket } from "@/fixtures/data";
+import type { BoardView, Priority, Ticket } from "@/fixtures/data";
 import {
 	type Display,
 	DUE,
@@ -77,14 +81,13 @@ export function useSetShows(own: Shows & { version?: number }) {
 const UNSET = { filter: undefined, display: undefined, from: undefined };
 
 const FIELDS = new Map([
-	["status", { label: "Status", icon: "circle-dot" }],
-	["priority", { label: "Priority", icon: "signal-high" }],
-	["assignee", { label: "Assignee", icon: "user" }],
-	["label", { label: "Label", icon: "hash" }],
-	["due", { label: "Due", icon: "calendar" }],
+	["status", "Status"],
+	["priority", "Priority"],
+	["assignee", "Assignee"],
+	["label", "Labels"],
+	["due", "Due date"],
 ]);
-const fieldOf = (field: string) =>
-	FIELDS.get(field) ?? { label: "Unknown filter", icon: "filter" };
+const fieldOf = (field: string) => FIELDS.get(field) ?? "Unknown filter";
 
 interface Option {
 	value: string;
@@ -103,7 +106,9 @@ function useOptions(boardId: string, tickets: Ticket[]) {
 	const known = useStore(people.known, (all) => all);
 	const named = (id: string): Option => ({
 		value: id,
-		name: known.get(id)?.name ?? id,
+		name: known.has(id)
+			? `${known.get(id)?.name ?? "Deleted user"}${known.get(id)?.active === false ? " (deactivated)" : ""}`
+			: id,
 		icon: <Avatar id={id} beside />,
 		shown: <PersonName id={id} />,
 	});
@@ -185,25 +190,20 @@ export function FilterPick({
 	locked: boolean;
 	onPick: (filter: Filters) => void;
 }) {
+	const set = Object.keys(filter).length > 0;
 	return (
 		<Popover>
-			<Tip label="Filter" side="bottom">
-				<PopoverTrigger
-					disabled={locked}
-					render={
-						<Button
-							variant="ghost"
-							size="sm"
-							aria-label="Filter"
-							focusableWhenDisabled
-						>
-							<Ico n="filter" sm />
-							<span className="roomy">Filter</span>
-						</Button>
-					}
-				/>
-			</Tip>
-			<PopoverContent align="end" className="w-64" aria-label="Filter">
+			<PopoverTrigger
+				disabled={locked}
+				render={
+					<ToolbarButton
+						icon={<Filter className="size-3.5" />}
+						label="Filter"
+						variant={set ? "applied" : "ghost"}
+					/>
+				}
+			/>
+			<PopoverContent align="start" className="w-64" aria-label="Filter">
 				{/* The list has its own space around it. */}
 				<div className="-m-2">
 					<FilterList
@@ -213,6 +213,11 @@ export function FilterPick({
 						onPick={onPick}
 					/>
 				</div>
+				{set && (
+					<Button variant="ghost" size="sm" onClick={() => onPick({})}>
+						Clear all filters
+					</Button>
+				)}
 			</PopoverContent>
 		</Popover>
 	);
@@ -242,14 +247,14 @@ function FilterList({
 					return (
 						<CommandGroup
 							key={field}
-							heading={`${fieldOf(field).label}${full ? `: no more than ${MAX_VALUES}` : ""}`}
+							heading={`${fieldOf(field)}${full ? `: no more than ${MAX_VALUES}` : ""}`}
 						>
 							{[...all, ...gone].map(({ value, name, icon, shown }) => (
 								<CommandItem
 									key={value}
 									value={`${field}:${value}`}
 									label={name}
-									keywords={[fieldOf(field).label]}
+									keywords={[fieldOf(field)]}
 									disabled={full && !set.includes(value)}
 									data-checked={set.includes(value)}
 									aria-checked={set.includes(value)}
@@ -267,53 +272,68 @@ function FilterList({
 	);
 }
 
+/** In which order the tickets are. */
+export function SortPick({
+	display,
+	locked,
+	onPick,
+}: {
+	display: Display;
+	locked: boolean;
+	onPick: (display: Display) => void;
+}) {
+	const order = display.order ?? "manual";
+	const name = order === "manual" ? undefined : ORDERS.get(order);
+	// The most urgent and the newest first, as the fork draws "descending".
+	const Icon =
+		order === "priority" || order === "newest" ? ArrowDownAZ : ArrowUpAZ;
+	return (
+		<Menu
+			disabled={locked}
+			button={
+				<ToolbarButton
+					icon={<Icon className="size-3.5" />}
+					label={name ?? "Sort"}
+					aria-label={name ? `Sort: ${name}` : "Sort"}
+					variant={name ? "applied" : "ghost"}
+				/>
+			}
+		>
+			<MenuGroup label="Sort by">
+				{[...ORDERS].map(([value, name]) => (
+					<MenuItem
+						key={value}
+						selected={value === order}
+						onClick={() => onPick({ ...display, order: value })}
+					>
+						{name}
+					</MenuItem>
+				))}
+			</MenuGroup>
+		</Menu>
+	);
+}
+
 export function DisplayPick({
 	display,
-	ordered,
 	columns,
 	locked,
 	onPick,
 }: {
 	display: Display;
-	/** Its tickets can be sorted. A timeline goes by the dates. */
-	ordered: boolean;
 	/** What of it can be empty, if anything. */
 	columns?: "columns" | "groups";
 	locked: boolean;
 	onPick: (display: Display) => void;
 }) {
-	const order = display.order ?? "manual";
 	return (
 		<Menu
-			variant="quiet"
 			align="end"
-			label="Display"
 			disabled={locked}
-			trigger={
-				<>
-					<Ico n="sliders-horizontal" sm />
-					<span className="roomy" aria-hidden>
-						Display
-					</span>
-				</>
+			button={
+				<ToolbarButton icon={<Eye className="size-3.5" />} label="Display" />
 			}
 		>
-			{ordered && (
-				<>
-					<MenuGroup label="Order">
-						{[...ORDERS].map(([value, name]) => (
-							<MenuItem
-								key={value}
-								selected={value === order}
-								onClick={() => onPick({ ...display, order: value })}
-							>
-								{name}
-							</MenuItem>
-						))}
-					</MenuGroup>
-					<MenuSeparator />
-				</>
-			)}
 			<MenuItem
 				selected={display.hideFinished}
 				onClick={() =>
@@ -334,11 +354,21 @@ export function DisplayPick({
 	);
 }
 
-/** How many values of a field are named before the rest is counted. */
-const NAMED = 3;
+/** What a chip of the board page shows beside a name. */
+const markOf = (field: string, value: string, me: string) => {
+	if (field === "status") return <BoardSti s={value} />;
+	if (field === "priority")
+		return (
+			<PriorityIcon priority={value} label={PRIORITY_LABELS[value] ?? value} />
+		);
+	const id = value === ME ? me : value;
+	return field === "assignee" && value !== NONE ? (
+		<Avatar id={id} className={avatarClass(id)} beside />
+	) : undefined;
+};
 
 /** The filters that are set, and what can be done with them. */
-export function FilterRow({
+export function ActiveFilters({
 	boardId,
 	tickets,
 	filter,
@@ -361,6 +391,7 @@ export function FilterRow({
 	const tracker = useTracker();
 	const router = useRouter();
 	const go = useGo();
+	const me = useMe();
 	const { optionOf } = useOptions(boardId, tickets);
 	const undo = () => {
 		const { href, state } = router.state.location;
@@ -409,53 +440,35 @@ export function FilterRow({
 		}
 	};
 	return (
-		<section className="filters" aria-label="Filters">
+		<section className="contents" aria-label="Filters">
 			{Object.entries(filter).map(([field, values]) => {
-				const { label, icon } = fieldOf(field);
 				const { [field]: _, ...others } = filter;
+				const all = values.map((value) => optionOf(field, value));
 				return (
-					<span className="fchip" key={field}>
-						<Ico n={icon} sm />
-						<span className="t">
-							{label}:{" "}
-							{values.slice(0, NAMED).map((value, i) => {
-								const { name, shown } = optionOf(field, value);
-								return (
-									<span key={value}>
-										{i > 0 && ", "}
-										{shown ?? name}
-									</span>
-								);
-							})}
-							{values.length > NAMED && ` and ${values.length - NAMED} more`}
-						</span>
-						<button
-							type="button"
-							className="x"
-							aria-label={`Remove filter: ${label}`}
-							aria-disabled={locked}
-							onClick={() => onPick({ filter: others })}
-						>
-							<Ico n="x" sm />
-						</button>
-					</span>
+					<ActiveFilterChip
+						key={field}
+						subject={fieldOf(field)}
+						operator={field === "label" ? "include any of" : "is any of"}
+						icons={values.flatMap((value) => {
+							const node = markOf(field, value, me.id);
+							return node ? { id: value, node } : [];
+						})}
+						value={
+							all.length === 1 && field !== "label"
+								? (all[0].shown ?? all[0].name)
+								: `${all.length} selected`
+						}
+						title={`${fieldOf(field)}: ${all.map((o) => o.name).join(", ")}`}
+						disabled={locked}
+						onClear={() => onPick({ filter: others })}
+					/>
 				);
 			})}
-			{!saved && (
-				<Button
-					variant="ghost"
-					size="sm"
-					onClick={() => onPick({ filter: {} })}
-				>
-					Clear filters
-				</Button>
-			)}
 			{saved && changed && (
-				<span className="unsaved">
-					<span className="faint">Not saved</span>
+				<>
+					<span className="text-xs text-muted-foreground">Not saved</span>
 					<Button
 						variant="ghost"
-						size="sm"
 						disabled={locked}
 						focusableWhenDisabled
 						onClick={undo}
@@ -464,14 +477,13 @@ export function FilterRow({
 					</Button>
 					<Button
 						variant="outline"
-						size="sm"
 						disabled={locked}
 						focusableWhenDisabled
 						onClick={() => save(saved)}
 					>
 						{locked ? "Saving" : "Save to view"}
 					</Button>
-				</span>
+				</>
 			)}
 		</section>
 	);
@@ -504,6 +516,7 @@ export function NewView({
 	onClose: () => void;
 }) {
 	const tracker = useTracker();
+	const router = useRouter();
 	const go = useGo();
 	return (
 		<FormDialog
@@ -511,12 +524,15 @@ export function NewView({
 			action="Save view"
 			onClose={onClose}
 			onSubmit={async (text) => {
+				const { href } = router.state.location;
 				const bview = await tracker.createView(boardId, {
 					...shows,
 					label: text("name"),
 					kind,
 				});
-				go({ view: "resources", item: boardId, bview });
+				// Whoever went somewhere else meanwhile stays there.
+				if (tracker.open() && router.state.location.href === href)
+					go({ view: "resources", item: boardId, bview });
 			}}
 		>
 			<NameInput />
@@ -528,38 +544,88 @@ export function NewView({
 	);
 }
 
-/** Rename and delete, beside the tabs of a board's views. */
-export function ViewMenu({
-	view,
-	changed,
+/** Every view that is not one of the tabs: those that people saved, and what is
+ * shown now can become one. The fork has none of them, so this is our own. */
+export function ViewsPick({
+	customs,
+	views,
+	current,
+	linkTo,
+	onSave,
 }: {
-	view: SavedView;
-	/** That it is not saved is said right below. */
-	changed: boolean;
+	customs: BoardView[];
+	views: SavedView[];
+	/** The id of the one that is open. */
+	current: string;
+	linkTo: (id: string, kept?: boolean) => ComponentProps<"a">;
+	/** Keeps what is shown now, if that can be. */
+	onSave?: () => void;
 }) {
 	const tracker = useTracker();
 	const go = useGo();
+	const router = useRouter();
 	/** The name as it was when Rename was pressed, while the form is open. */
-	const [from, setFrom] = useState<string>();
-	const [deleting, setDeleting] = useState(false);
+	const [rename, setRename] = useState<{ id: string; name: string }>();
+	const from = rename?.id === current ? rename.name : undefined;
+	const setFrom = (name?: string) =>
+		setRename(name ? { id: current, name } : undefined);
+	const [deleting, setDeleting] = useState<string>();
+	const view = views.find((v) => v.id === current);
+	const name = view?.label ?? customs.find((v) => v.id === current)?.label;
 	return (
 		<>
 			<Menu
-				variant="icon"
-				label="View actions"
-				tip={!changed}
-				trigger={<Ico n="more-horizontal" sm />}
+				align="end"
+				button={
+					<ToolbarButton
+						icon={<Layers className="size-3.5" />}
+						label={name ?? "Views"}
+						aria-label={name ? `Views: ${name}` : "Views"}
+						variant={name ? "applied" : "ghost"}
+					/>
+				}
 			>
-				<MenuItem onClick={() => setFrom(view.label)}>
-					<Ico n="square-pen" sm />
-					Rename
-				</MenuItem>
-				<MenuItem onClick={() => setDeleting(true)}>
-					<Ico n="trash" sm />
-					Delete
-				</MenuItem>
+				{customs.map((v) => (
+					<MenuItem key={v.id} selected={v.id === current} link={linkTo(v.id)}>
+						<Ico n={v.icon} sm />
+						{v.label}
+					</MenuItem>
+				))}
+				{views.length > 0 && (
+					<MenuGroup label="Saved views">
+						{views.map((v) => (
+							<MenuItem
+								key={v.id}
+								selected={v.id === current}
+								link={linkTo(v.id, true)}
+							>
+								<Ico n={shapeOf(v.kind).icon} sm />
+								<span className="max-w-60 truncate">{v.label}</span>
+							</MenuItem>
+						))}
+					</MenuGroup>
+				)}
+				{(onSave || view) && <MenuSeparator />}
+				{onSave && (
+					<MenuItem onClick={onSave}>
+						<Ico n="plus" sm />
+						Save current view
+					</MenuItem>
+				)}
+				{view && (
+					<>
+						<MenuItem onClick={() => setFrom(view.label)}>
+							<Ico n="square-pen" sm />
+							Rename view
+						</MenuItem>
+						<MenuItem onClick={() => setDeleting(view.id)}>
+							<Ico n="trash" sm />
+							Delete view
+						</MenuItem>
+					</>
+				)}
 			</Menu>
-			{from !== undefined && (
+			{view && from !== undefined && (
 				<FormDialog
 					title="Rename view"
 					action="Rename"
@@ -567,7 +633,24 @@ export function ViewMenu({
 					onClose={() => setFrom(undefined)}
 					onSubmit={async (text) => {
 						try {
-							await tracker.renameView(view.id, text("name"), from);
+							const { href, state } = router.state.location;
+							const at = parseUrl(href);
+							const rename = await tracker.renameView(
+								view.id,
+								text("name"),
+								from,
+							);
+							// Never endorse changes the draft hadn't seen before this rename.
+							if (
+								rename &&
+								at.from === rename.before &&
+								tracker.open() &&
+								router.state.location.href === href
+							)
+								await go(
+									{ ...at, from: rename.after },
+									{ tab: state.tab, replace: true },
+								);
 							setFrom(text("name"));
 						} catch (error) {
 							if (error instanceof Clash) setFrom(error.now.title);
@@ -578,14 +661,14 @@ export function ViewMenu({
 					<NameInput from={from} />
 				</FormDialog>
 			)}
-			{deleting && (
+			{view && deleting === current && (
 				<Confirm
 					title={`Delete the view "${view.label}"?`}
 					onYes={() => {
 						tracker.deleteView(view);
 						go({ view: "resources", item: view.boardId });
 					}}
-					onClose={() => setDeleting(false)}
+					onClose={() => setDeleting(undefined)}
 				>
 					It is gone for everybody. The tickets stay as they are.
 				</Confirm>

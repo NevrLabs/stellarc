@@ -92,10 +92,6 @@ export const useSetupAddress = () =>
 
 export function useSidebarSections(view: ViewId): SidebarSection[] | undefined {
 	const boards = useObjects() ?? [];
-	const tickets = useTickets() ?? [];
-	const finished = new Set(
-		useStatuses()?.flatMap((s) => (s.finished ? s.id : [])),
-	);
 	const sections: SidebarSection[] | undefined = useLiveQuery({
 		query: (q) =>
 			q
@@ -113,15 +109,7 @@ export function useSidebarSections(view: ViewId): SidebarSection[] | undefined {
 			order: 1,
 			items: boards
 				.filter((b) => !b.archived)
-				.map((b) => ({
-					id: b.id,
-					label: b.label,
-					icon: "kanban-square",
-					/** What is still to do. */
-					count: tickets.filter(
-						(t) => t.boardId === b.id && !finished.has(t.status),
-					).length,
-				})),
+				.map((b) => ({ id: b.id, label: b.label, icon: "kanban-square" })),
 		},
 	];
 }

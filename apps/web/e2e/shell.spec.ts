@@ -157,6 +157,8 @@ test("board views all render from fixtures", async ({ page }) => {
 		"agentwork",
 		"mine",
 	]) {
+		if (view === "agentwork" || view === "mine")
+			await page.getByRole("button", { name: /^Views/ }).click();
 		await page.getByTestId(`bview-${view}`).click();
 		await expect(page).toHaveURL(new RegExp(`view=${view}`));
 		await expect(page.getByTestId(`${view}-body`)).toBeVisible();
@@ -234,7 +236,7 @@ test("hover shows a card, click opens a drawer you can link to", async ({
 	// No board view is cut off by the narrower page.
 	expect(
 		await page
-			.locator(".vtabs")
+			.locator("[data-testid=view-tabs-scroller]")
 			.evaluate((el) => el.scrollWidth - el.clientWidth),
 	).toBe(0);
 
@@ -601,7 +603,7 @@ test("narrow windows: nothing is cut off or hidden under the drawer", async ({
 	await page.goto("/resources?item=board-eng&peek=NEVR-229");
 	await hydrated(page);
 	const cutOff = await page
-		.locator(".viewbar, .vtabs")
+		.locator("[data-testid=board-header], [data-testid=view-tabs-scroller]")
 		.evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
 	expect(cutOff).toEqual([0, 0]);
 	await page.goto("/?item=s-229&peek=NEVR-229");
@@ -637,7 +639,7 @@ test("narrow windows: nothing is cut off or hidden under the drawer", async ({
 	// Narrower still: the drawer takes the page's place until it is closed.
 	await page.setViewportSize({ width: 900, height: 900 });
 	await expect(page.getByTestId("thread")).toBeHidden();
-	expect((await peek.boundingBox())?.x).toBe(272);
+	expect((await peek.boundingBox())?.x).toBe(292);
 	await page.keyboard.press("Escape");
 	await expect(page.getByTestId("thread")).toBeVisible();
 });
@@ -658,7 +660,7 @@ test("sidebar: Inbox on top, actions in the header, the rest at the bottom", asy
 	expect(await cut).toEqual([]);
 	const side = page.getByRole("complementary", { name: "Home sidebar" });
 	await expect(side.getByTestId("side-row")).toHaveText(["Inbox3"]);
-	expect((await side.boundingBox())?.width).toBe(220);
+	expect((await side.boundingBox())?.width).toBe(240);
 	expect((await side.getByTestId("side-row").boundingBox())?.height).toBe(28);
 	const colour = (selector: string) =>
 		page.locator(selector).evaluate((el) => {
@@ -1020,7 +1022,7 @@ test("the rail and sidebar are resized by dragging, keys or a double-click", asy
 		const work = page.locator(".work");
 		await expect(work).toBeVisible({ visible: beside });
 		const cut = await page
-			.locator(".vtabs, .toolbar")
+			.locator("[data-testid=view-tabs-scroller], .toolbar")
 			.evaluateAll((els) =>
 				els
 					.filter((el) => el.scrollWidth > el.clientWidth)

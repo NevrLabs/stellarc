@@ -189,7 +189,7 @@ test("session rows: moving, hiding and removing items", () => {
 test("saved preferences: presets always exist, unknown views fall back", () => {
 	expect(readPrefs(null)).toEqual({
 		rail: 88,
-		side: 220,
+		side: 240,
 		viewId: "attention",
 		views: [...PRESETS],
 	});
@@ -204,7 +204,7 @@ test("saved preferences: presets always exist, unknown views fall back", () => {
 			null,
 		],
 	});
-	expect([saved.rail, saved.side]).toEqual([52, 220]);
+	expect([saved.rail, saved.side]).toEqual([52, 240]);
 	expect(saved.viewId).toBe("attention");
 	expect(saved.views.map((v) => v.id)).toEqual([
 		...PRESETS.map((p) => p.id),

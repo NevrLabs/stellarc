@@ -44,7 +44,7 @@ function useSetPeek() {
 	);
 }
 
-const usePeeking = () =>
+export const usePeeking = () =>
 	useRouterState({ select: (s) => parseUrl(s.location.href).peek });
 
 /** Places to work in, not something to glance at: they open directly. */

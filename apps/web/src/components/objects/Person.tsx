@@ -21,12 +21,21 @@ export function PersonName({ id }: { id: string | null }) {
 
 /** Somebody's picture over their initials, which stay if there is none or it
  * doesn't load. It comes from any server, which isn't told where it is shown. */
-export function Avatar({ id, beside }: { id: string; beside?: boolean }) {
+export function Avatar({
+	id,
+	beside,
+	className,
+}: {
+	id: string;
+	beside?: boolean;
+	/** Another look, for somebody who was not deactivated. */
+	className?: string;
+}) {
 	const { name, initials, picture, deactivated } = usePerson(id);
 	const [loaded, setLoaded] = useState<string>();
 	return (
 		<span
-			className={`av ${deactivated ? "off" : ""}`}
+			className={`av ${deactivated ? "off" : (className ?? "")}`}
 			// Beside the name it has nothing to add.
 			title={
 				beside

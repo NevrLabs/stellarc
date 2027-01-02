@@ -127,6 +127,7 @@ const toTicket = (t: typeof Api.Ticket.Type): Ticket => ({
 	body: t.description,
 	by: t.createdBy,
 	at: t.createdAt,
+	changed: t.updatedAt,
 });
 const toComment = (c: typeof Api.Comment.Type): Comment => ({
 	id: c.id,
@@ -625,19 +626,36 @@ export function openTracker(author: Author, sample = false) {
 				);
 				views.put([toView(view)]);
 			}),
-		renameView: (id: string, name: string, from: string) =>
-			rewrite(
-				() => ({ title: views.rows.get(id)?.label ?? from }),
-				{ title: name, body: "" },
-				{ title: from, body: "" },
-				async (tell) => {
+		renameView: async (id: string, name: string, from: string) => {
+			const checkName = () => {
+				const row = views.rows.get(id);
+				if (!row) throw refusal({ _tag: "Changed" });
+				if (row.label !== from && row.label !== name)
+					throw new Clash({ title: row.label, body: "" }, ["title"], "name");
+				return row;
+			};
+			try {
+				return await inTurn(author, async (tell) => {
+					const row = checkName();
+					if (row.label === name) return;
 					const { view } = await tell((c) =>
-						c.views.update({ params: { org, view: id }, payload: { name } }),
+						c.views.update({
+							params: { org, view: id },
+							payload: { name, ifVersion: new Date(row.version) },
+						}),
 					);
-					views.put([toView(view)]);
-				},
-				"name",
-			),
+					const next = toView(view);
+					views.put([next]);
+					return { before: row.version, after: next.version };
+				});
+			} catch (error) {
+				if ((error as Refused).tag === "Changed") {
+					await refresh();
+					if (open() && !state.state.failed) checkName();
+				}
+				throw error;
+			}
+		},
 		deleteView: ({ id, label }: SavedView) =>
 			change(
 				author,

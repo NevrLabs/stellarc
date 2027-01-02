@@ -44,11 +44,11 @@ rewrite per `docs/v2-charter.md` and ADR 0015.
 
 ## What it is not
 
-- Not a port of Kaneo. No Kaneo code is carried over; behaviour was informed by
-  the fork, the code is new. See `LICENSING.md` → Provenance.
-- Not a redesign of the frozen fork surface: `apps/stellarc-ui` stays
-  pixel-frozen. New design work happens in `apps/web` against the canonical
-  tokens (`DESIGN.md`, `docs/design/`) per ADR 0014.
+- Not a port of Kaneo's behaviour or data. The board page in `apps/web` copies
+  its look from [IEatCodeDaily/kaneo](https://github.com/IEatCodeDaily/kaneo)
+  (MIT). The behaviour, data and rest of the app are Stellarc's.
+- Not a change to the frozen `apps/stellarc-ui` mirror. The board look is scoped
+  to that page in `apps/web`. See ADR 0023 and `LICENSING.md` → Provenance.
 - Not Kaneo's feature set. Only what the surface actually renders is
   implemented; upstream-Kaneo features the fork never surfaced are dropped.
 
@@ -71,7 +71,8 @@ Read in order:
 13. `docs/adrs/0020-who-may-add-apps.md` — artifact apps borrow the viewer's access; outside apps belong to one organization
 14. `docs/adrs/0021-browser-sign-in.md` — browser sign-in: Stellarc Auth keeps the session, the browser keeps a key to it; lifetimes and sign-out are settings
 15. `docs/adrs/0022-plain-sql-through-effect.md` — plain SQL through Effect's client; Drizzle is gone, the ledger and "no DDL by the serving role" stay
-16. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
+16. `docs/adrs/0023-kaneo-board-look.md` — the board page copies the Kaneo fork's look; behaviour and data stay Stellarc's
+17. `docs/adrs/v1-0037-async-postgres-event-log.md`, `docs/adrs/v1-0038-independent-foundation-and-sync.md` — carried from `main` because 0007 builds on them
 17. `docs/primitives-v1.md` — structural entities vs resource kinds
 18. `docs/design/DESIGN_SYSTEM.md`, `docs/design/VISION.md` — the design target (not yet applied)
 19. `LICENSING.md` — FSL core / Apache client split

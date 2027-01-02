@@ -36,9 +36,12 @@ function ResourcesPage() {
 		view = "board",
 		filter,
 		display,
+		from,
 	} = Route.useSearch();
 	return useEntities().get(item)?.kind === "Board" ? (
 		<BoardWorkspace
+			key={item}
+			from={from}
 			boardId={item}
 			bview={view}
 			filter={filter}

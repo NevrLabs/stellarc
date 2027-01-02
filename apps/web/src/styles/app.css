@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "./kaneo-board.css";
 
 /*
  * Stellarc shell tokens — ported from docs/design/shell/shell.css.
@@ -99,9 +100,9 @@
 	--font-sans: "Geist Variable", system-ui, sans-serif;
 	--font-mono: "Geist Mono Variable", ui-monospace, monospace;
 
-	--radius-sm: 6px;
-	--radius-md: 8px;
-	--radius-lg: 12px;
+	--radius-sm: var(--corner-sm, 6px);
+	--radius-md: var(--corner-md, 8px);
+	--radius-lg: var(--corner-lg, 12px);
 
 	--spacing-row: 30px;
 	--spacing-hdr: 42px;
@@ -126,16 +127,16 @@
 	--color-popover-foreground: var(--fg);
 	--color-primary: var(--btn-pri);
 	--color-primary-foreground: var(--btn-pri-ink);
-	--color-secondary: var(--raised);
-	--color-secondary-foreground: var(--fg);
-	--color-muted: var(--hover);
+	--color-secondary: var(--secondary, var(--raised));
+	--color-secondary-foreground: var(--secondary-foreground, var(--fg));
+	--color-muted: var(--muted, var(--hover));
 	--color-muted-foreground: var(--dim);
 	--color-accent: var(--hover);
 	--color-accent-foreground: var(--fg);
 	--color-destructive: var(--err);
 	--color-border: var(--line);
 	--color-input: var(--line-strong);
-	--color-ring: var(--accent);
+	--color-ring: var(--ring, var(--accent));
 	--color-accent-wash: var(--accent-wash);
 	--color-accent-line: var(--accent-line);
 	--color-ok: var(--ok);
@@ -1814,11 +1815,8 @@
 		font-family: var(--font-mono);
 		font-size: 0.92em;
 	}
-	:is(.card, .lrow, .orow, .tl-name, .cal-ev)[aria-current] {
+	:is(.lrow, .orow, .tl-name, .cal-ev)[aria-current] {
 		background: var(--active);
-	}
-	.card[aria-current] {
-		border-color: var(--accent);
 	}
 	.facts {
 		display: grid;
@@ -2007,63 +2005,12 @@
 		min-width: 0;
 		min-height: 0;
 	}
-	.work.board-work {
-		container-type: inline-size;
-		grid-template-rows: 44px minmax(0, 1fr);
-	}
-	.work.board-work:has(> .filters) {
-		grid-template-rows: 44px auto minmax(0, 1fr);
-	}
-	.filters,
-	.unsaved {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-	}
-	.filters {
-		padding: 7px 12px 7px 16px;
-		border-bottom: 1px solid var(--line);
-		min-width: 0;
-	}
-	/* Right of these is the room below Filter and Display, where their tooltips
-	 * are: what is said here stays readable. */
-	.board-work > .filters {
-		padding-right: 290px;
-	}
-	@container (max-width: 1328px) {
-		.board-work > .filters {
-			padding-right: 200px;
-		}
-	}
-	@container (max-width: 668px) {
-		.board-work > .filters {
-			padding-right: 124px;
-		}
-	}
-	.filters .fchip {
-		min-width: 0;
-	}
-	.fchip .t {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	.undrawn {
 		flex: none;
 		height: var(--h);
 		padding-top: 6px;
 		overflow: hidden;
 		text-align: center;
-	}
-	.viewbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 0 12px;
-		border-bottom: 1px solid var(--line);
-		min-width: 0;
 	}
 	.toolbar {
 		display: flex;
@@ -2155,214 +2102,6 @@
 		color: var(--fg);
 	}
 
-	/* Board view tabs (Linear-style) */
-	.vtabs {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		min-width: 0;
-		overflow: auto hidden;
-		scrollbar-width: none;
-		/* A shade at an edge that hides more. The covers scroll along, and lie over
-		 * it at the very beginning and end. */
-		background:
-			linear-gradient(to right, var(--view) 50%, transparent) local 0 / 32px 100%,
-			linear-gradient(to left, var(--view) 50%, transparent) local 100% / 32px
-				100%,
-			linear-gradient(to right, var(--line-strong), transparent) 0 / 12px 100%,
-			linear-gradient(to left, var(--line-strong), transparent) 100% / 12px 100%;
-		background-repeat: no-repeat;
-	}
-	/* Short on room, names end in dots: first of the saved views, then of the
-	 * others, and of the open one last. The numbers are far apart, because a
-	 * fraction of a pixel already costs a letter. */
-	.vtabs .vtab {
-		flex: 0 100000 auto;
-		min-width: 32px;
-	}
-	.vtabs .vtab.kept {
-		flex-shrink: 10000000000;
-	}
-	.vtabs .vtab.on {
-		flex-shrink: 1;
-		min-width: 58px;
-	}
-	.vtab > span {
-		max-width: 120px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.vtab {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 28px;
-		padding: 0 6px;
-		font-size: 12.5px;
-		border-radius: var(--radius-sm);
-		color: var(--dim);
-		white-space: nowrap;
-		flex: none;
-	}
-	.vtab > svg {
-		color: var(--faint);
-	}
-	.vtab:hover {
-		background: var(--hover);
-		color: var(--fg);
-	}
-	.vtab.on {
-		background: var(--active);
-		color: var(--fg);
-		box-shadow: inset 0 0 0 1px var(--line-strong);
-	}
-	.vtab.on > svg {
-		color: var(--fg);
-	}
-	.vtab.add {
-		color: var(--faint);
-	}
-	/* NEVR-505: the add-view button moved out of .vtabs (gap 2px) into the
-	 * .viewbar (gap 8px); keep the mockup's 2px separation. */
-	.viewbar > .vtab.add {
-		margin-left: -6px;
-	}
-	/* Short on room (the preview drawer is open): only the current view keeps
-	 * its visible name. The names stay readable to screen readers. */
-	.viewbar {
-		gap: 6px;
-	}
-	.viewbar > .vsep {
-		margin: 0 2px;
-	}
-	/* First the saved views go into the menu (useCrowded), then the board's name
-	 * ends in dots, which the sidebar has too. The views are cut last. */
-	.viewbar > .crumbs {
-		flex: 0 1000000 auto;
-		min-width: 28px;
-	}
-	.viewbar > .crumbs > b {
-		max-width: 200px;
-	}
-	/* One row for all of it: Filter, Display, "+ View" and the owner are icons
-	 * unless the window is wide, so that the views keep their names. */
-	@container (max-width: 1328px) {
-		.filterbar .roomy {
-			display: none;
-		}
-		.vtab.add > span {
-			position: absolute;
-			width: 1px;
-			clip-path: inset(50%);
-		}
-		.viewbar > .chip {
-			gap: 0;
-			padding: 0 4px;
-			font-size: 0;
-		}
-	}
-	@container (max-width: 1028px) {
-		.vtab:not(.on) > span {
-			position: absolute;
-			width: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-		}
-	}
-	.vsep {
-		width: 1px;
-		height: 16px;
-		background: var(--line-strong);
-		margin: 0 6px;
-		flex: none;
-	}
-	.filterbar {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-		flex: none;
-	}
-	/* The preview drawer is open: the tabs are close. */
-	@container (max-width: 788px) {
-		.viewbar > .chip,
-		.viewbar > .vsep {
-			display: none;
-		}
-		.vtabs {
-			gap: 1px;
-		}
-		.vtabs .vtab:not(.on) {
-			min-width: 26px;
-		}
-	}
-	/* Short on room, New ticket is an icon too. */
-	@container (max-width: 668px) {
-		.filterbar > .fchip,
-		.viewbar > button > .roomy {
-			display: none;
-		}
-		.filterbar {
-			gap: 0;
-		}
-		.vtabs .vtab:not(.on) {
-			min-width: 26px;
-			padding: 0 6px;
-		}
-	}
-	/* The least there is: the drawer is open and the other panes are wide. */
-	@container (max-width: 480px) {
-		.viewbar {
-			gap: 2px;
-			padding: 0 6px;
-		}
-		.vtabs > .vsep {
-			display: none;
-		}
-		.vtabs .vtab:not(.on) {
-			min-width: 24px;
-			padding: 0 5px;
-		}
-	}
-	/* Of its name only a part of a letter would be left. */
-	@container (max-width: 400px) {
-		.viewbar > .crumbs > b {
-			position: absolute;
-			width: 1px;
-			clip-path: inset(50%);
-		}
-	}
-	.fchip {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 26px;
-		padding: 0 3px 0 8px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line-strong);
-		background: var(--raised);
-		color: var(--fg);
-		font-size: 12.5px;
-	}
-	.fchip > svg {
-		color: var(--faint);
-	}
-	.fchip .x {
-		width: 20px;
-		height: 20px;
-		border-radius: 4px;
-		display: grid;
-		place-items: center;
-		color: var(--faint);
-	}
-	:is(.filterbar, .filters) [aria-disabled="true"] {
-		opacity: 0.5;
-	}
-	.fchip .x:hover {
-		background: var(--hover);
-		color: var(--fg);
-	}
-
 	/* Ticket atoms */
 	.chip {
 		display: inline-flex;
@@ -2396,16 +2135,6 @@
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
-	.due.late {
-		padding: 0 5px;
-		border-radius: 4px;
-		/* On its own ground, to be as readable on a card that is selected. */
-		background: color-mix(in srgb, var(--err) 6%, var(--card));
-		box-shadow: inset 0 0 0 1px
-			color-mix(in srgb, var(--err) 30%, transparent);
-		color: var(--err);
-		font-weight: 500;
-	}
 	.k {
 		font-family: var(--font-mono);
 		font-size: 11.5px;
@@ -2416,7 +2145,7 @@
 	.av {
 		width: 20px;
 		height: 20px;
-		border-radius: 50%;
+		border-radius: 6px;
 		display: grid;
 		place-items: center;
 		font-size: 9px;
@@ -2461,9 +2190,7 @@
 		color: var(--faint);
 		font-size: 12px;
 	}
-	/* Squared, like in the inbox: people are round. */
 	.av.bot {
-		border-radius: 6px;
 		background: var(--accent-wash);
 		color: var(--accent);
 		box-shadow: inset 0 0 0 1px var(--accent-line);
@@ -2499,9 +2226,6 @@
 	.prio-urgent {
 		color: var(--urgent);
 	}
-	.prio-high {
-		color: var(--warn);
-	}
 	.sti {
 		display: inline-grid;
 		place-items: center;
@@ -2518,103 +2242,9 @@
 		color: var(--ok);
 	}
 
-	/* Board */
-	.board {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(264px, 1fr);
-		gap: 8px;
-		padding: 10px 12px 12px;
-		min-height: 100%;
-		align-items: stretch;
-	}
-	.board > section {
-		background: var(--col);
-		border-radius: var(--radius-lg);
-		padding: 0 6px 8px;
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-	}
-	.col-h {
-		display: flex;
-		align-items: center;
-		gap: 7px;
-		height: 32px;
-		margin-bottom: -8px; /* The first card's own space is enough. */
-		padding: 0 2px 0 6px;
-		font-weight: 500;
-	}
-	.col-h .n {
-		color: var(--faint);
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		font-weight: 400;
-	}
-	.col-h .ib {
-		margin-left: auto;
-	}
 	.card {
 		position: relative;
-		overflow: hidden;
-		background: var(--card);
-		border: 1px solid var(--card-line);
-		border-radius: var(--radius-md);
-		padding: 8px;
-		margin-top: 8px;
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		box-shadow: var(--card-shadow);
-	}
-	.card:hover {
-		border-color: var(--line-strong);
-	}
-	.card .c1 {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		height: 16px;
-	}
-	.card .c1 :is(.k, .due, .live) {
-		font-size: 11px;
-		line-height: 16px;
-	}
-	.card .c1 :is(.due, .live) {
-		margin-left: auto;
-	}
-	.card .prio {
-		width: 14px;
-		margin-left: -1px;
-	}
-	.card .prio svg {
-		width: 14px;
-		height: 14px;
-	}
-	.card .av {
-		width: 18px;
-		height: 18px;
-		margin: -1px 0;
-		font-size: 8px;
-	}
-	.card .ti {
-		font-weight: 500;
-		line-height: 17px;
-	}
-	.card .tags:empty {
-		display: none;
-	}
-	.card.is-live {
-		border-color: var(--accent-line);
-	}
-	.empty-col {
-		margin: 6px 4px;
-		padding: 14px 12px;
-		border: 1px dashed var(--line-strong);
-		border-radius: var(--radius-md);
-		color: var(--faint);
-		font-size: 12.5px;
-		line-height: 1.45;
+		display: block;
 	}
 
 	/* List + Backlog */
@@ -2628,7 +2258,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		height: 32px;
+		height: 36px;
 		padding: 0 12px 0 14px;
 		background: var(--list-head);
 		border-bottom: 1px solid var(--line);
@@ -2660,9 +2290,9 @@
 	}
 	.lhead {
 		display: grid;
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 80px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 52px 20px;
 		gap: 10px;
-		height: 28px;
+		height: 30px;
 		align-items: center;
 		padding: 0 16px 0 18px;
 		color: var(--faint);
@@ -2674,10 +2304,10 @@
 	}
 	.lrow {
 		display: grid;
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto auto 80px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto auto 52px 20px;
 		align-items: center;
 		gap: 10px;
-		height: 32px;
+		height: 40px;
 		padding: 0 16px 0 18px;
 		border-bottom: 1px solid var(--line);
 	}
@@ -2690,10 +2320,10 @@
 		text-overflow: ellipsis;
 	}
 	.lrow .due {
-		justify-self: end;
+		text-align: right;
 	}
 	.lrow:not(:has(.live)) {
-		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 80px 20px;
+		grid-template-columns: 18px 76px 16px minmax(0, 1fr) auto 52px 20px;
 	}
 	.bl-note {
 		display: flex;
@@ -3184,23 +2814,16 @@
 	.sti[style*="--c"] {
 		color: var(--c);
 	}
-	/* Five statuses, which a new board has, fit beside the sidebar at 1440px. */
-	.board:has(> section:nth-of-type(5)) {
-		grid-auto-columns: minmax(204px, 1fr);
-	}
 	.dropline {
 		height: 2px;
 		flex: none;
-		margin: 6px 2px 0;
+		margin: -5px 2px;
 		border-radius: 1px;
 		background: var(--accent);
 	}
-	.dropline + .card {
-		margin-top: 4px;
-	}
 	/* Names other people chose: any length, one line. */
-	:is(.col-h, .lgroup-h, .pick) .t,
-	.tag,
+	:is(.lgroup-h, .pick) .t,
+	.tags .chip,
 	.lrow .k {
 		min-width: 0;
 		overflow: hidden;
@@ -3212,26 +2835,15 @@
 	}
 	.tags {
 		display: flex;
-		gap: 9px;
+		gap: 4px;
 		min-width: 0;
-		color: var(--dim);
-		font-size: 11px;
-		line-height: 14px;
 	}
-	.tag {
+	.tags .chip {
+		display: block;
 		max-width: 140px;
+		line-height: 18px;
 	}
-	/* A label with a colour of its own shows it. The name says which it is. */
-	.tag::before {
-		content: "";
-		display: inline-block;
-		width: 7px;
-		height: 7px;
-		margin-right: 4px;
-		border-radius: 50%;
-		background: var(--c, var(--faint));
-	}
-	:is(.card .ti, .entity h1, .hcard > b, .hcard p, .body-text, .notice) {
+	:is(.entity h1, .hcard > b, .hcard p, .body-text, .notice) {
 		overflow-wrap: anywhere;
 	}
 	.entity .body-text {

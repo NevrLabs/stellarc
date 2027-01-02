@@ -115,7 +115,7 @@ components:
     backgroundColor: "{colors.card}"
     textColor: "{colors.text}"
     rounded: "{rounded.md}"
-    padding: "8px"
+    padding: "10px 12px"
   card-live:
     backgroundColor: "{colors.card}"
     textColor: "{colors.text}"
@@ -390,7 +390,7 @@ scroll.
 keys on it, or double-click to reset (`Resizer.tsx`, limits in `PANES`). The rail
 has three sizes and nothing between them (`RAIL`): 52px icons, 88px with labels
 below, 200px like a sidebar with labels beside. Below 1200px it is always 52px.
-The sidebar starts at 220px.
+The sidebar starts at 240px.
 
 **Sidebar** sizes follow Linear: 28px rows, 13px text, 12px group headers, 20px
 between groups. Home lists only Inbox above the sessions. The view menu and New
@@ -456,16 +456,17 @@ drafts and scroll position (`useKept` in `apps/web/src/state/tabs.ts`), and a
 preview opens and closes in its own tab. Tabs that don't fit move whole
 into the "more" menu, never cut mid-word.
 
-**A board** has one row above it, 44px: its name, its views and its actions. Short on
-room, saved views go into the "more" menu, then the board's name ends in dots; the
-views themselves give way last. A card is its priority, id, date and assignee on one
-line, the title, then up to three labels: a dot in the label's colour and its name.
-"Late" is written out, in `--err`. High priority is `--warn`, urgent `--urgent`. People
-are round, agents squared. Nothing is said below Filter and Display, where their
-tooltips are.
+**Board page** (ADR 0023). Inside `data-look="kaneo"` the Kaneo fork's tokens
+and Inter replace the shell defaults. A 44px header holds the board picker,
+view tabs and Create ticket. Below it, a toolbar at least 40px high holds
+Filter, Views, Sort and Display. Saved views live in Views, not in the tab strip.
+Columns are 272px wide (300px below 640px), 12px apart, with 36px headers.
+Cards are 8px apart, with 12px padding and 10px corners. Priority, id and
+assignee come first, then the title (13px/18px), then labels and due date.
+Other board views keep their layouts. See `apps/web/NOTICE` for provenance.
 
 Window bar height is 42px (`--hdr`), list
-rows 30px (`--row`, 28px in the sidebar), board columns `minmax(264px, 1fr)`. Corner radii: 6px
+rows 30px (`--row`, 28px in the sidebar). Corner radii: 6px
 small (chips, kbd, inner controls), 8px default (buttons, cards, inputs), 12px
 large (columns, panels), 999px pills. Density lives in these four constants;
 never re-space a view by hand.

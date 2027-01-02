@@ -1,7 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { cn } from "cn";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
 import {
@@ -26,28 +26,27 @@ const TRIGGER_CLASS = {
 	pick: "pick",
 	icon: "ib",
 	button: buttonVariants(),
-	quiet: buttonVariants({ variant: "ghost", size: "sm" }),
 } as const;
 
 export function Menu({
 	trigger,
+	button: own,
 	variant = "plain",
 	children,
 	align = "start",
 	side = "bottom",
 	label,
-	tip = true,
 	disabled,
 }: {
-	trigger: ReactNode;
+	trigger?: ReactNode;
+	/** The whole trigger, where it has a look and a name of its own. */
+	button?: ReactElement;
 	variant?: keyof typeof TRIGGER_CLASS;
 	children: ReactNode;
 	align?: "start" | "end";
 	side?: "bottom" | "right";
 	/** Names a trigger that only shows an icon or initials. */
 	label?: string;
-	/** Whether to show that name in a tooltip, which covers what is below. */
-	tip?: boolean;
 	/** It keeps the focus. */
 	disabled?: boolean;
 }) {
@@ -55,7 +54,7 @@ export function Menu({
 		<BaseMenu.Trigger
 			className={TRIGGER_CLASS[variant]}
 			disabled={disabled}
-			render={<Button focusableWhenDisabled />}
+			render={own ?? <Button focusableWhenDisabled />}
 		>
 			{trigger}
 			{label && <span className="sr-only">{label}</span>}
@@ -64,7 +63,7 @@ export function Menu({
 	return (
 		<BaseMenu.Root>
 			{label ? (
-				<Tooltip disabled={!tip}>
+				<Tooltip>
 					<TooltipTrigger render={button} />
 					<TooltipContent side={side}>{label}</TooltipContent>
 				</Tooltip>

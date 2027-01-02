@@ -1,0 +1,160 @@
+/*
+ * Copied from the Kaneo fork, https://github.com/IEatCodeDaily/kaneo @ b2d3fe7f:
+ *   apps/web/src/index.css
+ * MIT License, Copyright (c) 2024 Andrej Acevski. The full text: apps/web/NOTICE.
+ *
+ * The board page looks like the fork's, and no other page does (ADR 0023): these
+ * hold below `data-look="kaneo"`, which only BoardWorkspace sets. Names that
+ * Stellarc has already get the fork's values. In the dark theme the fork lifts
+ * the surfaces of its work area by 3% white, and so does this.
+ */
+@import "@fontsource-variable/inter";
+
+@theme inline {
+	--color-faint-foreground: var(--faint);
+	--color-info: var(--info);
+	--color-info-foreground: var(--info-foreground);
+	--color-success: var(--success);
+	--color-success-foreground: var(--ok);
+	--color-warning: var(--warning);
+	--color-warning-foreground: var(--warn);
+	--color-destructive-foreground: var(--err);
+	--color-primary-soft: var(--primary-soft);
+	--color-primary-soft-foreground: var(--primary-soft-foreground);
+	--color-row-hover: var(--row-hover);
+	--color-priority-urgent: var(--urgent);
+	--color-column-todo: var(--column-todo);
+	--color-column-progress: var(--column-progress);
+	--color-column-review: var(--column-review);
+	--color-column-done: var(--column-done);
+	--color-tone-rose: var(--color-rose-500);
+	--color-tone-amber: var(--color-amber-500);
+	--color-tone-sky: var(--color-sky-500);
+	--color-tone-emerald: var(--color-emerald-500);
+	--color-tone-violet: var(--color-violet-500);
+	--color-tone-indigo: var(--color-indigo-500);
+	--color-tone-rose-ink: var(--tone-rose);
+	--color-tone-amber-ink: var(--tone-amber);
+	--color-tone-sky-ink: var(--tone-sky);
+	--color-tone-emerald-ink: var(--tone-emerald);
+	--color-tone-violet-ink: var(--tone-violet);
+	--color-tone-indigo-ink: var(--tone-indigo);
+}
+@theme {
+	/* Dense UI text. */
+	--text-ui: 0.8125rem;
+	--text-ui--line-height: 1.125rem;
+}
+
+[data-look="kaneo"] {
+	--font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+	--corner-sm: 4px;
+	--corner-md: 6px;
+	--corner-lg: 10px;
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+	--view: #f8f9fb;
+	--fg: #181b20;
+	--card: #ffffff;
+	--raised: #ffffff;
+	--hover: #e9ebee;
+	--active: #e4e7ec;
+	--muted: #edf0f3;
+	--dim: #555e6b;
+	--faint: #626b77;
+	--line: #e0e3e8;
+	--card-line: #e0e3e8;
+	--line-strong: #cbd0d8;
+	--list-head: #f8f9fb;
+	--btn-pri: #20252c;
+	--btn-pri-ink: #f8f9fb;
+	--primary-soft: #e4e7ec;
+	--primary-soft-foreground: #353e4a;
+	--secondary: #e9ecf0;
+	--secondary-foreground: #252c35;
+	--ring: #747e8c;
+	--info: #799bbd;
+	--info-foreground: #365f85;
+	--success: #a7cfb6;
+	--ok: #326c49;
+	--warning: #d6bc7b;
+	--warn: #806018;
+	--err: #a53236;
+	--row-hover: color-mix(in srgb, var(--fg) 4%, var(--view));
+
+	--urgent: var(--color-orange-600);
+	--label: var(--color-neutral-400);
+	--column-todo: var(--color-slate-500);
+	--column-progress: var(--color-sky-600);
+	--column-review: var(--color-amber-600);
+	--column-done: var(--color-emerald-600);
+	--tone-rose: var(--color-rose-600);
+	--tone-amber: var(--color-amber-600);
+	--tone-sky: var(--color-sky-600);
+	--tone-emerald: var(--color-emerald-600);
+	--tone-violet: var(--color-violet-600);
+	--tone-indigo: var(--color-indigo-600);
+
+	color: var(--fg);
+	display: flex;
+	flex-direction: column;
+	font-family: var(--font-sans);
+	letter-spacing: normal;
+}
+
+[data-look="kaneo"] * {
+	scrollbar-width: thin;
+	scrollbar-color: var(--line) transparent;
+}
+
+[data-look="kaneo"] [data-testid="task-card-title"] {
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	word-break: break-word;
+	hyphens: auto;
+}
+
+/* Stellarc list headings and counts are small text, not decorative marks. */
+[data-look="kaneo"] :is(.lhead, .lgroup-h .n) {
+	color: var(--dim);
+}
+
+[data-theme="dark"] [data-look="kaneo"] {
+	--view: color-mix(in srgb, #080808 97%, white);
+	--fg: #ededed;
+	--card: color-mix(in srgb, #101010 97%, white);
+	--raised: color-mix(in srgb, #101010 97%, white);
+	--hover: color-mix(in srgb, #171717 97%, white);
+	--active: color-mix(in srgb, #1a1a1a 97%, white);
+	--muted: color-mix(in srgb, #0c0c0c 97%, white);
+	--dim: #8f8f8f;
+	--faint: #707070;
+	--line: color-mix(in srgb, #222222 97%, white);
+	--card-line: color-mix(in srgb, #222222 97%, white);
+	--line-strong: #2e2e2e;
+	--list-head: color-mix(in srgb, #080808 97%, white);
+	--btn-pri: #ededed;
+	--btn-pri-ink: #000000;
+	--primary-soft: #232325;
+	--primary-soft-foreground: #ededed;
+	--secondary: color-mix(in srgb, #171717 97%, white);
+	--secondary-foreground: #ededed;
+	--ring: #8f8f8f;
+	--info-foreground: #a0bbd4;
+	--ok: #a7cfb6;
+	--warn: #d6bc7b;
+	--err: #e1a0a2;
+
+	--urgent: var(--color-orange-400);
+	--column-todo: var(--color-slate-400);
+	--column-progress: var(--color-sky-400);
+	--column-review: var(--color-amber-400);
+	--column-done: var(--color-emerald-400);
+	--tone-rose: var(--color-rose-300);
+	--tone-amber: var(--color-amber-300);
+	--tone-sky: var(--color-sky-300);
+	--tone-emerald: var(--color-emerald-300);
+	--tone-violet: var(--color-violet-300);
+	--tone-indigo: var(--color-indigo-300);
+}

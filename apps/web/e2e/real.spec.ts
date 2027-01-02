@@ -99,15 +99,16 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 			.locator(".lrow")
 			.evaluateAll((all) => all.map((row) => row.getAttribute("data-key")));
 	await expect.poll(rows).toEqual(["MOON-2"]);
-	await page.getByRole("button", { name: "View", exact: true }).click();
+	const views = page.getByRole("button", { name: /^Views(:|$)/ });
+	await views.click();
+	await page.getByRole("menuitem", { name: "Save current view" }).click();
 	await page.getByRole("textbox", { name: "Name" }).fill("For Zoë");
 	await page.getByRole("button", { name: "Save view" }).click();
-	const tab = page.getByRole("tab", { name: "For Zoë" });
-	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await expect(views).toHaveAccessibleName("Views: For Zoë");
 	await page.reload();
-	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await expect(views).toHaveAccessibleName("Views: For Zoë");
 	await expect.poll(rows).toEqual(["MOON-2"]);
-	await page.getByRole("button", { name: "Remove filter: Assignee" }).click();
+	await page.getByRole("button", { name: "Clear Assignee" }).click();
 	await expect.poll(rows).toEqual(["MOON-3", "MOON-2"]);
 	await page.getByRole("button", { name: "Save to view" }).click();
 	const draft = page.getByText("Not saved", { exact: true });
@@ -148,13 +149,13 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await expect(draft).toHaveCount(0);
 
 	const act = async (name: string) => {
-		await page.getByRole("button", { name: "View actions" }).click();
+		await views.click();
 		await page.getByRole("menuitem", { name }).click();
 	};
 	await act("Rename");
 	await page.getByRole("textbox", { name: "Name" }).fill("To do next");
 	await page.getByRole("button", { name: "Rename", exact: true }).click();
-	const renamed = page.getByRole("tab", { name: "To do next" });
+	const renamed = page.getByRole("button", { name: "Views: To do next" });
 	await expect(renamed).toBeVisible();
 	await page.reload();
 	await expect(renamed).toBeVisible();
@@ -162,9 +163,19 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await act("Delete");
 	await page.getByRole("button", { name: "Delete", exact: true }).click();
 	await expect(renamed).toHaveCount(0);
+	await views.click();
+	await expect(page.getByRole("menuitem", { name: "To do next" })).toHaveCount(
+		0,
+	);
+	await page.keyboard.press("Escape");
 	await page.reload();
 	await expect(page.getByTestId("bview-board")).toBeVisible();
 	await expect(renamed).toHaveCount(0);
+	await views.click();
+	await expect(page.getByRole("menuitem", { name: "To do next" })).toHaveCount(
+		0,
+	);
+	await page.keyboard.press("Escape");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
 });
 

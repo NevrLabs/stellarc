@@ -96,12 +96,26 @@ const filterBy = async (page: Page, ...names: string[]) => {
 	for (const name of names)
 		await page.getByRole("option", { name, exact: true }).click();
 };
-const displayBy = async (page: Page, name: string) => {
-	await page.getByRole("button", { name: "Display", exact: true }).click();
+const views = (page: Page) => page.getByRole("button", { name: /^Views(:|$)/ });
+const pickView = async (page: Page, name: string) => {
+	await views(page).click();
 	await page.getByRole("menuitem", { name, exact: true }).click();
 };
-const chips = (page: Page) =>
-	page.getByRole("region", { name: "Filters" }).locator(".fchip .t");
+const displayBy = async (page: Page, name: string) => {
+	await page
+		.getByRole("button", {
+			name: name.startsWith("Hide") ? "Display" : /^Sort/,
+		})
+		.click();
+	await page.getByRole("menuitem", { name, exact: true }).click();
+};
+const chips = (page: Page) => page.getByTestId("filter-chip");
+const chipNames = (page: Page) =>
+	expect.poll(() =>
+		chips(page).evaluateAll((all) =>
+			all.map((chip) => chip.getAttribute("title")),
+		),
+	);
 const saved = (fields: object) => {
 	const view = {
 		id: `view-${api.orgs.acme.views.length + 1}`,
@@ -119,7 +133,7 @@ const saved = (fields: object) => {
 	return view;
 };
 const saveAs = async (page: Page, name: string) => {
-	await page.getByRole("button", { name: "View", exact: true }).click();
+	await pickView(page, "Save current view");
 	await page.getByRole("textbox", { name: "Name" }).fill(name);
 	await page.getByRole("button", { name: "Save view" }).click();
 };
@@ -149,10 +163,11 @@ test("every view shows the tickets that fit, and a filter stays between views", 
 		["calendar", ["ROCK-1", "ROCK-4"]],
 		["mine", ["ROCK-1"]],
 	] as const) {
+		if (view === "mine") await views(page).click();
 		await page.getByTestId(`bview-${view}`).click();
 		await expect(page.getByTestId(`${view}-body`)).toBeVisible();
 		await shown(page, [...keys]);
-		await expect(chips(page)).toHaveText(["Priority: High, Low"]);
+		await chipNames(page).toEqual(["Priority: High, Low"]);
 	}
 });
 
@@ -168,14 +183,16 @@ test("fields are combined, and each can be taken out again", async ({
 	await page.getByRole("option", { name: "Ben Boyd", exact: true }).click();
 	await shown(page, ["ROCK-1"]);
 	await page.keyboard.press("Escape");
-	await expect(chips(page)).toHaveText([
+	await chipNames(page).toEqual([
 		"Status: To do",
-		"Label: Hull, No label",
+		"Labels: Hull, No label",
 		"Assignee: Me",
 	]);
-	await page.getByRole("button", { name: "Remove filter: Status" }).click();
+	await page.getByRole("button", { name: "Clear Status" }).click();
 	await shown(page, ["ROCK-1"]);
-	await page.getByRole("button", { name: "Clear filters" }).click();
+	await page.getByRole("button", { name: "Filter", exact: true }).click();
+	await page.getByRole("button", { name: "Clear all filters" }).click();
+	await page.keyboard.press("Escape");
 	await shown(page, ALL);
 	expect(page.url()).not.toContain("filter");
 });
@@ -237,7 +254,7 @@ test("a filter is in the address: a link shows the same, and Back works", async 
 	await api.serve(other);
 	await open(other, link);
 	await shown(other, ["ROCK-2", "ROCK-3", "ROCK-4"]);
-	await expect(chips(other)).toHaveText(["Priority: High, Urgent"]);
+	await chipNames(other).toEqual(["Priority: High, Urgent"]);
 });
 
 test("an address with nonsense in it still shows the board", async ({
@@ -253,7 +270,7 @@ test("an address with nonsense in it still shows the board", async ({
 	}
 	await open(page, having({ constructor: ["x"] }));
 	await expect(page.getByText("Nothing to show")).toBeVisible();
-	await expect(chips(page)).toHaveText(["Unknown filter: Unknown: x"]);
+	await chipNames(page).toEqual(["Unknown filter: Unknown: x"]);
 });
 
 test("a filter that fits nothing says so, and leads back", async ({ page }) => {
@@ -300,7 +317,7 @@ test("Mine is sorted by due date until somebody wants it otherwise, and can be s
 	await open(page, having(undefined, undefined, "mine"));
 	const byDue = ["ROCK-5", "ROCK-1", "ROCK-4", "ROCK-6"];
 	await shown(page, byDue);
-	await page.getByRole("button", { name: "Display", exact: true }).click();
+	await page.getByRole("button", { name: "Sort: Due date" }).click();
 	await expect(
 		page.getByRole("menuitem", { name: "Due date" }),
 	).toHaveAttribute("aria-current", "true");
@@ -309,9 +326,7 @@ test("Mine is sorted by due date until somebody wants it otherwise, and can be s
 	await page.goBack();
 	await shown(page, byDue);
 	await saveAs(page, "Ann's or whose");
-	await expect(
-		page.getByRole("tab", { name: "Ann's or whose" }),
-	).toHaveAttribute("aria-selected", "true");
+	await expect(views(page)).toHaveAccessibleName("Views: Ann's or whose");
 	expect(api.orgs.acme.views[0]).toMatchObject({
 		kind: "list",
 		filters: [{ field: "assignee", values: ["@me"] }],
@@ -338,7 +353,9 @@ test("a ticket moved on a filtered board lands beside what was seen", async ({
 	await inColumn(page, "To do", ["ROCK-3", "ROCK-2", "ROCK-4"]);
 	await expect(card(page, "ROCK-4")).toBeFocused();
 	await expect.poll(moves).toContainEqual(["rock-status-1", 3]);
-	await page.getByRole("button", { name: "Clear filters" }).click();
+	await page.getByRole("button", { name: "Filter", exact: true }).click();
+	await page.getByRole("button", { name: "Clear all filters" }).click();
+	await page.keyboard.press("Escape");
 	await inColumn(page, "To do", ["ROCK-1", "ROCK-3", "ROCK-2", "ROCK-4"]);
 });
 
@@ -388,8 +405,8 @@ test("a view is saved, and is there after a reload", async ({ page }) => {
 	await page.keyboard.press("Escape");
 	await displayBy(page, "Priority");
 	await saveAs(page, "  Important  ");
-	const tab = page.getByRole("tab", { name: "Important" });
-	await expect(tab).toHaveAttribute("aria-selected", "true");
+	const tab = views(page);
+	await expect(tab).toHaveAccessibleName("Views: Important");
 	expect(api.orgs.acme.views).toHaveLength(1);
 	const asked = api.asked.find((a) => a.method === "POST");
 	expect(asked?.path).toBe("boards/rock-board/views");
@@ -402,7 +419,7 @@ test("a view is saved, and is there after a reload", async ({ page }) => {
 	// The view knows it, so the address doesn't say it.
 	expect(search(page)).toEqual({ filter: null, display: null, from: null });
 	await page.reload();
-	await expect(tab).toHaveAttribute("aria-selected", "true");
+	await expect(tab).toHaveAccessibleName("Views: Important");
 	await expect(page.getByTestId("list-body")).toBeVisible();
 	await shown(page, ["ROCK-2", "ROCK-3", "ROCK-4"]);
 	// Another way of looking starts with everything.
@@ -455,7 +472,7 @@ test("what is changed on a saved view is only yours until it is saved", async ({
 	expect(search(page).filter).toBeNull();
 
 	// Without any filter is a change as well.
-	await page.getByRole("button", { name: "Remove filter: Priority" }).click();
+	await page.getByRole("button", { name: "Clear Priority" }).click();
 	await shown(page, ALL);
 	expect(search(page).filter).toEqual({});
 	// Refused, it stays set and not saved.
@@ -955,13 +972,13 @@ test("two views can be saved at once, and each waits for its own", async ({
 		return undefined;
 	};
 	await saveToView(page);
-	await page.getByRole("tab", { name: "Other" }).click();
+	await pickView(page, "Other");
 	await shown(page, ["ROCK-2"]);
 	await displayBy(page, "Priority");
 	await saveToView(page);
 	await isLocked(page);
-	await page.getByRole("tab", { name: "Hot" }).click();
-	await shown(page, ["ROCK-3", "ROCK-4"]);
+	await pickView(page, "Hot");
+	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
 	await isLocked(page);
 	first.open();
 	await shown(page, ["ROCK-1", "ROCK-3", "ROCK-4"]);
@@ -969,7 +986,7 @@ test("two views can be saved at once, and each waits for its own", async ({
 	await page.keyboard.press("Escape");
 	expect(view.filters).toEqual(values("high", "low"));
 	// The other one is still on its way.
-	await page.getByRole("tab", { name: "Other" }).click();
+	await pickView(page, "Other");
 	await isLocked(page);
 	second.open();
 	await expect.poll(() => other.display).toEqual({ order: "priority" });
@@ -1160,8 +1177,9 @@ test("while a view is being saved nothing of it can be changed, and the focus st
 	await page.keyboard.press("Enter");
 	for (const name of [
 		"Filter",
+		"Sort",
 		"Display",
-		"Remove filter: Priority",
+		"Clear Priority",
 		"Undo changes",
 	]) {
 		const button = page.getByRole("button", { name, exact: true });
@@ -1274,7 +1292,7 @@ test("a filter takes no more values than can be kept, and says so", async ({
 		page.getByRole("option", { name, exact: true });
 	await filterBy(page, "Hull");
 	await shown(page, ["ROCK-1"]);
-	await expect(page.getByText("Label: no more than 50")).toBeVisible();
+	await expect(page.getByText("Labels: no more than 50")).toBeVisible();
 	await expect(option("Fuel")).toBeDisabled();
 	await option("Fuel").click({ force: true });
 	await shown(page, ["ROCK-1"]);
@@ -1328,7 +1346,7 @@ test("a filter for somebody who left finds what is still theirs", async ({
 	});
 	await open(page, `${BOARD}&view=${view.id}`);
 	await shown(page, ["ROCK-3", "ROCK-4"]);
-	await expect(chips(page)).toHaveText([
+	await chipNames(page).toEqual([
 		"Assignee: Deleted user, Dan Dole (deactivated)",
 	]);
 });
@@ -1359,6 +1377,7 @@ test("where cards are not drawn yet, none can be dropped", async ({ page }) => {
 	/** Drags ROCK-5 by way of a place where it may go, to `y` below the last card
 	 * that is drawn. */
 	const dragTo = async (y: number, lines: number) => {
+		await long.locator("[data-scroller]").evaluate((e) => (e.scrollTop = 0));
 		await card(page, "ROCK-5").hover();
 		await page.mouse.down();
 		const over = async (x: number, y: number, lines: number) => {
@@ -1371,7 +1390,7 @@ test("where cards are not drawn yet, none can be dropped", async ({ page }) => {
 		if (!first) throw new Error("no card");
 		await over(first.x + 20, first.y + 60, 1);
 		const end = await rest.evaluate((e, y) => {
-			const view = e.closest(".vp") as HTMLElement;
+			const view = e.closest("[data-scroller]") as HTMLElement;
 			view.scrollBy(0, e.getBoundingClientRect().top + y - 500);
 			const { x, top } = e.getBoundingClientRect();
 			return { x, top };
@@ -1413,31 +1432,106 @@ test("more of a long list can be asked for with the keyboard", async ({
 	}
 });
 
+test("Back during creation saves the view without opening it", async ({
+	page,
+}) => {
+	await open(page);
+	const before = page.url();
+	await page.getByTestId("bview-list").click();
+	const pending = gate();
+	api.before = async ({ method }) => {
+		if (method === "POST") await pending.opened;
+		return undefined;
+	};
+	await saveAs(page, "Later");
+	await expect
+		.poll(() => api.asked.some((a) => a.method === "POST"))
+		.toBe(true);
+	await page.goBack();
+	await expect(page).toHaveURL(before);
+	pending.open();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "Later" })).toBeVisible();
+	await expect(page).toHaveURL(before);
+});
+
+test("a rename Ben made since the last read is not overwritten", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await pickView(page, "Rename view");
+	await page.getByLabel("Name", { exact: true }).fill("Ann's list");
+	const version = view.updatedAt;
+	changed(view, { name: "Ben's list" });
+	await page.getByRole("button", { name: "Rename", exact: true }).click();
+	await expect(page.getByRole("alert")).toContainText(
+		`The name was changed meanwhile. It is now "Ben's list".`,
+	);
+	expect(view.name).toBe("Ben's list");
+	expect(api.asked.find((a) => a.method === "PATCH")?.body).toEqual({
+		name: "Ann's list",
+		ifVersion: version,
+	});
+});
+
+test("picking the current view and returning keep the draft; one's own rename advances it", async ({
+	page,
+}) => {
+	const view = hot();
+	await open(page, `${BOARD}&view=${view.id}`);
+	await addLow(page);
+	await displayBy(page, "Priority");
+	const draft = search(page);
+	for (const leave of [false, true]) {
+		if (leave) await page.getByTestId("bview-board").click();
+		await pickView(page, "Hot");
+		await expect(views(page)).toBeFocused();
+		await expect(page.getByText("Not saved", { exact: true })).toBeVisible();
+		expect(search(page)).toEqual(draft);
+	}
+	await pickView(page, "Rename view");
+	await page.getByRole("textbox", { name: "Name" }).fill("New name");
+	await page.getByRole("button", { name: "Rename", exact: true }).click();
+	await expect(views(page)).toHaveAccessibleName("Views: New name");
+	await expect.poll(() => search(page).from).toBe(Date.parse(view.updatedAt));
+	await saveToView(page);
+	await isSaved(page);
+	expect(view.filters).toEqual(values("high", "low"));
+});
+
 test("a saved view is renamed and deleted, and a refusal brings it back", async ({
 	page,
 }) => {
 	const view = saved({ name: "Old name" });
 	await open(page, `${BOARD}&view=${view.id}`);
 	const act = async (name: string) => {
-		await page.getByRole("button", { name: "View actions" }).click();
+		await views(page).click();
 		await page.getByRole("menuitem", { name }).click();
 	};
 	await act("Rename");
 	await page.getByRole("textbox", { name: "Name" }).fill("New name");
 	await page.getByRole("button", { name: "Rename", exact: true }).click();
-	await expect(page.getByRole("tab", { name: "New name" })).toBeVisible();
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "New name" })).toBeVisible();
+	await page.keyboard.press("Escape");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 
 	api.before = ({ method }) => (method === "DELETE" ? 403 : undefined);
 	await act("Delete");
 	await page.getByRole("button", { name: "Delete", exact: true }).click();
 	await expect(page.getByText(/"New name" was not deleted/)).toBeVisible();
-	await expect(page.getByRole("tab", { name: "New name" })).toBeVisible();
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "New name" })).toBeVisible();
+	await page.keyboard.press("Escape");
 	api.before = () => undefined;
-	await page.getByRole("tab", { name: "New name" }).click();
+	await pickView(page, "New name");
 	await act("Delete");
 	await page.getByRole("button", { name: "Delete", exact: true }).click();
-	await expect(page.getByRole("tab", { name: "New name" })).toHaveCount(0);
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "New name" })).toHaveCount(0);
+	await page.keyboard.press("Escape");
 	await expect(page.getByTestId("bview-board")).toHaveAttribute(
 		"aria-selected",
 		"true",
@@ -1461,7 +1555,7 @@ test("a saved view outlives a deleted status, and can be cleaned up", async ({
 	});
 	await open(page, `${BOARD}&view=${view.id}`);
 	await shown(page, ["ROCK-4"]);
-	await expect(chips(page)).toHaveText([
+	await chipNames(page).toEqual([
 		"Status: In progress, Deleted status",
 		"Assignee: Nobody, Deleted user",
 	]);
@@ -1493,7 +1587,7 @@ test("what a later version saved is no trouble", async ({ page }) => {
 	});
 	await open(page, `${BOARD}&view=${view.id}`);
 	await expect(page.getByText("Nothing to show")).toBeVisible();
-	await page.getByRole("button", { name: /^Remove filter/ }).click();
+	await page.getByRole("button", { name: "Clear Unknown filter" }).click();
 	await shown(page, ALL);
 	await expect(page.getByTestId("board-body")).toBeVisible();
 });
@@ -1505,12 +1599,20 @@ test("views are of one board, and none goes along to another organization", asyn
 	saved({ name: "Rocket view" });
 	saved({ name: "Ship view", boardId: "ship-board" });
 	await open(page, having({ priority: ["high"] }));
-	await expect(page.getByRole("tab", { name: "Rocket view" })).toBeVisible();
-	await expect(page.getByRole("tab", { name: "Ship view" })).toHaveCount(0);
+	await views(page).click();
+	await expect(
+		page.getByRole("menuitem", { name: "Rocket view" }),
+	).toBeVisible();
+	await expect(page.getByRole("menuitem", { name: "Ship view" })).toHaveCount(
+		0,
+	);
+	await page.keyboard.press("Escape");
 	await page.getByRole("link", { name: "Ships" }).first().click();
 	await shown(page, ["SHIP-1"]);
 	expect(page.url()).not.toContain("filter");
-	await expect(page.getByRole("tab", { name: "Ship view" })).toBeVisible();
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "Ship view" })).toBeVisible();
+	await page.keyboard.press("Escape");
 
 	await page.goBack();
 	await shown(page, ["ROCK-3", "ROCK-4"]);
@@ -1518,7 +1620,12 @@ test("views are of one board, and none goes along to another organization", asyn
 	await page.getByRole("menuitem", { name: /Globex/ }).click();
 	await page.goto("/resources?org=globex&item=weat-board");
 	await shown(page, ["WEAT-1"]);
-	await expect(page.getByRole("tab", { name: /view$/ })).toHaveCount(0);
+	await views(page).click();
+	await expect(
+		page
+			.getByRole("menuitem", { name: / view$/i, exact: false })
+			.filter({ hasNotText: "Save current view" }),
+	).toHaveCount(0);
 	expect(
 		api.asked.filter((a) => a.org === "globex" && a.method !== "GET"),
 	).toEqual([]);
@@ -1532,19 +1639,21 @@ test("many saved views leave room, and every one can be reached", async ({
 			name: `View number ${n} with quite a long name`,
 			kind: "calendar",
 		});
-	// At 1440 pixels two names this long have no room.
 	await page.setViewportSize({ width: 2000, height: 900 });
 	await open(page);
-	await expect(page.getByRole("tab", { name: /^View number/ })).toHaveCount(2);
-	await page.getByRole("button", { name: "4 more" }).click();
+	await views(page).click();
+	await expect(
+		page.getByRole("menuitem", { name: /^View number/ }),
+	).toHaveCount(6);
 	await page.getByRole("menuitem", { name: /^View number 5/ }).click();
+	await expect(views(page)).toHaveAccessibleName(/^Views: View number 5/);
+	await expect(views(page)).toBeFocused();
+	await expect(views(page)).toBeInViewport({ ratio: 1 });
+	await views(page).click();
 	await expect(
-		page.getByRole("tab", { name: /^View number 5/ }),
-	).toHaveAttribute("aria-selected", "true");
-	await expect(page.getByRole("button", { name: "3 more" })).toBeVisible();
-	await expect(
-		page.getByRole("tab", { name: /^View number 5/ }),
-	).toBeInViewport({ ratio: 1 });
+		page.getByRole("menuitem", { name: /^View number 5/ }),
+	).toHaveAttribute("aria-current", "true");
+	await page.keyboard.press("Escape");
 	await expect(
 		page.getByRole("button", { name: "Filter", exact: true }),
 	).toBeInViewport({ ratio: 1 });
@@ -1565,11 +1674,21 @@ for (const [where, width, peek] of [
 			await open(page, `${BOARD}&view=${view}${peek}`);
 			const row = page.getByRole("tablist", { name: "Board views" });
 			await expect(row.getByRole("tab", { selected: true })).toBeVisible();
-			const { cut, named, from, dotted } = await row.evaluate((e) => {
-				const box = e.getBoundingClientRect();
-				const on = e.querySelector("[aria-selected=true] > span");
+			const active = row.getByRole("tab", { selected: true }).locator("span");
+			await expect(active).toBeVisible();
+			await expect(active).toHaveText(
+				view === "board" ? "Board" : view === "calendar" ? "Calendar" : "List",
+			);
+			if (view.startsWith("view-"))
+				await expect(views(page)).toHaveAccessibleName(
+					view === "view-2"
+						? "Views: Mine this week"
+						: "Views: Before the release",
+				);
+			const { cut, from, dotted } = await row.evaluate((e) => {
+				const box = (e.parentElement ?? e).getBoundingClientRect();
 				return {
-					dotted: [...e.querySelectorAll(".vtab > span")]
+					dotted: [...e.querySelectorAll("[role=tab] > span")]
 						.filter((name) => {
 							if (name.clientWidth <= 1) return false;
 							// A fraction of a pixel counts, and scrollWidth has none.
@@ -1579,19 +1698,17 @@ for (const [where, width, peek] of [
 							return text.getBoundingClientRect().width > width + 0.001;
 						})
 						.map((name) => name.textContent),
-					from: e.scrollLeft,
+					from: e.parentElement?.scrollLeft,
 					cut: [...e.children].filter((tab) => {
 						const { left, right } = tab.getBoundingClientRect();
 						return left < box.left - 1 || right > box.right + 1;
 					}).length,
-					named: on?.clientWidth ?? 0,
 				};
 			});
 			expect([view, from, cut]).toEqual([view, 0, 0]);
-			expect(named).toBeGreaterThan(25);
 			// Short on room, the saved views are in the menu, not cut.
-			if (!peek) expect(dotted).toEqual([]);
-			if (peek) await expect(row.locator(".kept:not(.on)")).toHaveCount(0);
+			expect(dotted).toEqual([]);
+			await expect(row.getByRole("tab")).toHaveCount(5);
 		}
 		if (!peek) return;
 		// Every saved view can be reached from there.
@@ -1601,53 +1718,59 @@ for (const [where, width, peek] of [
 			"Before the release",
 			"Four",
 		]) {
-			await page.getByRole("button", { name: / more$/ }).click();
-			await page.getByRole("menuitem", { name, exact: true }).click();
-			await expect(
-				page.getByRole("tab", { name, exact: true }),
-			).toHaveAttribute("aria-selected", "true");
+			await pickView(page, name);
+			await expect(views(page)).toHaveAccessibleName(`Views: ${name}`);
 			await expect(page.getByTestId("peek")).toBeHidden();
 			await open(page, `${BOARD}${peek}`);
 		}
 	});
 
-test("saved views leave for the menu before a view is cut, and come back", async ({
+test("views keep focus and no tab is cut when the labels give way", async ({
 	page,
 }) => {
 	for (const name of ["Bugs", "Mine this week"]) saved({ name });
 	Object.assign(board, { name: "Rockets that we build for other people" });
 	await page.setViewportSize({ width: 1800, height: 900 });
 	await open(page);
-	const kept = page.locator(".vtabs .kept");
-	await expect(kept).toHaveCount(2);
+	const kept = page.getByRole("tablist").getByRole("tab");
+	await views(page).focus();
 	const seen = new Set<number>();
 	for (let width = 1800; width >= 820; width -= 35) {
 		await page.setViewportSize({ width, height: 900 });
 		// Measured twice: it must not go back and forth.
-		const [now, later] = await page.locator(".vtabs").evaluate(async (e) => {
-			const look = () => ({
-				kept: e.querySelectorAll(".kept").length,
-				cut: e.scrollWidth - e.clientWidth,
-				dotted: [...e.querySelectorAll(".vtab > span")]
-					.filter((n) => n.clientWidth > 1 && n.scrollWidth > n.clientWidth)
-					.map((n) => n.textContent),
+		const [now, later] = await page
+			.getByTestId("view-tabs-scroller")
+			.evaluate(async (e) => {
+				const look = () => ({
+					kept: [...e.querySelectorAll("[role=tab] > span")].filter(
+						(el) => el.clientWidth > 0,
+					).length,
+					cut: e.scrollWidth - e.clientWidth,
+					dotted: [...e.querySelectorAll("[role=tab] > span")]
+						.filter((n) => n.clientWidth > 1 && n.scrollWidth > n.clientWidth)
+						.map((n) => n.textContent),
+				});
+				const frames = async (n: number) => {
+					for (let i = 0; i < n; i++)
+						await new Promise((done) => requestAnimationFrame(done));
+				};
+				await frames(4);
+				const first = look();
+				await frames(4);
+				return [first, look()];
 			});
-			const frames = async (n: number) => {
-				for (let i = 0; i < n; i++)
-					await new Promise((done) => requestAnimationFrame(done));
-			};
-			await frames(4);
-			const first = look();
-			await frames(4);
-			return [first, look()];
-		});
 		expect(later, `at ${width}`).toEqual(now);
 		expect([width, now.cut, now.dotted]).toEqual([width, 0, []]);
 		seen.add(now.kept);
+		await expect(views(page)).toBeFocused();
 	}
-	expect([...seen]).toEqual([2, 0]);
+	expect([...seen]).toEqual([5, 1]);
 	await page.setViewportSize({ width: 1800, height: 900 });
-	await expect(kept).toHaveCount(2);
+	await expect(kept).toHaveCount(5);
+	await views(page).click();
+	await expect(
+		page.getByRole("menuitem", { name: /Bugs|Mine this week/ }),
+	).toHaveCount(2);
 });
 
 for (const [where, width, peek] of [
@@ -1679,12 +1802,15 @@ for (const [where, width, peek] of [
 		const tip = page.locator("[data-slot=tooltip-content]");
 		for (const name of ["Filter", "Display"]) {
 			await page.getByRole("button", { name, exact: true }).hover();
-			await expect(tip.filter({ hasText: name })).toBeVisible();
-			// Until it is where it stays, and the one before is gone.
+			await expect(
+				page.getByRole("button", { name, exact: true }),
+			).toHaveAttribute("title", name);
 			await page.waitForTimeout(300);
-			await expect(tip).toHaveCount(1);
-			const over = await tip.boundingBox();
-			if (!over) throw new Error("no tooltip");
+			await expect(tip).toHaveCount(0);
+			const over = await page
+				.getByRole("button", { name, exact: true })
+				.boundingBox();
+			if (!over) throw new Error("no button");
 			for (const what of said) {
 				const box = await what.boundingBox();
 				if (!box) throw new Error("not there");
@@ -1700,16 +1826,16 @@ for (const [where, width, peek] of [
 			}
 		}
 		// This one is above them, so it has none while they are there.
-		await page.getByRole("button", { name: "View actions" }).hover();
+		await views(page).hover();
 		await page.waitForTimeout(300);
 		await expect(tip).toHaveCount(0);
 		await said[1].click();
 		await expect(row.getByText("Not saved")).toHaveCount(0);
-		await page.getByRole("button", { name: "View actions" }).hover();
-		await expect(tip).toHaveText("View actions");
+		await views(page).hover();
+		await expect(views(page)).toHaveAttribute("title", "Urgent");
 	});
 
-test("a card says what is late, and shows three labels; the board counts what is not finished", async ({
+test("cards show due states and all labels; the board counts each column", async ({
 	page,
 }) => {
 	for (const name of ["Hull", "Fuel", "Nose", "Fins"]) {
@@ -1720,14 +1846,39 @@ test("a card says what is late, and shows three labels; the board counts what is
 		(tickets[1] as unknown as { labelIds: string[] }).labelIds.push(id);
 	}
 	await open(page);
-	await expect(card(page, "ROCK-1").locator(".due")).toHaveText("Late Dec 29");
-	// Due today, and finished.
-	await expect(card(page, "ROCK-4").locator(".due")).toHaveText("Dec 30");
-	await expect(card(page, "ROCK-5").locator(".due")).toHaveText("Dec 28");
-	await expect(card(page, "ROCK-2").locator(".tag")).toHaveCount(3);
-	await expect(card(page, "ROCK-2").locator(".tags")).toContainText("+1");
-	await expect(page.locator('.side [data-item="rock-board"] .n')).toHaveText(
-		"5",
+	const due = (n: number) =>
+		card(page, `ROCK-${n}`).getByTestId("task-due-date");
+	await expect(due(1)).toHaveAttribute("title", "Late Dec 29");
+	await expect(due(1).locator(".lucide-calendar-x")).toBeVisible();
+	await expect(due(4)).toHaveText("Dec 30");
+	await expect(due(4)).toHaveAttribute("data-due-state", "due-soon");
+	await expect(due(5)).toHaveText(/Dec 28· (Early|Late|On time)/);
+	await expect(due(5)).toHaveAttribute("data-due-state", "completed");
+	await expect(card(page, "ROCK-2").getByTestId("task-card-label")).toHaveText([
+		"Hull",
+		"Fuel",
+		"Nose",
+		"Fins",
+	]);
+	await expect(page.getByTestId("board-column-count")).toHaveText([
+		"1",
+		"3",
+		"1",
+		"0",
+		"1",
+	]);
+	await expect(page.getByTestId("board-header")).toHaveCSS("height", "44px");
+	await expect(page.getByTestId("board-column-header").first()).toHaveCSS(
+		"height",
+		"36px",
+	);
+	const first = card(page, "ROCK-1").getByTestId("task-card");
+	await expect(first).toHaveCSS("padding", "12px");
+	await expect(first).toHaveCSS("border-radius", "10px");
+	await expect(first).toHaveCSS("height", "92px");
+	await expect(first.getByTestId("task-card-title")).toHaveCSS(
+		"line-height",
+		"18px",
 	);
 });
 
@@ -1744,7 +1895,7 @@ for (const [where, width, peek] of [
 			saved({ name });
 		await page.setViewportSize({ width, height: 800 });
 		await open(page, `${BOARD}&view=view-3${peek}`);
-		const bar = await page.locator(".viewbar").boundingBox();
+		const bar = await page.getByTestId("board-toolbar").boundingBox();
 		for (const name of ["Filter", "Display"]) {
 			const button = page.getByRole("button", { name, exact: true });
 			await expect(button).toBeInViewport({ ratio: 1 });
@@ -1754,11 +1905,11 @@ for (const [where, width, peek] of [
 				(bar?.x ?? 0) + (bar?.width ?? 0),
 			);
 			// The tabs scroll, and these don't.
-			await expect(page.locator(".vtabs").getByRole("button")).toHaveCount(0);
-			await button.hover();
 			await expect(
-				page.locator("[data-slot=tooltip-content]", { hasText: name }),
-			).toBeVisible();
+				page.getByTestId("view-tabs-scroller").getByRole("button"),
+			).toHaveCount(0);
+			await button.hover();
+			await expect(button).toHaveAttribute("title", name);
 			await page.mouse.move(0, 0);
 		}
 		// A filter can be set, and changed again.
@@ -1835,8 +1986,9 @@ test("somebody else's view comes and goes without a reload", async ({
 	await open(page);
 	const view = saved({ name: "From Ben" });
 	await focusWindow(page);
-	await expect(page.getByRole("tab", { name: "From Ben" })).toBeVisible();
-	await page.getByRole("tab", { name: "From Ben" }).click();
+	await views(page).click();
+	await expect(page.getByRole("menuitem", { name: "From Ben" })).toBeVisible();
+	await page.getByRole("menuitem", { name: "From Ben" }).click();
 	api.orgs.acme.views = [];
 	await focusWindow(page);
 	await expect(page.getByText("Unknown board view.")).toBeVisible();
@@ -1873,7 +2025,7 @@ test("a long list is drawn as far as it is looked at, and nothing is lost", asyn
 		api.ticket("acme", board, "rock-status-2", { title: `More ${n}` });
 	await open(page);
 	const many = column(page, "In progress");
-	await expect(many.locator(".col-h .n")).toHaveText("401");
+	await expect(many.getByTestId("board-column-count")).toHaveText("401");
 	await expect.poll(() => many.locator("[data-key]").count()).toBeLessThan(100);
 	// A ticket moved to the end of it is drawn there, and keeps the focus.
 	await card(page, "ROCK-1").focus();
