@@ -1329,7 +1329,7 @@ test("a filter for somebody who left finds what is still theirs", async ({
 	await open(page, `${BOARD}&view=${view.id}`);
 	await shown(page, ["ROCK-3", "ROCK-4"]);
 	await expect(chips(page)).toHaveText([
-		"Assignee: Someone else, Dan Dole (deactivated)",
+		"Assignee: Deleted user, Dan Dole (deactivated)",
 	]);
 });
 
@@ -1463,9 +1463,9 @@ test("a saved view outlives a deleted status, and can be cleaned up", async ({
 	await shown(page, ["ROCK-4"]);
 	await expect(chips(page)).toHaveText([
 		"Status: In progress, Deleted status",
-		"Assignee: Nobody, Someone else",
+		"Assignee: Nobody, Deleted user",
 	]);
-	await filterBy(page, "Deleted status", "Someone else");
+	await filterBy(page, "Deleted status", "Deleted user");
 	await page.keyboard.press("Escape");
 	await page.getByRole("button", { name: "Save to view" }).click();
 	await expect
