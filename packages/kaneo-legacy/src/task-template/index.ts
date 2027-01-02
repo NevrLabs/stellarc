@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
+import { jsonRow } from "../utils/json-row";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 
@@ -125,7 +126,7 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
             RETURNING ${sql.literal(TASK_TEMPLATE)}`,
         ),
       );
-      return c.json(updated);
+      return jsonRow(c, updated);
     },
   )
   .delete(
@@ -146,7 +147,7 @@ const taskTemplate = new Hono<{ Variables: { userId: string } }>()
             RETURNING ${sql.literal(TASK_TEMPLATE)}`,
         ),
       );
-      return c.json(deleted);
+      return jsonRow(c, deleted);
     },
   );
 

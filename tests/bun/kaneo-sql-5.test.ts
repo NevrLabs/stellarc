@@ -8,7 +8,7 @@ import {
 	test,
 } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { websocket } from "hono/bun";
+import { websocket } from "@hono/bun";
 import { HTTPException } from "hono/http-exception";
 import nodemailer from "nodemailer";
 import { disposablePostgres, quiet } from "../helpers/postgres";
@@ -2181,5 +2181,47 @@ test("W2 a board's socket is for who may see the board, and closes when that end
 		await pg`INSERT INTO organization_member (id, organization_id, user_id, role, joined_at)
 			VALUES ('om3', 'o1', 'u-view', 'viewer', now()) ON CONFLICT DO NOTHING`;
 		await pg`DELETE FROM apikey WHERE id LIKE 'agent-%'`;
+	}
+});
+
+test("W3 a successful upgrade answers 101, not 200 (@hono/bun 1.0.4)", async () => {
+	// Before @hono/bun 1.0.4 the Bun adapter answered a WebSocket upgrade
+	// with `new Response(null)` — status 200 — so everything that looks at
+	// the answer (middleware, the API's response status telemetry) took a
+	// successful upgrade for an empty 200. The 1.0.4 fix answers 101, the
+	// status the upgrade really has.
+	const legacy = await load("index.ts");
+	/** The statuses the app answered WebSocket upgrades with. */
+	const answered: number[] = [];
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: (request, self) => {
+			const answer = legacy.default.fetch(request, self);
+			if (request.headers.get("upgrade")?.toLowerCase() === "websocket")
+				void answer.then(
+					(response: Response) => answered.push(response.status),
+					() => {},
+				);
+			return answer;
+		},
+		websocket,
+	});
+	try {
+		const socket = new WebSocket(
+			`${server.url.origin.replace("http", "ws")}/api/ws/b1`,
+			{ headers: { authorization: "Bearer session-token-of-mem" } } as never,
+		);
+		const opened = new Promise<boolean>((resolve) => {
+			socket.onopen = () => resolve(true);
+			socket.onclose = () => resolve(false);
+			socket.onerror = () => resolve(false);
+		});
+		expect(await opened).toBeTrue();
+		socket.close(1000);
+		for (let i = 0; i < 200 && answered.length === 0; i++) await Bun.sleep(25);
+		expect(answered).toEqual([101]);
+	} finally {
+		server.stop(true);
 	}
 });

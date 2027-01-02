@@ -6,6 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import { describeRoute, resolver, validator } from "hono-openapi";
 import * as v from "valibot";
 import { runSql } from "../database/effect-sql";
+import { jsonRow } from "../utils/json-row";
 import { organizationAccess } from "../utils/organization-access-middleware";
 import { requireOrganizationPermission } from "../utils/require-organization-permission";
 import {
@@ -141,7 +142,7 @@ const team = new Hono<{
             RETURNING id, parent_team_id AS "parentTeamId"`,
         ),
       );
-      return c.json(updated);
+      return jsonRow(c, updated);
     },
   )
   .get(
