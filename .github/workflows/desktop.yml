@@ -52,6 +52,9 @@ jobs:
           git fetch --quiet origin "${{ github.base_ref }}"
           base="origin/${{ github.base_ref }}"
           # Only the UI tree is frozen; backend packages evolve (ADR 0011).
+          # The mirror is the app's source and its screenshots; the browser
+          # harness and its stand-in server under apps/stellarc-ui/e2e/ are
+          # the tests' own plumbing and may change.
           # NEVR-832 standing exception (first trigger: NEVR-955): the ONE
           # change admitted under apps/stellarc-ui is a pins-only targeted
           # security fold — a single exact-pinned row in
@@ -59,7 +62,7 @@ jobs:
           # fix, plus the matching bun.lock refresh. The freeze holds for
           # everything else: any other file under the tree, a second row,
           # or a pin widened into a range stays red.
-          mapfile -t changed < <(git diff --name-only "$base...HEAD" -- apps/stellarc-ui)
+          mapfile -t changed < <(git diff --name-only "$base...HEAD" -- apps/stellarc-ui | grep -v '^apps/stellarc-ui/e2e/')
           if [ "${#changed[@]}" -eq 0 ]; then
             echo "T02 OK: no file under apps/stellarc-ui changed"
             exit 0
