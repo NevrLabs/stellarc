@@ -54,6 +54,8 @@ const inHours = (hours: number) =>
 
 const lines: string[] = [];
 const names = new Map<string, string>();
+/** The transcript is recorded in the order the requests were made. */
+let turn = Promise.resolve();
 const called = (value: string, kind: string) => {
 	if (!names.has(value)) names.set(value, `<${kind} ${names.size + 1}>`);
 	return names.get(value) as string;
@@ -78,9 +80,10 @@ const plain = (text: string) =>
 		.replace(/"expires_in":604800\b/g, '"expires_in":604799')
 		.replace(/\b9(?:\.\d+){3}\b/g, "<ip>")
 		.replace(/((?:[?&]|\\u0026)(?:state|code_challenge)=)[^&"\\\s]*/g, "$1…")
-		// With a digit in it, or as long as Better Auth's ids, or Kaneo's.
+		// With a digit in it, or as long as Better Auth's ids, or Kaneo's — and
+		// whatever a device_code holds, by its name.
 		.replace(
-			/(?<![\w-])(?:(?=[\w-]*\d)[\w-]{24,}|(?:kaneo_)?(?=[A-Z]*[a-z])(?:[A-Za-z]{32}){1,2}|[a-z]{24})(?![\w-])/g,
+			/(?<![\w-])(?:(?=[\w-]*\d)[\w-]{24,}|(?:kaneo_)?(?=[A-Z]*[a-z])(?:[A-Za-z]{32}){1,2}|[a-z]{24})(?![\w-])|(?<="device_code":")[^"]+(?=")/g,
 			(value) => called(value, "id"),
 		);
 /** What was said since the last time. */
@@ -90,7 +93,7 @@ let address = 0;
 /** A browser, which keeps its cookies. */
 const browser = (auth: () => Auth = () => open) => {
 	const jar = new Map<string, string>();
-	const go = async (
+	const send = async (
 		who: string | null,
 		method: string,
 		path: string,
@@ -131,24 +134,53 @@ const browser = (auth: () => Auth = () => open) => {
 		}
 		const text = await res.text();
 		const to = res.headers.get("location");
-		lines.push(
-			plain(
-				`${who ?? "-"} ${method} ${path}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`,
-			),
-			plain(`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`),
-			...cookies.map((cookie) => `  cookie ${cookie}`),
-		);
 		let json: unknown;
 		try {
 			json = JSON.parse(text);
 		} catch {}
 		return {
-			status: res.status,
-			text,
-			to: to ?? "",
-			// biome-ignore lint/suspicious/noExplicitAny: whatever the route answers
-			json: json as any,
+			// Written out when the turn comes, so the placeholders are numbered in
+			// the order the requests were made, not the order the answers arrived.
+			record: () => [
+				plain(
+					`${who ?? "-"} ${method} ${path}${body === undefined ? "" : ` ${JSON.stringify(body)}`}`,
+				),
+				plain(`  ${res.status} ${text}${to ? ` -> ${to}` : ""}`),
+				...cookies.map((cookie) => `  cookie ${cookie}`),
+			],
+			answer: {
+				status: res.status,
+				text,
+				to: to ?? "",
+				// biome-ignore lint/suspicious/noExplicitAny: whatever the route answers
+				json: json as any,
+			},
 		};
+	};
+	const go = async (
+		who: string | null,
+		method: string,
+		path: string,
+		body?: unknown,
+		headers: Record<string, string> = {},
+	) => {
+		const after = turn;
+		let done!: () => void;
+		const mine = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		turn = mine;
+		try {
+			const { record, answer } = await send(who, method, path, body, headers);
+			await after;
+			lines.push(...record());
+			return answer;
+		} finally {
+			// Even a failed request keeps its place: the next one waits for the
+			// one before it, not for this one's answer.
+			await after;
+			done();
+		}
 	};
 	return { jar, go };
 };
@@ -1671,4 +1703,48 @@ test("K2 a board's live connection is for who may see the board", async () => {
 		seen[who ?? "-"] = list;
 	}
 	expect(seen).toMatchSnapshot();
+});
+
+test("a device code is a placeholder also when it has no digit in it", () => {
+	names.clear();
+	const code = "JULLnudSnxGySQaDOqFMYHJPymYqyzCHzklLtroG";
+	expect(plain(`{"device_code":"${code}","id":"${"a".repeat(32)}"}`)).toBe(
+		'{"device_code":"<id 1>","id":"<id 2>"}',
+	);
+});
+
+test("two browsers record their requests in the order they were made", async () => {
+	said();
+	// The first answer is held until the second answer is ready (and its
+	// handler has had a turn to hand it back), so an arrival-order recorder
+	// would record the second first.
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const slow = {
+		...open,
+		handler: async (request: Request) => {
+			const response = await open.handler(request);
+			if (request.url.includes("slow=1")) {
+				await held;
+				return response;
+			}
+			setTimeout(release, 20);
+			return response;
+		},
+	};
+	const first = browser(() => slow);
+	const second = browser(() => slow);
+	const answers = await Promise.all([
+		first.go(null, "GET", "/get-session?slow=1"),
+		second.go(null, "GET", "/get-session?fast=1"),
+	]);
+	expect(answers.map((answer) => answer.status)).toEqual([200, 200]);
+	const transcript = said();
+	expect(transcript).toContain("GET /get-session?slow=1");
+	expect(transcript).toContain("GET /get-session?fast=1");
+	expect(transcript.indexOf("GET /get-session?slow=1")).toBeLessThan(
+		transcript.indexOf("GET /get-session?fast=1"),
+	);
 });

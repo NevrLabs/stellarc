@@ -372,6 +372,13 @@ export async function stubOrgShell(page: Page) {
       path === "/api/auth/organization/has-permission"
     ) {
       await route.fulfill({ json: { success: true, error: null } });
+    } else if (
+      request.method() === "POST" &&
+      path === "/api/auth/organization/set-active"
+    ) {
+      // The organization layout syncs the session's active organization to the
+      // slug in the URL; it can ask before the session's own active org loads.
+      await route.fulfill({ json: organization });
     } else {
       await route.fallback();
     }

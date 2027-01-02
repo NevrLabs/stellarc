@@ -138,6 +138,20 @@ test("T01b desktop:build pre-bakes the tauri config before the CLI parses -c (re
 	expect(script).toContain("-c target/tauri.conf.build.json");
 });
 
+/**
+ * The harness under apps/stellarc-ui/e2e/ that is not the frozen mirror: the
+ * stand-in server, the specs and their tooling. The screenshot baselines and
+ * fork-manifest.json are not harness and stay in the list.
+ */
+function frozenUiChanges(files: string[]): string[] {
+	return files.filter(
+		(file) =>
+			!/^apps\/stellarc-ui\/e2e\/(?:fixtures\.ts|[^/]*\.spec\.ts|tools\/.*)$/.test(
+				file,
+			),
+	);
+}
+
 test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pins-only security fold", () => {
 	// Judge the frozen tree against the PR's BASE branch head, not the
 	// dev fork point (NEVR-247): GitHub sets GITHUB_BASE_REF on
@@ -195,6 +209,7 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 		[
 			"diff",
 			"--name-only",
+			"--no-renames",
 			mb.stdout.trim(),
 			"--",
 			// The frozen surface is the UI tree. Backend packages evolve under
@@ -203,9 +218,13 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 		],
 		{ cwd: ROOT, encoding: "utf8" },
 	);
-	const changed = result.stdout
-		.split("\n")
-		.filter((line) => line.trim().length > 0);
+	// The browser harness under e2e/ — its stand-in server, its specs and its
+	// tooling — is the tests' own plumbing. The screenshot baselines
+	// (e2e/__screenshots__/) and e2e/fork-manifest.json stay frozen with the
+	// app's source.
+	const changed = frozenUiChanges(
+		result.stdout.split("\n").filter((line) => line.trim().length > 0),
+	);
 	if (changed.length === 0) return; // freeze fully intact — the standing rule.
 
 	// NEVR-832 standing exception (first trigger: NEVR-955). The freeze
@@ -376,6 +395,82 @@ test("T02 desktop slice leaves the frozen UI tree untouched, admitting only a pi
 			`bun.lock moved a row outside the ${row.name} fold and the registered riders (${riders}): ${line.trim()}`,
 		).toBe(true);
 	}
+});
+
+test("T02 the harness under e2e/ is open; screenshots and fork-manifest.json stay frozen", () => {
+	expect(
+		frozenUiChanges([
+			"apps/stellarc-ui/e2e/fixtures.ts",
+			"apps/stellarc-ui/e2e/frozen.spec.ts",
+			"apps/stellarc-ui/e2e/responsive.spec.ts",
+			"apps/stellarc-ui/e2e/tools/capture-fork-baselines.mts",
+		]),
+	).toEqual([]);
+	expect(
+		frozenUiChanges([
+			"apps/stellarc-ui/e2e/__screenshots__/mobile/org-shell.png",
+		]),
+	).toEqual(["apps/stellarc-ui/e2e/__screenshots__/mobile/org-shell.png"]);
+	expect(frozenUiChanges(["apps/stellarc-ui/e2e/fork-manifest.json"])).toEqual([
+		"apps/stellarc-ui/e2e/fork-manifest.json",
+	]);
+	// Only the specs directly under e2e/ are harness, not nested ones.
+	expect(
+		frozenUiChanges(["apps/stellarc-ui/e2e/__screenshots__/nested.spec.ts"]),
+	).toEqual(["apps/stellarc-ui/e2e/__screenshots__/nested.spec.ts"]);
+});
+
+test("T02 the workflow's file list catches a frozen file renamed into the harness", () => {
+	const root = makeDesktopSandbox();
+	const e2e = join(root, "apps/stellarc-ui/e2e");
+	mkdirSync(join(e2e, "__screenshots__"), { recursive: true });
+	mkdirSync(join(e2e, "tools"), { recursive: true });
+	writeFileSync(join(e2e, "fork-manifest.json"), "{}\n");
+	writeFileSync(join(e2e, "__screenshots__/org-shell.png"), "png");
+	writeFileSync(join(e2e, "fixtures.ts"), "export {};\n");
+	writeFileSync(join(e2e, "tools/build-fork-manifest.mts"), "export {};\n");
+	const git = (...args: string[]) => {
+		const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+		expect(r.status, `git ${args.join(" ")}: ${r.stderr}`).toBe(0);
+		return r.stdout.trim();
+	};
+	git("init", "-q");
+	git("config", "user.email", "t@example.com");
+	git("config", "user.name", "t");
+	git("add", "-A");
+	git("commit", "-q", "-m", "base");
+	const base = git("rev-parse", "HEAD");
+	// A frozen baseline renamed into the harness, plus a harness edit.
+	git(
+		"mv",
+		"apps/stellarc-ui/e2e/fork-manifest.json",
+		"apps/stellarc-ui/e2e/tools/fork-manifest.json",
+	);
+	writeFileSync(join(e2e, "fixtures.ts"), "export const x = 1;\n");
+	git("add", "-A");
+	git("commit", "-q", "-m", "head");
+	// The workflow's own copy of the guard, line for line.
+	const line = readFileSync(join(ROOT, ".github/workflows/desktop.yml"), "utf8")
+		.split("\n")
+		.find((l) => l.includes("mapfile -t changed"));
+	if (!line)
+		throw new Error("T02: the mapfile line is missing from desktop.yml");
+	// The command inside the workflow's process substitution, run as is. No
+	// mapfile: Bash 3.2 (stock macOS) has none.
+	const command = line.slice(line.indexOf("< <(") + 4, line.lastIndexOf(")"));
+	expect(command).toContain("git diff");
+	// grep exits 1 when it filters everything out; the workflow ignores that
+	// inside the process substitution, so the status is not the assertion.
+	const out = spawnSync("bash", ["-c", command], {
+		cwd: root,
+		encoding: "utf8",
+		env: { ...process.env, base },
+	});
+	const changed = out.stdout.split("\n").filter((l) => l.length > 0);
+	expect(changed, out.stderr).toContain(
+		"apps/stellarc-ui/e2e/fork-manifest.json",
+	);
+	expect(changed, out.stderr).not.toContain("apps/stellarc-ui/e2e/fixtures.ts");
 });
 
 function makeDesktopSandbox(): string {
