@@ -5,10 +5,29 @@ name: Desktop
 # separate desktop.yml), so no edit to ci.yml is needed to run it.
 
 on:
+  # Only when something the desktop app is built from changes: these jobs need
+  # scarce Windows and macOS runners.
   push:
     branches: [dev]
+    paths:
+      - "desktop/**"
+      - "apps/stellarc-ui/**"
+      - "bun.lock"
+      - ".github/workflows/desktop.yml"
   pull_request:
+    paths:
+      - "desktop/**"
+      - "apps/stellarc-ui/**"
+      - "bun.lock"
+      - ".github/workflows/desktop.yml"
   workflow_dispatch:
+
+# NEVR-1378: a superseded run on the same ref is cancelled instead of holding
+# its runner lanes (the scarce macos-latest one above all) while a newer
+# head's gates queue behind it. Newest head wins.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
