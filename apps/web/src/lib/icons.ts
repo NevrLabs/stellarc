@@ -16,6 +16,7 @@ import {
 	CircleCheck,
 	CircleDashed,
 	CircleDot,
+	CircleX,
 	Clock,
 	Cloud,
 	Copy,
@@ -98,6 +99,7 @@ export const ICONS: Record<string, LucideIcon> = {
 	"circle-dot": CircleDot,
 	"circle-dashed": CircleDashed,
 	"circle-check": CircleCheck,
+	"circle-x": CircleX,
 	list: List,
 	gantt: GanttChart,
 	archive: Archive,
@@ -167,9 +169,10 @@ export const ICONS: Record<string, LucideIcon> = {
 	type: Type,
 };
 
-/** How a status is drawn, by its name: icon and class. A finished one is drawn
- * as "done", whatever its name, and any other name as a plain dot; nothing but
- * the drawing depends on this. */
+/** How a status is drawn: icon and class. One that is not finished goes by its
+ * name, and is a plain dot if the name is not here. A finished one is drawn as
+ * "done", whatever its name, unless that says canceled. Nothing but the drawing
+ * depends on this. */
 export const STATUS_LOOKS = new Map([
 	["backlog", ["circle-dashed", "backlog"]],
 	["to do", ["circle-dashed", "todo"]],
@@ -177,6 +180,8 @@ export const STATUS_LOOKS = new Map([
 	["in review", ["git-pull-request", "review"]],
 	["done", ["circle-check", "done"]],
 ]);
+export const CANCELED = /^cancell?ed$/i;
+export const CANCELED_LOOK = ["circle-x", "canceled"];
 
 export const PRIORITY_ICONS: Record<string, string> = {
 	urgent: "alert-octagon",
