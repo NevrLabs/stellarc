@@ -60,10 +60,14 @@ const WHY = new Map([
 	),
 	["Forbidden", "You don't have permission to do that."],
 	["NotFound", "It is no longer there."],
+	[
+		"Changed",
+		"It was changed meanwhile. Save again to use your changes, or undo them to see it as it is now.",
+	],
 	// The contract refused it here, before it was sent.
 	["SchemaError", "Something in it is missing or can't be saved."],
 ]);
-const refusal = (error: unknown) => {
+export const refusal = (error: unknown) => {
 	if (error instanceof Refused) return error;
 	const {
 		_tag: tag = "",
@@ -287,5 +291,7 @@ export function source(read: () => Promise<() => void>) {
 			following.delete(refresh);
 		};
 	};
-	return { state, refresh, follow };
+	/** Whether it is shown anywhere. If not, it reads nothing new. */
+	const open = () => followers > 0;
+	return { state, refresh, follow, open };
 }

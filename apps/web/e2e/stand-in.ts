@@ -13,6 +13,7 @@ interface Org {
 	tickets: Row[];
 	labels: Row[];
 	comments: Row[];
+	views: Row[];
 }
 /** Somebody in an organization, as the server answers. */
 export interface Someone {
@@ -41,6 +42,13 @@ interface Asked {
 }
 
 const AT = "2026-12-01T08:00:00.000Z";
+/** A view after a change, by whomever: the change gives it a new version. */
+export const changed = <A extends object>(view: A, fields: object): A => {
+	const { updatedAt } = view as unknown as { updatedAt: string };
+	return Object.assign(view, fields, {
+		updatedAt: new Date(Date.parse(updatedAt) + 1000).toISOString(),
+	});
+};
 const ERRORS: Record<number, [tag: string, message: string]> = {
 	412: ["OtherPerson", "Somebody else is signed in"],
 	404: ["NotFound", "Not found"],
@@ -81,7 +89,8 @@ export class StandIn {
 	 * the connection. */
 	before: (asked: Asked) => number | undefined | Promise<number | undefined> =
 		() => undefined;
-	/** Waits after a request counted and before it is answered. */
+	/** Waits after a request counted and before it is answered. With 0 the
+	 * connection is cut then, so the answer is lost. */
 	after: (asked: Asked) => unknown = () => undefined;
 	private ids = 0;
 
@@ -99,6 +108,7 @@ export class StandIn {
 			tickets: [],
 			labels: [],
 			comments: [],
+			views: [],
 		};
 		const at = this.orgs[org];
 		const board = {
@@ -193,11 +203,23 @@ export class StandIn {
 			const [_tag, message] = ERRORS[status];
 			return route.fulfill({ status, json: { _tag, message } });
 		}
+		const { ifVersion, ...fields } = asked.body;
+		const view = this.orgs[org].views.find(
+			(v) => asked.path === `views/${v.id}`,
+		);
+		if (ifVersion && view && view.updatedAt !== ifVersion)
+			return route.fulfill({
+				status: 409,
+				json: { _tag: "Changed", message: "It was changed meanwhile" },
+			});
 		// As text: a later change must not show in an answer already given.
 		const body = JSON.stringify(
-			this.act(asked, url.searchParams.get("cursor") ?? ""),
+			this.act(
+				{ ...asked, body: fields },
+				url.searchParams.get("cursor") ?? "",
+			),
 		);
-		if (!named) await this.after(asked);
+		if (!named && (await this.after(asked)) === 0) return route.abort();
 		await route
 			.fulfill({ contentType: "application/json", body })
 			// The page may be gone by now.
@@ -293,6 +315,23 @@ export class StandIn {
 				at.labels.push(made);
 				return { txid: 1, label: made };
 			}
+			case "GET views":
+				return { views: at.views };
+			case "POST boards views": {
+				const view = {
+					id: `view-${++this.ids}`,
+					boardId: id,
+					...body,
+					...made,
+				};
+				at.views.push(view as unknown as Row);
+				return { txid: 1, view };
+			}
+			case "PATCH views":
+				return { txid: 1, view: changed(row(at.views), body) };
+			case "DELETE views":
+				at.views = at.views.filter((v) => v.id !== id);
+				return { txid: 1, id };
 			case "GET tickets comments": {
 				const { rows, next } = page(
 					at.comments.filter((c) => c.ticketId === id),

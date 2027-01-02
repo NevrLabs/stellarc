@@ -525,6 +525,375 @@ test("HTML that others wrote stays text", async ({ page }) => {
 	expect(await page.evaluate(() => Reflect.get(window, "hit"))).toBeUndefined();
 });
 
+/** One pixel. */
+const PIXEL = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	"base64",
+);
+
+test("a picture of this organization shows, and one from elsewhere is not asked for", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: `Look:\n![the tank](${here}/tank)\n![](https://evil.example/spy.png "a spy")\n\n![theirs](/orgs/globex/v1/files/rain) and\n<kaneo-attachment url="${here}/plan" filename="plan.pdf" mime-type="application/pdf" size="12 />`,
+	});
+	api.orgs.acme.comments.push({
+		id: "comment-1",
+		ticketId: t.id,
+		body: `![a hole](${here}/gone)![never came](/api/asset/abc)\nIs it there?`,
+		createdBy: "somebody",
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	});
+	const asked: string[] = [];
+	page.on("request", (r) => asked.push(r.url()));
+	const slow = gate();
+	await page.route("**/v1/files/**", async (route) => {
+		await slow.opened;
+		return route.request().url().endsWith("/tank")
+			? route.fulfill({ contentType: "image/png", body: PIXEL })
+			: route.fulfill({ status: 404, json: { _tag: "NotFound" } });
+	});
+	await open(page);
+	await card(page, "ROCK-5").click();
+	const ticket = page.getByTestId("ticket");
+	const image = ticket.getByRole("img", { name: "the tank" });
+	await expect(image).toBeAttached();
+	// Without a size it has a frame, which is there before the picture is.
+	const frame = ticket.locator(".pic").first();
+	const place = await frame.boundingBox();
+	expect((place?.width ?? 0) / (place?.height ?? 1)).toBeCloseTo(1.6, 1);
+	slow.open();
+	await expect
+		.poll(() => image.evaluate((i: HTMLImageElement) => i.naturalWidth))
+		.toBe(1);
+	expect(await frame.boundingBox()).toEqual(place);
+	// One that is missing is a line of the text.
+	const comment = page.getByTestId("comment");
+	await expect(comment.getByText("a hole is not available")).toBeVisible();
+	await expect(comment.locator(".pic")).toHaveCount(0);
+	await expect(comment.getByText("never came is not available")).toBeVisible();
+
+	// The address of one is a link: nothing was asked of its server.
+	await expect(
+		ticket.getByRole("link", { name: "a spy (evil.example)" }),
+	).toHaveAttribute("href", "https://evil.example/spy.png");
+	// A link keeps the line ends around it, which a picture has no use for.
+	expect(await ticket.locator("p").first().textContent()).toBe(
+		"Look:a spy (evil.example)\n\n![theirs](/orgs/globex/v1/files/rain) and\nplan.pdf",
+	);
+	// Two that are missing have a line each.
+	expect(await comment.locator("p").innerText()).toBe(
+		"a hole is not available\nnever came is not available\nIs it there?",
+	);
+	expect(asked.filter((url) => /evil|globex/.test(url))).toEqual([]);
+	expect(asked.filter((url) => url.endsWith("/plan"))).toEqual([]);
+	const file = ticket.getByRole("link", { name: "plan.pdf" });
+	await expect(file).toHaveAttribute("href", `${here}/plan`);
+	for (const link of await ticket.locator('a[target="_blank"]').all())
+		await expect(link).toHaveAttribute("rel", "noreferrer");
+	await expect(ticket).not.toContainText("kaneo-attachment");
+
+	const { violations } = await new AxeBuilder({ page })
+		.include('[data-testid="ticket"]')
+		.analyze();
+	expect(violations.map((v) => v.id)).toEqual([]);
+
+	// A card has the names only.
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	await card(page, "ROCK-4").hover();
+	await card(page, "ROCK-5").hover();
+	const preview = page.getByTestId("hover-card");
+	await expect(preview).toContainText("Look: the tank a spy");
+	await expect(preview).toContainText("plan.pdf");
+	await expect(preview.locator("img")).toHaveCount(0);
+});
+
+test("a file whose name begins with a bracket is no reference", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With a draft",
+		description: `[[Draft] report.pdf](${here}/doc), [[Draft]](${here}/all) and [[ROCK-1]], [[nothing]]`,
+	});
+	await open(page);
+	await card(page, "ROCK-4").hover();
+	await card(page, "ROCK-5").hover();
+	await expect(page.getByTestId("hover-card").locator("p")).toHaveText(
+		"[Draft] report.pdf , [Draft] and ROCK-1, nothing",
+	);
+	await card(page, "ROCK-5").click();
+	const text = page.getByTestId("ticket").locator(".body-text");
+	await expect(text).toHaveText(
+		"[Draft] report.pdf, [Draft] and ROCK-1, nothing",
+	);
+	for (const [name, file] of [
+		["[Draft] report.pdf", "doc"],
+		["[Draft]", "all"],
+	])
+		await expect(text.getByRole("link", { name, exact: true })).toHaveAttribute(
+			"href",
+			`${here}/${file}`,
+		);
+	await expect(text.locator('[data-ref="ROCK-1"]')).toBeVisible();
+});
+
+test("where a foreign picture leads is seen in the narrow drawer, however long its name", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const long = "a picture of the tank ".repeat(12).trim();
+	const server = `${"kaneo.example.".repeat(10)}evil.example`;
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "From elsewhere",
+		description: `![${long}](https://evil.example/a.png)\n\n![${long}](https://${server}/b.png)\n\n![short](https://evil.example/c.png)`,
+	});
+	api.orgs.acme.comments.push({
+		id: "comment-1",
+		ticketId: t.id,
+		body: `![${long}](https://evil.example/d.png)`,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	});
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	const links = page.getByTestId("ticket").locator('a[target="_blank"]');
+	await expect(links).toHaveCount(4);
+	// Nothing in the drawer is wider than it is.
+	const drawer = await page.getByTestId("peek").boundingBox();
+	const right = (drawer?.x ?? 0) + (drawer?.width ?? 0) - 18;
+	const hosts = ["evil.example", server, "evil.example", "evil.example"];
+	for (const [i, host] of hosts.entries()) {
+		const said = links.nth(i).getByText(`(${host})`, { exact: true });
+		await expect(said).toBeVisible();
+		// All of it: nothing of its text is outside its box, or the box outside.
+		const seen = await said.evaluate((e) => {
+			const range = document.createRange();
+			range.selectNodeContents(e);
+			const box = e.getBoundingClientRect();
+			const link = (e.parentElement as Element).getBoundingClientRect();
+			return [...range.getClientRects()].every(
+				(r) =>
+					r.right <= Math.min(box.right, link.right) + 0.5 &&
+					r.bottom <= Math.max(box.bottom, link.bottom) + 0.5,
+			)
+				? box.right
+				: Number.POSITIVE_INFINITY;
+		});
+		expect(seen).toBeLessThanOrEqual(right + 0.5);
+	}
+	// On one line, if there is room for it.
+	expect((await links.nth(0).boundingBox())?.height).toBe(
+		(await links.nth(2).boundingBox())?.height,
+	);
+	// It is the name that is cut, and a short one is not.
+	const cut = (i: number) =>
+		links
+			.nth(i)
+			.locator("span")
+			.first()
+			.evaluate((e) => e.scrollWidth > e.clientWidth);
+	expect([await cut(0), await cut(2)]).toEqual([true, false]);
+});
+
+test("a picture that is refused for want of a sign-in asks who is signed in", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: `![one](${here}/one)![two](${here}/two)`,
+	});
+	await open(page);
+	await expect(card(page, "ROCK-5")).toBeVisible();
+	const ticket = page.getByTestId("ticket");
+	const visit = async (status: number) => {
+		api.before = ({ path }) => (path.startsWith("files/") ? status : undefined);
+		await card(page, "ROCK-5").click();
+	};
+	const lost = ticket.getByText("is not available");
+	// Any other refusal says nothing of the sign-in.
+	const before = api.sessions;
+	await visit(403);
+	await expect(lost).toHaveCount(2);
+	expect(api.sessions).toBe(before);
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	// Still signed in, after all.
+	await visit(401);
+	await expect(lost).toHaveCount(2);
+	expect(api.sessions).toBeGreaterThan(before);
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+
+	await page.route("**/auth/session", (route) =>
+		route.fulfill({ status: 401, json: { error: "sign_in_required" } }),
+	);
+	await visit(401);
+	await expect(page.getByText("Your sign-in has ended")).toBeVisible();
+});
+
+test("a picture that is refused late says nothing of who has signed in since", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With a picture",
+		description: "![one](/orgs/acme/v1/files/one)",
+	});
+	// The picture is refused, and why that is stays open for a while.
+	const held = gate();
+	let asked = 0;
+	api.before = async ({ path }) => {
+		if (!path.startsWith("files/")) return undefined;
+		// For Ben it is only missing.
+		if (api.me === BEN) return 404;
+		if (++asked === 2) await held.opened;
+		return 401;
+	};
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	await expect.poll(() => asked).toBe(2);
+	api.me = BEN;
+	await focusWindow(page);
+	await expect(page.getByRole("button", { name: BEN.name })).toBeVisible();
+	await expect(page.getByText("one is not available")).toBeVisible();
+	const before = api.sessions;
+	const late = page.waitForResponse((r) => r.url().endsWith("/files/one"));
+	held.open();
+	expect((await late).status()).toBe(401);
+	await page.waitForTimeout(300);
+	expect(api.sessions).toBe(before);
+});
+
+test("editing a text with pictures changes nothing in it but what is typed", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	const here = "/orgs/acme/v1/files";
+	const text = `Look:\n\n![a  b](${here}/tank#64x32 'x')\n\n<img\n\tsrc='${here}/tank#64x32' alt="&lt;b&gt; ">\n\n<kaneo-attachment url="${here}/plan" filename="a &amp; b.pdf" mime-type="application/pdf" size="12 />\n\n  ![never](/api/asset/abc) ![](https://evil.example/a.png)  end`;
+	const t = api.ticket("acme", board, "rock-status-1", {
+		title: "With pictures",
+		description: text,
+	}) as { id: string; description: string };
+	const comment = {
+		id: "comment-1",
+		ticketId: t.id,
+		body: text,
+		createdBy: ME.id,
+		createdAt: "2026-12-01T08:00:00.000Z",
+		updatedAt: "2026-12-01T08:00:00.000Z",
+	};
+	api.orgs.acme.comments.push(comment);
+	api.before = ({ path }) => (path.startsWith("files/") ? 404 : undefined);
+	await open(page, `${BOARD}&peek=ROCK-5`);
+	const ticket = page.getByTestId("ticket");
+	await ticket.getByRole("button", { name: "Edit", exact: true }).click();
+	const body = ticket.getByLabel("Description");
+	await expect(body).toHaveValue(text);
+	await body.press("Control+End");
+	await body.pressSequentially("!");
+	await ticket.getByRole("button", { name: "Save", exact: true }).click();
+	await expect.poll(() => t.description).toBe(`${text}!`);
+
+	const said = page.getByTestId("comment");
+	await said.getByRole("button", { name: "Edit comment" }).click();
+	const box = said.getByRole("textbox");
+	await expect(box).toHaveValue(text);
+	await box.press("Control+End");
+	await box.pressSequentially("!");
+	await said.getByRole("button", { name: "Save comment" }).click();
+	await expect.poll(() => comment.body).toBe(`${text}!`);
+});
+
+test("a picture has the place that fits it, before it is loaded", async ({
+	page,
+}) => {
+	const [board] = api.orgs.acme.boards as unknown as [
+		{ id: string; prefix: string },
+	];
+	// What each is, what its link says, and the place that it gets.
+	const given = [
+		["icon", [64, 64], "#64x64", [64, 64], [64, 64]],
+		["wide", [1280, 800], "#1280x800", [576, 360], [576, 360]],
+		["banner", [1200, 300], "#1200x300", [576, 144], [576, 144]],
+		["phone", [390, 844], "#390x844", [166.4, 360], [166.4, 360]],
+		// Somebody edited these: the picture is right, as soon as it is there.
+		["small", [200, 100], "#1x1", [1, 1], [200, 100]],
+		["tall", [200, 100], "#1x99999", [0, 0], [200, 100]],
+		// No size, so the frame.
+		["huge", [200, 100], "#999999x1", [576, 360], [576, 360]],
+		["odd", [200, 100], "#2px;x1", [576, 360], [576, 360]],
+	] as const;
+	api.ticket("acme", board, "rock-status-1", {
+		title: "With sizes",
+		description: given
+			.map(([name, , size]) => `![${name}](/orgs/acme/v1/files/${name}${size})`)
+			.join("\n"),
+	});
+	await page.goto("/");
+	const bodies = await page.evaluate(
+		(sizes) =>
+			sizes.map(([width, height]) => {
+				const canvas = document.createElement("canvas");
+				Object.assign(canvas, { width, height });
+				return canvas.toDataURL().split(",")[1];
+			}),
+		given.map(([, size]) => size),
+	);
+	const slow = gate();
+	await page.route("**/v1/files/**", async (route) => {
+		await slow.opened;
+		const name = new URL(route.request().url()).pathname.split("/").pop();
+		const body = bodies[given.findIndex(([of]) => of === name)];
+		return route.fulfill({
+			contentType: "image/png",
+			body: Buffer.from(body, "base64"),
+		});
+	});
+	await page.goto("/resources?org=acme&item=ROCK-5");
+	const places = page.getByTestId("ticket").locator(".pic");
+	await expect(places).toHaveCount(given.length);
+	const sizes = () =>
+		places.evaluateAll((all) =>
+			all.map((e) => {
+				const { width, height } = e.getBoundingClientRect();
+				return [width, height].map((n) => Math.round(n));
+			}),
+		);
+	const whole = (size: readonly number[]) => size.map((n) => Math.round(n));
+	expect(await sizes()).toEqual(given.map(([, , , before]) => whole(before)));
+	slow.open();
+	await expect
+		.poll(sizes)
+		.toEqual(given.map(([, , , , after]) => whole(after)));
+	// In the drawer there is less room: all of it is still there, and in shape.
+	await page.goto(`${BOARD}&org=acme&peek=ROCK-5`);
+	await expect(places).toHaveCount(given.length);
+	const [icon, wide] = await sizes();
+	expect(icon).toEqual([64, 64]);
+	expect(wide[0]).toBeLessThan(500);
+	expect(wide[0] / wide[1]).toBeCloseTo(1.6, 1);
+});
+
 for (const names of [
 	["Idea", "Doing it", "Ω"],
 	["Constructor", "toString", "__proto__", "hasOwnProperty"],
@@ -628,9 +997,20 @@ test("every page of the tickets is read", async ({ page }) => {
 	for (let n = 0; n < 230; n++)
 		api.ticket("acme", board, "rock-status-2", { title: `More ${n}` });
 	await open(page);
+	await expect(column(page, "In progress").locator(".col-h .n")).toHaveText(
+		"230",
+	);
+	// The last card is drawn once somebody has scrolled there.
+	await card(page, "ROCK-5").hover();
 	await expect
-		.poll(async () => (await keys(page, "In progress")).length)
-		.toBe(230);
+		.poll(
+			async () => {
+				await page.mouse.wheel(0, 800);
+				return card(page, "ROCK-234").isVisible();
+			},
+			{ intervals: [50], timeout: 15000 },
+		)
+		.toBe(true);
 });
 
 test("every page of the comments is read", async ({ page }) => {

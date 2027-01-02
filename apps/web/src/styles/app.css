@@ -1785,11 +1785,18 @@
 	.ref > svg {
 		color: var(--faint);
 	}
-	.ref > span:last-child {
+	.ref > span:is(:last-child, :has(+ .host)) {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Where a link leads is never cut: a name that is too long is. */
+	.ref > .host:last-child {
+		flex: none;
+		max-width: calc(100% - 24px);
+		overflow-wrap: anywhere;
+		white-space: normal;
 	}
 	/* In a sentence a link needs its underline; beside a label it doesn't. */
 	:is(p, .msg, .txt) .ref,
@@ -1901,6 +1908,8 @@
 	}
 	.entity {
 		display: grid;
+		/* Not as wide as its longest line: that is cut. */
+		grid-template-columns: minmax(0, 1fr);
 		gap: 18px;
 		padding: 18px;
 		font-size: 13px;
@@ -1927,6 +1936,30 @@
 	.body-text {
 		color: var(--dim);
 		line-height: 1.65;
+	}
+	/* A picture in a text, in its own size up to 576 by 360. Its place is there
+	 * before it is, so that nothing moves. Without a size that is all of it. */
+	.pic {
+		--w: 576;
+		--h: 360;
+		display: block;
+		aspect-ratio: var(--w) / var(--h);
+		width: min(100%, 576px, var(--w) * 1px, 360px * var(--w) / var(--h));
+		margin: 6px 0;
+		border-radius: min(var(--radius-md), 10%);
+		box-shadow: 0 0 0 1px var(--line);
+		background: var(--raised);
+		overflow: hidden;
+	}
+	.pic > img {
+		width: 100%;
+		height: 100%;
+		object-fit: scale-down;
+	}
+	.lost {
+		display: block;
+		margin: 6px 0;
+		color: var(--faint);
 	}
 	.linked {
 		display: flex;
@@ -1976,6 +2009,34 @@
 	}
 	.work.board-work {
 		grid-template-rows: 46px 44px minmax(0, 1fr);
+	}
+	.work.board-work:has(> .filters) {
+		grid-template-rows: 46px 44px auto minmax(0, 1fr);
+	}
+	.filters {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		padding: 7px 12px 7px 16px;
+		border-bottom: 1px solid var(--line);
+		min-width: 0;
+	}
+	.filters .fchip {
+		min-width: 0;
+	}
+	.fchip .t {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.undrawn {
+		flex: none;
+		height: var(--h);
+		padding-top: 6px;
+		overflow: hidden;
+		text-align: center;
 	}
 	.viewbar {
 		display: flex;
@@ -2081,7 +2142,36 @@
 		align-items: center;
 		gap: 2px;
 		min-width: 0;
+		overflow: auto hidden;
+		scrollbar-width: none;
+		/* A shade at an edge that hides more. The covers scroll along, and lie over
+		 * it at the very beginning and end. */
+		background:
+			linear-gradient(to right, var(--view) 50%, transparent) local 0 / 32px 100%,
+			linear-gradient(to left, var(--view) 50%, transparent) local 100% / 32px
+				100%,
+			linear-gradient(to right, var(--line-strong), transparent) 0 / 12px 100%,
+			linear-gradient(to left, var(--line-strong), transparent) 100% / 12px 100%;
+		background-repeat: no-repeat;
+	}
+	/* Short on room, names end in dots: first of the saved views, then of the
+	 * others, and of the open one last. The numbers are far apart, because a
+	 * fraction of a pixel already costs a letter. */
+	.vtabs .vtab {
+		flex: 0 100000 auto;
+		min-width: 32px;
+	}
+	.vtabs .vtab.kept {
+		flex-shrink: 10000000000;
+	}
+	.vtabs .vtab.on {
+		flex-shrink: 1;
+		min-width: 58px;
+	}
+	.vtab > span {
+		max-width: 120px;
 		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.vtab {
 		display: inline-flex;
@@ -2122,11 +2212,6 @@
 	.viewbar {
 		container-type: inline-size;
 	}
-	@container (max-width: 560px) {
-		.viewbar > .filterbar {
-			display: none;
-		}
-	}
 	@container (max-width: 860px) {
 		.vtab:not(.on) > span {
 			position: absolute;
@@ -2148,6 +2233,20 @@
 		gap: 6px;
 		min-width: 0;
 		flex: none;
+	}
+	/* Short on room, Filter and Display are their icons, and the tabs are close. */
+	@container (max-width: 640px) {
+		.filterbar > .fchip,
+		.filterbar .roomy {
+			display: none;
+		}
+		.filterbar {
+			gap: 0;
+		}
+		.vtabs .vtab:not(.on) {
+			min-width: 26px;
+			padding: 0 6px;
+		}
 	}
 	.fchip {
 		display: inline-flex;
@@ -2171,6 +2270,9 @@
 		display: grid;
 		place-items: center;
 		color: var(--faint);
+	}
+	:is(.filterbar, .filters) [aria-disabled="true"] {
+		opacity: 0.5;
 	}
 	.fchip .x:hover {
 		background: var(--hover);
@@ -2417,7 +2519,19 @@
 		border-bottom: 1px solid var(--line);
 		font-weight: 500;
 	}
-	.lgroup-h > svg:first-child {
+	.fold {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		text-align: left;
+	}
+	.fold:focus-visible {
+		outline-offset: -2px;
+	}
+	:is(.lgroup-h, .fold) > svg:first-child {
 		color: var(--faint);
 	}
 	.lgroup-h .n {

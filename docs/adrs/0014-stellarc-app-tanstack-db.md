@@ -182,7 +182,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
    | App framework | **TanStack Start** in SPA mode (`defaultSsr: false`) on Vite. Selective SSR only where it pays: share/link-preview routes (Open Graph tags for tickets and boards), login, and future public pages. `@tanstack/react-router-with-db` hydrates DB live queries on those routes. **No server functions for domain data**: Effect `HttpApi` stays the only API. Static SPA build is what Tauri and Capacitor/Expo webviews load. *Implementation note (2026-11-02, NEVR-433): in the pinned Start build (react-start 1.169.4 / start-server-core 1.169.45 / router-core 1.171.39) every sub-`true` SSR configuration — global `defaultSsr: false`, per-route `ssr: false`, `ssr: 'data-only'` — emits a bootstrap-only document that never boots. `apps/web` therefore ships prerender + hydration (see `apps/web/src/start.ts` for the evidence): the build stays a static SPA for Tauri/static hosting, runtime navigation stays client-side, no domain server functions, and the per-route SSR hook remains for the share/login routes. Revisit `defaultSsr: false` when upstream fixes shell boot.* |
    | Routing | TanStack Router (via Start; file routes, typed search params for view/filter state, route loaders preload collections) |
    | Forms | TanStack Form (Effect `Schema` via Standard Schema for validation) |
-   | Tables / lists | TanStack Table (list and backlog views, sessions table), TanStack Virtual (every long list, board columns, timeline rows) |
+   | Tables / lists | TanStack Table (list and backlog views, sessions table). *Implementation note (2027-01-01, NEVR-435): instead of TanStack Virtual, the board's lists draw 30 tickets and more as somebody scrolls (`useDrawn` in `BoardWorkspace.tsx`), because that is fast enough with 3,000 tickets and what was drawn stays in the page for the browser's own search, focus and scroll position.* |
    | Keyboard | TanStack Hotkeys (global shortcuts, Ctrl+E recent, Esc peek, command palette) |
    | Rate control | TanStack Pacer (search-as-you-type, drag autosave, resize persistence) |
    | Local UI state | TanStack Store (tabs, panel sizes, peek state); no zustand |
@@ -197,7 +197,7 @@ freeze. The operator wants Stellarc, not a port. Kaneo compatibility only means
 
    | Need | Choice | Why not TanStack |
    |---|---|---|
-   | Drag and drop | `@dnd-kit` | TanStack has no DnD library |
+   | Drag and drop | The browser's own drag events, and Shift with an arrow key | TanStack has no DnD library, and `@dnd-kit`, planned at first, is not needed: a card only moves within and between columns, which a few lines do |
    | Command palette | `cmdk` (via shadcn `command`) | no TanStack equivalent; filtering uses match-sorter-utils |
    | Range sliders | Base UI Slider | TanStack Ranger is 0.0.x and unmaintained since 2025-12 |
    | Persistence of small UI prefs | TanStack Store + `localStorage` subscriber | `@tanstack/react-persister` is 0.1.x, untouched since 2025-07 |

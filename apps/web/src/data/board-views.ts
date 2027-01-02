@@ -23,6 +23,11 @@ const all: BoardView[] = [
 	},
 ];
 
+/** How the tickets of a saved view are shown. A later version may have saved a
+ * way that is not known here. */
+export const shapeOf = (kind: string) =>
+	all.find((view) => view.id === kind && !view.custom) ?? all[0];
+
 /** The server can't assign a ticket to an agent yet. */
 export const BOARD_VIEWS = SAMPLE
 	? all

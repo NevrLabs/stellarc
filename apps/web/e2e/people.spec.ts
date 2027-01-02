@@ -62,6 +62,21 @@ const picker = async (page: Page) => {
 	return page.getByRole("dialog", { name: "Assignee" });
 };
 
+const CROWD = "/resources?org=acme&item=many-board";
+/** A board that shows this many people at once. A long column draws only its
+ * first cards, so they are in many columns. */
+const crowd = (size: number) => {
+	const steps = Array.from({ length: 10 }, (_, n) => `Step ${n}`);
+	const id = api.board("acme", "Crowd", "MANY", steps);
+	for (let n = 0; n < size; n++) {
+		api.people.acme.push(someone(`p${n}`, `Person ${n}`));
+		api.ticket("acme", { id, prefix: "MANY" }, `many-status-${n % 10}`, {
+			title: `Part ${n}`,
+			assigneeId: `p${n}`,
+		});
+	}
+};
+
 test("a page asks once for all it shows, and everybody has a name everywhere", async ({
 	page,
 }) => {
@@ -161,16 +176,7 @@ for (const [what, status] of [
 test("more than 100 people are asked for one hundred after the other", async ({
 	page,
 }) => {
-	const [board] = api.orgs.acme.boards as unknown as [
-		{ id: string; prefix: string },
-	];
-	for (let n = 0; n < 250; n++) {
-		api.people.acme.push(someone(`p${n}`, `Person ${n}`));
-		api.ticket("acme", board, "rock-status-1", {
-			title: `Part ${n}`,
-			assigneeId: `p${n}`,
-		});
-	}
+	crowd(250);
 	let [now, most] = [0, 0];
 	api.beforeNames = async () => {
 		most = Math.max(most, ++now);
@@ -178,8 +184,8 @@ test("more than 100 people are asked for one hundred after the other", async ({
 		now--;
 		return undefined;
 	};
-	await open(page);
-	await expect(face(page, "ROCK-253")).toHaveAttribute("title", "Person 249");
+	await open(page, CROWD);
+	await expect(face(page, "MANY-250")).toHaveAttribute("title", "Person 249");
 	expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 100, 50]);
 	expect(new Set(api.named.flatMap(({ ids }) => ids)).size).toBe(250);
 	expect(most).toBe(1);
@@ -204,22 +210,13 @@ for (const status of [400, 403])
 	test(`a hundred people refused with a ${status} are asked for once, and the next hundred get their names`, async ({
 		page,
 	}) => {
-		const [board] = api.orgs.acme.boards as unknown as [
-			{ id: string; prefix: string },
-		];
-		for (let n = 0; n < 150; n++) {
-			api.people.acme.push(someone(`p${n}`, `Person ${n}`));
-			api.ticket("acme", board, "rock-status-1", {
-				title: `Part ${n}`,
-				assigneeId: `p${n}`,
-			});
-		}
+		crowd(150);
 		api.beforeNames = ({ ids }) => (ids?.includes("p0") ? status : undefined);
-		await open(page);
-		await expect(face(page, "ROCK-153")).toHaveAttribute("title", "Person 149");
+		await open(page, CROWD);
+		await expect(face(page, "MANY-150")).toHaveAttribute("title", "Person 149");
 		// They are there, and nobody said otherwise.
-		await expect(face(page, "ROCK-4")).toBeVisible();
-		await expect(face(page, "ROCK-4")).not.toHaveAttribute("title");
+		await expect(face(page, "MANY-1")).toBeVisible();
+		await expect(face(page, "MANY-1")).not.toHaveAttribute("title");
 		// A second try would be within 2.5 seconds.
 		await page.waitForTimeout(3000);
 		expect(api.named.map(({ ids }) => ids?.length)).toEqual([100, 50]);

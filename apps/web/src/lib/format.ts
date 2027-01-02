@@ -1,10 +1,11 @@
+/** One for all: making it takes longer than drawing a card. */
+const MONTH_DAY = new Intl.DateTimeFormat("en-US", {
+	month: "short",
+	day: "numeric",
+});
 /** "2026-11-04" → "Nov 4" (en-US, matching the mockup). */
-export function fmtDate(iso: string): string {
-	return new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", {
-		month: "short",
-		day: "numeric",
-	});
-}
+export const fmtDate = (iso: string) =>
+	MONTH_DAY.format(new Date(`${iso}T00:00:00`));
 
 /** "3h": how long ago, in the largest unit that fits. */
 export function ago(date: Date): string {

@@ -29,6 +29,7 @@
 	],
 	"exclude": [
 		"tests/bun/web-apps.test.ts",
+		"tests/bun/web-board-filter.test.ts",
 		"tests/bun/web-session-lifecycle.test.ts",
 		"apps/stellarc-ui/**",
 		"apps/web/**",
