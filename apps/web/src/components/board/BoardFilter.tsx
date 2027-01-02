@@ -451,7 +451,7 @@ export function FilterRow({
 				</Button>
 			)}
 			{saved && changed && (
-				<>
+				<span className="unsaved">
 					<span className="faint">Not saved</span>
 					<Button
 						variant="ghost"
@@ -471,7 +471,7 @@ export function FilterRow({
 					>
 						{locked ? "Saving" : "Save to view"}
 					</Button>
-				</>
+				</span>
 			)}
 		</section>
 	);
