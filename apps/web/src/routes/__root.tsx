@@ -2,10 +2,15 @@ import {
 	createRootRoute,
 	HeadContent,
 	Outlet,
+	ScriptOnce,
 	Scripts,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
+import {
+	LostScript,
+	WITHOUT_FIRST_SCRIPT,
+} from "@/components/shell/LostScript";
 import { installDevTimingHygiene } from "@/lib/dev-timing-hygiene";
 
 import "@/styles/app.css";
@@ -47,9 +52,13 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
 		<html lang="en" data-theme="dark">
 			<head>
 				<HeadContent />
+				<ScriptOnce>{WITHOUT_FIRST_SCRIPT}</ScriptOnce>
 			</head>
 			<body>
 				{children}
+				<main id="lost" className="flex h-dvh" hidden>
+					<LostScript />
+				</main>
 				<Scripts />
 			</body>
 		</html>

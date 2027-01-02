@@ -80,13 +80,11 @@ export function openPeople(author: Author, sample: boolean) {
 				() =>
 					ask(author, (c) => c.principals.list({ params, payload: { ids } })),
 			);
-			// Refused, they stay as they were known, if they were. Like after an
-			// answer, it is a while until they are asked for again.
-			const found =
-				answer === null
-					? ids.flatMap((id) => known.state.get(id) ?? [])
-					: answer?.principals;
-			if (found) learn(ids, found);
+			if (answer) learn(ids, answer.principals);
+			// Refused, they stay as they were, known or not. Like after an answer, it
+			// is a while until they are asked for again, and the next ones get a turn.
+			else if (answer === null)
+				for (const id of ids) answered.set(id, Date.now());
 		}
 		asking = false;
 	};
