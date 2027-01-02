@@ -13,6 +13,7 @@ import { appendEvents, runTxn } from "../../../packages/agents/src/store";
 import {
 	BadRequest,
 	type Board,
+	Changed,
 	type Comment,
 	Conflict,
 	Forbidden,
@@ -29,6 +30,7 @@ import {
 	TooLarge,
 	TrackerAccess,
 	TrackerApi,
+	type View,
 } from "../../../packages/contracts/src/tracker";
 import { parseActorRef } from "../../../packages/core-auth/src/identity";
 import type { Authorize, Principals } from "../../../packages/domain/src/authz";
@@ -214,7 +216,7 @@ type Row = Record<string, string | null>;
  * there asks for the org again: an import may move the id to another meanwhile. */
 const find = async (
 	db: Db,
-	table: "board" | "status" | "ticket" | "label" | "comment",
+	table: "board" | "status" | "ticket" | "label" | "comment" | "board_view",
 	org: string,
 	id: string,
 ): Promise<Row> => {
@@ -254,6 +256,11 @@ const comments = (db: Db, where: Fragment, limit = 1) => db<
 	SELECT id, ticket_id AS "ticketId", body, created_by AS "createdBy",
 		created_at AS "createdAt", updated_at AS "updatedAt"
 	FROM comment WHERE ${where} ORDER BY id LIMIT ${limit}`;
+const views = (db: Db, where: Fragment) => db<(typeof View.Type)[]>`
+	SELECT id, board_id AS "boardId", name, kind, filters, display,
+		created_by AS "createdBy", created_at AS "createdAt",
+		updated_at AS "updatedAt"
+	FROM board_view WHERE ${where} ORDER BY created_at, id`;
 
 /** Up to a page of rows, from one more than that. */
 const paged = <A extends { readonly id: string }>(rows: readonly A[]) => ({
@@ -274,8 +281,20 @@ const update = async (
 	if (Object.keys(given).length)
 		await db`UPDATE ${db(table)} SET ${db(given as Row)} WHERE id = ${id}`;
 };
-const touch = (db: Db, table: "board" | "ticket" | "comment", id: string) =>
-	db`UPDATE ${db(table)} SET updated_at = now() WHERE id = ${id}`;
+/** After every change. `updated_at` is the version, too: never the same twice,
+ * even in one millisecond, which is all that a client gets to see. */
+const touch = (
+	db: Db,
+	table: "board" | "ticket" | "comment" | "board_view",
+	id: string,
+) =>
+	db`UPDATE ${db(table)} SET updated_at =
+		greatest(now(), updated_at + interval '1 millisecond') WHERE id = ${id}`;
+/** Refuses a change that was made from another version than the row's. */
+const expect = ({ updated_at: at }: Row, version?: Date) => {
+	if (version && version.getTime() !== new Date(at ?? 0).getTime())
+		throw new Changed({ message: "It was changed meanwhile" });
+};
 
 /** Puts `id` at an index among its siblings, which come in their order.
  * ponytail: numbers the whole list again, so a move costs what its column
@@ -412,10 +431,16 @@ export const trackerRoutes = (
 		const [row] = await comments(db, db`id = ${id}`);
 		return { comment: row };
 	};
+	const view = async (db: Db, id: string) => {
+		const [row] = await views(db, db`id = ${id}`);
+		return { view: row };
+	};
 	/** A comment, for the one who wrote it. */
 	const own = async (tx: Db, org: string, id: string, person: string) => {
-		const { created_by: author } = await find(tx, "comment", org, id);
-		if (author !== person) throw new Forbidden({ message: "Access denied" });
+		const row = await find(tx, "comment", org, id);
+		if (row.created_by !== person)
+			throw new Forbidden({ message: "Access denied" });
+		return row;
 	};
 
 	const Boards = HttpApiBuilder.group(TrackerApi, "boards", (handlers) =>
@@ -600,7 +625,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, ticket: id }, payload }) =>
 				change(org, "ticket-updated", async (tx) => {
-					await find(tx, "ticket", org, id);
+					expect(await find(tx, "ticket", org, id), payload.ifVersion);
 					const { ticket: before } = await ticket(tx, id);
 					const { startDate, dueDate } = { ...before, ...payload };
 					inOrder(startDate, dueDate);
@@ -737,7 +762,7 @@ export const trackerRoutes = (
 			)
 			.handle("update", ({ params: { org, comment: id }, payload }) =>
 				change(org, "comment-updated", async (tx, person) => {
-					await own(tx, org, id, person);
+					expect(await own(tx, org, id, person), payload.ifVersion);
 					await update(tx, "comment", id, { body: payload.body });
 					await touch(tx, "comment", id);
 					return comment(tx, id);
@@ -747,6 +772,47 @@ export const trackerRoutes = (
 				change(org, "comment-deleted", async (tx, person) => {
 					await own(tx, org, id, person);
 					await tx`DELETE FROM comment WHERE id = ${id}`;
+					return { id };
+				}),
+			),
+	);
+
+	const Views = HttpApiBuilder.group(TrackerApi, "views", (handlers) =>
+		handlers
+			.handle("list", ({ params: { org } }) =>
+				read(async () => ({
+					views: await views(sql, sql`org_id = ${org}`),
+				})),
+			)
+			.handle("create", ({ params: { org, board: of }, payload }) =>
+				change(org, "view-created", async (tx, person) => {
+					await find(tx, "board", org, of);
+					const id = crypto.randomUUID();
+					await tx`
+						INSERT INTO board_view(id, org_id, board_id, name, kind, filters, display, created_by)
+						VALUES (${id}, ${org}, ${of}, ${payload.name}, ${payload.kind},
+							${tx.json(payload.filters as never)}, ${tx.json(payload.display)}, ${person})`;
+					return view(tx, id);
+				}),
+			)
+			.handle("update", ({ params: { org, view: id }, payload }) =>
+				change(org, "view-updated", async (tx) => {
+					expect(await find(tx, "board_view", org, id), payload.ifVersion);
+					const { name, kind, filters, display } = payload;
+					await update(tx, "board_view", id, {
+						name,
+						kind,
+						filters: filters && tx.json(filters as never),
+						display: display && tx.json(display),
+					});
+					await touch(tx, "board_view", id);
+					return view(tx, id);
+				}),
+			)
+			.handle("delete", ({ params: { org, view: id } }) =>
+				change(org, "view-deleted", async (tx) => {
+					await find(tx, "board_view", org, id);
+					await tx`DELETE FROM board_view WHERE id = ${id}`;
 					return { id };
 				}),
 			),
@@ -783,6 +849,7 @@ export const trackerRoutes = (
 				Tickets,
 				Labels,
 				Comments,
+				Views,
 				Files,
 				People,
 			),

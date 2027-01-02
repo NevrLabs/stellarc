@@ -58,6 +58,20 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await page.reload();
 	await expect.poll(() => keys("To do")).toEqual(["MOON-3", "MOON-2"]);
 	expect(await keys("In progress")).toEqual(["MOON-1"]);
+
+	// Somebody else gets one, and has a name.
+	await page.locator('[data-key="MOON-2"]').click();
+	const ticket = page.getByTestId("ticket");
+	const assignee = ticket.getByRole("button", { name: "Assignee" });
+	await assignee.click();
+	await page.keyboard.type("zoe");
+	await expect(page.getByRole("option")).toHaveText([/Zoë Quinn/]);
+	const given = page.waitForResponse((r) => r.request().method() === "PATCH");
+	await page.keyboard.press("Enter");
+	expect((await given).status()).toBe(200);
+	await page.reload();
+	await expect(assignee).toContainText("Zoë Quinn");
+	await expect(ticket).toContainText("by Ann Archer");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
 });
 

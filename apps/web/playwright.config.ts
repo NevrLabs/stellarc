@@ -29,13 +29,13 @@ export default defineConfig({
 		{
 			// The design, on sample data.
 			name: "desktop",
-			testIgnore: ["boards.spec.ts", "real.spec.ts"],
+			testIgnore: ["boards.spec.ts", "people.spec.ts", "real.spec.ts"],
 			use: { viewport: { width: 1440, height: 900 } },
 		},
 		{
 			// The build that people get, with a stand-in for the API.
 			name: "boards",
-			testMatch: "boards.spec.ts",
+			testMatch: ["boards.spec.ts", "people.spec.ts"],
 			use: {
 				viewport: { width: 1440, height: 900 },
 				baseURL: "http://localhost:5182",

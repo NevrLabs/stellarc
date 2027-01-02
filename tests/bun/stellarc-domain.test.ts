@@ -314,6 +314,7 @@ test("migrates a disposable PostgreSQL from zero", async () => {
 		"0016_task_messages",
 		"0017_finished_statuses",
 		"0018_files",
+		"0019_board_views",
 	]);
 	for (const v of versions) expect(v.checksum).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -603,4 +604,28 @@ test("a file has between one byte and 10 MB, and goes away with its ticket", asy
 	await insert("file", { ...file, id: "file_f", ticket_id: "ticket_f" });
 	await sql`DELETE FROM ticket WHERE id = 'ticket_f'`;
 	expect(await sql`SELECT id FROM file WHERE id = 'file_f'`).toHaveLength(0);
+}, 30000);
+
+test("a saved view is of a board in its own org, one of a name there, and goes away with it", async () => {
+	await ensureTicketFixture();
+	const view = {
+		id: "view_1",
+		org_id: ORG,
+		board_id: board.id,
+		name: "Mine",
+		kind: "list",
+		created_by: P1,
+	};
+	await expect(
+		insert("board_view", { ...view, org_id: "org_other" }),
+	).rejects.toThrow(/foreign key/);
+	const [made] = await insert("board_view", view);
+	expect(made).toMatchObject({ filters: [], display: {} });
+	await expect(insert("board_view", { ...view, id: "view_2" })).rejects.toThrow(
+		/board_view_board_id_name_key/,
+	);
+	await insert("board", { ...board, id: "board_v", name: "With a view" });
+	await insert("board_view", { ...view, id: "view_3", board_id: "board_v" });
+	await sql`DELETE FROM board WHERE id = 'board_v'`;
+	expect(await sql`SELECT id FROM board_view`).toHaveLength(1);
 }, 30000);

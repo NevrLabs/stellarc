@@ -5,7 +5,6 @@ import {
 	useLabels,
 	useObjects,
 	useOwners,
-	usePerson,
 	useRuns,
 	useSections,
 	useSessions,
@@ -31,6 +30,8 @@ interface Fact {
 	value: string;
 	/** Id of the entity the value names. */
 	ref?: string;
+	/** Somebody's id, to show their name instead of the value. */
+	who?: string;
 }
 
 export interface Entity {
@@ -78,9 +79,16 @@ const refsIn = (text = "") =>
 
 /** Keeps facts that have a value. */
 const facts = (
-	...rows: [label: string, value: string | undefined, ref?: string][]
+	...rows: [
+		label: string,
+		value: string | undefined,
+		ref?: string,
+		who?: string,
+	][]
 ): Fact[] =>
-	rows.flatMap(([label, value, ref]) => (value ? [{ label, value, ref }] : []));
+	rows.flatMap(([label, value, ref, who]) =>
+		value ? [{ label, value, ref, who }] : [],
+	);
 
 const EntitiesContext = createContext({
 	entities: new Map<string, Entity>(),
@@ -98,7 +106,6 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 	const sessions = useSessions();
 	const statuses = useStatuses();
 	const labels = useLabels();
-	const person = usePerson();
 	const sections = useSections();
 	const apps = useApps();
 	const workflows = useWorkflows();
@@ -180,8 +187,9 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 					["Priority", PRIORITY_LABELS[t.pri]],
 					[
 						"Assignee",
-						by ?? (t.who ? person(t.who).name : "Nobody"),
+						by ?? t.who ?? "Nobody",
 						agent?.id,
+						by ? undefined : (t.who ?? undefined),
 					],
 					...t.labels.map((id): [string, string | undefined] => [
 						"Label",
@@ -287,7 +295,6 @@ export function EntitiesProvider({ children }: { children: ReactNode }) {
 		sessions,
 		statuses,
 		labels,
-		person,
 		sections,
 		apps,
 		workflows,

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { TicketBody } from "@/components/board/TicketBody";
 import { AttachmentView } from "@/components/objects/AttachmentView";
+import { PersonName } from "@/components/objects/Person";
 import { CopyButton } from "@/components/shell/CopyButton";
 import { parseUrl, urlOf, useGo, useOpen } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
@@ -126,7 +127,7 @@ export function HoverPreview({
 							{entity.facts.slice(0, 3).map((f) => (
 								<div key={f.label + f.value}>
 									<dt>{f.label}</dt>
-									<dd>{f.value}</dd>
+									<dd>{f.who ? <PersonName id={f.who} /> : f.value}</dd>
 								</div>
 							))}
 						</dl>
@@ -182,7 +183,15 @@ export function Facts({ facts }: { facts: Entity["facts"] }) {
 			{facts.map((f) => (
 				<div key={f.label + f.value}>
 					<dt>{f.label}</dt>
-					<dd>{f.ref ? <RefLink id={f.ref} text={f.value} /> : f.value}</dd>
+					<dd>
+						{f.ref ? (
+							<RefLink id={f.ref} text={f.value} />
+						) : f.who ? (
+							<PersonName id={f.who} />
+						) : (
+							f.value
+						)}
+					</dd>
 				</div>
 			))}
 		</dl>

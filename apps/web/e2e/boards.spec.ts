@@ -354,7 +354,7 @@ test("HTML that others wrote stays text", async ({ page }) => {
 	await expect(card(page, "ROCK-5")).toContainText(evil);
 	await card(page, "ROCK-5").click();
 	await expect(page.getByTestId("comment")).toContainText(`</iframe>${evil}`);
-	await expect(page.getByTestId("comment")).toContainText("Someone else");
+	await expect(page.getByTestId("comment")).toContainText("Deleted user");
 	await expect(page.locator("#app :is(img, iframe, script)")).toHaveCount(0);
 	await expect(page.locator('a[href^="javascript" i]')).toHaveCount(0);
 	expect(await page.evaluate(() => Reflect.get(window, "hit"))).toBeUndefined();
@@ -788,6 +788,33 @@ test("a finished status looks finished, whatever it is called", async ({
 	await expect(look("In review")).toHaveClass("sti sti-done");
 	await expect(look("Done")).toHaveClass("sti sti-done");
 	await expect(look("To do")).toHaveClass("sti sti-todo");
+});
+
+test("a canceled status has a gray cross, and no other finished one", async ({
+	page,
+}) => {
+	const names = ["Canceled", "CANCELLED", "Duplicate", "Not canceled", "Done"];
+	api.board("acme", "Ships", "SHIP", names);
+	for (const s of api.orgs.acme.statuses) s.finished = true;
+	api.board("acme", "Boats", "BOAT", ["Canceled"]);
+	const look = (name: string) => column(page, name).locator(".sti").first();
+	await open(page, "/resources?item=ship-board");
+	for (const name of names) {
+		const cross = /^cancel/i.test(name);
+		await expect(look(name)).toHaveClass(
+			cross ? "sti sti-canceled" : "sti sti-done",
+		);
+		// Told apart by shape too, and not by colour alone.
+		await expect(
+			look(name).locator(cross ? ".lucide-circle-x" : ".lucide-circle-check"),
+		).toBeVisible();
+	}
+	const color = (name: string) =>
+		look(name).evaluate((e) => getComputedStyle(e).color);
+	expect(await color("Canceled")).not.toBe(await color("Done"));
+	// It is not finished, so its name says nothing.
+	await open(page, "/resources?item=boat-board");
+	await expect(look("Canceled")).toHaveClass("sti sti-other");
 });
 
 test("a view with a name that every object has is an unknown view", async ({
@@ -1344,7 +1371,8 @@ test("a ticket is made, changed and deleted", async ({ page }) => {
 		await page.getByRole("menuitem", { name: value, exact: true }).click();
 	};
 	await pick("Priority", "High");
-	await pick("Assignee", "Me");
+	await ticket.getByRole("button", { name: "Assignee" }).click();
+	await page.getByRole("option", { name: "Me" }).click();
 	await pick("Status", "In review");
 	await pick("Labels", "New label");
 	const label = page.getByRole("dialog", { name: "New label" });

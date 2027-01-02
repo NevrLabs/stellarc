@@ -1,6 +1,6 @@
 import { useState } from "react";
+import { AssigneePick } from "@/components/board/AssigneePick";
 import {
-	AssigneePick,
 	DateInput,
 	FormDialog,
 	LabelsPick,
