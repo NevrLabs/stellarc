@@ -360,7 +360,8 @@ flowchart LR
   through the system browser. **Blocks sign-in in those apps.**
 - **Several servers.** In a browser each server is its own address with its own
   cookie, so choosing another server opens that address. **Blocks nothing.**
-- **Where the server runs**, and what serves the web app beside it. Redirects must
+- **Where the server runs.** The server itself serves the web app beside its API
+  ([deploy/TRACKER.md](../../deploy/TRACKER.md)); the host is not chosen. Redirects must
   be HTTPS, local development included. **Blocks deployment, not building.**
 - **Before Stellarc Auth is deployed:** nothing here any more. Expired sessions are deleted a
   day after their end, and the used token ids with them
