@@ -4,6 +4,8 @@ import { defineConfig } from "@playwright/test";
 // real.spec.ts needs PostgreSQL's programs. CI has them, and must not skip it.
 const pg = process.env.PG_BIN ?? "/usr/lib/postgresql/15/bin";
 const real = Boolean(process.env.CI) || existsSync(`${pg}/initdb`);
+/** What runs on the build that people get. The rest is about the sample data. */
+const BOARDS = ["boards.spec.ts", "people.spec.ts", "views.spec.ts"];
 
 export default defineConfig({
 	testDir: "./e2e",
@@ -29,13 +31,13 @@ export default defineConfig({
 		{
 			// The design, on sample data.
 			name: "desktop",
-			testIgnore: ["boards.spec.ts", "people.spec.ts", "real.spec.ts"],
+			testIgnore: [...BOARDS, "real.spec.ts"],
 			use: { viewport: { width: 1440, height: 900 } },
 		},
 		{
 			// The build that people get, with a stand-in for the API.
 			name: "boards",
-			testMatch: ["boards.spec.ts", "people.spec.ts"],
+			testMatch: BOARDS,
 			use: {
 				viewport: { width: 1440, height: 900 },
 				baseURL: "http://localhost:5182",

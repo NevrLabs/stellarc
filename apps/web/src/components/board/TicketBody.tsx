@@ -45,7 +45,7 @@ const when = (date: Date) => {
 };
 
 /** Asks before something is gone for good. */
-function Confirm({
+export function Confirm({
 	title,
 	children,
 	onYes,

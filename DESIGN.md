@@ -456,8 +456,17 @@ drafts and scroll position (`useKept` in `apps/web/src/state/tabs.ts`), and a
 preview opens and closes in its own tab. Tabs that don't fit move whole
 into the "more" menu, never cut mid-word.
 
+**Board page** (ADR 0023). Inside `data-look="kaneo"` the Kaneo fork's tokens
+and Inter replace the shell defaults. A 44px header holds the board picker,
+view tabs and Create ticket. Below it, a toolbar at least 40px high holds
+Filter, Views, Sort and Display. Saved views live in Views, not in the tab strip.
+Columns are 272px wide (300px below 640px), 12px apart, with 36px headers.
+Cards are 8px apart, with 12px padding and 10px corners. Priority, id and
+assignee come first, then the title (13px/18px), then labels and due date.
+Other board views keep their layouts. See `apps/web/NOTICE` for provenance.
+
 Window bar height is 42px (`--hdr`), list
-rows 30px (`--row`, 28px in the sidebar), board columns `minmax(264px, 1fr)`. Corner radii: 6px
+rows 30px (`--row`, 28px in the sidebar). Corner radii: 6px
 small (chips, kbd, inner controls), 8px default (buttons, cards, inputs), 12px
 large (columns, panels), 999px pills. Density lives in these four constants;
 never re-space a view by hand.

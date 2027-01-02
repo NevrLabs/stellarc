@@ -245,6 +245,20 @@ export function useLabels() {
 	return useAllowed(tracker, rows);
 }
 
+/** The saved views of every board, the oldest first. */
+export function useSavedViews() {
+	const tracker = useTracker();
+	const { views } = tracker;
+	const rows = useLiveQuery({
+		query: (q) =>
+			q
+				.from({ view: views })
+				.orderBy(({ view }) => view.at, "asc")
+				.orderBy(({ view }) => view.id, "asc"),
+	}).data;
+	return useAllowed(tracker, rows) ?? NONE;
+}
+
 /** The comments of an open ticket, oldest first. */
 export function useComments(comments: ReturnType<Tracker["comments"]>) {
 	const { all } = comments;

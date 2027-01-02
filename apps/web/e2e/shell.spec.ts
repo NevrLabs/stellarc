@@ -157,6 +157,8 @@ test("board views all render from fixtures", async ({ page }) => {
 		"agentwork",
 		"mine",
 	]) {
+		if (view === "agentwork" || view === "mine")
+			await page.getByRole("button", { name: /^Views/ }).click();
 		await page.getByTestId(`bview-${view}`).click();
 		await expect(page).toHaveURL(new RegExp(`view=${view}`));
 		await expect(page.getByTestId(`${view}-body`)).toBeVisible();
@@ -234,7 +236,7 @@ test("hover shows a card, click opens a drawer you can link to", async ({
 	// No board view is cut off by the narrower page.
 	expect(
 		await page
-			.locator(".vtabs")
+			.locator("[data-testid=view-tabs-scroller]")
 			.evaluate((el) => el.scrollWidth - el.clientWidth),
 	).toBe(0);
 
@@ -601,7 +603,7 @@ test("narrow windows: nothing is cut off or hidden under the drawer", async ({
 	await page.goto("/resources?item=board-eng&peek=NEVR-229");
 	await hydrated(page);
 	const cutOff = await page
-		.locator(".viewbar, .vtabs")
+		.locator("[data-testid=board-header], [data-testid=view-tabs-scroller]")
 		.evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
 	expect(cutOff).toEqual([0, 0]);
 	await page.goto("/?item=s-229&peek=NEVR-229");
@@ -1020,7 +1022,7 @@ test("the rail and sidebar are resized by dragging, keys or a double-click", asy
 		const work = page.locator(".work");
 		await expect(work).toBeVisible({ visible: beside });
 		const cut = await page
-			.locator(".vtabs, .toolbar")
+			.locator("[data-testid=view-tabs-scroller], .toolbar")
 			.evaluateAll((els) =>
 				els
 					.filter((el) => el.scrollWidth > el.clientWidth)

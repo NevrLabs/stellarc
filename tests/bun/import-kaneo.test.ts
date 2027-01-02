@@ -895,6 +895,30 @@ test("an org that people work in is refused, and what they did stays", async () 
 	}
 }, 60_000);
 
+test("an org whose only work is a saved view is refused, and the view stays", async () => {
+	const { target, run } = await databases();
+	await run();
+	const { ask, web } = api(target);
+	try {
+		await ask((client) =>
+			client.views.create({
+				params: { org: "org-a", board: "a1" },
+				payload: { name: "Mine", kind: "list", filters: [], display: {} },
+			}),
+		);
+		const report = await run();
+		expect(report.orgs.map(({ error }) => error)).toEqual([
+			expect.stringMatching(/^people work in it since /),
+			undefined,
+		]);
+		expect(await target`SELECT name FROM board_view`).toEqual([
+			{ name: "Mine" },
+		] as never);
+	} finally {
+		await web.dispose();
+	}
+}, 60_000);
+
 test("what an import did not bring is never replaced", async () => {
 	const swapped = {
 		...MAP,

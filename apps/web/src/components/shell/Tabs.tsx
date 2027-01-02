@@ -5,9 +5,9 @@ import { parseUrl, useTabActions } from "@/components/shell/nav";
 import { Tip } from "@/components/shell/Tip";
 import { Ico } from "@/components/ui/icon";
 import { Menu, MenuItem } from "@/components/ui/menu";
-import { BOARD_VIEWS } from "@/data/board-views";
+import { BOARD_VIEWS, shapeOf } from "@/data/board-views";
 import { useEntities } from "@/data/entities";
-import { useOrgs, useSidebarItem } from "@/data/queries";
+import { useOrgs, useSavedViews, useSidebarItem } from "@/data/queries";
 import { orgStore } from "@/state/org";
 import { tabsStore } from "@/state/tabs";
 
@@ -17,6 +17,7 @@ function useTabMeta() {
 	const itemAt = useSidebarItem();
 	const orgs = useOrgs();
 	const here = useStore(orgStore);
+	const saved = useSavedViews();
 	return (url: string) => {
 		const { view, item: id, bview, org = here } = parseUrl(url);
 		const app = appById(view);
@@ -30,8 +31,12 @@ function useTabMeta() {
 		}
 		const { label, icon } = entities.get(id) ?? itemAt(view, id) ?? {};
 		const title = label ?? app.label;
-		const boardView =
-			bview !== "board" ? BOARD_VIEWS.find((v) => v.id === bview) : undefined;
+		const own = saved.find((v) => v.id === bview && v.boardId === id);
+		const boardView = own
+			? { label: own.label, icon: shapeOf(own.kind).icon }
+			: bview !== "board"
+				? BOARD_VIEWS.find((v) => v.id === bview)
+				: undefined;
 		return boardView
 			? { title: `${title}, ${boardView.label}`, icon: boardView.icon }
 			: { title, icon: icon ?? app.icon };

@@ -186,16 +186,20 @@ export const FILTER_FIELDS = [
 	"due",
 ] as const;
 export const ORDERS = ["manual", "priority", "due", "newest"] as const;
+/** How many values one filter can have. */
+export const MAX_VALUES = 50;
+export const FilterValues = Schema.Array(filled(200)).pipe(
+	Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_VALUES)),
+);
 /** A ticket has to fit every filter, by any of its values. Clients do the
  * filtering, and know what the values mean: ids, or words like `@me`. Nobody checks
- * here that there is such a status or person, because there may be none tomorrow:
- * then the value fits no ticket. */
+ * here that there is such a status or person, because there may be none tomorrow.
+ * A status or label that is gone fits no ticket then; somebody who left fits the
+ * ones that are still theirs. */
 const Filters = Schema.Array(
 	Struct({
 		field: Schema.Literals(FILTER_FIELDS),
-		values: Schema.Array(filled(200)).pipe(
-			Schema.check(Schema.isMinLength(1), Schema.isMaxLength(50)),
-		),
+		values: FilterValues,
 	}),
 ).pipe(
 	Schema.check(

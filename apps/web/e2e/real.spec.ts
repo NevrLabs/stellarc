@@ -85,6 +85,98 @@ test("sign in, make a board and three tickets, drag one, and it stays", async ({
 	await expect(assignee).toContainText("Zoë Quinn");
 	await expect(ticket).toContainText("by Ann Archer");
 	await expect(page.getByTestId("notice")).toHaveCount(0);
+
+	// A view with a filter, kept by the server, renamed and deleted.
+	await page.keyboard.press("Escape");
+	await expect(ticket).toHaveCount(0);
+	await page.getByTestId("bview-list").click();
+	await page.getByRole("button", { name: "Filter", exact: true }).click();
+	await page.getByRole("option", { name: "To do" }).click();
+	await page.getByRole("option", { name: "Zoë Quinn" }).click();
+	await page.keyboard.press("Escape");
+	const rows = () =>
+		page
+			.locator(".lrow")
+			.evaluateAll((all) => all.map((row) => row.getAttribute("data-key")));
+	await expect.poll(rows).toEqual(["MOON-2"]);
+	const views = page.getByRole("button", { name: /^Views(:|$)/ });
+	await views.click();
+	await page.getByRole("menuitem", { name: "Save current view" }).click();
+	await page.getByRole("textbox", { name: "Name" }).fill("For Zoë");
+	await page.getByRole("button", { name: "Save view" }).click();
+	await expect(views).toHaveAccessibleName("Views: For Zoë");
+	await page.reload();
+	await expect(views).toHaveAccessibleName("Views: For Zoë");
+	await expect.poll(rows).toEqual(["MOON-2"]);
+	await page.getByRole("button", { name: "Clear Assignee" }).click();
+	await expect.poll(rows).toEqual(["MOON-3", "MOON-2"]);
+	await page.getByRole("button", { name: "Save to view" }).click();
+	const draft = page.getByText("Not saved", { exact: true });
+	await expect(draft).toHaveCount(0);
+
+	// Somebody else changes it, and this page hasn't heard of it.
+	const status = async (name: string) => {
+		await page.getByRole("button", { name: "Filter", exact: true }).click();
+		await page.getByRole("option", { name, exact: true }).click();
+		await page.keyboard.press("Escape");
+	};
+	await status("In progress");
+	const view = `/orgs/acme/v1/views/${new URL(page.url()).searchParams.get("view")}`;
+	const theirs = await page.evaluate(async (path) => {
+		const changed = await fetch(path, {
+			method: "PATCH",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ filters: [] }),
+		});
+		return [changed.status, (await changed.json()).view.filters];
+	}, view);
+	expect(theirs).toEqual([200, []]);
+	const filters = () =>
+		page.evaluate(async () => {
+			const { views } = await (await fetch("/orgs/acme/v1/views")).json();
+			return views[0].filters.length;
+		});
+	await page.getByRole("button", { name: "Save to view" }).click();
+	await expect(page.getByTestId("notice")).toContainText("changed meanwhile");
+	await expect(draft).toBeVisible();
+	expect(await filters()).toBe(0);
+	await page.getByRole("button", { name: "Save to view" }).click();
+	await expect(draft).toHaveCount(0);
+	expect(await filters()).toBe(1);
+	await expect.poll(rows).toHaveLength(3);
+	await status("In progress");
+	await page.getByRole("button", { name: "Save to view" }).click();
+	await expect(draft).toHaveCount(0);
+
+	const act = async (name: string) => {
+		await views.click();
+		await page.getByRole("menuitem", { name }).click();
+	};
+	await act("Rename");
+	await page.getByRole("textbox", { name: "Name" }).fill("To do next");
+	await page.getByRole("button", { name: "Rename", exact: true }).click();
+	const renamed = page.getByRole("button", { name: "Views: To do next" });
+	await expect(renamed).toBeVisible();
+	await page.reload();
+	await expect(renamed).toBeVisible();
+	await expect.poll(rows).toEqual(["MOON-3", "MOON-2"]);
+	await act("Delete");
+	await page.getByRole("button", { name: "Delete", exact: true }).click();
+	await expect(renamed).toHaveCount(0);
+	await views.click();
+	await expect(page.getByRole("menuitem", { name: "To do next" })).toHaveCount(
+		0,
+	);
+	await page.keyboard.press("Escape");
+	await page.reload();
+	await expect(page.getByTestId("bview-board")).toBeVisible();
+	await expect(renamed).toHaveCount(0);
+	await views.click();
+	await expect(page.getByRole("menuitem", { name: "To do next" })).toHaveCount(
+		0,
+	);
+	await page.keyboard.press("Escape");
+	await expect(page.getByTestId("notice")).toHaveCount(0);
 });
 
 test("a picture and a file of a ticket come from the real API, with the cookie", async ({

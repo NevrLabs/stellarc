@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "./kaneo-board.css";
 
 /*
  * Stellarc shell tokens — ported from docs/design/shell/shell.css.
@@ -99,9 +100,9 @@
 	--font-sans: "Geist Variable", system-ui, sans-serif;
 	--font-mono: "Geist Mono Variable", ui-monospace, monospace;
 
-	--radius-sm: 6px;
-	--radius-md: 8px;
-	--radius-lg: 12px;
+	--radius-sm: var(--corner-sm, 6px);
+	--radius-md: var(--corner-md, 8px);
+	--radius-lg: var(--corner-lg, 12px);
 
 	--spacing-row: 30px;
 	--spacing-hdr: 42px;
@@ -126,16 +127,16 @@
 	--color-popover-foreground: var(--fg);
 	--color-primary: var(--btn-pri);
 	--color-primary-foreground: var(--btn-pri-ink);
-	--color-secondary: var(--raised);
-	--color-secondary-foreground: var(--fg);
-	--color-muted: var(--hover);
+	--color-secondary: var(--secondary, var(--raised));
+	--color-secondary-foreground: var(--secondary-foreground, var(--fg));
+	--color-muted: var(--muted, var(--hover));
 	--color-muted-foreground: var(--dim);
 	--color-accent: var(--hover);
 	--color-accent-foreground: var(--fg);
 	--color-destructive: var(--err);
 	--color-border: var(--line);
 	--color-input: var(--line-strong);
-	--color-ring: var(--accent);
+	--color-ring: var(--ring, var(--accent));
 	--color-accent-wash: var(--accent-wash);
 	--color-accent-line: var(--accent-line);
 	--color-ok: var(--ok);
@@ -1814,11 +1815,8 @@
 		font-family: var(--font-mono);
 		font-size: 0.92em;
 	}
-	:is(.card, .lrow, .orow, .tl-name, .cal-ev)[aria-current] {
+	:is(.lrow, .orow, .tl-name, .cal-ev)[aria-current] {
 		background: var(--active);
-	}
-	.card[aria-current] {
-		border-color: var(--accent);
 	}
 	.facts {
 		display: grid;
@@ -2007,16 +2005,12 @@
 		min-width: 0;
 		min-height: 0;
 	}
-	.work.board-work {
-		grid-template-rows: 46px 44px minmax(0, 1fr);
-	}
-	.viewbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 0 12px;
-		border-bottom: 1px solid var(--line);
-		min-width: 0;
+	.undrawn {
+		flex: none;
+		height: var(--h);
+		padding-top: 6px;
+		overflow: hidden;
+		text-align: center;
 	}
 	.toolbar {
 		display: flex;
@@ -2105,108 +2099,6 @@
 	}
 	.seg .on {
 		background: var(--active);
-		color: var(--fg);
-	}
-
-	/* Board view tabs (Linear-style) */
-	.vtabs {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		min-width: 0;
-		overflow: hidden;
-	}
-	.vtab {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 28px;
-		padding: 0 9px;
-		border-radius: var(--radius-sm);
-		color: var(--dim);
-		white-space: nowrap;
-		flex: none;
-	}
-	.vtab > svg {
-		color: var(--faint);
-	}
-	.vtab:hover {
-		background: var(--hover);
-		color: var(--fg);
-	}
-	.vtab.on {
-		background: var(--active);
-		color: var(--fg);
-		box-shadow: inset 0 0 0 1px var(--line-strong);
-	}
-	.vtab.on > svg {
-		color: var(--fg);
-	}
-	.vtab.add {
-		color: var(--faint);
-	}
-	/* NEVR-505: the add-view button moved out of .vtabs (gap 2px) into the
-	 * .viewbar (gap 8px); keep the mockup's 2px separation. */
-	.viewbar > .vtab.add {
-		margin-left: -6px;
-	}
-	/* Short on room (the preview drawer is open): only the current view keeps
-	 * its visible name. The names stay readable to screen readers. */
-	.viewbar {
-		container-type: inline-size;
-	}
-	@container (max-width: 560px) {
-		.viewbar > .filterbar {
-			display: none;
-		}
-	}
-	@container (max-width: 860px) {
-		.vtab:not(.on) > span {
-			position: absolute;
-			width: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-		}
-	}
-	.vsep {
-		width: 1px;
-		height: 16px;
-		background: var(--line-strong);
-		margin: 0 6px;
-		flex: none;
-	}
-	.filterbar {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-		flex: none;
-	}
-	.fchip {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 26px;
-		padding: 0 3px 0 8px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line-strong);
-		background: var(--raised);
-		color: var(--fg);
-		font-size: 12.5px;
-	}
-	.fchip > svg {
-		color: var(--faint);
-	}
-	.fchip .x {
-		width: 20px;
-		height: 20px;
-		border-radius: 4px;
-		display: grid;
-		place-items: center;
-		color: var(--faint);
-	}
-	.fchip .x:hover {
-		background: var(--hover);
 		color: var(--fg);
 	}
 
@@ -2350,87 +2242,9 @@
 		color: var(--ok);
 	}
 
-	/* Board */
-	.board {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(264px, 1fr);
-		gap: 10px;
-		padding: 14px 16px 20px;
-		min-height: 100%;
-		align-items: stretch;
-	}
-	.board > section {
-		background: var(--col);
-		border-radius: var(--radius-lg);
-		padding: 2px 6px 8px;
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-	}
-	.col-h {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		height: 36px;
-		padding: 0 4px 0 6px;
-		font-weight: 500;
-	}
-	.col-h .n {
-		color: var(--faint);
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		font-weight: 400;
-	}
-	.col-h .ib {
-		margin-left: auto;
-	}
 	.card {
 		position: relative;
-		overflow: hidden;
-		background: var(--card);
-		border: 1px solid var(--card-line);
-		border-radius: var(--radius-md);
-		padding: 10px 12px;
-		margin-top: 6px;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		box-shadow: var(--card-shadow);
-	}
-	.card:hover {
-		border-color: var(--line-strong);
-	}
-	.card .c1 {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		height: 20px;
-	}
-	.card .ti {
-		line-height: 1.4;
-	}
-	.card .f {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-height: 22px;
-	}
-	.card .f .live,
-	.card .f .due {
-		margin-left: auto;
-	}
-	.card.is-live {
-		border-color: var(--accent-line);
-	}
-	.empty-col {
-		margin: 6px 4px;
-		padding: 14px 12px;
-		border: 1px dashed var(--line-strong);
-		border-radius: var(--radius-md);
-		color: var(--faint);
-		font-size: 12.5px;
-		line-height: 1.45;
+		display: block;
 	}
 
 	/* List + Backlog */
@@ -2450,7 +2264,19 @@
 		border-bottom: 1px solid var(--line);
 		font-weight: 500;
 	}
-	.lgroup-h > svg:first-child {
+	.fold {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		text-align: left;
+	}
+	.fold:focus-visible {
+		outline-offset: -2px;
+	}
+	:is(.lgroup-h, .fold) > svg:first-child {
 		color: var(--faint);
 	}
 	.lgroup-h .n {
@@ -2988,22 +2814,15 @@
 	.sti[style*="--c"] {
 		color: var(--c);
 	}
-	/* Five statuses, which a new board has, fit beside the sidebar at 1440px. */
-	.board:has(> section:nth-of-type(5)) {
-		grid-auto-columns: minmax(204px, 1fr);
-	}
 	.dropline {
 		height: 2px;
 		flex: none;
-		margin: 6px 2px 0;
+		margin: -5px 2px;
 		border-radius: 1px;
 		background: var(--accent);
 	}
-	.dropline + .card {
-		margin-top: 4px;
-	}
 	/* Names other people chose: any length, one line. */
-	:is(.col-h, .lgroup-h, .pick) .t,
+	:is(.lgroup-h, .pick) .t,
 	.tags .chip,
 	.lrow .k {
 		min-width: 0;
@@ -3024,7 +2843,7 @@
 		max-width: 140px;
 		line-height: 18px;
 	}
-	:is(.card .ti, .entity h1, .hcard > b, .hcard p, .body-text, .notice) {
+	:is(.entity h1, .hcard > b, .hcard p, .body-text, .notice) {
 		overflow-wrap: anywhere;
 	}
 	.entity .body-text {

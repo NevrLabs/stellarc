@@ -7,13 +7,15 @@ import {
 	PriorityPick,
 	StatusPick,
 } from "@/components/board/TicketPicks";
-import { useGo } from "@/components/shell/nav";
+import { useGo, useOpen } from "@/components/shell/nav";
 import { Ico } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { Menu, MenuItem } from "@/components/ui/menu";
+import { CrumbButton, HeaderButton } from "@/components/ui/kaneo/toolbar";
+import { Menu, MenuGroup, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Textarea } from "@/components/ui/textarea";
 import { Clash, type TicketFields, useTracker } from "@/data/boards";
 import { useObjects, useStatuses } from "@/data/queries";
+import { SAMPLE } from "@/lib/sample";
 
 /** What a board's tickets are called after: "Mobile app" is MOBI. */
 const prefixOf = (name: string) =>
@@ -76,6 +78,42 @@ export function NewBoard({ onClose }: { onClose: () => void }) {
 	);
 }
 
+/** The board's name, which opens the others. */
+export function BoardPick({ id, name }: { id: string; name: string }) {
+	const open = useOpen();
+	const boards = useObjects()?.filter(
+		(o) => o.type === "boards" && !o.archived,
+	);
+	const [adding, setAdding] = useState(false);
+	return (
+		<>
+			<Menu button={<CrumbButton name={name} />}>
+				<MenuGroup label="Boards">
+					{boards?.map((b) => (
+						<MenuItem
+							key={b.id}
+							selected={b.id === id}
+							link={open({ view: "resources", item: b.id })}
+						>
+							<span className="max-w-60 truncate">{b.label}</span>
+						</MenuItem>
+					))}
+				</MenuGroup>
+				{!SAMPLE && (
+					<>
+						<MenuSeparator />
+						<MenuItem onClick={() => setAdding(true)}>
+							<Ico n="plus" sm />
+							Add board
+						</MenuItem>
+					</>
+				)}
+			</Menu>
+			{adding && <NewBoard onClose={() => setAdding(false)} />}
+		</>
+	);
+}
+
 /** Rename and archive, beside a board's name. */
 export function BoardMenu({
 	id,
@@ -91,9 +129,12 @@ export function BoardMenu({
 	return (
 		<>
 			<Menu
-				variant="icon"
-				label="Board actions"
-				trigger={<Ico n="more-horizontal" sm />}
+				align="end"
+				button={
+					<HeaderButton aria-label="Board actions" title="Board actions">
+						<Ico n="more-horizontal" sm />
+					</HeaderButton>
+				}
 			>
 				<MenuItem onClick={() => setFrom(board?.label)}>
 					<Ico n="square-pen" sm />

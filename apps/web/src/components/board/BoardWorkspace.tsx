@@ -1,21 +1,64 @@
+import { useStore } from "@tanstack/react-store";
+import {
+	CalendarDays,
+	CalendarRange,
+	type LucideIcon,
+	Plus,
+	Rows3,
+	SquareKanban,
+	SquircleDashed,
+} from "lucide-react";
 import {
 	type ComponentProps,
 	type DragEvent,
 	Fragment,
+	type ReactNode,
+	useEffect,
 	useRef,
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { BoardMenu, NewTicket } from "@/components/board/BoardForms";
-import { OwnerChip } from "@/components/objects/ObjectList";
+import {
+	ActiveFilters,
+	DisplayPick,
+	differs,
+	FilterPick,
+	NewView,
+	SortPick,
+	useSetShows,
+	ViewsPick,
+} from "@/components/board/BoardFilter";
+import { BoardMenu, BoardPick, NewTicket } from "@/components/board/BoardForms";
 import { Avatar } from "@/components/objects/Person";
-import { HoverPreview, usePeek } from "@/components/objects/Preview";
+import {
+	HoverPreview,
+	usePeek,
+	usePeeking,
+} from "@/components/objects/Preview";
 import { Message } from "@/components/shell/Gate";
-import { useOpen } from "@/components/shell/nav";
+import { useOpen, useTabId } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Ico } from "@/components/ui/icon";
-import { BOARD_VIEWS } from "@/data/board-views";
-import { useTracker } from "@/data/boards";
+import { Column, Columns, EmptyColumn } from "@/components/ui/kaneo/column";
+import { ColumnIcon, PriorityIcon } from "@/components/ui/kaneo/icons";
+import {
+	avatarClass,
+	CARD_FRAME,
+	TaskCard,
+	TaskCardLabels,
+	TaskDueDateBadge,
+	Unassigned,
+} from "@/components/ui/kaneo/task-card";
+import {
+	BoardHeader,
+	BoardToolbar,
+	CrumbLink,
+	ToolbarButton,
+	ViewTab,
+	ViewTabs,
+} from "@/components/ui/kaneo/toolbar";
+import { BOARD_VIEWS, shapeOf } from "@/data/board-views";
+import { type Shows, useTracker } from "@/data/boards";
 import { useEntities, useTicketNames } from "@/data/entities";
 import {
 	useBoardStatuses,
@@ -23,8 +66,17 @@ import {
 	useMe,
 	useObjects,
 	useOwners,
+	useSavedViews,
 } from "@/data/queries";
 import type { BoardViewId, Priority, Status, Ticket } from "@/fixtures/data";
+import {
+	byDue,
+	type Display,
+	type Filters,
+	fits,
+	ME,
+	sorting,
+} from "@/lib/board-filter";
 import { fmtDate, isoOf } from "@/lib/format";
 import {
 	CANCELED,
@@ -34,6 +86,7 @@ import {
 	STATUS_LOOKS,
 } from "@/lib/icons";
 import { SAMPLE } from "@/lib/sample";
+import { useKept } from "@/state/tabs";
 
 /* ---------------- shared ticket atoms (mockup class-for-class) ---------------- */
 
@@ -66,14 +119,24 @@ function Who({ t }: { t: Ticket }) {
 	return <Avatar id={t.who} />;
 }
 
+/** How a status is drawn: its icon, and its name for the rest of the look. */
+function lookOf(status?: Status) {
+	const name = status?.finished ? "done" : status?.label.toLowerCase();
+	return status?.finished && CANCELED.test(status.label)
+		? CANCELED_LOOK
+		: (STATUS_LOOKS.get(name ?? "") ?? ["circle-dot", "other"]);
+}
+
+/** A status by its id, as the board page draws it. */
+export function BoardSti({ s: id }: { s: string }) {
+	const status = useTicketNames().statuses.get(id);
+	return <ColumnIcon look={lookOf(status)[1]} color={status?.color} />;
+}
+
 /** A status by its id. */
 export function Sti({ s: id }: { s: string }) {
 	const status = useTicketNames().statuses.get(id);
-	const name = status?.finished ? "done" : status?.label.toLowerCase();
-	const [icon, look] =
-		status?.finished && CANCELED.test(status.label)
-			? CANCELED_LOOK
-			: (STATUS_LOOKS.get(name ?? "") ?? ["circle-dot", "other"]);
+	const [icon, look] = lookOf(status);
 	return (
 		<span
 			className={`sti sti-${look}`}
@@ -106,51 +169,149 @@ function TicketLink({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
 	);
 }
 
-function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
+const SOON = 3;
+/** When it is due, and whether that is soon or has passed. */
+function Due({ t }: { t: Ticket }) {
+	const { statuses } = useTicketNames();
+	if (!t.due) return null;
+	const today = todayIso();
+	const soon = isoOf(plusDays(new Date(`${today}T00:00:00`), SOON));
 	return (
-		<TicketLink t={t} className={`card ${t.live ? "is-live" : ""}`} {...props}>
-			<div className="c1">
-				<span className="k">{t.key}</span>
-				<Who t={t} />
-			</div>
-			<span className="ti">{t.title}</span>
-			<div className="f">
-				<Prio pri={t.pri} />
-				<Tags t={t} />
-				{t.live ? (
-					<span className="live">
-						<span className="st run" />
-						{t.live}
-					</span>
-				) : t.due ? (
-					<span className="due">{fmtDate(t.due)}</span>
-				) : null}
-			</div>
+		<TaskDueDateBadge
+			due={t.due}
+			shown={fmtDate(t.due)}
+			state={
+				statuses.get(t.status)?.finished
+					? "completed"
+					: t.due < today
+						? "overdue"
+						: t.due <= soon
+							? "due-soon"
+							: "far-future"
+			}
+			finished={t.changed ?? new Date(today)}
+		/>
+	);
+}
+
+function Card({ t, ...props }: { t: Ticket } & ComponentProps<"a">) {
+	const { labels, statuses } = useTicketNames();
+	const selected = usePeeking() === t.key;
+	return (
+		<TicketLink t={t} className={`card ${CARD_FRAME}`} {...props}>
+			<TaskCard
+				priority={
+					<PriorityIcon priority={t.pri} label={PRIORITY_LABELS[t.pri]} />
+				}
+				id={t.key}
+				aside={
+					<>
+						{t.live && (
+							<span className="live">
+								<span className="st run" />
+								{t.live}
+							</span>
+						)}
+						{!t.who ? (
+							<Unassigned closed={Boolean(statuses.get(t.status)?.finished)} />
+						) : t.agent ? (
+							<Who t={t} />
+						) : (
+							<Avatar id={t.who} className={avatarClass(t.who)} />
+						)}
+					</>
+				}
+				title={t.title}
+				selected={selected}
+				draggable={Boolean(props.draggable)}
+			>
+				<TaskCardLabels
+					labels={t.labels.flatMap((id) => labels.get(id) ?? [])}
+				/>
+				<Due t={t} />
+			</TaskCard>
 			{t.live && <span className="runbar" />}
 		</TicketLink>
 	);
 }
 
-export function byDue(a: Ticket, b: Ticket) {
-	return (a.due ?? "9999").localeCompare(b.due ?? "9999");
+/** How many tickets of a list are drawn at first, and how many more when their
+ * end comes near. */
+const ROWS = 30;
+/** Drawing a ticket costs about a millisecond, so a long list is drawn as far as
+ * somebody has looked. Returns how much that is, and what keeps the place of the
+ * rest, which are about `height` high, with a button for who doesn't scroll. It
+ * is named after the list, `of`. `keep` is drawn in any case. */
+function useDrawn(count: number, height: number, of: ReactNode, keep = -1) {
+	const [limit, setLimit] = useState(ROWS);
+	const end = useRef<HTMLDivElement>(null);
+	const drawn = Math.min(count, Math.max(limit, keep + 1));
+	const more = drawn < count;
+	useEffect(() => {
+		const at = end.current;
+		if (!more || !at) return;
+		const near = new IntersectionObserver(
+			(seen) => seen.some((e) => e.isIntersecting) && setLimit(drawn + ROWS),
+			{ root: at.closest("[data-scroller], .vp"), rootMargin: "800px" },
+		);
+		near.observe(at);
+		return () => near.disconnect();
+	}, [drawn, more]);
+	const rest = more && (
+		<div
+			ref={end}
+			className="undrawn"
+			style={{ "--h": `${(count - drawn) * height}px` } as React.CSSProperties}
+		>
+			<Button
+				variant="ghost"
+				size="sm"
+				onClick={() => {
+					const list = end.current?.parentElement;
+					flushSync(() => setLimit(drawn + ROWS));
+					// The first new one: the button may be gone, and the focus with it.
+					list?.querySelectorAll<HTMLElement>("[data-key]")[drawn]?.focus();
+				}}
+			>
+				Show {Math.min(ROWS, count - drawn)} more
+				<span className="sr-only"> in {of}</span>
+			</Button>
+		</div>
+	);
+	return [drawn, rest] as const;
 }
 
 export function ListGroup({
+	id,
 	head,
 	cards,
 	onAdd,
 }: {
+	/** Names it among all groups, to remember that it is folded. */
+	id: string;
 	head: React.ReactNode;
 	cards: Ticket[];
 	onAdd: () => void;
 }) {
 	const entities = useEntities();
+	const [folded, setFolded] = useKept(`${useTabId()}/folded/${id}`, false);
+	const [drawn, rest] = useDrawn(folded ? 0 : cards.length, 40, head);
 	return (
 		<div>
 			<div className="lgroup-h">
-				<Ico n="chevron-down" sm />
-				{head}
-				<span className="n">{cards.length}</span>
+				<button
+					type="button"
+					className="fold"
+					aria-expanded={!folded}
+					onClick={(e) => {
+						flushSync(() => setFolded(!folded));
+						// Without its tickets, a long group ends above what is in view.
+						e.currentTarget.scrollIntoView({ block: "nearest" });
+					}}
+				>
+					<Ico n={folded ? "chevron-right" : "chevron-down"} sm />
+					{head} <span className="n">{cards.length}</span>
+				</button>
 				<button
 					type="button"
 					className="ib"
@@ -160,7 +321,7 @@ export function ListGroup({
 					<Ico n="plus" sm />
 				</button>
 			</div>
-			{cards.map((t) => (
+			{cards.slice(0, drawn).map((t) => (
 				<TicketLink t={t} className="lrow" key={t.key}>
 					<Prio pri={t.pri} />
 					<span className="k">{t.key}</span>
@@ -177,6 +338,7 @@ export function ListGroup({
 					<Who t={t} />
 				</TicketLink>
 			))}
+			{rest}
 		</div>
 	);
 }
@@ -184,9 +346,17 @@ export function ListGroup({
 /* ---------------- view projections ---------------- */
 
 interface ViewProps {
+	board: string;
+	/** The ones to show, in the order to show them in. */
 	tickets: Ticket[];
+	/** Every one of the board, in its own order. */
+	all: Ticket[];
 	/** Every status of the board, in order. */
 	statuses: Status[];
+	/** The ones to show as columns or groups. */
+	columns: Status[];
+	/** Of tickets, if it is not their own. */
+	order?: (a: Ticket, b: Ticket) => number;
 	/** Opens the form for a new ticket in that status. */
 	onAdd: (status?: string) => void;
 }
@@ -198,44 +368,110 @@ const ARROWS: Record<string, [column: number, row: number]> = {
 	ArrowDown: [0, 1],
 };
 
-function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
+/** The cards of a column. `keep` has the focus, or had it last. */
+function Cards({
+	name,
+	cards,
+	keep,
+	before,
+	children,
+}: {
+	name: string;
+	cards: Ticket[];
+	keep?: string;
+	/** What is above a card, also above the first that is not drawn yet. */
+	before: (t: Ticket) => ReactNode;
+	children: (t: Ticket) => ReactNode;
+}) {
+	const [drawn, rest] = useDrawn(
+		cards.length,
+		100,
+		name,
+		cards.findIndex((t) => t.key === keep),
+	);
+	return (
+		<>
+			{cards.slice(0, drawn).map((t) => (
+				<Fragment key={t.key}>
+					{before(t)}
+					{children(t)}
+				</Fragment>
+			))}
+			{rest && before(cards[drawn])}
+			{rest}
+		</>
+	);
+}
+
+function BoardBoard({ tickets, all, columns, order, onAdd }: ViewProps) {
 	const tracker = useTracker();
 	const ref = useRef<HTMLDivElement>(null);
 	/** The ticket being dragged, and where it would go. */
 	const [held, setHeld] = useState<Ticket>();
 	const [over, setOver] = useState<{ status: string; index: number }>();
 	const [said, setSaid] = useState("");
-	const columns = statuses.filter((s) => !s.offBoard);
+	/** The ticket that was moved last. */
+	const [moved, setMoved] = useState<string>();
 	const inColumn = (status: string) =>
 		tickets.filter((t) => t.status === status);
 
+	/** To a place among the cards that are shown. */
 	const move = (t: Ticket, status: Status, index: number) => {
 		const from = inColumn(t.status).findIndex((c) => c.key === t.key);
-		if (t.status === status.id && from === index) return;
+		if (t.status === status.id && (order || from === index)) {
+			if (order)
+				setSaid(`${t.key} stays. The tickets of a status are sorted here.`);
+			return;
+		}
 		const others = inColumn(status.id).filter((c) => c.key !== t.key);
+		setMoved(t.key);
 		setSaid(
 			`${t.key} moved to ${status.label}, ${index + 1} of ${others.length + 1}`,
 		);
-		tracker.moveTicket(t, status.id, index);
+		// Its place among all, where some may be hidden: before the card below it,
+		// or else after the one above. Sorted, its place says nothing: the end.
+		const column = all.filter((c) => c.status === status.id && c.key !== t.key);
+		const below = order ? undefined : others[index];
+		const above = order ? undefined : others.at(-1);
+		tracker.moveTicket(
+			t,
+			status.id,
+			below
+				? column.indexOf(below)
+				: above
+					? column.indexOf(above) + 1
+					: column.length,
+		);
 	};
 	const letGo = () => {
 		setHeld(undefined);
 		setOver(undefined);
 	};
 
-	/** Where a dragged ticket would go: after the cards whose middle is above. */
-	const indexAt = (e: DragEvent<HTMLElement>) =>
-		[...e.currentTarget.querySelectorAll("[data-key]")].filter((card) => {
-			const { top, height } = card.getBoundingClientRect();
-			return (
-				card.getAttribute("data-key") !== held?.key &&
-				top + height / 2 < e.clientY
-			);
-		}).length;
+	/** Where a dragged ticket would go: after the cards whose middle is above, or
+	 * where it is sorted. Nowhere from where the cards are not drawn yet. */
+	const indexAt = (e: DragEvent<HTMLElement>, status: string) => {
+		const rest = e.currentTarget.querySelector(".undrawn");
+		if (rest && rest.getBoundingClientRect().top <= e.clientY) return;
+		if (order && held) {
+			const others = inColumn(status).filter((c) => c.key !== held.key);
+			return [...others, held].sort(order).indexOf(held);
+		}
+		return [...e.currentTarget.querySelectorAll("[data-key]")].filter(
+			(card) => {
+				const { top, height } = card.getBoundingClientRect();
+				return (
+					card.getAttribute("data-key") !== held?.key &&
+					top + height / 2 < e.clientY
+				);
+			},
+		).length;
+	};
 	const dragOver = (e: DragEvent<HTMLElement>, status: string) => {
 		if (!held) return;
+		const index = indexAt(e, status);
+		if (index === undefined) return setOver(undefined);
 		e.preventDefault();
-		const index = indexAt(e);
 		if (over?.status !== status || over.index !== index)
 			setOver({ status, index });
 	};
@@ -252,7 +488,8 @@ function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
 		const [dx, dy] = step;
 		const status = columns[columns.findIndex((s) => s.id === t.status) + dx];
 		const from = inColumn(t.status).findIndex((c) => c.key === t.key);
-		const index = dx ? inColumn(status?.id ?? "").length : from + dy;
+		const end = [...inColumn(status?.id ?? ""), t];
+		const index = dx ? end.sort(order ?? (() => 0)).indexOf(t) : from + dy;
 		if (
 			!status ||
 			index < 0 ||
@@ -270,7 +507,7 @@ function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: the cards in it have the focus
 		<div
-			className="board"
+			className="flex h-full w-full flex-col"
 			data-testid="board-body"
 			ref={ref}
 			onKeyDown={onKeyDown}
@@ -278,60 +515,60 @@ function BoardBoard({ tickets, statuses, onAdd }: ViewProps) {
 			<p className="sr-only" role="status">
 				{said}
 			</p>
-			{columns.map((s) => {
-				const cs = inColumn(s.id);
-				const others = cs.filter((t) => t !== held);
-				const line = over?.status === s.id && <span className="dropline" />;
-				return (
-					<section
-						key={s.id}
-						aria-label={s.label}
-						onDragOver={(e) => dragOver(e, s.id)}
-						onDrop={(e) => {
-							if (!held) return;
-							e.preventDefault();
-							move(held, s, indexAt(e));
-							letGo();
-						}}
-					>
-						<div className="col-h">
-							<Sti s={s.id} />
-							<span className="t">{s.label}</span>
-							<span className="n">{cs.length}</span>
-							<button
-								type="button"
-								className="ib"
-								aria-label="Add ticket"
-								onClick={() => onAdd(s.id)}
+			<Columns>
+				{columns.map((s) => {
+					const cs = inColumn(s.id);
+					const others = cs.filter((t) => t !== held);
+					const line = over?.status === s.id && <span className="dropline" />;
+					return (
+						<Column
+							key={s.id}
+							icon={<BoardSti s={s.id} />}
+							name={s.label}
+							count={cs.length}
+							onAdd={() => onAdd(s.id)}
+							over={Boolean(line)}
+							scrollId={`column-${s.id}`}
+							onDragOver={(e) => dragOver(e, s.id)}
+							onDrop={(e) => {
+								if (!held) return;
+								e.preventDefault();
+								const index = indexAt(e, s.id);
+								if (index !== undefined) move(held, s, index);
+								letGo();
+							}}
+						>
+							<Cards
+								name={s.label}
+								cards={cs}
+								keep={moved}
+								before={(t) => line && others[over.index] === t && line}
 							>
-								<Ico n="plus" sm />
-							</button>
-						</div>
-						{cs.map((t) => (
-							<Fragment key={t.key}>
-								{line && others[over.index] === t && line}
-								<Card
-									t={t}
-									draggable
-									aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
-									onDragStart={(e) => {
-										e.dataTransfer.effectAllowed = "move";
-										e.dataTransfer.setData("text/plain", t.key);
-										setHeld(t);
-									}}
-									onDragEnd={letGo}
-								/>
-							</Fragment>
-						))}
-						{line && over.index >= others.length && line}
-					</section>
-				);
-			})}
+								{(t) => (
+									<Card
+										t={t}
+										draggable
+										aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+										onDragStart={(e) => {
+											e.dataTransfer.effectAllowed = "move";
+											e.dataTransfer.setData("text/plain", t.key);
+											setHeld(t);
+										}}
+										onDragEnd={letGo}
+									/>
+								)}
+							</Cards>
+							{line && over.index >= others.length && line}
+							{!cs.length && !line && <EmptyColumn>No tickets</EmptyColumn>}
+						</Column>
+					);
+				})}
+			</Columns>
 		</div>
 	);
 }
 
-function BoardList({ tickets, statuses, onAdd }: ViewProps) {
+function BoardList({ board, tickets, columns, onAdd }: ViewProps) {
 	return (
 		<div className="list" data-testid="list-body">
 			<div className="lhead">
@@ -343,28 +580,27 @@ function BoardList({ tickets, statuses, onAdd }: ViewProps) {
 				<span>Due</span>
 				<span />
 			</div>
-			{statuses
-				.filter((s) => !s.offBoard)
-				.map((s) => (
-					<ListGroup
-						key={s.id}
-						head={
-							<>
-								<Sti s={s.id} />
-								<span className="t">{s.label}</span>
-							</>
-						}
-						cards={tickets.filter((t) => t.status === s.id)}
-						onAdd={() => onAdd(s.id)}
-					/>
-				))}
+			{columns.map((s) => (
+				<ListGroup
+					key={s.id}
+					id={`${board}/${s.id}`}
+					head={
+						<>
+							<Sti s={s.id} />
+							<span className="t">{s.label}</span>
+						</>
+					}
+					cards={tickets.filter((t) => t.status === s.id)}
+					onAdd={() => onAdd(s.id)}
+				/>
+			))}
 		</div>
 	);
 }
 
 /** What waits to be started, by priority: the statuses that are kept off the
  * board, or else the board's first one. */
-function BoardBacklog({ tickets, statuses, onAdd }: ViewProps) {
+function BoardBacklog({ board, tickets, statuses, onAdd }: ViewProps) {
 	const off = statuses.filter((s) => s.offBoard);
 	const waiting = off.length ? off : statuses.slice(0, 1);
 	const b = tickets.filter((t) => waiting.some((s) => s.id === t.status));
@@ -397,6 +633,7 @@ function BoardBacklog({ tickets, statuses, onAdd }: ViewProps) {
 				return cs.length ? (
 					<ListGroup
 						key={p}
+						id={`${board}/${p}`}
 						head={
 							<>
 								<Prio pri={p} />
@@ -446,6 +683,7 @@ function BoardTimeline({ tickets, statuses }: ViewProps) {
 	const rows = dated.filter(
 		(t) => dayIdx(t.due) >= 0 && dayIdx(t.start) < days,
 	);
+	const [drawn, rest] = useDrawn(rows.length, 40, "the timeline");
 
 	const monthLabel = (i: number) =>
 		day(i).getDate() === 1
@@ -485,13 +723,14 @@ function BoardTimeline({ tickets, statuses }: ViewProps) {
 						</>
 					)}
 				</div>
-				{rows.map((t) => (
+				{rows.slice(0, drawn).map((t) => (
 					<TicketLink t={t} className="tl-name" key={t.key}>
 						<Sti s={t.status} />
 						<span className="k">{t.key}</span>
 						<span className="t">{t.title}</span>
 					</TicketLink>
 				))}
+				{rest}
 			</div>
 			<div className="tl-grid">
 				<div className="tl-head">
@@ -550,7 +789,7 @@ function BoardTimeline({ tickets, statuses }: ViewProps) {
 							style={{ "--i": today } as React.CSSProperties}
 						/>
 					)}
-					{rows.map((t, r) => {
+					{rows.slice(0, drawn).map((t, r) => {
 						const a = dayIdx(t.start);
 						const b = Math.min(dayIdx(t.due), days - 1);
 						const a2 = Math.max(a, 0);
@@ -662,46 +901,41 @@ function BoardAgentWork({ tickets }: ViewProps) {
 		...new Set(tickets.filter((t) => t.agent).map((t) => t.who)),
 	].filter((a): a is string => !!a);
 	return (
-		<div className="board" data-testid="agentwork-body">
-			{agents.map((a) => {
-				const cs = tickets.filter((t) => t.agent && t.who === a);
-				return (
-					<section key={a}>
-						<div className="col-h">
-							<span className="av bot">
-								<Ico n="bot" />
-							</span>
-							<span>{a}</span>
-							<span className="n">{cs.length}</span>
-						</div>
-						{cs.map((t) => (
-							<Card key={t.key} t={t} />
-						))}
-					</section>
-				);
-			})}
-			<section>
-				<div className="col-h">
-					<span className="av bot">
-						<Ico n="bot" />
-					</span>
-					<span>Scout</span>
-					<span className="n">0</span>
-				</div>
-				<div className="empty-col">
-					No tickets assigned. Scout files its own reports.
-				</div>
-			</section>
+		<div className="flex h-full w-full flex-col" data-testid="agentwork-body">
+			<Columns>
+				{[...agents, "Scout"].map((a) => {
+					const cs = tickets.filter((t) => t.agent && t.who === a);
+					return (
+						<Column
+							key={a}
+							icon={<Ico n="bot" />}
+							name={a}
+							count={cs.length}
+							scrollId={`agent-${a}`}
+						>
+							{cs.map((t) => (
+								<Card key={t.key} t={t} />
+							))}
+							{!cs.length && (
+								<EmptyColumn>
+									No tickets assigned. {a} files its own reports.
+								</EmptyColumn>
+							)}
+						</Column>
+					);
+				})}
+			</Columns>
 		</div>
 	);
 }
 
-function BoardMine({ tickets, onAdd }: ViewProps) {
+function BoardMine({ board, tickets, onAdd }: ViewProps) {
 	const { id } = useMe();
-	const mine = tickets.filter((t) => t.who === id).sort(byDue);
+	const mine = tickets.filter((t) => t.who === id);
 	return (
 		<div className="list" data-testid="mine-body">
 			<ListGroup
+				id={`${board}/mine`}
 				head={<span>Assigned to me</span>}
 				cards={mine}
 				onAdd={() => onAdd()}
@@ -710,41 +944,135 @@ function BoardMine({ tickets, onAdd }: ViewProps) {
 	);
 }
 
-/* ---------------- workspace: crumbs + toolbar + viewbar + body ---------------- */
+/* ---------------- workspace: header + toolbar + body ---------------- */
 
-const FILTER_CHIPS: Partial<Record<BoardViewId, [string, string][]>> = {
-	agentwork: [["bot", "Assignee is any agent"]],
-	mine: [["user", "Assignee is me"]],
-};
+/** The fork's views, in its order and with its icons. */
+const TABS = [
+	{ id: "backlog", label: "Backlog", Icon: SquircleDashed },
+	{ id: "board", label: "Board", Icon: SquareKanban },
+	{ id: "list", label: "List", Icon: Rows3 },
+	{ id: "timeline", label: "Timeline", Icon: CalendarDays },
+	{ id: "calendar", label: "Calendar", Icon: CalendarRange },
+] satisfies { id: BoardViewId; label: string; Icon: LucideIcon }[];
+
+/** What a view shows that nobody set anything on. */
+const PLAIN: Shows = { filter: {}, display: {} };
+const MINE: Shows = { filter: {}, display: { order: "due" } };
 
 export function BoardWorkspace({
 	boardId,
 	bview,
+	filter: setFilter,
+	display: setDisplay,
+	from,
 }: {
 	boardId: string;
-	bview: BoardViewId;
+	/** One of BOARD_VIEWS, or the id of a saved one. */
+	bview: string;
+	/** What is set and not saved. */
+	filter?: Filters;
+	display?: Display;
+	from?: number;
 }) {
 	const board = useEntities().get(boardId);
 	const archived = useObjects()?.find((o) => o.id === boardId)?.archived;
 	const tracker = useTracker();
 	const owner = useOwners()?.find((o) => o.id === board?.owner);
-	const tickets = useBoardTickets(boardId) ?? [];
+	const all = useBoardTickets(boardId) ?? [];
 	const statuses = useBoardStatuses(boardId) ?? [];
 	/** The form for a new ticket: open, and in which status it starts. */
 	const [adding, setAdding] = useState<{ status?: string }>();
 
-	const defaults = BOARD_VIEWS.filter((v) => !v.custom);
 	const customs = BOARD_VIEWS.filter((v) => v.custom);
-	const current = BOARD_VIEWS.find((v) => v.id === bview);
-	const chips = (current && FILTER_CHIPS[current.id]) ?? [];
+	const views = useSavedViews().filter((v) => v.boardId === boardId);
+	const saved = views.find((v) => v.id === bview);
+	const current = saved
+		? shapeOf(saved.kind)
+		: BOARD_VIEWS.find((v) => v.id === bview);
 	const open = useOpen();
 	const me = useMe();
+	const tabs = useRef<HTMLDivElement>(null);
+	const isSaved = Boolean(saved);
+	// Where even the icons don't fit, some are out of sight. Not this one.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: when it is another
+	useEffect(() => {
+		tabs.current
+			?.querySelector("[aria-selected=true]")
+			?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [bview, isSaved]);
+	/** The form for a new view is open. */
+	const [keeping, setKeeping] = useState(false);
+
+	const mine = current?.id === "mine";
+	const own: Shows = saved ?? (mine ? MINE : PLAIN);
+	/** It is being saved. Until then, nothing else is set on it. */
+	const locked = useStore(tracker.saving, (ids) => ids.has(bview));
+	const setShows = useSetShows(own);
+	const show: typeof setShows = async (to) => {
+		if (!locked) await setShows(to);
+	};
+	const filter = setFilter ?? own.filter;
+	const display = setDisplay ?? own.display;
+	const changed = differs({ filter, display }, own);
+	const filtered = Object.keys(filter).length > 0;
+	// The URL owns the active draft. Remember it only within this board and tab.
+	const [drafts, setDrafts] = useState<
+		Record<string, Partial<Shows> & { from?: number }>
+	>({});
+	const tab = useTabId();
+	const draftKey = `${tab}/${bview}`;
+	useEffect(() => {
+		if (!isSaved) return;
+		setDrafts((all) => ({
+			...all,
+			[draftKey]: { filter: setFilter, display: setDisplay, from },
+		}));
+	}, [isSaved, draftKey, setFilter, setDisplay, from]);
+
+	const now = {
+		me: me.id,
+		today: todayIso(),
+		finished: new Set(statuses.flatMap((s) => (s.finished ? s.id : []))),
+	};
+	const order = sorting.get(display.order);
+	const tickets = all.filter(
+		(t) =>
+			fits(t, filter, now) &&
+			!(display.hideFinished && now.finished.has(t.status)),
+	);
+	if (order) tickets.sort(order);
+	const columns = statuses.filter(
+		(s) =>
+			!s.offBoard &&
+			!(display.hideFinished && s.finished) &&
+			!(filter.status && !filter.status.includes(s.id)) &&
+			!(display.hideEmpty && !tickets.some((t) => t.status === s.id)),
+	);
 
 	const view: ViewProps = {
+		board: boardId,
 		tickets,
+		all,
 		statuses,
+		columns,
+		order,
 		onAdd: (status) => setAdding({ status }),
 	};
+	/** What is set stays when somebody looks at it in another way. What is set on
+	 * a saved view belongs to that one. */
+	const linkTo = (id: string, kept?: boolean) => ({
+		"data-testid": `bview-${id}`,
+		...open({
+			view: "resources",
+			item: boardId,
+			bview: id,
+			...(kept
+				? id === bview
+					? { filter: setFilter, display: setDisplay, from }
+					: drafts[`${tab}/${id}`]
+				: !saved && { filter: setFilter, display: setDisplay }),
+		}),
+	});
 	const body = () => {
 		if (archived)
 			return (
@@ -768,7 +1096,29 @@ export function BoardWorkspace({
 					Tickets need at least one to be in.
 				</Message>
 			);
-		switch (bview) {
+		if (!tickets.length && (filtered || !columns.length))
+			return (
+				<Message
+					title="Nothing to show"
+					action={
+						<Button
+							variant="outline"
+							disabled={locked}
+							focusableWhenDisabled
+							onClick={() =>
+								show({ filter: {}, display: { order: display.order } })
+							}
+						>
+							Show all tickets
+						</Button>
+					}
+				>
+					{filtered
+						? "No ticket of this board fits the filters."
+						: "Finished tickets or empty columns are hidden."}
+				</Message>
+			);
+		switch (current?.id) {
 			case "board":
 				return <BoardBoard {...view} />;
 			case "list":
@@ -787,106 +1137,122 @@ export function BoardWorkspace({
 	};
 
 	return (
-		<main className="work board-work">
-			<div className="toolbar">
-				<div className="crumbs">
-					<span>Boards</span>
-					<Ico n="chevron-right" sm />
-					<b>{board?.label ?? boardId}</b>
-					{SAMPLE ? (
-						<button type="button" className="ib star" aria-label="Favorite">
-							<Ico n="star" sm />
-						</button>
-					) : (
-						<BoardMenu id={boardId} archived={archived} />
+		<main className="work" data-look="kaneo">
+			<BoardHeader
+				actions={
+					<>
+						{!SAMPLE && <BoardMenu id={boardId} archived={archived} />}
+						<ToolbarButton
+							variant="default"
+							label="Create ticket"
+							icon={<Plus className="size-3.5" />}
+							disabled={archived || !statuses.length}
+							onClick={() => setAdding({})}
+						/>
+					</>
+				}
+			>
+				<div className="flex min-w-0 items-center gap-1">
+					{owner && (
+						<CrumbLink {...open({ view: "resources", item: "boards" })}>
+							{owner.name}
+						</CrumbLink>
 					)}
+					<BoardPick id={boardId} name={board?.label ?? boardId} />
 				</div>
-				{owner && <OwnerChip owner={owner} />}
-				<span className="sp" />
-				<Button
-					variant="default"
-					disabled={archived || !statuses.length}
-					onClick={() => setAdding({})}
-				>
-					<Ico n="plus" sm />
-					New ticket
-				</Button>
-			</div>
+				<ViewTabs aria-label="Board views" ref={tabs}>
+					{TABS.map(({ id, label, Icon }) => (
+						<ViewTab
+							key={id}
+							icon={<Icon />}
+							label={label}
+							active={id === current?.id}
+							{...linkTo(id)}
+						/>
+					))}
+				</ViewTabs>
+			</BoardHeader>
 			{adding && (
 				<NewTicket
 					board={boardId}
 					status={adding.status}
-					who={bview === "mine" ? me.id : null}
+					who={mine ? me.id : null}
 					onClose={() => setAdding(undefined)}
 				/>
 			)}
-			<div className="viewbar">
-				<div className="vtabs" role="tablist" aria-label="Board views">
-					{defaults.map((v) => (
-						<a
-							key={v.id}
-							className={`vtab ${v.id === bview ? "on" : ""}`}
-							role="tab"
-							aria-selected={v.id === bview}
-							title={v.label}
-							data-testid={`bview-${v.id}`}
-							{...open({ view: "resources", item: boardId, bview: v.id })}
-						>
-							<Ico n={v.icon} sm />
-							<span>{v.label}</span>
-						</a>
-					))}
-					<span className="vsep" />
-					{customs.map((v) => (
-						<a
-							key={v.id}
-							className={`vtab ${v.id === bview ? "on" : ""}`}
-							role="tab"
-							aria-selected={v.id === bview}
-							data-testid={`bview-${v.id}`}
-							{...open({ view: "resources", item: boardId, bview: v.id })}
-							title={v.desc ?? v.label}
-						>
-							<Ico n={v.icon} sm />
-							<span>{v.label}</span>
-						</a>
-					))}
-				</div>
-				{SAMPLE && (
-					// NEVR-505: the add-view action is not a tab, so it must live
-					// outside the tablist — it stays a plain button sibling.
-					<button
-						type="button"
-						className="vtab add"
-						title="Save the current filters as a view"
-					>
-						<Ico n="plus" sm />
-						<span>View</span>
-					</button>
+			<BoardToolbar
+				actions={
+					<>
+						<ViewsPick
+							customs={customs}
+							views={views}
+							current={bview}
+							linkTo={linkTo}
+							onSave={current && !archived ? () => setKeeping(true) : undefined}
+						/>
+						{current && !archived && (
+							<>
+								{current.id !== "timeline" && (
+									<SortPick
+										display={display}
+										locked={locked}
+										onPick={(display) => show({ display })}
+									/>
+								)}
+								<DisplayPick
+									display={display}
+									columns={
+										current.id === "board"
+											? "columns"
+											: current.id === "list"
+												? "groups"
+												: undefined
+									}
+									locked={locked}
+									onPick={(display) => show({ display })}
+								/>
+							</>
+						)}
+					</>
+				}
+			>
+				{current && !archived && (
+					<>
+						<FilterPick
+							boardId={boardId}
+							tickets={all}
+							filter={filter}
+							locked={locked}
+							onPick={(filter) => show({ filter })}
+						/>
+						{(filtered || (saved && changed)) && (
+							<ActiveFilters
+								boardId={boardId}
+								tickets={all}
+								key={saved?.id}
+								filter={filter}
+								saved={saved}
+								changed={changed}
+								locked={locked}
+								onPick={show}
+							/>
+						)}
+					</>
 				)}
-				<span className="sp" />
-				<div className="filterbar">
-					{chips.map(([icon, label]) => (
-						<span className="fchip" key={label}>
-							<Ico n={icon} sm />
-							<span>{label}</span>
-						</span>
-					))}
-					{SAMPLE && (
-						<>
-							<Button variant="ghost" size="sm">
-								<Ico n="filter" sm />
-								Filter
-							</Button>
-							<Button variant="ghost" size="sm">
-								<Ico n="sliders-horizontal" sm />
-								Display
-							</Button>
-						</>
-					)}
-				</div>
-			</div>
-			<div className="vp">
+			</BoardToolbar>
+			{keeping && (
+				<NewView
+					boardId={boardId}
+					// "Mine" is a list with a filter.
+					kind={mine ? "list" : (current?.id ?? "board")}
+					shows={{
+						filter: mine ? { ...filter, assignee: [ME] } : filter,
+						display,
+					}}
+					onClose={() => setKeeping(false)}
+				/>
+			)}
+			<div className="vp flex-1">
 				{current ? (
 					body()
 				) : (

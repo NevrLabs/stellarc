@@ -38,7 +38,10 @@ the package it lands in. No CLA beyond that.
 
 ## Provenance
 
-The new app and server are our own. The older parts still contain code from Kaneo
+The server and the new app's behaviour and data are our own. The board page in
+`apps/web` copies its look from [IEatCodeDaily/kaneo](https://github.com/IEatCodeDaily/kaneo)
+(MIT, commit `b2d3fe7f`). [Its notice](./apps/web/NOTICE) lists the files and
+carries the full license. The older parts still contain code from Kaneo
 (MIT) until they are deleted: `packages/kaneo-legacy`, `packages/kaneo-email`,
 `packages/contracts/src/legacy`, `apps/stellarc-ui` and `i18n`. The workbench takes
 code from T3 Code (MIT). Copied code keeps its original copyright

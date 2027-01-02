@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { NewTicket } from "@/components/board/BoardForms";
-import { byDue, ListGroup } from "@/components/board/BoardWorkspace";
+import { ListGroup } from "@/components/board/BoardWorkspace";
 import { RefLink } from "@/components/objects/Preview";
 import { Message } from "@/components/shell/Gate";
 import { useOpen } from "@/components/shell/nav";
@@ -14,6 +14,7 @@ import {
 	useSidebarItem,
 	useTickets,
 } from "@/data/queries";
+import { byDue } from "@/lib/board-filter";
 import { SAMPLE } from "@/lib/sample";
 
 const INBOX_FILTERS = ["All", "Agents", "People"] as const;
@@ -58,12 +59,14 @@ export function MyTicketsView() {
 			{SAMPLE || mine.length ? (
 				<div className="list" data-testid="my-tickets-view">
 					<ListGroup
+						id="mine"
 						head={<span>Assigned to me</span>}
 						cards={mine}
 						onAdd={() => setAdding(true)}
 					/>
 					{SAMPLE && (
 						<ListGroup
+							id="review"
 							head={
 								<>
 									<Ico n="git-pull-request" sm />

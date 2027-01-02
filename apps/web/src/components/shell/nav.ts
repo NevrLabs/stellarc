@@ -7,7 +7,13 @@ import {
 import { type MouseEvent, useCallback } from "react";
 
 import { appAt, appById } from "@/apps";
-import type { BoardViewId, ViewId } from "@/fixtures/data";
+import type { ViewId } from "@/fixtures/data";
+import {
+	type Display,
+	type Filters,
+	readDisplay,
+	readFilters,
+} from "@/lib/board-filter";
 import { isDesktop } from "@/lib/desktop";
 import { SAMPLE } from "@/lib/sample";
 import { orgStore } from "@/state/org";
@@ -33,7 +39,13 @@ export interface Target {
 	view: ViewId;
 	/** Defaults to the app's first page. */
 	item?: string;
-	bview?: BoardViewId | "context" | "settings";
+	/** Of a board, the id of one of its views. */
+	bview?: string;
+	/** What is set on a board and not saved. Without them, the view's own. */
+	filter?: Filters;
+	display?: Display;
+	/** The version of a saved view that these were set on. */
+	from?: number;
 	/** Entity previewed beside the page. Part of the address, so it can be shared. */
 	peek?: string;
 }
@@ -42,6 +54,9 @@ const searchOf = ({
 	view,
 	item,
 	bview,
+	filter,
+	display,
+	from,
 	peek,
 	org = orgStore.state,
 }: Target) => ({
@@ -49,6 +64,9 @@ const searchOf = ({
 	...(!SAMPLE && { org }),
 	item: item ?? appById(view).item,
 	...(bview && bview !== "board" && { view: bview }),
+	...(filter && { filter }),
+	...(display && { display }),
+	...(from && { from }),
 	...(peek && { peek }),
 });
 
@@ -63,15 +81,17 @@ export const orgIn = (org: unknown) =>
 export function parseUrl(url: string) {
 	const { pathname, search } = new URL(url, "http://shell");
 	const app = appAt(pathname);
-	const { item, view, peek, org } = defaultParseSearch(search) as Record<
-		string,
-		unknown
-	>;
+	const { item, view, filter, display, from, peek, org } = defaultParseSearch(
+		search,
+	) as Record<string, unknown>;
 	return {
 		org: SAMPLE ? undefined : orgIn(org) || undefined,
 		view: app.id,
 		item: typeof item === "string" ? item : app.item,
-		bview: typeof view === "string" ? (view as BoardViewId) : "board",
+		bview: typeof view === "string" ? view : "board",
+		filter: readFilters(filter),
+		display: readDisplay(display),
+		from: typeof from === "number" ? from : undefined,
 		peek: typeof peek === "string" ? peek : undefined,
 	} satisfies Target;
 }
