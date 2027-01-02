@@ -56,7 +56,8 @@ jobs:
           # (fixtures.ts), the specs (*.spec.ts) and their tooling (tools/) —
           # is the tests' own plumbing and may change. The screenshot baselines
           # (e2e/__screenshots__/) and e2e/fork-manifest.json stay frozen with
-          # the app's source.
+          # the app's source. --no-renames lists the old path of a rename too,
+          # so moving a frozen file into the harness still trips the guard.
           # NEVR-832 standing exception (first trigger: NEVR-955): the ONE
           # change admitted under apps/stellarc-ui is a pins-only targeted
           # security fold — a single exact-pinned row in
@@ -64,14 +65,14 @@ jobs:
           # fix, plus the matching bun.lock refresh. The freeze holds for
           # everything else: any other file under the tree, a second row,
           # or a pin widened into a range stays red.
-          mapfile -t changed < <(git diff --name-only "$base...HEAD" -- apps/stellarc-ui | grep -Ev '^apps/stellarc-ui/e2e/(fixtures\.ts|.*\.spec\.ts|tools/.*)$')
+          mapfile -t changed < <(git diff --name-only --no-renames "$base...HEAD" -- apps/stellarc-ui | grep -Ev '^apps/stellarc-ui/e2e/(fixtures\.ts|[^/]*\.spec\.ts|tools/.*)$')
           if [ "${#changed[@]}" -eq 0 ]; then
             echo "T02 OK: no file under apps/stellarc-ui changed"
             exit 0
           fi
           fail() {
             echo "::error::T02: $1"
-            git diff --name-only "$base...HEAD" -- apps/stellarc-ui
+            git diff --name-only --no-renames "$base...HEAD" -- apps/stellarc-ui
             exit 1
           }
           if [ "${#changed[@]}" -ne 1 ] || [ "${changed[0]}" != "apps/stellarc-ui/package.json" ]; then
